@@ -214,7 +214,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 断线重连 | 已实现并实测 | Agent EOF 后自动重连、刷新/重新登录；控制面重启不会结束已建立媒体 |
 | 登录自启 | Windows HKCU Run 已实测；Linux systemd unit 和 macOS LaunchAgent 内容/交叉构建通过，真实登录待真机 | `deskpeer-agent autostart install`；Windows 写 HKCU Run，Linux 写 systemd user unit，macOS 写 LaunchAgent |
 | Windows 服务助手 | 已管理员安装并实测 | `DeskPeerService` Automatic/LocalSystem；Agent SessionId=3 与控制台一致；杀进程自动重启；停启服务通过 |
-| 应用内更新 | 已实现，v0.0.1 发布验收中 | MyGo 原生 Updater；GitHub Syngnat/deskpeer Releases；Ed25519 清单签名已本地校验 |
+| 应用内更新 | 已实现并实测 | v0.0.1 已发布；安装后点击 Check for updates，原生 Software Update 返回 up to date；`updater.json` 写入 lastCheck；Ed25519 清单签名本地校验通过 |
 
 ## 8. 尚未完成
 
@@ -237,6 +237,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.1`（已发布，latest）
 - 初始版本：`0.0.1`；下一版按补丁号递增为 `0.0.2`、`0.0.3`。
 - Windows 安装器：`deskpeer-setup-0.0.1-amd64.exe`。
 - Agent 包：`deskpeer-agent-0.0.1-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
@@ -245,3 +246,4 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
 - 后续发布流程见 [发布与在线更新](release.md)。
+- 2026-11-28 使用发布页安装器静默安装 0.0.1；客户端显示 Version 0.0.1，Check for updates 打开原生 Software Update 并显示 You are up to date. / DeskPeer 0.0.1 is currently the newest version available.

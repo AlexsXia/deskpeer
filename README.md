@@ -133,6 +133,8 @@ deskpeer-service.exe uninstall
 - 更新包使用 Ed25519 签名，客户端内置对应公钥；签名不匹配的包不会安装。
 - Windows 安装器安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限即可原地更新。
 
+当前发布：[DeskPeer 0.0.1](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.1)。
+
 发布流程见 [发布与在线更新](docs/release.md)。签名私钥只保存在本机发布目录或 GitHub Actions secret 中，不能提交到仓库。
 
 ## 目录
