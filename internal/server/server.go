@@ -1,0 +1,163 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/config"
+	"syngnat.top/deskpeer/internal/store"
+)
+
+type userContextKey struct{}
+
+type Server struct {
+	cfg   config.Config
+	store *store.Store
+	log   *slog.Logger
+	hub   *hub
+}
+
+func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Server{
+		cfg:   cfg,
+		store: st,
+		log:   logger,
+		hub:   newHub(),
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
+	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))
+	mux.Handle("GET /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleGetDevice)))
+	mux.Handle("GET /api/v1/ice", s.requireUser(http.HandlerFunc(s.handleICE)))
+	mux.Handle("GET /ws", s.requireUser(http.HandlerFunc(s.handleWebSocket)))
+	return withSecurityHeaders(mux)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"service": "deskpeer-server",
+		"version": "0.1.0-dev",
+	})
+}
+
+func (s *Server) requireUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := bearerToken(r.Header.Get("Authorization"))
+		if token == "" {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+			return
+		}
+		user, err := s.store.LookupAuthToken(r.Context(), token, store.TokenAccess)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid or expired token")
+			return
+		}
+		ctx := context.WithValue(r.Context(), userContextKey{}, user)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func userFromContext(ctx context.Context) (store.User, bool) {
+	user, ok := ctx.Value(userContextKey{}).(store.User)
+	return user, ok
+}
+
+func bearerToken(header string) string {
+	const prefix = "Bearer "
+	if !strings.HasPrefix(header, prefix) {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(header, prefix))
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+type errorBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	var body errorBody
+	body.Error.Code = code
+	body.Error.Message = message
+	writeJSON(w, status, body)
+}
+
+func withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func (s *Server) audit(r *http.Request, userID, deviceID, kind, metadata string) {
+	if err := s.store.AddAudit(r.Context(), userID, deviceID, kind, clientIP(r), metadata); err != nil {
+		s.log.Warn("audit write failed", "kind", kind, "err", err)
+	}
+}
+
+func (s *Server) tokenResponse(ctx context.Context, user store.User) (map[string]any, error) {
+	access, _, err := s.store.CreateAuthToken(ctx, user.ID, store.TokenAccess, s.cfg.AccessTTL)
+	if err != nil {
+		return nil, err
+	}
+	refresh, _, err := s.store.CreateAuthToken(ctx, user.ID, store.TokenRefresh, s.cfg.RefreshTTL)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"access_token":  access,
+		"refresh_token": refresh,
+		"token_type":    "Bearer",
+		"expires_in":    int64(s.cfg.AccessTTL.Seconds()),
+		"user":          publicUser(user),
+	}, nil
+}
+
+func publicUser(user store.User) map[string]any {
+	return map[string]any{
+		"id":         user.ID,
+		"email":      user.Email,
+		"role":       user.Role,
+		"created_at": user.CreatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+func isNotFound(err error) bool {
+	return errors.Is(err, store.ErrNotFound)
+}

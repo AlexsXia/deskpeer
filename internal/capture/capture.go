@@ -1,0 +1,178 @@
+package capture
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kbinani/screenshot"
+)
+
+type Monitor struct {
+	ID      int
+	Name    string
+	Bounds  image.Rectangle
+	Primary bool
+}
+
+type Frame struct {
+	MonitorID  int
+	Bounds     image.Rectangle
+	Image      image.Image
+	CapturedAt time.Time
+}
+
+type Backend interface {
+	Monitors() []Monitor
+	Capture(ctx context.Context, monitorID int) (Frame, error)
+}
+
+type backend struct{}
+
+func New() Backend {
+	return &backend{}
+}
+
+func (b *backend) Monitors() []Monitor {
+	if isWaylandSession() {
+		if monitors := fallbackWaylandMonitors(); len(monitors) > 0 {
+			return monitors
+		}
+	}
+	count := screenshot.NumActiveDisplays()
+	if count <= 0 {
+		return fallbackWaylandMonitors()
+	}
+	monitors := make([]Monitor, 0, count)
+	for i := 0; i < count; i++ {
+		bounds := screenshot.GetDisplayBounds(i)
+		monitors = append(monitors, Monitor{
+			ID:      i,
+			Name:    "Display " + itoa(i+1),
+			Bounds:  bounds,
+			Primary: i == 0,
+		})
+	}
+	return monitors
+}
+
+func (b *backend) Capture(ctx context.Context, monitorID int) (Frame, error) {
+	if err := ctx.Err(); err != nil {
+		return Frame{}, err
+	}
+	monitors := b.Monitors()
+	monitor, err := SelectMonitor(monitors, monitorID)
+	if err != nil {
+		return Frame{}, err
+	}
+	var waylandErr error
+	if isWaylandSession() {
+		img, err := captureWayland(ctx, monitor, monitors)
+		if err == nil {
+			return Frame{
+				MonitorID:  monitor.ID,
+				Bounds:     monitor.Bounds,
+				Image:      img,
+				CapturedAt: time.Now(),
+			}, nil
+		}
+		waylandErr = err
+	}
+	img, err := screenshot.CaptureRect(monitor.Bounds)
+	if err != nil {
+		if waylandErr != nil {
+			return Frame{}, fmt.Errorf("wayland capture failed: %v; x11 capture failed: %w", waylandErr, err)
+		}
+		return Frame{}, err
+	}
+	return Frame{
+		MonitorID:  monitor.ID,
+		Bounds:     monitor.Bounds,
+		Image:      img,
+		CapturedAt: time.Now(),
+	}, nil
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+func isWaylandSession() bool {
+	return strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) != ""
+}
+
+func fallbackWaylandMonitors() []Monitor {
+	if !isWaylandSession() {
+		return nil
+	}
+	if spec := strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_MONITORS")); spec != "" {
+		if monitors := parseWaylandMonitorSpec(spec); len(monitors) > 0 {
+			return monitors
+		}
+	}
+	width, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_WIDTH")))
+	height, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_HEIGHT")))
+	if width <= 0 || height <= 0 {
+		return nil
+	}
+	return []Monitor{{
+		ID:      0,
+		Name:    "Wayland display",
+		Bounds:  image.Rect(0, 0, width, height),
+		Primary: true,
+	}}
+}
+
+// parseWaylandMonitorSpec parses "x,y,w,h[;x,y,w,h...]". It is a fallback for
+// compositors whose portal does not expose monitor geometry.
+func parseWaylandMonitorSpec(spec string) []Monitor {
+	var monitors []Monitor
+	for _, item := range strings.Split(spec, ";") {
+		parts := strings.Split(strings.TrimSpace(item), ",")
+		if len(parts) != 4 {
+			continue
+		}
+		values := make([]int, 4)
+		valid := true
+		for index, part := range parts {
+			values[index], _ = strconv.Atoi(strings.TrimSpace(part))
+			if values[index] < 0 {
+				valid = false
+			}
+		}
+		if !valid || values[2] <= 0 || values[3] <= 0 {
+			continue
+		}
+		monitors = append(monitors, Monitor{
+			ID:      len(monitors),
+			Name:    "Wayland display " + strconv.Itoa(len(monitors)+1),
+			Bounds:  image.Rect(values[0], values[1], values[0]+values[2], values[1]+values[3]),
+			Primary: len(monitors) == 0,
+		})
+	}
+	return monitors
+}
+
+func SelectMonitor(monitors []Monitor, monitorID int) (Monitor, error) {
+	for _, monitor := range monitors {
+		if monitor.ID == monitorID {
+			return monitor, nil
+		}
+	}
+	return Monitor{}, errors.New("monitor is not available")
+}

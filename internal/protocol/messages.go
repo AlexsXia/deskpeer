@@ -1,0 +1,169 @@
+package protocol
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+const Version = 1
+
+const (
+	SessionModeAttended   = "attended"
+	SessionModeUnattended = "unattended"
+)
+
+const (
+	TypeClientHello    Type = "client.hello"
+	TypeAuthResume     Type = "auth.resume"
+	TypePresenceUpdate Type = "presence.update"
+	TypeSessionRequest Type = "session.request"
+	TypeSessionAccept  Type = "session.accept"
+	TypeSessionReject  Type = "session.reject"
+	TypeSignalOffer    Type = "signal.offer"
+	TypeSignalAnswer   Type = "signal.answer"
+	TypeSignalICE      Type = "signal.ice"
+	TypeSessionEnd     Type = "session.end"
+	TypePing           Type = "ping"
+	TypePong           Type = "pong"
+	TypeError          Type = "error"
+)
+
+type Type string
+
+var validTypes = map[Type]struct{}{
+	TypeClientHello:    {},
+	TypeAuthResume:     {},
+	TypePresenceUpdate: {},
+	TypeSessionRequest: {},
+	TypeSessionAccept:  {},
+	TypeSessionReject:  {},
+	TypeSignalOffer:    {},
+	TypeSignalAnswer:   {},
+	TypeSignalICE:      {},
+	TypeSessionEnd:     {},
+	TypePing:           {},
+	TypePong:           {},
+	TypeError:          {},
+}
+
+func (t Type) Valid() bool {
+	_, ok := validTypes[t]
+	return ok
+}
+
+type Envelope struct {
+	V              int             `json:"v"`
+	ID             string          `json:"id"`
+	Type           Type            `json:"type"`
+	TS             int64           `json:"ts"`
+	SessionID      string          `json:"session_id,omitempty"`
+	DeviceID       string          `json:"device_id,omitempty"`
+	TargetDeviceID string          `json:"target_device_id,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+}
+
+func NewEnvelope(messageType Type, sessionID, deviceID, targetDeviceID string, payload any) (Envelope, error) {
+	if !messageType.Valid() {
+		return Envelope{}, fmt.Errorf("unknown message type %q", messageType)
+	}
+
+	var raw json.RawMessage
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return Envelope{}, fmt.Errorf("marshal payload: %w", err)
+		}
+		raw = data
+	}
+
+	return Envelope{
+		V:              Version,
+		ID:             NewID(),
+		Type:           messageType,
+		TS:             time.Now().Unix(),
+		SessionID:      sessionID,
+		DeviceID:       deviceID,
+		TargetDeviceID: targetDeviceID,
+		Payload:        raw,
+	}, nil
+}
+
+func (e Envelope) Validate() error {
+	if e.V != Version {
+		return fmt.Errorf("unsupported protocol version %d", e.V)
+	}
+	if e.ID == "" {
+		return errors.New("message id is required")
+	}
+	if !e.Type.Valid() {
+		return fmt.Errorf("unknown message type %q", e.Type)
+	}
+	if e.TS <= 0 {
+		return errors.New("timestamp is required")
+	}
+	return nil
+}
+
+func (e Envelope) DecodePayload(dst any) error {
+	if len(e.Payload) == 0 {
+		return errors.New("message has no payload")
+	}
+	if err := json.Unmarshal(e.Payload, dst); err != nil {
+		return fmt.Errorf("decode payload: %w", err)
+	}
+	return nil
+}
+
+type ErrorPayload struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type ClientHelloPayload struct {
+	Platform     string   `json:"platform"`
+	DeviceName   string   `json:"device_name"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+type PresencePayload struct {
+	DeviceID string `json:"device_id"`
+	Online   bool   `json:"online"`
+}
+
+type SessionRequestPayload struct {
+	Mode         string   `json:"mode"`
+	Unattended   string   `json:"unattended,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+type SessionAcceptPayload struct {
+	Accepted bool   `json:"accepted"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type SignalPayload struct {
+	Type string `json:"type"`
+	SDP  string `json:"sdp"`
+}
+
+type ICEPayload struct {
+	Candidate     string `json:"candidate"`
+	SDPMid        string `json:"sdp_mid,omitempty"`
+	SDPMLineIndex uint16 `json:"sdp_mline_index,omitempty"`
+}
+
+type SessionEndPayload struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+func NewID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	return hex.EncodeToString(b[:])
+}

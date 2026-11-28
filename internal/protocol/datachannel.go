@@ -1,0 +1,43 @@
+package protocol
+
+const (
+	DataChannelControl     = "control"
+	DataChannelScreen      = "screen"
+	DataChannelInput       = "input"
+	DataChannelClipboard   = "clipboard"
+	DataChannelFiles       = "files"
+	DataChannelAudioSystem = "audio-system"
+	DataChannelAudioMic    = "audio-mic"
+)
+
+type ControlType string
+
+const (
+	ControlMonitors       ControlType = "monitors"
+	ControlSelectMonitor  ControlType = "monitor.select"
+	ControlClipboardState ControlType = "clipboard.state"
+	ControlAudioSystem    ControlType = "audio.system"
+	ControlAudioMic       ControlType = "audio.mic"
+	ControlFileProgress   ControlType = "file.progress"
+	ControlError          ControlType = "error"
+)
+
+type MonitorInfo struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+type ControlMessage struct {
+	Type      ControlType   `json:"type"`
+	Monitors  []MonitorInfo `json:"monitors,omitempty"`
+	MonitorID int           `json:"monitor_id,omitempty"`
+	Enabled   *bool         `json:"enabled,omitempty"`
+	Message   string        `json:"message,omitempty"`
+	FileID    string        `json:"file_id,omitempty"`
+	FileName  string        `json:"file_name,omitempty"`
+	Sent      int64         `json:"sent,omitempty"`
+	Total     int64         `json:"total,omitempty"`
+}

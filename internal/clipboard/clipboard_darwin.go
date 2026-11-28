@@ -1,0 +1,134 @@
+//go:build darwin
+
+package clipboard
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+type darwinBackend struct{}
+
+func newPlatformBackend() Backend { return darwinBackend{} }
+
+func (darwinBackend) Read() (Kind, []byte, error) {
+	if info, err := runDarwinOutput("osascript", "-e", "clipboard info"); err == nil && clipboardInfoHasPNG(string(info)) {
+		if data, err := readDarwinPNG(); err == nil && len(data) > 0 {
+			return KindPNG, data, nil
+		}
+	}
+	data, err := runDarwinOutput("pbpaste")
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(data) == 0 {
+		return 0, nil, errors.New("clipboard has no supported content")
+	}
+	if len(data) > MaxBytes {
+		return 0, nil, errors.New("clipboard content exceeds 8 MiB")
+	}
+	return KindText, data, nil
+}
+
+func (darwinBackend) Write(kind Kind, data []byte) error {
+	if err := Validate(kind, data); err != nil {
+		return err
+	}
+	switch kind {
+	case KindText:
+		return runDarwinInput("pbcopy", nil, data)
+	case KindPNG:
+		return writeDarwinPNG(data)
+	default:
+		return errors.New("unknown clipboard content kind")
+	}
+}
+
+func readDarwinPNG() ([]byte, error) {
+	file, err := os.CreateTemp("", "deskpeer-clipboard-*.png")
+	if err != nil {
+		return nil, err
+	}
+	path := file.Name()
+	_ = file.Close()
+	defer os.Remove(path)
+	pathLiteral := appleScriptString(path)
+	script := "set pngData to the clipboard as «class PNGf»\n" +
+		"set outFile to open for access POSIX file " + pathLiteral + " with write permission\n" +
+		"set eof outFile to 0\n" +
+		"write pngData to outFile\n" +
+		"close access outFile"
+	if _, err := runDarwinOutput("osascript", "-e", script); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+
+func writeDarwinPNG(data []byte) error {
+	file, err := os.CreateTemp("", "deskpeer-clipboard-*.png")
+	if err != nil {
+		return err
+	}
+	path := file.Name()
+	defer os.Remove(path)
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	script := "set the clipboard to (read (POSIX file " + appleScriptString(path) + ") as «class PNGf»)"
+	_, err = runDarwinOutput("osascript", "-e", script)
+	return err
+}
+
+type darwinBuffer struct {
+	bytes.Buffer
+	max      int
+	tooLarge bool
+}
+
+func (b *darwinBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > b.max {
+		b.tooLarge = true
+		return len(p), nil
+	}
+	return b.Buffer.Write(p)
+}
+
+func runDarwinOutput(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	out := &darwinBuffer{max: MaxBytes}
+	var stderr bytes.Buffer
+	cmd.Stdout = out
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("%s failed: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	if out.tooLarge {
+		return nil, errors.New("clipboard content exceeds 8 MiB")
+	}
+	return append([]byte(nil), out.Bytes()...), nil
+}
+
+func runDarwinInput(name string, args []string, data []byte) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = bytes.NewReader(data)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s failed: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}

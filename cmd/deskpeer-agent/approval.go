@@ -1,0 +1,200 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+type pendingApproval struct {
+	controllerID string
+	approved     bool
+	expiresAt    time.Time
+	offer        *protocol.Envelope
+	ice          []protocol.Envelope
+}
+
+func (a *agent) startAttendedApproval(env protocol.Envelope) error {
+	if a.prompter == nil {
+		a.sendReject(env, "Local approval is unavailable on this device.")
+		return consent.ErrDialogUnavailable
+	}
+	if a.ws == nil {
+		a.sendReject(env, "Signaling connection is not ready.")
+		return errors.New("signaling connection is not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), consent.PromptTimeout+5*time.Second)
+	a.approvalMu.Lock()
+	if a.pending == nil {
+		a.pending = make(map[string]*pendingApproval)
+	}
+	now := time.Now()
+	for id, pending := range a.pending {
+		if !now.Before(pending.expiresAt) {
+			delete(a.pending, id)
+			a.gate.Revoke(id)
+		}
+	}
+	if a.approvalBusy {
+		a.approvalMu.Unlock()
+		cancel()
+		a.sendReject(env, "Another remote approval is already pending.")
+		return errors.New("remote approval is already pending")
+	}
+	a.approvalBusy = true
+	a.approvalSession = env.SessionID
+	a.approvalCancel = cancel
+	a.pending[env.SessionID] = &pendingApproval{controllerID: env.DeviceID, expiresAt: time.Now().Add(consent.PromptTimeout + 5*time.Second)}
+	a.approvalMu.Unlock()
+
+	a.log.Info("awaiting local approval", "session_id", env.SessionID, "controller_device_id", env.DeviceID)
+	go func() {
+		allowed, askErr := a.prompter.Ask(ctx, consent.Request{
+			SessionID:    env.SessionID,
+			ControllerID: env.DeviceID,
+			TargetID:     a.identity.DeviceID,
+		})
+		a.finishAttendedApproval(env, ctx, allowed, askErr)
+		cancel()
+	}()
+	return nil
+}
+
+func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Context, allowed bool, askErr error) {
+	a.approvalMu.Lock()
+	pending := a.pending[env.SessionID]
+	if pending != nil && pending.controllerID != env.DeviceID {
+		pending = nil
+	}
+	if a.approvalSession == env.SessionID {
+		a.approvalBusy = false
+		a.approvalSession = ""
+		a.approvalCancel = nil
+	}
+	if pending != nil {
+		if allowed && askErr == nil && ctx.Err() == nil {
+			pending.approved = true
+			pending.expiresAt = time.Now().Add(consent.PromptTimeout - 5*time.Second)
+		} else {
+			delete(a.pending, env.SessionID)
+			pending = nil
+		}
+	}
+	var offer *protocol.Envelope
+	approved := pending != nil && pending.approved
+	if approved {
+		offer = pending.offer
+	}
+	a.approvalMu.Unlock()
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	if !approved {
+		reason := "The remote user declined the session."
+		if askErr != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "Remote approval timed out or is unavailable."
+		}
+		a.sendReject(env, reason)
+		a.log.Info("session request denied", "session_id", env.SessionID, "reason", reason)
+		return
+	}
+
+	a.gate.Approve(env.SessionID, env.DeviceID)
+	if err := a.acceptApprovedRequest(env, protocol.SessionModeAttended); err != nil {
+		a.gate.Revoke(env.SessionID)
+		a.cancelApproval(env.SessionID)
+		a.log.Error("send session approval", "session_id", env.SessionID, "err", err)
+		return
+	}
+	if offer != nil {
+		a.offerMu.Lock()
+		aerr := a.handleOfferLocked(*offer)
+		a.offerMu.Unlock()
+		if aerr != nil {
+			a.log.Error("handle approved offer", "session_id", env.SessionID, "err", aerr)
+		}
+	}
+}
+
+func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error {
+	if a.ws == nil {
+		return errors.New("signaling connection is not ready")
+	}
+	reply, err := protocol.NewEnvelope(protocol.TypeSessionAccept, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SessionAcceptPayload{Accepted: true})
+	if err != nil {
+		return err
+	}
+	if err := a.ws.Send(context.Background(), reply); err != nil {
+		a.gate.Revoke(env.SessionID)
+		return err
+	}
+	a.log.Info("session request approved", "session_id", env.SessionID, "mode", mode, "controller_device_id", env.DeviceID)
+	return nil
+}
+
+func (a *agent) holdOfferForApproval(env protocol.Envelope) bool {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[env.SessionID]
+	if pending == nil || pending.controllerID != env.DeviceID {
+		return false
+	}
+	if pending.approved && !time.Now().Before(pending.expiresAt) {
+		delete(a.pending, env.SessionID)
+		a.gate.Revoke(env.SessionID)
+		return false
+	}
+	copyEnv := env
+	pending.offer = &copyEnv
+	return true
+}
+
+func (a *agent) holdICEForApproval(env protocol.Envelope) bool {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[env.SessionID]
+	if pending == nil || pending.controllerID != env.DeviceID {
+		return false
+	}
+	if pending.approved && !time.Now().Before(pending.expiresAt) {
+		delete(a.pending, env.SessionID)
+		a.gate.Revoke(env.SessionID)
+		return false
+	}
+	pending.ice = append(pending.ice, env)
+	return true
+}
+
+func (a *agent) takePendingForOffer(sessionID, controllerID string) []protocol.Envelope {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return nil
+	}
+	delete(a.pending, sessionID)
+	return append([]protocol.Envelope(nil), pending.ice...)
+}
+
+func (a *agent) cancelApproval(sessionID string) {
+	a.approvalMu.Lock()
+	var cancel context.CancelFunc
+	if sessionID == "" || a.approvalSession == sessionID {
+		cancel = a.approvalCancel
+		a.approvalSession = ""
+		a.approvalCancel = nil
+	}
+	if sessionID == "" {
+		clear(a.pending)
+	} else {
+		delete(a.pending, sessionID)
+	}
+	a.approvalMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}

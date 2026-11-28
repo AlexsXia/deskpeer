@@ -1,0 +1,408 @@
+package filetransfer
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	ChunkSize   = 256 << 10
+	MaxFileSize = int64(2 << 30)
+
+	frameManifest byte = 1
+	frameChunk    byte = 2
+	frameComplete byte = 3
+	frameCancel   byte = 4
+
+	chunkHeaderSize = 1 + 32 + 8
+)
+
+type Manifest struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	SHA256   string    `json:"sha256"`
+	Modified time.Time `json:"modified,omitempty"`
+}
+
+type Complete struct {
+	ID string `json:"id"`
+}
+
+type Cancel struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type Event struct {
+	Type     string
+	Path     string
+	Manifest Manifest
+	Sent     int64
+	Total    int64
+}
+
+type SendFunc func([]byte) error
+type BufferedFunc func() uint64
+type ProgressFunc func(event Event)
+
+func EncodeManifest(manifest Manifest) ([]byte, error) {
+	payload, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte{frameManifest}, payload...), nil
+}
+
+func EncodeComplete(complete Complete) ([]byte, error) {
+	payload, err := json.Marshal(complete)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte{frameComplete}, payload...), nil
+}
+
+func EncodeCancel(cancel Cancel) ([]byte, error) {
+	payload, err := json.Marshal(cancel)
+	if err != nil {
+		return nil, err
+	}
+	return append([]byte{frameCancel}, payload...), nil
+}
+
+func EncodeChunk(id string, offset int64, payload []byte) ([]byte, error) {
+	if len(id) != 32 {
+		return nil, errors.New("file id must be 32 hex characters")
+	}
+	if offset < 0 {
+		return nil, errors.New("file offset is negative")
+	}
+	out := make([]byte, chunkHeaderSize+len(payload))
+	out[0] = frameChunk
+	copy(out[1:33], id)
+	binary.BigEndian.PutUint64(out[33:41], uint64(offset))
+	copy(out[41:], payload)
+	return out, nil
+}
+
+func Decode(data []byte) (Type string, manifest Manifest, complete Complete, cancel Cancel, id string, offset int64, payload []byte, err error) {
+	if len(data) == 0 {
+		return "", Manifest{}, Complete{}, Cancel{}, "", 0, nil, errors.New("empty file frame")
+	}
+	switch data[0] {
+	case frameManifest:
+		Type = "manifest"
+		err = json.Unmarshal(data[1:], &manifest)
+		id = manifest.ID
+	case frameComplete:
+		Type = "complete"
+		err = json.Unmarshal(data[1:], &complete)
+		id = complete.ID
+	case frameCancel:
+		Type = "cancel"
+		err = json.Unmarshal(data[1:], &cancel)
+		id = cancel.ID
+	case frameChunk:
+		Type = "chunk"
+		if len(data) < chunkHeaderSize {
+			err = errors.New("file chunk is too short")
+			return
+		}
+		id = string(data[1:33])
+		offset = int64(binary.BigEndian.Uint64(data[33:41]))
+		payload = data[chunkHeaderSize:]
+	default:
+		err = errors.New("unknown file frame type")
+	}
+	return
+}
+
+func SendFile(ctxDone <-chan struct{}, path string, send SendFunc, buffered BufferedFunc, progress ProgressFunc) (Manifest, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return Manifest{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Manifest{}, errors.New("only regular files can be sent")
+	}
+	if info.Size() > MaxFileSize {
+		return Manifest{}, errors.New("file exceeds 2 GiB")
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, file); err != nil {
+		return Manifest{}, err
+	}
+	manifest := Manifest{
+		ID: randomID(), Name: filepath.Base(path), Size: info.Size(),
+		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
+	}
+	frame, err := EncodeManifest(manifest)
+	if err != nil {
+		return manifest, err
+	}
+	if err := send(frame); err != nil {
+		return manifest, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return manifest, err
+	}
+	buf := make([]byte, ChunkSize)
+	var offset int64
+	for {
+		select {
+		case <-ctxDone:
+			return manifest, errors.New("file transfer canceled")
+		default:
+		}
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			frame, err := EncodeChunk(manifest.ID, offset, buf[:n])
+			if err != nil {
+				return manifest, err
+			}
+			for buffered != nil && buffered() > 4<<20 {
+				select {
+				case <-ctxDone:
+					return manifest, errors.New("file transfer canceled")
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			if err := send(frame); err != nil {
+				return manifest, err
+			}
+			offset += int64(n)
+			if progress != nil {
+				progress(Event{Type: "progress", Manifest: manifest, Sent: offset, Total: manifest.Size})
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return manifest, readErr
+		}
+	}
+	complete, err := EncodeComplete(Complete{ID: manifest.ID})
+	if err != nil {
+		return manifest, err
+	}
+	if err := send(complete); err != nil {
+		return manifest, err
+	}
+	return manifest, nil
+}
+
+type incoming struct {
+	manifest Manifest
+	tempPath string
+	file     *os.File
+	received int64
+	hasher   hash.Hash
+}
+
+type Receiver struct {
+	mu      sync.Mutex
+	baseDir string
+	files   map[string]*incoming
+}
+
+func NewReceiver(baseDir string) (*Receiver, error) {
+	if strings.TrimSpace(baseDir) == "" {
+		return nil, errors.New("download directory is required")
+	}
+	if err := os.MkdirAll(baseDir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Receiver{baseDir: baseDir, files: make(map[string]*incoming)}, nil
+}
+
+func (r *Receiver) Handle(data []byte) (Event, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	kind, manifest, complete, cancel, id, offset, payload, err := Decode(data)
+	if err != nil {
+		return Event{}, err
+	}
+	switch kind {
+	case "manifest":
+		return r.start(manifest)
+	case "chunk":
+		return r.chunk(id, offset, payload)
+	case "complete":
+		return r.complete(complete)
+	case "cancel":
+		return r.cancel(cancel)
+	}
+	return Event{}, errors.New("unsupported file frame")
+}
+
+func (r *Receiver) start(manifest Manifest) (Event, error) {
+	if err := validateManifest(manifest); err != nil {
+		return Event{}, err
+	}
+	if _, exists := r.files[manifest.ID]; exists {
+		return Event{}, errors.New("file id is already active")
+	}
+	name, err := SafeName(manifest.Name)
+	if err != nil {
+		return Event{}, err
+	}
+	temp, err := os.CreateTemp(r.baseDir, ".deskpeer-*.part")
+	if err != nil {
+		return Event{}, err
+	}
+	hasher := sha256.New()
+	r.files[manifest.ID] = &incoming{manifest: manifest, tempPath: temp.Name(), file: temp, hasher: hasher}
+	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(r.baseDir, name), Total: manifest.Size}, nil
+}
+
+func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error) {
+	state, ok := r.files[id]
+	if !ok {
+		return Event{}, errors.New("unknown file id")
+	}
+	if offset != state.received || int64(len(payload)) == 0 || state.received+int64(len(payload)) > state.manifest.Size {
+		return Event{}, errors.New("file chunk is out of order")
+	}
+	if _, err := state.file.WriteAt(payload, offset); err != nil {
+		return Event{}, err
+	}
+	if _, err := state.hasher.Write(payload); err != nil {
+		return Event{}, err
+	}
+	state.received += int64(len(payload))
+	return Event{Type: "progress", Manifest: state.manifest, Sent: state.received, Total: state.manifest.Size}, nil
+}
+
+func (r *Receiver) complete(complete Complete) (Event, error) {
+	state, ok := r.files[complete.ID]
+	if !ok {
+		return Event{}, errors.New("unknown file id")
+	}
+	delete(r.files, complete.ID)
+	if state.received != state.manifest.Size {
+		_ = state.file.Close()
+		_ = os.Remove(state.tempPath)
+		return Event{}, errors.New("file is incomplete")
+	}
+	if err := state.file.Close(); err != nil {
+		_ = os.Remove(state.tempPath)
+		return Event{}, err
+	}
+	sum := fmt.Sprintf("%x", state.hasher.Sum(nil))
+	if sum != state.manifest.SHA256 {
+		_ = os.Remove(state.tempPath)
+		return Event{}, errors.New("file checksum mismatch")
+	}
+	name, err := SafeName(state.manifest.Name)
+	if err != nil {
+		_ = os.Remove(state.tempPath)
+		return Event{}, err
+	}
+	dest := uniqueDestination(r.baseDir, name)
+	if err := os.Rename(state.tempPath, dest); err != nil {
+		_ = os.Remove(state.tempPath)
+		return Event{}, err
+	}
+	return Event{Type: "complete", Manifest: state.manifest, Path: dest, Sent: state.received, Total: state.manifest.Size}, nil
+}
+
+func (r *Receiver) cancel(cancel Cancel) (Event, error) {
+	state, ok := r.files[cancel.ID]
+	if !ok {
+		return Event{}, nil
+	}
+	delete(r.files, cancel.ID)
+	if state.file != nil {
+		_ = state.file.Close()
+	}
+	_ = os.Remove(state.tempPath)
+	return Event{Type: "cancel", Manifest: state.manifest}, nil
+}
+
+func validateManifest(manifest Manifest) error {
+	if len(manifest.ID) != 32 {
+		return errors.New("file id must be 32 hex characters")
+	}
+	if manifest.Size < 0 || manifest.Size > MaxFileSize {
+		return errors.New("file size is outside the allowed range")
+	}
+	if len(manifest.SHA256) != 64 {
+		return errors.New("file checksum must be SHA-256 hex")
+	}
+	if _, err := hex.DecodeString(manifest.SHA256); err != nil {
+		return errors.New("file checksum is invalid")
+	}
+	_, err := SafeName(manifest.Name)
+	return err
+}
+
+func SafeName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
+		return "", errors.New("invalid file name")
+	}
+	var cleaned strings.Builder
+	for _, r := range name {
+		if r < 0x20 || strings.ContainsRune(`<>:"|?*`, r) {
+			cleaned.WriteByte('_')
+			continue
+		}
+		cleaned.WriteRune(r)
+	}
+	name = strings.TrimRight(cleaned.String(), ". ")
+	if name == "" {
+		return "", errors.New("invalid file name")
+	}
+	if len(name) > 200 {
+		return "", errors.New("file name is too long")
+	}
+	upper := strings.ToUpper(name)
+	base := strings.TrimSuffix(upper, filepath.Ext(upper))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return "", errors.New("reserved file name")
+	}
+	return name, nil
+}
+
+func uniqueDestination(baseDir, name string) string {
+	dest := filepath.Join(baseDir, name)
+	if _, err := os.Lstat(dest); os.IsNotExist(err) {
+		return dest
+	}
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	for i := 1; i < 10000; i++ {
+		candidate := filepath.Join(baseDir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+	return filepath.Join(baseDir, fmt.Sprintf("%s-%d%s", stem, time.Now().UnixNano(), ext))
+}
+
+func randomID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("crypto/rand failed")
+	}
+	return hex.EncodeToString(b[:])
+}

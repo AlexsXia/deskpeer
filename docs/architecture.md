@@ -1,0 +1,548 @@
+# DeskPeer 整体架构
+
+## 1. 结论
+
+DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
+
+- 控制面部署在 ONIE（越南胡志明，4 vCPU / 8 GiB / 145 GB），负责账号、设备、在线状态、会话协商和 TURN 临时凭证。
+- 屏幕、声音、键鼠、剪贴板和文件优先通过 WebRTC P2P 直连。
+- 直连失败时才使用 ONIE 上的 coturn 转发；TURN 不解析媒体内容。
+- 桌面端使用 Go + MyGo 原生 UI，不使用 WebView。
+- Windows 10 22H2 / Windows 11 是首个发布平台；macOS 13+ 与 Ubuntu 24.04 先完成实现和 CI 构建，真机验收后再宣布支持。
+
+ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和 TURN 兜底，不适合让所有会话长期绕行越南。P2P 成功率是本项目最重要的运行指标之一。
+
+> 当前 Windows 实现、P2P/TURN 实测证据和未完成项见 [实现状态](implementation-status.md)。本节其余部分同时描述当前实现与后续设计目标。
+
+## 2. 目标与非目标
+
+### 2.1 目标
+
+- 个人或小团队自托管，默认不超过 10 个并发会话。
+- 账号登录、设备列表、设备授权、一次性密码和无人值守密码。
+- 屏幕、系统声音、麦克风、键鼠、剪贴板、文件传输、多显示器。
+- P2P 优先，TURN 兜底，支持从直连自动切换到中继。
+- Windows 首版可安装、可卸载、可开机自启、可无人值守。
+- 媒体端到端加密；服务端只保存账号、设备和会话元数据。
+- 三平台共用协议和核心接口，平台差异封装在采集、编码和输入后端。
+
+### 2.2 非目标
+
+- 不做商业多租户、计费、运营后台和跨组织权限。
+- 不做服务端画面转码或录制；服务端不接触画面和声音内容。
+- 首版不做 HDR、4K60、游戏级相对鼠标、手柄和指针锁定。
+- 不做 iOS/Android 客户端。
+- 不把 Cloudflare 当作 TURN 代理；Cloudflare 只做 DNS 和可选的 HTTP 入口。
+
+## 3. 总体拓扑
+
+```text
+                         Cloudflare DNS
+                 signal / turn / stun -> ONIE
+                              |
+                              v
+                 +----------------------------+
+                 | ONIE 23.132.252.108        |
+                 |                            |
+                 |  deskpeer-server :8443     |
+                 |    - REST / WebSocket      |
+                 |    - SQLite                |
+                 |    - 设备与会话状态         |
+                 |                            |
+                 |  coturn :3478 / :5349      |
+                 |    - STUN                  |
+                 |    - TURN UDP/TCP/TLS      |
+                 +-------------+--------------+
+                               |
+              +----------------+----------------+
+              |                                 |
+     WebRTC P2P（优先）                  TURN 中继（兜底）
+              |                                 |
+       +------+------+                   +------+------+
+       | 控制端      |                   | 被控端      |
+       | MyGo UI     |<----------------->| Agent       |
+       | Pion        |                   | Pion        |
+       +-------------+                   +-------------+
+```
+
+控制信令走 TLS WebSocket；媒体走 WebRTC RTP/SRTP；键鼠、剪贴板和文件走 WebRTC DataChannel。TURN 只在 ICE 无法建立直连时参与。
+
+## 4. 组件
+
+### 4.1 `deskpeer-server`
+
+Go 单进程控制面，部署在 ONIE：
+
+- `:8443/tcp` 提供 REST API 和 WebSocket。
+- SQLite WAL 数据库，默认存放于 `/var/lib/deskpeer/deskpeer.db`。
+- 账号密码使用 Argon2id；访问令牌使用短期 JWT，刷新令牌只存哈希。
+- 设备使用 Ed25519 身份密钥；设备注册时绑定用户。
+- 生成 coturn 的短期 HMAC 凭证，不向客户端下发长期 TURN 密码。
+- 只保存会话开始/结束、设备、字节数等元数据，不保存画面、声音、剪贴板或文件内容。
+
+生产配置由 systemd 管理：
+
+- `deskpeer-server.service`
+- `User=deskpeer`
+- `EnvironmentFile=/etc/deskpeer/server.env`
+- `StateDirectory=deskpeer`
+- `NoNewPrivileges=true`
+- `ProtectSystem=strict`
+
+### 4.2 `coturn`
+
+独立系统服务，和 sing-box 完全分离：
+
+- STUN/TURN：`3478/udp` 和 `3478/tcp`
+- TURN over TLS：`5349/tcp`
+- 中继端口：`50000-60000/udp`
+- 通过 `use-auth-secret` 使用 `deskpeer-server` 生成的短期凭证
+- 配置 `external-ip=23.132.252.108/10.1.1.122`，适配 ONIE 的 1:1 NAT
+- 禁用 CLI、组播、TLS 1.0/1.1，并限制私有网段作为 peer
+- 证书与 `signal.syngnat.top` 共用 Let's Encrypt SAN 证书
+
+`443/tcp` 继续由 sing-box 使用，`4444/tcp` 继续由 portspoof 使用；DeskPeer 不占用这两个端口。
+
+### 4.3 桌面应用
+
+一个产品包含两个运行角色：
+
+- **控制端**：MyGo 原生窗口，登录、设备列表、会话画面、工具栏和设置。
+- **被控端 Agent**：后台进程，负责采集、编码、输入注入、音频、剪贴板和文件。
+
+进程模型：
+
+- `deskpeer.exe`：MyGo UI + 本机 Agent 核心；可作为控制端，也可作为被控端。
+- `deskpeer-service.exe`（Windows）：LocalSystem 服务，负责启动用户会话 Agent、UAC 安全桌面输入和受保护操作。
+- macOS：`.app` + LaunchAgent；屏幕录制、辅助功能、麦克风权限由系统授权。
+- Linux：桌面二进制 + systemd user unit；Wayland 使用 xdg-desktop-portal，X11 使用 XShm/XTest。
+
+Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写入服务配置。服务只做最小权限操作，不承载 WebRTC 媒体。
+
+### 4.4 MyGo 原生 UI
+
+- Go 1.27.3+，MyGo 原生 `ui` 包，不使用 WebView。
+- 视频通过 FFmpeg 解码为 NV12/I420，再用 `ui.Bitmap.UpdateYUV` 推给 GPU；避免 RGBA 转换和每帧新建纹理。
+- 登录、设备列表、会话窗口、监控器选择、音频/剪贴板/文件面板、设置和托盘菜单全部用原生控件。
+- 会话窗口使用绝对鼠标坐标映射；首版不做游戏级指针锁定。
+- 文件选择、目录选择、通知、托盘、全局快捷键使用 MyGo 桌面 API。
+
+## 5. 连接流程
+
+### 5.1 账号与设备注册
+
+1. 管理员通过 `deskpeer-server admin create-user` 创建邀请制账号。
+2. 用户登录控制端，获得短时 access token 和轮换 refresh token。
+3. 用户在控制端生成一次性设备注册码，有效期 10 分钟。
+4. 被控端 Agent 输入注册码，生成 Ed25519 身份密钥和 X25519 加密密钥。
+5. Agent 把公钥、设备名、平台和指纹提交给服务端；私钥只保存在本机密钥库。
+6. 控制端显示设备指纹，用户可在设备详情里核对。
+
+### 5.2 发起会话
+
+1. 控制端向服务端请求连接目标设备。
+2. 服务端检查账号、设备归属、并发额度和设备在线状态。
+3. 被控端收到 `session.request`，选择人工同意或无人值守验证。
+4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate。
+5. ICE 先尝试 host/srflx 直连；失败后使用服务端下发的临时 TURN 凭证。
+6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
+
+### 5.3 无人值守
+
+- 每台设备可设置独立的无人值守密码，密码只保存为本机 Argon2id 哈希；Unix 平台状态文件设为 0600，Windows 当前依赖用户配置目录 ACL。
+- 控制端用目标设备注册的 X25519 公钥加密密码，使用 HKDF-SHA256 派生密钥和 AES-GCM 认证加密；服务端无法解密。
+- 加密封装绑定 `<session_id>:<controller_device_id>:<target_device_id>`，跨会话、跨设备重放会失败。
+- Agent 先验证密码，再签发 30 秒、单次使用的 offer 授权；错误密码和关闭状态不会创建 PeerConnection。
+- 当前 Agent 进程内连续 5 次失败会阻断无人值守尝试 30 秒；重启后计数重置。无人值守默认关闭，用户必须在设备上显式开启。
+
+### 5.4 有人值守确认
+
+- Agent 收到 `attended` 请求后不会自动接受，而是显示目标端本地系统确认框。
+- Windows 使用 `MessageBoxTimeoutW`，默认选中 No；Linux 使用 `zenity --question`；macOS 使用系统 `osascript` 对话框。
+- 用户拒绝或 30 秒超时，Agent 发送 `session.reject`，不创建 PeerConnection。
+- 用户同意前收到的 SDP offer 和 ICE candidate 会暂存在 Agent；同意后才创建 PeerConnection、应用 offer 并回放 candidate。
+- `DESKPEER_AUTO_APPROVE_ATTENDED=1` 只用于 headless/CI 自动化，生产设备不得设置。
+
+## 6. 控制面协议
+
+### 6.1 REST
+
+所有接口前缀 `/api/v1`，JSON，TLS 1.2+：
+
+- `POST /auth/login`
+- `POST /auth/refresh`
+- `POST /auth/logout`
+- `GET /devices`
+- `POST /devices/enroll`
+- `POST /devices/{id}/rotate-token`
+- `POST /sessions`
+- `POST /sessions/{id}/end`
+- `GET /ice`
+- `GET /healthz`
+
+`GET /ice` 返回 STUN/TURN URL 和默认 12 小时的临时凭证。该有效期必须覆盖整个远程会话；10 分钟会导致 Pion 在第 10 分钟刷新 allocation 时收到 401。TURN 用户名格式为 `<expiry>:<user_id>:<nonce>`，其中 nonce 每次请求随机生成，避免 coturn 的 `user-quota` 在同一用户名的多个 allocation 间触发 `486 Allocation Quota Reached`。密码为服务端用共享密钥对完整用户名计算的 HMAC-SHA1。
+
+### 6.2 WebSocket
+
+`wss://signal.syngnat.top:8443/ws`，子协议 `deskpeer.v1`。消息统一为：
+
+```json
+{
+  "v": 1,
+  "id": "uuid",
+  "type": "session.offer",
+  "ts": 1795847247,
+  "session_id": "uuid",
+  "device_id": "uuid",
+  "payload": {}
+}
+```
+
+控制消息：
+
+- `client.hello`
+- `auth.resume`
+- `presence.update`
+- `session.request`
+- `session.accept`
+- `session.reject`
+- `signal.offer`
+- `signal.answer`
+- `signal.ice`
+- `session.end`
+- `ping` / `pong`
+- `error`
+
+`session.request.payload.mode` 为 `attended` 或 `unattended`。无人值守时，`unattended` 携带已加密的密码封装；服务端只做透明路由，不持有解密密钥。Agent 在创建 PeerConnection 前完成认证，并对通过的请求签发 30 秒、单次使用的 offer 授权。
+
+服务端只做鉴权、路由和状态机，不解析 SDP 内的媒体内容。重复 `id` 的消息按幂等处理。
+
+## 7. 媒体与数据通道
+
+当前 Windows 首版不使用 RTP：屏幕 JPEG、系统声音/麦克风 PCM16、键鼠、剪贴板、文件和控制均走 WebRTC DataChannel。屏幕通道使用 unordered + 2 秒上限重传；检测到 relay 时 Agent 自动降到 1280×720、低质量与低帧率，避免大帧阻塞音频/控制。以下是后续 RTP/FFmpeg 目标设计；当前实际通道与实测结果见 [实现状态](implementation-status.md)。
+
+### 7.1 WebRTC 轨道
+
+| 通道 | 类型 | 用途 |
+|---|---|---|
+| `video-motion` | RTP H.264 | 运动画面，硬件 4:2:0，30/60 fps |
+| `video-text` | RTP VP9 4:4:4 | 静止/文字画面，软件低帧率，清晰优先 |
+| `audio-system` | RTP Opus | 被控端系统声音 |
+| `audio-mic` | RTP Opus | 被控端麦克风，默认静音 |
+| `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
+| `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
+| `clipboard` | DataChannel reliable | 文本和图片剪贴板 |
+| `files` | DataChannel reliable | 文件元数据、分块和校验 |
+| `metrics` | DataChannel unreliable | 延迟、丢包、码率、编码耗时 |
+
+两种视频轨道在 SDP 中预先协商，但同一时刻只激活一条。模式切换时先在目标轨道发关键帧，再切换渲染源，避免黑屏。
+
+### 7.2 编码策略
+
+- 运动模式：优先系统硬件 H.264（Media Foundation / VideoToolbox / VAAPI / NVENC / QSV），4:2:0 8-bit，2–20 Mbps 自适应。
+- 文字模式：VP9 4:4:4 软件编码，低帧率高质量，适合代码、表格和小字。
+- 音频：Opus 48 kHz，20 ms 帧，系统声音和麦克风各一路，默认 64 kbps。
+- 首版不内置 x264，不引入 GPL 组件；FFmpeg 使用 LGPL 构建。
+- H.264 专利授权仍需在正式商业分发前评估；个人/小团队自用风险较低，但不能忽略。
+
+如果 Pion/SDP 对 VP9 4:4:4 的协商不稳定，回退方案是 H.264 4:2:0 高码率 + 文本锐化，不阻塞 Windows 首版。
+
+### 7.3 采集后端
+
+| 平台 | 画面 | 系统声音 | 输入 |
+|---|---|---|---|
+| Windows 10 22H2/11 | DXGI Desktop Duplication | WASAPI loopback | SendInput |
+| macOS 13+ | ScreenCaptureKit | ScreenCaptureKit audio | CGEvent |
+| Ubuntu 24.04 X11 | XShm | PulseAudio/PipeWire monitor | XTest |
+| Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire | PipeWire monitor | RemoteDesktop portal |
+
+当前 Linux Wayland 实现使用 grim/gnome-screenshot/spectacle 回退；ScreenCast portal + PipeWire 是后续目标。
+
+采集接口统一输出：
+
+```go
+type Frame struct {
+    MonitorID string
+    Width     int
+    Height    int
+    Stride    int
+    Format    PixelFormat
+    Timestamp time.Time
+    Data      []byte
+    Cursor    *CursorShape
+}
+```
+
+### 7.4 解码与显示
+
+- 控制端使用 FFmpeg 解码 H.264/VP9，输出 NV12/I420。
+- `ui.Bitmap.UpdateYUV` 直接上传 YUV 平面，GPU 做颜色转换和缩放。
+- 渲染循环只保留最新帧，解码落后时丢旧帧，不排队堆积延迟。
+- 视频和音频共用单调时钟；用 RTCP Sender Report 做 A/V 同步。
+
+## 8. 核心功能
+
+### 8.1 键鼠
+
+- 绝对坐标映射，支持多显示器选择和 DPI 缩放。
+- 键盘发送扫描码/物理键事件；Unicode 文本通过独立文本通道发送，处理输入法组合。
+- Windows 的 UAC 安全桌面由 `deskpeer-service.exe` 注入，普通桌面由用户 Agent 注入。
+- 首版不做相对鼠标、指针锁定和游戏手柄。
+
+### 8.2 多显示器
+
+- Agent 枚举显示器：稳定 ID、名称、分辨率、缩放、主屏标记。
+- 控制端按显示器切换，同一时刻只传一路画面；切换时重建采集和编码器。
+- “所有屏幕拼接成一张画布”放到后续版本，不作为 Windows 首版门槛。
+
+### 8.3 剪贴板
+
+- 双向同步文本和 PNG 图片，单次上限 8 MiB。
+- 文件列表剪贴板不在首版范围，文件走独立传输通道。
+- 使用内容哈希和来源标记抑制回环。
+- 用户可全局关闭或按会话关闭剪贴板同步。
+
+### 8.4 文件传输
+
+- 元数据：`file_id`、相对路径、大小、修改时间、SHA-256。
+- 分块 256 KiB，窗口 32 块，支持断点续传和取消。
+- 拒绝绝对路径、`..`、符号链接和设备文件；默认落到 `Downloads/DeskPeer`。
+- 接收端确认覆盖；完成后校验 SHA-256；失败保留 `.part` 文件供续传。
+
+### 8.5 音频
+
+当前实现：系统声音与麦克风是两条独立 DataChannel，WASAPI 采集后转换为 48 kHz PCM16，控制端用 WinMM 播放；麦克风默认关闭，可由控制端消息开启。
+
+目标设计：
+
+- 系统声音和麦克风是两条独立 Opus 轨道，控制端分别静音/调节。
+- 麦克风默认关闭，开启时使用 `webrtc-audio-processing` 做 AEC/NS/AGC。
+- 系统声音在 Windows 用 WASAPI loopback，macOS 用 ScreenCaptureKit，Linux 用 PipeWire monitor。
+
+## 9. 安全模型
+
+### 9.1 信任边界
+
+- 服务端被信任用于鉴权、设备目录和信令路由；不被信任读取媒体内容。
+- 媒体通过 DTLS-SRTP 加密，DataChannel 同样由 DTLS 保护。
+- 设备公钥在注册时绑定；控制端显示指纹，支持用户核对。
+- SDP 中的 DTLS fingerprint 由设备 Ed25519 密钥签名，控制端验证后才接受媒体。
+
+### 9.2 凭证
+
+- 账号密码：Argon2id。
+- Access token：15 分钟 JWT。
+- Refresh token：30 天，轮换并只存哈希。
+- 设备令牌：随机 32 字节，服务端只存哈希，可单独吊销。
+- TURN：HMAC 短期凭证，默认 12 小时有效，必须覆盖整个会话。
+- Cloudflare API Token：只用于 DNS-01 签证书，权限仅 `Zone:DNS:Edit`，放在本机环境变量，不写入仓库。
+
+### 9.3 TURN 防护
+
+- 禁止匿名中继和开放中继。
+- 每个账号限制并发会话数；默认 2 个，管理员可调。
+- 限制单会话带宽和总中继字节数。
+- 禁止转发组播、环回、链路本地和私有网段。
+- 记录分配时长、字节数、来源 IP，不记录媒体内容。
+
+### 9.4 审计与隐私
+
+- 保存登录、设备注册、会话开始/结束、失败原因、TURN 字节数，保留 30 天。
+- 不保存屏幕、声音、剪贴板、文件名或文件内容。
+- 日志中的 token、密码、TURN secret 必须脱敏。
+
+## 10. 部署
+
+### 10.1 DNS
+
+Cloudflare DNS，全部为 **DNS only（灰云）**：
+
+| 记录 | 类型 | 值 | 代理 |
+|---|---|---|---|
+| `signal.syngnat.top` | A | `23.132.252.108` | 关闭 |
+| `turn.syngnat.top` | A | `23.132.252.108` | 关闭 |
+| `stun.syngnat.top` | A | `23.132.252.108` | 关闭 |
+
+`turn` 和 `stun` 必须灰云，Cloudflare 普通代理不转发 TURN 的 UDP。`signal` 也先灰云，避免 WebSocket 额外绕行和未知的实时性影响。
+
+### 10.2 证书
+
+使用 certbot + Cloudflare DNS-01，签发一张包含以下 SAN 的证书：
+
+- `signal.syngnat.top`
+- `turn.syngnat.top`
+- `stun.syngnat.top`
+
+证书部署到：
+
+- `/etc/deskpeer/tls/fullchain.pem`
+- `/etc/deskpeer/tls/privkey.pem`
+
+续期 hook 重载 `deskpeer-server` 和 `coturn`。不占用 80/443，不与 sing-box 的 ACME 冲突。
+
+### 10.3 端口
+
+在 ONIE 上还必须同步更新 `onie-agent` 的 Portspoof 白名单。`/usr/local/sbin/portspoof-firewall.py` 会把不在 `/etc/portspoof/firewall.json` 的 TCP 端口重定向到 `4444`，公网会收到伪 Apache 横幅；部署脚本必须把 `8443`、`3478`、`5349` 写入 `preserve_ports` 并重新应用规则。
+
+在 UFW 和供应商防火墙同时放行：
+
+- `8443/tcp`：DeskPeer 控制面
+- `3478/udp`、`3478/tcp`：STUN/TURN
+- `5349/tcp`：TURN over TLS
+- `50000-60000/udp`：TURN 中继
+
+保留：
+
+- `22/tcp`：SSH
+- `443/tcp`：sing-box AnyTLS
+- `4444/tcp`：portspoof
+
+### 10.4 coturn 关键配置
+
+```ini
+listening-port=3478
+tls-listening-port=5349
+listening-ip=10.1.1.122
+relay-ip=10.1.1.122
+external-ip=23.132.252.108/10.1.1.122
+min-port=50000
+max-port=60000
+realm=syngnat.top
+use-auth-secret
+no-cli
+no-multicast-peers
+no-tlsv1
+no-tlsv1_1
+fingerprint
+```
+
+`static-auth-secret` 由 systemd 从 `/etc/deskpeer/turn.env` 注入，文件权限 `0600`，不写入仓库。
+
+### 10.5 备份
+
+- 每日 `sqlite3 .backup` 到 `/var/backups/deskpeer/`，保留 14 天。
+- 备份只包含账号、设备和会话元数据，不包含媒体。
+- 恢复演练每季度一次；备份文件不放进 Web 根目录。
+
+## 11. 容量与延迟
+
+ONIE 实测资源：
+
+- 4 vCPU，约 7.7 GiB 可用内存，145 GB 磁盘。
+- 中国大陆到 ONIE ICMP 约 106–115 ms。
+- 当前机器还承载 sing-box、CrowdSec、portspoof 和 Komari。
+
+容量估算：
+
+- 纯信令：10 个并发会话几乎不占资源。
+- TURN：每个 8 Mbps 会话约 3.6 GB/小时；10 个全中继约 36 GB/小时。
+- 1 TB 月流量只能支撑约 28 小时的 10 路全中继，因此必须尽量 P2P。
+- 4 vCPU/8 GiB 跑 80 Mbps 中继有余量，真正瓶颈是套餐带宽和流量。
+
+运行指标必须暴露：
+
+- P2P 成功率
+- TURN 会话占比
+- 每会话 RTT、丢包、抖动
+- 编码耗时和丢帧
+- ONIE 出站流量
+
+## 12. 构建与发布
+
+### 12.1 工具链
+
+- Go 1.27.3+（仓库固定使用该版本；系统默认 Go 可能更旧）
+- MyGo CLI
+- Windows：MinGW-w64/MSYS2、FFmpeg 开发库、NSIS（MyGo 打包）
+- macOS：Xcode 16+、FFmpeg；无 Mac 真机时只做 CI 编译
+- Ubuntu 24.04：build-essential、FFmpeg、PipeWire、X11/XTest 开发库
+
+桌面端需要 CGO，MyGo 构建时显式设置 `CGO_ENABLED=1`；服务端保持 `CGO_ENABLED=0`，便于交叉编译。
+
+### 12.2 依赖边界
+
+- Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
+- FFmpeg（LGPL 构建）：H.264/VP9 解码、硬件编码封装、Opus 编解码。
+- libvpx：VP9 文字模式。
+- libopus：音频。
+- `webrtc-audio-processing`：AEC/NS/AGC。
+- 不使用 libx264，不引入 GPL 组件。
+
+### 12.3 发布
+
+- Windows：Authenticode 签名；无证书时只出未签名开发包。
+- macOS：Developer ID 签名 + notarization；当前没有 Mac 环境，发布门槛后置。
+- Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。
+- 自动更新使用 MyGo 的签名更新机制；更新包必须签名，禁止明文 HTTP。
+
+## 13. 验收
+
+2026-11-28 已完成 Windows P2P 与 forced-TURN 双路径实测，详见 [实现状态](implementation-status.md)。双屏、IME 组字、Windows 服务/UAC 和 2 小时稳定性仍未验收；无人值守已通过真实控制面验收。
+
+### 13.1 单元与集成
+
+- 信令状态机、幂等消息、token 过期和重放。
+- TURN 临时凭证 HMAC 正确性和过期。
+- 文件路径穿越、符号链接、断点续传和哈希校验。
+- 剪贴板大小限制和回环抑制。
+- P2P 成功、强制 TURN、网络切换、断线重连。
+
+### 13.2 Windows 首版门槛
+
+- Windows 10 22H2 和 Windows 11 各一台真机。
+- 1080p/1440p、单屏和双屏、125%/150% 缩放。
+- 键鼠、输入法、系统声音、麦克风、剪贴板、文件传输。
+- UAC 安全桌面输入。
+- 连续 2 小时会话无内存持续增长；断网 30 秒可恢复。
+- P2P 与强制 TURN 两条路径都通过。
+
+### 13.3 TURN 与部署
+
+- 从公网验证 `turn.syngnat.top:3478` 和 `5349`。
+- `trickle-ice` 能拿到 relay candidate。
+- 关闭 P2P 后实际媒体经 ONIE 转发。
+- 10 路 8 Mbps 中继压测，记录 CPU、内存、丢包和流量。
+- sing-box、portspoof、SSH 不受影响。
+
+### 13.4 macOS/Linux
+
+- macOS 13+：CI 编译通过；ScreenCaptureKit、辅助功能、麦克风、签名和公证必须在 Mac 真机验收后才宣布支持。
+- Ubuntu 24.04：X11 完整验收；Wayland 验收屏幕共享、系统声音和 RemoteDesktop 输入，明确无人值守限制。
+
+## 14. 里程碑
+
+| 阶段 | 交付 |
+|---|---|
+| M0 | 仓库骨架、协议文档、CI、Go/MyGo 工具链 |
+| M1 | 控制面、SQLite、设备注册、WebSocket、coturn、两机 P2P 视频 |
+| M2 | Windows 键鼠、系统声音、麦克风、多显示器 |
+| M3 | Windows 剪贴板、文件传输、无人值守、服务助手、UAC |
+| M4 | ONIE 部署、Cloudflare DNS、证书、TURN 压测 |
+| M5 | Windows 安装包、签名、2 小时稳定性验收、首个发布 |
+| M6 | macOS/Linux 后端与 CI；Mac 真机到位后验收 |
+| M7 | 自动更新、审计完善、性能优化 |
+
+## 15. 已知风险
+
+- MyGo 仍是较新的框架，原生模块 API 标注为实验性；固定版本并保留平台原生窗口的回退方案。
+- 当前没有 Mac 测试机，macOS 只能先保证编译，不能声称已支持。
+- 当前测试机只有一块物理显示器，多显示器协议已实现，但双屏切换和 DPI 矩阵仍需真机复核。
+- 当前音频为 PCM16 over DataChannel，尚未达到 Opus/RTP 带宽效率目标。
+- MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
+- H.264 专利授权需要在正式商业分发前评估；首版避免 GPL 编码器。
+- VP9 4:4:4 在 Pion/SDP 中的协商需要早期验证，失败时按文档回退。
+- ONIE 流量套餐未知；TURN 全量中继可能很快耗尽月度流量。
+- Cloudflare 代理不能承载 TURN；DNS 记录必须保持灰云。
+- 没有 Windows 代码签名证书时，SmartScreen 会拦截安装包。
+- Cloudflare DNS-01 使用一年期、限定 `syngnat.top` DNS Edit 的专用 Token，保存在 ONIE 的 `/etc/letsencrypt/cloudflare.ini`（0600）；需在 2027-11-28 前轮换。
+
+## 16. 默认决策
+
+- 产品名：DeskPeer；仓库名：`deskpeer`。
+- 主域名：`syngnat.top`。
+- 控制面：ONIE 单机。
+- 数据库：SQLite WAL。
+- 信令：JSON over WebSocket。
+- 媒体：Pion WebRTC + FFmpeg，P2P 优先，TURN 兜底。
+- UI：Go + MyGo 原生 UI，不使用 WebView。
+- Windows 先发布；macOS 13+ 和 Ubuntu 24.04 随后验收。

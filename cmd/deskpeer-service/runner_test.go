@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type fakeSessionSource struct {
+	mu sync.RWMutex
+	id uint32
+	ok bool
+}
+
+func (s *fakeSessionSource) ActiveSession() (uint32, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.id, s.ok, nil
+}
+
+func (s *fakeSessionSource) set(id uint32, ok bool) {
+	s.mu.Lock()
+	s.id = id
+	s.ok = ok
+	s.mu.Unlock()
+}
+
+type fakeChild struct {
+	done   chan struct{}
+	once   sync.Once
+	killed atomic.Bool
+}
+
+func newFakeChild() *fakeChild {
+	return &fakeChild{done: make(chan struct{})}
+}
+
+func (c *fakeChild) Done() <-chan struct{} { return c.done }
+
+func (c *fakeChild) Kill() error {
+	c.once.Do(func() {
+		c.killed.Store(true)
+		close(c.done)
+	})
+	return nil
+}
+
+func (c *fakeChild) exit() {
+	c.once.Do(func() { close(c.done) })
+}
+
+type fakeLauncher struct {
+	launches chan uint32
+	mu       sync.Mutex
+	children []*fakeChild
+}
+
+func (l *fakeLauncher) Launch(sessionID uint32) (childProcess, error) {
+	child := newFakeChild()
+	l.mu.Lock()
+	l.children = append(l.children, child)
+	l.mu.Unlock()
+	l.launches <- sessionID
+	return child, nil
+}
+
+func (l *fakeLauncher) last() *fakeChild {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.children[len(l.children)-1]
+}
+
+func waitLaunch(t *testing.T, ch <-chan uint32, want uint32) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got != want {
+			t.Fatalf("session = %d, want %d", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("timed out waiting for session %d", want)
+	}
+}
+
+func waitKilled(t *testing.T, child *fakeChild) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if child.killed.Load() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("child was not killed")
+}
+
+func TestSessionRunnerLifecycle(t *testing.T) {
+	source := &fakeSessionSource{}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 20 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	source.set(1, true)
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected duplicate launch in session %d", sid)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	source.set(2, true)
+	waitLaunch(t, launcher.launches, 2)
+	waitKilled(t, first)
+	second := launcher.last()
+
+	second.exit()
+	waitLaunch(t, launcher.launches, 2)
+	third := launcher.last()
+	if third == second {
+		t.Fatal("exited child was reused")
+	}
+
+	cancel()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("runner did not stop")
+	}
+}

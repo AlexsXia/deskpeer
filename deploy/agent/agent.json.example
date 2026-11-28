@@ -1,0 +1,12 @@
+{
+  "url": "https://signal.syngnat.top:8443",
+  "email": "agent@example.com",
+  "credentials_file": "credentials.txt",
+  "device_name": "Office-PC",
+  "download_dir": "received",
+  "unattended_path": "state/unattended.json",
+  "identity_path": "state/identity.json",
+  "force_turn": false,
+  "turn_ip": "",
+  "log_file": "agent.log"
+}

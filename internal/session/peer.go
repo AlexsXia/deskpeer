@@ -1,0 +1,146 @@
+package session
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/client"
+)
+
+type Options struct {
+	ForceRelay bool
+}
+
+type Peer struct {
+	pc *webrtc.PeerConnection
+}
+
+func New(creds client.ICECredentials) (*Peer, error) {
+	return NewWithOptions(creds, Options{})
+}
+
+func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error) {
+	iceServers := make([]webrtc.ICEServer, 0, 1)
+	if len(creds.URLs) > 0 {
+		server := webrtc.ICEServer{URLs: creds.URLs}
+		if creds.Username != "" {
+			server.Username = creds.Username
+			server.Credential = creds.Credential
+		}
+		iceServers = append(iceServers, server)
+	}
+	settingEngine := webrtc.SettingEngine{}
+	settingEngine.SetSCTPMaxMessageSize(16 << 20)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine))
+	configuration := webrtc.Configuration{ICEServers: iceServers}
+	if options.ForceRelay {
+		configuration.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
+	pc, err := api.NewPeerConnection(configuration)
+	if err != nil {
+		return nil, fmt.Errorf("create peer connection: %w", err)
+	}
+	return &Peer{pc: pc}, nil
+}
+
+func (p *Peer) OnICECandidate(fn func(*webrtc.ICECandidate)) {
+	p.pc.OnICECandidate(fn)
+}
+
+func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
+	p.pc.OnConnectionStateChange(fn)
+}
+
+func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, error) {
+	if err := ctx.Err(); err != nil {
+		return webrtc.SessionDescription{}, err
+	}
+	offer, err := p.pc.CreateOffer(nil)
+	if err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("create offer: %w", err)
+	}
+	if err := p.pc.SetLocalDescription(offer); err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("set local offer: %w", err)
+	}
+	select {
+	case <-webrtc.GatheringCompletePromise(p.pc):
+	case <-ctx.Done():
+		return webrtc.SessionDescription{}, ctx.Err()
+	}
+	local := p.pc.LocalDescription()
+	if local == nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
+	}
+	return *local, nil
+}
+
+func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription) (webrtc.SessionDescription, error) {
+	if err := p.pc.SetRemoteDescription(offer); err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("set remote offer: %w", err)
+	}
+	answer, err := p.pc.CreateAnswer(nil)
+	if err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("create answer: %w", err)
+	}
+	if err := p.pc.SetLocalDescription(answer); err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("set local answer: %w", err)
+	}
+	select {
+	case <-webrtc.GatheringCompletePromise(p.pc):
+	case <-ctx.Done():
+		return webrtc.SessionDescription{}, ctx.Err()
+	}
+	local := p.pc.LocalDescription()
+	if local == nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
+	}
+	return *local, nil
+}
+
+func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
+	if err := p.pc.SetRemoteDescription(answer); err != nil {
+		return fmt.Errorf("set remote answer: %w", err)
+	}
+	return nil
+}
+
+func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
+	if err := p.pc.AddICECandidate(candidate); err != nil {
+		return fmt.Errorf("add ICE candidate: %w", err)
+	}
+	return nil
+}
+
+func (p *Peer) CreateDataChannel(label string, options *webrtc.DataChannelInit) (*webrtc.DataChannel, error) {
+	dc, err := p.pc.CreateDataChannel(label, options)
+	if err != nil {
+		return nil, fmt.Errorf("create data channel: %w", err)
+	}
+	return dc, nil
+}
+
+func (p *Peer) OnDataChannel(fn func(*webrtc.DataChannel)) {
+	p.pc.OnDataChannel(fn)
+}
+
+func (p *Peer) ConnectionState() webrtc.PeerConnectionState {
+	return p.pc.ConnectionState()
+}
+
+func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
+	sctp := p.pc.SCTP()
+	if sctp == nil {
+		return nil, nil
+	}
+	transport := sctp.Transport()
+	if transport == nil || transport.ICETransport() == nil {
+		return nil, nil
+	}
+	return transport.ICETransport().GetSelectedCandidatePair()
+}
+
+func (p *Peer) Close() error {
+	return p.pc.Close()
+}

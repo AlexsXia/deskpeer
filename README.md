@@ -1,0 +1,178 @@
+# DeskPeer
+
+DeskPeer 是一套面向个人和小团队的自托管远程桌面应用：设备之间优先直连，NAT 穿透失败时才通过 TURN 中继；桌面端使用 Go + [MyGo](https://github.com/egoist/mygo) 原生 UI，不依赖 WebView。
+
+Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 24.04 仍以真机验收为准。macOS/Linux 已有构建骨架和平台接口。
+
+## 已实测能力
+
+- 账号登录、设备注册、设备列表和短期令牌。
+- WebRTC 会话协商，P2P 优先，强制 TURN 时实际选中 `relay ↔ relay`。
+- 2560×1440 屏幕采集与传输；MyGo 会话窗口已构建通过，逐按钮交互回归待补。
+- 鼠标移动/点击/滚轮，以及键盘 Unicode 文本、VK 和物理 HID 键码注入均已实测。
+- Windows WASAPI 系统声音回环与麦克风采集，WinMM PCM16 播放。
+- 文本与 PNG 剪贴板双向同步已实测，8 MiB 上限，内容哈希抑制回环。
+- 840 KB 文件分块传输、`.part` 临时文件、路径穿越防护和 SHA-256 校验。
+- 显示器列表与按 ID 切换已实现并有选择单测；当前测试机只有一块物理显示器，双屏切换尚待真机复核。
+- Agent 信令断线自动重连和令牌刷新。
+- 无人值守密码：本机 Argon2id 哈希、目标设备 X25519/AES-GCM 加密、单次会话授权和失败限流；真实控制面验收为正确密码接受、错误密码拒绝、关闭后拒绝。
+- Attended 本地确认：确认前暂存 offer/ICE，确认后建立真实 P2P 会话；自动批准 E2E 收到 2560×1440 画面，系统弹窗真人点击仍待逐平台验收。
+
+控制面和 coturn 已部署在 ONIE（越南胡志明），Cloudflare 的 `signal`、`turn`、`stun` 记录均为 DNS-only 灰云；2026-11-28 用 `cf` CLI 复核为 A 记录、`23.132.252.108`、`proxied=false`。完整验收记录见 [实现状态](docs/implementation-status.md)。
+
+## 当前实现与设计目标
+
+当前屏幕通过独立 DataChannel 发送 JPEG（P2P 默认约 10 fps；检测到 TURN relay 时自动缩放为 1280×720、约 2.5 fps 并降低质量；文件传输期间降到 1 fps），音频通过独立 DataChannel 发送 PCM16。这样可以先完成可验证、无额外 DLL 依赖的 Windows 首版。macOS/Linux 的平台后端代码已补齐；Linux 已交叉构建并执行纯逻辑测试，macOS 的 CGO 后端仍需在 Mac 上编译和真机验收，见平台文档。
+
+后续目标是 H.264/VP9 + Opus RTP、硬件编码、AEC/NS/AGC 和 UAC 安全桌面输入，这些仍是未完成项。Windows 服务助手已完成管理员安装并实测；attended 会话已接入目标端本地确认弹窗，Windows 原生弹窗已自动点击验证，Linux/macOS 仍需人工验收。
+
+## 构建
+
+要求 Go 1.27.3+、Windows 上可用的 CGO/MinGW 工具链。
+
+```sh
+go test ./...
+go vet ./...
+go build -o dist/deskpeer-agent-windows-amd64.exe ./cmd/deskpeer-agent
+go build -trimpath -ldflags "-s -w" -o dist/deskpeer-probe-windows-amd64.exe ./cmd/deskpeer-probe
+go tool mygo build -skip-installer  # 仅构建 DeskPeer.exe
+go tool mygo build                  # 额外生成 NSIS 安装包
+```
+
+Linux/macOS Agent 可交叉编译；macOS 的真实 ScreenCaptureKit/CGEvent 后端需要在本机使用 CGO：
+
+```sh
+CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -o dist/deskpeer-agent-linux-amd64  ./cmd/deskpeer-agent
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o dist/deskpeer-agent-darwin-amd64 ./cmd/deskpeer-agent
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o dist/deskpeer-agent-darwin-arm64 ./cmd/deskpeer-agent
+CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -o dist/deskpeer-server-linux-amd64 ./cmd/deskpeer-server
+```
+
+macOS 真机后端在 macOS 上使用 CGO 构建：
+
+```sh
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o dist/deskpeer-agent-darwin-arm64 ./cmd/deskpeer-agent
+CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -o dist/deskpeer-agent-darwin-amd64 ./cmd/deskpeer-agent
+```
+
+## 运行
+
+控制面：
+
+```sh
+go run ./cmd/deskpeer-server serve
+```
+
+Agent 使用环境变量或隔离的凭据文件启动：
+
+```sh
+DESKPEER_URL=https://signal.syngnat.top:8443
+DESKPEER_EMAIL=user@example.com
+DESKPEER_PASSWORD=...
+DESKPEER_DEVICE_NAME=Office-PC
+```
+
+或用 `DESKPEER_CREDENTIALS_FILE` 指向包含 `email=`、`password=` 的 0600 文件。可选诊断变量：
+
+- `DESKPEER_FORCE_TURN=1`：只使用 relay 候选，验证 coturn 兜底。
+- `DESKPEER_TURN_IP=<ip>`：在被本地代理 Fake-IP 拦截时，把 `turn:` UDP/TCP URL 显式改到真实 IP；`turns:` 仍保留域名以匹配证书。
+- `DESKPEER_DOWNLOAD_DIR`：文件接收目录，默认 `Downloads/DeskPeer`。
+- `DESKPEER_UNATTENDED_PATH`：无人值守状态文件，默认 `%AppData%\DeskPeer\unattended.json`；Agent 与控制端必须指向同一文件。
+- `DESKPEER_AUTO_APPROVE_ATTENDED=1`：仅用于 headless/CI，自动同意 attended 会话；生产设备不要设置。
+
+控制端顶栏的 `Security` 可为本机 Agent 设置无人值守密码。密码只在本机保存 Argon2id 哈希；连接时控制端用目标设备的 X25519 公钥加密。未启用或密码错误时 Agent 会拒绝无人值守会话。
+
+### Agent 配置文件与开机启动
+
+`deskpeer-agent --config <path>` 读取 JSON 配置；环境变量仍优先于配置文件。示例：
+
+```json
+{
+  "url": "https://signal.syngnat.top:8443",
+  "email": "agent@example.com",
+  "credentials_file": "credentials.txt",
+  "device_name": "Office-PC",
+  "force_turn": false,
+  "log_file": "agent.log"
+}
+```
+
+`credentials.txt` 使用 `email=` / `password=` 两行，放在用户配置目录并限制 ACL。相对路径按 `agent.json` 所在目录解析。配置样例见 `deploy/agent/agent.json.example` 和 `deploy/agent/credentials.example`。
+
+当前用户登录后自启（Windows）：
+
+```powershell
+deskpeer-agent.exe autostart install --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-agent.exe autostart status
+deskpeer-agent.exe autostart uninstall
+```
+
+自启写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`；它只覆盖登录后的用户会话，不包含 Windows 服务、预登录启动或 UAC 安全桌面。当前启动的是控制台版 Agent，登录时可能短暂出现控制台窗口。
+
+### Windows 服务助手（试验性）
+
+需要管理员权限。服务以 LocalSystem 运行，在活动控制台用户会话中以隐藏窗口启动 Agent：
+
+```powershell
+deskpeer-service.exe check --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe install --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe status
+deskpeer-service.exe uninstall
+```
+
+服务只负责会话启动和 Agent 重启，不承载媒体。2026-11-28 已用管理员 PowerShell 完成安装与验收：`DeskPeerService` 为 Running/Automatic/LocalSystem，Agent 在控制台会话 3 启动且 SessionId 匹配，杀 Agent 后自动重启，停止/启动服务均通过；HKCU Run 已清空避免双开。登录界面、锁屏和 UAC 安全桌面的采集仍未实现。Agent 自身日志写到配置的 `log_file`（示例为同目录 `agent.log`），服务日志在 `%ProgramData%\DeskPeer\service.log`。
+
+自动化验收脚本：`deploy/agent/verify-service.ps1`。非管理员先运行 `-CheckOnly`；管理员运行会安装服务、检查 Agent 是否在用户会话、测试 Agent 自动重启和停启服务；`-Uninstall` 可在验收后卸载。
+
+## 应用内更新
+
+从 `0.0.1` 起，DeskPeer 使用 MyGo 原生 Updater 从公开仓库 `Syngnat/deskpeer` 的 GitHub Releases 更新：
+
+- 启动约 10 秒后检查一次，之后每天检查；登录页和设备页都有 **Check for updates**。
+- 更新窗口显示版本与 release notes，支持安装、跳过此版本、稍后提醒和以后自动下载安装。
+- 更新包使用 Ed25519 签名，客户端内置对应公钥；签名不匹配的包不会安装。
+- Windows 安装器安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限即可原地更新。
+
+发布流程见 [发布与在线更新](docs/release.md)。签名私钥只保存在本机发布目录或 GitHub Actions secret 中，不能提交到仓库。
+
+## 目录
+
+```text
+cmd/
+  deskpeer/           MyGo 原生控制端
+  deskpeer-agent/     被控端 Agent
+  deskpeer-service/   Windows 服务助手（LocalSystem 会话启动）
+  deskpeer-probe/     无 UI 媒体会话验收探针
+  deskpeer-server/    ONIE 控制面
+internal/
+  agentcfg/           Agent JSON 配置
+  autostart/          多平台用户登录自启
+  auth/               密码、令牌、TURN HMAC
+  capture/            屏幕与显示器采集
+  input/              Windows SendInput 与跨平台接口
+  clipboard/          Windows 原生剪贴板
+  filetransfer/       文件分块和接收端校验
+  audio/              WASAPI 采集、PCM 帧、WinMM 播放
+  session/            Pion Peer 与 DataChannel
+  protocol/           信令和数据通道消息
+  securemsg/          无人值守密码的 X25519/HKDF/AES-GCM 封装
+  unattended/         本机 Argon2id 状态、授权门禁和失败限流
+  consent/            attended 会话目标端本地确认
+  server/             控制面 HTTP/WebSocket
+deploy/onie/          systemd、coturn、证书和 UFW
+```
+
+## 文档
+
+- [整体架构](docs/architecture.md)
+- [当前实现与验收](docs/implementation-status.md)
+- [macOS 与 Linux 平台后端](docs/platforms.md)
+- [ONIE 部署](deploy/onie/README.md)
+- [发布与在线更新](docs/release.md)
+
+## 非目标
+
+- 不做商业多租户计费、运营后台和跨组织权限系统。
+- 不做服务端画面转码或录制；TURN 只转发加密流量。
+- 不做 HDR、4K60 游戏串流和主机级指针锁定。
+- 不把 Cloudflare 当 TURN 代理。

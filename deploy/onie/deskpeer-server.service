@@ -1,0 +1,23 @@
+[Unit]
+Description=DeskPeer control plane
+Documentation=https://github.com/egoist/mygo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=deskpeer
+Group=deskpeer
+EnvironmentFile=/etc/deskpeer/server.env
+ExecStart=/usr/local/bin/deskpeer-server serve
+Restart=on-failure
+RestartSec=3s
+StateDirectory=deskpeer
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/deskpeer
+
+[Install]
+WantedBy=multi-user.target

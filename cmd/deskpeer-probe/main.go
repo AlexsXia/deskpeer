@@ -1,0 +1,459 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"image/jpeg"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/securemsg"
+	"syngnat.top/deskpeer/internal/session"
+)
+
+const defaultServerURL = "https://signal.syngnat.top:8443"
+
+var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
+
+type options struct {
+	configPath     string
+	identityPath   string
+	device         string
+	unattendedFile string
+	duration       time.Duration
+	forceTurn      bool
+}
+
+func main() {
+	configPath := flag.String("config", defaultConfigPath(), "agent.json used for login and credentials")
+	identityPath := flag.String("identity", "", "probe controller identity path")
+	device := flag.String("device", "", "target device name or ID")
+	unattendedFile := flag.String("unattended-file", "", "file containing the target unattended password")
+	duration := flag.Duration("duration", 60*time.Second, "probe duration")
+	forceTurn := flag.Bool("force-turn", false, "use relay-only ICE candidates")
+	flag.Parse()
+
+	err := run(options{
+		configPath:     *configPath,
+		identityPath:   *identityPath,
+		device:         *device,
+		unattendedFile: *unattendedFile,
+		duration:       *duration,
+		forceTurn:      *forceTurn,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "deskpeer-probe:", err)
+		os.Exit(1)
+	}
+}
+
+func run(opts options) error {
+	if strings.TrimSpace(opts.configPath) != "" {
+		if err := agentcfg.Apply(opts.configPath); err != nil {
+			return err
+		}
+	}
+	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
+	if baseURL == "" {
+		baseURL = defaultServerURL
+	}
+	email, password, err := loadCredentials()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(opts.identityPath) == "" {
+		opts.identityPath = defaultIdentityPath()
+	}
+	if opts.duration <= 0 {
+		return errors.New("duration must be positive")
+	}
+
+	loginCtx, loginCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer loginCancel()
+	c := client.New(baseURL)
+	if _, err := c.Login(loginCtx, email, password); err != nil {
+		return fmt.Errorf("login: %w", err)
+	}
+
+	controllerID, err := ensureControllerDevice(loginCtx, c, opts.identityPath)
+	if err != nil {
+		return err
+	}
+	target, err := selectTarget(loginCtx, c, controllerID, opts.device)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("controller=%s target=%s (%s)\n", controllerID, target.ID, target.Name)
+
+	creds, err := c.ICE(loginCtx)
+	if err != nil {
+		return fmt.Errorf("ice credentials: %w", err)
+	}
+	creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
+
+	ws, err := c.DialSignal(loginCtx)
+	if err != nil {
+		return fmt.Errorf("dial signal: %w", err)
+	}
+	defer ws.Close()
+
+	hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", controllerID, "", protocol.ClientHelloPayload{
+		Platform: runtime.GOOS, DeviceName: "DeskPeer Probe", Capabilities: sessionCapabilities,
+	})
+	if err != nil {
+		return err
+	}
+	if err := ws.Send(loginCtx, hello); err != nil {
+		return fmt.Errorf("send hello: %w", err)
+	}
+
+	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: opts.forceTurn})
+	if err != nil {
+		return err
+	}
+	defer peer.Close()
+	channels, err := peer.OpenChannels()
+	if err != nil {
+		return err
+	}
+
+	sessionID := protocol.NewID()
+	var screenFrames atomic.Int64
+	var screenBytes atomic.Int64
+	var audioPackets atomic.Int64
+	var audioBytes atomic.Int64
+	var controlMessages atomic.Int64
+	var firstFrame sync.Once
+	channels.Screen.OnMessage(func(msg webrtc.DataChannelMessage) {
+		screenFrames.Add(1)
+		screenBytes.Add(int64(len(msg.Data)))
+		firstFrame.Do(func() {
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(msg.Data)); err == nil {
+				fmt.Printf("first screen frame %dx%d bytes=%d\n", cfg.Width, cfg.Height, len(msg.Data))
+			}
+		})
+	})
+	channels.AudioSystem.OnMessage(func(msg webrtc.DataChannelMessage) {
+		audioPackets.Add(1)
+		audioBytes.Add(int64(len(msg.Data)))
+	})
+	channels.AudioMic.OnMessage(func(msg webrtc.DataChannelMessage) {
+		audioPackets.Add(1)
+		audioBytes.Add(int64(len(msg.Data)))
+	})
+	channels.Control.OnMessage(func(msg webrtc.DataChannelMessage) {
+		controlMessages.Add(1)
+		if message, err := session.DecodeControl(msg.Data); err == nil && message.Type == protocol.ControlMonitors {
+			fmt.Printf("monitors=%d\n", len(message.Monitors))
+		}
+	})
+	controlOpen := make(chan struct{})
+	channels.Control.OnOpen(func() {
+		select {
+		case <-controlOpen:
+		default:
+			close(controlOpen)
+		}
+	})
+
+	accepted := make(chan struct{}, 1)
+	connected := make(chan struct{}, 1)
+	failures := make(chan error, 8)
+	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		fmt.Printf("peer state=%s\n", state)
+		if state == webrtc.PeerConnectionStateConnected {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		}
+		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			pushFailure(failures, fmt.Errorf("peer state %s", state))
+		}
+	})
+	var mediaReady atomic.Bool
+	go receiveSignals(ws, peer, accepted, failures, &mediaReady)
+
+	payload := protocol.SessionRequestPayload{Mode: protocol.SessionModeAttended, Capabilities: sessionCapabilities}
+	if strings.TrimSpace(opts.unattendedFile) != "" {
+		raw, err := os.ReadFile(opts.unattendedFile)
+		if err != nil {
+			return fmt.Errorf("read unattended password: %w", err)
+		}
+		unattendedPassword := strings.TrimSpace(string(raw))
+		if len(unattendedPassword) < 10 {
+			return errors.New("unattended password is too short")
+		}
+		if strings.TrimSpace(target.PublicKey) == "" {
+			return errors.New("target device has no encryption key")
+		}
+		encrypted, err := securemsg.Encrypt(target.PublicKey, []byte(unattendedPassword), securemsg.SessionContext(sessionID, controllerID, target.ID))
+		if err != nil {
+			return err
+		}
+		payload.Mode = protocol.SessionModeUnattended
+		payload.Unattended = encrypted
+	}
+
+	offerCtx, offerCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer offerCancel()
+	offer, err := peer.CreateOffer(offerCtx)
+	if err != nil {
+		return err
+	}
+	if err := sendSignal(ws, protocol.TypeSessionRequest, sessionID, controllerID, target.ID, payload); err != nil {
+		return err
+	}
+	if err := sendSignal(ws, protocol.TypeSignalOffer, sessionID, controllerID, target.ID, protocol.SignalPayload{Type: "offer", SDP: offer.SDP}); err != nil {
+		return err
+	}
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer waitCancel()
+	if err := waitFor(waitCtx, accepted, connected, failures, "session accepted", "peer connected"); err != nil {
+		return err
+	}
+	mediaReady.Store(true)
+
+	select {
+	case <-controlOpen:
+	case <-time.After(5 * time.Second):
+		fmt.Println("control channel did not open before timeout; continuing")
+	}
+	enabled := true
+	if err := session.SendControl(channels.Control, protocol.ControlMessage{Type: protocol.ControlAudioSystem, Enabled: &enabled}); err != nil {
+		fmt.Printf("enable system audio: %v\n", err)
+	}
+	if err := session.SendControl(channels.Control, protocol.ControlMessage{Type: protocol.ControlAudioMic, Enabled: &enabled}); err != nil {
+		fmt.Printf("enable microphone: %v\n", err)
+	}
+
+	if pair, err := peer.SelectedCandidatePair(); err == nil && pair != nil {
+		fmt.Printf("ice local=%+v remote=%+v\n", pair.Local, pair.Remote)
+	}
+
+	deadline := time.Now().Add(opts.duration)
+	for time.Now().Before(deadline) {
+		wait := 30 * time.Second
+		if remaining := time.Until(deadline); remaining < wait {
+			wait = remaining
+		}
+		select {
+		case err := <-failures:
+			return err
+		case <-time.After(wait):
+		}
+		fmt.Printf("progress screen_frames=%d screen_bytes=%d audio_packets=%d audio_bytes=%d control=%d\n",
+			screenFrames.Load(), screenBytes.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
+		if state := peer.ConnectionState(); state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
+			return fmt.Errorf("peer state %s", state)
+		}
+	}
+
+	fmt.Printf("probe result screen_frames=%d screen_bytes=%d audio_packets=%d audio_bytes=%d control=%d\n",
+		screenFrames.Load(), screenBytes.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
+	if screenFrames.Load() == 0 {
+		return errors.New("no screen frames received")
+	}
+	_ = sendSignal(ws, protocol.TypeSessionEnd, sessionID, controllerID, target.ID, protocol.SessionEndPayload{Reason: "probe complete"})
+	return nil
+}
+
+func receiveSignals(ws *client.SignalConn, peer *session.Peer, accepted chan<- struct{}, failures chan<- error, mediaReady *atomic.Bool) {
+	for {
+		env, err := ws.Receive(context.Background())
+		if err != nil {
+			if mediaReady.Load() {
+				fmt.Fprintf(os.Stderr, "signal disconnected; keeping media session: %v\n", err)
+				return
+			}
+			pushFailure(failures, err)
+			return
+		}
+		switch env.Type {
+		case protocol.TypeSessionAccept:
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+		case protocol.TypeSignalAnswer:
+			var payload protocol.SignalPayload
+			if err := env.DecodePayload(&payload); err != nil {
+				continue
+			}
+			if err := peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP}); err != nil {
+				pushFailure(failures, err)
+				return
+			}
+		case protocol.TypeSignalICE:
+			var payload protocol.ICEPayload
+			if err := env.DecodePayload(&payload); err != nil {
+				continue
+			}
+			mid := payload.SDPMid
+			index := payload.SDPMLineIndex
+			init := webrtc.ICECandidateInit{Candidate: payload.Candidate}
+			if mid != "" {
+				init.SDPMid = &mid
+			}
+			if index != 0 || mid != "" {
+				init.SDPMLineIndex = &index
+			}
+			if err := peer.AddICECandidate(init); err != nil {
+				continue
+			}
+		case protocol.TypeSessionReject:
+			var payload protocol.SessionAcceptPayload
+			_ = env.DecodePayload(&payload)
+			reason := payload.Reason
+			if reason == "" {
+				reason = "session rejected"
+			}
+			pushFailure(failures, errors.New(reason))
+			return
+		case protocol.TypeSessionEnd:
+			pushFailure(failures, errors.New("session ended by peer"))
+			return
+		case protocol.TypeError:
+			var payload protocol.ErrorPayload
+			_ = env.DecodePayload(&payload)
+			pushFailure(failures, errors.New(payload.Message))
+			return
+		}
+	}
+}
+
+func waitFor(ctx context.Context, accepted, connected <-chan struct{}, failures <-chan error, acceptedName, connectedName string) error {
+	acceptedOK := false
+	connectedOK := false
+	for !acceptedOK || !connectedOK {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("timeout waiting for %s/%s", acceptedName, connectedName)
+		case err := <-failures:
+			return err
+		case <-accepted:
+			acceptedOK = true
+		case <-connected:
+			connectedOK = true
+		}
+	}
+	return nil
+}
+
+func sendSignal(ws *client.SignalConn, messageType protocol.Type, sessionID, controllerID, targetID string, payload any) error {
+	env, err := protocol.NewEnvelope(messageType, sessionID, controllerID, targetID, payload)
+	if err != nil {
+		return err
+	}
+	return ws.Send(context.Background(), env)
+}
+
+func pushFailure(ch chan<- error, err error) {
+	select {
+	case ch <- err:
+	default:
+	}
+}
+
+func ensureControllerDevice(ctx context.Context, c *client.Client, path string) (string, error) {
+	id, err := identity.LoadOrCreate(path)
+	if err != nil {
+		return "", err
+	}
+	publicKey, err := id.PublicBundle()
+	if err != nil {
+		return "", err
+	}
+	devices, err := c.ListDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, device := range devices {
+		if device.ID == id.DeviceID {
+			return device.ID, nil
+		}
+	}
+	device, err := c.CreateDevice(ctx, "DeskPeer Probe", runtime.GOOS, publicKey)
+	if err != nil {
+		return "", err
+	}
+	id.DeviceID = device.ID
+	if err := id.Save(path); err != nil {
+		return "", err
+	}
+	return device.ID, nil
+}
+
+func selectTarget(ctx context.Context, c *client.Client, controllerID, wanted string) (client.Device, error) {
+	devices, err := c.ListDevices(ctx)
+	if err != nil {
+		return client.Device{}, err
+	}
+	for _, device := range devices {
+		if device.ID == controllerID {
+			continue
+		}
+		if wanted == "" || device.ID == wanted || device.Name == wanted {
+			return device, nil
+		}
+	}
+	return client.Device{}, fmt.Errorf("target device %q not found", wanted)
+}
+
+func loadCredentials() (string, string, error) {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_CREDENTIALS_FILE")); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", "", fmt.Errorf("read credentials: %w", err)
+		}
+		values := map[string]string{}
+		for _, line := range strings.Split(string(data), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok {
+				values[strings.ToLower(strings.TrimSpace(key))] = strings.TrimSpace(value)
+			}
+		}
+		email, password := values["email"], values["password"]
+		if email == "" || password == "" {
+			return "", "", errors.New("credentials file must contain email and password")
+		}
+		return email, password, nil
+	}
+	email := strings.TrimSpace(os.Getenv("DESKPEER_EMAIL"))
+	password := os.Getenv("DESKPEER_PASSWORD")
+	if email == "" || password == "" {
+		return "", "", errors.New("DESKPEER_EMAIL/DESKPEER_PASSWORD or DESKPEER_CREDENTIALS_FILE required")
+	}
+	return email, password, nil
+}
+
+func defaultConfigPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "DeskPeer", "agent.json")
+}
+
+func defaultIdentityPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "probe-identity.json"
+	}
+	return filepath.Join(dir, "DeskPeer", "probe-identity.json")
+}

@@ -1,0 +1,294 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Client struct {
+	baseURL string
+	http    *http.Client
+
+	mu           sync.RWMutex
+	accessToken  string
+	refreshToken string
+}
+
+type User struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"created_at"`
+}
+
+type Device struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Platform   string `json:"platform"`
+	PublicKey  string `json:"public_key,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	LastSeenAt string `json:"last_seen_at,omitempty"`
+}
+
+type ICECredentials struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username"`
+	Credential string   `json:"credential"`
+	ExpiresAt  int64    `json:"expires_at"`
+}
+
+type HTTPError struct {
+	Status  int
+	Code    string
+	Message string
+}
+
+func (e *HTTPError) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("http %d: %s", e.Status, e.Message)
+	}
+	return fmt.Sprintf("http %d (%s): %s", e.Status, e.Code, e.Message)
+}
+
+func New(baseURL string) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.IdleConnTimeout = 15 * time.Second
+	transport.ResponseHeaderTimeout = 8 * time.Second
+	transport.MaxIdleConnsPerHost = 4
+	return &Client{
+		baseURL: strings.TrimRight(baseURL, "/"),
+		http:    &http.Client{Timeout: 20 * time.Second, Transport: transport},
+	}
+}
+
+func (c *Client) SetHTTPClient(httpClient *http.Client) {
+	if httpClient != nil {
+		c.http = httpClient
+	}
+}
+
+func (c *Client) BaseURL() string {
+	return c.baseURL
+}
+func (c *Client) AccessToken() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.accessToken
+}
+
+func (c *Client) Tokens() (string, string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.accessToken, c.refreshToken
+}
+
+func (c *Client) SetTokens(access, refresh string) {
+	c.mu.Lock()
+	c.accessToken = access
+	c.refreshToken = refresh
+	c.mu.Unlock()
+}
+
+func (c *Client) Login(ctx context.Context, email, password string) (User, error) {
+	var response struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		User         User   `json:"user"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+		"email": email, "password": password,
+	}, &response)
+	if err != nil {
+		return User{}, err
+	}
+	c.SetTokens(response.AccessToken, response.RefreshToken)
+	return response.User, nil
+}
+
+func (c *Client) Refresh(ctx context.Context) error {
+	_, refresh := c.Tokens()
+	if refresh == "" {
+		return errors.New("no refresh token")
+	}
+	var response struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		User         User   `json:"user"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/refresh", "", map[string]string{
+		"refresh_token": refresh,
+	}, &response); err != nil {
+		return err
+	}
+	c.SetTokens(response.AccessToken, response.RefreshToken)
+	return nil
+}
+
+func (c *Client) Logout(ctx context.Context) error {
+	_, refresh := c.Tokens()
+	if refresh == "" {
+		return nil
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/logout", "", map[string]string{
+		"refresh_token": refresh,
+	}, nil)
+	c.SetTokens("", "")
+	return err
+}
+
+func (c *Client) Me(ctx context.Context) (User, error) {
+	var user User
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/me", c.AccessToken(), nil, &user)
+	return user, err
+}
+
+func (c *Client) ListDevices(ctx context.Context) ([]Device, error) {
+	var response struct {
+		Devices []Device `json:"devices"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/devices", c.AccessToken(), nil, &response)
+	return response.Devices, err
+}
+
+func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey string) (Device, error) {
+	var device Device
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices", c.AccessToken(), map[string]string{
+		"name": name, "platform": platform, "public_key": publicKey,
+	}, &device)
+	return device, err
+}
+
+func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {
+	var creds ICECredentials
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/ice", c.AccessToken(), nil, &creds)
+	return creds, err
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path, token string, body any, out any) error {
+	var payload []byte
+	if body != nil {
+		var err error
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return err
+		}
+	}
+	attempts := 1
+	if method == http.MethodGet {
+		attempts = 2
+	}
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+		if err != nil {
+			return err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt+1 < attempts && ctx.Err() == nil {
+				c.http.CloseIdleConnections()
+				continue
+			}
+			return err
+		}
+		if resp.StatusCode >= 500 && resp.StatusCode <= 504 && attempt+1 < attempts && ctx.Err() == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+			_ = resp.Body.Close()
+			lastErr = &HTTPError{Status: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+			c.http.CloseIdleConnections()
+			continue
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return decodeHTTPError(resp)
+		}
+		if out == nil || resp.StatusCode == http.StatusNoContent {
+			return nil
+		}
+		return json.NewDecoder(resp.Body).Decode(out)
+	}
+	return lastErr
+}
+func decodeHTTPError(resp *http.Response) error {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &body) == nil && (body.Error.Code != "" || body.Error.Message != "") {
+		return &HTTPError{Status: resp.StatusCode, Code: body.Error.Code, Message: body.Error.Message}
+	}
+	return &HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
+}
+
+// OverrideTurnIP replaces the hostname of TURN UDP/TCP URLs with an explicit
+// IP for diagnostics on networks where DNS is intercepted. TURN-over-TLS
+// URLs are left unchanged because their certificate is bound to the hostname.
+func OverrideTurnIP(creds ICECredentials, ip string) ICECredentials {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return creds
+	}
+	out := creds
+	out.URLs = make([]string, 0, len(creds.URLs))
+	for _, raw := range creds.URLs {
+		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
+			out.URLs = append(out.URLs, raw)
+			continue
+		}
+		rest := strings.TrimPrefix(raw, "turn:")
+		hostPort := rest
+		query := ""
+		if index := strings.IndexByte(rest, '?'); index >= 0 {
+			hostPort = rest[:index]
+			query = rest[index:]
+		}
+		_, port, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			out.URLs = append(out.URLs, raw)
+			continue
+		}
+		out.URLs = append(out.URLs, "turn:"+net.JoinHostPort(ip, port)+query)
+	}
+	return out
+}
+func (c *Client) signalURL() (string, error) {
+	u, err := url.Parse(c.baseURL)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	default:
+		return "", fmt.Errorf("unsupported scheme %q", u.Scheme)
+	}
+	u.Path = "/ws"
+	u.RawQuery = ""
+	return u.String(), nil
+}

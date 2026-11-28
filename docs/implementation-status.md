@@ -1,0 +1,247 @@
+# 实现状态与验收记录
+
+更新时间：2026-11-28
+环境：Windows 11 客户端 + ONIE（Ubuntu 26.04，4 vCPU / 8 GiB，越南胡志明，公网 23.132.252.108）
+
+## 1. 结论
+
+Windows 核心会话闭环已打通并通过两条真实传输路径验收：
+
+- P2P：选中 `srflx ↔ host`。
+- 强制 TURN：双方均只收集 relay 候选，选中 `relay ↔ relay`。
+- 两条路径均验证了 2560×1440 画面、鼠标注入、剪贴板回写、840,000 字节文件、系统声音和麦克风。
+
+这证明控制面、coturn、信令、WebRTC、DataChannel 和 Windows 采集/输入链路不是只通过了单元测试，而是完成了实际转发与会话。
+
+## 2. 控制面与 coturn
+
+- `deskpeer-server.service`：active。
+- `coturn.service`：active。
+- 公网 `https://signal.syngnat.top:8443/healthz`：HTTP 200。
+- Cloudflare DNS：2026-11-28 用 `cf` CLI 复核，`signal`、`turn`、`stun` 均为 A 记录、指向 `23.132.252.108`、`proxied=false`。
+- 证书：Let's Encrypt，SAN 包含 `signal`、`turn`、`stun`，有效期至 2027-02-26；2026-11-28 `certbot renew --dry-run` 成功。
+- UFW：8443/tcp、3478/udp、3478/tcp、5349/tcp、50000-60000/udp 已放行。
+- `turnutils_uclient`：完成 relay allocation、channel bind，双方各发送/接收 300 字节，丢包 0。
+- 10 路 TURN 并发：5 个 `turnutils_uclient` 进程各 2 个 client，10 个 allocation 全部成功，每进程双向 6000 字节，丢包 0。
+- 通过公网向 3478/udp 和 relay 端口发送探针，ONIE 的 tcpdump 收到全部数据，确认 1:1 NAT 的 relay 端口段可达。
+
+### TURN 配额根因修复
+
+原先 `/ice` 对同一用户每次返回相同 TURN 用户名。Pion 在 offerer 上创建多个 relay allocation 后，answerer 再申请时收到：
+
+```text
+486 Allocation Quota Reached
+```
+
+修复方式是 TURN 用户名加入每次请求的 8 字节随机 nonce：
+
+```text
+<expiry>:<user_id>:<nonce>
+```
+
+coturn 的 `user-quota=4`、`total-quota=40` 保持不变；控制器和 Agent 各自获取独立用户名后，forced TURN 成功。回归测试已覆盖“两次 `/ice` 用户名必须不同”。
+
+### 无人值守验收
+
+2026-11-28 用真实测试账号、真实 ONIE 控制面和独立 Agent 进程完成：
+
+```text
+attended: accepted
+correct password: accepted
+wrong password: rejected (Unattended access is not enabled or the password is incorrect.)
+disabled: rejected (Unattended access is not enabled or the password is incorrect.)
+```
+
+- 密码只以 Argon2id 哈希保存在 Agent 本机；Unix 平台写入后设为 0600，Windows 依赖当前用户配置目录 ACL。
+- 控制端使用目标设备已注册的 X25519 公钥，以 HKDF-SHA256 + AES-GCM 加密密码。
+- 加密封装绑定 `<session_id>:<controller_device_id>:<target_device_id>`，不能跨会话重放。
+- Agent 只对通过认证的请求签发 30 秒、单次使用的 offer 授权；错误密码和关闭状态不会创建 PeerConnection。
+- 当前 Agent 进程内连续 5 次失败会阻止无人值守尝试 30 秒；重启后计数重置。
+
+### Attended 本地确认验收
+
+2026-11-28 用真实 ONIE 控制面、独立 Agent 和 `DESKPEER_AUTO_APPROVE_ATTENDED=1` 自动化开关完成：
+
+```text
+awaiting local approval
+session request approved mode=attended
+session accepted
+peer state=connected
+ice local=srflx remote=host
+screen frame 2560x1440 jpeg=130697 bytes
+```
+
+这验证了 attended 确认状态机、确认前 offer/ICE 暂存、确认后 accept/answer 和真实 WebRTC 画面链路。Windows `MessageBoxTimeoutW` 已用原生窗口消息自动点击 Yes/No，验证两种返回值和默认 No 按钮；Linux zenity、macOS osascript 的逐平台人工验收仍需补。
+
+## 3. P2P 验收
+
+结果摘要：
+
+```text
+ice local=srflx remote=host
+screen frame 2560x1440 jpeg=129816 bytes
+screen_frames=46 screen_bytes=5615748
+audio_packets=473 audio_bytes=919512
+mic_packets=10 mic_bytes=19440
+file transfer verified 840000 bytes
+input cursor moved (989,389) -> (341,191), restored
+clipboard text+PNG verified
+```
+
+通过项：
+
+- 浏览器外的 MyGo 会话窗口构建通过。
+- 屏幕通道使用 unordered DataChannel，并设 2 秒重传上限；relay 模式自动缩放到 1280×720、降低质量与帧率，避免大 JPEG 分片阻塞音频/控制。
+- 鼠标通过 SendInput 注入并恢复原位。
+- 剪贴板文本写入远端后被本机读取验证。
+- 文件经过分块、`.part`、SHA-256 和目录边界校验后落盘。
+- 系统声音和麦克风分别走独立 DataChannel。
+
+## 4. 强制 TURN 验收
+
+通过 `DESKPEER_FORCE_TURN=1` 强制双方 relay-only；本机 DNS 被代理 Fake-IP 污染时使用 `DESKPEER_TURN_IP=23.132.252.108` 做诊断覆盖。
+
+结果摘要：
+
+```text
+answer candidate lines 6
+ice local=relay remote=relay
+screen frame 2560x1440 jpeg=112817 bytes
+screen_frames=5 screen_bytes=561983
+audio_packets=273 audio_bytes=530712
+mic_packets=2 mic_bytes=3888
+file transfer verified 840000 bytes
+input cursor moved (989,389) -> (341,191), restored
+clipboard text+PNG verified
+```
+
+TURN 下画面帧率明显低于 P2P。文件传输期间 Agent 将画面降到 1 fps、质量降到 40，并限制 screen 缓冲，避免可靠画面帧饿死文件通道。
+
+### TURN 长会话与信令韧性（最终 Agent）
+
+2026-11-28 23:03:07 至 23:14:29，使用最终 Agent 完成 682.6 秒强制 TURN 会话，并在线重启了一次控制面：
+
+- ICE 选中 `relay ↔ relay`，TURN 用户名默认有效期改为 12 小时；旧的 10 分钟值会在第 10 分钟刷新 allocation 时收到 401，已修正。
+- 控制面 WebSocket 中断时，探针记录 `signal disconnected; keeping media session`，未结束已建立的媒体；Agent 约 4 秒后重连信令。
+- 最终结果：`screen_frames=33`、`screen_bytes=2832534`、`audio_packets=1080`、`audio_bytes=2099520`、`control=1`。
+- 12 次分钟采样全部 `Running`，Agent PID 35132 / SessionId 3 始终未变；Agent 内存 19.3–86.7 MB，探针 16.5–26.9 MB。
+- 结束时无人值守关闭、临时凭据与身份删除、探针设备删除，设备表恢复为 3 条。
+- relay 模式目标为 1280×720、约 2.5 fps；当前 ONIE 中继链路实测吞吐仍明显低于 P2P，33 帧/11.4 分钟，属于可用的低带宽兜底而非高清串流。
+
+## 5. 音频底层验收
+
+本机 WASAPI 混音格式为 48 kHz、双声道、32 位 IEEE float。转换到 PCM16 后：
+
+- 系统回环：193 包，370,560 字节，峰值 32,761。
+- 麦克风：139 包，266,880 字节，峰值 1,214。
+- WinMM 播放器：无错误。
+- 独立 WASAPI 探针与应用内 DataChannel 验收均通过。
+
+当前使用 PCM16 over DataChannel，不依赖 libopus DLL。Opus/RTP、AEC/NS/AGC 属于后续目标。
+
+## 6. 构建与测试
+
+已通过：
+
+```text
+go test ./...
+go vet ./...
+DESKPEER_INPUT_E2E=1 go test -count=1 -run TestWindowsInputInjectionE2E -v ./internal/input
+DESKPEER_CAPTURE_E2E=1 go test -count=1 -run TestCaptureCurrentMonitorE2E -v ./internal/capture
+DESKPEER_CONSENT_E2E=1 go test -count=1 -run TestWindowsConsentDialogClick -v ./internal/consent
+go build ./cmd/deskpeer-agent
+go tool mygo build
+CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/deskpeer-agent
+CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./cmd/deskpeer-agent
+CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/deskpeer-server
+```
+
+Windows 自启注册表闭环已实测：`deskpeer-agent autostart install --config <tmp>` → `status` 返回带引号的启动命令 → `uninstall` → `status` 返回未安装。测试值已清理。
+
+Windows 服务预检已实测：`deskpeer-service check --agent <exe> --config <tmp>` 输出 `check OK` 和最终 Agent 命令；`deploy/agent/verify-service.ps1 -CheckOnly` 也已通过。Agent `log_file` 已用不可达控制面做端到端验证，日志写入 `starting agent` 和 `login failed`。
+
+macOS 真机后端必须在 macOS + CGO 环境构建；本 Windows 环境只验证了 `CGO_ENABLED=0` 的构建骨架，不能视为 macOS 真机通过。
+
+Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`、`capture` 测试二进制复制到 ONIE（Ubuntu 26.04）执行，全部通过；其中 `TestCaptureWaylandUsesGrim`、Wayland 显示器回退和跨屏坐标映射测试通过。`capture` 的真实桌面 E2E 因服务器无图形会话按预期跳过。
+
+当前产物：
+
+- `build/windows-amd64/DeskPeer.exe`
+- `build/windows-amd64/deskpeer-setup-0.0.1-amd64.exe`
+- `build/windows-amd64/deskpeer-0.0.1-windows-amd64.tar.gz`（签名更新归档）
+- `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
+- `dist/deskpeer-agent-0.0.1-windows-amd64.zip`（Agent/服务/探针/示例）
+- `dist/deskpeer-server-0.0.1-linux-amd64.zip`（控制面与 ONIE 文件）
+- `dist/deskpeer-agent-windows-amd64.exe`
+- `dist/deskpeer-agent-linux-amd64`
+- `dist/deskpeer-agent-darwin-amd64`
+- `dist/deskpeer-agent-darwin-arm64`
+- `dist/deskpeer-service-windows-amd64.exe`
+- `dist/deskpeer-server-linux-amd64`
+
+### Windows 服务助手验收
+
+2026-11-28 20:55 管理员安装验证：
+
+- `DeskPeerService`：Running、Automatic、LocalSystem。
+- 服务命令行：`"C:\Program Files\DeskPeer\deskpeer-service.exe" run --agent "C:\Program Files\DeskPeer\deskpeer-agent.exe" --config C:\Users\yangguofeng\AppData\Roaming\DeskPeer\agent.json`。
+- Agent：`C:\Program Files\DeskPeer\deskpeer-agent.exe`，PID 14652，SessionId 3；`query session` 显示 console session 3 Active。
+- Agent 日志：`signed in`、`device ready`、`agent online`。
+- 杀 Agent：新 PID 32808，SessionId 3；服务日志记录 `agent exited; restarting`。
+- 停止/启动服务：Agent 被结束并重新拉起，PID 14652，SessionId 3。
+- HKCU Run `DeskPeer Agent` 已清空。
+- 未覆盖：登录界面、锁屏、UAC 安全桌面；开机后无用户登录时不会启动 Agent。
+
+## 7. 能力矩阵
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| 账号/设备 | 已实现并实测 | 登录、设备注册、会话目标设备 |
+| 无人值守 | 已实现并实测 | 正确密码接受；错误密码/关闭状态拒绝；真实 ONIE 控制面 |
+| P2P 优先 | 已实现并实测 | `srflx ↔ host` |
+| TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
+| 屏幕 | 已实现并实测 | P2P 2560×1440 JPEG；relay 自动 1280×720、低帧率、2 秒上限重传 |
+| 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
+| 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
+| Attended 确认 | 状态机已自动 E2E；Windows 弹窗已自动点击 Yes/No | 自动批准下真实 P2P 画面通过；Windows MessageBox 两种返回值通过；默认拒绝、30 秒超时；offer/ICE 在同意前暂存 |
+| 系统声音 | 已实现并实测 | WASAPI 回环 + DataChannel + PCM16 |
+| 麦克风 | 已实现并实测 | 独立通道默认关闭、控制消息开启 |
+| 剪贴板 | 已实现并实测 | 文本和 PNG 均通过双向回写验证 |
+| 文件传输 | 已实现并实测 | 840 KB、SHA-256 |
+| 多显示器 | 协议/列表/切换和跨显示器输入映射已实现，映射单测通过；Agent 已设 Per-Monitor V2 | 测试机仅 1 块物理屏，双屏/DPI 矩阵待真机复核 |
+| macOS 后端 | 代码已实现，待 Mac 编译/真机 | ScreenCaptureKit/CGEvent/AVFoundation；需 CGO 和系统权限 |
+| Linux 后端 | 代码已实现，待真机 | X11 XTEST、Wayland ydotool、Wayland grim/gnome-screenshot/spectacle 截图回退、显式多屏几何、wl-clipboard/xclip、parec/paplay |
+| 断线重连 | 已实现并实测 | Agent EOF 后自动重连、刷新/重新登录；控制面重启不会结束已建立媒体 |
+| 登录自启 | Windows HKCU Run 已实测；Linux systemd unit 和 macOS LaunchAgent 内容/交叉构建通过，真实登录待真机 | `deskpeer-agent autostart install`；Windows 写 HKCU Run，Linux 写 systemd user unit，macOS 写 LaunchAgent |
+| Windows 服务助手 | 已管理员安装并实测 | `DeskPeerService` Automatic/LocalSystem；Agent SessionId=3 与控制台一致；杀进程自动重启；停启服务通过 |
+| 应用内更新 | 已实现，v0.0.1 发布验收中 | MyGo 原生 Updater；GitHub Syngnat/deskpeer Releases；Ed25519 清单签名已本地校验 |
+
+## 8. 尚未完成
+
+- 会话窗口逐按钮人工回归仍未完成；控制端启动和登录页渲染已冒烟通过（`build/windows-amd64/DeskPeer.exe`，窗口标题 DeskPeer，显示 `signal.syngnat.top:8443`）。
+- 中文/日文等 IME 组字、死键和复杂组合键矩阵。
+- 双物理显示器下的切换和 DPI/缩放矩阵；Agent 已显式设置 Per-Monitor V2，单屏采集/输入 E2E 通过，双屏硬件矩阵待复核。
+- Windows 服务助手已管理员安装并实测：`DeskPeerService` Running/Automatic/LocalSystem，Agent SessionId=3 与控制台会话一致，Agent 重启和服务停启通过；UAC 安全桌面输入和未登录桌面仍未实现。登录后 HKCU Run 自启已实现但验收时已移除以避免双开。
+- Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
+- H.264/VP9 硬件编码、FFmpeg 解码、Opus RTP、AEC/NS/AGC。
+- Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
+- Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
+- 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。
+
+## 9. 运维注意
+
+- Cloudflare 只为 `syngnat.top` DNS-01 签发提供 DNS Edit Token，需在 2027-11-28 前轮换。
+- TURN relay 会消耗 ONIE 月流量，部署侧必须以 P2P 成功率作为主要指标。
+- TURN 的 `turns:` 仍依赖域名证书，不能用 `DESKPEER_TURN_IP` 替换为 IP。
+
+## 10. 发布与在线更新
+
+- GitHub：`https://github.com/Syngnat/deskpeer`
+- 初始版本：`0.0.1`；下一版按补丁号递增为 `0.0.2`、`0.0.3`。
+- Windows 安装器：`deskpeer-setup-0.0.1-amd64.exe`。
+- Agent 包：`deskpeer-agent-0.0.1-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
+- 控制面包：`deskpeer-server-0.0.1-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
+- 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
+- 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
+- 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
+- 后续发布流程见 [发布与在线更新](release.md)。

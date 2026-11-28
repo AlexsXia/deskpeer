@@ -1,0 +1,70 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+
+	"github.com/coder/websocket"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+type SignalConn struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (c *Client) DialSignal(ctx context.Context) (*SignalConn, error) {
+	wsURL, err := c.signalURL()
+	if err != nil {
+		return nil, err
+	}
+	token := c.AccessToken()
+	if token == "" {
+		return nil, &HTTPError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "missing access token"}
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + token}},
+		Subprotocols: []string{"deskpeer.v1"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &SignalConn{conn: conn}, nil
+}
+
+func (s *SignalConn) Send(ctx context.Context, env protocol.Envelope) error {
+	data, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (s *SignalConn) Receive(ctx context.Context) (protocol.Envelope, error) {
+	for {
+		messageType, data, err := s.conn.Read(ctx)
+		if err != nil {
+			return protocol.Envelope{}, err
+		}
+		if messageType != websocket.MessageText {
+			continue
+		}
+		var env protocol.Envelope
+		if err := json.Unmarshal(data, &env); err != nil {
+			return protocol.Envelope{}, err
+		}
+		if err := env.Validate(); err != nil {
+			return protocol.Envelope{}, err
+		}
+		return env, nil
+	}
+}
+
+func (s *SignalConn) Close() error {
+	return s.conn.Close(websocket.StatusNormalClosure, "bye")
+}

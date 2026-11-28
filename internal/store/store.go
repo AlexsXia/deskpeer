@@ -1,0 +1,316 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/auth"
+
+	_ "modernc.org/sqlite"
+)
+
+const (
+	TokenAccess  = "access"
+	TokenRefresh = "refresh"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+)
+
+type Store struct {
+	db *sql.DB
+}
+
+type User struct {
+	ID           string
+	Email        string
+	PasswordHash string
+	Role         string
+	CreatedAt    time.Time
+	DisabledAt   *time.Time
+}
+
+type Device struct {
+	ID         string
+	UserID     string
+	Name       string
+	Platform   string
+	PublicKey  string
+	CreatedAt  time.Time
+	LastSeenAt *time.Time
+}
+
+func Open(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("database path is required")
+	}
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, fmt.Errorf("create database directory: %w", err)
+		}
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+
+	store := &Store{db: db}
+	if err := store.initialize(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) initialize(ctx context.Context) error {
+	statements := []string{
+		`PRAGMA foreign_keys = ON`,
+		`PRAGMA busy_timeout = 5000`,
+		`CREATE TABLE IF NOT EXISTS users (
+			id TEXT PRIMARY KEY,
+			email TEXT NOT NULL UNIQUE,
+			password_hash TEXT NOT NULL,
+			role TEXT NOT NULL DEFAULT 'user',
+			created_at INTEGER NOT NULL,
+			disabled_at INTEGER
+		)`,
+		`CREATE TABLE IF NOT EXISTS auth_tokens (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			kind TEXT NOT NULL,
+			token_hash TEXT NOT NULL UNIQUE,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL,
+			revoked_at INTEGER
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_tokens_lookup ON auth_tokens(kind, token_hash, expires_at)`,
+		`CREATE TABLE IF NOT EXISTS devices (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL,
+			public_key TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			last_seen_at INTEGER
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS sessions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			controller_device_id TEXT NOT NULL,
+			target_device_id TEXT NOT NULL,
+			mode TEXT NOT NULL,
+			state TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			ended_at INTEGER,
+			relayed_bytes INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, created_at)`,
+		`CREATE TABLE IF NOT EXISTS audit_events (
+			id TEXT PRIMARY KEY,
+			user_id TEXT,
+			device_id TEXT,
+			kind TEXT NOT NULL,
+			ip TEXT NOT NULL DEFAULT '',
+			metadata TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events(user_id, created_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := s.db.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("initialize database: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) CreateUser(ctx context.Context, email, passwordHash, role string) (User, error) {
+	email = normalizeEmail(email)
+	if email == "" || passwordHash == "" {
+		return User{}, errors.New("email and password hash are required")
+	}
+	if role == "" {
+		role = "user"
+	}
+	now := time.Now().UTC()
+	user := User{ID: newID(), Email: email, PasswordHash: passwordHash, Role: role, CreatedAt: now}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO users(id,email,password_hash,role,created_at) VALUES(?,?,?,?,?)`,
+		user.ID, user.Email, user.PasswordHash, user.Role, now.Unix())
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return User{}, ErrConflict
+		}
+		return User{}, fmt.Errorf("create user: %w", err)
+	}
+	return user, nil
+}
+
+func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,email,password_hash,role,created_at,disabled_at FROM users WHERE email = ?`, normalizeEmail(email))
+	return scanUser(row)
+}
+
+func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,email,password_hash,role,created_at,disabled_at FROM users WHERE id = ?`, id)
+	return scanUser(row)
+}
+
+func (s *Store) CreateAuthToken(ctx context.Context, userID, kind string, ttl time.Duration) (string, User, error) {
+	token, err := auth.NewOpaqueToken()
+	if err != nil {
+		return "", User{}, err
+	}
+	user, err := s.GetUserByID(ctx, userID)
+	if err != nil {
+		return "", User{}, err
+	}
+	now := time.Now().UTC()
+	_, err = s.db.ExecContext(ctx, `INSERT INTO auth_tokens(id,user_id,kind,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		newID(), userID, kind, auth.HashToken(token), now.Unix(), now.Add(ttl).Unix())
+	if err != nil {
+		return "", User{}, fmt.Errorf("create auth token: %w", err)
+	}
+	return token, user, nil
+}
+
+func (s *Store) LookupAuthToken(ctx context.Context, token, kind string) (User, error) {
+	if token == "" {
+		return User{}, ErrNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT u.id,u.email,u.password_hash,u.role,u.created_at,u.disabled_at
+		FROM auth_tokens t JOIN users u ON u.id = t.user_id
+		WHERE t.kind = ? AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > ? AND u.disabled_at IS NULL`,
+		kind, auth.HashToken(token), time.Now().UTC().Unix())
+	return scanUser(row)
+}
+
+func (s *Store) RevokeAuthToken(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE auth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`,
+		time.Now().UTC().Unix(), auth.HashToken(token))
+	return err
+}
+
+func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, publicKey string) (Device, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return Device{}, errors.New("device name is required")
+	}
+	now := time.Now().UTC()
+	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, CreatedAt: now}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,created_at) VALUES(?,?,?,?,?,?)`,
+		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, now.Unix())
+	if err != nil {
+		return Device{}, fmt.Errorf("create device: %w", err)
+	}
+	return device, nil
+}
+
+func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,name,platform,public_key,created_at,last_seen_at
+		FROM devices WHERE user_id = ? ORDER BY created_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var devices []Device
+	for rows.Next() {
+		device, err := scanDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		devices = append(devices, device)
+	}
+	return devices, rows.Err()
+}
+
+func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id,user_id,name,platform,public_key,created_at,last_seen_at FROM devices WHERE id = ?`, id)
+	device, err := scanDevice(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Device{}, ErrNotFound
+		}
+		return Device{}, err
+	}
+	return device, nil
+}
+
+func (s *Store) TouchDevice(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE devices SET last_seen_at = ? WHERE id = ?`, time.Now().UTC().Unix(), id)
+	return err
+}
+
+func (s *Store) AddAudit(ctx context.Context, userID, deviceID, kind, ip, metadata string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events(id,user_id,device_id,kind,ip,metadata,created_at) VALUES(?,?,?,?,?,?,?)`,
+		newID(), userID, deviceID, kind, ip, metadata, time.Now().UTC().Unix())
+	return err
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanUser(row scanner) (User, error) {
+	var user User
+	var createdAt int64
+	var disabledAt sql.NullInt64
+	if err := row.Scan(&user.ID, &user.Email, &user.PasswordHash, &user.Role, &createdAt, &disabledAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, ErrNotFound
+		}
+		return User{}, err
+	}
+	user.CreatedAt = time.Unix(createdAt, 0).UTC()
+	if disabledAt.Valid {
+		t := time.Unix(disabledAt.Int64, 0).UTC()
+		user.DisabledAt = &t
+	}
+	return user, nil
+}
+
+func scanDevice(row scanner) (Device, error) {
+	var device Device
+	var createdAt int64
+	var lastSeenAt sql.NullInt64
+	if err := row.Scan(&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &createdAt, &lastSeenAt); err != nil {
+		return Device{}, err
+	}
+	device.CreatedAt = time.Unix(createdAt, 0).UTC()
+	if lastSeenAt.Valid {
+		t := time.Unix(lastSeenAt.Int64, 0).UTC()
+		device.LastSeenAt = &t
+	}
+	return device, nil
+}
+
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
+func newID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b[:])
+}

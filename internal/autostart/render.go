@@ -1,0 +1,63 @@
+package autostart
+
+import (
+	"fmt"
+	"html"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	SystemdUnitName = "deskpeer-agent.service"
+	LaunchdLabel    = "top.syngnat.deskpeer.agent"
+)
+
+func RenderSystemdUnit(executable, configPath string) (string, error) {
+	command, err := BuildCommand(executable, configPath)
+	if err != nil {
+		return "", err
+	}
+	command = strings.ReplaceAll(command, "%", "%%")
+	return fmt.Sprintf(`[Unit]
+Description=DeskPeer Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+`, command), nil
+}
+
+func RenderLaunchdPlist(executable, configPath, logDir string) (string, error) {
+	args, err := CommandArgs(executable, configPath)
+	if err != nil {
+		return "", err
+	}
+	outPath := html.EscapeString(filepath.Join(logDir, "agent.out.log"))
+	errPath := html.EscapeString(filepath.Join(logDir, "agent.err.log"))
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>%s</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>%s</string>
+    <string>--config</string>
+    <string>%s</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>%s</string>
+  <key>StandardErrorPath</key><string>%s</string>
+</dict>
+</plist>
+`, LaunchdLabel, html.EscapeString(args[0]), html.EscapeString(args[2]), outPath, errPath), nil
+}
