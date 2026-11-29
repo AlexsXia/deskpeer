@@ -369,11 +369,11 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.7`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.7`。
-- Windows 安装器：`deskpeer-setup-0.0.7-amd64.exe`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.8`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.8`。
+- Windows 安装器：`deskpeer-setup-0.0.8-amd64.exe`。
 - 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
-- `updates.deltas` 为 `0`，0.0.7 不发布 delta；旧客户端直接下载完整签名归档。
+- `updates.deltas` 为 `0`，本版不发布 delta；旧客户端直接下载完整签名归档。
 - 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。
@@ -386,4 +386,5 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-29：`0.0.3` 已上传 10 个发布资产并发布为 latest；`0.0.2` 到 `0.0.3` 的应用内安装升级尚未执行。
 - 2026-11-29：`0.0.6` 已上传 5 个发布资产并发布为 latest；tag `v0.0.6` 指向版本提交 `128a1c7`，安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端摘要与本地构建一致，更新清单无 delta 且包含签名。`0.0.5` 到 `0.0.6` 的应用内安装升级和新安装器全新安装尚未执行。
 - 2026-11-29：`0.0.7` 已上传 5 个发布资产并发布为 latest；tag `v0.0.7` 指向版本提交 `feb3fcd`。安装器 63,588,044 字节、完整更新归档 86,662,406 字节、更新清单 1,750 字节。5 个公开下载链接均返回 HTTP 200，远端 `update-windows-amd64.json` 与 `SHA256SUMS` 和本地逐字节一致；更新归档 Ed25519 签名验证为有效，归档内包含 `DeskPeer.exe`、Agent 和 `ffmpeg/`。`0.0.6` 到 `0.0.7` 的应用内安装升级仍待执行。
+- 2026-11-29：`0.0.8` 已上传 5 个发布资产并发布为 latest；tag `v0.0.8` 指向版本提交 `227e446`。安装器 63,650,809 字节、完整更新归档 86,753,694 字节、更新清单 2,032 字节。5 个公开下载链接均返回 HTTP 200，GitHub Release 资产摘要与本地构建一致；完整更新归档 Ed25519 签名验证为有效。`0.0.7` 到 `0.0.8` 的应用内安装升级和双机文件粘贴/1080p60 媒体验收仍待执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
