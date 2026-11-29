@@ -318,7 +318,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 后续发布流程见 [发布与在线更新](release.md)。
 - 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
 - 2026-11-29：`0.0.4` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端 `SHA256SUMS` 与本地构建一致，更新清单无 delta 且包含签名。`0.0.3` 到 `0.0.4` 的应用内安装升级尚未执行。
-- 2026-11-29：`0.0.5` 发布候选包含无账号远控码分享、匿名 `/ws/share`、开发版后缀和 Agent 启动错误日志；待本次签名 Release 完成后补录资产校验结果。
+- 2026-11-29：`0.0.5` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端摘要与本地构建一致，更新清单无 delta 且包含签名。`0.0.4` 到 `0.0.5` 的应用内安装升级尚未执行。
 - 2026-11-29：ONIE 已替换为支持 `role` 字段和匿名分享路由的新控制面，旧二进制备份在 `/usr/local/bin/deskpeer-server.prev`；`/healthz` 正常，`/api/v1/share/register` 路由已存在。
 - 2026-11-29：`0.0.3` 已上传 10 个发布资产并发布为 latest；`0.0.2` 到 `0.0.3` 的应用内安装升级尚未执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
