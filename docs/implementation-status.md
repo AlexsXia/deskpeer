@@ -226,21 +226,17 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 当前产物：
 
 - `build/windows-amd64/DeskPeer.exe`
-- `build/windows-amd64/deskpeer-setup-0.0.3-amd64.exe`
-- `build/windows-amd64/deskpeer-0.0.3-windows-amd64.tar.gz`（签名更新归档）
-- `build/windows-amd64/deskpeer-0.0.2-to-0.0.3-windows-amd64.delta`（签名差分更新）
-- `build/windows-amd64/deskpeer-0.0.1-to-0.0.3-windows-amd64.delta`（签名差分更新）
+- `build/windows-amd64/deskpeer-setup-0.0.4-amd64.exe`
+- `build/windows-amd64/deskpeer-0.0.4-windows-amd64.tar.gz`（签名完整更新归档）
 - `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
+- `build/windows-amd64/install.ps1`（脚本安装）
 - `build/SHA256SUMS`（Windows 发布资产校验和）
-- `dist/deskpeer-agent-0.0.3-windows-amd64.zip`（Agent/服务/探针/示例）
-- `dist/deskpeer-server-0.0.3-linux-amd64.zip`（控制面与 ONIE 文件）
-- `dist/deskpeer-0.0.3-CHECKSUMS.txt`（全部发布资产校验和）
-- `dist/deskpeer-agent-windows-amd64.exe`
+- `dist/deskpeer-agent-windows-amd64.exe`（独立 Agent/服务/诊断场景）
 - `dist/deskpeer-agent-linux-amd64`
 - `dist/deskpeer-agent-darwin-amd64`
 - `dist/deskpeer-agent-darwin-arm64`
 - `dist/deskpeer-service-windows-amd64.exe`
-- `dist/deskpeer-server-linux-amd64`
+- `dist/deskpeer-server-linux-amd64`（控制面独立构建产物）
 
 ### Windows 服务助手验收
 
@@ -302,16 +298,17 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.3`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.3`；下一版按补丁号递增为 `0.0.4`。
-- Windows 安装器：`deskpeer-setup-0.0.3-amd64.exe`。
-- Agent 包：`deskpeer-agent-0.0.3-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
-- 控制面包：`deskpeer-server-0.0.3-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
-- 更新资产：完整归档、`0.0.1` 到 `0.0.3` 与 `0.0.2` 到 `0.0.3` 的 delta、`update-windows-amd64.json`、`SHA256SUMS` 和 `deskpeer-0.0.3-CHECKSUMS.txt`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.4`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.4`；下一版按补丁号递增为 `0.0.5`。
+- Windows 安装器：`deskpeer-setup-0.0.4-amd64.exe`。
+- 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
+- `updates.deltas` 为 `0`，0.0.4 不发布 delta；旧客户端直接下载完整签名归档。
+- 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
-- 更新归档和 delta 的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
+- 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
 - 后续发布流程见 [发布与在线更新](release.md)。
 - 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
+- 2026-11-29：`0.0.4` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端 `SHA256SUMS` 与本地构建一致，更新清单无 delta 且包含签名。`0.0.3` 到 `0.0.4` 的应用内安装升级尚未执行。
 - 2026-11-29：`0.0.3` 已上传 10 个发布资产并发布为 latest；`0.0.2` 到 `0.0.3` 的应用内安装升级尚未执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
