@@ -130,15 +130,32 @@ func main() {
 		os.Exit(2)
 	}
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+		writeAgentExitError(err)
 		os.Exit(1)
 	}
+}
+
+func writeAgentExitError(err error) {
+	fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+	path := strings.TrimSpace(os.Getenv("DESKPEER_LOG_FILE"))
+	if path == "" {
+		return
+	}
+	file, openErr := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if openErr != nil {
+		return
+	}
+	defer file.Close()
+	fmt.Fprintf(file, "time=%s level=ERROR msg=\"agent exited\" err=%q\n", time.Now().Format(time.RFC3339), err)
 }
 
 func run() error {
 	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
 	if baseURL == "" {
 		baseURL = defaultServerURL
+	}
+	if envFlag("DESKPEER_SHARE_ONLY") {
+		return runShareOnly(baseURL)
 	}
 	email, password, credentialErr := loadCredentials()
 	var sessionToken string
@@ -224,7 +241,12 @@ func run() error {
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
-	go a.runGuestCodeLoop(guestCtx, deviceID, ensureAuth)
+	go a.runGuestCodeLoop(guestCtx, deviceID, func(ctx context.Context) (client.GuestCode, error) {
+		if err := ensureAuth(ctx); err != nil {
+			return client.GuestCode{}, err
+		}
+		return a.client.CreateGuestCode(ctx, deviceID)
+	})
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()

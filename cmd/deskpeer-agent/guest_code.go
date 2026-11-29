@@ -5,24 +5,16 @@ import (
 	"runtime"
 	"time"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/guestcode"
 )
 
 const guestCodeRefreshInterval = 8 * time.Minute
 
-func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, authenticate func(context.Context) error) {
+func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create func(context.Context) (client.GuestCode, error)) {
 	refresh := func() {
-		authCtx, authCancel := context.WithTimeout(ctx, 20*time.Second)
-		err := authenticate(authCtx)
-		authCancel()
-		if err != nil {
-			if ctx.Err() == nil {
-				a.log.Warn("refresh agent auth for guest code", "err", err)
-			}
-			return
-		}
 		codeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		result, err := a.client.CreateGuestCode(codeCtx, deviceID)
+		result, err := create(codeCtx)
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {

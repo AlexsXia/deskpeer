@@ -24,6 +24,7 @@ type Client struct {
 	accessToken  string
 	refreshToken string
 	guestSignal  bool
+	shareSignal  bool
 }
 
 type User struct {
@@ -105,7 +106,25 @@ func (c *Client) SetTokens(access, refresh string) {
 func (c *Client) SetGuestSignal(guest bool) {
 	c.mu.Lock()
 	c.guestSignal = guest
+	if guest {
+		c.shareSignal = false
+	}
 	c.mu.Unlock()
+}
+
+func (c *Client) SetShareSignal(share bool) {
+	c.mu.Lock()
+	c.shareSignal = share
+	if share {
+		c.guestSignal = false
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) ShareSignal() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.shareSignal
 }
 
 func (c *Client) GuestSignal() bool {
@@ -207,7 +226,9 @@ func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey, ro
 
 func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {
 	path := "/api/v1/ice"
-	if c.GuestSignal() {
+	if c.ShareSignal() {
+		path = "/api/v1/share/ice"
+	} else if c.GuestSignal() {
 		path = "/api/v1/guest/ice"
 	}
 	var creds ICECredentials
@@ -233,6 +254,27 @@ func (c *Client) CreateGuestCode(ctx context.Context, deviceID string) (GuestCod
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/guest/codes", c.AccessToken(), map[string]string{
 		"device_id": deviceID,
 	}, &result)
+	return result, err
+}
+
+type ShareRegistration struct {
+	DeviceID  string `json:"device_id"`
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expires_at"`
+	Target    Device `json:"target"`
+}
+
+func (c *Client) RegisterShare(ctx context.Context, name, platform, publicKey string) (ShareRegistration, error) {
+	var result ShareRegistration
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share/register", "", map[string]string{
+		"name": name, "platform": platform, "public_key": publicKey,
+	}, &result)
+	return result, err
+}
+
+func (c *Client) CreateShareCode(ctx context.Context) (GuestCode, error) {
+	var result GuestCode
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/share/codes", c.AccessToken(), nil, &result)
 	return result, err
 }
 
@@ -364,7 +406,9 @@ func (c *Client) signalURL() (string, error) {
 		return "", fmt.Errorf("unsupported scheme %q", u.Scheme)
 	}
 	u.Path = "/ws"
-	if c.GuestSignal() {
+	if c.ShareSignal() {
+		u.Path = "/ws/share"
+	} else if c.GuestSignal() {
 		u.Path = "/ws/guest"
 	}
 	u.RawQuery = ""

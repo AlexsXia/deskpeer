@@ -218,17 +218,19 @@ func TestLocalDeviceSelectionAndTimestamp(t *testing.T) {
 }
 
 func TestRenderUIViews(t *testing.T) {
-	origLocale, origChosen, origSet, origVersion := appLocale, appChosenLocale, appSetLocale, appVersion
+	origLocale, origChosen, origSet, origVersion, origIsDev := appLocale, appChosenLocale, appSetLocale, appVersion, appIsDev
 	t.Cleanup(func() {
 		appLocale = origLocale
 		appChosenLocale = origChosen
 		appSetLocale = origSet
 		appVersion = origVersion
+		appIsDev = origIsDev
 	})
 	appLocale = func() string { return "zh-Hans" }
 	appChosenLocale = func() string { return "zh-Hans" }
 	appSetLocale = func(string) {}
 	appVersion = func() string { return "0.0.2" }
+	appIsDev = func() bool { return false }
 
 	outDir := os.Getenv("DESKPEER_UI_PREVIEW_DIR")
 

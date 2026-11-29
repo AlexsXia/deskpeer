@@ -318,6 +318,7 @@ var (
 	appChosenLocale = func() string { return mygo.App.ChosenLocale() }
 	appSetLocale    = func(tag string) { mygo.App.SetLocale(tag) }
 	appVersion      = func() string { return mygo.App.Version() }
+	appIsDev        = mygo.IsDev
 )
 
 func tr(text string) string {

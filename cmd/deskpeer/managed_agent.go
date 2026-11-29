@@ -120,17 +120,21 @@ func managedAgentExecutable() (string, error) {
 	return "", errors.New("deskpeer-agent.exe is missing from the DeskPeer client package")
 }
 
-func (a *app) newManagedAgentCommand(executable string) *exec.Cmd {
+func (a *app) newManagedAgentCommand(executable string, shareOnly bool) *exec.Cmd {
 	cmd := exec.Command(executable)
-	cmd.Env = append(os.Environ(),
-		"DESKPEER_URL="+a.client.BaseURL(),
-		"DESKPEER_SESSION_PATH="+sessionstore.DefaultPath(),
-		"DESKPEER_IDENTITY_PATH="+managedAgentIdentityPath(),
-		"DESKPEER_GUEST_CODE_PATH="+managedAgentGuestCodePath(),
-		"DESKPEER_LOG_FILE="+managedAgentLogPath(),
-		"DESKPEER_DEVICE_NAME="+managedTargetDeviceName(),
-		"DESKPEER_PARENT_PID="+strconv.Itoa(os.Getpid()),
-	)
+	env := []string{
+		"DESKPEER_URL=" + a.client.BaseURL(),
+		"DESKPEER_SESSION_PATH=" + sessionstore.DefaultPath(),
+		"DESKPEER_IDENTITY_PATH=" + managedAgentIdentityPath(),
+		"DESKPEER_GUEST_CODE_PATH=" + managedAgentGuestCodePath(),
+		"DESKPEER_LOG_FILE=" + managedAgentLogPath(),
+		"DESKPEER_DEVICE_NAME=" + managedTargetDeviceName(),
+		"DESKPEER_PARENT_PID=" + strconv.Itoa(os.Getpid()),
+	}
+	if shareOnly {
+		env = append(env, "DESKPEER_SHARE_ONLY=1")
+	}
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	configureManagedAgentProcess(cmd)
@@ -138,7 +142,7 @@ func (a *app) newManagedAgentCommand(executable string) *exec.Cmd {
 }
 
 func (a *app) startManagedAgent() {
-	if a.user.ID == "" || a.guestMode {
+	if a.guestMode {
 		return
 	}
 	executable, err := managedAgentExecutable()
@@ -149,7 +153,8 @@ func (a *app) startManagedAgent() {
 		log.Printf("start managed agent: %v", err)
 		return
 	}
-	cmd := a.newManagedAgentCommand(executable)
+	shareOnly := a.user.ID == ""
+	cmd := a.newManagedAgentCommand(executable, shareOnly)
 
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {
@@ -174,7 +179,9 @@ func (a *app) startManagedAgent() {
 	}
 	log.Printf("managed agent started: %s", executable)
 	go a.waitManagedAgent(cmd)
-	go a.watchManagedAgentIdentity()
+	if !shareOnly {
+		go a.watchManagedAgentIdentity()
+	}
 }
 
 func (a *app) waitManagedAgent(cmd *exec.Cmd) {

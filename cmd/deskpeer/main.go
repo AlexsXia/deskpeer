@@ -130,6 +130,7 @@ func main() {
 		})
 		app.win.OnClose(app.handleWindowClose)
 		go app.watchGuestShare()
+		app.startManagedAgent()
 		app.restoreSession()
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -347,6 +348,7 @@ func (a *app) signOut() {
 	a.settingsErr = ""
 	a.err = ""
 	a.status = "Not signed in"
+	a.startManagedAgent()
 }
 
 func (a *app) selectedDevice() (client.Device, bool) {
@@ -490,6 +492,9 @@ func currentVersion() string {
 	version := strings.TrimSpace(appVersion())
 	if version == "" {
 		return "dev"
+	}
+	if appIsDev() && !strings.HasSuffix(strings.ToLower(version), "-dev") {
+		return version + "-dev"
 	}
 	return version
 }

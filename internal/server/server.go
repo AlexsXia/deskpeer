@@ -17,14 +17,16 @@ import (
 type userContextKey struct{}
 
 type Server struct {
-	cfg              config.Config
-	store            *store.Store
-	log              *slog.Logger
-	hub              *hub
-	loginLimiter     *attemptLimiter
-	registerLimiter  *attemptLimiter
-	guests           *guestRegistry
-	guestJoinLimiter *attemptLimiter
+	cfg                  config.Config
+	store                *store.Store
+	log                  *slog.Logger
+	hub                  *hub
+	loginLimiter         *attemptLimiter
+	registerLimiter      *attemptLimiter
+	guests               *guestRegistry
+	guestJoinLimiter     *attemptLimiter
+	shares               *shareRegistry
+	shareRegisterLimiter *attemptLimiter
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -32,14 +34,16 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	return &Server{
-		cfg:              cfg,
-		store:            st,
-		log:              logger,
-		hub:              newHub(),
-		loginLimiter:     newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
-		registerLimiter:  newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
-		guests:           newGuestRegistry(),
-		guestJoinLimiter: newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
+		cfg:                  cfg,
+		store:                st,
+		log:                  logger,
+		hub:                  newHub(),
+		loginLimiter:         newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
+		registerLimiter:      newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
+		guests:               newGuestRegistry(),
+		guestJoinLimiter:     newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
+		shares:               newShareRegistry(),
+		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 	}
 }
 
@@ -54,6 +58,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/guest/join", s.handleGuestJoin)
 	mux.Handle("GET /api/v1/guest/ice", s.requireGuest(http.HandlerFunc(s.handleGuestICE)))
 	mux.Handle("GET /ws/guest", s.requireGuest(http.HandlerFunc(s.handleGuestWebSocket)))
+	mux.HandleFunc("POST /api/v1/share/register", s.handleShareRegister)
+	mux.Handle("POST /api/v1/share/codes", s.requireShare(http.HandlerFunc(s.handleShareCode)))
+	mux.Handle("GET /api/v1/share/ice", s.requireShare(http.HandlerFunc(s.handleShareICE)))
+	mux.Handle("GET /ws/share", s.requireShare(http.HandlerFunc(s.handleShareWebSocket)))
 	mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.handleMe)))
 	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
 	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))

@@ -84,6 +84,14 @@ screen frame 2560x1440 jpeg=130697 bytes
 - 强制杀死客户端进程后，父进程看门狗在 5 秒内回收托管 Agent。
 - 本轮未执行真实跨账号双机画面验收。
 
+### 匿名分享验收（2026-11-29）
+
+- 生产控制面曾因旧版本拒绝 `role` 字段导致托管 Agent 登录后反复退出；更新 ONIE 服务端后已恢复。
+- 开发客户端退出账号后，托管 Agent 以 `DESKPEER_SHARE_ONLY=1` 启动，日志出现 `starting share agent`、`share target ready`、`share target online`。
+- “本机”页生成 9 位远控码，没有再卡在“准备本机远控分享”。
+- 使用该远控码调用 `POST /api/v1/guest/join` 成功，返回临时 target、访客设备 ID 和访客令牌。
+- 尚未执行匿名分享的跨机真实画面/输入会话验收。
+
 ## 3. P2P 验收
 
 结果摘要：
@@ -226,8 +234,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 当前产物：
 
 - `build/windows-amd64/DeskPeer.exe`
-- `build/windows-amd64/deskpeer-setup-0.0.4-amd64.exe`
-- `build/windows-amd64/deskpeer-0.0.4-windows-amd64.tar.gz`（签名完整更新归档）
+- `build/windows-amd64/deskpeer-setup-0.0.5-amd64.exe`
+- `build/windows-amd64/deskpeer-0.0.5-windows-amd64.tar.gz`（签名完整更新归档）
 - `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
 - `build/windows-amd64/install.ps1`（脚本安装）
 - `build/SHA256SUMS`（Windows 发布资产校验和）
@@ -256,7 +264,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 能力 | 状态 | 证据 |
 |---|---|---|
 | 账号/设备 | 已实现并实测 | 登录、设备注册、会话目标设备 |
-| 单客户端托管 Agent | 已实现并本地 E2E | 只启动 DeskPeer 即自动注册 target、拉起包内 Agent、生成远控码；退出登录停止，杀客户端后 5 秒内回收 |
+| 单客户端托管 Agent | 已实现并本地 E2E | 不登录也以匿名 share target 生成远控码；登录后另注册账号 target；杀客户端后 5 秒内回收 |
 | 无人值守 | 已实现并实测 | 正确密码接受；错误密码/关闭状态拒绝；真实 ONIE 控制面 |
 | P2P 优先 | 已实现并实测 | `srflx ↔ host` |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
@@ -298,11 +306,11 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.4`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.4`；下一版按补丁号递增为 `0.0.5`。
-- Windows 安装器：`deskpeer-setup-0.0.4-amd64.exe`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.5`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.5`；下一版按补丁号递增为 `0.0.6`。
+- Windows 安装器：`deskpeer-setup-0.0.5-amd64.exe`。
 - 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
-- `updates.deltas` 为 `0`，0.0.4 不发布 delta；旧客户端直接下载完整签名归档。
+- `updates.deltas` 为 `0`，0.0.5 不发布 delta；旧客户端直接下载完整签名归档。
 - 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。
@@ -310,5 +318,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 后续发布流程见 [发布与在线更新](release.md)。
 - 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
 - 2026-11-29：`0.0.4` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端 `SHA256SUMS` 与本地构建一致，更新清单无 delta 且包含签名。`0.0.3` 到 `0.0.4` 的应用内安装升级尚未执行。
+- 2026-11-29：`0.0.5` 发布候选包含无账号远控码分享、匿名 `/ws/share`、开发版后缀和 Agent 启动错误日志；待本次签名 Release 完成后补录资产校验结果。
+- 2026-11-29：ONIE 已替换为支持 `role` 字段和匿名分享路由的新控制面，旧二进制备份在 `/usr/local/bin/deskpeer-server.prev`；`/healthz` 正常，`/api/v1/share/register` 路由已存在。
 - 2026-11-29：`0.0.3` 已上传 10 个发布资产并发布为 latest；`0.0.2` 到 `0.0.3` 的应用内安装升级尚未执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。

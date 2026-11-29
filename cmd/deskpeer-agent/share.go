@@ -1,0 +1,109 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+	"time"
+
+	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/unattended"
+)
+
+func runShareOnly(baseURL string) error {
+	logger, closeLog, err := newAgentLogger()
+	if err != nil {
+		return fmt.Errorf("open agent log: %w", err)
+	}
+	defer closeLog()
+	startParentWatch(logger)
+	logger.Info("starting share agent", "url", baseURL)
+
+	c := client.New(baseURL)
+	id, err := identity.LoadOrCreate(identityPath())
+	if err != nil {
+		return fmt.Errorf("load identity: %w", err)
+	}
+	publicKey, err := id.PublicBundle()
+	if err != nil {
+		return fmt.Errorf("public identity: %w", err)
+	}
+	a := &agent{
+		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
+		gate: unattended.NewGate(), statePath: unattendedPath(),
+		prompter: consent.New(), pending: make(map[string]*pendingApproval),
+	}
+
+	var registration client.ShareRegistration
+	backoff := time.Second
+	for {
+		registerCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		registration, err = c.RegisterShare(registerCtx, deviceName(), runtime.GOOS, publicKey)
+		cancel()
+		if err == nil {
+			break
+		}
+		logger.Warn("register share target failed", "err", err)
+		time.Sleep(backoff)
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+	c.SetTokens(registration.Token, "")
+	c.SetShareSignal(true)
+	a.identity.DeviceID = registration.DeviceID
+	logger.Info("share target ready", "device_id", registration.DeviceID, "name", deviceName())
+
+	guestCtx, guestCancel := context.WithCancel(context.Background())
+	defer guestCancel()
+	go a.runGuestCodeLoop(guestCtx, registration.DeviceID, func(ctx context.Context) (client.GuestCode, error) {
+		return c.CreateShareCode(ctx)
+	})
+
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	backoff = time.Second
+	for {
+		ws, err := c.DialSignal(wsCtx)
+		if err != nil {
+			logger.Warn("connect share signal failed", "err", err)
+			time.Sleep(backoff)
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		a.ws = ws
+		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", registration.DeviceID, "", protocol.ClientHelloPayload{
+			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
+		})
+		if err == nil {
+			err = ws.Send(wsCtx, hello)
+		}
+		if err != nil {
+			logger.Warn("register share signal failed", "err", err)
+			_ = ws.Close()
+			time.Sleep(backoff)
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+		logger.Info("share target online", "device_id", registration.DeviceID)
+		connCtx, connCancel := context.WithCancel(wsCtx)
+		go a.keepSignalAlive(connCtx, ws)
+		err = a.listen(connCtx, ws)
+		connCancel()
+		_ = ws.Close()
+		logger.Warn("share signal disconnected; reconnecting", "err", err)
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+		time.Sleep(backoff)
+	}
+}

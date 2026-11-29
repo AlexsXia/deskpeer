@@ -113,7 +113,7 @@ Go 单进程控制面，部署在 ONIE：
 
 进程模型：
 
-- `deskpeer.exe`：MyGo UI + 托管 Agent 管理器。登录后自动启动同目录的 `deskpeer-agent.exe`，共享受保护会话文件，并以当前客户端的 PID 作为父进程看门狗。
+- `deskpeer.exe`：MyGo UI + 托管 Agent 管理器。启动后自动拉起同目录的 `deskpeer-agent.exe`；未登录时 Agent 以匿名分享模式运行，登录后改用账号会话注册持久化 target，并以当前客户端的 PID 作为父进程看门狗。
 - `deskpeer-agent.exe`：被控端运行时；可由客户端自动管理，也可在无界面/服务场景独立运行。
 - `deskpeer-service.exe`（Windows，可选）：LocalSystem 服务，负责启动用户会话 Agent、UAC 安全桌面输入和受保护操作。
 - macOS：`.app` + LaunchAgent；屏幕录制、辅助功能、麦克风权限由系统授权。
@@ -170,11 +170,11 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 用于“另一台设备临时控制本机”的场景：
 
-1. 目标电脑的 DeskPeer 客户端登录后自动启动托管 Agent，并注册 `target` 设备；控制端不需要 DeskPeer 账号。
-2. 托管 Agent 启动后立即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的托管远控码状态文件供桌面 UI 展示。
+1. 目标电脑启动 DeskPeer 后，托管 Agent 即使未登录也会向服务端匿名注册一个临时 target 并领取远控码；登录账号后另有持久化 target。控制端不需要 DeskPeer 账号。
+2. 匿名托管 Agent 注册后由服务端签发临时 share token 和临时 target ID，随即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的托管远控码状态文件供桌面 UI 展示。
 3. 控制端在访客界面输入远控码。`POST /api/v1/guest/join` 不需要账号，按来源 IP 限制 20 次 / 5 分钟。成功后获得随机访客令牌和临时 `guest-<opaque>` 设备 ID。
 4. 访客令牌与远控码分开过期，默认 12 小时，仅保存在服务端内存。远控码过期只阻止新的加入；服务重启或访客令牌到期后，控制端必须重新输入新的有效远控码。服务端不会把访客设备写入账号设备表。
-5. 访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备。访客 `session.request` 强制使用 `attended`，目标端必须本地确认；远控码不能绕过无人值守密码或本地确认。
+5. 访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备；匿名 target 使用 `/ws/share`。访客 `session.request` 强制使用 `attended`，目标端必须本地确认；远控码不能绕过无人值守密码或本地确认。
 6. 远控码在 10 分钟有效期内可重复用于重连；每次建立新会话仍由目标端确认。访客 ID 只存在于内存，不参与账号在线状态广播。
 
 ## 6. 控制面协议
@@ -190,6 +190,9 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `POST /guest/codes`（目标设备账号认证）
 - `POST /guest/join`（匿名）
 - `GET /guest/ice`（访客令牌）
+- `POST /share/register`（匿名注册临时分享 target）
+- `POST /share/codes`（匿名分享令牌）
+- `GET /share/ice`（匿名分享令牌）
 - `GET /devices`
 - `POST /devices/enroll`
 - `POST /devices/{id}/rotate-token`
@@ -202,7 +205,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ### 6.2 WebSocket
 
-`wss://signal.syngnat.top:8443/ws`，子协议 `deskpeer.v1`。访客控制端使用 `/ws/guest`。消息统一为：
+`wss://signal.syngnat.top:8443/ws`，子协议 `deskpeer.v1`。访客控制端使用 `/ws/guest`；匿名分享 target 使用 `/ws/share`。消息统一为：
 
 ```json
 {
@@ -354,6 +357,7 @@ type Frame struct {
 - 设备令牌：随机 32 字节，服务端只存哈希，可单独吊销。
 - 托管 Agent：使用客户端同一份受保护刷新令牌；客户端退出时结束子进程，父进程消失时由看门狗回收。
 - 访客令牌：随机 32 字节，服务端只存哈希，仅内存保存，默认 12 小时，绑定目标设备；访客远控码使用服务端随机密钥 HMAC-SHA256 保存，加入按 IP 限流。
+- 匿名分享令牌：随机 32 字节，服务端只存哈希，仅内存保存；绑定临时匿名 target，不写入账号设备表，默认 7 天后失效。
 - TURN：HMAC 短期凭证，默认 12 小时有效，必须覆盖整个会话。
 - Cloudflare API Token：只用于 DNS-01 签证书，权限仅 `Zone:DNS:Edit`，放在本机环境变量，不写入仓库。
 
