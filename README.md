@@ -20,11 +20,11 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.5](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.5)。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.6](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.6)。Windows 用户只需要下载一个文件：
 
-- [DeskPeer 0.0.5 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.5/deskpeer-setup-0.0.5-amd64.exe)
+- [DeskPeer 0.0.6 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.6/deskpeer-setup-0.0.6-amd64.exe)
 
-安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。托管 Agent 已包含在安装包内，不需要单独下载或启动。
+安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 已包含在安装包内，不需要单独下载或启动。
 
 安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。
 
@@ -37,7 +37,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 3. 控制方打开 DeskPeer 的“远控码”，输入远控码并发起连接。
 4. 被控电脑会弹出本地确认，必须由机主点击同意后才会共享屏幕和输入。
 
-远控码大约每 8 分钟刷新，旧码在 10 分钟后失效。被控电脑需要保持 DeskPeer 运行；关闭客户端后无法继续远控。每次新会话仍然需要目标端确认，远控码不能绕过无人值守密码。
+远控码大约每 8 分钟刷新，旧码在 10 分钟后失效。被控电脑需要保持 DeskPeer 运行；关闭客户端后无法继续远控。每次新会话仍然需要目标端确认，远控码不能绕过无人值守 PIN。
 
 远控码相当于临时访问凭证，不要发到公开群聊或公开仓库。
 
@@ -46,7 +46,8 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 如果希望经常控制自己的多台电脑，可以让各端登录同一个 DeskPeer 账号。登录后，本机会注册为账号下的 `target`，其他登录同一账号的客户端会在设备列表里看到它。
 
 - 有人值守连接：目标电脑会弹出本地确认。
-- 无人值守连接：先在目标电脑的“设置”中开启无人值守密码，再从控制端选择无人值守模式；密码错误或未开启时会被拒绝。
+- 无人值守连接：先在目标电脑的“设置”中开启 6 位数字无人值守 PIN，再从控制端选择无人值守模式；PIN 错误或未开启时会被拒绝。
+- 从旧版本升级后，如果之前设置过无人值守密码，请在目标电脑重新设置 6 位 PIN。
 - 登录态使用本机安全存储保存，重启客户端会尝试恢复；不保存账号密码。
 - 退出登录会停止账号托管的 Agent，并切回免登录分享模式。
 
@@ -62,7 +63,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 ### 常见问题
 
 **“分享本机”一直显示正在准备**
-确认使用 `0.0.5` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+确认使用 `0.0.6` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
 
 **远控码无效**
 远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
@@ -118,7 +119,7 @@ go mod download
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.5-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.6-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
 ### 常用命令
 

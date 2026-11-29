@@ -1,6 +1,6 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`。
+DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`。
 
 ## 签名密钥
 
@@ -33,8 +33,8 @@ GitHub 自动附加的 Source code 压缩包无法关闭。Release 页面必须�
 
 ## 发布步骤
 
-1. 修改 `mygo.json` 的 `version`，例如从 `0.0.4` 改为 `0.0.5`。
-2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.5`；该段会显示在应用内更新窗口。
+1. 修改 `mygo.json` 的 `version`，例如从 `0.0.5` 改为 `0.0.6`。
+2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.6`；该段会显示在应用内更新窗口。
 3. 运行测试：
 
 ```powershell
@@ -69,7 +69,7 @@ macOS/Linux 客户端尚未正式发布。
 6. 检查 draft release 的资产，只保留安装器、完整更新归档、更新清单、`SHA256SUMS` 和 `install.ps1`。不要上传 Agent ZIP、Server ZIP 或重复的 `CHECKSUMS` 文件。然后发布为 latest：
 
 ```powershell
-gh release edit v0.0.5 --draft=false --latest
+gh release edit v0.0.6 --draft=false --latest
 ```
 
 发布后，旧版客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。
@@ -77,7 +77,7 @@ gh release edit v0.0.5 --draft=false --latest
 服务端需要发布时，单独创建服务端 Release，避免覆盖桌面客户端的 latest：
 
 ```powershell
-gh release create server-v0.0.5 dist/deskpeer-server-0.0.5-linux-amd64.zip --title "DeskPeer Server 0.0.5" --notes "Linux control plane package" --latest=false
+gh release create server-v0.0.6 dist/deskpeer-server-0.0.6-linux-amd64.zip --title "DeskPeer Server 0.0.6" --notes "Linux control plane package" --latest=false
 ```
 
 ## 本地验收

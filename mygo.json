@@ -2,7 +2,7 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
@@ -16,6 +16,10 @@
     "maintainer": "Syngnat <admin@syngnat.top>",
     "comment": "Self-hosted, P2P-first remote desktop",
     "webview": false
+  },
+  "windows": {
+    "installDirName": "DeskPeer",
+    "installerInclude": "packaging/windows/installer.nsh"
   },
   "updates": {
     "publicKey": "WHjMvUlIhFLTJbl4mw8T1xfrPN+Dsn6EEVnc9fMxD2w=",

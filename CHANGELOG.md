@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.6
+
+- Switch unattended access from a free-form password to an exact 6-digit numeric PIN while keeping Argon2id storage, X25519/AES-GCM encryption and the failed-attempt gate.
+- Fix remote-code input so 3-digit grouping preserves the caret after the 4th and 7th digits, and pasted spaces or hyphens normalize to the same format.
+- Fix successful remote-code joins stopping silently before starting the session; the Connect button now shows a visible connecting state.
+- Remove the duplicate language selector from the title bar while keeping language selection in Settings.
+- Place new Windows installs in a `DeskPeer` folder below the chosen parent and add an `Uninstall DeskPeer` Start menu shortcut to the generated `Uninstall.exe`.
+
 ## 0.0.5
 
 - Add account-free remote-code sharing on both sides. When signed out, the managed Agent now starts in anonymous share mode, registers an ephemeral target, and publishes a temporary code without writing that target into the account device list.
