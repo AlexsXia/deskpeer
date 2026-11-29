@@ -161,11 +161,12 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ### 5.4 有人值守确认
 
-- Agent 收到 `attended` 请求后不会自动接受，而是显示目标端本地系统确认框。
-- Windows 使用 `MessageBoxTimeoutW`，默认选中 No；Linux 使用 `zenity --question`；macOS 使用系统 `osascript` 对话框。
-- 用户拒绝或 30 秒超时，Agent 发送 `session.reject`，不创建 PeerConnection。
+- Agent 收到 `attended` 请求后不会自动接受，而是通过本机审批文件通知 DeskPeer UI；Windows 使用 MyGo 应用内模态框，不弹 Windows 原生窗口。
+- 审批框展示控制方、会话、倒计时和授权范围。屏幕查看始终启用；鼠标、键盘、文本/图片剪贴板、文件剪贴板、文件传输、系统声音和麦克风由机主按会话独立勾选。
+- 审批结果写入本机审批命令文件，除 `allow` / `reject` 外还携带 `permissions`。用户拒绝或 30 秒超时，Agent 发送 `session.reject`，不创建 PeerConnection。
+- Agent 在 `input`、`clipboard`、`files`、`audio-system`、`audio-mic` 通道逐条校验授权，并在通道打开时再次拦截；控制端通过 `control.permissions` 得知实际授权，禁用不可用入口。旧版审批命令缺少权限字段时按全权限兼容。
 - 用户同意前收到的 SDP offer 和 ICE candidate 会暂存在 Agent；同意后才创建 PeerConnection、应用 offer 并回放 candidate。
-- `DESKPEER_AUTO_APPROVE_ATTENDED=1` 只用于 headless/CI 自动化，生产设备不得设置。
+- macOS/Linux 暂无应用内授权编辑器时仍使用系统确认框并按默认授权范围处理。`DESKPEER_AUTO_APPROVE_ATTENDED=1` 只用于 headless/CI 自动化，生产设备不得设置。
 
 ### 5.5 免登录远控码
 
@@ -241,9 +242,9 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。
+Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。控制端对 RTP 使用 30 ms 乱序重排窗口；检测到序号缺口后丢弃残缺访问单元直到下一帧 IDR，并发送 PLI 请求关键帧。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低编码码率并在丢包恢复后回升；文件传输期间 H.264 降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
-键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。
+键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。控制端 H.264 解码器连续失败 3 次后会通过 `video.fallback` 请求 Agent 停止 RTP；请求会持续重试，直到收到 `jpeg-datachannel` 的 `video.status`，避免单条控制消息丢失后停在黑屏。
 
 Windows 安装包会携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-3.0-or-later shared runtime；`cmd/deskpeer-mediaprep` 在构建时准备 `ffmpeg.exe` 和必要 DLL，普通用户不需要另装 FFmpeg。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
 
@@ -257,11 +258,11 @@ Windows 安装包会携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-3.0-o
 | `screen` | DataChannel JPEG | `video-h264` 不可用或运行中失败时的回退链路 |
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
-| `clipboard` | DataChannel reliable | 文本和图片剪贴板 |
-| `files` | DataChannel reliable | 文件元数据、分块和校验 |
+| `clipboard` | DataChannel reliable | 文本和图片剪贴板；文件列表先转为 `files` 批次 |
+| `files` | DataChannel reliable | 双向文件、剪贴板文件批次的元数据、分块和校验 |
 | `audio-system` | DataChannel PCM16 | 被控端系统声音，当前实现 |
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、状态和错误 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -280,6 +281,8 @@ H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
 - H.264 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、FU-A 分片和每访问单元末尾 marker；SDP 的 `profile-level-id` 根据宏块数和每秒宏块数选 Level 4.2/5.0/5.1/5.2。
 - `h264_mf` 启动失败、运行中断或 FFmpeg 缺失时，Agent 自动回退到 JPEG/DataChannel；JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。回退保证会话可用，但不是高帧率主方案。
+- H.264 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
+- H.264 RTP 接收端使用 30 ms 重排窗口；缺口后丢弃 P 帧和缺失 FU-A start 的残片，直到完整的 SPS/PPS + IDR 访问单元到达，并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
 - Windows 包内的 FFmpeg 使用 LGPL-3.0-or-later shared build，从固定 GitHub autobuild 归档下载并校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
 - H.264 专利授权仍需在正式商业分发前评估；个人/小团队自用风险较低，但不能忽略。
@@ -317,7 +320,7 @@ type Frame struct {
 - Windows 控制端把 RTP H.264 解包为 Annex-B 流，交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。
 - `UpdateYUV` 直接引用 YUV 平面，MyGo 会一直读到下一次更新。显示循环因此延迟一帧回收：当前帧上传成功后，才把上一帧归还复用池，避免花屏、撕裂或错误复用。
 - 解码线程只保留最新一帧，视频队列满时丢弃旧帧并回收缓冲，不把网络抖动累积成延迟。
-- 编码器因分辨率、显示器或帧率变化而重启时，Y4M 解复用接受新的 `YUV4MPEG2` 头和新的帧尺寸，不要求重建整个会话。
+- 编码器因分辨率、显示器或帧率变化而重启时，控制端停止并重建 H.264 解码器；Y4M 解析仍接受新的 header，但不会把同一条解码器的旧尺寸继续用于新画面。
 - 音频目前仍由独立的 DataChannel 接收并用 WinMM 播放；RTCP Sender Report 的 A/V 同步属于 Opus/RTP 后续目标，当前不宣称已实现。
 
 ## 8. 核心功能
@@ -337,17 +340,21 @@ type Frame struct {
 
 ### 8.3 剪贴板
 
-- 双向同步文本和 PNG 图片，单次上限 8 MiB。
-- 文件列表剪贴板不在首版范围，文件走独立传输通道。
+- 双向同步文本和 PNG 图片，单次文本/图片上限 8 MiB。
+- Windows 支持文件剪贴板：读取 `CF_HDROP`，将最多 32 个普通文件、总计不超过 2 GiB 的文件走 `files` DataChannel 以剪贴板批次传输；接收端落到 `Downloads/DeskPeer` 后重新写入 `CF_HDROP`，可直接在另一端的资源管理器或支持文件粘贴的应用中 `Ctrl+V`。
+- 文件剪贴板需要同时获得“文件剪贴板”和“文件传输”两项会话权限；文本/图片同步使用独立的“文本与图片剪贴板”权限；目录、符号链接和设备文件暂不支持。
+- macOS/Linux 当前仍只同步文本和 PNG，文件剪贴板待后续平台实现。
 - 使用内容哈希和来源标记抑制回环。
 - 用户可全局关闭或按会话关闭剪贴板同步。
 
 ### 8.4 文件传输
 
-- 元数据：`file_id`、相对路径、大小、修改时间、SHA-256。
+- 支持控制端到被控端、被控端到控制端两个方向；双方会话工具栏均可主动选择文件发送。
+- 元数据：`file_id`、文件名、大小、修改时间、SHA-256，以及可选的剪贴板批次标识。
 - 分块 256 KiB，窗口 32 块，支持断点续传和取消。
-- 拒绝绝对路径、`..`、符号链接和设备文件；默认落到 `Downloads/DeskPeer`。
-- 接收端确认覆盖；完成后校验 SHA-256；失败保留 `.part` 文件供续传。
+- 接收端拒绝路径穿越、保留设备名和非普通文件，默认落到 `Downloads/DeskPeer`。
+- 接收端选择不冲突的文件名；完成后校验 SHA-256；失败保留 `.part` 文件供续传。
+- 文件传输和剪贴板文件批次共用 `files` 通道，发送端串行化，接收端按文件 ID 与批次索引并行组装。
 
 ### 8.5 音频
 

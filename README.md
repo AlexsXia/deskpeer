@@ -20,9 +20,9 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.7](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.7)。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.8](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.8)。Windows 用户只需要下载一个文件：
 
-- [DeskPeer 0.0.7 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.7/deskpeer-setup-0.0.7-amd64.exe)
+- [DeskPeer 0.0.8 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.8/deskpeer-setup-0.0.8-amd64.exe)
 
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-3.0-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
@@ -51,6 +51,12 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 - 登录态使用本机安全存储保存，重启客户端会尝试恢复；不保存账号密码。
 - 退出登录会停止账号托管的 Agent，并切回免登录分享模式。
 
+### 远程剪贴板与文件
+
+- 文本和 PNG 图片支持双向剪贴板：在任意一端复制，稍候在另一端直接 `Ctrl+V`。
+- Windows 支持文件剪贴板：在资源管理器中复制最多 32 个普通文件（总计不超过 2 GiB），另一端会先保存到 `Downloads\DeskPeer`，随后可直接在资源管理器或支持文件粘贴的应用中 `Ctrl+V`。目录暂不支持。
+- 会话工具栏的“发送文件…”支持控制端发给被控端；被控端的受控提示条也提供“发送文件…”反向发送。
+- 文件剪贴板需要同时允许“文件剪贴板”和“文件传输”权限；文本/图片剪贴板使用独立权限；显式文件发送需要允许“文件传输”权限。
 ### 更新
 
 应用启动约 10 秒后检查一次更新，之后每天检查。设置页可以手动检查更新；未登录首页也有更新入口。
@@ -63,7 +69,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 ### 常见问题
 
 **“分享本机”一直显示正在准备**
-确认使用 `0.0.7` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+确认使用 `0.0.8` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
 
 **远控码无效**
 远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
@@ -124,7 +130,7 @@ go run ./cmd/deskpeer-mediaprep
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.7-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.8-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
 ### 常用命令
 
@@ -221,7 +227,7 @@ go tool mygo build -skip-installer
 
 ## 项目状态
 
-- Windows 11 x64 已完成核心会话、屏幕、输入、系统音频、剪贴板、文件传输和无人值守验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
+- Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。

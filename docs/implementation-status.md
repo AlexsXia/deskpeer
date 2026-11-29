@@ -75,7 +75,16 @@ ice local=srflx remote=host
 screen frame 2560x1440 jpeg=130697 bytes
 ```
 
-这验证了 attended 确认状态机、确认前 offer/ICE 暂存、确认后 accept/answer 和真实 WebRTC 画面链路。Windows `MessageBoxTimeoutW` 已用原生窗口消息自动点击 Yes/No，验证两种返回值和默认 No 按钮；Linux zenity、macOS osascript 的逐平台人工验收仍需补。
+这验证了 attended 确认状态机、确认前 offer/ICE 暂存、确认后 accept/answer 和真实 WebRTC 画面链路。Windows 生产路径已改为 MyGo 应用内确认模态框，不再阻塞在 `MessageBoxTimeoutW`；本机审批文件现在携带鼠标、键盘、剪贴板、文件、系统声音和麦克风授权，由 Agent 在通道层执行。Linux zenity、macOS osascript 的逐平台人工验收仍需补。
+
+### 文件剪贴板与双向传输验证（2026-11-29）
+
+- Windows `CF_HDROP` 文件剪贴板完成真实写读回环：两个临时文件写入系统剪贴板后，通过 `DragQueryFileW` 读取并恢复原剪贴板。
+- 审批窗口已将文本/图片剪贴板与文件剪贴板拆成独立权限，文件传输文案明确为双向。
+- 文件剪贴板改为最新批次优先，新复制会取消上一批；接收端会回传完成/错误状态，会话结束清理未完成 `.part` 文件。
+- 文件传输批次单测覆盖多文件 manifest、批量索引、分块、SHA-256 和接收端组批。
+- 控制端与被控端的 `files` 通道都已绑定接收器；控制端工具栏和被控端受控提示条都能主动发送文件，控制端会向 Agent 回传接收状态或错误。
+- 尚未完成两台真机间“复制文件 → 另一端资源管理器粘贴”的人工端到端验收；当前证据是 Windows 系统剪贴板实测、传输批次单测和全仓库测试。
 
 ### 单客户端托管 Agent 验收（2026-11-29）
 
@@ -200,6 +209,7 @@ production decoder args over stdin: exit 0（仅提示 probesize 太小无法估
 - 真实采集、`h264_mf` 硬件编码、RTP packetizer、Pion loopback、H.264 depacketizer、FFmpeg 解码和 Y4M 解析均通过。
 - SDP 不再声明 `42e01f`；1080p60 使用 `42e02a`，更高分辨率按宏块率选择 Level 5.x。
 - `UpdateYUV` 的 YUV 平面保留到下一次更新；视频队列只保留最新帧，编码器重启后的新 Y4M 尺寸也可继续解码。
+- 新增纯逻辑测试覆盖 RTP 乱序/序号回绕、H.264 关键帧门控、Y4M 尺寸上限、RTCP 码率缩放和受限 stderr 缓冲；ICE trickle/候选缓冲的构建路径已通过。
 - **未完成**：两台真实 Windows 设备之间的 P2P/TURN 1080p60 首帧时间、持续帧率、文字清晰度、输入延迟、丢包恢复和长时间稳定性。
 
 ## 4. 强制 TURN 验收
@@ -319,15 +329,15 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的 ONIE 端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
 | P2P 优先 | 已实现；trickle ICE 改造构建通过 | 旧版实测 `srflx ↔ host`；现在 SDP 不再等待完整候选收集，早到 ICE 会缓存，双机首帧/重连复测待补 |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
-| 屏幕 | H.264 RTP 本机闭环通过；双机待验收 | Windows 优先 `h264_mf` 硬件编码，最高 60fps，1080p 约 16Mbps；FFmpeg 失败自动回退 JPEG；YUV 缓冲保留到下一次上传。双机 P2P/TURN 1080p60 帧率、清晰度和延迟待复测 |
+| 屏幕 | H.264 RTP 本机闭环通过；双机待验收 | Windows 优先 `h264_mf` 硬件编码，最高 60fps，1080p 约 16Mbps；FFmpeg 失败自动回退 JPEG；RTP 30ms 重排、缺口后等待 IDR/PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p60 帧率、清晰度、丢包恢复和延迟待复测 |
 | 本机受控提示 | 已实现；状态通道单测通过 | 置顶浮条 + 主窗口告警 + 系统通知；机主本机断开经 0600 状态/命令文件发送 `session.end`；双机 UI 和断线路径待验收 |
 | 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
 | 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
 | Attended 确认 | 状态机已自动 E2E；Windows 弹窗已自动点击 Yes/No | 自动批准下真实 P2P 画面通过；Windows MessageBox 两种返回值通过；默认拒绝、30 秒超时；offer/ICE 在同意前暂存 |
 | 系统声音 | 已实现并实测 | WASAPI 回环 + DataChannel + PCM16 |
 | 麦克风 | 已实现并实测 | 独立通道默认关闭、控制消息开启 |
-| 剪贴板 | 已实现并实测 | 文本和 PNG 均通过双向回写验证 |
-| 文件传输 | 已实现并实测 | 840 KB、SHA-256 |
+| 剪贴板 | 部分实测 | 文本/图片与文件剪贴板已拆分授权；Windows `CF_HDROP` 写读通过；文件批次按大小和修改时间检测变化；跨机文件粘贴待双机验收 |
+| 文件传输 | 部分实测 | 控制端→被控端 840 KB/SHA-256 基线通过；双向发送、接收状态回执、未完成文件清理和剪贴板批次单测通过，被控端→控制端双机待验收 |
 | 多显示器 | 协议/列表/切换和跨显示器输入映射已实现，映射单测通过；Agent 已设 Per-Monitor V2 | 测试机仅 1 块物理屏，双屏/DPI 矩阵待真机复核 |
 | macOS 后端 | 代码已实现，待 Mac 编译/真机 | ScreenCaptureKit/CGEvent/AVFoundation；需 CGO 和系统权限 |
 | Linux 后端 | 代码已实现，待真机 | X11 XTEST、Wayland ydotool、Wayland grim/gnome-screenshot/spectacle 截图回退、显式多屏几何、wl-clipboard/xclip、parec/paplay |

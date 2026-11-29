@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+## 0.0.8
+
+- Split text/image clipboard and file clipboard into separate host permissions, make file transfer permission explicitly bidirectional, and keep file clipboard latest-wins while showing receiver acknowledgements.
+- Add Windows file clipboard support through `CF_HDROP`: copying up to 32 regular files transfers them over the `files` channel and makes them pasteable on the other PC.
+- Make explicit file transfer bidirectional, including a Send file action on the controlled PC's session banner and a receiver on the controller.
+- Replace the Windows approval popup with a MyGo-native two-column security dialog that shows the requesting device, session, countdown, and per-session permission controls.
+- Enforce host-granted mouse, keyboard, clipboard, file, system-audio, and microphone permissions on the Agent, mirror effective permissions to the controller, and keep legacy approval files compatible by defaulting missing permissions to full access.
+- Harden H.264 RTP recovery with a 30 ms reorder window, PLI on sequence gaps, dropping partial access units until the next SPS/PPS + IDR, and restarting the controller decoder when the encoded size changes.
+- Request JPEG fallback from the Agent after repeated controller decoder failures, retry the fallback request until `video.status` acknowledges the transport change, and bound decoder stderr/fallback details.
+- Adapt H.264 bitrate from RTCP Receiver Report loss, temporarily reduce frame rate and bitrate during file transfer, and cap decoded Y4M dimensions plus FFmpeg `max_pixels`.
+- Buffer controller and probe ICE candidates until `session.request` and the SDP offer are sent, and retry selected-candidate-pair detection for TURN policy selection.
+
 ## 0.0.7
 
 - Move the Windows screen path to H.264 RTP with Media Foundation hardware encoding (`h264_mf`), up to 60 fps, 1-second keyframes, resolution-aware bitrates, and SDP profile levels that match the encoded stream.
