@@ -231,4 +231,6 @@ go tool mygo build -skip-installer
 
 ## 许可证
 
-仓库目前没有根目录 `LICENSE` 文件。对外再分发、在商业项目中使用或提交外部贡献前，请先通过 [Issues](https://github.com/Syngnat/deskpeer/issues) 与维护者确认授权范围；在许可证明确前，请不要默认本项目可以直接再分发。
+本项目采用 [MIT License](LICENSE)，Copyright (c) 2026 Syngnat。
+
+你可以在保留版权声明和许可证文本的前提下使用、修改、合并、发布、再授权或销售本项目。第三方依赖仍分别遵循各自仓库中的许可证。
