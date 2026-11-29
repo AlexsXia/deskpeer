@@ -2,7 +2,7 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
@@ -19,6 +19,7 @@
   },
   "updates": {
     "publicKey": "WHjMvUlIhFLTJbl4mw8T1xfrPN+Dsn6EEVnc9fMxD2w=",
-    "github": "Syngnat/deskpeer"
+    "github": "Syngnat/deskpeer",
+    "deltas": 0
   }
 }

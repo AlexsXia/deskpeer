@@ -4,6 +4,16 @@ DeskPeer 是一套面向个人和小团队的自托管远程桌面应用：设�
 
 Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 24.04 仍以真机验收为准。macOS/Linux 已有构建骨架和平台接口。
 
+## 下载与安装
+
+当前正式支持 Windows x64。普通用户只需要下载这一个安装器：
+
+- [DeskPeer 0.0.4 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.4/deskpeer-setup-0.0.4-amd64.exe)
+
+安装后直接运行即可；托管 Agent 已打包在安装器内，不需要单独下载或启动。完整更新归档、更新清单和校验和由客户端或安装脚本使用；服务端包属于单独的运维发布，不是普通用户需要手动下载的文件。
+
+macOS 13+ 和 Linux 客户端尚未发布正式安装包，仍处于构建和真机验收阶段。
+
 ## 已实测能力
 
 - 自助注册、账号登录、设备注册、设备列表和短期令牌；refresh token 使用本机安全存储，重启或开发热重载后自动恢复登录，不保存密码。
@@ -152,7 +162,7 @@ deskpeer-service.exe uninstall
 - 更新包使用 Ed25519 签名，客户端内置对应公钥；签名不匹配的包不会安装。
 - Windows 安装器安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限即可原地更新。
 
-当前发布：[DeskPeer 0.0.3](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.3)。
+当前发布：[DeskPeer 0.0.4](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.4)。
 
 发布流程见 [发布与在线更新](docs/release.md)。签名私钥只保存在本机发布目录或 GitHub Actions secret 中，不能提交到仓库。
 

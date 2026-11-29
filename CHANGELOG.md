@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.4
+
+- Unify signed-in and signed-out navigation into four top-level entries: account/devices, remote code, local PC, and settings.
+- Isolate guest remote-code sessions on a separate API client, so entering a guest code cannot overwrite the signed-in account's access or refresh tokens.
+- Clear guest session state when leaving remote code while keeping the account chip and sign-out action available.
+- Make the managed Agent the sole owner of target-device registration, fixing duplicate identity writes and Windows access-denied races.
+- Keep signed update assets in the desktop release, publish full updates only without delta packages, and stop bundling standalone Agent/server archives or duplicate checksum files in the client release.
+
 ## 0.0.3
 
 - Add login-free remote code sharing with 9-digit codes, 10-minute expiry, target-side approval and a 12-hour in-memory guest session.

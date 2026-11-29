@@ -1,6 +1,6 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`。
+DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`。
 
 ## 签名密钥
 
@@ -13,10 +13,28 @@ DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每�
 
 `mygo-update.pub` 的内容已经写入 `mygo.json` 的 `updates.publicKey`。私钥同时保存在 GitHub 仓库 secret `MYGO_UPDATER_PRIVATE_KEY`，但绝不能提交到仓库或发到聊天里。丢失私钥后，已安装客户端将无法接受后续更新。
 
+## 发布物边界
+
+桌面客户端 Release 中保留以下资产：
+
+- 用户下载：`deskpeer-setup-<version>-amd64.exe`
+- 自动更新：`deskpeer-<version>-windows-amd64.tar.gz`、`update-windows-amd64.json`
+- 安装辅助：`SHA256SUMS`、`install.ps1`
+
+自动更新文件继续放在当前仓库的 Release 中，不迁移到独立更新仓库或 R2。`mygo.json` 将 `updates.deltas` 设为 `0`，后续版本不生成 delta，旧客户端直接下载完整签名归档。
+
+不要再往桌面客户端 Release 上传以下文件：
+
+- `deskpeer-agent-<version>-windows-amd64.zip`：托管 Agent 已经内置在安装器中，普通用户不需要单独安装。
+- `deskpeer-server-<version>-linux-amd64.zip`：属于自托管控制面，发布到独立服务端 Release 或 CI artifact。
+- `deskpeer-<version>-CHECKSUMS.txt`：与 MyGo 自动生成的 `SHA256SUMS` 重复。
+
+GitHub 自动附加的 Source code 压缩包无法关闭。Release 页面必须把 Windows 安装器放在说明顶部，并明确写出“普通用户只需要这一个文件”。
+
 ## 发布步骤
 
-1. 修改 `mygo.json` 的 `version`，例如从 `0.0.1` 改为 `0.0.2`。
-2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.2`；该段会显示在应用内更新窗口。
+1. 修改 `mygo.json` 的 `version`，例如从 `0.0.3` 改为 `0.0.4`。
+2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.4`；该段会显示在应用内更新窗口。
 3. 运行测试：
 
 ```powershell
@@ -32,17 +50,35 @@ go tool mygo build -upload
 Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY
 ```
 
-`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`，把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，然后上传包含托管 Agent 的 Windows 安装器、签名更新归档、delta（从旧版本发布后）和 `update-windows-amd64.json`。普通用户只需安装客户端，客户端会自行启动并管理托管 Agent。
+`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`，把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，然后上传包含托管 Agent 的 Windows 安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
 
-`mygo build -upload` 不上传独立的 Agent/控制面包和总校验和。发布时还需要生成并上传 `deskpeer-agent-<version>-windows-amd64.zip`、`deskpeer-server-<version>-linux-amd64.zip`，最后为全部发布资产生成 `deskpeer-<version>-CHECKSUMS.txt`。
+5. 在 draft release 的说明顶部加入下载入口，例如：
 
-5. 检查 draft release，然后发布为 latest：
+```markdown
+## Windows 用户下载
 
-```powershell
-gh release edit v0.0.2 --draft=false --latest
+只下载一个文件即可：
+
+[DeskPeer <version> Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v<version>/deskpeer-setup-<version>-amd64.exe)
+
+安装后直接运行，托管 Agent 会自动启动。更新归档、更新清单和校验和由客户端自动使用，不需要手动下载。
+
+macOS/Linux 客户端尚未正式发布。
 ```
 
-发布后，`0.0.1` 客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后应用内安装并重启。
+6. 检查 draft release 的资产，只保留安装器、完整更新归档、更新清单、`SHA256SUMS` 和 `install.ps1`。不要上传 Agent ZIP、Server ZIP 或重复的 `CHECKSUMS` 文件。然后发布为 latest：
+
+```powershell
+gh release edit v0.0.4 --draft=false --latest
+```
+
+发布后，旧版客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。
+
+服务端需要发布时，单独创建服务端 Release，避免覆盖桌面客户端的 latest：
+
+```powershell
+gh release create server-v0.0.4 dist/deskpeer-server-0.0.4-linux-amd64.zip --title "DeskPeer Server 0.0.4" --notes "Linux control plane package" --latest=false
+```
 
 ## 本地验收
 
@@ -50,3 +86,4 @@ gh release edit v0.0.2 --draft=false --latest
 - 已发布最新版时显示 up to date。
 - 发布一个补丁版本后，旧版能显示 release notes、下载并安装。
 - 签名错误或文件被篡改时必须拒绝安装。
+- `gh release view <tag> --json assets` 中只存在一个面向用户的平台安装器；其余资产为自动更新文件、`SHA256SUMS`、`install.ps1` 或 GitHub 源码附件。
