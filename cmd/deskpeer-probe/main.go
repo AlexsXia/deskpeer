@@ -23,6 +23,7 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/unattended"
 )
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
@@ -45,7 +46,7 @@ func main() {
 	configPath := flag.String("config", defaultConfigPath(), "agent.json used for login and credentials")
 	identityPath := flag.String("identity", "", "probe controller identity path")
 	device := flag.String("device", "", "target device name or ID")
-	unattendedFile := flag.String("unattended-file", "", "file containing the target unattended password")
+	unattendedFile := flag.String("unattended-file", "", "file containing the target unattended PIN")
 	duration := flag.Duration("duration", 60*time.Second, "probe duration")
 	forceTurn := flag.Bool("force-turn", false, "use relay-only ICE candidates")
 	fps := flag.Int("fps", 0, "override target FPS: 30, 60, 120 or 240")
@@ -217,16 +218,16 @@ func run(opts options) error {
 	if strings.TrimSpace(opts.unattendedFile) != "" {
 		raw, err := os.ReadFile(opts.unattendedFile)
 		if err != nil {
-			return fmt.Errorf("read unattended password: %w", err)
+			return fmt.Errorf("read unattended PIN: %w", err)
 		}
-		unattendedPassword := strings.TrimSpace(string(raw))
-		if len(unattendedPassword) < 10 {
-			return errors.New("unattended password is too short")
+		unattendedPIN := strings.TrimSpace(string(raw))
+		if err := unattended.ValidatePIN(unattendedPIN); err != nil {
+			return err
 		}
 		if strings.TrimSpace(target.PublicKey) == "" {
 			return errors.New("target device has no encryption key")
 		}
-		encrypted, err := securemsg.Encrypt(target.PublicKey, []byte(unattendedPassword), securemsg.SessionContext(sessionID, controllerID, target.ID))
+		encrypted, err := securemsg.Encrypt(target.PublicKey, []byte(unattendedPIN), securemsg.SessionContext(sessionID, controllerID, target.ID))
 		if err != nil {
 			return err
 		}

@@ -18,6 +18,9 @@ type textInputOptions struct {
 	Placeholder string
 	Icon        *ui.SVG
 	Height      float32
+	MaxLength   int
+	Format      func(value string, caret int) (string, int)
+	Selection   *textInputSelection
 	Autofill    ui.AutofillKind
 	AutoFocus   bool
 	Disabled    bool
@@ -26,11 +29,19 @@ type textInputOptions struct {
 	OnChange    func()
 }
 
+type textInputSelection struct {
+	Caret   int
+	Pending bool
+}
+
 type passwordInputOptions struct {
 	Label       string
 	Placeholder string
+	ShowLabel   string
+	HideLabel   string
 	Show        *bool
 	Height      float32
+	MaxLength   int
 	Autofill    ui.AutofillKind
 	HasError    bool
 	OnSubmit    func()
@@ -475,17 +486,42 @@ func textInputField(c *ui.Context, p palette, value *string, opts textInputOptio
 		if opts.Autofill != 0 {
 			in.Autofill(opts.Autofill)
 		}
+		if opts.MaxLength > 0 {
+			in.MaxLength(opts.MaxLength)
+		}
 		if opts.AutoFocus {
 			in.AutoFocus()
 		}
-		if in.Changed() && opts.OnChange != nil {
-			opts.OnChange()
+		if opts.Selection != nil && opts.Selection.Pending {
+			in.SetTextSelection(opts.Selection.Caret, opts.Selection.Caret)
+			opts.Selection.Pending = false
+		}
+		if in.Changed() {
+			if opts.Format != nil {
+				formatTextInputValue(in, value, opts.Format, opts.Selection)
+			}
+			if opts.OnChange != nil {
+				opts.OnChange()
+			}
 		}
 		if in.Submitted() && opts.OnSubmit != nil {
 			opts.OnSubmit()
 		}
 	})
 	return box
+}
+
+func formatTextInputValue(in ui.Element, value *string, format func(string, int) (string, int), selection *textInputSelection) {
+	_, caret := in.TextSelection()
+	formatted, nextCaret := format(*value, caret)
+	if formatted == *value {
+		return
+	}
+	*value = formatted
+	if selection != nil {
+		selection.Caret = nextCaret
+		selection.Pending = true
+	}
 }
 
 func passwordInputField(c *ui.Context, p palette, value *string, opts passwordInputOptions) ui.Element {
@@ -537,6 +573,9 @@ func passwordInputField(c *ui.Context, p palette, value *string, opts passwordIn
 		if opts.Autofill != 0 {
 			in.Autofill(opts.Autofill)
 		}
+		if opts.MaxLength > 0 {
+			in.MaxLength(opts.MaxLength)
+		}
 		if opts.Show != nil && !*opts.Show {
 			in.Password()
 		}
@@ -547,10 +586,18 @@ func passwordInputField(c *ui.Context, p palette, value *string, opts passwordIn
 			opts.OnSubmit()
 		}
 
-		toggleLabel := "Show password"
+		showLabel := opts.ShowLabel
+		if showLabel == "" {
+			showLabel = "Show password"
+		}
+		hideLabel := opts.HideLabel
+		if hideLabel == "" {
+			hideLabel = "Hide password"
+		}
+		toggleLabel := showLabel
 		toggleIcon := eyeSVG
 		if opts.Show != nil && *opts.Show {
-			toggleLabel = "Hide password"
+			toggleLabel = hideLabel
 			toggleIcon = eyeOffSVG
 		}
 		toggleBtn := ui.ButtonBase(c).

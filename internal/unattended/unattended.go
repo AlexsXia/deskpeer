@@ -11,7 +11,32 @@ import (
 	"syngnat.top/deskpeer/internal/auth"
 )
 
-const MinPasswordLength = 10
+const PINLength = 6
+
+// NormalizePIN keeps at most PINLength ASCII digits from raw input. It lets
+// paste flows accept spaces or punctuation while storing only the PIN.
+func NormalizePIN(raw string) string {
+	digits := make([]byte, 0, PINLength)
+	for i := 0; i < len(raw) && len(digits) < PINLength; i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			continue
+		}
+		digits = append(digits, raw[i])
+	}
+	return string(digits)
+}
+
+func ValidatePIN(pin string) error {
+	if len(pin) != PINLength {
+		return fmt.Errorf("unattended PIN must be exactly %d digits", PINLength)
+	}
+	for i := 0; i < len(pin); i++ {
+		if pin[i] < '0' || pin[i] > '9' {
+			return errors.New("unattended PIN must contain only digits")
+		}
+	}
+	return nil
+}
 
 type State struct {
 	Enabled      bool      `json:"enabled"`
@@ -37,11 +62,11 @@ func Load(path string) (State, error) {
 	return state, nil
 }
 
-func SetPassword(path, password string) error {
-	if len(password) < MinPasswordLength {
-		return fmt.Errorf("unattended password must be at least %d characters", MinPasswordLength)
+func SetPassword(path, pin string) error {
+	if err := ValidatePIN(pin); err != nil {
+		return err
 	}
-	hash, err := auth.HashPassword(password)
+	hash, err := auth.HashSecret(pin)
 	if err != nil {
 		return err
 	}
@@ -52,15 +77,18 @@ func Disable(path string) error {
 	return save(path, State{Enabled: false, UpdatedAt: time.Now().UTC()})
 }
 
-func Verify(path, password string) (bool, error) {
+func Verify(path, pin string) (bool, error) {
 	state, err := Load(path)
 	if err != nil {
 		return false, err
 	}
+	if err := ValidatePIN(pin); err != nil {
+		return false, nil
+	}
 	if !state.Enabled || state.PasswordHash == "" {
 		return false, nil
 	}
-	return auth.VerifyPassword(state.PasswordHash, password)
+	return auth.VerifyPassword(state.PasswordHash, pin)
 }
 
 func save(path string, state State) error {

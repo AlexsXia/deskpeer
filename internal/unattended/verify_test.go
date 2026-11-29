@@ -19,12 +19,12 @@ func TestVerifyEncrypted(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "unattended.json")
-	const password = "correct horse battery staple"
-	if err := SetPassword(path, password); err != nil {
+	const pin = "012345"
+	if err := SetPassword(path, pin); err != nil {
 		t.Fatal(err)
 	}
 	context := securemsg.SessionContext("session-1", "controller-1", "target-1")
-	encrypted, err := securemsg.Encrypt(bundle, []byte(password), context)
+	encrypted, err := securemsg.Encrypt(bundle, []byte(pin), context)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,12 +35,12 @@ func TestVerifyEncrypted(t *testing.T) {
 		t.Fatalf("wrong session error = %v", err)
 	}
 
-	wrong, err := securemsg.Encrypt(bundle, []byte("this password is wrong"), context)
+	wrong, err := securemsg.Encrypt(bundle, []byte("654321"), context)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := VerifyEncrypted(path, target, wrong, "session-1", "controller-1", "target-1"); !errors.Is(err, ErrInvalidCredential) {
-		t.Fatalf("wrong password error = %v", err)
+		t.Fatalf("wrong PIN error = %v", err)
 	}
 	if err := Disable(path); err != nil {
 		t.Fatal(err)

@@ -30,6 +30,10 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 							Placeholder: "123 456 789",
 							Icon:        linkSVG,
 							Height:      44,
+							MaxLength:   11,
+							Format:      formatGuestCodeInputWithCaret,
+							Selection:   &a.guestCodeSelection,
+							Autofill:    ui.AutofillOneTimeCode,
 							AutoFocus:   true,
 							HasError:    a.err != "",
 							OnSubmit:    a.connectGuestCode,
@@ -40,8 +44,13 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 							},
 						})
 					})
+					tText(c, "9 digits. Input or paste is grouped automatically as 123 456 789.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 
-					primaryButton(c, p, "Connect", arrowRightSVG, a.busy, a.connectGuestCode).WidthPercent(100).Height(42)
+					connectLabel := "Connect"
+					if a.busy {
+						connectLabel = "Connecting…"
+					}
+					primaryButton(c, p, connectLabel, arrowRightSVG, a.busy, a.connectGuestCode).WidthPercent(100).Height(42)
 					tText(c, "The remote PC will show a local approval prompt before screen or input is shared.").FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
 				})
 			})

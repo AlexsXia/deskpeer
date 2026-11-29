@@ -32,6 +32,23 @@ func TestPasswordHashAndVerify(t *testing.T) {
 	}
 }
 
+func TestHashSecretAllowsSixDigitPIN(t *testing.T) {
+	hash, err := HashSecret("012345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(hash, "$argon2id$") {
+		t.Fatalf("unexpected hash format: %s", hash)
+	}
+	ok, err := VerifyPassword(hash, "012345")
+	if err != nil || !ok {
+		t.Fatalf("PIN verification: ok=%v err=%v", ok, err)
+	}
+	if _, err := HashSecret(""); err == nil {
+		t.Fatal("empty secret accepted")
+	}
+}
+
 func TestTURNCredentials(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	username, password := TURNCredentialsWithNonce("secret", "user-1", "nonce-1", 10*time.Minute, now)

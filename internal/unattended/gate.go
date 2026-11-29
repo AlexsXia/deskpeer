@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	ErrTooManyAttempts = errors.New("too many unattended password attempts")
+	ErrTooManyAttempts = errors.New("too many unattended PIN attempts")
 	ErrNotApproved     = errors.New("session request was not approved")
 )
 
@@ -22,7 +22,7 @@ type approval struct {
 	expiresAt    time.Time
 }
 
-// Gate limits unattended password attempts and remembers which session
+// Gate limits unattended PIN attempts and remembers which session
 // requests the agent approved. Approval is single-use so a later offer cannot
 // reuse an earlier request.
 type Gate struct {

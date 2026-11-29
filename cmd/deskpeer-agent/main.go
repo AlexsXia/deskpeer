@@ -447,7 +447,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		}
 		if err := unattended.VerifyEncrypted(a.statePath, a.identity, payload.Unattended, env.SessionID, env.DeviceID, a.identity.DeviceID); err != nil {
 			a.gate.FailedAttempt()
-			a.sendReject(env, "Unattended access is not enabled or the password is incorrect.")
+			a.sendReject(env, "Unattended access is not enabled or the PIN is incorrect.")
 			return err
 		}
 		a.gate.SucceededAttempt()

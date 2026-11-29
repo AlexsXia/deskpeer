@@ -31,7 +31,6 @@ func (a *app) guestView(c *ui.Context, p palette) {
 				a.selectNav(navSettings)
 			})
 		}, func() {
-			languageMenu(c, p)
 			toolbarButton(c, p, "Updates", func() { updater.CheckForUpdates() })
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
@@ -96,7 +95,7 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 							ringStatusBadge(c, p, "Disabled", false)
 						}
 					})
-					tText(c, "Unattended password allows trusted controllers to connect without local popup approval.").FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
+					tText(c, "Unattended PIN allows trusted controllers to connect without local popup approval.").FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
 					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 						secondaryButton(c, p, "Configure unattended access", keySVG, false, func() {

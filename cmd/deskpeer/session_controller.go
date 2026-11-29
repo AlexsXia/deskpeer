@@ -76,17 +76,18 @@ func (a *app) startSession() {
 		a.err = tr("Select a device first.")
 		return
 	}
-	password := a.unattendedPassword
+	pin := unattended.NormalizePIN(a.unattendedPassword)
+	a.unattendedPassword = pin
 	useUnattended := a.unattendedConnect
 	a.sessionAuthErr = ""
 	if useUnattended {
-		if password == "" {
-			a.sessionAuthErr = tr("Enter the device's unattended password.")
+		if pin == "" {
+			a.sessionAuthErr = trf("Enter the device's %d-digit unattended PIN.", unattended.PINLength)
 			a.err = a.sessionAuthErr
 			return
 		}
-		if len(password) < unattended.MinPasswordLength {
-			a.sessionAuthErr = trf("Unattended passwords must be at least %d characters.", unattended.MinPasswordLength)
+		if err := unattended.ValidatePIN(pin); err != nil {
+			a.sessionAuthErr = trf("Unattended PIN must be exactly %d digits.", unattended.PINLength)
 			a.err = a.sessionAuthErr
 			return
 		}
@@ -96,7 +97,7 @@ func (a *app) startSession() {
 			return
 		}
 	} else {
-		password = ""
+		pin = ""
 	}
 	a.busy = true
 	a.err = ""
@@ -171,7 +172,7 @@ func (a *app) startSession() {
 		cs.audioMicOn.Store(false)
 		cs.bindChannels()
 
-		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, password)
+		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin)
 		if err != nil {
 			cs.close()
 			a.failSession(err)

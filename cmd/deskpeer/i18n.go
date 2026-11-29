@@ -27,7 +27,7 @@ var zhHansMessages = map[string]string{
 	"Client version":              "客户端版本",
 	"Operating system":            "操作系统",
 	"Architecture":                "处理器架构",
-	"Configure unattended access": "配置无人值守密码",
+	"Configure unattended access": "配置无人值守 PIN",
 	"Local Agent readiness":       "本机被控准备情况",
 	"This PC readiness":           "本机远控准备情况",
 	"Local sharing":               "本机分享",
@@ -36,13 +36,13 @@ var zhHansMessages = map[string]string{
 	"Ready":                       "已就绪",
 	"Syncing":                     "同步中",
 	"Account changed":             "账号已变化",
-	"DeskPeer could not start local sharing on this PC.":                                      "DeskPeer 无法在本机启动分享服务。",
-	"DeskPeer is preparing this PC for remote access.":                                        "DeskPeer 正在准备本机远控。",
-	"Restart DeskPeer to reconnect this PC to the current account.":                           "请重新登录 DeskPeer，将本机连接到当前账号。",
-	"This PC is connecting to your account.":                                                  "本机正在连接你的账号。",
-	"This PC is available from your other devices and remote codes.":                          "本机可通过你的其他设备或远控码访问。",
-	"Ready for remote access from your other devices or a remote code.":                       "已就绪，可使用你的其他设备或远控码访问本机。",
-	"Unattended password allows trusted controllers to connect without local popup approval.": "开启无人值守密码后，受信任的控制端可通过加密验证直接连接，无需本地弹窗确认。",
+	"DeskPeer could not start local sharing on this PC.":                                 "DeskPeer 无法在本机启动分享服务。",
+	"DeskPeer is preparing this PC for remote access.":                                   "DeskPeer 正在准备本机远控。",
+	"Restart DeskPeer to reconnect this PC to the current account.":                      "请重新登录 DeskPeer，将本机连接到当前账号。",
+	"This PC is connecting to your account.":                                             "本机正在连接你的账号。",
+	"This PC is available from your other devices and remote codes.":                     "本机可通过你的其他设备或远控码访问。",
+	"Ready for remote access from your other devices or a remote code.":                  "已就绪，可使用你的其他设备或远控码访问本机。",
+	"Unattended PIN allows trusted controllers to connect without local popup approval.": "开启无人值守 PIN 后，受信任的控制端可通过加密验证直接连接，无需本地弹窗确认。",
 	"Search devices":      "搜索设备",
 	"Search devices…":     "搜索设备名、系统或 ID…",
 	"Clear search":        "清空搜索",
@@ -50,15 +50,16 @@ var zhHansMessages = map[string]string{
 	"Try another keyword or clear the search filter.": "尝试更换关键词或清空搜索条件。",
 	"Start remote session":                            "发起远程会话",
 	"Attended (ask approval)":                         "有人值守（对方确认）",
-	"Unattended (password)":                           "无人值守（密码验证）",
-	"Remote user sees a local confirmation prompt for 30 seconds before media begins.":   "连接请求到达后，对方电脑会弹出本地确认框，同意后开始传输画面与键鼠控制。",
-	"Encrypts the unattended password to this device's X25519 key with no local prompt.": "使用对方设备的 X25519 公钥加密密码发送，验证通过后直接进入会话。",
+	"Unattended (PIN)":                                "无人值守（PIN 验证）",
+	"Remote user sees a local confirmation prompt for 30 seconds before media begins.": "连接请求到达后，对方电脑会弹出本地确认框，同意后开始传输画面与键鼠控制。",
+	"Encrypts the unattended PIN to this device's X25519 key with no local prompt.":    "使用对方设备的 X25519 公钥加密 PIN 发送，验证通过后直接进入会话。",
 	"Connect now":                      "立即连接",
 	"Connection mode":                  "连接方式",
 	"Attended":                         "有人值守",
-	"Unattended":                       "无人值守密码",
-	"Enter device unattended password": "输入远端设备无人值守密码",
-	"Encrypts the unattended password to the target device's X25519 key with no local prompt.": "使用目标设备的 X25519 公钥加密密码，无需对方手动确认。",
+	"Unattended":                       "无人值守 PIN",
+	"Enter the 6-digit unattended PIN": "输入远端设备 6 位无人值守 PIN",
+	"Enter a 6-digit PIN":              "输入 6 位 PIN",
+	"Encrypts the unattended PIN to the target device's X25519 key with no local prompt.": "使用目标设备的 X25519 公钥加密 PIN，无需对方手动确认。",
 	"No remote devices yet": "暂无远端设备",
 	"Install DeskPeer and sign in with the same account on another computer to control it from here in one click.": "在另一台电脑安装并登录同一 DeskPeer 账号后，即可在这里一键发起远程控制。",
 	"Refresh devices": "刷新设备列表",
@@ -160,7 +161,8 @@ var zhHansMessages = map[string]string{
 	"No DeskPeer account is required. The shared PC must approve the connection.": "无需 DeskPeer 账号；分享方需要在本机确认连接。",
 	"Your account stays signed in while you use a remote code.":                   "使用远控码时不会退出当前账号。",
 	"Enter the remote code.": "请输入远控码。",
-	"Unable to connect":      "无法连接",
+	"9 digits. Input or paste is grouped automatically as 123 456 789.": "9 位数字，输入或粘贴后会自动按 3 位分组显示。",
+	"Unable to connect": "无法连接",
 	"The remote PC will show a local approval prompt before screen or input is shared.": "屏幕或输入开始传输前，远端电脑会弹出本地确认。",
 	"Share this PC": "分享本机",
 	"On another device, open Remote code and enter this temporary code.":                       "在另一台设备打开“远控码”，输入这个临时码。",
@@ -225,35 +227,36 @@ var zhHansMessages = map[string]string{
 	"P2P first · TURN fallback": "P2P 优先 · TURN 兜底",
 	"Connection":                "连接",
 	"DeskPeer tries a direct path first, then falls back to the private TURN relay only when ICE cannot connect.": "DeskPeer 会优先尝试直连；只有在 ICE 无法建立连接时才回退到专用 TURN 中继。",
-	"Use unattended password":                                 "使用无人值守密码",
-	"Unattended password":                                     "无人值守密码",
-	"At least 10 characters. Encrypted to this device's key.": "至少 10 个字符，并使用此设备的密钥加密。",
-	"Connect":             "连接",
-	"Connect unattended":  "无人值守连接",
-	"Session window open": "会话窗口已打开",
-	"Unattended access":   "无人值守访问",
-	"The password is stored only on this PC as an Argon2id hash. A controller encrypts it to this device's X25519 key.": "密码只以 Argon2id 哈希保存在本机；控制端会用此设备的 X25519 公钥加密后发送。",
-	"New unattended password":  "新的无人值守密码",
-	"Show unattended password": "显示无人值守密码",
-	"Hide unattended password": "隐藏无人值守密码",
+	"Use unattended PIN":     "使用无人值守 PIN",
+	"Unattended PIN":         "无人值守 PIN",
+	"Use exactly %d digits.": "请使用 %d 位数字。",
+	"Connect":                "连接",
+	"Connecting…":            "正在连接…",
+	"Connect unattended":     "无人值守连接",
+	"Session window open":    "会话窗口已打开",
+	"Unattended access":      "无人值守访问",
+	"The PIN is stored only on this PC as an Argon2id hash. A controller encrypts it to this device's X25519 key.": "PIN 只以 Argon2id 哈希保存在本机；控制端会用此设备的 X25519 公钥加密后发送。",
+	"New unattended PIN":       "新的无人值守 PIN",
+	"Show unattended PIN":      "显示无人值守 PIN",
+	"Hide unattended PIN":      "隐藏无人值守 PIN",
 	"Enable unattended access": "启用无人值守访问",
 	"Disable":                  "禁用",
 	"Close":                    "关闭",
-	"At least %d characters.":  "至少 %d 个字符。",
+	"Exactly %d digits.":       "正好 %d 位数字。",
 	"Could not read the local unattended setting.":                         "无法读取本机无人值守设置。",
 	"Unattended access is on for this PC's Agent.":                         "本机 Agent 的无人值守访问已开启。",
 	"Unattended access is off for this PC's Agent.":                        "本机 Agent 的无人值守访问已关闭。",
-	"Enter a password before enabling unattended access.":                  "启用无人值守访问前请输入密码。",
+	"Enter a %d-digit PIN before enabling unattended access.":              "启用无人值守访问前请输入 %d 位 PIN。",
 	"Could not enable unattended access.":                                  "无法启用无人值守访问。",
-	"Unattended access is on. This PC's Agent will require the password.":  "无人值守访问已开启，本机 Agent 将要求输入密码。",
-	"Unattended access is on. DeskPeer will require the password.":         "无人值守访问已开启，DeskPeer 将要求输入密码。",
+	"Unattended access is on. This PC's Agent will require the PIN.":       "无人值守访问已开启，本机 Agent 将要求输入 PIN。",
+	"Unattended access is on. DeskPeer will require the PIN.":              "无人值守访问已开启，DeskPeer 将要求输入 PIN。",
 	"Unattended access enabled":                                            "无人值守访问已启用",
 	"Could not disable unattended access.":                                 "无法关闭无人值守访问。",
 	"Unattended access is off. The Agent will reject unattended requests.": "无人值守访问已关闭，Agent 将拒绝无人值守请求。",
 	"Unattended access is off. DeskPeer will reject unattended requests.":  "无人值守访问已关闭，DeskPeer 将拒绝无人值守请求。",
 	"Unattended access disabled":                                           "无人值守访问已禁用",
 	"Select a device first.":                                               "请先选择设备。",
-	"Enter the device's unattended password.":                              "请输入该设备的无人值守密码。",
+	"Enter the device's %d-digit unattended PIN.":                          "请输入该设备的 %d 位无人值守 PIN。",
 	"This device has no encryption key. Re-register its DeskPeer Agent.":   "此设备没有加密密钥，请重新注册它的 DeskPeer Agent。",
 	"This device has no encryption key. Sign in again on the target PC.":   "此设备没有加密密钥，请在目标电脑重新登录 DeskPeer。",
 	"Preparing session…":                                                   "正在准备会话…",
@@ -298,12 +301,12 @@ var zhHansMessages = map[string]string{
 	"Sent %s":                 "已发送 %s",
 	"File %s: %d/%d":          "文件 %s：%d/%d",
 	"Clipboard update failed": "剪贴板更新失败",
-	"Unattended passwords must be at least %d characters.": "无人值守密码至少需要 %d 个字符。",
-	"Enter your email address.":                            "请输入邮箱地址。",
-	"Enter your password.":                                 "请输入密码。",
-	"Use at least %d characters.":                          "至少使用 %d 个字符。",
-	"Send a file to the remote device":                     "发送文件到远端设备",
-	"The remote device declined the session.":              "远端设备拒绝了这次会话。",
+	"Unattended PIN must be exactly %d digits.": "无人值守 PIN 必须正好是 %d 位数字。",
+	"Enter your email address.":                 "请输入邮箱地址。",
+	"Enter your password.":                      "请输入密码。",
+	"Use at least %d characters.":               "至少使用 %d 个字符。",
+	"Send a file to the remote device":          "发送文件到远端设备",
+	"The remote device declined the session.":   "远端设备拒绝了这次会话。",
 	"Declined: ":         "已拒绝：",
 	"Error: ":            "错误：",
 	"Remote error: ":     "远端错误：",
@@ -365,13 +368,6 @@ func tToggle(c *ui.Context, on *bool, label string) ui.Element {
 	return ui.Toggle(c, on, tr(label))
 }
 
-func languageName(tag string) string {
-	if strings.HasPrefix(strings.ToLower(tag), "zh") {
-		return "简体中文"
-	}
-	return "English"
-}
-
 func currentLanguageIndex() int {
 	switch appChosenLocale() {
 	case "zh-Hans":
@@ -392,28 +388,4 @@ func setLanguageByIndex(idx int) {
 	default:
 		appSetLocale("")
 	}
-}
-
-func languageMenu(c *ui.Context, p palette) ui.Element {
-	chosen := appChosenLocale()
-	menu := ui.MenuButton(c, languageName(appLocale()), func(m *ui.Menu) {
-		if m.Item(tr("Follow system")).Radio(chosen == "").Chosen() {
-			appSetLocale("")
-		}
-		if m.Item("简体中文").Radio(chosen == "zh-Hans").Chosen() {
-			appSetLocale("zh-Hans")
-		}
-		if m.Item("English").Radio(chosen == "en").Chosen() {
-			appSetLocale("en")
-		}
-	})
-	menu.Tooltip(tr("Language")).Height(26).PaddingX(8).Radius(5).BorderWidth(0).TextColor(p.Text)
-	if menu.Pressed() {
-		menu.Background(p.SurfacePressed)
-	} else if menu.Hovered() {
-		menu.Background(p.SurfaceHover)
-	} else {
-		menu.Background(ui.RGBA(0, 0, 0, 0))
-	}
-	return menu
 }

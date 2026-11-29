@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/unattended"
 )
 
 func (a *app) devicesView(c *ui.Context, p palette) {
@@ -117,13 +118,18 @@ func (a *app) devicesWorkspace(c *ui.Context, p palette) {
 							iconWell(c, p, keySVG, 32, true)
 							ui.Column(c).Width(280).Shrink(0).Children(func() {
 								passwordInputField(c, p, &a.unattendedPassword, passwordInputOptions{
-									Label:       "Unattended password",
-									Placeholder: "Enter device unattended password",
+									Label:       "Unattended PIN",
+									Placeholder: "Enter the 6-digit unattended PIN",
+									ShowLabel:   "Show unattended PIN",
+									HideLabel:   "Hide unattended PIN",
 									Show:        &a.showUnattendedPassword,
 									Height:      34,
 									HasError:    a.sessionAuthErr != "",
 									OnSubmit:    a.startSession,
 									OnChange: func() {
+										if pin := unattended.NormalizePIN(a.unattendedPassword); pin != a.unattendedPassword {
+											a.unattendedPassword = pin
+										}
 										if a.sessionAuthErr != "" {
 											a.sessionAuthErr = ""
 											a.err = ""
@@ -132,7 +138,7 @@ func (a *app) devicesWorkspace(c *ui.Context, p palette) {
 								})
 							})
 							ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-								tText(c, "Encrypts the unattended password to the target device's X25519 key with no local prompt.").FontSize(11.5).LineHeight(1.35).TextColor(p.TextMuted)
+								tText(c, "Encrypts the unattended PIN to the target device's X25519 key with no local prompt.").FontSize(11.5).LineHeight(1.35).TextColor(p.TextMuted)
 								if a.sessionAuthErr != "" {
 									tText(c, a.sessionAuthErr).FontSize(11.5).FontWeight(500).TextColor(p.Danger)
 								}

@@ -2,15 +2,16 @@ package main
 
 import (
 	"context"
-	"strings"
 	"time"
+
+	"syngnat.top/deskpeer/internal/client"
 )
 
 func (a *app) connectGuestCode() {
 	if a.busy {
 		return
 	}
-	code := strings.TrimSpace(a.guestCodeInput)
+	code := guestCodeDigits(a.guestCodeInput)
 	if code == "" {
 		a.err = tr("Enter the remote code.")
 		return
@@ -29,15 +30,22 @@ func (a *app) connectGuestCode() {
 			return
 		}
 		a.update(func() {
-			a.guestMode = true
-			a.guestLocalID = result.DeviceID
-			a.guestTarget = result.Target
-			a.guestCodeInput = ""
-			a.activeNav = navQuickConnect
-			a.busy = false
-			a.err = ""
-			a.status = "Connecting…"
+			a.finishGuestJoin(result, a.startSession)
 		})
-		a.startSession()
 	}()
+}
+
+func (a *app) finishGuestJoin(result client.GuestJoin, start func()) {
+	a.guestMode = true
+	a.guestLocalID = result.DeviceID
+	a.guestTarget = result.Target
+	a.guestCodeInput = ""
+	a.guestCodeSelection = textInputSelection{}
+	a.activeNav = navQuickConnect
+	a.busy = false
+	a.err = ""
+	a.status = "Connecting…"
+	if start != nil {
+		start()
+	}
 }

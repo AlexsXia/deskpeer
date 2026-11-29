@@ -29,7 +29,8 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 		t.Fatalf("attended payload = %+v", attended)
 	}
 
-	payload, err := buildSessionRequestPayload(device, "session-1", "controller-1", "correct horse battery staple")
+	const pin = "012345"
+	payload, err := buildSessionRequestPayload(device, "session-1", "controller-1", pin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +42,16 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(plaintext, []byte("correct horse battery staple")) {
-		t.Fatalf("decrypted password = %q", plaintext)
+	if !bytes.Equal(plaintext, []byte(pin)) {
+		t.Fatalf("decrypted PIN = %q", plaintext)
 	}
 
-	if _, err := buildSessionRequestPayload(device, "session-1", "controller-1", "short"); err == nil {
-		t.Fatal("short password accepted")
+	for _, invalid := range []string{"12345", "1234567", "12345a"} {
+		if _, err := buildSessionRequestPayload(device, "session-1", "controller-1", invalid); err == nil {
+			t.Fatalf("invalid PIN %q accepted", invalid)
+		}
 	}
-	if _, err := buildSessionRequestPayload(client.Device{ID: "target-2"}, "session-1", "controller-1", "correct horse battery staple"); err == nil {
+	if _, err := buildSessionRequestPayload(client.Device{ID: "target-2"}, "session-1", "controller-1", pin); err == nil {
 		t.Fatal("device without public key accepted")
 	}
 }

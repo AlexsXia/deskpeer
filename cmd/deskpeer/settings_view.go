@@ -57,23 +57,28 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							ringStatusBadge(c, p, "Disabled", false)
 						}
 					})
-					tText(c, "The password is stored only on this PC as an Argon2id hash. A controller encrypts it to this device's X25519 key.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
-					field := tField(c, "New unattended password", func() {
+					tText(c, "The PIN is stored only on this PC as an Argon2id hash. A controller encrypts it to this device's X25519 key.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+					field := tField(c, "New unattended PIN", func() {
 						passwordInputField(c, p, &a.settingsPassword, passwordInputOptions{
-							Label:       "New unattended password",
-							Placeholder: "Enter your password",
+							Label:       "New unattended PIN",
+							Placeholder: "Enter a 6-digit PIN",
+							ShowLabel:   "Show unattended PIN",
+							HideLabel:   "Hide unattended PIN",
 							Show:        &a.showSettingsPassword,
 							Height:      36,
 							HasError:    a.settingsErr != "",
 							OnSubmit:    a.saveUnattendedPassword,
 							OnChange: func() {
+								if pin := unattended.NormalizePIN(a.settingsPassword); pin != a.settingsPassword {
+									a.settingsPassword = pin
+								}
 								if a.settingsErr != "" {
 									a.settingsErr = ""
 								}
 							},
 						})
 					})
-					field.Description(trf("At least %d characters.", unattended.MinPasswordLength)).Error(tr(a.settingsErr))
+					field.Description(trf("Exactly %d digits.", unattended.PINLength)).Error(tr(a.settingsErr))
 					ui.Row(c).Gap(8).Children(func() {
 						primaryButton(c, p, "Enable unattended access", shieldSVG, a.busy, a.saveUnattendedPassword).Height(34)
 						secondaryButton(c, p, "Disable", nil, a.busy || !a.localUnattendedEnabled, a.disableUnattended).Height(34)

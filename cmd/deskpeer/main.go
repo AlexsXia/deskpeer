@@ -70,14 +70,15 @@ type app struct {
 	localAgent localAgentState
 	managed    managedAgentState
 
-	guestMode        bool
-	guestLocalID     string
-	guestClient      *client.Client
-	guestTarget      client.Device
-	guestCodeInput   string
-	guestShare       guestcode.State
-	guestCodeCopied  string
-	guestCodeCopySeq uint64
+	guestMode          bool
+	guestLocalID       string
+	guestClient        *client.Client
+	guestTarget        client.Device
+	guestCodeInput     string
+	guestCodeSelection textInputSelection
+	guestShare         guestcode.State
+	guestCodeCopied    string
+	guestCodeCopySeq   uint64
 
 	win        *mygo.Window
 	session    *controllerSession
@@ -546,19 +547,20 @@ func (a *app) saveUnattendedPassword() {
 	if a.busy {
 		return
 	}
-	password := a.settingsPassword
+	pin := unattended.NormalizePIN(a.settingsPassword)
+	a.settingsPassword = pin
 	a.settingsErr = ""
-	if password == "" {
-		a.settingsErr = "Enter a password before enabling unattended access."
+	if pin == "" {
+		a.settingsErr = trf("Enter a %d-digit PIN before enabling unattended access.", unattended.PINLength)
 		return
 	}
-	if len(password) < unattended.MinPasswordLength {
-		a.settingsErr = trf("Use at least %d characters.", unattended.MinPasswordLength)
+	if err := unattended.ValidatePIN(pin); err != nil {
+		a.settingsErr = trf("Use exactly %d digits.", unattended.PINLength)
 		return
 	}
 	a.busy = true
 	go func() {
-		err := unattended.SetPassword(unattendedStatePath(), password)
+		err := unattended.SetPassword(unattendedStatePath(), pin)
 		a.update(func() {
 			a.busy = false
 			if err != nil {
@@ -569,7 +571,7 @@ func (a *app) saveUnattendedPassword() {
 			a.localUnattendedEnabled = true
 			a.settingsPassword = ""
 			a.settingsErr = ""
-			a.settingsStatus = "Unattended access is on. DeskPeer will require the password."
+			a.settingsStatus = "Unattended access is on. DeskPeer will require the PIN."
 			a.status = "Unattended access enabled"
 		})
 	}()

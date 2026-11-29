@@ -26,13 +26,23 @@ func HashPassword(password string) (string, error) {
 	if len(password) < 10 {
 		return "", errors.New("password must be at least 10 characters")
 	}
+	return HashSecret(password)
+}
+
+// HashSecret hashes an already-validated credential with the same Argon2id
+// parameters as account passwords. Callers must enforce their own length and
+// format policy before storing the result.
+func HashSecret(secret string) (string, error) {
+	if secret == "" {
+		return "", errors.New("secret must not be empty")
+	}
 
 	salt := make([]byte, argonSaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("generate salt: %w", err)
 	}
 
-	key := argon2.IDKey([]byte(password), salt, argonIterations, argonMemory, argonParallelism, argonKeyLength)
+	key := argon2.IDKey([]byte(secret), salt, argonIterations, argonMemory, argonParallelism, argonKeyLength)
 	return fmt.Sprintf(
 		"$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s",
 		argonMemory,

@@ -90,10 +90,67 @@ func (a *app) guestShareCard(c *ui.Context, p palette) {
 	})
 }
 
-func formatRemoteCode(code string) string {
-	code = strings.TrimSpace(code)
-	if len(code) != 9 {
-		return code
+func guestCodeDigits(raw string) string {
+	var digits strings.Builder
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			continue
+		}
+		digits.WriteRune(r)
+		if digits.Len() == 9 {
+			break
+		}
 	}
-	return code[:3] + " " + code[3:6] + " " + code[6:]
+	return digits.String()
+}
+
+func groupGuestCode(digits string) string {
+	switch len(digits) {
+	case 0:
+		return ""
+	case 1, 2, 3:
+		return digits
+	case 4, 5, 6:
+		return digits[:3] + " " + digits[3:]
+	default:
+		return digits[:3] + " " + digits[3:6] + " " + digits[6:]
+	}
+}
+
+func formatGuestCodeInput(raw string) string {
+	return groupGuestCode(guestCodeDigits(raw))
+}
+
+func formatGuestCodeInputWithCaret(raw string, caret int) (string, int) {
+	formatted := formatGuestCodeInput(raw)
+	runes := []rune(raw)
+	caret = min(max(caret, 0), len(runes))
+	digitsBeforeCaret := 0
+	for _, r := range runes[:caret] {
+		if r >= '0' && r <= '9' {
+			digitsBeforeCaret++
+		}
+	}
+	if digitsBeforeCaret == 0 {
+		return formatted, 0
+	}
+	digitsSeen := 0
+	for i, r := range []rune(formatted) {
+		if r < '0' || r > '9' {
+			continue
+		}
+		digitsSeen++
+		if digitsSeen == digitsBeforeCaret {
+			return formatted, i + 1
+		}
+	}
+	return formatted, len([]rune(formatted))
+}
+
+func formatRemoteCode(code string) string {
+	digits := guestCodeDigits(code)
+	if len(digits) != 9 {
+		return strings.TrimSpace(code)
+	}
+	return groupGuestCode(digits)
 }

@@ -124,12 +124,12 @@ func newTestSignalPair(t *testing.T) (*websocket.Conn, *client.SignalConn, func(
 func TestUnattendedRequestSendsAcceptOrReject(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
-		password  string
+		pin       string
 		wantType  protocol.Type
 		wantError bool
 	}{
-		{name: "correct", password: "correct horse battery staple", wantType: protocol.TypeSessionAccept},
-		{name: "wrong", password: "this password is wrong", wantType: protocol.TypeSessionReject, wantError: true},
+		{name: "correct", pin: "012345", wantType: protocol.TypeSessionAccept},
+		{name: "wrong", pin: "654321", wantType: protocol.TypeSessionReject, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			serverConn, signalConn, closeServer := newTestSignalPair(t)
@@ -145,10 +145,10 @@ func TestUnattendedRequestSendsAcceptOrReject(t *testing.T) {
 				t.Fatal(err)
 			}
 			statePath := filepath.Join(t.TempDir(), "unattended.json")
-			if err := unattended.SetPassword(statePath, "correct horse battery staple"); err != nil {
+			if err := unattended.SetPassword(statePath, "012345"); err != nil {
 				t.Fatal(err)
 			}
-			encrypted, err := securemsg.Encrypt(bundle, []byte(tc.password), securemsg.SessionContext("session-1", "controller-1", "target-1"))
+			encrypted, err := securemsg.Encrypt(bundle, []byte(tc.pin), securemsg.SessionContext("session-1", "controller-1", "target-1"))
 			if err != nil {
 				t.Fatal(err)
 			}

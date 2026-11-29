@@ -9,7 +9,7 @@ import (
 
 var ErrInvalidCredential = errors.New("unattended credentials are invalid")
 
-// VerifyEncrypted decrypts a controller's password using the target device's
+// VerifyEncrypted decrypts a controller's PIN using the target device's
 // X25519 identity, verifies it against the local Argon2id hash, and binds the
 // ciphertext to the session and both device IDs.
 func VerifyEncrypted(statePath string, target *identity.Identity, encrypted, sessionID, controllerID, targetID string) error {
@@ -21,11 +21,11 @@ func VerifyEncrypted(statePath string, target *identity.Identity, encrypted, ses
 	if err != nil {
 		return ErrInvalidCredential
 	}
-	password := string(plaintext)
+	pin := string(plaintext)
 	for i := range plaintext {
 		plaintext[i] = 0
 	}
-	ok, err := Verify(statePath, password)
+	ok, err := Verify(statePath, pin)
 	if err != nil {
 		return err
 	}
