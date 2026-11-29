@@ -1,209 +1,234 @@
 # DeskPeer
 
-DeskPeer 是一套面向个人和小团队的自托管远程桌面应用：设备之间优先直连，NAT 穿透失败时才通过 TURN 中继；桌面端使用 Go + [MyGo](https://github.com/egoist/mygo) 原生 UI，不依赖 WebView。
+DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows 原生客户端、随包运行的托管 Agent 和可自行部署的控制面组成；屏幕数据优先两端直连，直连失败时才通过 TURN 中继，桌面 UI 使用 Go + [MyGo](https://github.com/egoist/mygo)，不依赖 WebView。
 
-Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 24.04 仍以真机验收为准。macOS/Linux 已有构建骨架和平台接口。
+> 当前正式支持 Windows x64。macOS 13+ 和 Linux 已有构建代码与平台后端，但尚未发布正式客户端安装包，也未完成真机验收。
 
-## 下载与安装
+## 目录
 
-当前正式支持 Windows x64。普通用户只需要下载这一个安装器：
+- [普通用户](#普通用户)
+  - [下载安装](#下载安装)
+  - [不用账号：远控码](#不用账号远控码)
+  - [使用账号：设备列表与无人值守](#使用账号设备列表与无人值守)
+  - [更新](#更新)
+  - [常见问题](#常见问题)
+- [自托管控制面](#自托管控制面)
+- [开发与贡献](#开发与贡献)
+- [项目状态](#项目状态)
 
-- [DeskPeer 0.0.4 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.4/deskpeer-setup-0.0.4-amd64.exe)
+## 普通用户
 
-安装后直接运行即可；托管 Agent 已打包在安装器内，不需要单独下载或启动。完整更新归档、更新清单和校验和由客户端或安装脚本使用；服务端包属于单独的运维发布，不是普通用户需要手动下载的文件。
+### 下载安装
 
-macOS 13+ 和 Linux 客户端尚未发布正式安装包，仍处于构建和真机验收阶段。
+当前最新版是 [DeskPeer 0.0.5](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.5)。Windows 用户只需要下载一个文件：
 
-## 已实测能力
+- [DeskPeer 0.0.5 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.5/deskpeer-setup-0.0.5-amd64.exe)
 
-- 自助注册、账号登录、设备注册、设备列表和短期令牌；refresh token 使用本机安全存储，重启或开发热重载后自动恢复登录，不保存密码。
-- 单客户端模式：安装包内置托管 Agent，登录后自动注册本机 `target`、启动后台远控并生成远控码；无需单独安装、配置或启动 Agent。
-- WebRTC 会话协商，P2P 优先，强制 TURN 时实际选中 `relay ↔ relay`。
-- 2560×1440 屏幕采集与传输，支持 30/60/120/240 目标帧率和原生/比例分辨率档位；MyGo 会话窗口已构建通过，逐按钮交互回归待补。
-- 鼠标移动/点击/滚轮，以及键盘 Unicode 文本、VK 和物理 HID 键码注入均已实测。
-- Windows WASAPI 系统声音回环与麦克风采集，WinMM PCM16 播放。
-- 文本与 PNG 剪贴板双向同步已实测，8 MiB 上限，内容哈希抑制回环。
-- 840 KB 文件分块传输、`.part` 临时文件、路径穿越防护和 SHA-256 校验。
-- 显示器列表与按 ID 切换已实现并有选择单测；当前测试机只有一块物理显示器，双屏切换尚待真机复核。
-- Agent 信令断线自动重连和令牌刷新。
-- 主窗口与会话窗口通过 MyGo `StateKey` 记住位置、尺寸和最大化状态；显示器变化导致旧坐标不可用时自动回退到可见区域。
-- 无人值守密码：本机 Argon2id 哈希、目标设备 X25519/AES-GCM 加密、单次会话授权和失败限流；真实控制面验收为正确密码接受、错误密码拒绝、关闭后拒绝。
-- Attended 本地确认：确认前暂存 offer/ICE，确认后建立真实 P2P 会话；自动批准 E2E 收到 2560×1440 画面，系统弹窗真人点击仍待逐平台验收。
+安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。托管 Agent 已包含在安装包内，不需要单独下载或启动。
 
-控制面和 coturn 已部署在 ONIE（越南胡志明），Cloudflare 的 `signal`、`turn`、`stun` 记录均为 DNS-only 灰云；2026-11-28 用 `cf` CLI 复核为 A 记录、`23.132.252.108`、`proxied=false`。完整验收记录见 [实现状态](docs/implementation-status.md)。
+安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。
 
-## 当前实现与设计目标
+### 不用账号：远控码
 
-当前屏幕通过独立 DataChannel 发送 JPEG：帧率可选 30/60/120/240，默认由被控端显示器的刷新率决定（240Hz → 240，165Hz → 120，60Hz → 60）；分辨率默认目标显示器原生尺寸，并提供按宽高比生成的 1080p/720p 等档位。检测到 TURN relay 时，发送尺寸会自动限制为 1280×720 并降低质量；文件传输期间降到 1 fps。2026-11-28 的实机 P2P 测试中，2560×1440 约 10.4 fps，60 fps + 1280×720 约 12.6 fps；240 fps 是可选目标档位，不代表当前 JPEG 管线已经达到 240 fps，真正的高帧率仍需要后续 H.264/VP9 硬件编码和 RTP 媒体管线。音频通过独立 DataChannel 发送 PCM16。macOS/Linux 的平台后端代码已补齐；Linux 已交叉构建并执行纯逻辑测试，macOS 的 CGO 后端仍需在 Mac 上编译和真机验收，见平台文档。
+这是最简单的临时远控方式，分享端和控制端都不需要 DeskPeer 账号。
 
-后续目标是 H.264/VP9 + Opus RTP、硬件编码、AEC/NS/AGC 和 UAC 安全桌面输入，这些仍是未完成项。Windows 服务助手已完成管理员安装并实测；attended 会话已接入目标端本地确认弹窗，Windows 原生弹窗已自动点击验证，Linux/macOS 仍需人工验收。
+1. 在被控电脑安装并打开 DeskPeer，进入“本机”。
+2. 在“分享本机”卡片中复制 9 位远控码，发给控制方。
+3. 控制方打开 DeskPeer 的“远控码”，输入远控码并发起连接。
+4. 被控电脑会弹出本地确认，必须由机主点击同意后才会共享屏幕和输入。
 
-## 构建
+远控码大约每 8 分钟刷新，旧码在 10 分钟后失效。被控电脑需要保持 DeskPeer 运行；关闭客户端后无法继续远控。每次新会话仍然需要目标端确认，远控码不能绕过无人值守密码。
 
-要求 Go 1.27.3+、Windows 上可用的 CGO/MinGW 工具链。
+远控码相当于临时访问凭证，不要发到公开群聊或公开仓库。
 
-```sh
-go test ./...
-go vet ./...
-go build -o dist/deskpeer-agent-windows-amd64.exe ./cmd/deskpeer-agent
-go build -trimpath -ldflags "-s -w" -o dist/deskpeer-probe-windows-amd64.exe ./cmd/deskpeer-probe
-go tool mygo build -skip-installer  # 仅构建 DeskPeer.exe
-go tool mygo build                  # 额外生成 NSIS 安装包
-```
+### 使用账号：设备列表与无人值守
 
-Linux/macOS Agent 可交叉编译；macOS 的真实 ScreenCaptureKit/CGEvent 后端需要在本机使用 CGO：
+如果希望经常控制自己的多台电脑，可以让各端登录同一个 DeskPeer 账号。登录后，本机会注册为账号下的 `target`，其他登录同一账号的客户端会在设备列表里看到它。
 
-```sh
-CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -o dist/deskpeer-agent-linux-amd64  ./cmd/deskpeer-agent
-CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -o dist/deskpeer-agent-darwin-amd64 ./cmd/deskpeer-agent
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o dist/deskpeer-agent-darwin-arm64 ./cmd/deskpeer-agent
-CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -o dist/deskpeer-server-linux-amd64 ./cmd/deskpeer-server
-```
+- 有人值守连接：目标电脑会弹出本地确认。
+- 无人值守连接：先在目标电脑的“设置”中开启无人值守密码，再从控制端选择无人值守模式；密码错误或未开启时会被拒绝。
+- 登录态使用本机安全存储保存，重启客户端会尝试恢复；不保存账号密码。
+- 退出登录会停止账号托管的 Agent，并切回免登录分享模式。
 
-macOS 真机后端在 macOS 上使用 CGO 构建：
+### 更新
 
-```sh
-CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o dist/deskpeer-agent-darwin-arm64 ./cmd/deskpeer-agent
-CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -o dist/deskpeer-agent-darwin-amd64 ./cmd/deskpeer-agent
-```
+应用启动约 10 秒后检查一次更新，之后每天检查。设置页可以手动检查更新；未登录首页也有更新入口。
 
-## 运行
+- 更新包从 GitHub Releases 下载，安装后自动重启。
+- 更新归档和清单使用 Ed25519 签名，签名不匹配不会安装。
+- 更新失败时可在 [Releases](https://github.com/Syngnat/deskpeer/releases) 手动下载最新安装器覆盖安装。
+- 从旧版本升级时，账号登录态和窗口位置会尽量保留；如果升级后出现异常，先退出并重新登录。
 
-控制面：
+### 常见问题
+
+**“分享本机”一直显示正在准备**
+确认使用 `0.0.5` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+
+**远控码无效**
+远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
+
+**看不到对方设备**
+确认两端连接的是同一个控制面、登录的是同一个账号，且目标电脑在线。P2P 失败时会尝试 TURN 中继，但网络策略仍可能阻止连接。
+
+**输入或屏幕没有权限**
+Windows 首次运行时如果出现防火墙或系统安全提示，请允许 DeskPeer 访问本地网络；锁屏、UAC 安全桌面和登录界面目前仍不在支持范围内。
+
+**macOS / Linux 能直接用吗**
+目前没有正式安装包。可以按 [平台文档](docs/platforms.md) 从源码构建，但需要自行完成系统权限、采集、输入、音频和真机验收。
+
+## 自托管控制面
+
+控制面负责账号、设备目录、信令和 TURN 临时凭证，不承载普通 P2P 媒体；只有在 ICE 无法直连时才使用 coturn 中继。
+
+开发环境可以直接运行：
 
 ```sh
 go run ./cmd/deskpeer-server serve
 ```
 
-默认开放自助注册。需要关闭注册时设置 `DESKPEER_REGISTRATION_OPEN=0`。管理员仍可用 `deskpeer-server admin create-user` 预建账号。
+生产部署、coturn、证书和 systemd 配置见 [ONIE 部署说明](deploy/onie/README.md)。无界面 Agent、Windows 服务和诊断变量见 [Agent 运行与部署](docs/agent.md)。Cloudflare 的 `signal`、`turn`、`stun` 记录必须保持 DNS-only（灰云）；不要把 TURN/STUN 放到 Cloudflare 代理后面。
 
-### 单客户端运行
+生产环境需要自行管理：
 
-普通用户只需要安装并登录 DeskPeer。客户端会自动从安装目录启动随包分发的托管 Agent，使用当前账号的受保护会话注册本机 `target` 设备并生成远控码；不需要再单独安装、配置或启动 Agent。托管 Agent 随客户端正常退出而停止；客户端异常退出时，父进程看门狗会在 5 秒内结束它。
+- 控制面数据库和备份。
+- TLS 证书与续期。
+- TURN secret、Cloudflare Token、私钥和其他凭据。
+- 防火墙、限流、日志保留和服务器升级。
 
-### 免登录远控码
+不要把这些文件或凭据提交到仓库，也不要发到公开 Issue。
 
-目标电脑的 DeskPeer 客户端登录后会自动启动随包分发的托管 Agent，并使用当前账号注册本机为被控端；临时控制它的电脑不需要 DeskPeer 账号。托管 Agent 启动后会立即生成 9 位远控码，每 8 分钟刷新一次，码有效期为 10 分钟；桌面端在“分享本机”卡片里显示并允许复制。
+## 开发与贡献
 
-控制端打开 **Remote code**，输入远控码即可发起连接。成功后服务端签发仅内存保存的访客令牌（默认 12 小时），访客会话只能连接到配对的目标设备，且每次都走目标端本地确认；访客不能使用无人值守模式绕过确认。访客 ID 不写入设备表，也不会出现在账号设备列表或在线状态广播中。`deskpeer-server` 重启会清空服务端内存中的远控码和访客令牌；托管 Agent 重启会重新生成并覆盖本机显示的远控码，旧码在服务端 10 分钟 TTL 内仍可能有效。
+### 环境要求
 
-当前状态：服务端集成测试已覆盖远控码配对、访客 WebSocket 路由、令牌有效期和拒绝无人值守绕过；真实跨账号双机画面验收尚未执行。
+- Go 1.27.3。
+- Windows 桌面构建需要 CGO 和 MinGW/UCRT64 工具链。
+- 仓库使用 MyGo；命令行通过 `go tool mygo` 调用，不需要额外安装全局 `mygo`。
+- macOS 真实采集后端需要 macOS + Xcode/CGO，不能把 Linux 交叉构建产物当成 macOS 真机通过。
 
-### 独立/无界面 Agent（可选）
-
-桌面客户端会自动管理自己的托管 Agent。以下环境变量和独立 `deskpeer-agent.exe` 仅用于无界面、服务或诊断场景：
-
-```sh
-DESKPEER_URL=https://signal.syngnat.top:8443
-DESKPEER_EMAIL=user@example.com
-DESKPEER_PASSWORD=...
-DESKPEER_DEVICE_NAME=Office-PC
-```
-
-或用 `DESKPEER_CREDENTIALS_FILE` 指向包含 `email=`、`password=` 的 0600 文件。可选诊断变量：
-
-- `DESKPEER_FORCE_TURN=1`：只使用 relay 候选，验证 coturn 兜底。
-- `DESKPEER_TURN_IP=<ip>`：在被本地代理 Fake-IP 拦截时，把 `turn:` UDP/TCP URL 显式改到真实 IP；`turns:` 仍保留域名以匹配证书。
-- `DESKPEER_DOWNLOAD_DIR`：文件接收目录，默认 `Downloads/DeskPeer`。
-- `DESKPEER_GUEST_CODE_PATH`：独立 Agent 的远控码状态文件，默认 `%AppData%\DeskPeer\guest-code.json`；桌面客户端使用自动管理的托管远控码文件。
-- `DESKPEER_UNATTENDED_PATH`：无人值守状态文件，默认 `%AppData%\DeskPeer\unattended.json`；Agent 与控制端必须指向同一文件。
-- `DESKPEER_AUTO_APPROVE_ATTENDED=1`：仅用于 headless/CI，自动同意 attended 会话；生产设备不要设置。
-
-控制端顶栏的 `Security` 可为本机托管 Agent 设置无人值守密码。密码只在本机保存 Argon2id 哈希；连接时控制端用目标设备的 X25519 公钥加密。未启用或密码错误时 Agent 会拒绝无人值守会话。
-
-### 独立 Agent 配置文件与开机启动（可选）
-
-`deskpeer-agent --config <path>` 读取 JSON 配置；环境变量仍优先于配置文件。示例：
-
-```json
-{
-  "url": "https://signal.syngnat.top:8443",
-  "email": "agent@example.com",
-  "credentials_file": "credentials.txt",
-  "device_name": "Office-PC",
-  "force_turn": false,
-  "log_file": "agent.log"
-}
-```
-
-`credentials.txt` 使用 `email=` / `password=` 两行，放在用户配置目录并限制 ACL。相对路径按 `agent.json` 所在目录解析。配置样例见 `deploy/agent/agent.json.example` 和 `deploy/agent/credentials.example`。
-
-当前用户登录后自启（Windows）：
+Windows PowerShell 示例：
 
 ```powershell
-deskpeer-agent.exe autostart install --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-agent.exe autostart status
-deskpeer-agent.exe autostart uninstall
+$env:GOTOOLCHAIN='local'
+$env:CGO_ENABLED='1'
+$env:CC='C:\msys64\ucrt64\bin\gcc.exe'
+$env:PATH='C:\msys64\ucrt64\bin;'+$env:PATH
+
+go mod download
+go tool mygo dev
 ```
 
-自启写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`；它只覆盖登录后的用户会话，不包含 Windows 服务、预登录启动或 UAC 安全桌面。当前启动的是控制台版 Agent，登录时可能短暂出现控制台窗口。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.5-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
-### Windows 服务助手（试验性）
-
-需要管理员权限。服务以 LocalSystem 运行，在活动控制台用户会话中以隐藏窗口启动 Agent：
+### 常用命令
 
 ```powershell
-deskpeer-service.exe check --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-service.exe install --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
-deskpeer-service.exe status
-deskpeer-service.exe uninstall
+# 全部测试和静态检查
+go test ./...
+go vet ./...
+
+# 构建客户端，不含 NSIS 安装器
+go tool mygo build -skip-installer
+
+# 构建 Windows 安装器
+go tool mygo build
+
+# Makefile 快捷入口
+make test vet client
 ```
 
-服务只负责会话启动和 Agent 重启，不承载媒体。2026-11-28 已用管理员 PowerShell 完成安装与验收：`DeskPeerService` 为 Running/Automatic/LocalSystem，Agent 在控制台会话 3 启动且 SessionId 匹配，杀 Agent 后自动重启，停止/启动服务均通过；HKCU Run 已清空避免双开。登录界面、锁屏和 UAC 安全桌面的采集仍未实现。Agent 自身日志写到配置的 `log_file`（示例为同目录 `agent.log`），服务日志在 `%ProgramData%\DeskPeer\service.log`。
+Agent、探针、服务助手和控制面的单独构建命令见 [Makefile](Makefile)。
 
-自动化验收脚本：`deploy/agent/verify-service.ps1`。非管理员先运行 `-CheckOnly`；管理员运行会安装服务、检查 Agent 是否在用户会话、测试 Agent 自动重启和停启服务；`-Uninstall` 可在验收后卸载。
+### Fork 后连接自己的服务
 
-## 应用内更新
+开发时可以用 `DESKPEER_URL` 临时指向自己的控制面：
 
-从 `0.0.1` 起，DeskPeer 使用 MyGo 原生 Updater 从公开仓库 `Syngnat/deskpeer` 的 GitHub Releases 更新：
+```powershell
+$env:DESKPEER_URL='https://signal.example.com:8443'
+go tool mygo dev
+```
 
-- 启动约 10 秒后检查一次，之后每天检查；登录页和设备页都有 **Check for updates**。
-- 更新窗口显示版本与 release notes，支持安装、跳过此版本、稍后提醒和以后自动下载安装。
-- 更新包使用 Ed25519 签名，客户端内置对应公钥；签名不匹配的包不会安装。
-- Windows 安装器安装到当前用户的 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限即可原地更新。
+如果要发布自己的客户端默认连接自己的服务器，需要修改：
 
-当前发布：[DeskPeer 0.0.4](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.4)。
+- `cmd/deskpeer/main.go` 和 `cmd/deskpeer-agent/main.go` 中的 `defaultServerURL`。
+- `deploy/onie/` 中的域名、证书、TURN 地址和防火墙配置。
+- `mygo.json` 的 `updates.github`，换成自己的更新仓库。
+- 更新签名公钥 `mygo.json.updates.publicKey`；用 `go tool mygo keygen` 生成自己的密钥对，私钥只放本机或 CI secret。
 
-发布流程见 [发布与在线更新](docs/release.md)。签名私钥只保存在本机发布目录或 GitHub Actions secret 中，不能提交到仓库。
+不要在 fork 中沿用上游的更新私钥，也不要把任何私钥、数据库、TURN secret 或 Cloudflare Token 提交到仓库。配置说明见 [发布与在线更新](docs/release.md) 和 [ONIE 部署](deploy/onie/README.md)。
 
-## 目录
+### 架构概览
+
+```text
+DeskPeer.exe（控制端 + UI）
+        │
+        │ WebRTC / DataChannel
+        ▼
+deskpeer-agent.exe（被控端）
+        │
+        ├── 登录模式：账号下持久化 target
+        └── 无登录模式：匿名临时 target + 远控码
+
+deskpeer-server：账号、设备目录、信令、访客令牌、TURN 临时凭证
+coturn：只在 P2P 失败时中继加密流量
+```
+
+更完整的信任边界、会话流程、消息格式和部署设计见 [整体架构](docs/architecture.md)。修改协议、安全、部署或媒体行为前，先读这份文档。
+
+### 仓库结构
 
 ```text
 cmd/
-  deskpeer/           MyGo 客户端 + 托管 Agent 管理
-  deskpeer-agent/     托管/独立被控端 Agent
-  deskpeer-service/   Windows 服务助手（LocalSystem 会话启动）
-  deskpeer-probe/     无 UI 媒体会话验收探针
-  deskpeer-server/    ONIE 控制面
-internal/
-  agentcfg/           Agent JSON 配置
-  autostart/          多平台用户登录自启
-  auth/               密码、令牌、TURN HMAC
-  capture/            屏幕与显示器采集
-  input/              Windows SendInput 与跨平台接口
-  clipboard/          Windows 原生剪贴板
-  filetransfer/       文件分块和接收端校验
-  audio/              WASAPI 采集、PCM 帧、WinMM 播放
-  session/            Pion Peer 与 DataChannel
-  protocol/           信令和数据通道消息
-  securemsg/          无人值守密码的 X25519/HKDF/AES-GCM 封装
-  unattended/         本机 Argon2id 状态、授权门禁和失败限流
-  consent/            attended 会话目标端本地确认
-  server/             控制面 HTTP/WebSocket
-deploy/onie/          systemd、coturn、证书和 UFW
+  deskpeer/           客户端 UI、设备管理、托管 Agent 生命周期
+  deskpeer-agent/     被控端 Agent、采集、输入、音频和会话
+  deskpeer-server/    控制面
+  deskpeer-service/   Windows 服务助手
+  deskpeer-probe/     无 UI 媒体验收探针
+internal/             协议、认证、会话、采集、剪贴板、文件传输等
+deploy/               Agent 和 ONIE 部署资源
+docs/                 架构、平台、发布和实现状态
+resources/            客户端打包资源
 ```
+
+### 测试与验收
+
+```sh
+go test ./...
+go vet ./...
+go tool mygo build -skip-installer
+```
+
+新增协议、客户端或平台代码时，请同时补对应单元测试或集成测试。UI 交互、窗口和布局改动遵守 [AGENTS.md](AGENTS.md)，并在提交说明中写清验收范围；不要用“构建通过”代替真实设备/真实会话验收。
+
+### 贡献流程
+
+1. 先搜索 [Issues](https://github.com/Syngnat/deskpeer/issues)，避免重复工作。
+2. Fork 仓库并从 `main` 建分支。
+3. 保持改动聚焦，提交前运行 `go test ./...` 和 `go vet ./...`。
+4. 更新受影响的文档；协议、安全或部署变化必须同步架构文档。
+5. 提交 Pull Request，说明改动、测试方式、未覆盖的边界和平台验证情况。
+
+不要在 PR、日志、截图或 Issue 中提交密码、私钥、数据库、TURN secret、Cloudflare Token 或真实远控码。
+
+发布和签名更新流程只由维护者执行，见 [发布与在线更新](docs/release.md)。
+
+## 项目状态
+
+- Windows 11 x64 已完成核心会话、屏幕、输入、系统音频、剪贴板、文件传输和无人值守验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
+- Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
+- 当前媒体管线以 JPEG DataChannel 为主；H.264/VP9、Opus RTP、硬件编码、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
+- 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
+- 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档
 
 - [整体架构](docs/architecture.md)
 - [当前实现与验收](docs/implementation-status.md)
-- [macOS 与 Linux 平台后端](docs/platforms.md)
-- [ONIE 部署](deploy/onie/README.md)
+- [macOS 与 Linux 平台](docs/platforms.md)
 - [发布与在线更新](docs/release.md)
+- [Agent 运行与部署](docs/agent.md)
+- [ONIE 部署](deploy/onie/README.md)
 
-## 非目标
+## 许可证
 
-- 不做商业多租户计费、运营后台和跨组织权限系统。
-- 不做服务端画面转码或录制；TURN 只转发加密流量。
-- 不做 HDR、4K60 游戏串流和主机级指针锁定。
-- 不把 Cloudflare 当 TURN 代理。
+仓库目前没有根目录 `LICENSE` 文件。对外再分发、在商业项目中使用或提交外部贡献前，请先通过 [Issues](https://github.com/Syngnat/deskpeer/issues) 与维护者确认授权范围；在许可证明确前，请不要默认本项目可以直接再分发。

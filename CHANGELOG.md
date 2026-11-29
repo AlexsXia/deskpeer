@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.5
+
+- Add account-free remote-code sharing on both sides. When signed out, the managed Agent now starts in anonymous share mode, registers an ephemeral target, and publishes a temporary code without writing that target into the account device list.
+- Add anonymous share registration, share tokens, code creation, TURN credentials, and `/ws/share` signaling routes; ephemeral targets live only in server memory and still require local approval for every session.
+- Keep signed-in and signed-out target lifecycles separate: login switches to the persistent target Agent, while sign-out returns to anonymous sharing.
+- Fix the stuck “preparing this PC for remote sharing” state by starting the share Agent without an account and logging fatal Agent startup errors.
+- Mark local development builds with a `-dev` version suffix so they are distinguishable from packaged releases.
+- Deploy the updated control plane with role-aware device registration and anonymous share routes.
 ## 0.0.4
 
 - Unify signed-in and signed-out navigation into four top-level entries: account/devices, remote code, local PC, and settings.
