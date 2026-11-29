@@ -14,7 +14,7 @@ func (a *app) watchGuestShare() {
 	var last guestcode.State
 	var lastActive bool
 	for {
-		state, err := guestcode.Load(guestcode.Path())
+		state, err := guestcode.Load(managedAgentGuestCodePath())
 		if err != nil {
 			state = guestcode.State{}
 		}
@@ -30,7 +30,7 @@ func (a *app) watchGuestShare() {
 				}
 			})
 		}
-		time.Sleep(30 * time.Second)
+		time.Sleep(2 * time.Second)
 	}
 }
 
@@ -45,9 +45,9 @@ func (a *app) guestShareCard(c *ui.Context, p palette) {
 				if active {
 					tText(c, "On another device, open Remote code and enter this temporary code.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				} else if state.Code != "" {
-					tText(c, "Remote code expired. Keep DeskPeer Agent running; a new code will refresh automatically.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+					tText(c, "Remote code expired. DeskPeer will refresh a new code automatically.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				} else {
-					tText(c, "Start DeskPeer Agent on this PC to generate a share code.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+					tText(c, "DeskPeer is preparing this PC for remote sharing...").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				}
 			})
 			if active {

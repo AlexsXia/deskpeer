@@ -34,6 +34,7 @@ import (
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
+	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -139,9 +140,14 @@ func run() error {
 	if baseURL == "" {
 		baseURL = defaultServerURL
 	}
-	email, password, err := loadCredentials()
-	if err != nil {
-		return err
+	email, password, credentialErr := loadCredentials()
+	var sessionToken string
+	if credentialErr != nil {
+		var sessionErr error
+		sessionToken, sessionErr = sessionstore.Load(sessionstore.DefaultPath())
+		if sessionErr != nil {
+			return credentialErr
+		}
 	}
 
 	logger, closeLog, err := newAgentLogger()
@@ -149,19 +155,52 @@ func run() error {
 		return fmt.Errorf("open agent log: %w", err)
 	}
 	defer closeLog()
-	logger.Info("starting agent", "url", baseURL)
+	startParentWatch(logger)
+	logger.Info("starting agent", "url", baseURL, "session", sessionToken != "")
 	c := client.New(baseURL)
+	persistSession := func() {
+		_, refresh := c.Tokens()
+		if refresh == "" {
+			return
+		}
+		if err := sessionstore.Save(sessionstore.DefaultPath(), refresh); err != nil {
+			logger.Warn("save agent session", "err", err)
+		}
+	}
 	loginCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	user, err := c.Login(loginCtx, email, password)
+	var user client.User
+	if sessionToken != "" {
+		c.SetTokens("", sessionToken)
+		if err := c.Refresh(loginCtx); err != nil {
+			cancel()
+			logger.Error("restore session failed", "err", err)
+			return fmt.Errorf("restore agent session: %w", err)
+		}
+		persistSession()
+		user, err = c.Me(loginCtx)
+	} else {
+		user, err = c.Login(loginCtx, email, password)
+	}
 	cancel()
 	if err != nil {
-		logger.Error("login failed", "err", err)
-		return fmt.Errorf("login: %w", err)
+		logger.Error("authentication failed", "err", err)
+		return fmt.Errorf("authenticate: %w", err)
 	}
 	logger.Info("signed in", "user", user.Email)
 	ensureAuth := func(ctx context.Context) error {
 		if err := c.Refresh(ctx); err == nil {
+			persistSession()
 			return nil
+		}
+		if token, loadErr := sessionstore.Load(sessionstore.DefaultPath()); loadErr == nil {
+			c.SetTokens("", token)
+			if err := c.Refresh(ctx); err == nil {
+				persistSession()
+				return nil
+			}
+		}
+		if password == "" {
+			return errors.New("agent session expired")
 		}
 		_, err := c.Login(ctx, email, password)
 		return err

@@ -7,6 +7,7 @@ Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 
 ## 已实测能力
 
 - 自助注册、账号登录、设备注册、设备列表和短期令牌；refresh token 使用本机安全存储，重启或开发热重载后自动恢复登录，不保存密码。
+- 单客户端模式：安装包内置托管 Agent，登录后自动注册本机 `target`、启动后台远控并生成远控码；无需单独安装、配置或启动 Agent。
 - WebRTC 会话协商，P2P 优先，强制 TURN 时实际选中 `relay ↔ relay`。
 - 2560×1440 屏幕采集与传输，支持 30/60/120/240 目标帧率和原生/比例分辨率档位；MyGo 会话窗口已构建通过，逐按钮交互回归待补。
 - 鼠标移动/点击/滚轮，以及键盘 Unicode 文本、VK 和物理 HID 键码注入均已实测。
@@ -66,15 +67,21 @@ go run ./cmd/deskpeer-server serve
 
 默认开放自助注册。需要关闭注册时设置 `DESKPEER_REGISTRATION_OPEN=0`。管理员仍可用 `deskpeer-server admin create-user` 预建账号。
 
+### 单客户端运行
+
+普通用户只需要安装并登录 DeskPeer。客户端会自动从安装目录启动随包分发的托管 Agent，使用当前账号的受保护会话注册本机 `target` 设备并生成远控码；不需要再单独安装、配置或启动 Agent。托管 Agent 随客户端正常退出而停止；客户端异常退出时，父进程看门狗会在 5 秒内结束它。
+
 ### 免登录远控码
 
-目标电脑仍由 DeskPeer Agent 使用该设备的账号凭据登录并自动注册为被控端；临时控制它的电脑不需要 DeskPeer 账号。Agent 启动后会立即生成 9 位远控码，每 8 分钟刷新一次，码有效期为 10 分钟；桌面端在“分享本机”卡片里显示并允许复制。
+目标电脑的 DeskPeer 客户端登录后会自动启动随包分发的托管 Agent，并使用当前账号注册本机为被控端；临时控制它的电脑不需要 DeskPeer 账号。托管 Agent 启动后会立即生成 9 位远控码，每 8 分钟刷新一次，码有效期为 10 分钟；桌面端在“分享本机”卡片里显示并允许复制。
 
-控制端打开 **Remote code**，输入远控码即可发起连接。成功后服务端签发仅内存保存的访客令牌（默认 12 小时），访客会话只能连接到配对的目标设备，且每次都走目标端本地确认；访客不能使用无人值守模式绕过确认。访客 ID 不写入设备表，也不会出现在账号设备列表或在线状态广播中。`deskpeer-server` 重启会清空服务端内存中的远控码和访客令牌；Agent 重启会重新生成并覆盖本机显示的远控码，旧码在服务端 10 分钟 TTL 内仍可能有效。
+控制端打开 **Remote code**，输入远控码即可发起连接。成功后服务端签发仅内存保存的访客令牌（默认 12 小时），访客会话只能连接到配对的目标设备，且每次都走目标端本地确认；访客不能使用无人值守模式绕过确认。访客 ID 不写入设备表，也不会出现在账号设备列表或在线状态广播中。`deskpeer-server` 重启会清空服务端内存中的远控码和访客令牌；托管 Agent 重启会重新生成并覆盖本机显示的远控码，旧码在服务端 10 分钟 TTL 内仍可能有效。
 
 当前状态：服务端集成测试已覆盖远控码配对、访客 WebSocket 路由、令牌有效期和拒绝无人值守绕过；真实跨账号双机画面验收尚未执行。
 
-Agent 使用环境变量或隔离的凭据文件启动：
+### 独立/无界面 Agent（可选）
+
+桌面客户端会自动管理自己的托管 Agent。以下环境变量和独立 `deskpeer-agent.exe` 仅用于无界面、服务或诊断场景：
 
 ```sh
 DESKPEER_URL=https://signal.syngnat.top:8443
@@ -88,13 +95,13 @@ DESKPEER_DEVICE_NAME=Office-PC
 - `DESKPEER_FORCE_TURN=1`：只使用 relay 候选，验证 coturn 兜底。
 - `DESKPEER_TURN_IP=<ip>`：在被本地代理 Fake-IP 拦截时，把 `turn:` UDP/TCP URL 显式改到真实 IP；`turns:` 仍保留域名以匹配证书。
 - `DESKPEER_DOWNLOAD_DIR`：文件接收目录，默认 `Downloads/DeskPeer`。
-- `DESKPEER_GUEST_CODE_PATH`：远控码状态文件，默认 `%AppData%\DeskPeer\guest-code.json`；Agent 与控制端必须指向同一文件。
+- `DESKPEER_GUEST_CODE_PATH`：独立 Agent 的远控码状态文件，默认 `%AppData%\DeskPeer\guest-code.json`；桌面客户端使用自动管理的托管远控码文件。
 - `DESKPEER_UNATTENDED_PATH`：无人值守状态文件，默认 `%AppData%\DeskPeer\unattended.json`；Agent 与控制端必须指向同一文件。
 - `DESKPEER_AUTO_APPROVE_ATTENDED=1`：仅用于 headless/CI，自动同意 attended 会话；生产设备不要设置。
 
-控制端顶栏的 `Security` 可为本机 Agent 设置无人值守密码。密码只在本机保存 Argon2id 哈希；连接时控制端用目标设备的 X25519 公钥加密。未启用或密码错误时 Agent 会拒绝无人值守会话。
+控制端顶栏的 `Security` 可为本机托管 Agent 设置无人值守密码。密码只在本机保存 Argon2id 哈希；连接时控制端用目标设备的 X25519 公钥加密。未启用或密码错误时 Agent 会拒绝无人值守会话。
 
-### Agent 配置文件与开机启动
+### 独立 Agent 配置文件与开机启动（可选）
 
 `deskpeer-agent --config <path>` 读取 JSON 配置；环境变量仍优先于配置文件。示例：
 
@@ -153,8 +160,8 @@ deskpeer-service.exe uninstall
 
 ```text
 cmd/
-  deskpeer/           MyGo 原生控制端
-  deskpeer-agent/     被控端 Agent
+  deskpeer/           MyGo 客户端 + 托管 Agent 管理
+  deskpeer-agent/     托管/独立被控端 Agent
   deskpeer-service/   Windows 服务助手（LocalSystem 会话启动）
   deskpeer-probe/     无 UI 媒体会话验收探针
   deskpeer-server/    ONIE 控制面

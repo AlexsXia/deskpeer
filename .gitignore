@@ -16,3 +16,4 @@ Thumbs.db
 /.cloudflare/
 /work/
 /*.exe
+/resources/windows-amd64/deskpeer-agent.exe

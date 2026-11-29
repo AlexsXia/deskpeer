@@ -182,7 +182,7 @@ func localHostBanner(c *ui.Context, a *app, p palette) {
 
 	summaryText := agentBody
 	if agentOK {
-		summaryText = "Ready for remote access from your other devices signed in to this account."
+		summaryText = "Ready for remote access from your other devices or a remote code."
 	}
 
 	elevatedCard(c, p, 14, 18, 0, func() {
@@ -463,16 +463,16 @@ func splitRemoteAndLocal(devices []client.Device, isLocal func(client.Device) bo
 func localAgentStatus(a *app) (label, body string, ok bool) {
 	switch {
 	case !a.localAgent.Configured:
-		return "Not installed", "DeskPeer Agent is not installed on this PC.", false
+		return "Unavailable", "DeskPeer could not start local sharing on this PC.", false
 	case !a.localAgent.Registered:
-		return "Not registered", "Start DeskPeerService to let Agent register this PC.", false
+		return "Starting", "DeskPeer is preparing this PC for remote access.", false
 	case !a.localAgent.accountMatches(a.user.Email):
-		return "Other account", "DeskPeer Agent is signed in with a different account.", false
+		return "Account changed", "Restart DeskPeer to reconnect this PC to the current account.", false
 	default:
 		if _, ok := a.localDevice(); !ok {
-			return "Not available", "DeskPeer Agent is registered, but not available to this account.", false
+			return "Syncing", "This PC is connecting to your account.", false
 		}
-		return "Registered", "This PC is available through DeskPeer Agent.", true
+		return "Ready", "This PC is available from your other devices and remote codes.", true
 	}
 }
 

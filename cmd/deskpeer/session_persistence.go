@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -14,17 +12,7 @@ import (
 )
 
 func sessionPath() string {
-	if path := strings.TrimSpace(os.Getenv("DESKPEER_SESSION_PATH")); path != "" {
-		if absolute, err := filepath.Abs(path); err == nil {
-			return absolute
-		}
-		return path
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		dir = "."
-	}
-	return filepath.Join(dir, "DeskPeer", "session.json")
+	return sessionstore.DefaultPath()
 }
 
 func (a *app) persistSession() {
@@ -41,6 +29,21 @@ func (a *app) clearSession() {
 	if err := sessionstore.Clear(sessionPath()); err != nil {
 		log.Printf("clear session: %v", err)
 	}
+}
+
+func (a *app) refreshAccessToken(ctx context.Context) error {
+	if token, err := sessionstore.Load(sessionPath()); err == nil {
+		a.client.SetTokens("", token)
+	}
+	if err := a.client.Refresh(ctx); err != nil {
+		return err
+	}
+	if _, refresh := a.client.Tokens(); refresh != "" {
+		if err := sessionstore.Save(sessionPath(), refresh); err != nil {
+			log.Printf("save refreshed session: %v", err)
+		}
+	}
+	return nil
 }
 
 func (a *app) restoreSession() {

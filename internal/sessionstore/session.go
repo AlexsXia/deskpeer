@@ -7,9 +7,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const version = 1
+
+func DefaultPath() string {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_SESSION_PATH")); path != "" {
+		if absolute, err := filepath.Abs(path); err == nil {
+			return absolute
+		}
+		return path
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "DeskPeer", "session.json")
+}
 
 type record struct {
 	Version   int    `json:"version"`

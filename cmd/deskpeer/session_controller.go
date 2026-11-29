@@ -91,7 +91,7 @@ func (a *app) startSession() {
 			return
 		}
 		if device.PublicKey == "" {
-			a.sessionAuthErr = tr("This device has no encryption key. Re-register its DeskPeer Agent.")
+			a.sessionAuthErr = tr("This device has no encryption key. Sign in again on the target PC.")
 			a.err = a.sessionAuthErr
 			return
 		}
@@ -107,11 +107,21 @@ func (a *app) startSession() {
 		defer cancel()
 
 		localID, err := a.ensureLocalDevice(ctx)
+		if err != nil && !a.guestMode && sessionInvalid(err) {
+			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+				localID, err = a.ensureLocalDevice(ctx)
+			}
+		}
 		if err != nil {
 			a.failSession(err)
 			return
 		}
 		creds, err := a.client.ICE(ctx)
+		if err != nil && !a.guestMode && sessionInvalid(err) {
+			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+				creds, err = a.client.ICE(ctx)
+			}
+		}
 		if err == nil {
 			creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 		}

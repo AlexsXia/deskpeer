@@ -68,6 +68,7 @@ type app struct {
 	status          string
 
 	localAgent localAgentState
+	managed    managedAgentState
 
 	guestMode        bool
 	guestLocalID     string
@@ -104,7 +105,10 @@ func main() {
 	app.refreshLocalAgentState()
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { app.destroyTray() })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		app.stopManagedAgent()
+		app.destroyTray()
+	})
 
 	mygo.App.WhenReady(func() {
 		app.loadAppearancePreference()
@@ -229,20 +233,27 @@ func (a *app) signUp() {
 }
 
 func (a *app) finishAuth(ctx context.Context, user client.User) {
+	a.stopManagedAgent()
 	a.persistSession()
 	devices, err := a.client.ListDevices(ctx)
 	if err == nil {
 		if _, registerErr := a.ensureLocalDevice(ctx); registerErr != nil {
 			log.Printf("register controller device: %v", registerErr)
-		} else if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
+		}
+		if _, targetErr := a.ensureManagedTargetDevice(ctx); targetErr != nil {
+			log.Printf("register managed target device: %v", targetErr)
+		}
+		if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
 			devices = refreshed
 		}
 	}
-	a.refreshLocalAgentState()
+	localState := loadLocalAgentState(user.Email)
+	a.localAgent = localState
 	visible := a.visibleDevicesFrom(devices)
 	a.update(func() {
 		a.busy = false
 		a.user = user
+		a.localAgent = localState
 		a.password = ""
 		a.confirmPassword = ""
 		a.authMode = authModeSignIn
@@ -258,6 +269,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 			a.err = ""
 			a.status = fmt.Sprintf(tr("Signed in as %s"), user.Email)
 		}
+		a.startManagedAgent()
 	})
 }
 
@@ -265,14 +277,19 @@ func (a *app) refreshDevices() {
 	if a.busy || a.user.ID == "" {
 		return
 	}
+	email := a.user.Email
 	a.busy = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		devices, err := a.client.ListDevices(ctx)
-		if err == nil {
-			a.refreshLocalAgentState()
+		if err != nil && sessionInvalid(err) {
+			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+				devices, err = a.client.ListDevices(ctx)
+			}
 		}
+		localState := loadLocalAgentState(email)
+		a.localAgent = localState
 		visible := a.visibleDevicesFrom(devices)
 		a.update(func() {
 			a.busy = false
@@ -280,6 +297,7 @@ func (a *app) refreshDevices() {
 				a.err = readableError(err)
 				return
 			}
+			a.localAgent = localState
 			a.devices = devices
 			if !deviceIDIn(visible, a.selected) {
 				a.selected = a.preferredDeviceID(visible)
@@ -290,6 +308,7 @@ func (a *app) refreshDevices() {
 }
 
 func (a *app) signOut() {
+	a.stopManagedAgent()
 	a.clearSession()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -297,6 +316,7 @@ func (a *app) signOut() {
 		_ = a.client.Logout(ctx)
 	}()
 	a.user = client.User{}
+	a.localAgent = localAgentState{}
 	a.devices = nil
 	a.selected = ""
 	a.guestMode = false
@@ -538,7 +558,7 @@ func (a *app) saveUnattendedPassword() {
 			a.localUnattendedEnabled = true
 			a.settingsPassword = ""
 			a.settingsErr = ""
-			a.settingsStatus = "Unattended access is on. This PC's Agent will require the password."
+			a.settingsStatus = "Unattended access is on. DeskPeer will require the password."
 			a.status = "Unattended access enabled"
 		})
 	}()
@@ -561,7 +581,7 @@ func (a *app) disableUnattended() {
 			}
 			a.localUnattendedEnabled = false
 			a.settingsPassword = ""
-			a.settingsStatus = "Unattended access is off. The Agent will reject unattended requests."
+			a.settingsStatus = "Unattended access is off. DeskPeer will reject unattended requests."
 			a.status = "Unattended access disabled"
 		})
 	}()

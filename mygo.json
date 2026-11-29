@@ -6,6 +6,8 @@
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
+  "buildCommand": "go build -trimpath -ldflags \"-s -w\" -o resources/windows-amd64/deskpeer-agent.exe ./cmd/deskpeer-agent",
+  "resourcesExclude": ["windows-amd64/.gitkeep"],
   "out": "build",
   "macos": {
     "minimumSystemVersion": "13.0"

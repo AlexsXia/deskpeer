@@ -106,15 +106,16 @@ Go 单进程控制面，部署在 ONIE：
 
 ### 4.3 桌面应用
 
-一个产品包含两个运行角色：
+一个安装包同时包含控制端和托管被控端：
 
 - **控制端**：MyGo 原生窗口，登录、设备列表、会话画面、工具栏和设置。
-- **被控端 Agent**：后台进程，负责采集、编码、输入注入、音频、剪贴板和文件。
+- **托管 Agent**：随客户端安装包分发，负责采集、编码、输入注入、音频、剪贴板和文件。普通用户不需要单独安装或启动它。
 
 进程模型：
 
-- `deskpeer.exe`：MyGo UI + 本机 Agent 核心；可作为控制端，也可作为被控端。
-- `deskpeer-service.exe`（Windows）：LocalSystem 服务，负责启动用户会话 Agent、UAC 安全桌面输入和受保护操作。
+- `deskpeer.exe`：MyGo UI + 托管 Agent 管理器。登录后自动启动同目录的 `deskpeer-agent.exe`，共享受保护会话文件，并以当前客户端的 PID 作为父进程看门狗。
+- `deskpeer-agent.exe`：被控端运行时；可由客户端自动管理，也可在无界面/服务场景独立运行。
+- `deskpeer-service.exe`（Windows，可选）：LocalSystem 服务，负责启动用户会话 Agent、UAC 安全桌面输入和受保护操作。
 - macOS：`.app` + LaunchAgent；屏幕录制、辅助功能、麦克风权限由系统授权。
 - Linux：桌面二进制 + systemd user unit；Wayland 使用 xdg-desktop-portal，X11 使用 XShm/XTest。
 
@@ -134,11 +135,11 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 5.1 账号与设备注册
 
 1. 用户可在控制端自助注册账号；管理员也可通过 `deskpeer-server admin create-user` 预建账号。
-2. 用户登录控制端，获得短时 access token 和轮换 refresh token。桌面端只持久化 refresh token：Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用 0600 文件；启动时轮换令牌并恢复会话，不保存密码。
-3. 用户在控制端生成一次性设备注册码，有效期 10 分钟。
-4. 被控端 Agent 输入注册码，生成 Ed25519 身份密钥和 X25519 加密密钥。
-5. Agent 把公钥、设备名、平台和指纹提交给服务端；私钥只保存在本机密钥库。
-6. 控制端显示设备指纹，用户可在设备详情里核对。
+2. 用户登录控制端，获得短时 access token 和轮换 refresh token。桌面端只持久化受保护会话：Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用 0600 文件；启动时轮换令牌并恢复会话，不保存密码。
+3. 登录成功后，客户端静默注册控制器身份，并使用独立的托管 Agent 身份自动注册本机 `target` 设备；普通桌面流程不再要求手动输入设备注册码。独立/无界面 Agent 仍可使用注册码流程。
+4. 客户端把同一受保护会话交给随包分发的托管 Agent；Agent 只以当前用户的隐藏子进程运行，并定时续期会话。
+5. 服务端绑定 `controller`/`target` 角色和公钥；客户端只在设备页显示本机托管 Agent 状态和可被控设备。
+6. 用户退出登录或关闭客户端时，托管 Agent 立即停止；客户端异常退出时，父进程看门狗会在 5 秒内结束 Agent。
 
 ### 5.2 发起会话
 
@@ -169,8 +170,8 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 用于“另一台设备临时控制本机”的场景：
 
-1. 目标电脑的 Agent 仍使用该设备所属账号登录并注册 `target` 设备；控制端不需要 DeskPeer 账号。
-2. Agent 启动后立即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的 `guest-code.json` 供桌面 UI 展示。
+1. 目标电脑的 DeskPeer 客户端登录后自动启动托管 Agent，并注册 `target` 设备；控制端不需要 DeskPeer 账号。
+2. 托管 Agent 启动后立即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的托管远控码状态文件供桌面 UI 展示。
 3. 控制端在访客界面输入远控码。`POST /api/v1/guest/join` 不需要账号，按来源 IP 限制 20 次 / 5 分钟。成功后获得随机访客令牌和临时 `guest-<opaque>` 设备 ID。
 4. 访客令牌与远控码分开过期，默认 12 小时，仅保存在服务端内存。远控码过期只阻止新的加入；服务重启或访客令牌到期后，控制端必须重新输入新的有效远控码。服务端不会把访客设备写入账号设备表。
 5. 访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备。访客 `session.request` 强制使用 `attended`，目标端必须本地确认；远控码不能绕过无人值守密码或本地确认。
@@ -351,6 +352,7 @@ type Frame struct {
 - Access token：15 分钟 JWT。
 - Refresh token：30 天，轮换并只存哈希。
 - 设备令牌：随机 32 字节，服务端只存哈希，可单独吊销。
+- 托管 Agent：使用客户端同一份受保护刷新令牌；客户端退出时结束子进程，父进程消失时由看门狗回收。
 - 访客令牌：随机 32 字节，服务端只存哈希，仅内存保存，默认 12 小时，绑定目标设备；访客远控码使用服务端随机密钥 HMAC-SHA256 保存，加入按 IP 限流。
 - TURN：HMAC 短期凭证，默认 12 小时有效，必须覆盖整个会话。
 - Cloudflare API Token：只用于 DNS-01 签证书，权限仅 `Zone:DNS:Edit`，放在本机环境变量，不写入仓库。
@@ -488,6 +490,7 @@ ONIE 实测资源：
 
 ### 12.3 发布
 
+- `mygo.json` 的 `buildCommand` 会把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，安装器随客户端一起分发托管 Agent。
 - Windows：Authenticode 签名；无证书时只出未签名开发包。
 - macOS：Developer ID 签名 + notarization；当前没有 Mac 环境，发布门槛后置。
 - Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。
@@ -547,6 +550,7 @@ ONIE 实测资源：
 - 当前测试机只有一块物理显示器，多显示器协议已实现，但双屏切换和 DPI 矩阵仍需真机复核。
 - 当前音频为 PCM16 over DataChannel，尚未达到 Opus/RTP 带宽效率目标。
 - 免登录远控码与访客令牌只保存在服务端内存，`deskpeer-server` 重启后必须重新输入远控码；服务端集成测试已覆盖配对与路由，跨账号双机真实画面验收尚未执行。
+- 托管 Agent 是客户端子进程；正常退出会立即回收，客户端崩溃时父进程看门狗最多需要 5 秒发现并结束 Agent。
 - MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
 - H.264 专利授权需要在正式商业分发前评估；首版避免 GPL 编码器。
 - VP9 4:4:4 在 Pion/SDP 中的协商需要早期验证，失败时按文档回退。

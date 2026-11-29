@@ -83,7 +83,7 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 					ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 						iconWell(c, p, keySVG, 34, a.localUnattendedEnabled)
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							tText(c, "Local Agent readiness").FontSize(14).FontWeight(600).TextColor(p.Text)
+							tText(c, "This PC readiness").FontSize(14).FontWeight(600).TextColor(p.Text)
 							tText(c, a.settingsStatus).FontSize(12).TextColor(p.TextMuted)
 						})
 						if a.localUnattendedEnabled {
