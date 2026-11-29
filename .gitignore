@@ -19,3 +19,12 @@ Thumbs.db
 /resources/windows-amd64/deskpeer-agent.exe
 /.cache/
 /resources/windows-amd64/ffmpeg/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/keystore.properties
+/android/*.jks
+/android/*.keystore
+/android/.idea/
+/android/**/*.iml

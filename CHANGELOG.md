@@ -76,3 +76,19 @@
 - P2P-first remote desktop with TURN relay fallback.
 - Screen, keyboard, mouse, system audio, microphone, clipboard, file transfer and monitor selection.
 - Signed in-app updates from GitHub Releases.
+
+## Android 0.1.0
+
+- Add a native Android 8.0+ controller built with Jetpack Compose and the Android WebRTC SDK.
+- Support account login, refresh-token rotation, hidden controller registration, device lists, and account-free 9-digit remote codes.
+- Support attended approval and encrypted 6-digit unattended PIN connections.
+- Receive H.264 RTP with hardware decoding and fall back to DeskPeer DPS1 JPEG frames when needed.
+- Add direct-touch and trackpad modes, left/right click, wheel, soft keyboard, shortcuts, monitor switching, and 720p/1080p/native quality controls.
+- Persist tokens and Ed25519/X25519 identity material with Android Keystore AES-GCM encryption.
+- Add a foreground session service with a notification disconnect action and a responsive dark/light-aware high-contrast UI.
+- Add Android unit tests, lint, Compose screenshot instrumentation, CI, and a signed universal APK release workflow.
+- Allow changing the self-hosted control-plane address from the welcome screen before login.
+- Coalesce high-rate pointer movement to 60 Hz while keeping button events immediate.
+- Fix protocol-envelope required fields, REST response looping, WebSocket URL construction, guest SessionEngine startup, and server-change/session races.
+- Add an opt-in end-to-end guest session test with P2P H.264, DataChannel, and remote-input verification.
+- Follow the Android system language with English and Simplified Chinese resources, including localized session status and error messages.

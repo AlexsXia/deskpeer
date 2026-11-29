@@ -1,0 +1,247 @@
+package top.syngnat.deskpeer.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import java.security.SecureRandom
+
+object Wire {
+    const val VERSION = 1
+    const val SUBPROTOCOL = "deskpeer.v1"
+    const val TYPE_CLIENT_HELLO = "client.hello"
+    const val TYPE_SESSION_REQUEST = "session.request"
+    const val TYPE_SESSION_ACCEPT = "session.accept"
+    const val TYPE_SESSION_REJECT = "session.reject"
+    const val TYPE_SIGNAL_OFFER = "signal.offer"
+    const val TYPE_SIGNAL_ANSWER = "signal.answer"
+    const val TYPE_SIGNAL_ICE = "signal.ice"
+    const val TYPE_SESSION_END = "session.end"
+    const val TYPE_PING = "ping"
+    const val TYPE_PONG = "pong"
+    const val TYPE_ERROR = "error"
+
+    const val MODE_ATTENDED = "attended"
+    const val MODE_UNATTENDED = "unattended"
+
+    const val CHANNEL_CONTROL = "control"
+    const val CHANNEL_SCREEN = "screen"
+    const val CHANNEL_INPUT = "input"
+    const val CHANNEL_CLIPBOARD = "clipboard"
+    const val CHANNEL_FILES = "files"
+    const val CHANNEL_AUDIO_SYSTEM = "audio-system"
+    const val CHANNEL_AUDIO_MIC = "audio-mic"
+
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    private val secureRandom = SecureRandom()
+
+    fun newId(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    fun nowSeconds(): Long = System.currentTimeMillis() / 1000L
+}
+
+@Serializable
+data class Envelope(
+    val v: Int = Wire.VERSION,
+    val id: String = Wire.newId(),
+    val type: String,
+    val ts: Long = Wire.nowSeconds(),
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("device_id") val deviceId: String? = null,
+    @SerialName("target_device_id") val targetDeviceId: String? = null,
+    val payload: JsonElement? = null,
+)
+
+@Serializable
+data class User(
+    val id: String,
+    val email: String,
+    val role: String = "user",
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class Device(
+    val id: String,
+    val name: String,
+    val platform: String = "unknown",
+    @SerialName("public_key") val publicKey: String? = null,
+    val role: String = "target",
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("last_seen_at") val lastSeenAt: String? = null,
+)
+
+@Serializable
+data class AuthResponse(
+    @SerialName("access_token") val accessToken: String,
+    @SerialName("refresh_token") val refreshToken: String,
+    @SerialName("token_type") val tokenType: String = "Bearer",
+    @SerialName("expires_in") val expiresIn: Long,
+    val user: User,
+)
+
+@Serializable
+data class DeviceListResponse(val devices: List<Device> = emptyList())
+
+@Serializable
+data class IceCredentials(
+    val urls: List<String>,
+    val username: String,
+    val credential: String,
+    @SerialName("expires_at") val expiresAt: Long,
+)
+
+@Serializable
+data class GuestJoinResponse(
+    @SerialName("device_id") val deviceId: String,
+    val token: String,
+    @SerialName("expires_at") val expiresAt: Long,
+    val target: Device,
+)
+
+@Serializable
+data class CreateDeviceRequest(
+    val name: String,
+    val platform: String,
+    @SerialName("public_key") val publicKey: String,
+    val role: String,
+)
+
+@Serializable
+data class ClientHelloPayload(
+    val platform: String,
+    @SerialName("device_name") val deviceName: String,
+    val capabilities: List<String>,
+)
+
+@Serializable
+data class SessionRequestPayload(
+    val mode: String,
+    val unattended: String? = null,
+    val capabilities: List<String>,
+)
+
+@Serializable
+data class SessionAcceptPayload(
+    val accepted: Boolean,
+    val reason: String? = null,
+)
+
+@Serializable
+data class SignalPayload(
+    val type: String,
+    val sdp: String,
+)
+
+@Serializable
+data class IcePayload(
+    val candidate: String,
+    @SerialName("sdp_mid") val sdpMid: String? = null,
+    @SerialName("sdp_mline_index") val sdpMLineIndex: Int = 0,
+)
+
+@Serializable
+data class SessionEndPayload(val reason: String? = null)
+
+@Serializable
+data class ErrorPayload(
+    val code: String = "",
+    val message: String,
+)
+
+@Serializable
+data class PublicKeyBundle(
+    val ed25519: String,
+    val x25519: String,
+)
+
+@Serializable
+data class EncryptedMessage(
+    val version: Int = 1,
+    val ephemeral: String,
+    val nonce: String,
+    val ciphertext: String,
+)
+
+@Serializable
+data class MonitorInfo(
+    val id: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    @SerialName("refresh_rate") val refreshRate: Int = 0,
+    val primary: Boolean = false,
+)
+
+@Serializable
+data class VideoSettings(
+    val fps: Int,
+    val width: Int,
+    val height: Int,
+)
+
+@Serializable
+data class Permissions(
+    val screen: Boolean = true,
+    val mouse: Boolean = true,
+    val keyboard: Boolean = true,
+    val clipboard: Boolean = false,
+    @SerialName("clipboard_files") val clipboardFiles: Boolean = false,
+    val files: Boolean = false,
+    @SerialName("audio_system") val audioSystem: Boolean = false,
+    @SerialName("audio_mic") val audioMic: Boolean = false,
+)
+
+@Serializable
+data class ControlMessage(
+    val type: String,
+    val monitors: List<MonitorInfo>? = null,
+    @SerialName("monitor_id") val monitorId: Int? = null,
+    val enabled: Boolean? = null,
+    val video: VideoSettings? = null,
+    val transport: String? = null,
+    val message: String? = null,
+    val permissions: Permissions? = null,
+)
+
+@Serializable
+data class InputEvent(
+    val type: String,
+    val action: String? = null,
+    val x: Double? = null,
+    val y: Double? = null,
+    val button: String? = null,
+    val key: String? = null,
+    val code: Long? = null,
+    val text: String? = null,
+    val delta: Int? = null,
+)
+
+fun protocolEnvelope(
+    type: String,
+    sessionId: String? = null,
+    deviceId: String? = null,
+    targetDeviceId: String? = null,
+    payload: JsonElement? = null,
+): Envelope = Envelope(
+    type = type,
+    sessionId = sessionId,
+    deviceId = deviceId,
+    targetDeviceId = targetDeviceId,
+    payload = payload,
+)
+
+inline fun <reified T> payloadOf(value: T): JsonElement = Wire.json.encodeToJsonElement(value)
+
+fun Envelope.payloadObject(): JsonObject? = payload as? JsonObject

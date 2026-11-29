@@ -80,6 +80,42 @@ gh release edit v0.0.9 --draft=false --latest
 gh release create server-v0.0.9 dist/deskpeer-server-0.0.9-linux-amd64.zip --title "DeskPeer Server 0.0.9" --notes "Linux control plane package" --latest=false
 ```
 
+## Android 控制端发布
+
+Android 版本独立于 Windows 桌面补丁号，首个版本为 `0.1.0`。Android Release 必须使用独立标签 `android-v<version>`，例如 `android-v0.1.0`，并且必须使用 `--latest=false`，避免抢走 Windows 客户端使用的 latest Release。
+
+签名密钥位于仓库之外：
+
+```text
+%APPDATA%\DeskPeer\release\android\deskpeer-release.jks
+%APPDATA%\DeskPeer\release\android\keystore.properties
+```
+
+本地构建 `android/keystore.properties` 会自动读取；GitHub Actions 需要以下 secrets：
+
+- `ANDROID_KEYSTORE_BASE64`：keystore 文件的 Base64
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+发布流程由 `.github/workflows/android-release.yml` 执行：
+
+1. 解码 keystore。
+2. 运行 Android 单元测试和 lint。
+3. 构建签名 `assembleRelease`。
+4. 用 `apksigner verify` 校验签名。
+5. 生成 `deskpeer-android-<version>-universal.apk` 和 `SHA256SUMS`。
+6. 创建或更新 `android-v<version>` Release，并设置 `--latest=false`。
+
+本地验收：
+
+- APK 包名为 `top.syngnat.deskpeer`，最低 Android 8.0，targetSdk 36。
+- `deskpeer-android-<version>-universal.apk` 能安装，且与 Debug 包 `top.syngnat.deskpeer.dev` 并存。
+- 登录态在应用重启后恢复，不保存密码。
+- 远控码和账号设备都能进入会话；有人值守、无人值守 PIN、拒绝、超时、目标离线和 TURN 路径都要覆盖。
+- 真机至少验证 1080p60 画面、直接触控、触控板、右键、滚轮、软键盘、组合键、多显示器、横竖屏切换、切后台和通知栏断开。
+- 不把 Android 测试包、AAB、keystore 或密码上传到公开 Release。
+
 ## 本地验收
 
 - 关于/登录页显示当前版本，`Check for updates` 能打开右侧更新抽屉。

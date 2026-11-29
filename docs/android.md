@@ -1,0 +1,160 @@
+# Android 手机控制端
+
+状态：v1 控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK，以及 Pixel 7 API 36 到 Windows 分享 Agent 的真实 P2P/H.264/鼠标输入会话已完成；尚未在实体 Android 手机上完成温度、弱网和长时间稳定性验收。
+
+## 能力范围
+
+Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent 的 Windows 电脑：
+
+- 账号登录、设备列表、有人值守连接。
+- 免登录 9 位远控码；目标电脑仍必须本地确认。
+- 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
+- H.264 RTP 解码显示；Agent 返回 JPEG 回退时显示兼容画面。
+- 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器和 720p/1080p/原生画质切换。
+- 前台会话服务、通知栏断开按钮、横屏沉浸会话。
+
+v1 不支持：
+
+- Android 被控端。
+- 手机与电脑之间同步剪贴板。
+- Android 文件传输。
+- 音频播放或麦克风采集。
+- Google Play 分发。
+
+## 安装
+
+Android 0.1.0 已发布。直接下载：[deskpeer-android-0.1.0-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.0/deskpeer-android-0.1.0-universal.apk)
+
+```text
+SHA-256: f658fca3643a60b6db252e52e8308b7bf9722024346820476784bbd150855324
+```
+
+Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。同一个 APK 包含 WebRTC 的 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86` 原生库。
+
+首次启动不再立即请求通知权限；进入第一个远程会话时，Android 13+ 会询问通知权限，用于保持前台会话和提供通知栏断开入口。拒绝通知权限仍可控制电脑，但系统通知可能不可见。
+
+## 使用
+
+### 服务器地址
+
+首次使用自托管控制面时，可在欢迎页右上角打开 **Server**，填写控制面地址并保存。未登录也能修改地址；切换服务器会清除旧服务器的登录状态。正式包的服务器地址必须使用 HTTPS，只有 Debug 包允许本地 `http://` 测试地址。
+
+### 账号控制
+
+1. 用现有 DeskPeer 账号登录。Android 会静默注册一个隐藏的 `controller` 设备，不需要手动“注册本机”。
+2. 在设备列表选择电脑。
+3. 选择“请求电脑确认”，或输入目标电脑已开启的 6 位无人值守 PIN。
+4. 会话默认横屏。顶部握柄可唤出控制栏，5 秒无操作自动隐藏。
+
+### 远控码
+
+不登录也能进入“远控码”，输入电脑上显示的 9 位远控码。远控码只用于建立临时访客连接，目标电脑仍会弹窗确认；不能绕过无人值守 PIN。
+
+### 会话手势
+
+- 直接触控：单指点按/拖拽，双指轻点右键，双指上下滑动滚轮。
+- 触控板：单指拖动移动远端鼠标，轻点左键，双指轻点右键，双指上下滑动滚轮。
+- 键盘按钮发送已上屏的文本；拼音组合阶段不会发送到电脑。
+- 画质默认 `1080p60`，可在会话控制栏切换 `720p`、`1080p`、原生分辨率和 30/60 帧。
+
+## 本地构建
+
+需要：
+
+- JDK 21。
+- Android SDK Platform 36。
+- Build Tools 36.0.0。
+- Platform Tools 和可选的真机/模拟器。
+
+PowerShell：
+
+```powershell
+$env:ANDROID_HOME = 'C:\path\to\Android\Sdk'
+$env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+
+cd android
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+```
+
+macOS/Linux：
+
+```sh
+export ANDROID_HOME="$HOME/Android/Sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+cd android
+./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+Debug APK：
+
+```text
+android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Debug 包名是 `top.syngnat.deskpeer.dev`，版本名带 `-dev`，可与正式包并存。
+
+Compose 截图测试在连接了模拟器或真机时运行：
+
+```sh
+cd android
+./gradlew connectedDebugAndroidTest
+```
+
+测试会把 `welcome.png`、`server-settings.png`、`home.png`、`settings.png`、`guest-code.png`、`connection-sheet.png` 写入目标应用的 `files/screens/` 目录。
+其中 `GuestSessionE2ETest` 是可选测试，不传参时会跳过。需要本地开发控制面运行在 `10.0.2.2:8080`、分享 Agent 已启动，并传入当前远控码：
+
+```powershell
+adb shell am instrument -w -r `
+  -e class top.syngnat.deskpeer.ui.GuestSessionE2ETest `
+  -e guestCode 123456789 `
+  top.syngnat.deskpeer.dev.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+该测试会从欢迎页写入本地服务器地址、加入远控码，并等待 `SessionEngine` 进入已连接状态后截图。
+
+## Release 签名
+
+Android 发布必须签名。签名密钥位于仓库之外，例如：
+
+```text
+%APPDATA%\DeskPeer\release\android\deskpeer-release.jks
+%APPDATA%\DeskPeer\release\android\keystore.properties
+```
+
+本地 `android/keystore.properties` 与 keystore 已被 `.gitignore` 排除，不能提交。GitHub Actions 使用以下 secrets：
+
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+Release 工作流：
+
+- 文件：`.github/workflows/android-release.yml`
+- 标签：`android-v<version>`，例如 `android-v0.1.0`
+- 资产：`deskpeer-android-<version>-universal.apk`、`SHA256SUMS`
+- 使用 `--latest=false`，不会抢走 Windows 桌面版的 `latest` Release，也不会影响 MyGo 自动更新。
+
+## 架构
+
+```text
+Android (Jetpack Compose)
+  ├── REST: 登录、刷新、设备、ICE、远控码加入
+  ├── WebSocket: /ws 或 /ws/guest，协议 deskpeer.v1
+  ├── WebRTC: H.264 RTP 视频 + screen/control/input DataChannel
+  ├── Android Keystore: refresh token、控制器 ID、Ed25519/X25519 身份
+  └── Foreground Service: 会话期间保持网络和通知断开入口
+```
+
+- 控制器设备使用 Ed25519 + X25519 公钥 bundle 静默注册为 `role=controller`。
+- 无人值守 PIN 使用目标设备 X25519 公钥，HKDF-SHA256 + AES-GCM，绑定 `sessionID:controllerID:targetID`。
+- `screen` 通道的 JPEG 回退格式为 `DPS1` magic + 24 字节大端头 + JPEG。
+- 输入事件沿用桌面端 `internal/input.Event` JSON，坐标按当前远端显示器归一化到 `0..1`。
+- Android UI 使用 Jetpack Compose 和 `io.github.webrtc-sdk:android`，不使用 WebView 或 MyGo Android 视频插件。
+
+## 已知限制
+
+- 真实 Android 手机尚未接入本仓库的最终验收环境；模拟器已用于 UI、崩溃回归和 Compose 截图测试。
+- 真机 1080p60 实际帧率、解码温度、Wi-Fi 丢包、切后台和长时间连接仍需在至少一台 Android 8.0+ 手机上完成。
+- Android 端暂未实现 JPEG 以外的音频兼容、剪贴板和文件传输。
+- 手机横屏被系统分屏或多窗口限制时，布局会自动适配；Android 16 大屏设备可能忽略强制横屏请求。

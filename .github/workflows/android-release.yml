@@ -1,0 +1,70 @@
+name: android-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Android version without prefix (example: 0.1.0)"
+        required: true
+        default: "0.1.0"
+  push:
+    tags:
+      - "android-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - name: Resolve Android version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#android-v}"
+          else
+            VERSION="${{ inputs.version }}"
+          fi
+          echo "ANDROID_VERSION=${VERSION}" >> "$GITHUB_ENV"
+      - name: Decode signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/deskpeer-release.jks"
+      - name: Build signed universal APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/deskpeer-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+      - name: Verify and prepare release assets
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+          mkdir -p out
+          TARGET="out/deskpeer-android-${ANDROID_VERSION}-universal.apk"
+          cp "$APK" "$TARGET"
+          (cd out && sha256sum "deskpeer-android-${ANDROID_VERSION}-universal.apk" > SHA256SUMS)
+      - name: Publish Android release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-v${ANDROID_VERSION}"
+          NOTES="DeskPeer Android control client ${ANDROID_VERSION}. Requires Android 8.0 or newer. Download the APK below; the PC still uses the normal DeskPeer Windows installer."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+          else
+            gh release create "$TAG" out/* --latest=false --title "DeskPeer Android ${ANDROID_VERSION}" --notes "$NOTES"
+          fi

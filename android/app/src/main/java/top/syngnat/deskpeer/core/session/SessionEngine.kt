@@ -1,0 +1,915 @@
+package top.syngnat.deskpeer.core.session
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import top.syngnat.deskpeer.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsCollectorCallback
+import org.webrtc.RTCStatsReport
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
+import top.syngnat.deskpeer.core.model.ClientHelloPayload
+import top.syngnat.deskpeer.core.model.ControlMessage
+import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.model.Envelope
+import top.syngnat.deskpeer.core.model.ErrorPayload
+import top.syngnat.deskpeer.core.model.IceCredentials
+import top.syngnat.deskpeer.core.model.IcePayload
+import top.syngnat.deskpeer.core.model.InputEvent
+import top.syngnat.deskpeer.core.model.MonitorInfo
+import top.syngnat.deskpeer.core.model.Permissions
+import top.syngnat.deskpeer.core.model.SessionAcceptPayload
+import top.syngnat.deskpeer.core.model.SessionEndPayload
+import top.syngnat.deskpeer.core.model.SessionRequestPayload
+import top.syngnat.deskpeer.core.model.SignalPayload
+import top.syngnat.deskpeer.core.model.VideoSettings
+import top.syngnat.deskpeer.core.model.Wire
+import top.syngnat.deskpeer.core.model.payloadOf
+import top.syngnat.deskpeer.core.model.protocolEnvelope
+import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.net.SignalEvent
+import top.syngnat.deskpeer.core.net.SignalSocket
+import top.syngnat.deskpeer.core.security.IdentityManager
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+enum class SessionPhase { CONNECTING, WAITING_APPROVAL, NEGOTIATING, CONNECTED, ENDED, ERROR }
+enum class VideoMode { UNKNOWN, H264, JPEG }
+enum class ResolutionPreset { P720, P1080, NATIVE }
+
+data class SessionQuality(
+    val fps: Int = 60,
+    val resolution: ResolutionPreset = ResolutionPreset.P1080,
+)
+
+data class SessionUiState(
+    val targetName: String = "",
+    val phase: SessionPhase = SessionPhase.CONNECTING,
+    val statusDetail: String = "",
+    val warning: String? = null,
+    val error: String? = null,
+    val permissions: Permissions = Permissions(screen = true, mouse = true, keyboard = true),
+    val monitors: List<MonitorInfo> = emptyList(),
+    val selectedMonitor: Int? = null,
+    val videoMode: VideoMode = VideoMode.UNKNOWN,
+    val transport: String? = null,
+    val fps: Int? = null,
+    val frameWidth: Int? = null,
+    val frameHeight: Int? = null,
+    val rttMs: Int? = null,
+    val pathLabel: String = "",
+    val quality: SessionQuality = SessionQuality(),
+    val controlReady: Boolean = false,
+    val inputReady: Boolean = false,
+)
+
+class SessionEngine(
+    context: Context,
+    private val api: ApiClient,
+    private val identityManager: IdentityManager,
+    private val target: Device,
+    private val controllerName: String,
+    private val pin: String?,
+    private val guest: Boolean,
+) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val closed = AtomicBoolean(false)
+    private val fatalHandled = AtomicBoolean(false)
+    private val sessionId = Wire.newId()
+    private val stateFlow = MutableStateFlow(SessionUiState(targetName = target.name))
+    val state: StateFlow<SessionUiState> = stateFlow
+    private val jpegState = MutableStateFlow<ImageBitmap?>(null)
+    val jpegFrame: StateFlow<ImageBitmap?> = jpegState
+
+    private var signal: SignalSocket? = null
+    private var peer: PeerConnection? = null
+    private var factory: PeerConnectionFactory? = null
+    private var eglBase: EglBase? = null
+    private var remoteVideo: VideoTrack? = null
+    private var renderer: SurfaceViewRenderer? = null
+    private val channels = mutableMapOf<String, DataChannel>()
+    private var controlChannel: DataChannel? = null
+    private var inputChannel: DataChannel? = null
+    private var screenChannel: DataChannel? = null
+    private var localDeviceId: String = ""
+
+    private val lock = Any()
+    private var offerSent = false
+    private var remoteDescriptionReady = false
+    private val localIceQueue = mutableListOf<IceCandidate>()
+    private val remoteIceQueue = mutableListOf<IceCandidate>()
+    private val decodedFrames = Channel<ByteArray>(Channel.CONFLATED)
+    private var lastPointerX = 0.5
+    private var lastPointerY = 0.5
+    private var lastPointerSentAt = 0L
+    private var pointerMoveScheduled = false
+
+    suspend fun start() {
+        try {
+            stateFlow.update { it.copy(phase = SessionPhase.CONNECTING, statusDetail = appContext.getString(R.string.session_status_preparing)) }
+            localDeviceId = api.signalDeviceId()
+            val creds = api.ice()
+            val token = api.signalToken()
+            val requestPayload = buildRequestPayload()
+
+            val socket = SignalSocket.connect(api.signalUrl(), token)
+            signal = socket
+            socket.send(
+                protocolEnvelope(
+                    Wire.TYPE_CLIENT_HELLO,
+                    deviceId = localDeviceId,
+                    payload = payloadOf(
+                        ClientHelloPayload(
+                            platform = "android",
+                            deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
+                            capabilities = InputMappings.keyboardCapabilities,
+                        ),
+                    ),
+                ),
+            )
+
+            createPeer(creds)
+            scope.launch { receiveSignals(socket) }
+            scope.launch { collectStats() }
+            scope.launch { decodeScreenFrames() }
+            createOfferAndRequest(requestPayload)
+        } catch (error: Throwable) {
+            fail(error)
+        }
+    }
+
+    fun attachRenderer(view: SurfaceViewRenderer) {
+        mainHandler.post {
+            if (closed.get()) return@post
+            renderer = view
+            remoteVideo?.addSink(view)
+        }
+    }
+
+    fun detachRenderer(view: SurfaceViewRenderer) {
+        mainHandler.post {
+            remoteVideo?.removeSink(view)
+            if (renderer === view) renderer = null
+        }
+    }
+
+    fun selectMonitor(monitorId: Int) {
+        if (stateFlow.value.selectedMonitor == monitorId) return
+        stateFlow.update { it.copy(selectedMonitor = monitorId) }
+        sendControl(ControlMessage(type = "monitor.select", monitorId = monitorId))
+        sendVideoSettings()
+    }
+
+    fun setQuality(fps: Int? = null, resolution: ResolutionPreset? = null) {
+        val current = stateFlow.value.quality
+        val next = current.copy(
+            fps = fps ?: current.fps,
+            resolution = resolution ?: current.resolution,
+        )
+        stateFlow.update { it.copy(quality = next) }
+        sendVideoSettings()
+    }
+
+    fun movePointerAbsolute(x: Double, y: Double) {
+        if (!canMouse()) return
+        lastPointerX = x.coerceIn(0.0, 1.0)
+        lastPointerY = y.coerceIn(0.0, 1.0)
+        queuePointerMove()
+    }
+
+    fun movePointerRelative(dx: Float, dy: Float, viewWidth: Float, viewHeight: Float, sensitivity: Float = 1.0f) {
+        if (!canMouse() || viewWidth <= 0f || viewHeight <= 0f) return
+        lastPointerX = (lastPointerX + (dx / viewWidth) * sensitivity).coerceIn(0.0, 1.0)
+        lastPointerY = (lastPointerY + (dy / viewHeight) * sensitivity).coerceIn(0.0, 1.0)
+        queuePointerMove()
+    }
+
+    fun clickAt(x: Double? = null, y: Double? = null, button: String = "left") {
+        if (!canMouse()) return
+        if (x != null && y != null) movePointerAbsolute(x, y)
+        sendMouseButton(button, down = true)
+        sendMouseButton(button, down = false)
+    }
+
+    fun clickLast(button: String = "left") = clickAt(lastPointerX, lastPointerY, button)
+
+    fun mouseDown(button: String = "left") {
+        if (canMouse()) sendMouseButton(button, down = true)
+    }
+
+    fun mouseUp(button: String = "left") {
+        if (canMouse()) sendMouseButton(button, down = false)
+    }
+
+    fun wheel(delta: Int) {
+        if (!canMouse() || delta == 0) return
+        sendInput(
+            InputEvent(
+                type = "mouse",
+                action = "wheel",
+                x = lastPointerX,
+                y = lastPointerY,
+                delta = delta,
+            ),
+        )
+    }
+
+    fun sendText(text: String) {
+        if (!canKeyboard() || text.isEmpty()) return
+        sendInput(InputEvent(type = "text", text = text))
+    }
+
+    fun sendSpecialKey(key: String) {
+        if (!canKeyboard() || key.isBlank()) return
+        sendKeyEvent(key, down = true)
+        sendKeyEvent(key, down = false)
+    }
+
+    fun sendShortcut(modifiers: List<String>, key: String) {
+        if (!canKeyboard()) return
+        modifiers.forEach { sendKeyEvent(it, down = true) }
+        sendKeyEvent(key, down = true)
+        sendKeyEvent(key, down = false)
+        modifiers.asReversed().forEach { sendKeyEvent(it, down = false) }
+    }
+
+    fun close(userInitiated: Boolean = true) {
+        if (!closed.compareAndSet(false, true)) return
+        val current = stateFlow.value
+        if (userInitiated && current.phase != SessionPhase.ERROR) {
+            stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_disconnected)) }
+        }
+        val socket = signal
+        if (socket != null) {
+            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+                runCatching {
+                    socket.send(
+                        protocolEnvelope(
+                            Wire.TYPE_SESSION_END,
+                            sessionId = sessionId,
+                            deviceId = localDeviceId,
+                            targetDeviceId = target.id,
+                            payload = payloadOf(SessionEndPayload("controller closed")),
+                        ),
+                    )
+                }
+                socket.close()
+            }
+        }
+
+        mainHandler.post {
+            renderer?.let { view -> remoteVideo?.removeSink(view) }
+            renderer = null
+        }
+        remoteVideo = null
+        channels.values.forEach { runCatching { it.close() } }
+        channels.clear()
+        controlChannel = null
+        inputChannel = null
+        screenChannel = null
+        runCatching { peer?.close() }
+        peer = null
+        runCatching { factory?.dispose() }
+        factory = null
+        runCatching { eglBase?.release() }
+        eglBase = null
+        decodedFrames.close()
+        scope.cancel()
+    }
+    private suspend fun receiveSignals(socket: SignalSocket) {
+        for (event in socket.events) {
+            when (event) {
+                is SignalEvent.Message -> handleEnvelope(event.envelope)
+                is SignalEvent.Closed -> {
+                    if (!closed.get()) {
+                        val connected = stateFlow.value.phase == SessionPhase.CONNECTED
+                        if (connected) {
+                            stateFlow.update { it.copy(warning = appContext.getString(R.string.session_status_signaling_offline)) }
+                        } else {
+                            failMessage(appContext.getString(R.string.session_error_signal_closed, event.code))
+                        }
+                    }
+                    return
+                }
+                is SignalEvent.Failed -> {
+                    if (!closed.get()) {
+                        val connected = stateFlow.value.phase == SessionPhase.CONNECTED
+                        if (connected) {
+                            stateFlow.update { it.copy(warning = appContext.getString(R.string.session_status_signaling_failed)) }
+                        } else {
+                            fail(event.error)
+                        }
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private fun handleEnvelope(envelope: Envelope) {
+        when (envelope.type) {
+            Wire.TYPE_SIGNAL_ANSWER -> {
+                val payload = decode<SignalPayload>(envelope) ?: return
+                val connection = peer ?: return
+                connection.setRemoteDescription(
+                    simpleSdpObserver(
+                        onSetSuccess = {
+                            synchronized(lock) {
+                                remoteDescriptionReady = true
+                                val pending = remoteIceQueue.toList()
+                                remoteIceQueue.clear()
+                                pending.forEach { connection.addIceCandidate(it) }
+                            }
+                            stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_remote_answer)) }
+                        },
+                        onSetFailure = { failMessage(appContext.getString(R.string.session_error_apply_answer, it)) },
+                    ),
+                    SessionDescription(SessionDescription.Type.ANSWER, payload.sdp),
+                )
+            }
+            Wire.TYPE_SIGNAL_ICE -> {
+                val payload = decode<IcePayload>(envelope) ?: return
+                val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, payload.candidate)
+                val connection = peer ?: return
+                val queued = synchronized(lock) {
+                    if (!remoteDescriptionReady) {
+                        remoteIceQueue += candidate
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (!queued) connection.addIceCandidate(candidate)
+            }
+            Wire.TYPE_SESSION_ACCEPT -> {
+                val payload = decode<SessionAcceptPayload>(envelope)
+                if (payload?.accepted == false) {
+                    failMessage(appContext.getString(R.string.session_error_remote_declined))
+                    return
+                }
+                stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_approved)) }
+            }
+            Wire.TYPE_SESSION_REJECT -> {
+                val payload = decode<SessionAcceptPayload>(envelope)
+                failMessage(payload?.reason?.takeIf { it.isNotBlank() } ?: "The remote device declined the session")
+            }
+            Wire.TYPE_SESSION_END -> {
+                val payload = decode<SessionEndPayload>(envelope)
+                if (!closed.get()) {
+                    stateFlow.update {
+                        it.copy(
+                            phase = SessionPhase.ENDED,
+                            statusDetail = appContext.getString(R.string.session_status_remote_closed),
+                        )
+                    }
+                    close(userInitiated = false)
+                }
+            }
+            Wire.TYPE_ERROR -> {
+                val payload = decode<ErrorPayload>(envelope)
+                Log.w("DeskPeerSession", "signal error code=${payload?.code} message=${payload?.message}")
+                stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
+            }
+        }
+    }
+
+    private fun createPeer(creds: IceCredentials) {
+        WebRtcRuntime.initialize(appContext)
+        val egl = EglBase.create()
+        eglBase = egl
+        val connectionFactory = PeerConnectionFactory.builder()
+            .setOptions(PeerConnectionFactory.Options())
+            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
+            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .createPeerConnectionFactory()
+        factory = connectionFactory
+
+        val iceServers = creds.urls.map { url ->
+            PeerConnection.IceServer(url, creds.username, creds.credential)
+        }
+        val config = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+        val connection = connectionFactory.createPeerConnection(config, peerObserver)
+            ?: throw IllegalStateException("WebRTC peer connection could not be created")
+        peer = connection
+
+        val videoTransceiver = connection.addTransceiver(
+            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+            RtpTransceiver.RtpTransceiverInit(
+                RtpTransceiver.RtpTransceiverDirection.RECV_ONLY,
+                listOf("deskpeer"),
+            ),
+        )
+        val receiverCaps = connectionFactory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        val h264 = receiverCaps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
+        if (h264.isNotEmpty()) {
+            videoTransceiver.setCodecPreferences(h264)
+        }
+
+        createChannels(connection)
+    }
+
+    private fun createChannels(connection: PeerConnection) {
+        createChannel(connection, Wire.CHANNEL_CONTROL, ordered = true)
+        createChannel(connection, Wire.CHANNEL_SCREEN, ordered = false, maxRetransmitTimeMs = 500)
+        createChannel(connection, Wire.CHANNEL_INPUT, ordered = true)
+        createChannel(connection, Wire.CHANNEL_CLIPBOARD, ordered = true)
+        createChannel(connection, Wire.CHANNEL_FILES, ordered = true)
+        createChannel(connection, Wire.CHANNEL_AUDIO_SYSTEM, ordered = false, maxRetransmits = 0)
+        createChannel(connection, Wire.CHANNEL_AUDIO_MIC, ordered = false, maxRetransmits = 0)
+    }
+
+    private fun createChannel(
+        connection: PeerConnection,
+        label: String,
+        ordered: Boolean,
+        maxRetransmitTimeMs: Int? = null,
+        maxRetransmits: Int? = null,
+    ) {
+        val init = DataChannel.Init().apply {
+            this.ordered = ordered
+            if (maxRetransmitTimeMs != null) this.maxRetransmitTimeMs = maxRetransmitTimeMs
+            if (maxRetransmits != null) this.maxRetransmits = maxRetransmits
+        }
+        val channel = connection.createDataChannel(label, init) ?: return
+        channels[label] = channel
+        when (label) {
+            Wire.CHANNEL_CONTROL -> controlChannel = channel
+            Wire.CHANNEL_INPUT -> inputChannel = channel
+            Wire.CHANNEL_SCREEN -> screenChannel = channel
+        }
+        channel.registerObserver(channelObserver(label, channel))
+    }
+
+    private fun channelObserver(label: String, channel: DataChannel): DataChannel.Observer {
+        return object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+            override fun onStateChange() {
+                val open = channel.state() == DataChannel.State.OPEN
+                when (label) {
+                    Wire.CHANNEL_CONTROL -> {
+                        stateFlow.update { it.copy(controlReady = open) }
+                        if (open) sendVideoSettings()
+                    }
+                    Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
+                }
+            }
+
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                val data = copyBytes(buffer.data)
+                when (label) {
+                    Wire.CHANNEL_SCREEN -> decodedFrames.trySend(data)
+                    Wire.CHANNEL_CONTROL -> handleControl(String(data, Charsets.UTF_8))
+                }
+            }
+        }
+    }
+
+    private fun createOfferAndRequest(requestPayload: SessionRequestPayload) {
+        val connection = peer ?: return
+        stateFlow.update { it.copy(phase = SessionPhase.WAITING_APPROVAL, statusDetail = appContext.getString(R.string.session_status_waiting_remote)) }
+        connection.createOffer(
+            simpleSdpObserver(
+                onCreateSuccess = { description ->
+                    connection.setLocalDescription(
+                        simpleSdpObserver(
+                            onSetSuccess = {
+                                scope.launch {
+                                    val socket = signal ?: return@launch
+                                    val requestEnvelope = protocolEnvelope(
+                                        Wire.TYPE_SESSION_REQUEST,
+                                        sessionId = sessionId,
+                                        deviceId = localDeviceId,
+                                        targetDeviceId = target.id,
+                                        payload = payloadOf(requestPayload),
+                                    )
+                                    val offerEnvelope = protocolEnvelope(
+                                        Wire.TYPE_SIGNAL_OFFER,
+                                        sessionId = sessionId,
+                                        deviceId = localDeviceId,
+                                        targetDeviceId = target.id,
+                                        payload = payloadOf(SignalPayload("offer", description.description)),
+                                    )
+                                    socket.send(requestEnvelope)
+                                    socket.send(offerEnvelope)
+                                    val queued = synchronized(lock) {
+                                        offerSent = true
+                                        val copy = localIceQueue.toList()
+                                        localIceQueue.clear()
+                                        copy
+                                    }
+                                    queued.forEach(::sendIce)
+                                    stateFlow.update { it.copy(phase = SessionPhase.WAITING_APPROVAL) }
+                                }
+                            },
+                            onSetFailure = { failMessage(appContext.getString(R.string.session_error_local_sdp, it)) },
+                        ),
+                        description,
+                    )
+                },
+                onCreateFailure = { failMessage(appContext.getString(R.string.session_error_create_offer, it)) },
+            ),
+            MediaConstraints(),
+        )
+    }
+    private fun buildRequestPayload(): SessionRequestPayload {
+        val capabilities = InputMappings.keyboardCapabilities
+        val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { !guest && pin.isNotBlank() }
+        if (normalizedPin.isNullOrBlank()) {
+            return SessionRequestPayload(Wire.MODE_ATTENDED, null, capabilities)
+        }
+        if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
+        val targetKey = target.publicKey?.takeIf { it.isNotBlank() }
+            ?: throw SessionSetupException(appContext.getString(R.string.session_error_missing_key))
+        val context = identityManager.sessionContext(sessionId, localDeviceId, target.id)
+        val encrypted = identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
+        return SessionRequestPayload(Wire.MODE_UNATTENDED, encrypted, capabilities)
+    }
+
+    private fun handleControl(raw: String) {
+        val message = runCatching {
+            Wire.json.decodeFromString<ControlMessage>(raw)
+        }.getOrNull() ?: return
+        when (message.type) {
+            "permissions" -> message.permissions?.let { permissions ->
+                stateFlow.update { it.copy(permissions = permissions) }
+            }
+            "monitors" -> {
+                val monitors = message.monitors.orEmpty()
+                val current = stateFlow.value
+                val selected = current.selectedMonitor?.takeIf { id -> monitors.any { it.id == id } }
+                    ?: monitors.firstOrNull()?.id
+                stateFlow.update {
+                    it.copy(
+                        monitors = monitors,
+                        selectedMonitor = selected,
+                    )
+                }
+                if (monitors.isNotEmpty()) sendVideoSettings()
+            }
+            "video.status" -> {
+                val h264 = message.transport == "h264-rtp"
+                stateFlow.update {
+                    it.copy(
+                        videoMode = if (h264) VideoMode.H264 else VideoMode.JPEG,
+                        transport = message.transport,
+                        fps = message.video?.fps ?: it.fps,
+                        frameWidth = message.video?.width ?: it.frameWidth,
+                        frameHeight = message.video?.height ?: it.frameHeight,
+                    )
+                }
+            }
+            "video.fallback" -> {
+                stateFlow.update {
+                    it.copy(
+                        videoMode = VideoMode.JPEG,
+                        transport = "jpeg-datachannel",
+                    )
+                }
+            }
+            "error" -> stateFlow.update { it.copy(warning = message.message ?: "Remote error") }
+        }
+    }
+
+    private fun sendControl(message: ControlMessage): Boolean {
+        val channel = controlChannel ?: return false
+        if (channel.state() != DataChannel.State.OPEN) return false
+        val json = Wire.json.encodeToString(ControlMessage.serializer(), message)
+        return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
+    }
+
+    private fun sendVideoSettings() {
+        val state = stateFlow.value
+        val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
+        val selectedHeight = when (state.quality.resolution) {
+            ResolutionPreset.P720 -> 720
+            ResolutionPreset.P1080 -> 1080
+            ResolutionPreset.NATIVE -> monitor?.height ?: 1080
+        }
+        val nativeHeight = monitor?.height?.takeIf { it > 0 } ?: 1080
+        val nativeWidth = monitor?.width?.takeIf { it > 0 } ?: 1920
+        val height = min(selectedHeight, nativeHeight)
+        val width = max(1, (nativeWidth.toDouble() * height / nativeHeight).roundToInt())
+        sendControl(
+            ControlMessage(
+                type = "video.settings",
+                video = VideoSettings(state.quality.fps, width, height),
+            ),
+        )
+    }
+
+    private fun sendInput(event: InputEvent): Boolean {
+        val channel = inputChannel ?: return false
+        if (channel.state() != DataChannel.State.OPEN) return false
+        val json = Wire.json.encodeToString(InputEvent.serializer(), event)
+        return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
+    }
+
+    private fun queuePointerMove() {
+        val now = SystemClock.uptimeMillis()
+        val waitMs = max(0L, POINTER_MOVE_INTERVAL_MS - (now - lastPointerSentAt))
+        if (waitMs == 0L) {
+            lastPointerSentAt = now
+            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
+            return
+        }
+        if (pointerMoveScheduled) return
+        pointerMoveScheduled = true
+        mainHandler.postDelayed({
+            pointerMoveScheduled = false
+            if (closed.get()) return@postDelayed
+            lastPointerSentAt = SystemClock.uptimeMillis()
+            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
+        }, waitMs)
+    }
+    private fun sendMouseButton(button: String, down: Boolean) {
+        sendInput(
+            InputEvent(
+                type = "mouse",
+                action = if (down) "down" else "up",
+                x = lastPointerX,
+                y = lastPointerY,
+                button = button,
+            ),
+        )
+    }
+
+    private fun sendKeyEvent(key: String, down: Boolean) {
+        sendInput(InputEvent(type = "key", action = if (down) "down" else "up", key = key))
+    }
+
+    private fun sendIce(candidate: IceCandidate) {
+        scope.launch {
+            signal?.send(
+                protocolEnvelope(
+                    Wire.TYPE_SIGNAL_ICE,
+                    sessionId = sessionId,
+                    deviceId = localDeviceId,
+                    targetDeviceId = target.id,
+                    payload = payloadOf(
+                        IcePayload(
+                            candidate = candidate.sdp,
+                            sdpMid = candidate.sdpMid,
+                            sdpMLineIndex = candidate.sdpMLineIndex,
+                        ),
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun collectStats() {
+        scope.launch {
+            while (isActive && !closed.get()) {
+                delay(1_000)
+                val connection = peer ?: continue
+                connection.getStats(object : RTCStatsCollectorCallback {
+                    override fun onStatsDelivered(report: RTCStatsReport) {
+                        val flattened = report.statsMap.mapValues { (_, stats) ->
+                            stats.members.mapValues { it.value }
+                        }
+                        val parsed = WebRtcStatsParser.parse(flattened)
+                        stateFlow.update {
+                            it.copy(
+                                fps = parsed.fps ?: it.fps,
+                                frameWidth = parsed.width ?: it.frameWidth,
+                                frameHeight = parsed.height ?: it.frameHeight,
+                                rttMs = parsed.rttMs ?: it.rttMs,
+                                pathLabel = parsed.pathLabel,
+                            )
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun decodeScreenFrames() {
+        scope.launch {
+            var windowStart = System.currentTimeMillis()
+            var frameCount = 0
+            for (data in decodedFrames) {
+                if (closed.get()) break
+                if (stateFlow.value.videoMode == VideoMode.H264) continue
+                val frame = runCatching { ScreenFrameParser.parse(data) }.getOrNull() ?: continue
+                val bitmap = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size)
+                } ?: continue
+                jpegState.value = bitmap.asImageBitmap()
+                frameCount++
+                val now = System.currentTimeMillis()
+                if (now - windowStart >= 1_000) {
+                    val fps = (frameCount * 1_000.0 / (now - windowStart)).roundToInt()
+                    frameCount = 0
+                    windowStart = now
+                    stateFlow.update {
+                        it.copy(
+                            videoMode = VideoMode.JPEG,
+                            fps = fps,
+                            frameWidth = frame.width,
+                            frameHeight = frame.height,
+                        )
+                    }
+                } else {
+                    stateFlow.update {
+                        it.copy(
+                            videoMode = VideoMode.JPEG,
+                            frameWidth = frame.width,
+                            frameHeight = frame.height,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    private fun attachRemoteTrack(track: MediaStreamTrack?) {
+        val video = track as? VideoTrack ?: return
+        remoteVideo?.let { old ->
+            mainHandler.post {
+                renderer?.let { view -> old.removeSink(view) }
+            }
+        }
+        remoteVideo = video
+        mainHandler.post {
+            renderer?.let { view ->
+                video.addSink(view)
+                stateFlow.update { it.copy(videoMode = VideoMode.H264) }
+            }
+        }
+    }
+
+    private val peerObserver = object : PeerConnection.Observer {
+        override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+            if (state == PeerConnection.IceConnectionState.FAILED) {
+                failMessage(appContext.getString(R.string.session_error_webrtc_failed))
+            }
+        }
+
+        override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+
+        override fun onIceCandidate(candidate: IceCandidate) {
+            val shouldSend = synchronized(lock) {
+                if (offerSent) true else {
+                    localIceQueue += candidate
+                    false
+                }
+            }
+            if (shouldSend) sendIce(candidate)
+        }
+
+        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
+        override fun onAddStream(stream: MediaStream) = Unit
+        override fun onRemoveStream(stream: MediaStream) = Unit
+        override fun onDataChannel(channel: DataChannel?) = Unit
+        override fun onRenegotiationNeeded() = Unit
+
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+            when (newState) {
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    stateFlow.update {
+                        it.copy(
+                            phase = SessionPhase.CONNECTED,
+                            statusDetail = appContext.getString(R.string.session_status_connected),
+                        )
+                    }
+                }
+                PeerConnection.PeerConnectionState.FAILED -> failMessage(appContext.getString(R.string.session_error_webrtc_failed))
+                PeerConnection.PeerConnectionState.CLOSED -> {
+                    if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
+                        stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_closed)) }
+                    }
+                }
+                else -> Unit
+            }
+        }
+
+        override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
+            attachRemoteTrack(receiver?.track())
+        }
+
+        override fun onTrack(transceiver: RtpTransceiver?) {
+            attachRemoteTrack(transceiver?.receiver?.track())
+        }
+    }
+
+    private fun canMouse(): Boolean {
+        val state = stateFlow.value
+        return state.phase == SessionPhase.CONNECTED && state.permissions.screen && state.permissions.mouse
+    }
+
+    private fun canKeyboard(): Boolean {
+        val state = stateFlow.value
+        return state.phase == SessionPhase.CONNECTED && state.permissions.screen && state.permissions.keyboard
+    }
+
+    private fun fail(error: Throwable) {
+        Log.w("DeskPeerSession", "session failed", error)
+        val message = (error as? SessionSetupException)?.message?.takeIf { it.isNotBlank() }
+            ?: appContext.getString(R.string.session_error_start_generic)
+        failMessage(message)
+    }
+
+    private fun failMessage(message: String) {
+        if (closed.get() || !fatalHandled.compareAndSet(false, true)) return
+        stateFlow.update {
+            it.copy(
+                phase = SessionPhase.ERROR,
+                error = message,
+                statusDetail = message,
+            )
+        }
+        close(userInitiated = false)
+    }
+
+    private fun copyBytes(source: ByteBuffer): ByteArray {
+        val duplicate = source.duplicate()
+        val bytes = ByteArray(duplicate.remaining())
+        duplicate.get(bytes)
+        return bytes
+    }
+
+    private inline fun <reified T> decode(envelope: Envelope): T? {
+        val payload = envelope.payload ?: return null
+        return runCatching { Wire.json.decodeFromString<T>(payload.toString()) }.getOrNull()
+    }
+
+    private fun simpleSdpObserver(
+        onSetSuccess: () -> Unit = {},
+        onSetFailure: (String) -> Unit = {},
+        onCreateSuccess: (SessionDescription) -> Unit = {},
+        onCreateFailure: (String) -> Unit = {},
+    ): SdpObserver {
+        return object : SdpObserver {
+            override fun onCreateSuccess(description: SessionDescription) = onCreateSuccess(description)
+            override fun onSetSuccess() = onSetSuccess()
+            override fun onCreateFailure(error: String) = onCreateFailure(error)
+            override fun onSetFailure(error: String) = onSetFailure(error)
+        }
+    }
+
+    private companion object {
+        const val POINTER_MOVE_INTERVAL_MS = 16L
+    }
+    private object WebRtcRuntime {
+        @Volatile
+        private var initialized = false
+
+        fun initialize(context: Context) {
+            if (initialized) return
+            synchronized(this) {
+                if (initialized) return
+                PeerConnectionFactory.initialize(
+                    PeerConnectionFactory.InitializationOptions.builder(context)
+                        .setEnableInternalTracer(false)
+                        .createInitializationOptions(),
+                )
+                initialized = true
+            }
+        }
+    }
+}
+
+private class SessionSetupException(message: String) : Exception(message)

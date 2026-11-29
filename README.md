@@ -1,13 +1,14 @@
 # DeskPeer
 
-DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows 原生客户端、随包运行的托管 Agent 和可自行部署的控制面组成；屏幕数据优先两端直连，直连失败时才通过 TURN 中继，桌面 UI 使用 Go + [MyGo](https://github.com/egoist/mygo)，不依赖 WebView。
+DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows 原生客户端、Android 原生控制端、随包运行的托管 Agent 和可自行部署的控制面组成；屏幕数据优先两端直连，直连失败时才通过 TURN 中继。桌面 UI 使用 Go + [MyGo](https://github.com/egoist/mygo)，Android 控制端使用 Jetpack Compose + WebRTC，均不依赖 WebView。
 
-> 当前正式支持 Windows x64。macOS 13+ 和 Linux 已有构建代码与平台后端，但尚未发布正式客户端安装包，也未完成真机验收。
+> 当前正式支持 Windows x64，并提供 Android 8.0+ 的手机控制端。macOS 13+ 和 Linux 已有构建代码与平台后端，但尚未发布正式客户端安装包，也未完成真机验收。
 
 ## 目录
 
 - [普通用户](#普通用户)
   - [下载安装](#下载安装)
+  - [Android 手机控制端](#android-手机控制端)
   - [不用账号：远控码](#不用账号远控码)
   - [使用账号：设备列表与无人值守](#使用账号设备列表与无人值守)
   - [更新](#更新)
@@ -27,6 +28,16 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
 安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。
+
+### Android 手机控制端
+
+Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的电脑，不支持手机被控。当前版本要求 Android 8.0 或更新版本。
+
+Android 0.1.0 已发布：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.0/deskpeer-android-0.1.0-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文。
+
+APK 使用项目自签名证书，系统会要求允许“安装未知应用”。安装后用现有账号登录，或直接使用电脑上显示的 9 位远控码。账号连接支持有人值守确认和 6 位无人值守 PIN；远控码连接始终需要电脑端本地确认。
+
+手机控制会话默认横屏，可切换直接触控和触控板，支持左/右键、滚轮、软键盘、组合键、多显示器以及 720p/1080p/原生画质。v1 暂不支持手机被控、剪贴板、文件传输和音频。详细安装、使用和开发说明见 [Android 手机控制端](docs/android.md)。
 
 ### 不用账号：远控码
 
@@ -109,6 +120,8 @@ go run ./cmd/deskpeer-server serve
 ### 环境要求
 
 - Go 1.27.3。
+- Android 控制端需要 JDK 21、Android SDK Platform 36 和 Build Tools 36.0.0。
+- Android 工程位于 `android/`，使用 Jetpack Compose、WebRTC Android SDK 和 Gradle Wrapper。
 - Windows 桌面构建需要 CGO 和 MinGW/UCRT64 工具链。
 - 仓库使用 MyGo；命令行通过 `go tool mygo` 调用，不需要额外安装全局 `mygo`。
 - 普通构建只读取 `third_party/ffmpeg/` 的最小媒体包；仅重新生成 FFmpeg 时需要 MSYS2 UCRT64 的 make、
@@ -134,6 +147,19 @@ go tool mygo dev
 
 `go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.9-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
+
+Android 控制端：
+
+```powershell
+cd android
+.\gradlew.bat testDebugUnitTest lintDebug assembleDebug
+```
+
+连接模拟器或真机后可以运行 Compose 截图与交互测试：
+
+```powershell
+.\gradlew.bat connectedDebugAndroidTest
+```
 ### 常用命令
 
 ```powershell
@@ -174,17 +200,19 @@ go tool mygo dev
 ### 架构概览
 
 ```text
-DeskPeer.exe（控制端 + UI）
-        │
-        │ WebRTC RTP（H.264 屏幕）+ DataChannel（输入/剪贴板/文件/音频）
-        ▼
+Android（Jetpack Compose 控制端）      DeskPeer.exe（Windows 控制端 + UI）
+                 \                         /
+                  \  WebSocket 信令 + WebRTC /
+                   ▼                       ▼
+              deskpeer-server：账号、设备目录、信令、访客令牌、TURN 临时凭证
+                   │
+                   ▼
 deskpeer-agent.exe（被控端）
         │
         ├── 登录模式：账号下持久化 target
         └── 无登录模式：匿名临时 target + 远控码
 
-deskpeer-server：账号、设备目录、信令、访客令牌、TURN 临时凭证
-coturn：只在 P2P 失败时中继加密流量
+媒体：H.264 RTP + DataChannel；P2P 优先，失败时经 coturn 中继加密流量
 ```
 
 更完整的信任边界、会话流程、消息格式和部署设计见 [整体架构](docs/architecture.md)。修改协议、安全、部署或媒体行为前，先读这份文档。
@@ -199,6 +227,7 @@ cmd/
   deskpeer-service/   Windows 服务助手
   deskpeer-probe/     无 UI 媒体验收探针
   deskpeer-mediaprep/ 构建时准备最小 FFmpeg LGPL 运行时
+  android/            Android 控制端（Jetpack Compose + WebRTC）
 internal/             协议、认证、会话、采集、剪贴板、文件传输等
 deploy/               Agent 和 ONIE 部署资源
 docs/                 架构、平台、发布和实现状态
@@ -213,6 +242,13 @@ tools/                可复现的媒体构建工具
 go test ./...
 go vet ./...
 go tool mygo build -skip-installer
+```
+
+Android：
+
+```sh
+cd android
+./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
 新增协议、客户端或平台代码时，请同时补对应单元测试或集成测试。UI 交互、窗口和布局改动遵守 [AGENTS.md](AGENTS.md)，并在提交说明中写清验收范围；不要用“构建通过”代替真实设备/真实会话验收。
@@ -236,12 +272,14 @@ go tool mygo build -skip-installer
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
+- Android 0.1.0 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档
 
 - [整体架构](docs/architecture.md)
 - [当前实现与验收](docs/implementation-status.md)
+- [Android 手机控制端](docs/android.md)
 - [macOS 与 Linux 平台](docs/platforms.md)
 - [发布与在线更新](docs/release.md)
 - [第三方组件与许可证](THIRD_PARTY_NOTICES.md)

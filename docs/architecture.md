@@ -7,8 +7,9 @@ DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
 - 控制面部署在 ONIE（越南胡志明，4 vCPU / 8 GiB / 145 GB），负责账号、设备、在线状态、会话协商和 TURN 临时凭证。
 - 屏幕、声音、键鼠、剪贴板和文件优先通过 WebRTC P2P 直连。
 - 直连失败时才使用 ONIE 上的 coturn 转发；TURN 不解析媒体内容。
-- 桌面端使用 Go + MyGo 原生 UI，不使用 WebView。
-- Windows 10 22H2 / Windows 11 是首个发布平台；macOS 13+ 与 Ubuntu 24.04 先完成实现和 CI 构建，真机验收后再宣布支持。
+- Windows 桌面端使用 Go + MyGo 原生 UI，Android 控制端使用 Jetpack Compose；两端都不使用 WebView。
+- Android 手机只作为控制端，通过账号设备列表或免登录远控码控制桌面 Agent。
+- Windows 10 22H2 / Windows 11 是首个发布平台；Android 8.0+ 手机控制端已实现 v1；macOS 13+ 与 Ubuntu 24.04 先完成 Agent 实现和 CI 构建，真机验收后再宣布支持。
 
 ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和 TURN 兜底，不适合让所有会话长期绕行越南。P2P 成功率是本项目最重要的运行指标之一。
 
@@ -24,14 +25,14 @@ ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和
 - P2P 优先，TURN 兜底，支持从直连自动切换到中继。
 - Windows 首版可安装、可卸载、可开机自启、可无人值守。
 - 媒体端到端加密；服务端只保存账号、设备和会话元数据。
-- 三平台共用协议和核心接口，平台差异封装在采集、编码和输入后端。
+- Windows/macOS/Linux Agent 与 Windows/Android 控制端共用协议和核心接口，平台差异封装在 UI、采集、编码和输入后端。
 
 ### 2.2 非目标
 
 - 不做商业多租户、计费、运营后台和跨组织权限。
 - 不做服务端画面转码或录制；服务端不接触画面和声音内容。
 - 首版不做 HDR、4K60、游戏级相对鼠标、手柄和指针锁定。
-- 不做 iOS/Android 客户端。
+- 不做 iOS 客户端；Android v1 只做控制端，不做 Android 被控端，也不支持 Android 剪贴板、文件传输和音频。
 - 不把 Cloudflare 当作 TURN 代理；Cloudflare 只做 DNS 和可选的 HTTP 入口。
 
 ## 3. 总体拓扑
@@ -130,13 +131,23 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - 会话窗口使用绝对鼠标坐标映射；首版不做游戏级指针锁定。
 - 文件选择、目录选择、通知、托盘、全局快捷键使用 MyGo 桌面 API。
 
+### 4.5 Android 控制端
+
+- 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 H.264 RTP，`SurfaceViewRenderer` 硬件解码；JPEG 回退由 Compose Canvas 显示。
+- REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
+- DataChannel 与桌面对齐：`control`、`screen`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；v1 只使用前三者。
+- refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。
+- 输入坐标按当前远端显示器归一化为 `0..1`；直接触控和触控板两种映射都复用同一套 `internal/input.Event` JSON。
+- 会话期间使用前台服务维持网络并提供通知栏断开入口；退出会话恢复系统方向和系统栏。
+
 ## 5. 连接流程
 
 ### 5.1 账号与设备注册
 
 1. 用户可在控制端自助注册账号；管理员也可通过 `deskpeer-server admin create-user` 预建账号。
-2. 用户登录控制端，获得短时 access token 和轮换 refresh token。桌面端只持久化受保护会话：Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用 0600 文件；启动时轮换令牌并恢复会话，不保存密码。
-3. 登录成功后，客户端静默注册控制器身份，并使用独立的托管 Agent 身份自动注册本机 `target` 设备；普通桌面流程不再要求手动输入设备注册码。独立/无界面 Agent 仍可使用注册码流程。
+2. 用户登录控制端，获得短时 access token 和轮换 refresh token。桌面端只持久化受保护会话：Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用 0600 文件；Android 使用 Android Keystore AES-GCM 加密。启动时轮换令牌并恢复会话，不保存密码。
+3. 登录成功后，客户端静默注册 `controller` 身份，并使用独立的托管 Agent 身份自动注册本机 `target` 设备；Android 登录后也静默注册隐藏的 `controller`，不要求手动输入设备注册码。独立/无界面 Agent 仍可使用注册码流程。
 4. 客户端把同一受保护会话交给随包分发的托管 Agent；Agent 只以当前用户的隐藏子进程运行，并定时续期会话。
 5. 服务端绑定 `controller`/`target` 角色和公钥；客户端只在设备页显示本机托管 Agent 状态和可被控设备。
 6. 用户退出登录或关闭客户端时，托管 Agent 立即停止；客户端异常退出时，父进程看门狗会在 5 秒内结束 Agent。

@@ -1,0 +1,400 @@
+package top.syngnat.deskpeer.ui.screens
+
+import android.util.Patterns
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.AppUiState
+import top.syngnat.deskpeer.BuildConfig
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.ui.components.BrandLockup
+import top.syngnat.deskpeer.ui.components.DeskPeerTextField
+import top.syngnat.deskpeer.ui.components.FieldError
+import top.syngnat.deskpeer.ui.components.GlassPanel
+import top.syngnat.deskpeer.ui.components.NeonBackground
+import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.components.SecondaryActionButton
+import top.syngnat.deskpeer.ui.theme.Border
+import top.syngnat.deskpeer.ui.theme.ElectricCyan
+import top.syngnat.deskpeer.ui.theme.IceBlue
+import top.syngnat.deskpeer.ui.theme.Surface1
+import top.syngnat.deskpeer.ui.theme.Surface2
+import top.syngnat.deskpeer.ui.theme.TextMuted
+import top.syngnat.deskpeer.ui.theme.TextPrimary
+import top.syngnat.deskpeer.ui.theme.TextSecondary
+
+private enum class AuthMode { LOGIN, REGISTER }
+
+private data class FormErrors(
+    val email: String? = null,
+    val password: String? = null,
+    val confirm: String? = null,
+)
+
+@Composable
+fun WelcomeScreen(
+    uiState: AppUiState,
+    onLogin: (String, String) -> Unit,
+    onRegister: (String, String) -> Unit,
+    onGuest: () -> Unit,
+    onSaveServer: (String) -> Unit = {},
+) {
+    var mode by rememberSaveable { mutableStateOf(AuthMode.LOGIN) }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirm by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+    var errors by remember { mutableStateOf(FormErrors()) }
+    var showServerSheet by rememberSaveable { mutableStateOf(false) }
+
+    fun validate(): Boolean {
+        val emailError = when {
+            email.isBlank() -> "email_required"
+            !Patterns.EMAIL_ADDRESS.matcher(email.trim()).matches() -> "email_invalid"
+            else -> null
+        }
+        val passwordError = when {
+            password.isBlank() -> "password_required"
+            mode == AuthMode.REGISTER && password.length < 10 -> "password_short"
+            else -> null
+        }
+        val confirmError = if (mode == AuthMode.REGISTER && confirm != password) "password_mismatch" else null
+        errors = FormErrors(emailError, passwordError, confirmError)
+        return emailError == null && passwordError == null && confirmError == null
+    }
+
+    fun submit() {
+        if (!validate()) return
+        if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
+    }
+
+    NeonBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 18.dp)
+                .imePadding(),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                BrandLockup(Modifier.weight(1f))
+                ServerSelector(uiState.serverUrl) { showServerSheet = true }
+            }
+            Spacer(Modifier.height(24.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(ElectricCyan.copy(alpha = 0.08f))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(ElectricCyan))
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.welcome_eyebrow),
+                    color = ElectricCyan,
+                    style = MaterialTheme.typography.labelMedium,
+                    letterSpacing = 1.1.sp,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(stringResource(R.string.welcome_title), color = TextPrimary, style = MaterialTheme.typography.displayLarge)
+            Spacer(Modifier.height(14.dp))
+            Text(stringResource(R.string.welcome_subtitle), color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(24.dp))
+
+            GlassPanel(padding = 20.dp) {
+                AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
+                Spacer(Modifier.height(20.dp))
+                DeskPeerTextField(
+                    value = email,
+                    onValueChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
+                    label = stringResource(R.string.label_email),
+                    enabled = !uiState.busy,
+                    isError = errors.email != null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                )
+                FieldError(errors.email?.let { authErrorText(it) })
+                Spacer(Modifier.height(12.dp))
+                DeskPeerTextField(
+                    value = password,
+                    onValueChange = { password = it; if (errors.password != null) errors = errors.copy(password = null) },
+                    label = stringResource(R.string.label_password),
+                    enabled = !uiState.busy,
+                    isError = errors.password != null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = if (mode == AuthMode.REGISTER) ImeAction.Next else ImeAction.Done,
+                    ),
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = null,
+                                tint = TextMuted,
+                            )
+                        }
+                    },
+                )
+                FieldError(errors.password?.let { authErrorText(it) })
+                if (mode == AuthMode.REGISTER) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.helper_password), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    DeskPeerTextField(
+                        value = confirm,
+                        onValueChange = { confirm = it; if (errors.confirm != null) errors = errors.copy(confirm = null) },
+                        label = stringResource(R.string.label_confirm_password),
+                        enabled = !uiState.busy,
+                        isError = errors.confirm != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    )
+                    FieldError(errors.confirm?.let { authErrorText(it) })
+                }
+                Spacer(Modifier.height(20.dp))
+                PrimaryActionButton(
+                    text = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
+                    onClick = ::submit,
+                    enabled = !uiState.busy,
+                    loading = uiState.busy,
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Surface2.copy(alpha = 0.62f))
+                    .clickable(enabled = !uiState.busy, onClick = onGuest)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.guest_cta_title), color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.guest_cta_body), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = IceBlue, modifier = Modifier.size(22.dp))
+                }
+            }
+            Spacer(Modifier.height(24.dp))
+
+        }
+        if (showServerSheet) {
+            ServerConnectionSheet(
+                initialUrl = uiState.serverUrl,
+                busy = uiState.busy,
+                onDismiss = { showServerSheet = false },
+                onSave = {
+                    showServerSheet = false
+                    onSaveServer(it)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerSelector(serverUrl: String, onClick: () -> Unit) {
+    val changeDescription = stringResource(R.string.accessibility_change_server) + " · " + serverHost(serverUrl)
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .background(Surface2.copy(alpha = 0.62f))
+            .border(1.dp, Border.copy(alpha = 0.82f), CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = changeDescription }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.Dns, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.size(6.dp))
+        Text(stringResource(R.string.settings_server), color = TextSecondary, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.size(5.dp))
+        Icon(Icons.Outlined.Edit, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServerConnectionSheet(
+    initialUrl: String,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var server by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val requiredMessage = stringResource(R.string.error_server_required)
+    val schemeMessage = stringResource(R.string.error_server_scheme)
+
+    fun submit() {
+        val value = server.trim().trimEnd('/')
+        when {
+            value.isBlank() -> error = requiredMessage
+            !value.startsWith("https://") && !(BuildConfig.IS_DEV && value.startsWith("http://")) -> error = schemeMessage
+            else -> {
+                error = null
+                onSave(value)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Surface1,
+        contentColor = TextPrimary,
+        dragHandle = { SheetHandle() },
+    ) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 22.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(ElectricCyan.copy(alpha = 0.10f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(21.dp))
+                }
+                Spacer(Modifier.size(12.dp))
+                Column {
+                    Text(stringResource(R.string.server_sheet_title), color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.server_sheet_eyebrow), color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(stringResource(R.string.server_sheet_body), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(18.dp))
+            DeskPeerTextField(
+                value = server,
+                onValueChange = {
+                    server = it
+                    if (error != null) error = null
+                },
+                modifier = Modifier.testTag("server_url_field"),
+                label = stringResource(R.string.label_server_url),
+                enabled = !busy,
+                isError = error != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            )
+            FieldError(error)
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.server_sheet_hint), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            if (BuildConfig.IS_DEV) {
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.server_sheet_dev_hint), color = IceBlue, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(18.dp))
+            PrimaryActionButton(
+                modifier = Modifier.testTag("server_save"),
+                text = stringResource(R.string.server_sheet_save),
+                onClick = ::submit,
+                enabled = !busy,
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryActionButton(
+                text = stringResource(R.string.action_cancel),
+                onClick = onDismiss,
+            )
+            Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+private fun serverHost(value: String): String {
+    val trimmed = value.trim().trimEnd('/')
+    return trimmed.substringAfter("://", trimmed).substringBefore('/').ifBlank { trimmed }
+}
+
+@Composable
+private fun AuthModeSwitch(mode: AuthMode, onChange: (AuthMode) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .background(Surface2)
+            .padding(4.dp),
+    ) {
+        AuthModeItem(stringResource(R.string.login_tab), mode == AuthMode.LOGIN, Modifier.weight(1f)) { onChange(AuthMode.LOGIN) }
+        AuthModeItem(stringResource(R.string.register_tab), mode == AuthMode.REGISTER, Modifier.weight(1f)) { onChange(AuthMode.REGISTER) }
+    }
+}
+
+@Composable
+private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) ElectricCyan.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = if (selected) ElectricCyan else TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun authErrorText(key: String): String = when (key) {
+    "email_required" -> stringResource(R.string.error_email_required)
+    "email_invalid" -> stringResource(R.string.error_email_invalid)
+    "password_required" -> stringResource(R.string.error_password_required)
+    "password_short" -> stringResource(R.string.error_password_short)
+    "password_mismatch" -> stringResource(R.string.error_password_mismatch)
+    else -> key
+}

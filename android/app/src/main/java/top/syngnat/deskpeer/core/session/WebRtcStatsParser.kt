@@ -1,0 +1,53 @@
+package top.syngnat.deskpeer.core.session
+
+data class ConnectionStats(
+    val fps: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val rttMs: Int? = null,
+    val relay: Boolean = false,
+    val selectedCandidatePair: String? = null,
+) {
+    val pathLabel: String get() = if (relay) "TURN" else "P2P"
+}
+
+object WebRtcStatsParser {
+    fun parse(stats: Map<String, Map<String, Any?>>): ConnectionStats {
+        val candidateTypes = stats.mapValues { (_, members) ->
+            (members["candidateType"] ?: members["candidate_type"])?.toString()
+        }
+
+        val transport = stats.values.firstOrNull { it["type"]?.toString() == "transport" }
+        val selectedId = (transport?.get("selectedCandidatePairId")
+            ?: transport?.get("selected_candidate_pair_id"))?.toString()
+        val selectedPair = selectedId?.let(stats::get)
+            ?: stats.values.firstOrNull { it["state"]?.toString() == "succeeded" && it["nominated"] == true }
+            ?: stats.values.firstOrNull { it["state"]?.toString() == "succeeded" }
+
+        val localId = (selectedPair?.get("localCandidateId")
+            ?: selectedPair?.get("local_candidate_id"))?.toString()
+        val remoteId = (selectedPair?.get("remoteCandidateId")
+            ?: selectedPair?.get("remote_candidate_id"))?.toString()
+        val localType = localId?.let(candidateTypes::get)
+        val remoteType = remoteId?.let(candidateTypes::get)
+        val relay = localType == "relay" || remoteType == "relay"
+        val rttSeconds = (selectedPair?.get("currentRoundTripTime")
+            ?: selectedPair?.get("current_round_trip_time")) as? Number
+
+        val inbound = stats.values
+            .filter { it["type"]?.toString() == "inbound-rtp" }
+            .firstOrNull { it["kind"] == "video" || it["mediaType"] == "video" }
+            ?: stats.values.firstOrNull { it["type"]?.toString() == "inbound-rtp" }
+
+        return ConnectionStats(
+            fps = (inbound?.get("framesPerSecond") ?: inbound?.get("frames_per_second"))?.asNumber()?.toInt(),
+            width = (inbound?.get("frameWidth") ?: inbound?.get("frame_width"))?.asNumber()?.toInt(),
+            height = (inbound?.get("frameHeight") ?: inbound?.get("frame_height"))?.asNumber()?.toInt(),
+            rttMs = rttSeconds?.let { (it.toDouble() * 1000.0).toInt() },
+            relay = relay,
+            selectedCandidatePair = selectedId,
+        )
+    }
+
+    private fun Any.asNumber(): Number? = this as? Number
+}

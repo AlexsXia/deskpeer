@@ -1,6 +1,6 @@
 # 实现状态与验收记录
 
-更新时间：2026-11-29
+更新时间：2026-11-30
 环境：Windows 11 客户端 + ONIE（Ubuntu 26.04，4 vCPU / 8 GiB，越南胡志明，公网 23.132.252.108）
 
 ## 1. 结论
@@ -399,3 +399,44 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-29：`0.0.8` 已上传 5 个发布资产并发布为 latest；tag `v0.0.8` 指向版本提交 `227e446`。安装器 63,650,809 字节、完整更新归档 86,753,694 字节、更新清单 2,032 字节。5 个公开下载链接均返回 HTTP 200，GitHub Release 资产摘要与本地构建一致；完整更新归档 Ed25519 签名验证为有效。`0.0.7` 到 `0.0.8` 的应用内安装升级和双机文件粘贴/1080p60 媒体验收仍待执行。
 - 2026-11-29：`0.0.9` 已发布为 latest；tag `v0.0.9` 指向版本提交 `f9472de`。安装器 12,165,446 字节（11.60 MiB），完整更新归档 15,967,207 字节（15.23 MiB），更新清单 918 字节。5 个公开下载链接均返回 HTTP 200 且下载大小与 Release 资产一致；安装器和更新归档 SHA-256 与本地构建一致，更新归档 Ed25519 签名验证为有效。内置最小 FFmpeg 运行时共 15 个文件、6,573,996 字节，`gdigrab`、`h264_mf` 和 `wrapped_avframe` 检查通过。`0.0.8 → 0.0.9` 的应用内安装升级仍待执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
+
+## 11. Android 控制端 v1
+
+2026-11-30 新增 `android/` Jetpack Compose 控制端，并在 Pixel 7 API 36 模拟器 + Windows 匿名分享 Agent 上完成本地端到端验收。
+
+已完成的证据：
+
+- `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、DPS1 JPEG 头、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
+- `lintDebug`、`assembleDebug`、`assembleRelease`：通过；`connectedDebugAndroidTest` 共 8 项，7 项通过，1 项是需要传入 `guestCode` 的可选端到端测试。
+- Debug APK：`top.syngnat.deskpeer.dev`，版本名 `0.1.0-dev`。
+- Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.1.0-universal.apk`；APK Signature Scheme v2 通过，文件 64,588,849 字节，SHA-256 为 `f658fca3643a60b6db252e52e8308b7bf9722024346820476784bbd150855324`。
+- Pixel 7 API 36：Welcome、服务器地址 Sheet、Home、远控码、连接方式、Settings 截图通过；首次启动崩溃、远控码光标映射和本地 HTTP 开发服务器均已实测修复。
+- 匿名远控码端到端：`/api/v1/guest/join` 只请求一次；信令 WebSocket 建立；`session.request`/offer/ICE 均送达 Agent；有人值守请求自动批准；P2P 选中 `relay=false`；七个 DataChannel 全部 `OPEN`。
+- 媒体与输入：Agent 启动 H.264 RTP 编码，Android HUD 实测 `60 fps · 1920×1080`、`P2P · 4–15 ms`；点击 Android HUD 左键后 Agent 收到 `mouse move/down/up (0.5, 0.5)`。
+- 截图中的视频区域为黑色是 Android `SurfaceView` 不进入 `UiAutomation.takeScreenshot()` 的采集限制；帧率、分辨率统计和 Agent H.264 encoder 日志同时证明视频链路在工作。实体手机的屏幕观感与录屏行为仍需真机复核。
+- 语言跟随：Android 系统切换为 `zh-Hans` 时 Welcome 页面显示简体中文，切换为 `en-US` 时显示英文；`values-zh` 作为全部中文 locale 的兜底，`android:localeConfig` 声明英语和简体中文，会话状态与错误文本也已资源化。
+
+本轮修复的关键问题：
+
+- REST `request()` 成功响应后缺少返回，导致同一请求被重复发送直到限流。
+- `Envelope` 的默认字段被 `encodeDefaults=false` 省略，服务端拒绝所有协议消息。
+- 远控码连接只入会、不启动 `SessionEngine`。
+- OkHttp WebSocket URL 误写为 `ws/wss` scheme。
+- 欢迎页无法在登录前修改自托管服务器地址；服务器保存与远控码连接之间存在登出竞态。
+- 指针移动增加 60 Hz 合并，避免高采样率触摸刷爆输入 DataChannel。
+
+已实现的 v1 范围：
+
+- 账号登录、refresh token 轮换、隐藏 `controller` 设备注册、设备列表。
+- 免登录远控码 `/ws/guest`；欢迎页可在登录前修改服务器地址。
+- 有人值守和 6 位无人值守 PIN，使用 Android 本地 X25519 + HKDF-SHA256 + AES-GCM。
+- H.264 RTP 接收和 `SurfaceViewRenderer` 硬件解码，JPEG `DPS1` 回退。
+- 直接触控/触控板、左/右键、滚轮、软键盘、快捷组合键、多显示器和画质切换。
+- 横屏会话、前台服务、通知断开、安全区与深浅色资源跟随系统语言。
+
+尚未完成：
+
+- 实体 Android 手机的 1080p60 实际帧率、温度、Wi-Fi/TURN、切后台和长时间稳定性。
+- 真实 Android 与 Windows 0.0.9/0.0.10 的跨版本会话矩阵。
+- Android 剪贴板、文件传输、音频和 Android 被控端。
+- Google Play/AAB 分发；v1 仅 APK。
