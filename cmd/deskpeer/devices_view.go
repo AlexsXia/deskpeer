@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -30,6 +31,9 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 				a.selectNav(navSettings)
 			})
 		}, func() {
+			if a.availableUpdateVersion != "" {
+				updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
+			}
 			if a.activeNav == navWorkspace {
 				toolbarIconButton(c, p, refreshSVG, "Refresh", a.refreshDevices)
 			}
@@ -37,6 +41,7 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 			toolbarIconButton(c, p, logOutSVG, signOutCompactLabel(), a.signOut).Tooltip(tr("Sign out")).Shrink(0)
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+		a.hostSessionBanner(c, p)
 
 		switch a.activeNav {
 		case navQuickConnect:
@@ -59,22 +64,24 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 }
 
 func accountHeaderChip(c *ui.Context, p palette, email string) {
-	ui.Row(c).
+	chip := ui.Row(c).
 		Height(28).
 		Padding(0, 10, 0, 5).
 		Gap(6).
 		AlignItems(ui.Center).
 		Radius(999).
-		Background(p.NavPillBG).
-		Border(1, p.NavPillBorder).
+		Background(p.FlatTrackBG).
 		MaxWidth(182).
-		Shrink(0).
-		Children(func() {
-			ui.Column(c).Width(19).Height(19).Radius(10).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Center().Shrink(0).Children(func() {
-				ui.Text(c, deviceInitial(email)).FontSize(10).FontWeight(700).TextColor(p.AccentOnSurface)
-			})
-			ui.Text(c, email).Grow(1).Shrink(1).MinWidth(0).SingleLine().FontSize(11.5).FontWeight(500).TextColor(p.Text).TruncateMiddle().Tooltip(email)
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		chip.Border(1, p.ControlBorder)
+	}
+	chip.Children(func() {
+		ui.Column(c).Width(19).Height(19).Radius(10).Background(p.AccentSoft).Center().Shrink(0).Children(func() {
+			ui.Text(c, deviceInitial(email)).FontSize(10).FontWeight(700).TextColor(p.AccentOnSurface)
 		})
+		ui.Text(c, email).Grow(1).Shrink(1).MinWidth(0).SingleLine().FontSize(11.5).FontWeight(500).TextColor(p.Text).TruncateMiddle().Tooltip(email)
+	})
 }
 
 func (a *app) devicesWorkspace(c *ui.Context, p palette) {
@@ -356,11 +363,11 @@ func remoteDeviceCard(c *ui.Context, a *app, p palette, device client.Device) {
 							copyIcon = checkSVG
 							copyTip = tr("Copied")
 						}
-						copyBtn := ui.ButtonBase(c).Label(copyTip).Tooltip(copyTip).Width(26).Height(26).Radius(6).Center().Shrink(0)
+						copyBtn := ui.ButtonBase(c).Label(copyTip).Tooltip(copyTip).Width(26).Height(26).Radius(7).Center().Shrink(0)
 						if copyBtn.Pressed() {
 							copyBtn.Background(p.SurfacePressed)
 						} else if copyBtn.Hovered() {
-							copyBtn.Background(p.SurfaceHover)
+							copyBtn.Background(p.FlatNavHoverBG)
 						}
 						copyBtn.Children(func() {
 							ui.Icon(c, copyIcon).Size(13, 13).TextColor(p.TextMuted)
@@ -404,17 +411,24 @@ func remoteDeviceCard(c *ui.Context, a *app, p palette, device client.Device) {
 				Tooltip(tr("Device details")).
 				Width(34).
 				Height(34).
-				Radius(7).
+				Radius(8).
 				Center().
 				Shrink(0)
 			if expanded {
-				infoBtn.Background(p.AccentSoft).Border(1, p.AccentSoftBorder)
+				infoBtn.Background(p.AccentSoft)
 			} else if infoBtn.Pressed() {
-				infoBtn.Background(p.SurfacePressed).Border(1, p.BorderStrong)
+				infoBtn.Background(p.SurfacePressed)
 			} else if infoBtn.Hovered() {
-				infoBtn.Background(p.SurfaceHover).Border(1, p.BorderStrong)
+				infoBtn.Background(p.FlatButtonHoverBG)
 			} else {
-				infoBtn.Background(p.Surface).Border(1, p.Border)
+				infoBtn.Background(p.FlatButtonBG)
+			}
+			if c.Preferences().HighContrast {
+				if expanded {
+					infoBtn.Border(1, p.AccentSoftBorder)
+				} else {
+					infoBtn.Border(1, p.ControlBorder)
+				}
 			}
 			infoBtn.Children(func() {
 				fg := p.TextMuted

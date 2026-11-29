@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/sessionstore"
 )
 
@@ -120,16 +123,29 @@ func managedAgentExecutable() (string, error) {
 	return "", errors.New("deskpeer-agent.exe is missing from the DeskPeer client package")
 }
 
-func (a *app) newManagedAgentCommand(executable string, shareOnly bool) *exec.Cmd {
-	cmd := exec.Command(executable)
+func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.Cmd, error) {
+	launchExecutable := executable
+	if appIsDev() {
+		staged, err := stageManagedAgentExecutable(executable)
+		if err != nil {
+			return nil, fmt.Errorf("stage development agent: %w", err)
+		}
+		launchExecutable = staged
+	}
+	cmd := exec.Command(launchExecutable)
 	env := []string{
 		"DESKPEER_URL=" + a.client.BaseURL(),
 		"DESKPEER_SESSION_PATH=" + sessionstore.DefaultPath(),
 		"DESKPEER_IDENTITY_PATH=" + managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH=" + managedAgentGuestCodePath(),
 		"DESKPEER_LOG_FILE=" + managedAgentLogPath(),
+		"DESKPEER_HOST_SESSION_PATH=" + hostsession.StatePath(),
+		"DESKPEER_HOST_SESSION_COMMAND_PATH=" + hostsession.CommandPath(),
 		"DESKPEER_DEVICE_NAME=" + managedTargetDeviceName(),
 		"DESKPEER_PARENT_PID=" + strconv.Itoa(os.Getpid()),
+	}
+	if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
+		env = append(env, "DESKPEER_FFMPEG_PATH="+ffmpeg)
 	}
 	if shareOnly {
 		env = append(env, "DESKPEER_SHARE_ONLY=1")
@@ -138,35 +154,53 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) *exec.Cm
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	configureManagedAgentProcess(cmd)
-	return cmd
+	return cmd, nil
 }
 
 func (a *app) startManagedAgent() {
 	if a.guestMode {
 		return
 	}
-	executable, err := managedAgentExecutable()
-	if err != nil {
-		a.managed.mu.Lock()
-		a.managed.err = err.Error()
-		a.managed.mu.Unlock()
-		log.Printf("start managed agent: %v", err)
-		return
-	}
-	shareOnly := a.user.ID == ""
-	cmd := a.newManagedAgentCommand(executable, shareOnly)
-
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {
 		a.managed.mu.Unlock()
 		return
 	}
-	a.managed.err = ""
 	a.managed.wanted = true
+	a.managed.err = ""
+	a.managed.mu.Unlock()
+
+	fail := func(err error) {
+		a.managed.mu.Lock()
+		a.managed.wanted = false
+		a.managed.err = err.Error()
+		a.managed.mu.Unlock()
+		log.Printf("start managed agent: %v", err)
+	}
+
+	executable, err := managedAgentExecutable()
+	if err != nil {
+		fail(err)
+		return
+	}
+	shareOnly := a.user.ID == ""
+	cmd, err := a.newManagedAgentCommand(executable, shareOnly)
+	if err != nil {
+		fail(err)
+		return
+	}
+
+	a.managed.mu.Lock()
+	if !a.managed.wanted || a.managed.cmd != nil {
+		a.managed.mu.Unlock()
+		cleanupStagedAgentCommand(cmd)
+		return
+	}
 	a.managed.cmd = cmd
 	a.managed.mu.Unlock()
 
 	if err := cmd.Start(); err != nil {
+		cleanupStagedAgentCommand(cmd)
 		a.managed.mu.Lock()
 		if a.managed.cmd == cmd {
 			a.managed.cmd = nil
@@ -177,23 +211,30 @@ func (a *app) startManagedAgent() {
 		log.Printf("start managed agent process: %v", err)
 		return
 	}
-	log.Printf("managed agent started: %s", executable)
+	log.Printf("managed agent started: %s", cmd.Path)
 	go a.waitManagedAgent(cmd)
 	if !shareOnly {
 		go a.watchManagedAgentIdentity()
 	}
 }
-
 func (a *app) waitManagedAgent(cmd *exec.Cmd) {
 	err := cmd.Wait()
+	cleanupStagedAgentCommand(cmd)
 	a.managed.mu.Lock()
-	if a.managed.cmd == cmd {
+	current := a.managed.cmd == cmd
+	if current {
 		a.managed.cmd = nil
 	}
 	wanted := a.managed.wanted
 	a.managed.mu.Unlock()
 	if err != nil {
 		log.Printf("managed agent exited: %v", err)
+	}
+	if current && !a.quitting {
+		_ = hostsession.ClearState(hostsession.StatePath())
+		a.update(func() {
+			a.clearHostSessionUI()
+		})
 	}
 	if !wanted || a.quitting {
 		return
@@ -205,6 +246,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd) {
 }
 
 func (a *app) stopManagedAgent() {
+	_ = hostsession.ClearState(hostsession.StatePath())
 	a.managed.mu.Lock()
 	a.managed.wanted = false
 	cmd := a.managed.cmd

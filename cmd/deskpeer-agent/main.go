@@ -30,8 +30,11 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/h264stream"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
@@ -49,6 +52,8 @@ type agent struct {
 	forceRelay      bool
 	gate            *unattended.Gate
 	statePath       string
+	hostStatePath   string
+	hostCommandPath string
 	prompter        consent.Prompter
 	offerMu         sync.Mutex
 	approvalMu      sync.Mutex
@@ -68,11 +73,13 @@ type liveSession struct {
 	peer         *session.Peer
 	channels     session.Channels
 
-	cancel     context.CancelFunc
-	cancelOnce sync.Once
-	doneOnce   sync.Once
-	startOnce  sync.Once
-	done       chan struct{}
+	cancel           context.CancelFunc
+	cancelOnce       sync.Once
+	doneOnce         sync.Once
+	startOnce        sync.Once
+	hostPresenceOnce sync.Once
+	done             chan struct{}
+	hostStartedAt    time.Time
 
 	monitorID  atomic.Int32
 	monitorsMu sync.RWMutex
@@ -88,12 +95,17 @@ type liveSession struct {
 	audioMu            sync.Mutex
 	audioCancels       map[audio.Source]context.CancelFunc
 
-	fileOnce       sync.Once
-	fileRx         *filetransfer.Receiver
-	fileActive     atomic.Bool
-	relayTransport atomic.Bool
-	videoSettings  atomic.Pointer[protocol.VideoSettings]
-	videoChanged   chan struct{}
+	fileOnce        sync.Once
+	fileRx          *filetransfer.Receiver
+	fileActive      atomic.Bool
+	relayTransport  atomic.Bool
+	videoSettings   atomic.Pointer[protocol.VideoSettings]
+	videoChanged    chan struct{}
+	videoRTP        atomic.Bool
+	videoTrack      *webrtc.TrackLocalStaticRTP
+	videoSender     *webrtc.RTPSender
+	videoPacketizer *h264stream.Packetizer
+	ffmpegPath      string
 }
 
 func main() {
@@ -230,6 +242,7 @@ func run() error {
 	a := &agent{
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
 		gate: unattended.NewGate(), statePath: unattendedPath(),
+		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
 		prompter: consent.New(), pending: make(map[string]*pendingApproval),
 	}
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
@@ -250,6 +263,7 @@ func run() error {
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
+	go a.watchHostCommands(wsCtx)
 	backoff := time.Second
 	for {
 		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -534,6 +548,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 				ls.relayTransport.Store(relay)
 				a.log.Info("selected transport", "relay", relay)
 			}
+			ls.startHostPresence()
 		}
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
 			go ls.close()
@@ -558,7 +573,31 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		}
 	})
 	peer.OnDataChannel(ls.attachDataChannel)
-	answer, err := peer.AcceptOffer(context.Background(), webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP})
+	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
+		ls.close()
+		return err
+	}
+	if runtime.GOOS == "windows" && strings.Contains(payload.SDP, "m=video") {
+		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
+			settings := ls.currentVideoSettings()
+			width, height := videoFrameSize(settings, false)
+			fps := effectiveH264FPS(settings.FPS, width, height, false)
+			track, sender, trackErr := peer.AddH264Track(h264stream.FmtpLine(width, height, fps))
+			if trackErr == nil {
+				ls.videoTrack = track
+				ls.videoSender = sender
+				ls.ffmpegPath = ffmpeg
+				ls.videoRTP.Store(true)
+				go ls.readVideoRTCP(sender)
+				a.log.Info("H264 video track ready", "ffmpeg", ffmpeg)
+			} else {
+				a.log.Warn("add H264 video track", "err", trackErr)
+			}
+		} else {
+			a.log.Warn("H264 video disabled: ffmpeg unavailable", "err", ffmpegErr)
+		}
+	}
+	answer, err := peer.CreateAnswer(context.Background())
 	if err != nil {
 		ls.close()
 		a.mu.Lock()
@@ -619,9 +658,10 @@ func (a *agent) endSession(sessionID string) {
 		a.current = nil
 	}
 	a.mu.Unlock()
-	if current != nil {
-		current.close()
+	if current == nil || (sessionID != "" && current.id != sessionID) {
+		return
 	}
+	current.close()
 }
 
 func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
@@ -630,6 +670,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channels.Control = dc
 		dc.OnOpen(func() {
 			s.sendMonitors()
+			s.sendVideoPolicy()
 		})
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleControl(msg.Data)
@@ -688,6 +729,27 @@ func (s *liveSession) sendMonitors() {
 	if err := session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out}); err != nil {
 		s.agent.log.Debug("send monitors", "err", err)
 	}
+}
+
+func (s *liveSession) sendVideoPolicy() {
+	if s.channels.Control == nil {
+		return
+	}
+	settings := s.currentVideoSettings()
+	relay := s.relayTransport.Load()
+	width, height := videoFrameSize(settings, relay)
+	transport := "jpeg-datachannel"
+	fps := effectiveScreenFPS(settings.FPS, width, height, relay)
+	if s.videoRTP.Load() {
+		transport = "h264-rtp"
+		fps = effectiveH264FPS(settings.FPS, width, height, relay)
+	} else if s.fileActive.Load() {
+		fps = 1
+	}
+	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
+		Type: protocol.ControlVideoStatus, Transport: transport,
+		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height},
+	})
 }
 
 func (s *liveSession) handleControl(data []byte) {
@@ -886,6 +948,10 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 func (s *liveSession) startCapture() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	if s.videoTrack != nil && s.videoRTP.Load() {
+		go s.videoLoop(ctx)
+		return
+	}
 	go s.captureLoop(ctx)
 }
 
@@ -957,6 +1023,13 @@ func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 		width = min(width, relayMaxFrameWidth)
 		height = min(height, relayMaxFrameHeight)
 	}
+	// H.264 4:2:0 and NV12 need whole chroma pairs.
+	if width > 1 {
+		width &^= 1
+	}
+	if height > 1 {
+		height &^= 1
+	}
 	return width, height
 }
 
@@ -972,57 +1045,69 @@ func (s *liveSession) captureLoop(ctx context.Context) {
 		s.monitorID.Store(int32(monitors[0].ID))
 	}
 	lastFrameSize := ""
+	lastPolicy := ""
+	adaptiveQuality := defaultJPEGQuality
 	for {
 		if err := ctx.Err(); err != nil {
 			return
 		}
 		settings := s.currentVideoSettings()
-		fps := settings.FPS
-		if fps <= 0 {
-			fps = 30
+		relay := s.relayTransport.Load()
+		frameWidth, frameHeight := videoFrameSize(settings, relay)
+		fps := effectiveScreenFPS(settings.FPS, frameWidth, frameHeight, relay)
+		if s.fileActive.Load() {
+			fps = 1
 		}
 		frameInterval := time.Second / time.Duration(fps)
-		relay := s.relayTransport.Load()
-		quality := 62
-		bufferLimit := uint64(4 << 20)
-		if relay {
-			quality = 50
-			bufferLimit = 512 << 10
+		if frameInterval <= 0 {
+			frameInterval = time.Second
 		}
-		if s.fileActive.Load() {
-			quality = 40
-			if frameInterval < time.Second {
-				frameInterval = time.Second
+		policy := fmt.Sprintf("%dx%d@%d relay=%t", frameWidth, frameHeight, fps, relay)
+		if policy != lastPolicy {
+			lastPolicy = policy
+			s.agent.log.Info("screen delivery policy", "width", frameWidth, "height", frameHeight, "fps", fps, "relay", relay, "jpeg_quality", adaptiveQuality)
+			s.sendVideoPolicy()
+		}
+
+		frameKey := fmt.Sprintf("%dx%d", frameWidth, frameHeight)
+		if frameKey != lastFrameSize {
+			lastFrameSize = frameKey
+			if relay && (frameWidth != settings.Width || frameHeight != settings.Height) {
+				s.agent.log.Info("relay frame size capped", "width", frameWidth, "height", frameHeight, "requested_width", settings.Width, "requested_height", settings.Height)
 			}
 		}
+
 		started := time.Now()
-		if s.channels.Screen != nil && s.channels.Screen.BufferedAmount() <= bufferLimit {
+		screen := s.channels.Screen
+		bufferLimit := screenQueueLimit(relay)
+		if screen != nil && screen.BufferedAmount() <= bufferLimit/2 {
 			monitorID := int(s.monitorID.Load())
 			frame, err := backend.Capture(ctx, monitorID)
 			if err == nil {
-				frameWidth, frameHeight := videoFrameSize(settings, relay)
-				frameKey := fmt.Sprintf("%dx%d", frameWidth, frameHeight)
-				if frameKey != lastFrameSize {
-					lastFrameSize = frameKey
-					if relay && (frameWidth != settings.Width || frameHeight != settings.Height) {
-						s.agent.log.Info("relay frame size capped", "width", frameWidth, "height", frameHeight, "requested_width", settings.Width, "requested_height", settings.Height)
-					}
-				}
 				img := scaleFrameToFit(frame.Image, frameWidth, frameHeight)
+				quality := adaptiveQuality
+				if s.fileActive.Load() {
+					quality = 40
+				}
 				var buf bytes.Buffer
 				if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err == nil {
 					bounds := img.Bounds()
-					packet := session.EncodeScreenFrame(s.sequence.Add(1), frame.CapturedAt, frame.MonitorID, bounds.Dx(), bounds.Dy(), buf.Bytes())
-					if err := s.channels.Screen.Send(packet); err != nil {
-						s.agent.log.Warn("screen send failed", "err", err)
-						return
+					if !s.fileActive.Load() {
+						adaptiveQuality = nextJPEGQuality(adaptiveQuality, buf.Len(), targetJPEGBytes(bounds.Dx(), bounds.Dy(), relay))
+					}
+					if screen.BufferedAmount() <= bufferLimit {
+						packet := session.EncodeScreenFrame(s.sequence.Add(1), frame.CapturedAt, frame.MonitorID, bounds.Dx(), bounds.Dy(), buf.Bytes())
+						if err := screen.Send(packet); err != nil {
+							s.agent.log.Warn("screen send failed", "err", err)
+							return
+						}
 					}
 				}
 			}
 		}
 		wait := frameInterval - time.Since(started)
-		if wait < 0 {
-			wait = 0
+		if wait < 10*time.Millisecond {
+			wait = 10 * time.Millisecond
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -1051,6 +1136,7 @@ func (s *liveSession) close() {
 		if s.peer != nil {
 			_ = s.peer.Close()
 		}
+		s.agent.sessionClosed(s)
 	})
 }
 

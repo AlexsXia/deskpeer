@@ -31,9 +31,10 @@ func (a *app) guestView(c *ui.Context, p palette) {
 				a.selectNav(navSettings)
 			})
 		}, func() {
-			toolbarButton(c, p, "Updates", func() { updater.CheckForUpdates() })
+			updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+		a.hostSessionBanner(c, p)
 
 		switch a.activeNav {
 		case navQuickConnect:

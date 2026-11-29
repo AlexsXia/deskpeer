@@ -111,7 +111,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							tText(c, "About & updates").FontSize(13.5).FontWeight(600).TextColor(p.Text)
 							ui.Text(c, "DeskPeer v"+currentVersion()).FontSize(11.5).TextColor(p.TextMuted)
 						})
-						secondaryButton(c, p, "Check for updates", refreshSVG, false, func() { updater.CheckForUpdates() }).Height(32)
+						updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
 					})
 				})
 			})

@@ -19,18 +19,9 @@ type ResolutionPreset struct {
 	Height int
 }
 
-func DefaultFPS(refreshRate int) int {
-	if refreshRate <= 0 {
-		return 60
-	}
-	fps := VideoFPSOptions[0]
-	for _, option := range VideoFPSOptions {
-		if option <= refreshRate {
-			fps = option
-		}
-	}
-	return fps
-}
+// DefaultFPS keeps hardware H.264 and its JPEG fallback responsive. Higher
+// frame rates remain explicit opt-ins instead of following monitor refresh.
+func DefaultFPS(int) int { return 60 }
 
 func FPSIndex(fps int) int {
 	for index, option := range VideoFPSOptions {

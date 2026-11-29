@@ -8,6 +8,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -35,6 +36,7 @@ func runShareOnly(baseURL string) error {
 	a := &agent{
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
 		gate: unattended.NewGate(), statePath: unattendedPath(),
+		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
 		prompter: consent.New(), pending: make(map[string]*pendingApproval),
 	}
 
@@ -66,6 +68,7 @@ func runShareOnly(baseURL string) error {
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
+	go a.watchHostCommands(wsCtx)
 	backoff = time.Second
 	for {
 		ws, err := c.DialSignal(wsCtx)

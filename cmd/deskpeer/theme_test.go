@@ -58,8 +58,12 @@ func TestPaletteContrast(t *testing.T) {
 				{"text on opaque bg", p.Text, p.OpaqueBG, 4.5},
 				{"text on card", p.Text, p.CardBG, 4.5},
 				{"text on input", p.Text, p.InputBG, 4.5},
+				{"text on flat nav active", p.Text, p.FlatNavActiveBG, 4.5},
+				{"text on flat thumb", p.Text, p.FlatThumbBG, 4.5},
+				{"text on flat button", p.Text, p.FlatButtonBG, 4.5},
 				{"muted on opaque bg", p.TextMuted, p.OpaqueBG, 4.5},
 				{"muted on card", p.TextMuted, p.CardBG, 4.5},
+				{"muted on flat track", p.TextMuted, p.FlatTrackBG, 4.5},
 				{"muted on neutral badge", p.TextMuted, p.NeutralBadgeBG, 4.5},
 				{"accent button text", p.AccentText, p.Accent, 4.5},
 				{"accent text on gradient top", p.AccentText, p.AccentTop, 4.5},
@@ -67,6 +71,7 @@ func TestPaletteContrast(t *testing.T) {
 				{"brand text on top", p.BrandText, p.BrandTop, 4.5},
 				{"brand text on bottom", p.BrandText, p.BrandBottom, 4.5},
 				{"accent text on opaque bg", p.AccentOnSurface, p.OpaqueBG, 4.5},
+				{"warning on warningSoft", p.Warning, p.WarningSoft, 4.5},
 				{"danger on dangerSoft", p.Danger, p.DangerSoft, 4.5},
 				{"control border on input", p.ControlBorder, p.InputBG, 3.0},
 				{"control border on card", p.ControlBorder, p.CardBG, 3.0},
@@ -298,6 +303,7 @@ func TestRenderUIViews(t *testing.T) {
 	regApp := newSampleApp(appearanceLight)
 	regApp.user = client.User{}
 	regApp.authMode = authModeRegister
+	regApp.availableUpdateVersion = "v0.0.7"
 	renderAndSave("register_light", regApp.view, 1060, 700)
 
 	hostApp := newSampleApp(appearanceLight)
@@ -315,6 +321,7 @@ func TestRenderUIViews(t *testing.T) {
 	unattendedApp := newSampleApp(appearanceDark)
 	unattendedApp.unattendedConnect = true
 	unattendedApp.expandedDeviceID = "dev-4f3e2d1c-2222"
+	unattendedApp.availableUpdateVersion = "v0.0.7"
 	renderAndSave("devices_unattended_dark", unattendedApp.view, 1060, 700)
 
 	// Session dark stage

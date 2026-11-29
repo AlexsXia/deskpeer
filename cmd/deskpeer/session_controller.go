@@ -25,10 +25,16 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/unattended"
 )
+
+type pendingScreenFrame struct {
+	sequence uint32
+	jpeg     []byte
+}
 
 type controllerSession struct {
 	app      *app
@@ -44,15 +50,29 @@ type controllerSession struct {
 	mu       sync.Mutex
 	closed   bool
 
-	monitors             []protocol.MonitorInfo
-	selectedMonitor      int
-	resolutionPresets    []protocol.ResolutionPreset
-	videoFPSIndex        int
-	videoResolutionIndex int
-	inputReady           bool
-	lastSequence         uint32
-	textKeys             map[uint32]bool
-	heldKeys             map[uint32]bool
+	monitors               []protocol.MonitorInfo
+	selectedMonitor        int
+	resolutionPresets      []protocol.ResolutionPreset
+	videoFPSIndex          int
+	videoResolutionIndex   int
+	inputReady             bool
+	lastSequence           uint32
+	screenMu               sync.Mutex
+	screenPending          *pendingScreenFrame
+	screenReady            chan struct{}
+	remoteVideoTrack       *webrtc.TrackRemote
+	videoTransport         string
+	videoSettings          protocol.VideoSettings
+	videoDecoderStarted    bool
+	videoDecoderCancel     context.CancelFunc
+	videoDecoderGeneration uint64
+	videoDecoderDone       chan struct{}
+	videoFrames            chan *decodedVideoFrame
+	videoFree              chan []byte
+	remoteDescriptionReady bool
+	pendingRemoteICE       []webrtc.ICECandidateInit
+	textKeys               map[uint32]bool
+	heldKeys               map[uint32]bool
 
 	clipboardOnce sync.Once
 	clipboardMu   sync.Mutex
@@ -166,11 +186,45 @@ func (a *app) startSession() {
 		cs := &controllerSession{
 			app: a, id: protocol.NewID(), localID: localID, targetID: device.ID,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, screenReady: make(chan struct{}, 1), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 		}
 		cs.audioSystemOn.Store(true)
 		cs.audioMicOn.Store(false)
 		cs.bindChannels()
+		if runtime.GOOS == "windows" {
+			if _, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
+				if err := peer.AddVideoReceiver(); err != nil {
+					cs.status = tr("H.264 RTP unavailable; using JPEG fallback")
+				} else {
+					peer.OnTrack(cs.attachVideoTrack)
+				}
+			}
+		}
+		peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+			if state != webrtc.PeerConnectionStateFailed && state != webrtc.PeerConnectionStateClosed {
+				return
+			}
+			a.update(func() {
+				if a.session == cs {
+					cs.status = "Connection lost"
+					a.closeSession()
+				}
+			})
+		})
+		peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+			if candidate == nil {
+				return
+			}
+			init := candidate.ToJSON()
+			payload := protocol.ICEPayload{Candidate: init.Candidate}
+			if init.SDPMid != nil {
+				payload.SDPMid = *init.SDPMid
+			}
+			if init.SDPMLineIndex != nil {
+				payload.SDPMLineIndex = *init.SDPMLineIndex
+			}
+			_ = cs.sendSignal(protocol.TypeSignalICE, payload)
+		})
 
 		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin)
 		if err != nil {
@@ -223,6 +277,8 @@ func (a *app) startSession() {
 				}
 			})
 		})
+		go cs.videoDisplayLoop()
+		go cs.screenLoop()
 		go cs.receiveLoop()
 	}()
 }
@@ -423,21 +479,49 @@ func (cs *controllerSession) handleScreen(data []byte) {
 	if err != nil {
 		return
 	}
+	cs.screenMu.Lock()
 	if header.Sequence <= cs.lastSequence {
-		return
-	}
-	img, err := jpeg.Decode(bytes.NewReader(payload))
-	if err != nil {
+		cs.screenMu.Unlock()
 		return
 	}
 	cs.lastSequence = header.Sequence
-	if cs.bitmap != nil && cs.app.sessionWin != nil {
-		cs.app.sessionWin.Update(func() {
-			cs.bitmap.Update(img)
-		})
+	// Pion reuses receive buffers after this callback. Keep only the latest
+	// encoded frame and decode it off the DataChannel callback goroutine.
+	cs.screenPending = &pendingScreenFrame{sequence: header.Sequence, jpeg: append([]byte(nil), payload...)}
+	cs.screenMu.Unlock()
+	select {
+	case cs.screenReady <- struct{}{}:
+	default:
 	}
 }
 
+func (cs *controllerSession) screenLoop() {
+	for {
+		select {
+		case <-cs.done:
+			return
+		case <-cs.screenReady:
+		}
+		for {
+			cs.screenMu.Lock()
+			frame := cs.screenPending
+			cs.screenPending = nil
+			cs.screenMu.Unlock()
+			if frame == nil {
+				break
+			}
+			img, err := jpeg.Decode(bytes.NewReader(frame.jpeg))
+			if err != nil {
+				continue
+			}
+			if cs.bitmap != nil && cs.app.sessionWin != nil {
+				cs.app.sessionWin.Update(func() {
+					cs.bitmap.Update(img)
+				})
+			}
+		}
+	}
+}
 func (cs *controllerSession) handleControl(data []byte) {
 	message, err := session.DecodeControl(data)
 	if err != nil {
@@ -465,6 +549,27 @@ func (cs *controllerSession) handleControl(data []byte) {
 				}
 			}
 		})
+	case protocol.ControlVideoStatus:
+		cs.mu.Lock()
+		cs.videoTransport = message.Transport
+		if message.Video != nil {
+			cs.videoSettings = *message.Video
+		}
+		cs.mu.Unlock()
+		if message.Transport == "h264-rtp" {
+			cs.maybeStartVideoDecoder()
+		} else {
+			cs.stopVideoDecoder()
+		}
+		if message.Video != nil {
+			label := "JPEG fallback: %d fps · %dx%d"
+			if message.Transport == "h264-rtp" {
+				label = "H.264 stream: %d fps · %dx%d"
+			}
+			cs.app.update(func() {
+				cs.status = fmt.Sprintf(tr(label), message.Video.FPS, message.Video.Width, message.Video.Height)
+			})
+		}
 	case protocol.ControlError:
 		cs.app.update(func() {
 			cs.status = tr("Remote error: ") + message.Message
@@ -581,7 +686,7 @@ func (a *app) sessionView(c *ui.Context) {
 			if cs != nil && len(cs.resolutionPresets) > 0 {
 				ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
-					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate"))
+					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate")).Tooltip(tr("Hardware H.264 RTP targets 60 fps. 120/240 fps requests are capped to keep latency low."))
 					if fps.Changed() {
 						cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 						cs.sendVideoSettings()
@@ -816,7 +921,17 @@ func (cs *controllerSession) receiveLoop() {
 			if err := env.DecodePayload(&payload); err != nil {
 				continue
 			}
-			_ = cs.peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP})
+			if err := cs.peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP}); err != nil {
+				continue
+			}
+			cs.mu.Lock()
+			cs.remoteDescriptionReady = true
+			pending := cs.pendingRemoteICE
+			cs.pendingRemoteICE = nil
+			cs.mu.Unlock()
+			for _, candidate := range pending {
+				_ = cs.peer.AddICECandidate(candidate)
+			}
 		case protocol.TypeSignalICE:
 			var payload protocol.ICEPayload
 			if err := env.DecodePayload(&payload); err != nil {
@@ -831,6 +946,13 @@ func (cs *controllerSession) receiveLoop() {
 			if index != 0 || mid != "" {
 				init.SDPMLineIndex = &index
 			}
+			cs.mu.Lock()
+			if !cs.remoteDescriptionReady {
+				cs.pendingRemoteICE = append(cs.pendingRemoteICE, init)
+				cs.mu.Unlock()
+				continue
+			}
+			cs.mu.Unlock()
 			_ = cs.peer.AddICECandidate(init)
 		case protocol.TypeSessionAccept:
 			cs.app.update(func() {
@@ -892,6 +1014,7 @@ func (cs *controllerSession) close() {
 	cs.closed = true
 	cs.inputReady = false
 	cs.mu.Unlock()
+	cs.stopVideoDecoder()
 	cs.releaseAll()
 	cs.closeDone()
 	if cs.systemPlayer != nil {

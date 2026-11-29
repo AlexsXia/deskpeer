@@ -2,22 +2,10 @@ package protocol
 
 import "testing"
 
-func TestDefaultFPSFollowsRefreshRate(t *testing.T) {
-	cases := map[int]int{
-		0:   60,
-		30:  30,
-		59:  30,
-		60:  60,
-		75:  60,
-		120: 120,
-		144: 120,
-		165: 120,
-		240: 240,
-		360: 240,
-	}
-	for refresh, want := range cases {
-		if got := DefaultFPS(refresh); got != want {
-			t.Errorf("DefaultFPS(%d) = %d, want %d", refresh, got, want)
+func TestDefaultFPSUsesLowLatencyDefault(t *testing.T) {
+	for _, refresh := range []int{0, 30, 60, 120, 144, 240, 360} {
+		if got := DefaultFPS(refresh); got != 60 {
+			t.Errorf("DefaultFPS(%d) = %d, want 60", refresh, got)
 		}
 	}
 }
@@ -50,12 +38,12 @@ func TestNormalizeVideoSettings(t *testing.T) {
 	}
 
 	got = NormalizeVideoSettings(&VideoSettings{FPS: 144, Width: 9999, Height: 9999}, 2560, 1440, 240)
-	if got.FPS != 240 || got.Width != 2560 || got.Height != 1440 {
+	if got.FPS != 60 || got.Width != 2560 || got.Height != 1440 {
 		t.Fatalf("clamped = %#v", got)
 	}
 
 	got = NormalizeVideoSettings(nil, 2560, 1440, 120)
-	if got.FPS != 120 || got.Width != 2560 || got.Height != 1440 {
+	if got.FPS != 60 || got.Width != 2560 || got.Height != 1440 {
 		t.Fatalf("default = %#v", got)
 	}
 }

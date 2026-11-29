@@ -34,15 +34,11 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 						})
 					})
 
-					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-					ui.Row(c).WidthPercent(100).Center().Children(func() {
-						if craftedSegmented(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account") {
-							a.err = ""
-							a.password = ""
-							a.confirmPassword = ""
-						}
-					})
+					if craftedSegmentedFull(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account") {
+						a.err = ""
+						a.password = ""
+						a.confirmPassword = ""
+					}
 
 					if a.err != "" {
 						errorBanner(c, p, errorTitle, a.err)

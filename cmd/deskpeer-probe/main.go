@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
@@ -28,7 +29,7 @@ import (
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
 
-var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
+var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic", "video-h264"}
 
 type options struct {
 	configPath     string
@@ -136,6 +137,9 @@ func run(opts options) error {
 		return err
 	}
 	defer peer.Close()
+	if err := peer.AddVideoReceiver(); err != nil {
+		return fmt.Errorf("add video receiver: %w", err)
+	}
 	channels, err := peer.OpenChannels()
 	if err != nil {
 		return err
@@ -151,6 +155,34 @@ func run(opts options) error {
 	var audioPackets atomic.Int64
 	var audioBytes atomic.Int64
 	var controlMessages atomic.Int64
+	var rtpPackets atomic.Int64
+	var rtpBytes atomic.Int64
+	var rtpFirstAt atomic.Int64
+	var rtpLastAt atomic.Int64
+	var firstRTP sync.Once
+	peer.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if track.Kind() != webrtc.RTPCodecTypeVideo {
+			return
+		}
+		go func() {
+			depacketizer := &codecs.H264Packet{}
+			for {
+				packet, _, err := track.ReadRTP()
+				if err != nil {
+					return
+				}
+				rtpPackets.Add(1)
+				rtpBytes.Add(int64(len(packet.Payload)))
+				now := time.Now().UnixNano()
+				rtpFirstAt.CompareAndSwap(0, now)
+				rtpLastAt.Store(now)
+				firstRTP.Do(func() {
+					fmt.Printf("first RTP video packet seq=%d bytes=%d payload_type=%d\n", packet.SequenceNumber, len(packet.Payload), packet.PayloadType)
+				})
+				_, _ = depacketizer.Unmarshal(packet.Payload)
+			}
+		}()
+	})
 	var firstFrame sync.Once
 	channels.Screen.OnMessage(func(msg webrtc.DataChannelMessage) {
 		header, payload, err := session.DecodeScreenFrame(msg.Data)
@@ -293,15 +325,16 @@ func run(opts options) error {
 		}
 		fmt.Printf("progress screen_frames=%d screen_bytes=%d audio_packets=%d audio_bytes=%d control=%d\n",
 			screenFrames.Load(), screenBytes.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
+		fmt.Printf("progress rtp_packets=%d rtp_bytes=%d\n", rtpPackets.Load(), rtpBytes.Load())
 		if state := peer.ConnectionState(); state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
 			return fmt.Errorf("peer state %s", state)
 		}
 	}
 
-	fmt.Printf("probe result screen_frames=%d screen_bytes=%d measured_fps=%.1f last_screen=%dx%d audio_packets=%d audio_bytes=%d control=%d\n",
-		screenFrames.Load(), screenBytes.Load(), measureScreenFPS(screenFrames.Load(), screenFirstAt.Load(), screenLastAt.Load()), screenWidth.Load(), screenHeight.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
-	if screenFrames.Load() == 0 {
-		return errors.New("no screen frames received")
+	fmt.Printf("probe result screen_frames=%d screen_bytes=%d measured_fps=%.1f last_screen=%dx%d audio_packets=%d audio_bytes=%d control=%d rtp_packets=%d rtp_bytes=%d rtp_fps=%.1f\n",
+		screenFrames.Load(), screenBytes.Load(), measureScreenFPS(screenFrames.Load(), screenFirstAt.Load(), screenLastAt.Load()), screenWidth.Load(), screenHeight.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load(), rtpPackets.Load(), rtpBytes.Load(), measureScreenFPS(rtpPackets.Load(), rtpFirstAt.Load(), rtpLastAt.Load()))
+	if screenFrames.Load() == 0 && rtpPackets.Load() == 0 {
+		return errors.New("no screen frames or RTP video received")
 	}
 	_ = sendSignal(ws, protocol.TypeSessionEnd, sessionID, controllerID, target.ID, protocol.SessionEndPayload{Reason: "probe complete"})
 	return nil

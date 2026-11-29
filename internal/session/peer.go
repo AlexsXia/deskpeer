@@ -53,6 +53,59 @@ func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
 	p.pc.OnConnectionStateChange(fn)
 }
 
+func (p *Peer) AddVideoReceiver() error {
+	_, err := p.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+	if err != nil {
+		return fmt.Errorf("add video receiver: %w", err)
+	}
+	return nil
+}
+
+func (p *Peer) AddH264Track(fmtpLine string) (*webrtc.TrackLocalStaticRTP, *webrtc.RTPSender, error) {
+	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
+		MimeType:    webrtc.MimeTypeH264,
+		ClockRate:   90000,
+		SDPFmtpLine: fmtpLine,
+	}, "screen", "deskpeer")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create H264 track: %w", err)
+	}
+	sender, err := p.pc.AddTrack(track)
+	if err != nil {
+		return nil, nil, fmt.Errorf("add H264 track: %w", err)
+	}
+	return track, sender, nil
+}
+
+func (p *Peer) OnTrack(fn func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) {
+	p.pc.OnTrack(fn)
+}
+
+func (p *Peer) SetRemoteOffer(offer webrtc.SessionDescription) error {
+	if err := p.pc.SetRemoteDescription(offer); err != nil {
+		return fmt.Errorf("set remote offer: %w", err)
+	}
+	return nil
+}
+
+func (p *Peer) CreateAnswer(ctx context.Context) (webrtc.SessionDescription, error) {
+	if err := ctx.Err(); err != nil {
+		return webrtc.SessionDescription{}, err
+	}
+	answer, err := p.pc.CreateAnswer(nil)
+	if err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("create answer: %w", err)
+	}
+	if err := p.pc.SetLocalDescription(answer); err != nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("set local answer: %w", err)
+	}
+	local := p.pc.LocalDescription()
+	if local == nil {
+		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
+	}
+	return *local, nil
+}
+
 func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, error) {
 	if err := ctx.Err(); err != nil {
 		return webrtc.SessionDescription{}, err
@@ -64,11 +117,6 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 	if err := p.pc.SetLocalDescription(offer); err != nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("set local offer: %w", err)
 	}
-	select {
-	case <-webrtc.GatheringCompletePromise(p.pc):
-	case <-ctx.Done():
-		return webrtc.SessionDescription{}, ctx.Err()
-	}
 	local := p.pc.LocalDescription()
 	if local == nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
@@ -77,28 +125,11 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 }
 
 func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription) (webrtc.SessionDescription, error) {
-	if err := p.pc.SetRemoteDescription(offer); err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("set remote offer: %w", err)
+	if err := p.SetRemoteOffer(offer); err != nil {
+		return webrtc.SessionDescription{}, err
 	}
-	answer, err := p.pc.CreateAnswer(nil)
-	if err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("create answer: %w", err)
-	}
-	if err := p.pc.SetLocalDescription(answer); err != nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("set local answer: %w", err)
-	}
-	select {
-	case <-webrtc.GatheringCompletePromise(p.pc):
-	case <-ctx.Done():
-		return webrtc.SessionDescription{}, ctx.Err()
-	}
-	local := p.pc.LocalDescription()
-	if local == nil {
-		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
-	}
-	return *local, nil
+	return p.CreateAnswer(ctx)
 }
-
 func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
 	if err := p.pc.SetRemoteDescription(answer); err != nil {
 		return fmt.Errorf("set remote answer: %w", err)

@@ -12,12 +12,14 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	"github.com/egoist/mygo/plugins/updater"
 	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/guestcode"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -70,19 +72,25 @@ type app struct {
 	localAgent localAgentState
 	managed    managedAgentState
 
-	guestMode          bool
-	guestLocalID       string
-	guestClient        *client.Client
-	guestTarget        client.Device
-	guestCodeInput     string
-	guestCodeSelection textInputSelection
-	guestShare         guestcode.State
-	guestCodeCopied    string
-	guestCodeCopySeq   uint64
+	guestMode                bool
+	guestLocalID             string
+	guestClient              *client.Client
+	guestTarget              client.Device
+	guestCodeInput           string
+	guestCodeSelection       textInputSelection
+	guestShare               guestcode.State
+	guestCodeCopied          string
+	guestCodeCopySeq         uint64
+	hostSession              hostsession.State
+	hostSessionActive        bool
+	hostSessionDisconnecting bool
+	hostSessionWin           *mygo.Window
+	hostSessionNote          *mygo.Notification
 
-	win        *mygo.Window
-	session    *controllerSession
-	sessionWin *mygo.Window
+	win                    *mygo.Window
+	session                *controllerSession
+	sessionWin             *mygo.Window
+	availableUpdateVersion string
 }
 
 func main() {
@@ -110,6 +118,7 @@ func main() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		app.stopManagedAgent()
+		app.clearHostSessionUI()
 		app.destroyTray()
 	})
 
@@ -130,7 +139,15 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(app.handleWindowClose)
+		app.availableUpdateVersion = strings.TrimSpace(appAvailableUpdateVersion())
+		updater.OnChange(func() {
+			next := strings.TrimSpace(appAvailableUpdateVersion())
+			app.update(func() {
+				app.availableUpdateVersion = next
+			})
+		})
 		go app.watchGuestShare()
+		go app.watchHostSession()
 		app.startManagedAgent()
 		app.restoreSession()
 	})

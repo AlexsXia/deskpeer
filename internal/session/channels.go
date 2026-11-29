@@ -24,7 +24,7 @@ type Channels struct {
 // never stalls control or input. Interactive state stays on reliable channels.
 func (p *Peer) OpenChannels() (*Channels, error) {
 	noRetransmits := uint16(0)
-	screenLifetime := uint16(2000)
+	screenLifetime := uint16(500)
 	defs := []struct {
 		label             string
 		ordered           bool

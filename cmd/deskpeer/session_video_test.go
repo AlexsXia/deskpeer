@@ -6,7 +6,7 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func TestMonitorDefaultsFollowNativeResolutionAndRefreshRate(t *testing.T) {
+func TestMonitorDefaultsUseNativeResolutionAndLowLatencyFPS(t *testing.T) {
 	cs := &controllerSession{
 		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 240, Primary: true}},
 		selectedMonitor: 0,
@@ -16,7 +16,7 @@ func TestMonitorDefaultsFollowNativeResolutionAndRefreshRate(t *testing.T) {
 	if !ok {
 		t.Fatal("no video settings")
 	}
-	if settings.FPS != 240 || settings.Width != 2560 || settings.Height != 1440 {
+	if settings.FPS != 60 || settings.Width != 2560 || settings.Height != 1440 {
 		t.Fatalf("default settings = %#v", settings)
 	}
 	if len(cs.resolutionPresets) != 3 || cs.videoResolutionIndex != 0 {
@@ -24,12 +24,12 @@ func TestMonitorDefaultsFollowNativeResolutionAndRefreshRate(t *testing.T) {
 	}
 }
 
-func TestMonitorDefaultsClampUnsupportedRefreshRate(t *testing.T) {
+func TestMonitorDefaultsIgnoreUnsupportedRefreshRate(t *testing.T) {
 	monitor := protocol.MonitorInfo{ID: 0, Width: 1920, Height: 1080, RefreshRate: 165}
 	cs := &controllerSession{}
 	cs.applyMonitorDefaults(monitor)
 	settings, ok := cs.currentVideoSettings()
-	if !ok || settings.FPS != 120 {
+	if !ok || settings.FPS != 60 {
 		t.Fatalf("settings = %#v ok=%t", settings, ok)
 	}
 }

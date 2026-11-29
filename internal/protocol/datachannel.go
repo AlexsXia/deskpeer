@@ -19,6 +19,7 @@ const (
 	ControlAudioSystem    ControlType = "audio.system"
 	ControlAudioMic       ControlType = "audio.mic"
 	ControlVideo          ControlType = "video.settings"
+	ControlVideoStatus    ControlType = "video.status"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlError          ControlType = "error"
 )
@@ -38,6 +39,7 @@ type ControlMessage struct {
 	MonitorID int            `json:"monitor_id,omitempty"`
 	Enabled   *bool          `json:"enabled,omitempty"`
 	Video     *VideoSettings `json:"video,omitempty"`
+	Transport string         `json:"transport,omitempty"`
 	Message   string         `json:"message,omitempty"`
 	FileID    string         `json:"file_id,omitempty"`
 	FileName  string         `json:"file_name,omitempty"`
