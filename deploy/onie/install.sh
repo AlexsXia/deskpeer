@@ -64,6 +64,7 @@ DESKPEER_ACCESS_TTL=15m
 DESKPEER_REFRESH_TTL=720h
 DESKPEER_ENROLLMENT_TTL=10m
 DESKPEER_TURN_TTL=12h
+DESKPEER_REGISTRATION_OPEN=1
 EOF
 chown root:deskpeer /etc/deskpeer/server.env
 chmod 0640 /etc/deskpeer/server.env

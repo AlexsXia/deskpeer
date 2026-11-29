@@ -22,7 +22,7 @@ The script:
 - requests one SAN certificate with Cloudflare DNS-01 and installs a renewal deploy hook;
 - starts coturn and deskpeer-server.
 
-Cloudflare DNS must stay DNS-only. Do not enable the orange-cloud proxy for these hostnames. The script intentionally does not create an account or print a password; create the first account manually with `deskpeer-server admin create-user`.
+Cloudflare DNS must stay DNS-only. Do not enable the orange-cloud proxy for these hostnames. The script does not create a default account. Self-registration is open by default, so users can create accounts in the client. To disable it, set `DESKPEER_REGISTRATION_OPEN=0` in `/etc/deskpeer/server.env` and restart `deskpeer-server`; `deskpeer-server admin create-user` remains available for pre-provisioned accounts. The server applies per-IP limits to login and registration, rejects known disposable email domains during registration, rejects malformed or oversized credentials before password hashing or database lookup, and stores passwords only as Argon2id hashes.
 ONIE also runs a Portspoof guard that redirects unapproved TCP ports to `4444`. The installer adds `8443`, `3478`, and `5349` to `/etc/portspoof/firewall.json` and reapplies that rule; without this, public requests receive a fake Apache banner instead of the DeskPeer TLS service.
 The issued certificate and the Cloudflare credentials are stored on the server only:
 

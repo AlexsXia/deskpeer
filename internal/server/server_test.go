@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 type testEnv struct {
 	t       *testing.T
 	store   *store.Store
+	server  *Server
 	http    *httptest.Server
 	user    store.User
 	access  string
@@ -45,20 +47,22 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	cfg := config.Config{
-		Dev:           true,
-		Listen:        "127.0.0.1:0",
-		DatabasePath:  dbPath,
-		PublicURL:     "http://127.0.0.1",
-		TURNSecret:    "test-turn-secret",
-		TURNURLs:      []string{"turn:turn.syngnat.top:3478?transport=udp"},
-		AccessTTL:     time.Minute,
-		RefreshTTL:    time.Hour,
-		EnrollmentTTL: 10 * time.Minute,
-		TURNTTL:       12 * time.Hour,
+		Dev:              true,
+		Listen:           "127.0.0.1:0",
+		DatabasePath:     dbPath,
+		PublicURL:        "http://127.0.0.1",
+		TURNSecret:       "test-turn-secret",
+		TURNURLs:         []string{"turn:turn.syngnat.top:3478?transport=udp"},
+		AccessTTL:        time.Minute,
+		RefreshTTL:       time.Hour,
+		EnrollmentTTL:    10 * time.Minute,
+		TURNTTL:          12 * time.Hour,
+		RegistrationOpen: true,
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ts := httptest.NewServer(New(cfg, st, logger).Handler())
-	env := &testEnv{t: t, store: st, http: ts, user: user}
+	srv := New(cfg, st, logger)
+	ts := httptest.NewServer(srv.Handler())
+	env := &testEnv{t: t, store: st, server: srv, http: ts, user: user}
 	t.Cleanup(func() {
 		ts.Close()
 		_ = st.Close()
@@ -148,6 +152,9 @@ func TestHTTPAuthDevicesICE(t *testing.T) {
 	if device.ID == "" {
 		t.Fatal("missing device id")
 	}
+	if device.Role != store.DeviceRoleTarget {
+		t.Fatalf("device role = %q", device.Role)
+	}
 
 	status, body = env.request(http.MethodGet, "/api/v1/devices", env.access, nil)
 	if status != http.StatusOK || !bytes.Contains(body, []byte(device.ID)) {
@@ -190,13 +197,261 @@ func TestHTTPAuthDevicesICE(t *testing.T) {
 	}
 }
 
-func TestWebSocketSessionRouting(t *testing.T) {
+func TestHTTPRegister(t *testing.T) {
 	env := newTestEnv(t)
-	deviceA, err := env.store.CreateDevice(context.Background(), env.user.ID, "Controller", "windows", "")
+	status, body := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "New.User@Example.com", Password: "a-strong-password",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("register status = %d body=%s", status, body)
+	}
+	var auth struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
+			Email string `json:"email"`
+			Role  string `json:"role"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(body, &auth); err != nil {
+		t.Fatal(err)
+	}
+	if auth.AccessToken == "" || auth.User.Email != "new.user@example.com" || auth.User.Role != "user" {
+		t.Fatalf("unexpected registration response: %#v", auth)
+	}
+	if status, body := env.request(http.MethodGet, "/api/v1/me", auth.AccessToken, nil); status != http.StatusOK {
+		t.Fatalf("registered user me status = %d body=%s", status, body)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "new.user@example.com", Password: "a-strong-password",
+	}); status != http.StatusConflict {
+		t.Fatalf("duplicate registration status = %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "short@example.com", Password: "short",
+	}); status != http.StatusBadRequest {
+		t.Fatalf("weak password status = %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "not-an-email", Password: "a-strong-password",
+	}); status != http.StatusBadRequest {
+		t.Fatalf("invalid email status = %d", status)
+	}
+}
+
+func TestHTTPRegisterRejectsDisposableEmail(t *testing.T) {
+	env := newTestEnv(t)
+	for _, email := range []string{"user@mailinator.com", "user@deep.sub.mailinator.com"} {
+		status, body := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+			Email: email, Password: "a-strong-password",
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("register %q status = %d body=%s", email, status, body)
+		}
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Error.Code != "disposable_email" {
+			t.Fatalf("register %q code = %q body=%s", email, payload.Error.Code, body)
+		}
+	}
+}
+
+func TestHTTPAuthRejectsSQLInjectionPayloads(t *testing.T) {
+	env := newTestEnv(t)
+	payloads := []string{
+		`' OR 1=1 --`,
+		`test@example.com' OR '1'='1`,
+		`test@example.com'); DROP TABLE users; --`,
+	}
+	for _, email := range payloads {
+		status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+			Email: email, Password: "correct horse battery staple",
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("login payload %q status = %d body=%s", email, status, body)
+		}
+
+		status, body = env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+			Email: email, Password: "a-strong-password",
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("register payload %q status = %d body=%s", email, status, body)
+		}
+	}
+
+	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct horse battery staple",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("valid account was affected: status = %d body=%s", status, body)
+	}
+}
+
+func TestHTTPAuthRejectsOversizedCredentials(t *testing.T) {
+	env := newTestEnv(t)
+	password := strings.Repeat("a", maxAuthPasswordLength+1)
+
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: password,
+	}); status != http.StatusBadRequest {
+		t.Fatalf("oversized login password status = %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "new@example.com", Password: password,
+	}); status != http.StatusBadRequest {
+		t.Fatalf("oversized register password status = %d", status)
+	}
+
+	email := strings.Repeat("a", maxAuthEmailLength) + "@example.com"
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: email, Password: "a-strong-password",
+	}); status != http.StatusBadRequest {
+		t.Fatalf("oversized email status = %d", status)
+	}
+}
+
+func TestSecurityHeadersForTLS(t *testing.T) {
+	handler := withSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/healthz", nil)
+	req.TLS = &tls.ConnectionState{}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if got := rec.Header().Get("Strict-Transport-Security"); got == "" {
+		t.Fatal("missing HSTS header")
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+}
+
+func TestHTTPAuthRateLimits(t *testing.T) {
+	env := newTestEnv(t)
+	env.server.loginLimiter = newAttemptLimiter(1, time.Minute)
+	env.server.registerLimiter = newAttemptLimiter(1, time.Minute)
+
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "missing@example.com", Password: "wrong password",
+	}); status != http.StatusUnauthorized {
+		t.Fatalf("first login status = %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct horse battery staple",
+	}); status != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited login status = %d", status)
+	}
+
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "not-an-email", Password: "a-strong-password",
+	}); status != http.StatusBadRequest {
+		t.Fatalf("first register status = %d", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "limited@example.com", Password: "a-strong-password",
+	}); status != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited register status = %d", status)
+	}
+}
+
+func TestGuestCodePairingAndSessionRouting(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	target, err := env.store.CreateDevice(ctx, env.user.ID, "Guest Target", "windows", "", store.DeviceRoleTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
-	deviceB, err := env.store.CreateDevice(context.Background(), env.user.ID, "Target", "windows", "")
+	controller, err := env.store.CreateDevice(ctx, env.user.ID, "Guest Controller", "windows", "", store.DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, _, err := env.store.CreateAuthToken(ctx, env.user.ID, store.TokenAccess, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := env.request(http.MethodPost, "/api/v1/guest/codes", access, map[string]string{"device_id": controller.ID})
+	if status != http.StatusForbidden {
+		t.Fatalf("non-target guest code status = %d body=%s", status, body)
+	}
+	status, body = env.request(http.MethodPost, "/api/v1/guest/codes", access, map[string]string{"device_id": target.ID})
+	if status != http.StatusOK {
+		t.Fatalf("guest code status = %d body=%s", status, body)
+	}
+	var issued struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &issued); err != nil {
+		t.Fatal(err)
+	}
+	if issued.Code == "" {
+		t.Fatal("missing guest code")
+	}
+
+	status, body = env.request(http.MethodPost, "/api/v1/guest/join", "", map[string]string{"code": issued.Code})
+	if status != http.StatusOK {
+		t.Fatalf("guest join status = %d body=%s", status, body)
+	}
+	var joined struct {
+		DeviceID string `json:"device_id"`
+		Token    string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &joined); err != nil {
+		t.Fatal(err)
+	}
+	if joined.DeviceID == "" || joined.Token == "" {
+		t.Fatalf("bad guest join response: %s", body)
+	}
+	if status, body := env.request(http.MethodGet, "/api/v1/guest/ice", joined.Token, nil); status != http.StatusOK {
+		t.Fatalf("guest ice status = %d body=%s", status, body)
+	}
+
+	targetConn := dialWS(t, env.http.URL, access)
+	defer targetConn.Close(websocket.StatusNormalClosure, "bye")
+	guestConn := dialGuestWS(t, env.http.URL, joined.Token)
+	defer guestConn.Close(websocket.StatusNormalClosure, "bye")
+
+	writeEnvelope(t, targetConn, protocol.TypeClientHello, "", target.ID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Guest Target"})
+	readUntilType(t, targetConn, protocol.TypePresenceUpdate, 5*time.Second)
+	writeEnvelope(t, guestConn, protocol.TypeClientHello, "", joined.DeviceID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Guest Controller"})
+
+	unattendedID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, unattendedID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{Mode: protocol.SessionModeUnattended})
+	rejected := readUntilType(t, guestConn, protocol.TypeError, 5*time.Second)
+	if rejected.SessionID != unattendedID {
+		t.Fatalf("unexpected guest error: %#v", rejected)
+	}
+
+	sessionID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, sessionID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{Mode: "attended"})
+	request := readUntilType(t, targetConn, protocol.TypeSessionRequest, 5*time.Second)
+	if request.SessionID != sessionID || request.DeviceID != joined.DeviceID || request.TargetDeviceID != target.ID {
+		t.Fatalf("bad guest request: %#v", request)
+	}
+
+	writeEnvelope(t, targetConn, protocol.TypeSessionAccept, sessionID, target.ID, joined.DeviceID, protocol.SessionAcceptPayload{Accepted: true})
+	accepted := readUntilType(t, guestConn, protocol.TypeSessionAccept, 5*time.Second)
+	if accepted.SessionID != sessionID || accepted.DeviceID != target.ID {
+		t.Fatalf("bad guest accept: %#v", accepted)
+	}
+}
+
+func TestWebSocketSessionRouting(t *testing.T) {
+	env := newTestEnv(t)
+	deviceA, err := env.store.CreateDevice(context.Background(), env.user.ID, "Controller", "windows", "", store.DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deviceB, err := env.store.CreateDevice(context.Background(), env.user.ID, "Target", "windows", "", store.DeviceRoleTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +482,21 @@ func TestWebSocketSessionRouting(t *testing.T) {
 	if accepted.DeviceID != deviceB.ID {
 		t.Fatalf("bad accepted sender: %#v", accepted)
 	}
+}
+
+func dialGuestWS(t *testing.T, baseURL, token string) *websocket.Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(baseURL, "http") + "/ws/guest"
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + token}},
+		Subprotocols: []string{"deskpeer.v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
 }
 
 func dialWS(t *testing.T, baseURL, token string) *websocket.Conn {

@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	TokenAccess  = "access"
-	TokenRefresh = "refresh"
+	TokenAccess          = "access"
+	TokenRefresh         = "refresh"
+	DeviceRoleTarget     = "target"
+	DeviceRoleController = "controller"
 )
 
 var (
@@ -46,6 +48,7 @@ type Device struct {
 	Name       string
 	Platform   string
 	PublicKey  string
+	Role       string
 	CreatedAt  time.Time
 	LastSeenAt *time.Time
 }
@@ -105,6 +108,7 @@ func (s *Store) initialize(ctx context.Context) error {
 			name TEXT NOT NULL,
 			platform TEXT NOT NULL,
 			public_key TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'target',
 			created_at INTEGER NOT NULL,
 			last_seen_at INTEGER
 		)`,
@@ -136,6 +140,49 @@ func (s *Store) initialize(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize database: %w", err)
 		}
+	}
+	if err := s.ensureDeviceRoleColumn(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) ensureDeviceRoleColumn(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(devices)`)
+	if err != nil {
+		return fmt.Errorf("inspect devices table: %w", err)
+	}
+	var (
+		hasRole    bool
+		cid        int
+		name       string
+		kind       string
+		notNull    int
+		defaultVal sql.NullString
+		primaryKey int
+	)
+	for rows.Next() {
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultVal, &primaryKey); err != nil {
+			rows.Close()
+			return fmt.Errorf("read devices columns: %w", err)
+		}
+		if name == "role" {
+			hasRole = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close devices columns: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read devices columns: %w", err)
+	}
+	if !hasRole {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'target'`); err != nil {
+			return fmt.Errorf("add device role: %w", err)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE devices SET role = ? WHERE role = ? AND name LIKE '% (controller)'`, DeviceRoleController, DeviceRoleTarget); err != nil {
+		return fmt.Errorf("migrate controller devices: %w", err)
 	}
 	return nil
 }
@@ -209,15 +256,19 @@ func (s *Store) RevokeAuthToken(ctx context.Context, token string) error {
 	return err
 }
 
-func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, publicKey string) (Device, error) {
+func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, publicKey, role string) (Device, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Device{}, errors.New("device name is required")
 	}
+	role = strings.TrimSpace(role)
+	if role == "" {
+		role = DeviceRoleTarget
+	}
 	now := time.Now().UTC()
-	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, CreatedAt: now}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,created_at) VALUES(?,?,?,?,?,?)`,
-		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, now.Unix())
+	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, Role: role, CreatedAt: now}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,created_at) VALUES(?,?,?,?,?,?,?)`,
+		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, now.Unix())
 	if err != nil {
 		return Device{}, fmt.Errorf("create device: %w", err)
 	}
@@ -225,7 +276,7 @@ func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, public
 }
 
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,name,platform,public_key,created_at,last_seen_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,name,platform,public_key,role,created_at,last_seen_at
 		FROM devices WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -244,7 +295,7 @@ func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error
 }
 
 func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,user_id,name,platform,public_key,created_at,last_seen_at FROM devices WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT id,user_id,name,platform,public_key,role,created_at,last_seen_at FROM devices WHERE id = ?`, id)
 	device, err := scanDevice(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -292,7 +343,7 @@ func scanDevice(row scanner) (Device, error) {
 	var device Device
 	var createdAt int64
 	var lastSeenAt sql.NullInt64
-	if err := row.Scan(&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &createdAt, &lastSeenAt); err != nil {
+	if err := row.Scan(&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role, &createdAt, &lastSeenAt); err != nil {
 		return Device{}, err
 	}
 	device.CreatedAt = time.Unix(createdAt, 0).UTC()

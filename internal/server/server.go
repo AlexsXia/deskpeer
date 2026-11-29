@@ -17,10 +17,14 @@ import (
 type userContextKey struct{}
 
 type Server struct {
-	cfg   config.Config
-	store *store.Store
-	log   *slog.Logger
-	hub   *hub
+	cfg              config.Config
+	store            *store.Store
+	log              *slog.Logger
+	hub              *hub
+	loginLimiter     *attemptLimiter
+	registerLimiter  *attemptLimiter
+	guests           *guestRegistry
+	guestJoinLimiter *attemptLimiter
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -28,10 +32,14 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	return &Server{
-		cfg:   cfg,
-		store: st,
-		log:   logger,
-		hub:   newHub(),
+		cfg:              cfg,
+		store:            st,
+		log:              logger,
+		hub:              newHub(),
+		loginLimiter:     newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
+		registerLimiter:  newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
+		guests:           newGuestRegistry(),
+		guestJoinLimiter: newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
 	}
 }
 
@@ -39,8 +47,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("POST /api/v1/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.Handle("POST /api/v1/guest/codes", s.requireUser(http.HandlerFunc(s.handleGuestCode)))
+	mux.HandleFunc("POST /api/v1/guest/join", s.handleGuestJoin)
+	mux.Handle("GET /api/v1/guest/ice", s.requireGuest(http.HandlerFunc(s.handleGuestICE)))
+	mux.Handle("GET /ws/guest", s.requireGuest(http.HandlerFunc(s.handleGuestWebSocket)))
 	mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.handleMe)))
 	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
 	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))
@@ -113,6 +126,11 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		if r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

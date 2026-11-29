@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -57,9 +58,12 @@ func TestStoreLifecycle(t *testing.T) {
 		t.Fatalf("expected revoked token not found, got %v", err)
 	}
 
-	device, err := s.CreateDevice(ctx, user.ID, "Office PC", "windows", "public-key")
+	device, err := s.CreateDevice(ctx, user.ID, "Office PC", "windows", "public-key", DeviceRoleTarget)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if device.Role != DeviceRoleTarget {
+		t.Fatalf("device role = %q", device.Role)
 	}
 	devices, err := s.ListDevices(ctx, user.ID)
 	if err != nil {
@@ -73,5 +77,90 @@ func TestStoreLifecycle(t *testing.T) {
 	}
 	if err := s.AddAudit(ctx, user.ID, device.ID, "device.created", "127.0.0.1", "{}"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGetUserByEmailTreatsInputAsData(t *testing.T) {
+	dbPath := t.TempDir() + "/deskpeer.db"
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	hash, err := auth.HashPassword("correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := s.CreateUser(ctx, "ada@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, email := range []string{
+		"ada@example.com' OR '1'='1",
+		"' OR 1=1 --",
+		"x'); DROP TABLE users; --",
+	} {
+		if _, err := s.GetUserByEmail(ctx, email); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("email %q was not treated as data: %v", email, err)
+		}
+	}
+
+	got, err := s.GetUserByEmail(ctx, "ada@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != user.ID {
+		t.Fatalf("original user changed: got %q want %q", got.ID, user.ID)
+	}
+}
+
+func TestOpenMigratesDeviceRole(t *testing.T) {
+	path := t.TempDir() + "/deskpeer.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE devices (
+		id TEXT PRIMARY KEY,
+		user_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		platform TEXT NOT NULL,
+		public_key TEXT NOT NULL DEFAULT '',
+		created_at INTEGER NOT NULL,
+		last_seen_at INTEGER
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO devices(id,user_id,name,platform,public_key,created_at) VALUES
+		('controller','user','PC (controller)','windows','',1),
+		('target','user','PC','windows','',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	controller, err := s.GetDevice(ctx, "controller")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if controller.Role != DeviceRoleController {
+		t.Fatalf("controller role = %q, want %q", controller.Role, DeviceRoleController)
+	}
+	target, err := s.GetDevice(ctx, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Role != DeviceRoleTarget {
+		t.Fatalf("target role = %q, want %q", target.Role, DeviceRoleTarget)
 	}
 }

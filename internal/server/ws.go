@@ -146,8 +146,19 @@ func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelo
 	if !ok {
 		return errors.New("target device is offline")
 	}
-	if target.user.ID != c.user.ID {
-		return errors.New("target device is not available to this user")
+	switch {
+	case c.guest != nil:
+		if targetID != c.guest.pair.target.ID {
+			return errors.New("target device is not available to this guest")
+		}
+	case target.guest != nil:
+		if target.guest.pair.target.ID != c.deviceID {
+			return errors.New("guest device is not paired with this target")
+		}
+	default:
+		if target.user.ID != c.user.ID {
+			return errors.New("target device is not available to this user")
+		}
 	}
 	if registerSession {
 		s.hub.addSession(env.SessionID, c.deviceID, targetID)

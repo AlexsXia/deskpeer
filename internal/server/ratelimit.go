@@ -1,0 +1,83 @@
+package server
+
+import (
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+)
+
+const (
+	loginAttemptLimit     = 20
+	loginAttemptWindow    = 5 * time.Minute
+	registerAttemptLimit  = 10
+	registerAttemptWindow = 30 * time.Minute
+)
+
+type attemptLimiter struct {
+	mu      sync.Mutex
+	entries map[string][]time.Time
+	limit   int
+	window  time.Duration
+	now     func() time.Time
+	calls   int
+}
+
+func newAttemptLimiter(limit int, window time.Duration) *attemptLimiter {
+	return &attemptLimiter{
+		entries: make(map[string][]time.Time),
+		limit:   limit,
+		window:  window,
+		now:     time.Now,
+	}
+}
+
+func (l *attemptLimiter) Allow(key string) bool {
+	if l == nil || l.limit <= 0 || l.window <= 0 {
+		return true
+	}
+	if key == "" {
+		key = "unknown"
+	}
+	now := l.now()
+	cutoff := now.Add(-l.window)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.calls++
+	if l.calls%256 == 0 {
+		for k, times := range l.entries {
+			kept := pruneTimes(times, cutoff)
+			if len(kept) == 0 {
+				delete(l.entries, k)
+			} else {
+				l.entries[k] = kept
+			}
+		}
+	}
+
+	times := pruneTimes(l.entries[key], cutoff)
+	if len(times) >= l.limit {
+		l.entries[key] = times
+		return false
+	}
+	l.entries[key] = append(times, now)
+	return true
+}
+
+func pruneTimes(times []time.Time, cutoff time.Time) []time.Time {
+	i := 0
+	for i < len(times) && !times[i].After(cutoff) {
+		i++
+	}
+	if i == 0 {
+		return times
+	}
+	return times[i:]
+}
+
+func writeRateLimited(w http.ResponseWriter, window time.Duration, message string) {
+	w.Header().Set("Retry-After", strconv.FormatInt(int64(window.Seconds()), 10))
+	writeError(w, http.StatusTooManyRequests, "rate_limited", message)
+}

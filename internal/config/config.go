@@ -10,34 +10,36 @@ import (
 )
 
 type Config struct {
-	Dev           bool
-	Listen        string
-	DatabasePath  string
-	PublicURL     string
-	TLSCert       string
-	TLSKey        string
-	TURNSecret    string
-	TURNURLs      []string
-	AccessTTL     time.Duration
-	RefreshTTL    time.Duration
-	EnrollmentTTL time.Duration
-	TURNTTL       time.Duration
+	Dev              bool
+	Listen           string
+	DatabasePath     string
+	PublicURL        string
+	TLSCert          string
+	TLSKey           string
+	TURNSecret       string
+	TURNURLs         []string
+	AccessTTL        time.Duration
+	RefreshTTL       time.Duration
+	EnrollmentTTL    time.Duration
+	TURNTTL          time.Duration
+	RegistrationOpen bool
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Dev:           envBool("DESKPEER_DEV", false),
-		Listen:        envString("DESKPEER_LISTEN", "127.0.0.1:8080"),
-		DatabasePath:  envString("DESKPEER_DB", "./data/deskpeer.db"),
-		PublicURL:     strings.TrimRight(envString("DESKPEER_PUBLIC_URL", ""), "/"),
-		TLSCert:       envString("DESKPEER_TLS_CERT", ""),
-		TLSKey:        envString("DESKPEER_TLS_KEY", ""),
-		TURNSecret:    envString("DESKPEER_TURN_SECRET", ""),
-		TURNURLs:      splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
-		AccessTTL:     envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL:    envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
-		EnrollmentTTL: envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
-		TURNTTL:       envDuration("DESKPEER_TURN_TTL", 12*time.Hour),
+		Dev:              envBool("DESKPEER_DEV", false),
+		Listen:           envString("DESKPEER_LISTEN", "127.0.0.1:8080"),
+		DatabasePath:     envString("DESKPEER_DB", "./data/deskpeer.db"),
+		PublicURL:        strings.TrimRight(envString("DESKPEER_PUBLIC_URL", ""), "/"),
+		TLSCert:          envString("DESKPEER_TLS_CERT", ""),
+		TLSKey:           envString("DESKPEER_TLS_KEY", ""),
+		TURNSecret:       envString("DESKPEER_TURN_SECRET", ""),
+		TURNURLs:         splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
+		AccessTTL:        envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL:       envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
+		EnrollmentTTL:    envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
+		TURNTTL:          envDuration("DESKPEER_TURN_TTL", 12*time.Hour),
+		RegistrationOpen: envBool("DESKPEER_REGISTRATION_OPEN", true),
 	}
 	if cfg.PublicURL == "" {
 		if cfg.TLSCert != "" {

@@ -21,6 +21,7 @@ type client struct {
 	hub      *hub
 	conn     *websocket.Conn
 	user     store.User
+	guest    *guestMember
 	deviceID string
 	writeMu  sync.Mutex
 }
@@ -100,7 +101,7 @@ func (h *hub) userClients(userID string) []*client {
 	defer h.mu.RUnlock()
 	out := make([]*client, 0)
 	for _, c := range h.clients {
-		if c.user.ID == userID {
+		if c.guest == nil && c.user.ID == userID {
 			out = append(out, c)
 		}
 	}
