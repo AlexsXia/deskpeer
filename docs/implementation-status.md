@@ -1,6 +1,6 @@
 # 实现状态与验收记录
 
-更新时间：2026-11-28
+更新时间：2026-11-29
 环境：Windows 11 客户端 + ONIE（Ubuntu 26.04，4 vCPU / 8 GiB，越南胡志明，公网 23.132.252.108）
 
 ## 1. 结论
@@ -72,6 +72,17 @@ screen frame 2560x1440 jpeg=130697 bytes
 ```
 
 这验证了 attended 确认状态机、确认前 offer/ICE 暂存、确认后 accept/answer 和真实 WebRTC 画面链路。Windows `MessageBoxTimeoutW` 已用原生窗口消息自动点击 Yes/No，验证两种返回值和默认 No 按钮；Linux zenity、macOS osascript 的逐平台人工验收仍需补。
+
+### 单客户端托管 Agent 验收（2026-11-29）
+
+使用本地临时控制面和临时账号，只启动 `build/windows-amd64/DeskPeer.exe` 验证：
+
+- 客户端自动恢复登录，静默注册 controller 和本机 `target` 设备。
+- 客户端自动拉起同目录的 `deskpeer-agent.exe`，Agent 日志显示 `session=true`、`agent online`。
+- 本机卡片显示“已就绪”，分享卡生成 9 位远控码。
+- 退出登录后，托管 Agent 进程数从 1 变为 0。
+- 强制杀死客户端进程后，父进程看门狗在 5 秒内回收托管 Agent。
+- 本轮未执行真实跨账号双机画面验收。
 
 ## 3. P2P 验收
 
@@ -215,13 +226,15 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 当前产物：
 
 - `build/windows-amd64/DeskPeer.exe`
-- `build/windows-amd64/deskpeer-setup-0.0.2-amd64.exe`
-- `build/windows-amd64/deskpeer-0.0.2-windows-amd64.tar.gz`（签名更新归档）
-- `build/windows-amd64/deskpeer-0.0.1-to-0.0.2-windows-amd64.delta`（签名差分更新）
+- `build/windows-amd64/deskpeer-setup-0.0.3-amd64.exe`
+- `build/windows-amd64/deskpeer-0.0.3-windows-amd64.tar.gz`（签名更新归档）
+- `build/windows-amd64/deskpeer-0.0.2-to-0.0.3-windows-amd64.delta`（签名差分更新）
+- `build/windows-amd64/deskpeer-0.0.1-to-0.0.3-windows-amd64.delta`（签名差分更新）
 - `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
 - `build/SHA256SUMS`（Windows 发布资产校验和）
-- `dist/deskpeer-agent-0.0.2-windows-amd64.zip`（Agent/服务/探针/示例）
-- `dist/deskpeer-server-0.0.2-linux-amd64.zip`（控制面与 ONIE 文件）
+- `dist/deskpeer-agent-0.0.3-windows-amd64.zip`（Agent/服务/探针/示例）
+- `dist/deskpeer-server-0.0.3-linux-amd64.zip`（控制面与 ONIE 文件）
+- `dist/deskpeer-0.0.3-CHECKSUMS.txt`（全部发布资产校验和）
 - `dist/deskpeer-agent-windows-amd64.exe`
 - `dist/deskpeer-agent-linux-amd64`
 - `dist/deskpeer-agent-darwin-amd64`
@@ -247,6 +260,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 能力 | 状态 | 证据 |
 |---|---|---|
 | 账号/设备 | 已实现并实测 | 登录、设备注册、会话目标设备 |
+| 单客户端托管 Agent | 已实现并本地 E2E | 只启动 DeskPeer 即自动注册 target、拉起包内 Agent、生成远控码；退出登录停止，杀客户端后 5 秒内回收 |
 | 无人值守 | 已实现并实测 | 正确密码接受；错误密码/关闭状态拒绝；真实 ONIE 控制面 |
 | P2P 优先 | 已实现并实测 | `srflx ↔ host` |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
@@ -288,15 +302,16 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.2`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.2`；下一版按补丁号递增为 `0.0.3`。
-- Windows 安装器：`deskpeer-setup-0.0.2-amd64.exe`。
-- Agent 包：`deskpeer-agent-0.0.2-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
-- 控制面包：`deskpeer-server-0.0.2-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
-- 更新资产：完整归档、`0.0.1` 到 `0.0.2` 的 delta、`update-windows-amd64.json`、`SHA256SUMS` 和 `deskpeer-0.0.2-CHECKSUMS.txt`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.3`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.3`；下一版按补丁号递增为 `0.0.4`。
+- Windows 安装器：`deskpeer-setup-0.0.3-amd64.exe`。
+- Agent 包：`deskpeer-agent-0.0.3-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
+- 控制面包：`deskpeer-server-0.0.3-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
+- 更新资产：完整归档、`0.0.1` 到 `0.0.3` 与 `0.0.2` 到 `0.0.3` 的 delta、`update-windows-amd64.json`、`SHA256SUMS` 和 `deskpeer-0.0.3-CHECKSUMS.txt`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
 - 更新归档和 delta 的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
 - 后续发布流程见 [发布与在线更新](release.md)。
 - 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
+- 2026-11-29：`0.0.3` 已上传 10 个发布资产并发布为 latest；`0.0.2` 到 `0.0.3` 的应用内安装升级尚未执行。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。

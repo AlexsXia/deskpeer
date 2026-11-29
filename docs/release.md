@@ -34,6 +34,8 @@ Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY
 
 `mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`，把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，然后上传包含托管 Agent 的 Windows 安装器、签名更新归档、delta（从旧版本发布后）和 `update-windows-amd64.json`。普通用户只需安装客户端，客户端会自行启动并管理托管 Agent。
 
+`mygo build -upload` 不上传独立的 Agent/控制面包和总校验和。发布时还需要生成并上传 `deskpeer-agent-<version>-windows-amd64.zip`、`deskpeer-server-<version>-linux-amd64.zip`，最后为全部发布资产生成 `deskpeer-<version>-CHECKSUMS.txt`。
+
 5. 检查 draft release，然后发布为 latest：
 
 ```powershell
