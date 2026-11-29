@@ -146,9 +146,10 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 1. 控制端向服务端请求连接目标设备。
 2. 服务端检查账号、设备归属、并发额度和设备在线状态。
 3. 被控端收到 `session.request`，选择人工同意或无人值守验证。
-4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate。
+4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate；SDP 不再等待完整 ICE gathering，候选采用 trickle 方式增量发送，早到的候选在远端描述就绪前缓存。
 5. ICE 先尝试 host/srflx 直连；失败后使用服务端下发的临时 TURN 凭证。
 6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
+7. 连接建立后，被控端 Agent 把本地受控状态（仅会话 ID、控制器 ID、传输类型和时间）写入用户配置目录并定期心跳。桌面端显示常驻置顶提示条和系统通知；机主可在提示条或主窗口点击断开，命令只由本机 Agent 消费，Agent 向控制端发送 `session.end` 后关闭 PeerConnection。媒体、输入和凭据不会写入该状态文件。
 
 ### 5.3 无人值守
 
@@ -240,30 +241,47 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-当前 Windows 首版不使用 RTP：屏幕 JPEG、系统声音/麦克风 PCM16、键鼠、剪贴板、文件和控制均走 WebRTC DataChannel。屏幕通道使用 unordered + 2 秒上限重传；控制通道通过 `video.settings` 下发目标帧率和尺寸，支持 30/60/120/240 fps，默认按被控端显示器刷新率取不超过刷新率的最高档位（如 240Hz → 240、165Hz → 120）；分辨率默认原生尺寸，并提供按宽高比生成的低一档预设。检测到 relay 时 Agent 强制把发送尺寸限制为 1280×720、降低质量，避免大帧阻塞音频/控制。以下是后续 RTP/FFmpeg 目标设计；当前实际通道、吞吐限制与实测结果见 [实现状态](implementation-status.md)。
+Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。
 
-### 7.1 WebRTC 轨道
+键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。
+
+Windows 安装包会携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-3.0-or-later shared runtime；`cmd/deskpeer-mediaprep` 在构建时准备 `ffmpeg.exe` 和必要 DLL，普通用户不需要另装 FFmpeg。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
+
+### 7.1 WebRTC 通道
+
+当前 Windows 实现：
 
 | 通道 | 类型 | 用途 |
 |---|---|---|
-| `video-motion` | RTP H.264 | 运动画面，硬件 4:2:0，目标 30/60/120/240 fps |
-| `video-text` | RTP VP9 4:4:4 | 静止/文字画面，软件低帧率，清晰优先 |
-| `audio-system` | RTP Opus | 被控端系统声音 |
-| `audio-mic` | RTP Opus | 被控端麦克风，默认静音 |
+| `video-h264` | RTP H.264 | 屏幕主链路；Media Foundation 硬件编码，最高 60 fps，Constrained Baseline |
+| `screen` | DataChannel JPEG | `video-h264` 不可用或运行中失败时的回退链路 |
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
 | `clipboard` | DataChannel reliable | 文本和图片剪贴板 |
 | `files` | DataChannel reliable | 文件元数据、分块和校验 |
+| `audio-system` | DataChannel PCM16 | 被控端系统声音，当前实现 |
+| `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、状态和错误 |
+
+后续目标通道：
+
+| 通道 | 类型 | 目标 |
+|---|---|---|
+| `video-text` | RTP VP9 4:4:4 | 静止/文字画面，低帧率、清晰优先 |
+| `audio-system`、`audio-mic` | RTP Opus | 降低带宽并支持 AEC/NS/AGC |
 | `metrics` | DataChannel unreliable | 延迟、丢包、码率、编码耗时 |
 
-两种视频轨道在 SDP 中预先协商，但同一时刻只激活一条。模式切换时先在目标轨道发关键帧，再切换渲染源，避免黑屏。
+H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激活一条屏幕主链路。模式切换时先在目标轨道发关键帧，再切换渲染源，避免黑屏。
 
 ### 7.2 编码策略
 
-- 运动模式：优先系统硬件 H.264（Media Foundation / VideoToolbox / VAAPI / NVENC / QSV），4:2:0 8-bit，2–20 Mbps 自适应。
-- 文字模式：VP9 4:4:4 软件编码，低帧率高质量，适合代码、表格和小字。
-- 音频：Opus 48 kHz，20 ms 帧，系统声音和麦克风各一路，默认 64 kbps。
-- 首版不内置 x264，不引入 GPL 组件；FFmpeg 使用 LGPL 构建。
+- Windows 屏幕主链路使用 FFmpeg 的 `h264_mf`，强制硬件编码，`display_remoting` 场景，Constrained Baseline，4:2:0 8-bit，关闭 B 帧，关键帧间隔约 1 秒。
+- P2P 有效帧率最高 60 fps；4K 默认限制为 30 fps。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps、4K 36 Mbps，实际值由峰值约束 VBR 控制。
+- 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
+- H.264 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、FU-A 分片和每访问单元末尾 marker；SDP 的 `profile-level-id` 根据宏块数和每秒宏块数选 Level 4.2/5.0/5.1/5.2。
+- `h264_mf` 启动失败、运行中断或 FFmpeg 缺失时，Agent 自动回退到 JPEG/DataChannel；JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。回退保证会话可用，但不是高帧率主方案。
+- 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
+- Windows 包内的 FFmpeg 使用 LGPL-3.0-or-later shared build，从固定 GitHub autobuild 归档下载并校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
 - H.264 专利授权仍需在正式商业分发前评估；个人/小团队自用风险较低，但不能忽略。
 
 如果 Pion/SDP 对 VP9 4:4:4 的协商不稳定，回退方案是 H.264 4:2:0 高码率 + 文本锐化，不阻塞 Windows 首版。
@@ -272,7 +290,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
-| Windows 10 22H2/11 | DXGI Desktop Duplication | WASAPI loopback | SendInput |
+| Windows 10 22H2/11 | FFmpeg `gdigrab`（当前）；DXGI Desktop Duplication 为后续优化 | WASAPI loopback | SendInput |
 | macOS 13+ | ScreenCaptureKit | ScreenCaptureKit audio | CGEvent |
 | Ubuntu 24.04 X11 | XShm | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire | PipeWire monitor | RemoteDesktop portal |
@@ -296,10 +314,11 @@ type Frame struct {
 
 ### 7.4 解码与显示
 
-- 控制端使用 FFmpeg 解码 H.264/VP9，输出 NV12/I420。
-- `ui.Bitmap.UpdateYUV` 直接上传 YUV 平面，GPU 做颜色转换和缩放。
-- 渲染循环只保留最新帧，解码落后时丢旧帧，不排队堆积延迟。
-- 视频和音频共用单调时钟；用 RTCP Sender Report 做 A/V 同步。
+- Windows 控制端把 RTP H.264 解包为 Annex-B 流，交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。
+- `UpdateYUV` 直接引用 YUV 平面，MyGo 会一直读到下一次更新。显示循环因此延迟一帧回收：当前帧上传成功后，才把上一帧归还复用池，避免花屏、撕裂或错误复用。
+- 解码线程只保留最新一帧，视频队列满时丢弃旧帧并回收缓冲，不把网络抖动累积成延迟。
+- 编码器因分辨率、显示器或帧率变化而重启时，Y4M 解复用接受新的 `YUV4MPEG2` 头和新的帧尺寸，不要求重建整个会话。
+- 音频目前仍由独立的 DataChannel 接收并用 WinMM 播放；RTCP Sender Report 的 A/V 同步属于 Opus/RTP 后续目标，当前不宣称已实现。
 
 ## 8. 核心功能
 
@@ -477,7 +496,7 @@ ONIE 实测资源：
 
 - Go 1.27.3+（仓库固定使用该版本；系统默认 Go 可能更旧）
 - MyGo CLI
-- Windows：MinGW-w64/MSYS2、FFmpeg 开发库、NSIS（MyGo 打包）
+- Windows：MinGW-w64/MSYS2、NSIS（MyGo 打包）；FFmpeg LGPL 运行文件由构建命令自动下载并校验
 - macOS：Xcode 16+、FFmpeg；无 Mac 真机时只做 CI 编译
 - Ubuntu 24.04：build-essential、FFmpeg、PipeWire、X11/XTest 开发库
 
@@ -486,15 +505,16 @@ ONIE 实测资源：
 ### 12.2 依赖边界
 
 - Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
-- FFmpeg（LGPL 构建）：H.264/VP9 解码、硬件编码封装、Opus 编解码。
-- libvpx：VP9 文字模式。
-- libopus：音频。
-- `webrtc-audio-processing`：AEC/NS/AGC。
-- 不使用 libx264，不引入 GPL 组件。
+- FFmpeg 8.1 LGPL-3.0-or-later shared build：Windows 屏幕采集、Media Foundation H.264 硬件编码和解码；以独立进程运行，运行文件和 LGPL 许可证随安装包分发。
+- `cmd/deskpeer-mediaprep`：固定归档 URL、SHA-256 和源地址，构建时只提取 `ffmpeg.exe`、必要 DLL 与许可证，不要求用户另装 FFmpeg。
+- libvpx：未来 VP9 文字模式的依赖。
+- libopus：未来 Opus 音频的依赖。
+- `webrtc-audio-processing`：未来 AEC/NS/AGC 的依赖。
+- 不使用 libx264，不静态链接 GPL 组件。
 
 ### 12.3 发布
 
-- `mygo.json` 的 `buildCommand` 会把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，安装器随客户端一起分发托管 Agent。
+- `mygo.json` 的 `buildCommand` 先运行 `cmd/deskpeer-mediaprep` 准备 `resources/windows-amd64/ffmpeg/`，再把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录；安装器随客户端一起分发托管 Agent 和 FFmpeg LGPL 运行时。
 - Windows：Authenticode 签名；无证书时只出未签名开发包。
 - macOS：Developer ID 签名 + notarization；当前没有 Mac 环境，发布门槛后置。
 - Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。
@@ -557,6 +577,9 @@ ONIE 实测资源：
 - 托管 Agent 是客户端子进程；正常退出会立即回收，客户端崩溃时父进程看门狗最多需要 5 秒发现并结束 Agent。
 - MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
 - H.264 专利授权需要在正式商业分发前评估；首版避免 GPL 编码器。
+- Windows H.264 RTP 依赖外部 FFmpeg 子进程和可用的 Media Foundation 硬件编码器；初始化或运行失败会自动回退 JPEG，但回退路径的帧率和清晰度低于 H.264。
+- H.264 RTP 的本机编码/解码闭环已通过，但真实双机 P2P/TURN 的 1080p60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
+- Windows 采集当前使用 FFmpeg `gdigrab`；4K 或高运动场景的采集开销可能成为瓶颈，DXGI Desktop Duplication 尚未接入。
 - VP9 4:4:4 在 Pion/SDP 中的协商需要早期验证，失败时按文档回退。
 - ONIE 流量套餐未知；TURN 全量中继可能很快耗尽月度流量。
 - Cloudflare 代理不能承载 TURN；DNS 记录必须保持灰云。

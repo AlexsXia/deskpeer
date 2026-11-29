@@ -20,11 +20,11 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.6](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.6)。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.7](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.7)。Windows 用户只需要下载一个文件：
 
-- [DeskPeer 0.0.6 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.6/deskpeer-setup-0.0.6-amd64.exe)
+- [DeskPeer 0.0.7 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.7/deskpeer-setup-0.0.7-amd64.exe)
 
-安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 已包含在安装包内，不需要单独下载或启动。
+安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-3.0-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
 安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。
 
@@ -35,7 +35,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 1. 在被控电脑安装并打开 DeskPeer，进入“本机”。
 2. 在“分享本机”卡片中复制 9 位远控码，发给控制方。
 3. 控制方打开 DeskPeer 的“远控码”，输入远控码并发起连接。
-4. 被控电脑会弹出本地确认，必须由机主点击同意后才会共享屏幕和输入。
+4. 被控电脑会弹出本地确认，必须由机主点击同意后才会共享屏幕和输入；会话开始后，被控电脑会持续显示受控提示条和系统通知，机主可随时在本机断开。
 
 远控码大约每 8 分钟刷新，旧码在 10 分钟后失效。被控电脑需要保持 DeskPeer 运行；关闭客户端后无法继续远控。每次新会话仍然需要目标端确认，远控码不能绕过无人值守 PIN。
 
@@ -63,7 +63,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 ### 常见问题
 
 **“分享本机”一直显示正在准备**
-确认使用 `0.0.6` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+确认使用 `0.0.7` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
 
 **远控码无效**
 远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
@@ -105,6 +105,7 @@ go run ./cmd/deskpeer-server serve
 - Go 1.27.3。
 - Windows 桌面构建需要 CGO 和 MinGW/UCRT64 工具链。
 - 仓库使用 MyGo；命令行通过 `go tool mygo` 调用，不需要额外安装全局 `mygo`。
+- FFmpeg 不需要用户或开发者单独安装：`mygo build` 会运行 `cmd/deskpeer-mediaprep`，下载并校验 LGPL-3.0-or-later shared build；开发版也可以直接使用系统 `PATH` 中的 FFmpeg，或提前运行同一命令把运行文件放进 `resources/windows-amd64/ffmpeg/`。
 - macOS 真实采集后端需要 macOS + Xcode/CGO，不能把 Linux 交叉构建产物当成 macOS 真机通过。
 
 Windows PowerShell 示例：
@@ -116,10 +117,14 @@ $env:CC='C:\msys64\ucrt64\bin\gcc.exe'
 $env:PATH='C:\msys64\ucrt64\bin;'+$env:PATH
 
 go mod download
+
+# 准备随包 FFmpeg；已存在且校验通过时会跳过
+go run ./cmd/deskpeer-mediaprep
+
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.6-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.7-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
 ### 常用命令
 
@@ -163,7 +168,7 @@ go tool mygo dev
 ```text
 DeskPeer.exe（控制端 + UI）
         │
-        │ WebRTC / DataChannel
+        │ WebRTC RTP（H.264 屏幕）+ DataChannel（输入/剪贴板/文件/音频）
         ▼
 deskpeer-agent.exe（被控端）
         │
@@ -185,6 +190,7 @@ cmd/
   deskpeer-server/    控制面
   deskpeer-service/   Windows 服务助手
   deskpeer-probe/     无 UI 媒体验收探针
+  deskpeer-mediaprep/ 构建时准备 FFmpeg LGPL 运行时
 internal/             协议、认证、会话、采集、剪贴板、文件传输等
 deploy/               Agent 和 ONIE 部署资源
 docs/                 架构、平台、发布和实现状态
@@ -217,7 +223,7 @@ go tool mygo build -skip-installer
 
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频、剪贴板、文件传输和无人值守验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
-- 当前媒体管线以 JPEG DataChannel 为主；H.264/VP9、Opus RTP、硬件编码、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
+- Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
@@ -227,6 +233,7 @@ go tool mygo build -skip-installer
 - [当前实现与验收](docs/implementation-status.md)
 - [macOS 与 Linux 平台](docs/platforms.md)
 - [发布与在线更新](docs/release.md)
+- [第三方组件与许可证](THIRD_PARTY_NOTICES.md)
 - [Agent 运行与部署](docs/agent.md)
 - [ONIE 部署](deploy/onie/README.md)
 

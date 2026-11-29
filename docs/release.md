@@ -1,6 +1,6 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`。
+DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`。
 
 ## 签名密钥
 
@@ -33,8 +33,8 @@ GitHub 自动附加的 Source code 压缩包无法关闭。Release 页面必须�
 
 ## 发布步骤
 
-1. 修改 `mygo.json` 的 `version`，例如从 `0.0.5` 改为 `0.0.6`。
-2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.6`；该段会显示在应用内更新窗口。
+1. 修改 `mygo.json` 的 `version`，例如从 `0.0.6` 改为 `0.0.7`。
+2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.7`；该段会显示在应用内更新窗口。
 3. 运行测试：
 
 ```powershell
@@ -50,7 +50,7 @@ go tool mygo build -upload
 Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY
 ```
 
-`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`，把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录，然后上传包含托管 Agent 的 Windows 安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
+`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`：`cmd/deskpeer-mediaprep` 下载、校验并解压固定版本的 FFmpeg LGPL-3.0-or-later shared build 到 `resources/windows-amd64/ffmpeg/`，随后构建 `deskpeer-agent.exe`。安装器会同时包含托管 Agent 和 `ffmpeg/` 运行时，普通用户不需要另装 FFmpeg。首次构建需要下载约 78 MiB 的归档（缓存在 `.cache/ffmpeg/`），解压后约 168 MiB。构建完成后可检查 `build/windows-amd64/ffmpeg/ffmpeg.exe` 和 `LICENSE.txt` 是否存在，再上传安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
 
 5. 在 draft release 的说明顶部加入下载入口，例如：
 
@@ -69,7 +69,7 @@ macOS/Linux 客户端尚未正式发布。
 6. 检查 draft release 的资产，只保留安装器、完整更新归档、更新清单、`SHA256SUMS` 和 `install.ps1`。不要上传 Agent ZIP、Server ZIP 或重复的 `CHECKSUMS` 文件。然后发布为 latest：
 
 ```powershell
-gh release edit v0.0.6 --draft=false --latest
+gh release edit v0.0.7 --draft=false --latest
 ```
 
 发布后，旧版客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。
@@ -77,7 +77,7 @@ gh release edit v0.0.6 --draft=false --latest
 服务端需要发布时，单独创建服务端 Release，避免覆盖桌面客户端的 latest：
 
 ```powershell
-gh release create server-v0.0.6 dist/deskpeer-server-0.0.6-linux-amd64.zip --title "DeskPeer Server 0.0.6" --notes "Linux control plane package" --latest=false
+gh release create server-v0.0.7 dist/deskpeer-server-0.0.7-linux-amd64.zip --title "DeskPeer Server 0.0.7" --notes "Linux control plane package" --latest=false
 ```
 
 ## 本地验收

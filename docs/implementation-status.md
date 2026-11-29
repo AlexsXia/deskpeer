@@ -13,6 +13,8 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 
 这证明控制面、coturn、信令、WebRTC、DataChannel 和 Windows 采集/输入链路不是只通过了单元测试，而是完成了实际转发与会话。
 
+2026-11-29 的 H.264 RTP 改造把 Windows 屏幕主链路从 JPEG/DataChannel 切到 FFmpeg `gdigrab + h264_mf` 硬件编码和 WebRTC RTP；本机编码、RTP 回环和解码上屏链路已通过，但尚未完成两台真实 Windows 设备之间的 P2P/TURN 1080p60 验收。下文把这两类证据分开记录。
+
 ## 2. 控制面与 coturn
 
 - `deskpeer-server.service`：active。
@@ -161,8 +163,44 @@ relay frame size capped width=1280 height=720 requested_width=2560 requested_hei
 - 默认档位会选择不超过刷新率的最高选项；本机 240Hz 实测为 240，分辨率默认为原生 2560×1440。
 - 显式 60fps + 1280×720 的控制消息生效，最后收到的画面为 1280×720。
 - TURN 下不再发送 2560×1440 大帧，强制中继首帧即为 1280×720。
-- 240fps 是可配置目标档位，不代表当前 JPEG DataChannel 管线已达到 240fps；2560×1440 P2P 实测约 10.4fps，60fps/720p 约 12.6fps。若要真正达到 240fps，需要后续 H.264/VP9 硬件编码和 RTP 媒体管线。
+- 该段记录的是 2026-11-28 的 JPEG 路径；2026-11-29 已切换 H.264 RTP（见上节），这里的 10.4/12.6fps 仅作为 JPEG fallback 的历史上限，不代表新主链路。
 - 期间发现 Agent 连续注册两个 `OnConnectionStateChange`，后注册的回调覆盖了中继检测回调，导致 `relayTransport` 永远为 false；已合并为单一回调，并由本次强制 TURN 日志验证。
+
+### H.264 RTP 本机闭环（2026-11-29）
+
+Windows 屏幕主链路已切换为：
+
+```text
+gdigrab 1920x1080@60
+  -> FFmpeg h264_mf（Media Foundation 硬件编码，Constrained Baseline）
+  -> Annex-B access unit -> H.264 RTP（MTU 1200，1 秒关键帧）
+  -> 控制端 FFmpeg 解码 -> Y4M/I420 -> ui.Bitmap.UpdateYUV
+```
+
+本机实测：
+
+```text
+bundle: ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-shared-8.1.zip
+sha256: 2e38ba854a985c50a7aa75ddff5a7390fb5eadb541854a5e70636eccfdbfdcd3
+runtime: 168,219,110 bytes（ffmpeg.exe + 必要 DLL + LGPL 许可证）
+profile: Constrained Baseline, level 4.2（1080p60）/ level 5.1（1440p60）
+desktop 1080p60 capture: 120 frames / 2 s
+desktop 1440p60 capture: 300 frames / 5 s，约 5.26 s wall time
+testsrc2 1080p60 encode: 120 frames / 2 s，约 1.43 s wall time
+access units: 120 -> 3,938 RTP packets -> 4,634,089 bytes rebuilt -> ffprobe 120 frames
+decode 1080p60: 120 frames，约 0.165 s，12.2x realtime
+decode 1440p60: 300 frames，24.4x realtime
+decode + Y4M output 1440p60: 120 frames，约 0.30 s
+Y4M header: YUV4MPEG2 W1920 H1080 F60:1 C420mpeg2
+production decoder args over stdin: exit 0（仅提示 probesize 太小无法估算帧率）
+```
+
+验证范围：
+
+- 真实采集、`h264_mf` 硬件编码、RTP packetizer、Pion loopback、H.264 depacketizer、FFmpeg 解码和 Y4M 解析均通过。
+- SDP 不再声明 `42e01f`；1080p60 使用 `42e02a`，更高分辨率按宏块率选择 Level 5.x。
+- `UpdateYUV` 的 YUV 平面保留到下一次更新；视频队列只保留最新帧，编码器重启后的新 Y4M 尺寸也可继续解码。
+- **未完成**：两台真实 Windows 设备之间的 P2P/TURN 1080p60 首帧时间、持续帧率、文字清晰度、输入延迟、丢包恢复和长时间稳定性。
 
 ## 4. 强制 TURN 验收
 
@@ -210,20 +248,30 @@ TURN 下画面帧率明显低于 P2P。文件传输期间 Agent 将画面降到 
 
 ## 6. 构建与测试
 
-已通过：
+2026-11-29 本轮 H.264 RTP 改造复跑：
 
 ```text
-go test ./...
+go test -count=1 ./...
 go vet ./...
+go tool mygo vet
+CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go test -race -count=1 ./internal/session ./internal/h264stream ./cmd/deskpeer-agent ./cmd/deskpeer
+go run ./cmd/deskpeer-mediaprep
+CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go tool mygo build -skip-installer
+CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go tool mygo build
+```
+
+此前已通过并保留：
+
+```text
 DESKPEER_INPUT_E2E=1 go test -count=1 -run TestWindowsInputInjectionE2E -v ./internal/input
 DESKPEER_CAPTURE_E2E=1 go test -count=1 -run TestCaptureCurrentMonitorE2E -v ./internal/capture
 DESKPEER_CONSENT_E2E=1 go test -count=1 -run TestWindowsConsentDialogClick -v ./internal/consent
-go build ./cmd/deskpeer-agent
-go tool mygo build
 CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/deskpeer-agent
 CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./cmd/deskpeer-agent
 CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build ./cmd/deskpeer-server
 ```
+
+本轮 `0.0.7` 签名 `mygo build` 已确认 `build/windows-amd64/` 同时包含 `deskpeer-agent.exe`、`ffmpeg/` 和 `deskpeer-setup-0.0.7-amd64.exe`。FFmpeg 运行文件合计 168,219,110 字节，包含 `ffmpeg.exe`、7 个 DLL、`LICENSE.txt` 和 `SOURCE.txt`；NSIS 安装器为 63,588,044 字节（约 60.6 MiB）。完整更新归档为 86,662,406 字节，`update-windows-amd64.json` 中的 Ed25519 签名已用内置公钥验证为 `VALID`，归档内包含 `ffmpeg/ffmpeg.exe`、`LICENSE.txt` 和 `SOURCE.txt`。
 
 Windows 自启注册表闭环已实测：`deskpeer-agent autostart install --config <tmp>` → `status` 返回带引号的启动命令 → `uninstall` → `status` 返回未安装。测试值已清理。
 
@@ -233,20 +281,21 @@ macOS 真机后端必须在 macOS + CGO 环境构建；本 Windows 环境只验�
 
 Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`、`capture` 测试二进制复制到 ONIE（Ubuntu 26.04）执行，全部通过；其中 `TestCaptureWaylandUsesGrim`、Wayland 显示器回退和跨屏坐标映射测试通过。`capture` 的真实桌面 E2E 因服务器无图形会话按预期跳过。
 
-当前产物：
+本轮完整签名 `mygo build` 产物：
 
 - `build/windows-amd64/DeskPeer.exe`
-- `build/windows-amd64/deskpeer-setup-0.0.5-amd64.exe`
-- `build/windows-amd64/deskpeer-0.0.5-windows-amd64.tar.gz`（签名完整更新归档）
-- `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
-- `build/windows-amd64/install.ps1`（脚本安装）
-- `build/SHA256SUMS`（Windows 发布资产校验和）
-- `dist/deskpeer-agent-windows-amd64.exe`（独立 Agent/服务/诊断场景）
-- `dist/deskpeer-agent-linux-amd64`
-- `dist/deskpeer-agent-darwin-amd64`
-- `dist/deskpeer-agent-darwin-arm64`
-- `dist/deskpeer-service-windows-amd64.exe`
-- `dist/deskpeer-server-linux-amd64`（控制面独立构建产物）
+- `build/windows-amd64/deskpeer-agent.exe`
+- `build/windows-amd64/deskpeer-setup-0.0.7-amd64.exe`（63,588,044 字节）
+- `build/windows-amd64/deskpeer-0.0.7-windows-amd64.tar.gz`（86,662,406 字节，签名有效）
+- `build/windows-amd64/update-windows-amd64.json`（1,750 字节，无 delta）
+- `build/windows-amd64/install.ps1`
+- `build/windows-amd64/ffmpeg/ffmpeg.exe`
+- `build/windows-amd64/ffmpeg/*.dll`
+- `build/windows-amd64/ffmpeg/LICENSE.txt`
+- `build/windows-amd64/ffmpeg/SOURCE.txt`
+- `build/SHA256SUMS`
+
+安装器、完整更新归档和更新清单均已生成；更新归档签名已验证，安装器和归档都包含 FFmpeg 运行时。
 
 ### Windows 服务助手验收
 
@@ -268,9 +317,10 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 账号/设备 | 已实现并实测 | 登录、设备注册、会话目标设备 |
 | 单客户端托管 Agent | 已实现并本地 E2E | 不登录也以匿名 share target 生成远控码；登录后另注册账号 target；杀客户端后 5 秒内回收 |
 | 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的 ONIE 端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
-| P2P 优先 | 已实现并实测 | `srflx ↔ host` |
+| P2P 优先 | 已实现；trickle ICE 改造构建通过 | 旧版实测 `srflx ↔ host`；现在 SDP 不再等待完整候选收集，早到 ICE 会缓存，双机首帧/重连复测待补 |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
-| 屏幕 | 已实现并实测 | 目标帧率 30/60/120/240，默认跟随被控端刷新率；原生/比例分辨率档位；P2P 2560×1440 约 10.4fps；relay 强制 1280×720、2 秒上限重传 |
+| 屏幕 | H.264 RTP 本机闭环通过；双机待验收 | Windows 优先 `h264_mf` 硬件编码，最高 60fps，1080p 约 16Mbps；FFmpeg 失败自动回退 JPEG；YUV 缓冲保留到下一次上传。双机 P2P/TURN 1080p60 帧率、清晰度和延迟待复测 |
+| 本机受控提示 | 已实现；状态通道单测通过 | 置顶浮条 + 主窗口告警 + 系统通知；机主本机断开经 0600 状态/命令文件发送 `session.end`；双机 UI 和断线路径待验收 |
 | 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
 | 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
 | Attended 确认 | 状态机已自动 E2E；Windows 弹窗已自动点击 Yes/No | 自动批准下真实 P2P 画面通过；Windows MessageBox 两种返回值通过；默认拒绝、30 秒超时；offer/ICE 在同意前暂存 |
@@ -289,12 +339,13 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 8. 尚未完成
 
 - 会话窗口逐按钮人工回归仍未完成；控制端启动和登录页渲染已冒烟通过（`build/windows-amd64/DeskPeer.exe`，窗口标题 DeskPeer，显示 `signal.syngnat.top:8443`）。
+- 受控端置顶浮条、系统通知、本机断开，以及新的 trickle ICE、发送节流和最新帧解码策略，仍需两台 Windows 真机做 UI、首帧、断线和网络抖动验收。
 - 中文/日文等 IME 组字、死键和复杂组合键矩阵。
 - 双物理显示器下的切换和 DPI/缩放矩阵；Agent 已显式设置 Per-Monitor V2，单屏采集/输入 E2E 通过，双屏硬件矩阵待复核。
 - Windows 服务助手已管理员安装并实测：`DeskPeerService` Running/Automatic/LocalSystem，Agent SessionId=3 与控制台会话一致，Agent 重启和服务停启通过；UAC 安全桌面输入和未登录桌面仍未实现。登录后 HKCU Run 自启已实现但验收时已移除以避免双开。
 - Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
-- H.264/VP9 硬件编码、FFmpeg 解码、Opus RTP、AEC/NS/AGC。
-- 当前 JPEG DataChannel 实机吞吐约 10–13fps（1440p/720p）；30/60/120/240fps 是目标档位而不是已达指标，真正高帧率依赖硬件编码与 RTP 媒体管线。
+- Windows H.264 RTP 本机编码/解码闭环已通过；两台真实 Windows 设备的 P2P/TURN 1080p60 首帧、持续帧率、清晰度、输入延迟和丢包恢复仍未完成。
+- VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 回退路径保留，旧版 1440p/720p 实测约 10–13fps；120/240fps 仍是请求档位，H.264 当前有效上限为 60fps。
 - Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
 - Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
 - 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。
@@ -308,11 +359,11 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.6`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.6`；下一版按补丁号递增为 `0.0.7`。
-- Windows 安装器：`deskpeer-setup-0.0.6-amd64.exe`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.7`（0.0.7 发布后为 latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.7`。
+- Windows 安装器：`deskpeer-setup-0.0.7-amd64.exe`。
 - 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
-- `updates.deltas` 为 `0`，0.0.6 不发布 delta；旧客户端直接下载完整签名归档。
+- `updates.deltas` 为 `0`，0.0.7 不发布 delta；旧客户端直接下载完整签名归档。
 - 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。

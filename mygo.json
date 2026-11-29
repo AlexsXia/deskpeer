@@ -2,11 +2,11 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
-  "buildCommand": "go build -trimpath -ldflags \"-s -w\" -o resources/windows-amd64/deskpeer-agent.exe ./cmd/deskpeer-agent",
+  "buildCommand": "go run ./cmd/deskpeer-mediaprep && go build -trimpath -ldflags \"-s -w\" -o resources/windows-amd64/deskpeer-agent.exe ./cmd/deskpeer-agent",
   "resourcesExclude": ["windows-amd64/.gitkeep"],
   "out": "build",
   "macos": {

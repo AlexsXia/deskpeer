@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.7
+
+- Move the Windows screen path to H.264 RTP with Media Foundation hardware encoding (`h264_mf`), up to 60 fps, 1-second keyframes, resolution-aware bitrates, and SDP profile levels that match the encoded stream.
+- Keep JPEG/DataChannel as an automatic low-latency fallback, with resolution/transport frame caps, a bounded SCTP queue, 500 ms screen retransmits, and stale-frame dropping.
+- Bundle the pinned FFmpeg 8.1 LGPL-3.0-or-later shared runtime under `ffmpeg/` in the Windows package, so users no longer need a separate FFmpeg installation.
+- Retain the displayed YUV frame until the next `UpdateYUV` upload and accept new Y4M dimensions when the encoder restarts, fixing tearing, corruption, and resolution-change decoder failures.
+- Start WebRTC with trickle ICE instead of waiting for full candidate gathering, and buffer early ICE candidates until the remote SDP is ready so first-frame setup is shorter and reliable.
+- Decode only the newest received screen frame off the DataChannel callback, so JPEG decoding cannot block input, audio, or control processing.
+- Show a persistent topmost controlled-session strip and native notification on the controlled PC, with a local Disconnect action that sends `session.end` to the controller.
+- Stage the managed Agent into a private temporary directory in development builds, so `mygo dev` can replace the built Agent on Windows instead of failing on the running executable lock.
+
 ## 0.0.6
 
 - Switch unattended access from a free-form password to an exact 6-digit numeric PIN while keeping Argon2id storage, X25519/AES-GCM encryption and the failed-attempt gate.
