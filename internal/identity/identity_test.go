@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,5 +36,15 @@ func TestGenerateSaveLoad(t *testing.T) {
 	}
 	if _, err := again.EncryptionKey(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLoadMissingDoesNotCreate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.json")
+	if _, err := Load(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load missing identity error = %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load created an identity file: %v", err)
 	}
 }

@@ -76,7 +76,8 @@ Go 单进程控制面，部署在 ONIE：
 - `:8443/tcp` 提供 REST API 和 WebSocket。
 - SQLite WAL 数据库，默认存放于 `/var/lib/deskpeer/deskpeer.db`。
 - 账号密码使用 Argon2id；访问令牌使用短期 JWT，刷新令牌只存哈希。
-- 设备使用 Ed25519 身份密钥；设备注册时绑定用户。
+- 登录和注册在读取凭据前按来源 IP 限流（登录 20 次/5 分钟，注册 10 次/30 分钟）；注册时拒绝已知一次性邮箱域名；邮箱和密码长度在哈希与查询前校验；SQLite 查询全部使用参数绑定，不拼接用户输入。
+- 设备使用 Ed25519 身份密钥；设备注册时绑定用户。设备记录区分 `controller` 与 `target`：控制端身份在登录后静默注册并从所有客户端设备列表隐藏；被控端 Agent 启动时自动注册 `target` 设备，UI 只显示本机 Agent 状态，不再要求手动“注册本机”。
 - 生成 coturn 的短期 HMAC 凭证，不向客户端下发长期 TURN 密码。
 - 只保存会话开始/结束、设备、字节数等元数据，不保存画面、声音、剪贴板或文件内容。
 
@@ -124,6 +125,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - Go 1.27.3+，MyGo 原生 `ui` 包，不使用 WebView。
 - 视频通过 FFmpeg 解码为 NV12/I420，再用 `ui.Bitmap.UpdateYUV` 推给 GPU；避免 RGBA 转换和每帧新建纹理。
 - 登录、设备列表、会话窗口、监控器选择、音频/剪贴板/文件面板、设置和托盘菜单全部用原生控件。
+- 主窗口与会话窗口使用 `WindowOptions.StateKey` 保存位置、尺寸和最大化状态；保存坐标不在当前已连接显示器上时回退到可见区域。
 - 会话窗口使用绝对鼠标坐标映射；首版不做游戏级指针锁定。
 - 文件选择、目录选择、通知、托盘、全局快捷键使用 MyGo 桌面 API。
 
@@ -131,8 +133,8 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ### 5.1 账号与设备注册
 
-1. 管理员通过 `deskpeer-server admin create-user` 创建邀请制账号。
-2. 用户登录控制端，获得短时 access token 和轮换 refresh token。
+1. 用户可在控制端自助注册账号；管理员也可通过 `deskpeer-server admin create-user` 预建账号。
+2. 用户登录控制端，获得短时 access token 和轮换 refresh token。桌面端只持久化 refresh token：Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用 0600 文件；启动时轮换令牌并恢复会话，不保存密码。
 3. 用户在控制端生成一次性设备注册码，有效期 10 分钟。
 4. 被控端 Agent 输入注册码，生成 Ed25519 身份密钥和 X25519 加密密钥。
 5. Agent 把公钥、设备名、平台和指纹提交给服务端；私钥只保存在本机密钥库。
@@ -163,6 +165,17 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - 用户同意前收到的 SDP offer 和 ICE candidate 会暂存在 Agent；同意后才创建 PeerConnection、应用 offer 并回放 candidate。
 - `DESKPEER_AUTO_APPROVE_ATTENDED=1` 只用于 headless/CI 自动化，生产设备不得设置。
 
+### 5.5 免登录远控码
+
+用于“另一台设备临时控制本机”的场景：
+
+1. 目标电脑的 Agent 仍使用该设备所属账号登录并注册 `target` 设备；控制端不需要 DeskPeer 账号。
+2. Agent 启动后立即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的 `guest-code.json` 供桌面 UI 展示。
+3. 控制端在访客界面输入远控码。`POST /api/v1/guest/join` 不需要账号，按来源 IP 限制 20 次 / 5 分钟。成功后获得随机访客令牌和临时 `guest-<opaque>` 设备 ID。
+4. 访客令牌与远控码分开过期，默认 12 小时，仅保存在服务端内存。远控码过期只阻止新的加入；服务重启或访客令牌到期后，控制端必须重新输入新的有效远控码。服务端不会把访客设备写入账号设备表。
+5. 访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备。访客 `session.request` 强制使用 `attended`，目标端必须本地确认；远控码不能绕过无人值守密码或本地确认。
+6. 远控码在 10 分钟有效期内可重复用于重连；每次建立新会话仍由目标端确认。访客 ID 只存在于内存，不参与账号在线状态广播。
+
 ## 6. 控制面协议
 
 ### 6.1 REST
@@ -170,8 +183,12 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 所有接口前缀 `/api/v1`，JSON，TLS 1.2+：
 
 - `POST /auth/login`
+- `POST /auth/register`
 - `POST /auth/refresh`
 - `POST /auth/logout`
+- `POST /guest/codes`（目标设备账号认证）
+- `POST /guest/join`（匿名）
+- `GET /guest/ice`（访客令牌）
 - `GET /devices`
 - `POST /devices/enroll`
 - `POST /devices/{id}/rotate-token`
@@ -184,7 +201,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ### 6.2 WebSocket
 
-`wss://signal.syngnat.top:8443/ws`，子协议 `deskpeer.v1`。消息统一为：
+`wss://signal.syngnat.top:8443/ws`，子协议 `deskpeer.v1`。访客控制端使用 `/ws/guest`。消息统一为：
 
 ```json
 {
@@ -334,6 +351,7 @@ type Frame struct {
 - Access token：15 分钟 JWT。
 - Refresh token：30 天，轮换并只存哈希。
 - 设备令牌：随机 32 字节，服务端只存哈希，可单独吊销。
+- 访客令牌：随机 32 字节，服务端只存哈希，仅内存保存，默认 12 小时，绑定目标设备；访客远控码使用服务端随机密钥 HMAC-SHA256 保存，加入按 IP 限流。
 - TURN：HMAC 短期凭证，默认 12 小时有效，必须覆盖整个会话。
 - Cloudflare API Token：只用于 DNS-01 签证书，权限仅 `Zone:DNS:Edit`，放在本机环境变量，不写入仓库。
 
@@ -528,6 +546,7 @@ ONIE 实测资源：
 - 当前没有 Mac 测试机，macOS 只能先保证编译，不能声称已支持。
 - 当前测试机只有一块物理显示器，多显示器协议已实现，但双屏切换和 DPI 矩阵仍需真机复核。
 - 当前音频为 PCM16 over DataChannel，尚未达到 Opus/RTP 带宽效率目标。
+- 免登录远控码与访客令牌只保存在服务端内存，`deskpeer-server` 重启后必须重新输入远控码；服务端集成测试已覆盖配对与路由，跨账号双机真实画面验收尚未执行。
 - MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
 - H.264 专利授权需要在正式商业分发前评估；首版避免 GPL 编码器。
 - VP9 4:4:4 在 Pion/SDP 中的协商需要早期验证，失败时按文档回退。

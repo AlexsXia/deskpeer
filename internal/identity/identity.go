@@ -27,26 +27,34 @@ type PublicBundle struct {
 	X25519  string `json:"x25519"`
 }
 
-func LoadOrCreate(path string) (*Identity, error) {
+func Load(path string) (*Identity, error) {
 	if path == "" {
 		return nil, errors.New("identity path is required")
 	}
 	data, err := os.ReadFile(path)
-	if err == nil {
-		var id Identity
-		if err := json.Unmarshal(data, &id); err != nil {
-			return nil, fmt.Errorf("decode identity: %w", err)
-		}
-		if id.Ed25519Private == "" || id.X25519Private == "" {
-			return nil, errors.New("identity is incomplete")
-		}
-		return &id, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		return nil, fmt.Errorf("read identity: %w", err)
 	}
+	var id Identity
+	if err := json.Unmarshal(data, &id); err != nil {
+		return nil, fmt.Errorf("decode identity: %w", err)
+	}
+	if id.Ed25519Private == "" || id.X25519Private == "" {
+		return nil, errors.New("identity is incomplete")
+	}
+	return &id, nil
+}
 
-	id, err := Generate()
+func LoadOrCreate(path string) (*Identity, error) {
+	id, err := Load(path)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	id, err = Generate()
 	if err != nil {
 		return nil, err
 	}

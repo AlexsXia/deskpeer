@@ -2,20 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/updater"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -30,24 +32,49 @@ type app struct {
 	devices  []client.Device
 	selected string
 
+	copiedDeviceID string
+	copyStatus     string
+	copySeq        uint64
+
 	unattendedConnect      bool
 	unattendedPassword     string
 	showUnattendedPassword bool
 	sessionAuthErr         string
 
-	settingsOpen           bool
 	settingsPassword       string
 	showSettingsPassword   bool
 	settingsErr            string
 	settingsStatus         string
 	localUnattendedEnabled bool
 
-	email        string
-	password     string
-	showPassword bool
-	busy         bool
-	err          string
-	status       string
+	appearance       int
+	languageIdx      int
+	activeNav        int
+	deviceQuery      string
+	expandedDeviceID string
+	connectMode      int
+	closeBehavior    int
+	closeToTray      bool
+	quitting         bool
+	tray             *mygo.Tray
+
+	email           string
+	password        string
+	confirmPassword string
+	authMode        int
+	showPassword    bool
+	busy            bool
+	err             string
+	status          string
+
+	localAgent localAgentState
+
+	guestMode        bool
+	guestLocalID     string
+	guestCodeInput   string
+	guestShare       guestcode.State
+	guestCodeCopied  string
+	guestCodeCopySeq uint64
 
 	win        *mygo.Window
 	session    *controllerSession
@@ -56,6 +83,7 @@ type app struct {
 
 func main() {
 	mygo.Use(updaternative.Plugin)
+	mygo.App.SetLanguages("en", "zh-Hans")
 
 	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
 	if baseURL == "" {
@@ -73,16 +101,30 @@ func main() {
 	}
 
 	app.loadLocalUnattended()
+	app.refreshLocalAgentState()
+
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { app.destroyTray() })
 
 	mygo.App.WhenReady(func() {
+		app.loadAppearancePreference()
+		app.loadClosePreference()
 		app.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "DeskPeer",
-			Width:     980,
-			Height:    660,
-			MinWidth:  760,
-			MinHeight: 520,
-			Content:   ui.View(app.view),
+			Title:           "DeskPeer",
+			StateKey:        "deskpeer-main",
+			TitleBarStyle:   mygo.TitleBarHidden,
+			TitleBarHeight:  46,
+			Vibrancy:        mygo.VibrancyMica,
+			BackgroundColor: "light-dark(#F3F3F3, #202020)",
+			Width:           1060,
+			Height:          700,
+			MinWidth:        840,
+			MinHeight:       580,
+			Content:         ui.View(app.view),
 		})
+		app.win.OnClose(app.handleWindowClose)
+		go app.watchGuestShare()
+		app.restoreSession()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -90,160 +132,21 @@ func main() {
 }
 
 func (a *app) view(c *ui.Context) {
-	if a.user.ID == "" {
-		a.loginView(c)
-	} else {
-		a.devicesView(c)
+	useMica := c.Vibrancy() && !c.Preferences().ReduceTransparency
+	if useMica {
+		c.Root().Background(ui.Transparent)
 	}
-	a.settingsModal(c)
-}
-
-func (a *app) loginView(c *ui.Context) {
-	ui.Column(c).Fill().Center().Padding(32).Children(func() {
-		ui.Column(c).Width(420).Gap(16).Children(func() {
-			ui.Text(c, "DeskPeer").FontSize(34).Bold()
-			ui.Text(c, "Sign in to your self-hosted remote desktop").FontSize(14)
-			ui.Text(c, "Server: "+a.clientAccessHost()).FontSize(13)
-			ui.Text(c, "Version "+currentVersion()).FontSize(12)
-
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, "Email").FontSize(13)
-				email := ui.TextInput(c, &a.email).
-					Label("Email").
-					Placeholder("you@example.com").
-					AutoFocus()
-				if email.Submitted() {
-					a.signIn()
-				}
-			})
-
-			ui.Column(c).Gap(6).Children(func() {
-				ui.Text(c, "Password").FontSize(13)
-				ui.Row(c).Gap(8).Children(func() {
-					password := ui.TextInput(c, &a.password).
-						Label("Password").
-						Placeholder("Password")
-					if !a.showPassword {
-						password.Password()
-					}
-					if password.Submitted() {
-						a.signIn()
-					}
-					label := "Show"
-					if a.showPassword {
-						label = "Hide"
-					}
-					ui.Button(c, label).Label(label + " password").OnClick(func() {
-						a.showPassword = !a.showPassword
-					})
-				})
-			})
-
-			if a.err != "" {
-				ui.Text(c, "Error: "+a.err).FontSize(14)
-			}
-			if a.busy {
-				ui.Text(c, "Signing in…").FontSize(14)
-			}
-			ui.PrimaryButton(c, "Sign in").Disabled(a.busy).OnClick(a.signIn)
-			ui.Button(c, "Check for updates").Label("Check for updates").OnClick(updater.CheckForUpdates)
-			ui.Text(c, "Accounts are created on the DeskPeer server with deskpeer-server admin create-user.").FontSize(13)
-		})
-	})
-}
-
-func (a *app) devicesView(c *ui.Context) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Padding(18).Gap(12).Children(func() {
-			ui.Text(c, "DeskPeer").FontSize(20).Bold()
-			ui.Text(c, currentVersion()).FontSize(12)
-			ui.Box(c).Grow(1)
-			ui.Text(c, a.user.Email).FontSize(13)
-			ui.Button(c, "Updates").Label("Check for updates").OnClick(updater.CheckForUpdates)
-			ui.Button(c, "Refresh").OnClick(a.refreshDevices)
-			ui.Button(c, "Security").OnClick(func() { a.settingsOpen = true })
-			ui.Button(c, "Sign out").OnClick(a.signOut)
-		})
-
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(300).Padding(16).Gap(8).Children(func() {
-				ui.Text(c, "Devices").FontSize(16).Bold()
-				if len(a.devices) == 0 {
-					ui.Text(c, "No devices yet.").FontSize(13)
-				}
-				for _, device := range a.devices {
-					label := "  " + device.Name
-					if device.ID == a.selected {
-						label = "› " + device.Name
-					}
-					c.Key("device-" + device.ID)
-					ui.Button(c, label).OnClick(func() {
-						a.selected = device.ID
-					})
-					ui.Text(c, "    "+device.Platform+" · "+shortID(device.ID)).FontSize(12)
-				}
-				ui.Box(c).Grow(1)
-				ui.Button(c, "Register this PC").Disabled(a.busy).OnClick(a.registerLocalDevice)
-			})
-
-			ui.Column(c).Grow(1).Padding(24).Gap(12).Children(func() {
-				device, ok := a.selectedDevice()
-				if !ok {
-					ui.Text(c, "Select a device").FontSize(24).Bold()
-					ui.Text(c, "Devices registered to this account appear in the left column.").FontSize(14)
-					return
-				}
-				ui.Text(c, device.Name).FontSize(28).Bold()
-				ui.Text(c, device.Platform).FontSize(14)
-				ui.Text(c, "Device ID: "+device.ID).FontSize(12)
-				ui.Text(c, "Created: "+device.CreatedAt).FontSize(12)
-				if device.LastSeenAt != "" {
-					ui.Text(c, "Last seen: "+device.LastSeenAt).FontSize(12)
-				}
-				ui.Box(c).Grow(1)
-				ui.Text(c, "Transport: P2P first; TURN relay only when direct ICE fails.").FontSize(13)
-				connectionToggle := ui.Checkbox(c, &a.unattendedConnect, "Use unattended password")
-				if connectionToggle.Changed() && !a.unattendedConnect {
-					a.unattendedPassword = ""
-					a.sessionAuthErr = ""
-				}
-				if a.unattendedConnect {
-					field := ui.Field(c, "Unattended password", func() {
-						ui.Row(c).Gap(8).Children(func() {
-							input := ui.TextInput(c, &a.unattendedPassword)
-							if !a.showUnattendedPassword {
-								input.Password()
-							}
-							if input.Changed() && a.sessionAuthErr != "" {
-								a.sessionAuthErr = ""
-								a.err = ""
-							}
-							label := "Show"
-							if a.showUnattendedPassword {
-								label = "Hide"
-							}
-							ui.Toggle(c, &a.showUnattendedPassword, label).Label("Show unattended password")
-						})
-					})
-					field.Description("At least 10 characters. The password is encrypted to this device's key.").Error(a.sessionAuthErr)
-				}
-				if a.session == nil {
-					label := "Connect"
-					if a.unattendedConnect {
-						label = "Connect unattended"
-					}
-					ui.PrimaryButton(c, label).Disabled(a.busy).OnClick(a.startSession)
-				} else {
-					ui.Text(c, "Session window open").FontSize(13)
-				}
-				if a.err != "" {
-					ui.Text(c, "Error: "+a.err).FontSize(13)
-				}
-				if a.status != "" {
-					ui.Text(c, a.status).FontSize(13)
-				}
-			})
-		})
+	p := a.resolvePalette(c, useMica)
+	themed := ui.Themed(c, p.uiTheme(c.Preferences())).Fill()
+	if useMica {
+		themed.Background(ui.Transparent)
+	}
+	themed.Children(func() {
+		if a.user.ID == "" {
+			a.guestView(c, p)
+		} else {
+			a.devicesView(c, p)
+		}
 	})
 }
 
@@ -253,11 +156,11 @@ func (a *app) signIn() {
 	}
 	email := strings.TrimSpace(a.email)
 	if email == "" {
-		a.err = "Enter your email address."
+		a.err = tr("Enter your email address.")
 		return
 	}
 	if a.password == "" {
-		a.err = "Enter your password."
+		a.err = tr("Enter your password.")
 		return
 	}
 
@@ -276,22 +179,86 @@ func (a *app) signIn() {
 			})
 			return
 		}
-		devices, err := a.client.ListDevices(ctx)
-		a.update(func() {
-			a.busy = false
-			a.user = user
-			a.password = ""
-			a.devices = devices
-			a.selected = firstDeviceID(devices)
-			if err != nil {
-				a.err = readableError(err)
-				a.status = "Signed in; could not load devices"
-			} else {
-				a.err = ""
-				a.status = fmt.Sprintf("Signed in as %s", user.Email)
-			}
-		})
+		a.finishAuth(ctx, user)
 	}()
+}
+
+func (a *app) signUp() {
+	if a.busy {
+		return
+	}
+	email := strings.TrimSpace(a.email)
+	if email == "" {
+		a.err = tr("Enter your email address.")
+		return
+	}
+	if a.password == "" {
+		a.err = tr("Enter your password.")
+		return
+	}
+	if len(a.password) < 10 {
+		a.err = tr("Password must be at least 10 characters.")
+		return
+	}
+	if a.confirmPassword == "" {
+		a.err = tr("Enter your password again.")
+		return
+	}
+	if a.password != a.confirmPassword {
+		a.err = tr("Passwords do not match.")
+		return
+	}
+
+	a.busy = true
+	a.err = ""
+	a.status = "Creating account…"
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		user, err := a.client.Register(ctx, email, a.password)
+		if err != nil {
+			a.update(func() {
+				a.busy = false
+				a.err = readableError(err)
+				a.status = "Not signed in"
+			})
+			return
+		}
+		a.finishAuth(ctx, user)
+	}()
+}
+
+func (a *app) finishAuth(ctx context.Context, user client.User) {
+	a.persistSession()
+	devices, err := a.client.ListDevices(ctx)
+	if err == nil {
+		if _, registerErr := a.ensureLocalDevice(ctx); registerErr != nil {
+			log.Printf("register controller device: %v", registerErr)
+		} else if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
+			devices = refreshed
+		}
+	}
+	a.refreshLocalAgentState()
+	visible := a.visibleDevicesFrom(devices)
+	a.update(func() {
+		a.busy = false
+		a.user = user
+		a.password = ""
+		a.confirmPassword = ""
+		a.authMode = authModeSignIn
+		a.devices = devices
+		a.selected = a.preferredDeviceID(visible)
+		a.activeNav = navWorkspace
+		a.guestMode = false
+		a.guestLocalID = ""
+		if err != nil {
+			a.err = readableError(err)
+			a.status = "Signed in; could not load devices"
+		} else {
+			a.err = ""
+			a.status = fmt.Sprintf(tr("Signed in as %s"), user.Email)
+		}
+	})
 }
 
 func (a *app) refreshDevices() {
@@ -303,6 +270,10 @@ func (a *app) refreshDevices() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		devices, err := a.client.ListDevices(ctx)
+		if err == nil {
+			a.refreshLocalAgentState()
+		}
+		visible := a.visibleDevicesFrom(devices)
 		a.update(func() {
 			a.busy = false
 			if err != nil {
@@ -310,60 +281,16 @@ func (a *app) refreshDevices() {
 				return
 			}
 			a.devices = devices
-			if _, ok := a.selectedDevice(); !ok {
-				a.selected = firstDeviceID(devices)
+			if !deviceIDIn(visible, a.selected) {
+				a.selected = a.preferredDeviceID(visible)
 			}
 			a.err = ""
 		})
 	}()
 }
 
-func (a *app) registerLocalDevice() {
-	if a.busy || a.user.ID == "" {
-		return
-	}
-	a.busy = true
-	a.err = ""
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if a.identity == nil {
-			id, err := identity.LoadOrCreate(identityPath())
-			if err != nil {
-				a.update(func() { a.busy = false; a.err = readableError(err) })
-				return
-			}
-			a.identity = id
-		}
-		publicKey, err := a.identity.PublicBundle()
-		if err != nil {
-			a.update(func() { a.busy = false; a.err = readableError(err) })
-			return
-		}
-		hostname, _ := os.Hostname()
-		if hostname == "" {
-			hostname = "This PC"
-		}
-		device, err := a.client.CreateDevice(ctx, hostname, runtime.GOOS, publicKey)
-		if err != nil {
-			a.update(func() { a.busy = false; a.err = readableError(err) })
-			return
-		}
-		a.identity.DeviceID = device.ID
-		if err := a.identity.Save(identityPath()); err != nil {
-			log.Printf("save identity: %v", err)
-		}
-		devices, _ := a.client.ListDevices(ctx)
-		a.update(func() {
-			a.busy = false
-			a.devices = devices
-			a.selected = device.ID
-			a.status = "Registered " + device.Name
-		})
-	}()
-}
-
 func (a *app) signOut() {
+	a.clearSession()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -372,7 +299,22 @@ func (a *app) signOut() {
 	a.user = client.User{}
 	a.devices = nil
 	a.selected = ""
+	a.guestMode = false
+	a.guestLocalID = ""
+	a.guestCodeInput = ""
+	a.guestCodeCopied = ""
+	a.guestCodeCopySeq++
+	a.copiedDeviceID = ""
+	a.copyStatus = ""
+	a.copySeq++
+	a.deviceQuery = ""
+	a.expandedDeviceID = ""
+	a.activeNav = navWorkspace
+	a.connectMode = 0
+	a.email = ""
 	a.password = ""
+	a.confirmPassword = ""
+	a.authMode = authModeSignIn
 	a.showPassword = false
 	a.unattendedConnect = false
 	a.unattendedPassword = ""
@@ -385,7 +327,7 @@ func (a *app) signOut() {
 }
 
 func (a *app) selectedDevice() (client.Device, bool) {
-	for _, device := range a.devices {
+	for _, device := range a.visibleDevices() {
 		if device.ID == a.selected {
 			return device, true
 		}
@@ -393,9 +335,107 @@ func (a *app) selectedDevice() (client.Device, bool) {
 	return client.Device{}, false
 }
 
-func (a *app) clientAccessHost() string {
-	u := a.client.BaseURL()
-	return strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://")
+func (a *app) visibleDevices() []client.Device {
+	return a.visibleDevicesFrom(a.devices)
+}
+
+func (a *app) visibleDevicesFrom(devices []client.Device) []client.Device {
+	controllerID := ""
+	if a.identity != nil {
+		controllerID = a.identity.DeviceID
+	}
+	visible := make([]client.Device, 0, len(devices))
+	for _, device := range devices {
+		if device.Role == "controller" {
+			continue
+		}
+		if controllerID != "" && device.ID == controllerID && device.ID != a.localAgent.DeviceID {
+			continue
+		}
+		visible = append(visible, device)
+	}
+	return visible
+}
+
+func deviceIDIn(devices []client.Device, id string) bool {
+	for _, device := range devices {
+		if device.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *app) localDeviceID() string {
+	if !a.localAgent.accountMatches(a.user.Email) {
+		return ""
+	}
+	return a.localAgent.DeviceID
+}
+
+func (a *app) isLocalDevice(d client.Device) bool {
+	id := a.localDeviceID()
+	return id != "" && d.ID == id
+}
+
+func (a *app) localDevice() (client.Device, bool) {
+	id := a.localDeviceID()
+	if id == "" {
+		return client.Device{}, false
+	}
+	for _, device := range a.devices {
+		if device.ID == id {
+			return device, true
+		}
+	}
+	return client.Device{}, false
+}
+
+func (a *app) preferredDeviceID(devices []client.Device) string {
+	for _, device := range devices {
+		if !a.isLocalDevice(device) {
+			return device.ID
+		}
+	}
+	return firstDeviceID(devices)
+}
+
+func (a *app) copyDeviceID(id string) {
+	if id == "" {
+		return
+	}
+	a.copySeq++
+	seq := a.copySeq
+	a.copiedDeviceID = id
+	if err := clipboard.New().Write(clipboard.KindText, []byte(id)); err != nil {
+		a.copyStatus = "failed"
+		a.status = tr("Copy failed")
+	} else {
+		a.copyStatus = "copied"
+		a.status = tr("Copied")
+	}
+	go func() {
+		time.Sleep(2 * time.Second)
+		a.update(func() {
+			if a.copySeq == seq {
+				a.copyStatus = ""
+				a.copiedDeviceID = ""
+			}
+		})
+	}()
+}
+
+func formatTimestamp(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "—"
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if ts, err := time.Parse(layout, raw); err == nil {
+			return ts.In(time.Local).Format("2006-01-02 15:04")
+		}
+	}
+	return raw
 }
 
 func (a *app) update(fn func()) {
@@ -421,7 +461,7 @@ func shortID(id string) string {
 }
 
 func currentVersion() string {
-	version := strings.TrimSpace(mygo.App.Version())
+	version := strings.TrimSpace(appVersion())
 	if version == "" {
 		return "dev"
 	}
@@ -431,9 +471,31 @@ func readableError(err error) string {
 	if err == nil {
 		return ""
 	}
+	var httpErr *client.HTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.Code {
+		case "invalid_credentials":
+			return tr("Invalid email or password.")
+		case "email_taken":
+			return tr("This email is already registered.")
+		case "invalid_email":
+			return tr("Enter a valid email address.")
+		case "disposable_email":
+			return tr("Please use a permanent email address instead of a disposable one.")
+		case "weak_password":
+			return tr("Password must be at least 10 characters.")
+		case "registration_disabled":
+			return tr("Registration is currently disabled.")
+		case "rate_limited":
+			return tr("Too many attempts. Please wait before trying again.")
+		case "invalid_guest_code":
+			return tr("Remote code is invalid or expired.")
+		case "device_not_available":
+			return tr("The remote PC is not available for sharing.")
+		}
+	}
 	return err.Error()
 }
-
 func (a *app) loadLocalUnattended() {
 	state, err := unattended.Load(unattendedStatePath())
 	if err != nil {
@@ -460,7 +522,7 @@ func (a *app) saveUnattendedPassword() {
 		return
 	}
 	if len(password) < unattended.MinPasswordLength {
-		a.settingsErr = fmt.Sprintf("Use at least %d characters.", unattended.MinPasswordLength)
+		a.settingsErr = trf("Use at least %d characters.", unattended.MinPasswordLength)
 		return
 	}
 	a.busy = true
@@ -503,49 +565,6 @@ func (a *app) disableUnattended() {
 			a.status = "Unattended access disabled"
 		})
 	}()
-}
-
-func (a *app) settingsModal(c *ui.Context) {
-	if !a.settingsOpen {
-		return
-	}
-	modal := ui.Modal(c, &a.settingsOpen, func() {
-		ui.Column(c).Width(480).Padding(24).Gap(14).Children(func() {
-			ui.Text(c, "Unattended access").FontSize(22).Bold()
-			ui.Text(c, a.settingsStatus).FontSize(13)
-			ui.Text(c, "The password is stored only on this PC as an Argon2id hash. A controller encrypts it to this device's X25519 key.").FontSize(13)
-			field := ui.Field(c, "New unattended password", func() {
-				ui.Row(c).Gap(8).Children(func() {
-					input := ui.TextInput(c, &a.settingsPassword)
-					if !a.showSettingsPassword {
-						input.Password()
-					}
-					if input.Changed() && a.settingsErr != "" {
-						a.settingsErr = ""
-					}
-					label := "Show"
-					if a.showSettingsPassword {
-						label = "Hide"
-					}
-					ui.Toggle(c, &a.showSettingsPassword, label).Label("Show unattended password")
-				})
-			})
-			field.Description(fmt.Sprintf("At least %d characters.", unattended.MinPasswordLength)).Error(a.settingsErr)
-			ui.Row(c).Gap(8).Children(func() {
-				ui.PrimaryButton(c, "Enable unattended access").Disabled(a.busy).OnClick(a.saveUnattendedPassword)
-				ui.Button(c, "Disable").Disabled(a.busy || !a.localUnattendedEnabled).OnClick(a.disableUnattended)
-				ui.Button(c, "Close").OnClick(func() {
-					a.settingsOpen = false
-					a.settingsPassword = ""
-					a.settingsErr = ""
-				})
-			})
-		})
-	})
-	if modal.Dismissed() {
-		a.settingsPassword = ""
-		a.settingsErr = ""
-	}
 }
 
 func unattendedStatePath() string {

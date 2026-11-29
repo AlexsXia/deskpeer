@@ -68,12 +68,12 @@ type controllerSession struct {
 }
 
 func (a *app) startSession() {
-	if a.session != nil || a.busy || a.user.ID == "" {
+	if a.session != nil || a.busy || (a.user.ID == "" && !a.guestMode) {
 		return
 	}
 	device, ok := a.selectedDevice()
 	if !ok {
-		a.err = "Select a device first."
+		a.err = tr("Select a device first.")
 		return
 	}
 	password := a.unattendedPassword
@@ -81,17 +81,17 @@ func (a *app) startSession() {
 	a.sessionAuthErr = ""
 	if useUnattended {
 		if password == "" {
-			a.sessionAuthErr = "Enter the device's unattended password."
+			a.sessionAuthErr = tr("Enter the device's unattended password.")
 			a.err = a.sessionAuthErr
 			return
 		}
 		if len(password) < unattended.MinPasswordLength {
-			a.sessionAuthErr = fmt.Sprintf("Unattended passwords must be at least %d characters.", unattended.MinPasswordLength)
+			a.sessionAuthErr = trf("Unattended passwords must be at least %d characters.", unattended.MinPasswordLength)
 			a.err = a.sessionAuthErr
 			return
 		}
 		if device.PublicKey == "" {
-			a.sessionAuthErr = "This device has no encryption key. Re-register its DeskPeer Agent."
+			a.sessionAuthErr = tr("This device has no encryption key. Re-register its DeskPeer Agent.")
 			a.err = a.sessionAuthErr
 			return
 		}
@@ -196,10 +196,15 @@ func (a *app) startSession() {
 			a.status = "Session connecting"
 			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
 			a.sessionWin = mygo.NewWindow(mygo.WindowOptions{
-				Title: "DeskPeer — " + device.Name,
-				Width: 1280, Height: 800, MinWidth: 720, MinHeight: 480,
+				Title:           "DeskPeer — " + device.Name,
+				StateKey:        "deskpeer-session",
+				TitleBarStyle:   mygo.TitleBarHidden,
+				TitleBarHeight:  40,
+				BackgroundColor: "#090B0E",
+				Width:           1280, Height: 800, MinWidth: 720, MinHeight: 480,
 				Content: ui.View(a.sessionView),
 			})
+			a.sessionWin.SetWindowButtonsTheme(mygo.ThemeDark)
 			a.sessionWin.OnClosed(func() {
 				if a.session == cs {
 					a.closeSession()
@@ -247,15 +252,15 @@ func (cs *controllerSession) bindChannels() {
 
 func (cs *controllerSession) audioLabel(source audio.Source) string {
 	enabled := cs.audioSystemOn.Load()
-	label := "System sound"
+	label := tr("System sound")
 	if source == audio.SourceMicrophone {
 		enabled = cs.audioMicOn.Load()
-		label = "Microphone"
+		label = tr("Microphone")
 	}
 	if enabled {
-		return label + ": on"
+		return label + ": " + tr("on")
 	}
-	return label + ": off"
+	return label + ": " + tr("off")
 }
 
 func (cs *controllerSession) toggleAudio(source audio.Source) {
@@ -305,7 +310,7 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 	}
 	if err := player.Write(pcm); err != nil {
 		cs.app.update(func() {
-			cs.status = "Audio playback: " + err.Error()
+			cs.status = tr("Audio playback: ") + err.Error()
 		})
 	}
 }
@@ -314,9 +319,9 @@ func (cs *controllerSession) chooseAndSendFile() {
 		return
 	}
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin, Title: "Send a file to the remote device"})
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin, Title: tr("Send a file to the remote device")})
 		if err != nil {
-			cs.app.update(func() { cs.status = "File picker: " + err.Error() })
+			cs.app.update(func() { cs.status = tr("File picker: ") + err.Error() })
 			return
 		}
 		if len(paths) == 0 {
@@ -324,15 +329,15 @@ func (cs *controllerSession) chooseAndSendFile() {
 		}
 		manifest, err := filetransfer.SendFile(cs.done, paths[0], cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
 			cs.app.update(func() {
-				cs.status = fmt.Sprintf("Sending %s: %d/%d", event.Manifest.Name, event.Sent, event.Total)
+				cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 			})
 		})
 		cs.app.update(func() {
 			if err != nil {
-				cs.status = "File send failed: " + err.Error()
+				cs.status = tr("File send failed: ") + err.Error()
 				return
 			}
-			cs.status = "Sent " + manifest.Name
+			cs.status = tr("Sent") + " " + manifest.Name
 		})
 	}()
 }
@@ -388,7 +393,7 @@ func (cs *controllerSession) handleClipboard(data []byte) {
 	cs.clipboardMu.Unlock()
 	if err := clipboard.New().Write(kind, payload); err != nil {
 		cs.app.update(func() {
-			cs.status = "Clipboard update failed"
+			cs.status = tr("Clipboard update failed")
 		})
 	}
 }
@@ -444,18 +449,18 @@ func (cs *controllerSession) handleControl(data []byte) {
 				cs.applyMonitorDefaults(monitor)
 				cs.sendVideoSettings()
 				if settings, ok := cs.currentVideoSettings(); ok {
-					cs.status = fmt.Sprintf("%d fps · %dx%d", settings.FPS, settings.Width, settings.Height)
+					cs.status = fmt.Sprintf(tr("%d fps · %dx%d"), settings.FPS, settings.Width, settings.Height)
 				}
 			}
 		})
 	case protocol.ControlError:
 		cs.app.update(func() {
-			cs.status = "Remote error: " + message.Message
+			cs.status = tr("Remote error: ") + message.Message
 		})
 	case protocol.ControlFileProgress:
 		cs.app.update(func() {
 			if message.Total > 0 {
-				cs.status = fmt.Sprintf("File %s: %d/%d", message.FileName, message.Sent, message.Total)
+				cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
 			}
 		})
 	}
@@ -474,6 +479,9 @@ func (a *app) failSession(err error) {
 }
 
 func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
+	if a.guestMode && a.guestLocalID != "" {
+		return a.guestLocalID, nil
+	}
 	if a.identity == nil {
 		id, err := loadIdentity()
 		if err != nil {
@@ -497,7 +505,7 @@ func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
 	if name, err := osHostname(); err == nil && name != "" {
 		hostname = name + " (controller)"
 	}
-	device, err := a.client.CreateDevice(ctx, hostname, runtime.GOOS, publicKey)
+	device, err := a.client.CreateDevice(ctx, hostname, runtime.GOOS, publicKey, "controller")
 	if err != nil {
 		return "", err
 	}
@@ -510,81 +518,102 @@ func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
 
 func (a *app) sessionView(c *ui.Context) {
 	cs := a.session
-	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Padding(12).Gap(8).Children(func() {
-			ui.Text(c, "DeskPeer Session").FontSize(18).Bold()
-			if cs != nil && len(cs.monitors) > 0 {
-				ui.Text(c, "Screen").FontSize(12)
-				for _, monitor := range cs.monitors {
-					id := monitor.ID
-					label := fmt.Sprintf("%d · %dx%d · %d Hz", monitor.ID+1, monitor.Width, monitor.Height, monitor.RefreshRate)
-					if monitor.Primary {
-						label += " · primary"
+	bar := c.TitleBar()
+	h := max(bar.Height, float32(40))
+	// Remote desktop video stage intentionally uses a dedicated dark chrome surface
+	// independent of the main window's light/dark setting to avoid bright bezel glare.
+	p := darkPalette(c.Preferences().HighContrast, false)
+	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
+		ui.Column(c).Fill().Background(p.StageBG).Children(func() {
+			ui.Row(c).Height(h).WidthPercent(100).Shrink(0).Padding(0, bar.Right+8, 0, bar.Left+12).Gap(7).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
+				ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
+					deskpeerMark(c, p, 20)
+					tText(c, "DeskPeer Session").FontSize(13).FontWeight(600).TextColor(p.Text)
+				})
+				if cs != nil && len(cs.monitors) > 0 {
+					ui.Box(c).Width(1).Height(13).Background(p.Border)
+					tText(c, "Screen").FontSize(11).TextColor(p.TextMuted)
+					for _, monitor := range cs.monitors {
+						id := monitor.ID
+						active := id == cs.selectedMonitor
+						label := fmt.Sprintf("%d · %dx%d · %d Hz", monitor.ID+1, monitor.Width, monitor.Height, monitor.RefreshRate)
+						if monitor.Primary {
+							label += " · " + tr("primary")
+						}
+						if active {
+							label = "✓ " + label
+						}
+						sessionToolButton(c, p, label, active, false, false, func() {
+							cs.selectMonitor(id)
+						})
 					}
-					if id == cs.selectedMonitor {
-						label = "✓ " + label
-					}
-					ui.Button(c, label).OnClick(func() {
-						cs.selectMonitor(id)
-					})
 				}
+				ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
+				if cs != nil && cs.status != "" {
+					ui.Text(c, cs.status).FontSize(11).TextColor(p.TextMuted)
+				}
+				var filesReady, sysOn, micOn bool
+				if cs != nil {
+					cs.mu.Lock()
+					filesReady = cs.filesReady
+					cs.mu.Unlock()
+					sysOn = cs.audioSystemOn.Load()
+					micOn = cs.audioMicOn.Load()
+					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, false, func() { cs.toggleAudio(audio.SourceSystem) })
+					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, false, func() { cs.toggleAudio(audio.SourceMicrophone) })
+					sessionToolButton(c, p, "Send file…", false, false, !filesReady, cs.chooseAndSendFile)
+				}
+				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
+			})
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			if cs != nil && len(cs.resolutionPresets) > 0 {
+				ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
+					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
+					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate"))
+					if fps.Changed() {
+						cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
+						cs.sendVideoSettings()
+					}
+					ui.Box(c).Width(1).Height(14).Background(p.Border)
+					tText(c, "Resolution").FontSize(11).TextColor(p.TextMuted)
+					labels := make([]string, len(cs.resolutionPresets))
+					for index, preset := range cs.resolutionPresets {
+						labels[index] = preset.Name
+					}
+					resolution := ui.Segmented(c, &cs.videoResolutionIndex, labels...).Label(tr("Resolution"))
+					if resolution.Changed() {
+						preset := cs.resolutionPresets[cs.videoResolutionIndex]
+						cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
+						cs.sendVideoSettings()
+					}
+				})
+				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			}
-			ui.Box(c).Grow(1)
-			if cs != nil {
-				ui.Text(c, cs.status).FontSize(12)
+			if cs != nil && cs.bitmap != nil {
+				imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
+				imageView.HandleInput(func(ev ui.InputEvent) bool {
+					return cs.handleInput(c, ev)
+				})
+			} else {
+				ui.Column(c).Fill().Center().Gap(6).Children(func() {
+					tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
+				})
 			}
-			cs.mu.Lock()
-			filesReady := cs.filesReady
-			cs.mu.Unlock()
-			ui.Button(c, cs.audioLabel(audio.SourceSystem)).OnClick(func() { cs.toggleAudio(audio.SourceSystem) })
-			ui.Button(c, cs.audioLabel(audio.SourceMicrophone)).OnClick(func() { cs.toggleAudio(audio.SourceMicrophone) })
-			ui.Button(c, "Send file…").Disabled(!filesReady).OnClick(cs.chooseAndSendFile)
-			ui.Button(c, "Disconnect").OnClick(a.closeSession)
 		})
-		if cs != nil && len(cs.resolutionPresets) > 0 {
-			ui.Row(c).Padding(12).Gap(10).Children(func() {
-				ui.Text(c, "Frame rate").FontSize(12)
-				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label("Frame rate")
-				if fps.Changed() {
-					cs.status = fmt.Sprintf("Frame rate: %d fps", protocol.VideoFPSOptions[cs.videoFPSIndex])
-					cs.sendVideoSettings()
-				}
-				ui.Text(c, "Resolution").FontSize(12)
-				labels := make([]string, len(cs.resolutionPresets))
-				for index, preset := range cs.resolutionPresets {
-					labels[index] = preset.Name
-				}
-				resolution := ui.Segmented(c, &cs.videoResolutionIndex, labels...).Label("Resolution")
-				if resolution.Changed() {
-					preset := cs.resolutionPresets[cs.videoResolutionIndex]
-					cs.status = fmt.Sprintf("Resolution: %s", preset.Name)
-					cs.sendVideoSettings()
-				}
-			})
-		}
-		if cs != nil && cs.bitmap != nil {
-			imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
-			imageView.HandleInput(func(ev ui.InputEvent) bool {
-				return cs.handleInput(c, ev)
-			})
-		} else {
-			ui.Text(c, "Waiting for screen…").FontSize(14)
-		}
 	})
 }
-
 func (cs *controllerSession) selectMonitor(id int) {
 	if cs == nil || cs.channels.Control == nil {
 		return
 	}
 	cs.selectedMonitor = id
-	cs.status = fmt.Sprintf("Switching to display %d", id+1)
+	cs.status = fmt.Sprintf(tr("Switching to display %d"), id+1)
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: id})
 	if monitor, ok := cs.selectedMonitorInfo(); ok {
 		cs.applyMonitorDefaults(monitor)
 		cs.sendVideoSettings()
 		if settings, ok := cs.currentVideoSettings(); ok {
-			cs.status = fmt.Sprintf("%d fps · %dx%d", settings.FPS, settings.Width, settings.Height)
+			cs.status = fmt.Sprintf(tr("%d fps · %dx%d"), settings.FPS, settings.Width, settings.Height)
 		}
 	}
 }
@@ -802,10 +831,10 @@ func (cs *controllerSession) receiveLoop() {
 			}
 			reason := payload.Reason
 			if reason == "" {
-				reason = "The remote device declined the session."
+				reason = tr("The remote device declined the session.")
 			}
 			cs.app.update(func() {
-				cs.status = "Declined: " + reason
+				cs.status = tr("Declined: ") + reason
 				cs.app.status = "Session declined"
 				cs.app.err = reason
 			})
@@ -825,7 +854,7 @@ func (cs *controllerSession) receiveLoop() {
 			var payload protocol.ErrorPayload
 			_ = env.DecodePayload(&payload)
 			cs.app.update(func() {
-				cs.status = "Error: " + payload.Message
+				cs.status = tr("Error: ") + payload.Message
 			})
 		}
 	}

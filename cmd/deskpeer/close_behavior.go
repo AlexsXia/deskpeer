@@ -1,0 +1,117 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/preferences"
+)
+
+const closeToTrayPreference = "close_to_tray"
+
+func (a *app) loadClosePreference() {
+	a.closeBehavior = 1
+	a.closeToTray = false
+	if preferences.Get(closeToTrayPreference, &a.closeToTray) && a.closeToTray {
+		a.closeBehavior = 0
+	}
+}
+
+func (a *app) setCloseBehavior(index int) {
+	a.closeBehavior = index
+	a.closeToTray = index == 0
+	if err := preferences.Set(closeToTrayPreference, a.closeToTray); err != nil {
+		log.Printf("save close behavior: %v", err)
+	}
+	if !a.closeToTray {
+		a.destroyTray()
+	}
+}
+
+func (a *app) handleWindowClose(e *mygo.CloseEvent) {
+	if a.quitting || !a.closeToTray {
+		a.destroyTray()
+		return
+	}
+	e.PreventDefault()
+	a.hideToTray()
+}
+
+func (a *app) hideToTray() {
+	if err := a.ensureTray(); err != nil {
+		log.Printf("tray: %v", err)
+		if a.win != nil {
+			a.win.Minimize()
+		}
+		return
+	}
+	if a.win != nil {
+		a.win.Hide()
+	}
+}
+
+func (a *app) ensureTray() error {
+	if a.tray != nil {
+		return nil
+	}
+	dir, err := mygo.App.Path(mygo.PathResources)
+	if err != nil {
+		return fmt.Errorf("resources: %w", err)
+	}
+	icon, err := os.ReadFile(filepath.Join(dir, "icon.png"))
+	if err != nil {
+		return fmt.Errorf("icon: %w", err)
+	}
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:      "deskpeer-main",
+		Icon:    icon,
+		ToolTip: "DeskPeer",
+	})
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS == "linux" {
+		tray.SetMenu(a.trayMenu())
+	} else {
+		tray.OnClick(a.showMainWindow)
+		tray.OnRightClick(func() {
+			tray.SetMenu(a.trayMenu())
+			defer tray.SetMenu(nil)
+			tray.PopUpMenu()
+		})
+	}
+	a.tray = tray
+	return nil
+}
+
+func (a *app) trayMenu() *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+		mygo.Separator(),
+		{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+	})
+}
+
+func (a *app) showMainWindow() {
+	if a.win != nil {
+		a.win.Show()
+	}
+}
+
+func (a *app) quitFromTray() {
+	a.quitting = true
+	a.destroyTray()
+	mygo.App.Quit()
+}
+
+func (a *app) destroyTray() {
+	if a.tray == nil {
+		return
+	}
+	a.tray.Destroy()
+	a.tray = nil
+}
