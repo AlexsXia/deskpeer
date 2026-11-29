@@ -19,16 +19,16 @@ func (a *app) guestView(c *ui.Context, p palette) {
 	ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
 		windowTitleBar(c, a, p, func() {
 			topNavTab(c, p, linkSVG, "Sign in", "", a.activeNav == navWorkspace, func() {
-				a.activeNav = navWorkspace
+				a.selectNav(navWorkspace)
 			})
 			topNavTab(c, p, monitorSVG, "Remote code", "", a.activeNav == navQuickConnect, func() {
-				a.activeNav = navQuickConnect
+				a.selectNav(navQuickConnect)
 			})
 			topNavTab(c, p, laptopSVG, "Local PC", "", a.activeNav == navLocalHost, func() {
-				a.activeNav = navLocalHost
+				a.selectNav(navLocalHost)
 			})
 			topNavTab(c, p, settingsSVG, "Settings", "", a.activeNav == navSettings, func() {
-				a.activeNav = navSettings
+				a.selectNav(navSettings)
 			})
 		}, func() {
 			languageMenu(c, p)
@@ -64,7 +64,11 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 						tText(c, "Local host").FontSize(20).FontWeight(700).TextColor(p.Text)
 						tText(c, "This computer").FontSize(12.5).TextColor(p.TextMuted)
 					})
-					ringStatusBadge(c, p, "Guest mode", false)
+					if a.user.ID == "" {
+						ringStatusBadge(c, p, "Guest mode", false)
+					} else {
+						ringStatusBadge(c, p, "Signed in", true)
+					}
 				})
 
 				elevatedCard(c, p, 16, 18, 14, func() {
@@ -96,12 +100,18 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 						secondaryButton(c, p, "Configure unattended access", keySVG, false, func() {
-							a.activeNav = navSettings
+							a.selectNav(navSettings)
 						})
 						ui.Box(c).Grow(1)
-						primaryButton(c, p, "Sign in to manage this PC", arrowRightSVG, false, func() {
-							a.activeNav = navWorkspace
-						})
+						if a.user.ID == "" {
+							primaryButton(c, p, "Sign in to manage this PC", arrowRightSVG, false, func() {
+								a.selectNav(navWorkspace)
+							})
+						} else {
+							secondaryButton(c, p, "Back to devices", monitorSVG, false, func() {
+								a.selectNav(navWorkspace)
+							})
+						}
 					})
 				})
 

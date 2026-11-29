@@ -158,6 +158,7 @@ var zhHansMessages = map[string]string{
 	"Remote code":                "远控码",
 	"Connect with a remote code": "使用远控码连接",
 	"No DeskPeer account is required. The shared PC must approve the connection.": "无需 DeskPeer 账号；分享方需要在本机确认连接。",
+	"Your account stays signed in while you use a remote code.":                   "使用远控码时不会退出当前账号。",
 	"Enter the remote code.": "请输入远控码。",
 	"Unable to connect":      "无法连接",
 	"The remote PC will show a local approval prompt before screen or input is shared.": "屏幕或输入开始传输前，远端电脑会弹出本地确认。",
@@ -279,6 +280,7 @@ var zhHansMessages = map[string]string{
 	"Resolution":                                                           "分辨率",
 	"Waiting for screen…":                                                  "等待画面…",
 	"primary":                                                              "主屏",
+	"Signed in":                                                            "已登录",
 	"Signed in as %s":                                                      "已登录：%s",
 	"Signed in; could not load devices":                                    "已登录，但无法加载设备",
 

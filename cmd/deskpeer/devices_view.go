@@ -16,14 +16,20 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 
 	ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
 		windowTitleBar(c, a, p, func() {
-			topNavTab(c, p, monitorSVG, "Devices", fmt.Sprintf("%d", len(remoteAll)), a.activeNav != navSettings, func() {
-				a.activeNav = navWorkspace
+			topNavTab(c, p, monitorSVG, "Devices", fmt.Sprintf("%d", len(remoteAll)), a.activeNav == navWorkspace, func() {
+				a.selectNav(navWorkspace)
+			})
+			topNavTab(c, p, linkSVG, "Remote code", "", a.activeNav == navQuickConnect, func() {
+				a.selectNav(navQuickConnect)
+			})
+			topNavTab(c, p, laptopSVG, "Local PC", "", a.activeNav == navLocalHost, func() {
+				a.selectNav(navLocalHost)
 			})
 			topNavTab(c, p, settingsSVG, "Settings", "", a.activeNav == navSettings, func() {
-				a.activeNav = navSettings
+				a.selectNav(navSettings)
 			})
 		}, func() {
-			if a.activeNav != navSettings {
+			if a.activeNav == navWorkspace {
 				toolbarIconButton(c, p, refreshSVG, "Refresh", a.refreshDevices)
 			}
 			accountHeaderChip(c, p, a.user.Email)
@@ -31,9 +37,14 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
-		if a.activeNav == navSettings {
+		switch a.activeNav {
+		case navQuickConnect:
+			a.quickConnectView(c, p)
+		case navLocalHost:
+			a.localHostView(c, p)
+		case navSettings:
 			a.settingsView(c, p)
-		} else {
+		default:
 			a.devicesWorkspace(c, p)
 		}
 

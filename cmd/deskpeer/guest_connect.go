@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"time"
-
-	"syngnat.top/deskpeer/internal/client"
 )
 
 func (a *app) connectGuestCode() {
@@ -22,7 +20,7 @@ func (a *app) connectGuestCode() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		result, err := a.client.JoinGuest(ctx, code)
+		result, err := a.guestAPI().JoinGuest(ctx, code)
 		if err != nil {
 			a.update(func() {
 				a.busy = false
@@ -33,9 +31,9 @@ func (a *app) connectGuestCode() {
 		a.update(func() {
 			a.guestMode = true
 			a.guestLocalID = result.DeviceID
+			a.guestTarget = result.Target
 			a.guestCodeInput = ""
-			a.devices = []client.Device{result.Target}
-			a.selected = result.Target.ID
+			a.activeNav = navQuickConnect
 			a.busy = false
 			a.err = ""
 			a.status = "Connecting…"

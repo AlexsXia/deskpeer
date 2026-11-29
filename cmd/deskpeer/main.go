@@ -72,6 +72,8 @@ type app struct {
 
 	guestMode        bool
 	guestLocalID     string
+	guestClient      *client.Client
+	guestTarget      client.Device
 	guestCodeInput   string
 	guestShare       guestcode.State
 	guestCodeCopied  string
@@ -240,9 +242,6 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		if _, registerErr := a.ensureLocalDevice(ctx); registerErr != nil {
 			log.Printf("register controller device: %v", registerErr)
 		}
-		if _, targetErr := a.ensureManagedTargetDevice(ctx); targetErr != nil {
-			log.Printf("register managed target device: %v", targetErr)
-		}
 		if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
 			devices = refreshed
 		}
@@ -262,6 +261,8 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.activeNav = navWorkspace
 		a.guestMode = false
 		a.guestLocalID = ""
+		a.guestClient = nil
+		a.guestTarget = client.Device{}
 		if err != nil {
 			a.err = readableError(err)
 			a.status = "Signed in; could not load devices"
@@ -321,6 +322,8 @@ func (a *app) signOut() {
 	a.selected = ""
 	a.guestMode = false
 	a.guestLocalID = ""
+	a.guestClient = nil
+	a.guestTarget = client.Device{}
 	a.guestCodeInput = ""
 	a.guestCodeCopied = ""
 	a.guestCodeCopySeq++
@@ -347,6 +350,9 @@ func (a *app) signOut() {
 }
 
 func (a *app) selectedDevice() (client.Device, bool) {
+	if a.guestMode && a.guestTarget.ID != "" {
+		return a.guestTarget, true
+	}
 	for _, device := range a.visibleDevices() {
 		if device.ID == a.selected {
 			return device, true

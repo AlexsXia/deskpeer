@@ -116,10 +116,11 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
-		creds, err := a.client.ICE(ctx)
+		sessionClient := a.sessionClient()
+		creds, err := sessionClient.ICE(ctx)
 		if err != nil && !a.guestMode && sessionInvalid(err) {
 			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
-				creds, err = a.client.ICE(ctx)
+				creds, err = sessionClient.ICE(ctx)
 			}
 		}
 		if err == nil {
@@ -129,7 +130,7 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
-		ws, err := a.client.DialSignal(ctx)
+		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
 			a.failSession(err)
 			return

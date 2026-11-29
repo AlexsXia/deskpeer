@@ -12,6 +12,9 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
 							tText(c, "Connect with a remote code").FontSize(18).FontWeight(700).TextColor(p.Text)
 							tText(c, "No DeskPeer account is required. The shared PC must approve the connection.").FontSize(12).LineHeight(1.4).TextColor(p.TextMuted)
+							if a.user.ID != "" {
+								tText(c, "Your account stays signed in while you use a remote code.").FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+							}
 						})
 					})
 

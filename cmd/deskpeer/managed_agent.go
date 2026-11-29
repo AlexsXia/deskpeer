@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,38 +118,6 @@ func managedAgentExecutable() (string, error) {
 		}
 	}
 	return "", errors.New("deskpeer-agent.exe is missing from the DeskPeer client package")
-}
-
-func (a *app) ensureManagedTargetDevice(ctx context.Context) (string, error) {
-	path := managedAgentIdentityPath()
-	id, err := identity.LoadOrCreate(path)
-	if err != nil {
-		return "", err
-	}
-	devices, err := a.client.ListDevices(ctx)
-	if err != nil {
-		return "", err
-	}
-	if id.DeviceID != "" {
-		for _, device := range devices {
-			if device.ID == id.DeviceID && device.Role == "target" {
-				return device.ID, nil
-			}
-		}
-	}
-	publicKey, err := id.PublicBundle()
-	if err != nil {
-		return "", err
-	}
-	device, err := a.client.CreateDevice(ctx, managedTargetDeviceName(), runtime.GOOS, publicKey, "target")
-	if err != nil {
-		return "", err
-	}
-	id.DeviceID = device.ID
-	if err := id.Save(path); err != nil {
-		return "", err
-	}
-	return device.ID, nil
 }
 
 func (a *app) newManagedAgentCommand(executable string) *exec.Cmd {
