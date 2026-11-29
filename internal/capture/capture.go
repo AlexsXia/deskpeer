@@ -14,10 +14,11 @@ import (
 )
 
 type Monitor struct {
-	ID      int
-	Name    string
-	Bounds  image.Rectangle
-	Primary bool
+	ID          int
+	Name        string
+	Bounds      image.Rectangle
+	RefreshRate int
+	Primary     bool
 }
 
 type Frame struct {
@@ -48,14 +49,16 @@ func (b *backend) Monitors() []Monitor {
 	if count <= 0 {
 		return fallbackWaylandMonitors()
 	}
+	refreshRates := displayRefreshRates(count)
 	monitors := make([]Monitor, 0, count)
 	for i := 0; i < count; i++ {
 		bounds := screenshot.GetDisplayBounds(i)
 		monitors = append(monitors, Monitor{
-			ID:      i,
-			Name:    "Display " + itoa(i+1),
-			Bounds:  bounds,
-			Primary: i == 0,
+			ID:          i,
+			Name:        "Display " + itoa(i+1),
+			Bounds:      bounds,
+			RefreshRate: refreshRateAt(refreshRates, i),
+			Primary:     i == 0,
 		})
 	}
 	return monitors
@@ -131,10 +134,11 @@ func fallbackWaylandMonitors() []Monitor {
 		return nil
 	}
 	return []Monitor{{
-		ID:      0,
-		Name:    "Wayland display",
-		Bounds:  image.Rect(0, 0, width, height),
-		Primary: true,
+		ID:          0,
+		Name:        "Wayland display",
+		Bounds:      image.Rect(0, 0, width, height),
+		RefreshRate: 60,
+		Primary:     true,
 	}}
 }
 
@@ -159,15 +163,22 @@ func parseWaylandMonitorSpec(spec string) []Monitor {
 			continue
 		}
 		monitors = append(monitors, Monitor{
-			ID:      len(monitors),
-			Name:    "Wayland display " + strconv.Itoa(len(monitors)+1),
-			Bounds:  image.Rect(values[0], values[1], values[0]+values[2], values[1]+values[3]),
-			Primary: len(monitors) == 0,
+			ID:          len(monitors),
+			Name:        "Wayland display " + strconv.Itoa(len(monitors)+1),
+			Bounds:      image.Rect(values[0], values[1], values[0]+values[2], values[1]+values[3]),
+			RefreshRate: 60,
+			Primary:     len(monitors) == 0,
 		})
 	}
 	return monitors
 }
 
+func refreshRateAt(rates []int, index int) int {
+	if index >= 0 && index < len(rates) && rates[index] > 0 {
+		return rates[index]
+	}
+	return 60
+}
 func SelectMonitor(monitors []Monitor, monitorID int) (Monitor, error) {
 	for _, monitor := range monitors {
 		if monitor.ID == monitorID {

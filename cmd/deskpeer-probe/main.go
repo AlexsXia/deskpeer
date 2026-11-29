@@ -36,6 +36,9 @@ type options struct {
 	unattendedFile string
 	duration       time.Duration
 	forceTurn      bool
+	fps            int
+	width          int
+	height         int
 }
 
 func main() {
@@ -45,6 +48,9 @@ func main() {
 	unattendedFile := flag.String("unattended-file", "", "file containing the target unattended password")
 	duration := flag.Duration("duration", 60*time.Second, "probe duration")
 	forceTurn := flag.Bool("force-turn", false, "use relay-only ICE candidates")
+	fps := flag.Int("fps", 0, "override target FPS: 30, 60, 120 or 240")
+	width := flag.Int("width", 0, "override target frame width")
+	height := flag.Int("height", 0, "override target frame height")
 	flag.Parse()
 
 	err := run(options{
@@ -54,6 +60,9 @@ func main() {
 		unattendedFile: *unattendedFile,
 		duration:       *duration,
 		forceTurn:      *forceTurn,
+		fps:            *fps,
+		width:          *width,
+		height:         *height,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "deskpeer-probe:", err)
@@ -134,16 +143,29 @@ func run(opts options) error {
 	sessionID := protocol.NewID()
 	var screenFrames atomic.Int64
 	var screenBytes atomic.Int64
+	var screenFirstAt atomic.Int64
+	var screenLastAt atomic.Int64
+	var screenWidth atomic.Int64
+	var screenHeight atomic.Int64
 	var audioPackets atomic.Int64
 	var audioBytes atomic.Int64
 	var controlMessages atomic.Int64
 	var firstFrame sync.Once
 	channels.Screen.OnMessage(func(msg webrtc.DataChannelMessage) {
+		header, payload, err := session.DecodeScreenFrame(msg.Data)
+		if err != nil {
+			return
+		}
 		screenFrames.Add(1)
 		screenBytes.Add(int64(len(msg.Data)))
+		now := time.Now().UnixNano()
+		screenFirstAt.CompareAndSwap(0, now)
+		screenLastAt.Store(now)
+		screenWidth.Store(int64(header.Width))
+		screenHeight.Store(int64(header.Height))
 		firstFrame.Do(func() {
-			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(msg.Data)); err == nil {
-				fmt.Printf("first screen frame %dx%d bytes=%d\n", cfg.Width, cfg.Height, len(msg.Data))
+			if cfg, err := jpeg.DecodeConfig(bytes.NewReader(payload)); err == nil {
+				fmt.Printf("first screen frame %dx%d header=%dx%d seq=%d bytes=%d\n", cfg.Width, cfg.Height, header.Width, header.Height, header.Sequence, len(msg.Data))
 			}
 		})
 	})
@@ -159,6 +181,9 @@ func run(opts options) error {
 		controlMessages.Add(1)
 		if message, err := session.DecodeControl(msg.Data); err == nil && message.Type == protocol.ControlMonitors {
 			fmt.Printf("monitors=%d\n", len(message.Monitors))
+			for _, monitor := range message.Monitors {
+				fmt.Printf("monitor id=%d name=%q size=%dx%d refresh=%dHz primary=%t\n", monitor.ID, monitor.Name, monitor.Width, monitor.Height, monitor.RefreshRate, monitor.Primary)
+			}
 		}
 	})
 	controlOpen := make(chan struct{})
@@ -235,6 +260,14 @@ func run(opts options) error {
 		fmt.Println("control channel did not open before timeout; continuing")
 	}
 	enabled := true
+	if opts.fps > 0 || opts.width > 0 || opts.height > 0 {
+		video := protocol.VideoSettings{FPS: opts.fps, Width: opts.width, Height: opts.height}
+		if err := session.SendControl(channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &video}); err != nil {
+			fmt.Printf("set video settings: %v\n", err)
+		} else {
+			fmt.Printf("requested video fps=%d size=%dx%d\n", video.FPS, video.Width, video.Height)
+		}
+	}
 	if err := session.SendControl(channels.Control, protocol.ControlMessage{Type: protocol.ControlAudioSystem, Enabled: &enabled}); err != nil {
 		fmt.Printf("enable system audio: %v\n", err)
 	}
@@ -264,13 +297,20 @@ func run(opts options) error {
 		}
 	}
 
-	fmt.Printf("probe result screen_frames=%d screen_bytes=%d audio_packets=%d audio_bytes=%d control=%d\n",
-		screenFrames.Load(), screenBytes.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
+	fmt.Printf("probe result screen_frames=%d screen_bytes=%d measured_fps=%.1f last_screen=%dx%d audio_packets=%d audio_bytes=%d control=%d\n",
+		screenFrames.Load(), screenBytes.Load(), measureScreenFPS(screenFrames.Load(), screenFirstAt.Load(), screenLastAt.Load()), screenWidth.Load(), screenHeight.Load(), audioPackets.Load(), audioBytes.Load(), controlMessages.Load())
 	if screenFrames.Load() == 0 {
 		return errors.New("no screen frames received")
 	}
 	_ = sendSignal(ws, protocol.TypeSessionEnd, sessionID, controllerID, target.ID, protocol.SessionEndPayload{Reason: "probe complete"})
 	return nil
+}
+
+func measureScreenFPS(frames, firstAt, lastAt int64) float64 {
+	if frames < 2 || firstAt <= 0 || lastAt <= firstAt {
+		return 0
+	}
+	return float64(frames-1) / time.Duration(lastAt-firstAt).Seconds()
 }
 
 func receiveSignals(ws *client.SignalConn, peer *session.Peer, accepted chan<- struct{}, failures chan<- error, mediaReady *atomic.Bool) {

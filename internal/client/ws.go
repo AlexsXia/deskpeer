@@ -65,6 +65,9 @@ func (s *SignalConn) Receive(ctx context.Context) (protocol.Envelope, error) {
 	}
 }
 
+func (s *SignalConn) Ping(ctx context.Context) error {
+	return s.conn.Ping(ctx)
+}
 func (s *SignalConn) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "bye")
 }

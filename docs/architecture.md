@@ -219,13 +219,13 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-当前 Windows 首版不使用 RTP：屏幕 JPEG、系统声音/麦克风 PCM16、键鼠、剪贴板、文件和控制均走 WebRTC DataChannel。屏幕通道使用 unordered + 2 秒上限重传；检测到 relay 时 Agent 自动降到 1280×720、低质量与低帧率，避免大帧阻塞音频/控制。以下是后续 RTP/FFmpeg 目标设计；当前实际通道与实测结果见 [实现状态](implementation-status.md)。
+当前 Windows 首版不使用 RTP：屏幕 JPEG、系统声音/麦克风 PCM16、键鼠、剪贴板、文件和控制均走 WebRTC DataChannel。屏幕通道使用 unordered + 2 秒上限重传；控制通道通过 `video.settings` 下发目标帧率和尺寸，支持 30/60/120/240 fps，默认按被控端显示器刷新率取不超过刷新率的最高档位（如 240Hz → 240、165Hz → 120）；分辨率默认原生尺寸，并提供按宽高比生成的低一档预设。检测到 relay 时 Agent 强制把发送尺寸限制为 1280×720、降低质量，避免大帧阻塞音频/控制。以下是后续 RTP/FFmpeg 目标设计；当前实际通道、吞吐限制与实测结果见 [实现状态](implementation-status.md)。
 
 ### 7.1 WebRTC 轨道
 
 | 通道 | 类型 | 用途 |
 |---|---|---|
-| `video-motion` | RTP H.264 | 运动画面，硬件 4:2:0，30/60 fps |
+| `video-motion` | RTP H.264 | 运动画面，硬件 4:2:0，目标 30/60/120/240 fps |
 | `video-text` | RTP VP9 4:4:4 | 静止/文字画面，软件低帧率，清晰优先 |
 | `audio-system` | RTP Opus | 被控端系统声音 |
 | `audio-mic` | RTP Opus | 被控端麦克风，默认静音 |
@@ -291,7 +291,7 @@ type Frame struct {
 
 ### 8.2 多显示器
 
-- Agent 枚举显示器：稳定 ID、名称、分辨率、缩放、主屏标记。
+- Agent 枚举显示器：稳定 ID、名称、分辨率、刷新率、缩放、主屏标记。控制端选屏时按该显示器刷新率和原生尺寸恢复默认视频档位。
 - 控制端按显示器切换，同一时刻只传一路画面；切换时重建采集和编码器。
 - “所有屏幕拼接成一张画布”放到后续版本，不作为 Windows 首版门槛。
 

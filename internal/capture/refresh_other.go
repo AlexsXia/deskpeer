@@ -1,0 +1,11 @@
+//go:build !windows
+
+package capture
+
+func displayRefreshRates(count int) []int {
+	rates := make([]int, count)
+	for index := range rates {
+		rates[index] = 60
+	}
+	return rates
+}

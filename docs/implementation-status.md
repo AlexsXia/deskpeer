@@ -97,7 +97,55 @@ clipboard text+PNG verified
 - 文件经过分块、`.part`、SHA-256 和目录边界校验后落盘。
 - 系统声音和麦克风分别走独立 DataChannel。
 
+### 视频档位与刷新率验收（2026-11-28）
+
+本轮新增目标帧率和分辨率档位后，使用新编译的 Windows Agent、控制端探针和真实 ONIE 控制面复测。测试机显示器上报 `2560×1440 @ 240Hz`。
+
+默认档位（探针不发送 `video.settings`）：
+
+```text
+monitor id=0 name="Display 1" size=2560x1440 refresh=240Hz primary=true
+video settings fps=240 width=2560 height=1440 refresh_hz=240
+first screen frame 2560x1440 header=2560x1440 seq=1
+probe result screen_frames=156 screen_bytes=13402040 measured_fps=10.4
+```
+
+显式 `--fps 60 --width 1280 --height 720`：
+
+```text
+requested video fps=60 size=1280x720
+first screen frame 1280x720 header=1280x720 seq=1
+probe result screen_frames=125 screen_bytes=3376500 measured_fps=12.6 last_screen=1280x720
+```
+
+强制 TURN（`--force-turn`）：
+
+```text
+ice local=udp4 relay 23.132.252.108:59236 remote=udp4 relay 23.132.252.108:50837
+first screen frame 1280x720 header=1280x720 seq=1 bytes=24601
+probe result screen_frames=4 screen_bytes=98404 measured_fps=0.3 last_screen=1280x720
+```
+
+Agent 日志同时记录：
+
+```text
+peer state=connected
+selected transport relay=true
+video settings fps=240 width=2560 height=1440 refresh_hz=240
+relay frame size capped width=1280 height=720 requested_width=2560 requested_height=1440
+```
+
+结论：
+
+- 默认档位会选择不超过刷新率的最高选项；本机 240Hz 实测为 240，分辨率默认为原生 2560×1440。
+- 显式 60fps + 1280×720 的控制消息生效，最后收到的画面为 1280×720。
+- TURN 下不再发送 2560×1440 大帧，强制中继首帧即为 1280×720。
+- 240fps 是可配置目标档位，不代表当前 JPEG DataChannel 管线已达到 240fps；2560×1440 P2P 实测约 10.4fps，60fps/720p 约 12.6fps。若要真正达到 240fps，需要后续 H.264/VP9 硬件编码和 RTP 媒体管线。
+- 期间发现 Agent 连续注册两个 `OnConnectionStateChange`，后注册的回调覆盖了中继检测回调，导致 `relayTransport` 永远为 false；已合并为单一回调，并由本次强制 TURN 日志验证。
+
 ## 4. 强制 TURN 验收
+
+> 以下为视频档位改动前的早期记录；新版强制 TURN 首帧已限制为 1280×720，结果见上一节。
 
 通过 `DESKPEER_FORCE_TURN=1` 强制双方 relay-only；本机 DNS 被代理 Fake-IP 污染时使用 `DESKPEER_TURN_IP=23.132.252.108` 做诊断覆盖。
 
@@ -200,7 +248,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 无人值守 | 已实现并实测 | 正确密码接受；错误密码/关闭状态拒绝；真实 ONIE 控制面 |
 | P2P 优先 | 已实现并实测 | `srflx ↔ host` |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
-| 屏幕 | 已实现并实测 | P2P 2560×1440 JPEG；relay 自动 1280×720、低帧率、2 秒上限重传 |
+| 屏幕 | 已实现并实测 | 目标帧率 30/60/120/240，默认跟随被控端刷新率；原生/比例分辨率档位；P2P 2560×1440 约 10.4fps；relay 强制 1280×720、2 秒上限重传 |
 | 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
 | 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
 | Attended 确认 | 状态机已自动 E2E；Windows 弹窗已自动点击 Yes/No | 自动批准下真实 P2P 画面通过；Windows MessageBox 两种返回值通过；默认拒绝、30 秒超时；offer/ICE 在同意前暂存 |
@@ -224,6 +272,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - Windows 服务助手已管理员安装并实测：`DeskPeerService` Running/Automatic/LocalSystem，Agent SessionId=3 与控制台会话一致，Agent 重启和服务停启通过；UAC 安全桌面输入和未登录桌面仍未实现。登录后 HKCU Run 自启已实现但验收时已移除以避免双开。
 - Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
 - H.264/VP9 硬件编码、FFmpeg 解码、Opus RTP、AEC/NS/AGC。
+- 当前 JPEG DataChannel 实机吞吐约 10–13fps（1440p/720p）；30/60/120/240fps 是目标档位而不是已达指标，真正高帧率依赖硬件编码与 RTP 媒体管线。
 - Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
 - Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
 - 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。

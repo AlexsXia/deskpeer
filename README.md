@@ -8,7 +8,7 @@ Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 
 
 - 账号登录、设备注册、设备列表和短期令牌。
 - WebRTC 会话协商，P2P 优先，强制 TURN 时实际选中 `relay ↔ relay`。
-- 2560×1440 屏幕采集与传输；MyGo 会话窗口已构建通过，逐按钮交互回归待补。
+- 2560×1440 屏幕采集与传输，支持 30/60/120/240 目标帧率和原生/比例分辨率档位；MyGo 会话窗口已构建通过，逐按钮交互回归待补。
 - 鼠标移动/点击/滚轮，以及键盘 Unicode 文本、VK 和物理 HID 键码注入均已实测。
 - Windows WASAPI 系统声音回环与麦克风采集，WinMM PCM16 播放。
 - 文本与 PNG 剪贴板双向同步已实测，8 MiB 上限，内容哈希抑制回环。
@@ -22,7 +22,7 @@ Windows 11 已完成核心会话闭环；Windows 10 22H2、macOS 13+ 与 Ubuntu 
 
 ## 当前实现与设计目标
 
-当前屏幕通过独立 DataChannel 发送 JPEG（P2P 默认约 10 fps；检测到 TURN relay 时自动缩放为 1280×720、约 2.5 fps 并降低质量；文件传输期间降到 1 fps），音频通过独立 DataChannel 发送 PCM16。这样可以先完成可验证、无额外 DLL 依赖的 Windows 首版。macOS/Linux 的平台后端代码已补齐；Linux 已交叉构建并执行纯逻辑测试，macOS 的 CGO 后端仍需在 Mac 上编译和真机验收，见平台文档。
+当前屏幕通过独立 DataChannel 发送 JPEG：帧率可选 30/60/120/240，默认由被控端显示器的刷新率决定（240Hz → 240，165Hz → 120，60Hz → 60）；分辨率默认目标显示器原生尺寸，并提供按宽高比生成的 1080p/720p 等档位。检测到 TURN relay 时，发送尺寸会自动限制为 1280×720 并降低质量；文件传输期间降到 1 fps。2026-11-28 的实机 P2P 测试中，2560×1440 约 10.4 fps，60 fps + 1280×720 约 12.6 fps；240 fps 是可选目标档位，不代表当前 JPEG 管线已经达到 240 fps，真正的高帧率仍需要后续 H.264/VP9 硬件编码和 RTP 媒体管线。音频通过独立 DataChannel 发送 PCM16。macOS/Linux 的平台后端代码已补齐；Linux 已交叉构建并执行纯逻辑测试，macOS 的 CGO 后端仍需在 Mac 上编译和真机验收，见平台文档。
 
 后续目标是 H.264/VP9 + Opus RTP、硬件编码、AEC/NS/AGC 和 UAC 安全桌面输入，这些仍是未完成项。Windows 服务助手已完成管理员安装并实测；attended 会话已接入目标端本地确认弹窗，Windows 原生弹窗已自动点击验证，Linux/macOS 仍需人工验收。
 

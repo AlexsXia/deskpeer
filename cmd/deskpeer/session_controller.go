@@ -44,12 +44,15 @@ type controllerSession struct {
 	mu       sync.Mutex
 	closed   bool
 
-	monitors        []protocol.MonitorInfo
-	selectedMonitor int
-	inputReady      bool
-	lastSequence    uint32
-	textKeys        map[uint32]bool
-	heldKeys        map[uint32]bool
+	monitors             []protocol.MonitorInfo
+	selectedMonitor      int
+	resolutionPresets    []protocol.ResolutionPreset
+	videoFPSIndex        int
+	videoResolutionIndex int
+	inputReady           bool
+	lastSequence         uint32
+	textKeys             map[uint32]bool
+	heldKeys             map[uint32]bool
 
 	clipboardOnce sync.Once
 	clipboardMu   sync.Mutex
@@ -151,7 +154,7 @@ func (a *app) startSession() {
 		cs := &controllerSession{
 			app: a, id: protocol.NewID(), localID: localID, targetID: device.ID,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 		}
 		cs.audioSystemOn.Store(true)
 		cs.audioMicOn.Store(false)
@@ -437,6 +440,13 @@ func (cs *controllerSession) handleControl(data []byte) {
 			if !found && len(cs.monitors) > 0 {
 				cs.selectedMonitor = cs.monitors[0].ID
 			}
+			if monitor, ok := cs.selectedMonitorInfo(); ok {
+				cs.applyMonitorDefaults(monitor)
+				cs.sendVideoSettings()
+				if settings, ok := cs.currentVideoSettings(); ok {
+					cs.status = fmt.Sprintf("%d fps · %dx%d", settings.FPS, settings.Width, settings.Height)
+				}
+			}
 		})
 	case protocol.ControlError:
 		cs.app.update(func() {
@@ -507,7 +517,7 @@ func (a *app) sessionView(c *ui.Context) {
 				ui.Text(c, "Screen").FontSize(12)
 				for _, monitor := range cs.monitors {
 					id := monitor.ID
-					label := fmt.Sprintf("%d · %dx%d", monitor.ID+1, monitor.Width, monitor.Height)
+					label := fmt.Sprintf("%d · %dx%d · %d Hz", monitor.ID+1, monitor.Width, monitor.Height, monitor.RefreshRate)
 					if monitor.Primary {
 						label += " · primary"
 					}
@@ -531,6 +541,27 @@ func (a *app) sessionView(c *ui.Context) {
 			ui.Button(c, "Send file…").Disabled(!filesReady).OnClick(cs.chooseAndSendFile)
 			ui.Button(c, "Disconnect").OnClick(a.closeSession)
 		})
+		if cs != nil && len(cs.resolutionPresets) > 0 {
+			ui.Row(c).Padding(12).Gap(10).Children(func() {
+				ui.Text(c, "Frame rate").FontSize(12)
+				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label("Frame rate")
+				if fps.Changed() {
+					cs.status = fmt.Sprintf("Frame rate: %d fps", protocol.VideoFPSOptions[cs.videoFPSIndex])
+					cs.sendVideoSettings()
+				}
+				ui.Text(c, "Resolution").FontSize(12)
+				labels := make([]string, len(cs.resolutionPresets))
+				for index, preset := range cs.resolutionPresets {
+					labels[index] = preset.Name
+				}
+				resolution := ui.Segmented(c, &cs.videoResolutionIndex, labels...).Label("Resolution")
+				if resolution.Changed() {
+					preset := cs.resolutionPresets[cs.videoResolutionIndex]
+					cs.status = fmt.Sprintf("Resolution: %s", preset.Name)
+					cs.sendVideoSettings()
+				}
+			})
+		}
 		if cs != nil && cs.bitmap != nil {
 			imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
 			imageView.HandleInput(func(ev ui.InputEvent) bool {
@@ -549,6 +580,50 @@ func (cs *controllerSession) selectMonitor(id int) {
 	cs.selectedMonitor = id
 	cs.status = fmt.Sprintf("Switching to display %d", id+1)
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: id})
+	if monitor, ok := cs.selectedMonitorInfo(); ok {
+		cs.applyMonitorDefaults(monitor)
+		cs.sendVideoSettings()
+		if settings, ok := cs.currentVideoSettings(); ok {
+			cs.status = fmt.Sprintf("%d fps · %dx%d", settings.FPS, settings.Width, settings.Height)
+		}
+	}
+}
+
+func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) {
+	for _, monitor := range cs.monitors {
+		if monitor.ID == cs.selectedMonitor {
+			return monitor, true
+		}
+	}
+	return protocol.MonitorInfo{}, false
+}
+
+func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) {
+	cs.videoFPSIndex = protocol.FPSIndex(protocol.DefaultFPS(monitor.RefreshRate))
+	if cs.videoFPSIndex < 0 {
+		cs.videoFPSIndex = protocol.FPSIndex(60)
+	}
+	cs.resolutionPresets = protocol.ResolutionPresets(monitor.Width, monitor.Height)
+	cs.videoResolutionIndex = 0
+}
+
+func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, bool) {
+	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) || cs.videoResolutionIndex < 0 || cs.videoResolutionIndex >= len(cs.resolutionPresets) {
+		return protocol.VideoSettings{}, false
+	}
+	preset := cs.resolutionPresets[cs.videoResolutionIndex]
+	return protocol.VideoSettings{FPS: protocol.VideoFPSOptions[cs.videoFPSIndex], Width: preset.Width, Height: preset.Height}, true
+}
+
+func (cs *controllerSession) sendVideoSettings() {
+	if cs == nil || cs.channels.Control == nil {
+		return
+	}
+	settings, ok := cs.currentVideoSettings()
+	if !ok {
+		return
+	}
+	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
 }
 
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
