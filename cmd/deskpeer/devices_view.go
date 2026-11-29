@@ -2,12 +2,10 @@ package main
 
 import (
 	"fmt"
+	"github.com/egoist/mygo/ui"
 	"os"
 	"runtime"
 	"strings"
-
-	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -31,8 +29,8 @@ func (a *app) devicesView(c *ui.Context, p palette) {
 				a.selectNav(navSettings)
 			})
 		}, func() {
-			if a.availableUpdateVersion != "" {
-				updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
+			if a.hasUpdateBadge() {
+				a.updateBadge(c, p)
 			}
 			if a.activeNav == navWorkspace {
 				toolbarIconButton(c, p, refreshSVG, "Refresh", a.refreshDevices)

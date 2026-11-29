@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.0.9
+
+- Switch Windows builds to a checked-in minimal FFmpeg 8.1 shared runtime (6.2 MiB unpacked, 2.4 MiB archive), reducing the installer from about 60.7 MiB to about 12.6 MiB and the full update archive from about 82.7 MiB to about 16.6 MiB.
+- Replace the separate updater window with a right-side update drawer inside DeskPeer, with release notes, signed-build status, download progress/speed/ETA, cancellation, background download, retry, and restart actions.
+- Show an indeterminate download state until the server reports the archive size, and retry a failed download without starting a new version check.
 
 ## 0.0.8
 
@@ -18,7 +22,7 @@
 
 - Move the Windows screen path to H.264 RTP with Media Foundation hardware encoding (`h264_mf`), up to 60 fps, 1-second keyframes, resolution-aware bitrates, and SDP profile levels that match the encoded stream.
 - Keep JPEG/DataChannel as an automatic low-latency fallback, with resolution/transport frame caps, a bounded SCTP queue, 500 ms screen retransmits, and stale-frame dropping.
-- Bundle the pinned FFmpeg 8.1 LGPL-3.0-or-later shared runtime under `ffmpeg/` in the Windows package, so users no longer need a separate FFmpeg installation.
+- Bundle a pinned FFmpeg 8.1 LGPL-2.1-or-later shared runtime under `ffmpeg/` in the Windows package, so users no longer need a separate FFmpeg installation.
 - Retain the displayed YUV frame until the next `UpdateYUV` upload and accept new Y4M dimensions when the encoder restarts, fixing tearing, corruption, and resolution-change decoder failures.
 - Start WebRTC with trickle ICE instead of waiting for full candidate gathering, and buffer early ICE candidates until the remote SDP is ready so first-frame setup is shorter and reliable.
 - Decode only the newest received screen frame off the DataChannel callback, so JPEG decoding cannot block input, audio, or control processing.

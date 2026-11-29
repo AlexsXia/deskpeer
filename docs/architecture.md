@@ -246,7 +246,7 @@ Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集
 
 键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。控制端 H.264 解码器连续失败 3 次后会通过 `video.fallback` 请求 Agent 停止 RTP；请求会持续重试，直到收到 `jpeg-datachannel` 的 `video.status`，避免单条控制消息丢失后停在黑屏。
 
-Windows 安装包会携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-3.0-or-later shared runtime；`cmd/deskpeer-mediaprep` 在构建时准备 `ffmpeg.exe` 和必要 DLL，普通用户不需要另装 FFmpeg。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
+Windows 安装包会携带固定版本、SHA-256 校验的最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
 
 ### 7.1 WebRTC 通道
 
@@ -284,7 +284,7 @@ H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激
 - H.264 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
 - H.264 RTP 接收端使用 30 ms 重排窗口；缺口后丢弃 P 帧和缺失 FU-A start 的残片，直到完整的 SPS/PPS + IDR 访问单元到达，并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
-- Windows 包内的 FFmpeg 使用 LGPL-3.0-or-later shared build，从固定 GitHub autobuild 归档下载并校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
+- Windows 包内的 FFmpeg 使用按需裁剪的 LGPL-2.1-or-later shared build，源码固定在 FFmpeg commit `8524289d26289716f667e3386378a02c69272332`；仓库内归档在构建时校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
 - H.264 专利授权仍需在正式商业分发前评估；个人/小团队自用风险较低，但不能忽略。
 
 如果 Pion/SDP 对 VP9 4:4:4 的协商不稳定，回退方案是 H.264 4:2:0 高码率 + 文本锐化，不阻塞 Windows 首版。
@@ -503,7 +503,7 @@ ONIE 实测资源：
 
 - Go 1.27.3+（仓库固定使用该版本；系统默认 Go 可能更旧）
 - MyGo CLI
-- Windows：MinGW-w64/MSYS2、NSIS（MyGo 打包）；FFmpeg LGPL 运行文件由构建命令自动下载并校验
+- Windows：MinGW-w64/MSYS2、NSIS（MyGo 打包）；仓库内最小 FFmpeg 归档由构建命令校验并解压
 - macOS：Xcode 16+、FFmpeg；无 Mac 真机时只做 CI 编译
 - Ubuntu 24.04：build-essential、FFmpeg、PipeWire、X11/XTest 开发库
 
@@ -512,8 +512,8 @@ ONIE 实测资源：
 ### 12.2 依赖边界
 
 - Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
-- FFmpeg 8.1 LGPL-3.0-or-later shared build：Windows 屏幕采集、Media Foundation H.264 硬件编码和解码；以独立进程运行，运行文件和 LGPL 许可证随安装包分发。
-- `cmd/deskpeer-mediaprep`：固定归档 URL、SHA-256 和源地址，构建时只提取 `ffmpeg.exe`、必要 DLL 与许可证，不要求用户另装 FFmpeg。
+- FFmpeg 8.1 LGPL-2.1-or-later 最小 shared build：仅包含 Windows 屏幕采集、Media Foundation H.264 硬件编码和解码所需组件；以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
+- `cmd/deskpeer-mediaprep`：校验仓库内最小 FFmpeg 归档的 SHA-256，只提取 `ffmpeg.exe`、必要 DLL、许可证与构建说明；常规构建不需要联网或另装 FFmpeg。重新生成方法见 `third_party/ffmpeg/README.md`。
 - libvpx：未来 VP9 文字模式的依赖。
 - libopus：未来 Opus 音频的依赖。
 - `webrtc-audio-processing`：未来 AEC/NS/AGC 的依赖。
@@ -521,11 +521,11 @@ ONIE 实测资源：
 
 ### 12.3 发布
 
-- `mygo.json` 的 `buildCommand` 先运行 `cmd/deskpeer-mediaprep` 准备 `resources/windows-amd64/ffmpeg/`，再把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录；安装器随客户端一起分发托管 Agent 和 FFmpeg LGPL 运行时。
+- `mygo.json` 的 `buildCommand` 先运行 `cmd/deskpeer-mediaprep` 准备 `resources/windows-amd64/ffmpeg/`，再把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录；安装器随客户端一起分发托管 Agent 和最小 FFmpeg LGPL 运行时。
 - Windows：Authenticode 签名；无证书时只出未签名开发包。
 - macOS：Developer ID 签名 + notarization；当前没有 Mac 环境，发布门槛后置。
 - Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。
-- 自动更新使用 MyGo 的签名更新机制；更新包必须签名，禁止明文 HTTP。
+- 自动更新使用 MyGo 的签名更新引擎；客户端以 DeskPeer 原生右侧抽屉展示 release notes、下载状态和重启操作，更新包必须签名，禁止明文 HTTP。
 
 ## 13. 验收
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/unattended"
@@ -111,7 +110,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							tText(c, "About & updates").FontSize(13.5).FontWeight(600).TextColor(p.Text)
 							ui.Text(c, "DeskPeer v"+currentVersion()).FontSize(11.5).TextColor(p.TextMuted)
 						})
-						updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
+						a.updateBadge(c, p)
 					})
 				})
 			})

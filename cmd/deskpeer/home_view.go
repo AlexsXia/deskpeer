@@ -1,11 +1,9 @@
 package main
 
 import (
+	"github.com/egoist/mygo/ui"
 	"os"
 	"runtime"
-
-	"github.com/egoist/mygo/plugins/updater"
-	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -31,7 +29,7 @@ func (a *app) guestView(c *ui.Context, p palette) {
 				a.selectNav(navSettings)
 			})
 		}, func() {
-			updateBadgeButton(c, p, a.availableUpdateVersion, func() { updater.CheckForUpdates() })
+			a.updateBadge(c, p)
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)

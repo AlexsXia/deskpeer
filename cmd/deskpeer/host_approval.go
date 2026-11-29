@@ -56,6 +56,7 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 		a.hostApprovalSubmitting = false
 		a.hostApprovalError = ""
 		a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
+		a.updates.open = false
 		a.showMainWindow()
 		if a.win != nil {
 			a.win.Focus()

@@ -5,7 +5,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,9 +17,8 @@ const (
 )
 
 var (
-	appSetThemeSource         = func(s mygo.ThemeSource) { mygo.Theme.SetSource(s) }
-	appSaveAppearance         = func(mode int) error { return preferences.Set(appearancePreference, mode) }
-	appAvailableUpdateVersion = updater.AvailableVersion
+	appSetThemeSource = func(s mygo.ThemeSource) { mygo.Theme.SetSource(s) }
+	appSaveAppearance = func(mode int) error { return preferences.Set(appearancePreference, mode) }
 )
 
 // palette defines semantic color, elevation, and gradient tokens for DeskPeer's

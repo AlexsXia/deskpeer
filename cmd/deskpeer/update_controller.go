@@ -1,0 +1,290 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+type updatePhase uint8
+
+const (
+	updateIdle updatePhase = iota
+	updateChecking
+	updateAvailable
+	updateDownloading
+	updateInstalling
+	updateReady
+	updateUpToDate
+	updateError
+	updateDisabled
+)
+
+type updateState struct {
+	checkInFlight atomic.Bool
+
+	open      bool
+	phase     updatePhase
+	release   *mygo.Update
+	errorText string
+
+	downloaded int64
+	total      int64
+	speed      float64
+	startedAt  time.Time
+	sampledAt  time.Time
+	lastBytes  int64
+
+	cancel context.CancelFunc
+}
+
+func (a *app) startUpdateChecks() {
+	if a.applyUpdatePreview() {
+		return
+	}
+	go func() {
+		if !mygo.Updater.Enabled() {
+			return
+		}
+		time.Sleep(10 * time.Second)
+		a.checkForUpdates(false)
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			a.checkForUpdates(false)
+		}
+	}()
+}
+
+func (a *app) openUpdateDrawer() {
+	a.updates.open = true
+	switch a.updates.phase {
+	case updateChecking, updateAvailable, updateDownloading, updateInstalling, updateReady, updateError, updateDisabled:
+		return
+	default:
+		a.checkForUpdates(true)
+	}
+}
+
+func (a *app) checkForUpdates(show bool) {
+	if !a.updates.checkInFlight.CompareAndSwap(false, true) {
+		if show {
+			a.update(func() { a.updates.open = true })
+		}
+		return
+	}
+	a.update(func() {
+		if show {
+			a.updates.open = true
+		}
+		a.updates.phase = updateChecking
+		a.updates.errorText = ""
+	})
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		release, err := mygo.Updater.Check(ctx)
+		a.updates.checkInFlight.Store(false)
+		a.update(func() { a.applyUpdateCheck(release, err) })
+	}()
+}
+
+func (a *app) applyUpdateCheck(release *mygo.Update, err error) {
+	switch {
+	case errors.Is(err, mygo.ErrUpdatesDisabled):
+		a.updates.phase = updateDisabled
+		a.updates.release = nil
+		a.updates.errorText = tr("This build cannot update itself.")
+		a.availableUpdateVersion = ""
+	case err != nil:
+		a.updates.phase = updateError
+		a.updates.release = nil
+		a.updates.errorText = err.Error()
+		a.availableUpdateVersion = ""
+	case release == nil:
+		a.updates.phase = updateUpToDate
+		a.updates.release = nil
+		a.updates.errorText = ""
+		a.availableUpdateVersion = ""
+	default:
+		a.updates.phase = updateAvailable
+		a.updates.release = release
+		a.updates.errorText = ""
+		a.availableUpdateVersion = "v" + strings.TrimPrefix(strings.TrimSpace(release.Version), "v")
+	}
+}
+
+func (a *app) updateBadgeState() (string, bool) {
+	switch a.updates.phase {
+	case updateChecking:
+		return tr("Checking for updates…"), false
+	case updateAvailable:
+		if a.availableUpdateVersion != "" {
+			return trf("Update available: %s", a.availableUpdateVersion), true
+		}
+	case updateDownloading:
+		return trf("Downloading update %d%%", int(a.updateProgress()*100)), true
+	case updateInstalling:
+		return tr("Installing update…"), true
+	case updateReady:
+		return tr("Restart to update"), true
+	}
+	if a.availableUpdateVersion != "" {
+		return trf("Update available: %s", a.availableUpdateVersion), true
+	}
+	return tr("Check for updates"), false
+}
+
+func (a *app) updateProgress() float64 {
+	if a.updates.total <= 0 || a.updates.downloaded <= 0 {
+		return 0
+	}
+	value := float64(a.updates.downloaded) / float64(a.updates.total)
+	if value < 0 {
+		return 0
+	}
+	if value > 1 {
+		return 1
+	}
+	return value
+}
+
+func (a *app) downloadUpdate() {
+	if a.updates.release == nil {
+		return
+	}
+	if a.updates.phase != updateAvailable && a.updates.phase != updateError {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	release := a.updates.release
+	a.updates.phase = updateDownloading
+	a.updates.errorText = ""
+	a.updates.downloaded = 0
+	a.updates.total = 0
+	a.updates.speed = 0
+	a.updates.startedAt = time.Now()
+	a.updates.sampledAt = time.Time{}
+	a.updates.lastBytes = 0
+	a.updates.cancel = cancel
+
+	go func() {
+		err := release.Install(ctx, func(downloaded, total int64) {
+			a.update(func() { a.recordUpdateProgress(downloaded, total) })
+		})
+		a.update(func() {
+			a.updates.cancel = nil
+			switch {
+			case errors.Is(err, context.Canceled):
+				a.updates.phase = updateAvailable
+				a.updates.errorText = ""
+				a.updates.downloaded = 0
+				a.updates.total = 0
+				a.updates.speed = 0
+			case err != nil:
+				a.updates.phase = updateError
+				a.updates.errorText = err.Error()
+			default:
+				a.updates.phase = updateReady
+				if a.updates.total > 0 {
+					a.updates.downloaded = a.updates.total
+				}
+			}
+		})
+	}()
+}
+
+func (a *app) recordUpdateProgress(downloaded, total int64) {
+	now := time.Now()
+	if a.updates.startedAt.IsZero() {
+		a.updates.startedAt = now
+	}
+	if a.updates.sampledAt.IsZero() {
+		a.updates.sampledAt = now
+		a.updates.lastBytes = downloaded
+	} else if elapsed := now.Sub(a.updates.sampledAt).Seconds(); elapsed >= 0.25 {
+		rate := float64(downloaded-a.updates.lastBytes) / elapsed
+		if rate < 0 {
+			rate = 0
+		}
+		if a.updates.speed > 0 {
+			a.updates.speed = a.updates.speed*0.7 + rate*0.3
+		} else {
+			a.updates.speed = rate
+		}
+		a.updates.sampledAt = now
+		a.updates.lastBytes = downloaded
+	}
+	a.updates.downloaded = downloaded
+	if total > 0 {
+		a.updates.total = total
+	}
+	if total > 0 && downloaded >= total {
+		a.updates.phase = updateInstalling
+	}
+}
+
+func (a *app) retryUpdate() {
+	if a.updates.release != nil {
+		a.downloadUpdate()
+		return
+	}
+	a.checkForUpdates(true)
+}
+
+func (a *app) cancelUpdateDownload() {
+	if a.updates.cancel != nil {
+		a.updates.cancel()
+		a.updates.cancel = nil
+	}
+	a.updates.phase = updateAvailable
+	a.updates.errorText = ""
+	a.updates.downloaded = 0
+	a.updates.total = 0
+	a.updates.speed = 0
+}
+
+func (a *app) restartForUpdate() {
+	if a.updates.phase != updateReady {
+		return
+	}
+	mygo.App.Relaunch()
+}
+
+func (a *app) applyUpdatePreview() bool {
+	if !mygo.IsDev() {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_UPDATE_PREVIEW")))
+	if mode == "" {
+		return false
+	}
+	const notes = "- 安装包缩小到 12.6 MB，下载和更新更快。\n- H.264 连接更稳，改善丢包恢复和控制端解码。\n- 文件剪贴板支持双向复制粘贴与传输回执。"
+	release := &mygo.Update{Version: "0.0.9", Notes: notes}
+	a.update(func() {
+		a.updates.release = release
+		a.availableUpdateVersion = "v0.0.9"
+		a.updates.open = true
+		switch mode {
+		case "available":
+			a.updates.phase = updateAvailable
+		case "downloading":
+			a.updates.phase = updateDownloading
+			a.updates.downloaded = 11_200_000
+			a.updates.total = 16_600_000
+			a.updates.speed = 1.8 * 1024 * 1024
+		case "ready":
+			a.updates.phase = updateReady
+			a.updates.downloaded = 16_600_000
+			a.updates.total = 16_600_000
+		default:
+			a.updates.phase = updateAvailable
+		}
+	})
+	return true
+}

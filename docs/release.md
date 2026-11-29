@@ -1,6 +1,6 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`、`0.0.8`。
+DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`、`0.0.8`、`0.0.9`。
 
 ## 签名密钥
 
@@ -33,8 +33,8 @@ GitHub 自动附加的 Source code 压缩包无法关闭。Release 页面必须�
 
 ## 发布步骤
 
-1. 修改 `mygo.json` 的 `version`，例如从 `0.0.7` 改为 `0.0.8`。
-2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.8`；该段会显示在应用内更新窗口。
+1. 修改 `mygo.json` 的 `version`，例如从 `0.0.8` 改为 `0.0.9`。
+2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.9`；该段会显示在 DeskPeer 右侧更新抽屉。
 3. 运行测试：
 
 ```powershell
@@ -50,7 +50,7 @@ go tool mygo build -upload
 Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY
 ```
 
-`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`：`cmd/deskpeer-mediaprep` 下载、校验并解压固定版本的 FFmpeg LGPL-3.0-or-later shared build 到 `resources/windows-amd64/ffmpeg/`，随后构建 `deskpeer-agent.exe`。安装器会同时包含托管 Agent 和 `ffmpeg/` 运行时，普通用户不需要另装 FFmpeg。首次构建需要下载约 78 MiB 的归档（缓存在 `.cache/ffmpeg/`），解压后约 168 MiB。构建完成后可检查 `build/windows-amd64/ffmpeg/ffmpeg.exe` 和 `LICENSE.txt` 是否存在，再上传安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
+`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`：`cmd/deskpeer-mediaprep` 校验仓库内 `third_party/ffmpeg/deskpeer-ffmpeg-8.1.4-win64-lgpl-shared-minimal.zip` 的 SHA-256，并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime 到 `resources/windows-amd64/ffmpeg/`，随后构建 `deskpeer-agent.exe`。归档约 2.4 MiB，运行时解压后约 6.2 MiB，常规构建不需要联网。媒体包只保留 `gdigrab`、`h264_mf`、H.264 解码、`scale`/`format`、raw H.264 和 Y4M 管道；重新生成方法见 `third_party/ffmpeg/README.md`。构建完成后可检查 `build/windows-amd64/ffmpeg/ffmpeg.exe`、`LICENSE.txt` 和 `BUILD.txt`，再上传安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
 
 5. 在 draft release 的说明顶部加入下载入口，例如：
 
@@ -69,7 +69,7 @@ macOS/Linux 客户端尚未正式发布。
 6. 检查 draft release 的资产，只保留安装器、完整更新归档、更新清单、`SHA256SUMS` 和 `install.ps1`。不要上传 Agent ZIP、Server ZIP 或重复的 `CHECKSUMS` 文件。然后发布为 latest：
 
 ```powershell
-gh release edit v0.0.8 --draft=false --latest
+gh release edit v0.0.9 --draft=false --latest
 ```
 
 发布后，旧版客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。
@@ -77,13 +77,14 @@ gh release edit v0.0.8 --draft=false --latest
 服务端需要发布时，单独创建服务端 Release，避免覆盖桌面客户端的 latest：
 
 ```powershell
-gh release create server-v0.0.8 dist/deskpeer-server-0.0.8-linux-amd64.zip --title "DeskPeer Server 0.0.8" --notes "Linux control plane package" --latest=false
+gh release create server-v0.0.9 dist/deskpeer-server-0.0.9-linux-amd64.zip --title "DeskPeer Server 0.0.9" --notes "Linux control plane package" --latest=false
 ```
 
 ## 本地验收
 
-- 关于/登录页显示当前版本，`Check for updates` 能打开更新窗口。
+- 关于/登录页显示当前版本，`Check for updates` 能打开右侧更新抽屉。
 - 已发布最新版时显示 up to date。
 - 发布一个补丁版本后，旧版能显示 release notes、下载并安装。
 - 签名错误或文件被篡改时必须拒绝安装。
 - `gh release view <tag> --json assets` 中只存在一个面向用户的平台安装器；其余资产为自动更新文件、`SHA256SUMS`、`install.ps1` 或 GitHub 源码附件。
+- 新构建的 Windows 安装器应约为 12–15 MiB；若回到约 60 MiB，检查 `resources/windows-amd64/ffmpeg` 是否被完整 FFmpeg 覆盖，并确认 `ffmpeg -encoders` 仍包含 `h264_mf` 和 `wrapped_avframe`。

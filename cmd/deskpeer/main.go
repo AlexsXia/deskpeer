@@ -12,8 +12,6 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/updater"
-	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -97,11 +95,11 @@ type app struct {
 	win                    *mygo.Window
 	session                *controllerSession
 	sessionWin             *mygo.Window
+	updates                updateState
 	availableUpdateVersion string
 }
 
 func main() {
-	mygo.Use(updaternative.Plugin)
 	mygo.App.SetLanguages("en", "zh-Hans")
 
 	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
@@ -146,13 +144,7 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(app.handleWindowClose)
-		app.availableUpdateVersion = strings.TrimSpace(appAvailableUpdateVersion())
-		updater.OnChange(func() {
-			next := strings.TrimSpace(appAvailableUpdateVersion())
-			app.update(func() {
-				app.availableUpdateVersion = next
-			})
-		})
+		app.startUpdateChecks()
 		go app.watchGuestShare()
 		go app.watchHostSession()
 		go app.watchHostApproval()
@@ -181,6 +173,7 @@ func (a *app) view(c *ui.Context) {
 			a.devicesView(c, p)
 		}
 		a.hostApprovalModal(c, p)
+		a.updateDrawerView(c, p)
 	})
 }
 

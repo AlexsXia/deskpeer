@@ -18,16 +18,16 @@ import (
 )
 
 const (
-	defaultArchiveURL    = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-28-13-45/ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-shared-8.1.zip"
-	defaultArchiveSHA256 = "2e38ba854a985c50a7aa75ddff5a7390fb5eadb541854a5e70636eccfdbfdcd3"
-	defaultArchiveName   = "ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-shared-8.1.zip"
+	defaultArchiveName   = "deskpeer-ffmpeg-8.1.4-win64-lgpl-shared-minimal.zip"
+	defaultArchivePath   = "third_party/ffmpeg/" + defaultArchiveName
+	defaultArchiveSHA256 = "4ef49dd0835b228794bb892a58c35302e940a35e2cbff1549cd00c3e8453d91d"
 	markerName           = ".deskpeer-media"
 )
 
 func main() {
 	dest := flag.String("dest", filepath.Join("resources", "windows-amd64", "ffmpeg"), "directory that receives ffmpeg.exe and its DLLs")
-	archive := flag.String("archive", "", "use an existing FFmpeg shared-build archive")
-	archiveURL := flag.String("url", defaultArchiveURL, "FFmpeg shared-build archive URL")
+	archive := flag.String("archive", "", "use an existing FFmpeg runtime archive instead of the bundled archive")
+	archiveURL := flag.String("url", "", "optional FFmpeg archive URL when the bundled archive is unavailable")
 	expected := flag.String("sha256", defaultArchiveSHA256, "SHA-256 of the FFmpeg archive")
 	flag.Parse()
 	if err := prepare(context.Background(), *dest, *archive, *archiveURL, *expected); err != nil {
@@ -41,14 +41,23 @@ func prepare(ctx context.Context, dest, archive, archiveURL, expected string) er
 		return fmt.Errorf("FFmpeg SHA-256 is invalid")
 	}
 	if archive == "" {
-		cacheDir := filepath.Join(".cache", "ffmpeg")
-		if err := os.MkdirAll(cacheDir, 0o755); err != nil {
-			return fmt.Errorf("create FFmpeg cache: %w", err)
-		}
-		archive = filepath.Join(cacheDir, defaultArchiveName)
-		if sum, err := fileSHA256(archive); err != nil || sum != expected {
-			if err := download(ctx, archiveURL, archive); err != nil {
-				return err
+		archive = filepath.FromSlash(defaultArchivePath)
+		if _, err := os.Stat(archive); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("inspect bundled FFmpeg archive: %w", err)
+			}
+			if strings.TrimSpace(archiveURL) == "" {
+				return fmt.Errorf("bundled FFmpeg archive missing: %s", archive)
+			}
+			cacheDir := filepath.Join(".cache", "ffmpeg")
+			if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+				return fmt.Errorf("create FFmpeg cache: %w", err)
+			}
+			archive = filepath.Join(cacheDir, defaultArchiveName)
+			if sum, err := fileSHA256(archive); err != nil || sum != expected {
+				if err := download(ctx, archiveURL, archive); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -84,7 +93,7 @@ func prepare(ctx context.Context, dest, archive, archiveURL, expected string) er
 	if err := os.WriteFile(filepath.Join(temp, markerName), []byte(expected+"\n"), 0o644); err != nil {
 		return fmt.Errorf("write FFmpeg marker: %w", err)
 	}
-	source := fmt.Sprintf("FFmpeg LGPL shared build\nArchive: %s\nSHA-256: %s\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/8524289d26\nBuild scripts: https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-11-28-13-45\nLicense: LGPL-3.0-or-later; see LICENSE.txt\n", archiveURL, expected)
+	source := fmt.Sprintf("DeskPeer minimal FFmpeg runtime\nArchive: %s\nSHA-256: %s\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/8524289d26289716f667e3386378a02c69272332\nBuild profile: third_party/ffmpeg/README.md\nLicense: LGPL-2.1-or-later; see LICENSE.txt\nlibwinpthread license: libwinpthread-COPYING.txt\n", archive, expected)
 	if err := os.WriteFile(filepath.Join(temp, "SOURCE.txt"), []byte(source), 0o644); err != nil {
 		return fmt.Errorf("write FFmpeg source notice: %w", err)
 	}
@@ -194,11 +203,16 @@ func extractFFmpeg(archivePath, destination string) error {
 				return err
 			}
 			dlls++
-		case strings.EqualFold(name, prefix+"LICENSE.txt"):
-			if err := copyZipEntry(entry, filepath.Join(destination, "LICENSE.txt"), 0o644); err != nil {
+		case strings.EqualFold(name, prefix+"LICENSE.txt"),
+			strings.EqualFold(name, prefix+"FFMPEG-LICENSE.md"),
+			strings.EqualFold(name, prefix+"libwinpthread-COPYING.txt"),
+			strings.EqualFold(name, prefix+"BUILD.txt"):
+			if err := copyZipEntry(entry, filepath.Join(destination, base), 0o644); err != nil {
 				return err
 			}
-			license = true
+			if strings.EqualFold(base, "LICENSE.txt") {
+				license = true
+			}
 		}
 	}
 	if dlls == 0 {

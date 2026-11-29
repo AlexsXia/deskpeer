@@ -233,9 +233,8 @@ func toolbarIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onC
 	return btn
 }
 
-func updateBadgeButton(c *ui.Context, p palette, availableVersion string, onClick func()) ui.Element {
-	hasUpdate := availableVersion != ""
-	label := tr("Check for updates")
+func updateBadgeButton(c *ui.Context, p palette, label string, highlight bool, onClick func()) ui.Element {
+	hasUpdate := highlight
 	btn := ui.ButtonBase(c).
 		Label(label).
 		Height(26).
@@ -246,7 +245,7 @@ func updateBadgeButton(c *ui.Context, p palette, availableVersion string, onClic
 		Shrink(0)
 
 	if hasUpdate {
-		btn.Tooltip(trf("Update available: %s", availableVersion))
+		btn.Tooltip(label)
 		bg := p.WarningSoft
 		if btn.Hovered() || btn.Pressed() {
 			bg = p.WarningHover

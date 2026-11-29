@@ -212,6 +212,16 @@ production decoder args over stdin: exit 0（仅提示 probesize 太小无法估
 - 新增纯逻辑测试覆盖 RTP 乱序/序号回绕、H.264 关键帧门控、Y4M 尺寸上限、RTCP 码率缩放和受限 stderr 缓冲；ICE trickle/候选缓冲的构建路径已通过。
 - **未完成**：两台真实 Windows 设备之间的 P2P/TURN 1080p60 首帧时间、持续帧率、文字清晰度、输入延迟、丢包恢复和长时间稳定性。
 
+### 最小 FFmpeg 运行时验证（2026-11-29）
+
+- 使用与之前相同的 FFmpeg 8.1 源码提交 `8524289d26289716f667e3386378a02c69272332` 重新构建按需裁剪的 LGPL-2.1-or-later shared runtime。
+- 运行时包含 `ffmpeg.exe`、`avcodec`、`avfilter`、`avformat`、`avutil`、`avdevice`、`swscale`、`swresample` 和 `libwinpthread`，共 9 个文件、6,538,942 字节（6.24 MiB）；压缩归档 2,458,266 字节（2.34 MiB）。
+- 只启用 `gdigrab`、`h264_mf`、H.264 decoder/parser、raw H.264、`yuv4mpegpipe`/`wrapped_avframe`、`scale`/`format`、`h264_mp4toannexb`、pipe 和 file protocol。
+- 真实 Windows 链路 `gdigrab -> h264_mf -> pipe -> H.264 decoder -> yuv4mpegpipe` 编解码通过；最小运行时和完整 FFmpeg 对同一 H.264 采集输出的 Y4M SHA-256 均为 `7275ab790e769c130ef5f616fa81800c4858090156da3d0887a9f42c3f483cdc`。
+- 使用该媒体包完成一次测试构建：安装器 13,194,180 字节（12.58 MiB），完整更新归档 17,419,334 字节（16.61 MiB）；同一代码的完整 FFmpeg 安装器为 60.70 MiB、更新归档为 82.73 MiB。
+- 该测试构建仍使用 `0.0.8` 作为版本号，仅用于体积与功能验证，未上传或覆盖现有 Release；已发布的 0.0.8 安装器仍包含完整 FFmpeg。
+- **未完成**：双机会话必须确认日志或 `video.status.transport` 为 `video-h264`，不能只凭画面出现判断；真实双机 1080p60 的帧率、延迟、丢包恢复和长时间稳定性仍待复测。
+
 ## 4. 强制 TURN 验收
 
 > 以下为视频档位改动前的早期记录；新版强制 TURN 首帧已限制为 1280×720，结果见上一节。
@@ -344,7 +354,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 断线重连 | 已实现并实测 | Agent EOF 后自动重连、刷新/重新登录；控制面重启不会结束已建立媒体 |
 | 登录自启 | Windows HKCU Run 已实测；Linux systemd unit 和 macOS LaunchAgent 内容/交叉构建通过，真实登录待真机 | `deskpeer-agent autostart install`；Windows 写 HKCU Run，Linux 写 systemd user unit，macOS 写 LaunchAgent |
 | Windows 服务助手 | 已管理员安装并实测 | `DeskPeerService` Automatic/LocalSystem；Agent SessionId=3 与控制台一致；杀进程自动重启；停启服务通过 |
-| 应用内更新 | 已实现并实测 | `0.0.1` 检测到 `0.0.2`，显示 release notes，Install Update 下载/安装/重启后显示 Version 0.0.2；再次检查显示 up to date；安装二进制 SHA-256 与发布构建一致；Ed25519 归档与 delta 签名本地验证通过 |
+| 应用内更新 | 签名更新引擎已实测；新更新抽屉待下一版安装包复测 | MyGo 签名更新引擎 + DeskPeer 原生右侧抽屉；后台检查、版本徽标、release notes、签名状态、下载进度/速度/剩余时间、取消下载、后台继续和重启安装；保留 Ed25519 归档校验 |
 
 ## 8. 尚未完成
 
@@ -369,17 +379,17 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.8`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.8`。
-- Windows 安装器：`deskpeer-setup-0.0.8-amd64.exe`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.9`。
+- 初始版本：`0.0.1`；当前版本：`0.0.9`。
+- Windows 安装器：`deskpeer-setup-0.0.9-amd64.exe`。
 - 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
 - `updates.deltas` 为 `0`，本版不发布 delta；旧客户端直接下载完整签名归档。
 - 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
-- 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
+- 应用内更新：MyGo 签名更新引擎 + GitHub Releases + DeskPeer 原生右侧抽屉；后台检查、release notes、下载/安装/重启和签名校验。
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
 - 后续发布流程见 [发布与在线更新](release.md)。
-- 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
+- 2026-11-29（旧版原生更新窗口的历史验收）：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
 - 2026-11-29：`0.0.4` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端 `SHA256SUMS` 与本地构建一致，更新清单无 delta 且包含签名。`0.0.3` 到 `0.0.4` 的应用内安装升级尚未执行。
 - 2026-11-29：`0.0.5` 已上传 5 个发布资产并发布为 latest；安装器、`update-windows-amd64.json`、`SHA256SUMS` 的公开下载均返回 HTTP 200，远端摘要与本地构建一致，更新清单无 delta 且包含签名。`0.0.4` 到 `0.0.5` 的应用内安装升级尚未执行。
 - 2026-11-29：ONIE 已替换为支持 `role` 字段和匿名分享路由的新控制面，旧二进制备份在 `/usr/local/bin/deskpeer-server.prev`；`/healthz` 正常，`/api/v1/share/register` 路由已存在。
