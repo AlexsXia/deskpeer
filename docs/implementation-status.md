@@ -215,11 +215,13 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 当前产物：
 
 - `build/windows-amd64/DeskPeer.exe`
-- `build/windows-amd64/deskpeer-setup-0.0.1-amd64.exe`
-- `build/windows-amd64/deskpeer-0.0.1-windows-amd64.tar.gz`（签名更新归档）
+- `build/windows-amd64/deskpeer-setup-0.0.2-amd64.exe`
+- `build/windows-amd64/deskpeer-0.0.2-windows-amd64.tar.gz`（签名更新归档）
+- `build/windows-amd64/deskpeer-0.0.1-to-0.0.2-windows-amd64.delta`（签名差分更新）
 - `build/windows-amd64/update-windows-amd64.json`（Ed25519 签名清单）
-- `dist/deskpeer-agent-0.0.1-windows-amd64.zip`（Agent/服务/探针/示例）
-- `dist/deskpeer-server-0.0.1-linux-amd64.zip`（控制面与 ONIE 文件）
+- `build/SHA256SUMS`（Windows 发布资产校验和）
+- `dist/deskpeer-agent-0.0.2-windows-amd64.zip`（Agent/服务/探针/示例）
+- `dist/deskpeer-server-0.0.2-linux-amd64.zip`（控制面与 ONIE 文件）
 - `dist/deskpeer-agent-windows-amd64.exe`
 - `dist/deskpeer-agent-linux-amd64`
 - `dist/deskpeer-agent-darwin-amd64`
@@ -262,7 +264,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 断线重连 | 已实现并实测 | Agent EOF 后自动重连、刷新/重新登录；控制面重启不会结束已建立媒体 |
 | 登录自启 | Windows HKCU Run 已实测；Linux systemd unit 和 macOS LaunchAgent 内容/交叉构建通过，真实登录待真机 | `deskpeer-agent autostart install`；Windows 写 HKCU Run，Linux 写 systemd user unit，macOS 写 LaunchAgent |
 | Windows 服务助手 | 已管理员安装并实测 | `DeskPeerService` Automatic/LocalSystem；Agent SessionId=3 与控制台一致；杀进程自动重启；停启服务通过 |
-| 应用内更新 | 已实现并实测 | v0.0.1 已发布；安装后点击 Check for updates，原生 Software Update 返回 up to date；`updater.json` 写入 lastCheck；Ed25519 清单签名本地校验通过 |
+| 应用内更新 | 已实现并实测 | `0.0.1` 检测到 `0.0.2`，显示 release notes，Install Update 下载/安装/重启后显示 Version 0.0.2；再次检查显示 up to date；安装二进制 SHA-256 与发布构建一致；Ed25519 归档与 delta 签名本地验证通过 |
 
 ## 8. 尚未完成
 
@@ -286,13 +288,15 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.1`（已发布，latest）
-- 初始版本：`0.0.1`；下一版按补丁号递增为 `0.0.2`、`0.0.3`。
-- Windows 安装器：`deskpeer-setup-0.0.1-amd64.exe`。
-- Agent 包：`deskpeer-agent-0.0.1-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
-- 控制面包：`deskpeer-server-0.0.1-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.2`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.2`；下一版按补丁号递增为 `0.0.3`。
+- Windows 安装器：`deskpeer-setup-0.0.2-amd64.exe`。
+- Agent 包：`deskpeer-agent-0.0.2-windows-amd64.zip`，含 Agent、服务、探针和配置示例。
+- 控制面包：`deskpeer-server-0.0.2-linux-amd64.zip`，含 Linux 服务和 ONIE 文件。
+- 更新资产：完整归档、`0.0.1` 到 `0.0.2` 的 delta、`update-windows-amd64.json`、`SHA256SUMS` 和 `deskpeer-0.0.2-CHECKSUMS.txt`。
 - 应用内更新：MyGo 原生 Updater + GitHub Releases；后台检查、release notes、下载/安装/重启和自动更新偏好。
-- 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
+- 更新归档和 delta 的 Ed25519 签名已用内置公钥本地验证为 `VALID`。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
 - 后续发布流程见 [发布与在线更新](release.md)。
-- 2026-11-28 使用发布页安装器静默安装 0.0.1；客户端显示 Version 0.0.1，Check for updates 打开原生 Software Update 并显示 You are up to date. / DeskPeer 0.0.1 is currently the newest version available.
+- 2026-11-29：已安装的 `0.0.1` 点击 Check for updates，原生 Software Update 显示 `DeskPeer 0.0.2 is now available—you have 0.0.1` 及四条 release notes；点击 Install Update 后完成下载/安装/重启，版本显示 `Version 0.0.2`，安装文件 SHA-256 与本机构建一致；再次检查显示 `You’re up to date!`。
+- 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
