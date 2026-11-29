@@ -428,7 +428,7 @@ func ensureControllerDevice(ctx context.Context, c *client.Client, path string) 
 			return device.ID, nil
 		}
 	}
-	device, err := c.CreateDevice(ctx, "DeskPeer Probe", runtime.GOOS, publicKey)
+	device, err := c.CreateDevice(ctx, "DeskPeer Probe", runtime.GOOS, publicKey, "controller")
 	if err != nil {
 		return "", err
 	}

@@ -16,12 +16,14 @@ import (
 )
 
 type Client struct {
-	baseURL string
-	http    *http.Client
+	baseURL   string
+	http      *http.Client
+	refreshMu sync.Mutex
 
 	mu           sync.RWMutex
 	accessToken  string
 	refreshToken string
+	guestSignal  bool
 }
 
 type User struct {
@@ -36,6 +38,7 @@ type Device struct {
 	Name       string `json:"name"`
 	Platform   string `json:"platform"`
 	PublicKey  string `json:"public_key,omitempty"`
+	Role       string `json:"role"`
 	CreatedAt  string `json:"created_at"`
 	LastSeenAt string `json:"last_seen_at,omitempty"`
 }
@@ -99,6 +102,18 @@ func (c *Client) SetTokens(access, refresh string) {
 	c.mu.Unlock()
 }
 
+func (c *Client) SetGuestSignal(guest bool) {
+	c.mu.Lock()
+	c.guestSignal = guest
+	c.mu.Unlock()
+}
+
+func (c *Client) GuestSignal() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.guestSignal
+}
+
 func (c *Client) Login(ctx context.Context, email, password string) (User, error) {
 	var response struct {
 		AccessToken  string `json:"access_token"`
@@ -111,11 +126,31 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 	if err != nil {
 		return User{}, err
 	}
+	c.SetGuestSignal(false)
 	c.SetTokens(response.AccessToken, response.RefreshToken)
 	return response.User, nil
 }
 
+func (c *Client) Register(ctx context.Context, email, password string) (User, error) {
+	var response struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		User         User   `json:"user"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email": email, "password": password,
+	}, &response)
+	if err != nil {
+		return User{}, err
+	}
+	c.SetGuestSignal(false)
+	c.SetTokens(response.AccessToken, response.RefreshToken)
+	return response.User, nil
+}
 func (c *Client) Refresh(ctx context.Context) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
 	_, refresh := c.Tokens()
 	if refresh == "" {
 		return errors.New("no refresh token")
@@ -130,6 +165,7 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}, &response); err != nil {
 		return err
 	}
+	c.SetGuestSignal(false)
 	c.SetTokens(response.AccessToken, response.RefreshToken)
 	return nil
 }
@@ -143,6 +179,7 @@ func (c *Client) Logout(ctx context.Context) error {
 		"refresh_token": refresh,
 	}, nil)
 	c.SetTokens("", "")
+	c.SetGuestSignal(false)
 	return err
 }
 
@@ -160,18 +197,56 @@ func (c *Client) ListDevices(ctx context.Context) ([]Device, error) {
 	return response.Devices, err
 }
 
-func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey string) (Device, error) {
+func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey, role string) (Device, error) {
 	var device Device
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/devices", c.AccessToken(), map[string]string{
-		"name": name, "platform": platform, "public_key": publicKey,
+		"name": name, "platform": platform, "public_key": publicKey, "role": role,
 	}, &device)
 	return device, err
 }
 
 func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {
+	path := "/api/v1/ice"
+	if c.GuestSignal() {
+		path = "/api/v1/guest/ice"
+	}
 	var creds ICECredentials
-	err := c.doJSON(ctx, http.MethodGet, "/api/v1/ice", c.AccessToken(), nil, &creds)
+	err := c.doJSON(ctx, http.MethodGet, path, c.AccessToken(), nil, &creds)
 	return creds, err
+}
+
+type GuestCode struct {
+	Code      string `json:"code"`
+	ExpiresAt int64  `json:"expires_at"`
+	Target    Device `json:"target"`
+}
+
+type GuestJoin struct {
+	DeviceID  string `json:"device_id"`
+	Token     string `json:"token"`
+	ExpiresAt int64  `json:"expires_at"`
+	Target    Device `json:"target"`
+}
+
+func (c *Client) CreateGuestCode(ctx context.Context, deviceID string) (GuestCode, error) {
+	var result GuestCode
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/guest/codes", c.AccessToken(), map[string]string{
+		"device_id": deviceID,
+	}, &result)
+	return result, err
+}
+
+func (c *Client) JoinGuest(ctx context.Context, code string) (GuestJoin, error) {
+	var result GuestJoin
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/guest/join", "", map[string]string{
+		"code": code,
+	}, &result)
+	if err != nil {
+		return GuestJoin{}, err
+	}
+	c.SetTokens(result.Token, "")
+	c.SetGuestSignal(true)
+	return result, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path, token string, body any, out any) error {
@@ -289,6 +364,9 @@ func (c *Client) signalURL() (string, error) {
 		return "", fmt.Errorf("unsupported scheme %q", u.Scheme)
 	}
 	u.Path = "/ws"
+	if c.GuestSignal() {
+		u.Path = "/ws/guest"
+	}
 	u.RawQuery = ""
 	return u.String(), nil
 }

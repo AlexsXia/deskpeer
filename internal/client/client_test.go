@@ -67,6 +67,93 @@ func TestLoginMeICEAndTokens(t *testing.T) {
 	}
 }
 
+func TestRegisterSetsTokens(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/auth/register" {
+			t.Fatalf("%s %s", r.Method, r.URL.Path)
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["email"] != "new@example.com" || body["password"] != "a-strong-password" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "access-new", "refresh_token": "refresh-new",
+			"user": map[string]string{"id": "u2", "email": "new@example.com", "role": "user"},
+		})
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	user, err := c.Register(context.Background(), "new@example.com", "a-strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, refresh := c.Tokens()
+	if user.ID != "u2" || access != "access-new" || refresh != "refresh-new" {
+		t.Fatalf("user=%#v tokens=%q %q", user, access, refresh)
+	}
+}
+func TestGuestJoinAndGuestEndpoints(t *testing.T) {
+	var joinSeen, iceSeen bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/guest/join", func(w http.ResponseWriter, r *http.Request) {
+		joinSeen = true
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Fatalf("guest join sent authorization: %q", auth)
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["code"] != "123 456 789" {
+			t.Fatalf("guest code = %q", body["code"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_id": "guest-1", "token": "guest-token", "expires_at": 1800000000,
+			"target": map[string]string{"id": "target-1", "name": "Office PC", "platform": "windows", "role": "target"},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/guest/ice", func(w http.ResponseWriter, r *http.Request) {
+		iceSeen = true
+		if got := r.Header.Get("Authorization"); got != "Bearer guest-token" {
+			t.Fatalf("guest ICE authorization = %q", got)
+		}
+		_ = json.NewEncoder(w).Encode(ICECredentials{URLs: []string{"turn:turn.example:3478"}, Username: "guest", Credential: "secret"})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	c := New(ts.URL)
+	joined, err := c.JoinGuest(context.Background(), "123 456 789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !joinSeen || joined.DeviceID != "guest-1" || joined.Target.ID != "target-1" {
+		t.Fatalf("join=%#v seen=%v", joined, joinSeen)
+	}
+	if c.AccessToken() != "guest-token" || !c.GuestSignal() {
+		t.Fatalf("guest token=%q guest=%v", c.AccessToken(), c.GuestSignal())
+	}
+	if _, refresh := c.Tokens(); refresh != "" {
+		t.Fatalf("guest refresh token = %q", refresh)
+	}
+	if _, err := c.ICE(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !iceSeen {
+		t.Fatal("guest ICE endpoint was not used")
+	}
+	wsURL, err := c.signalURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/guest"; wsURL != want {
+		t.Fatalf("guest signal URL = %q, want %q", wsURL, want)
+	}
+}
 func TestLoginHTTPError(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

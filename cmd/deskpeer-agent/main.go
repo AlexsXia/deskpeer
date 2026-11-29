@@ -159,6 +159,13 @@ func run() error {
 		return fmt.Errorf("login: %w", err)
 	}
 	logger.Info("signed in", "user", user.Email)
+	ensureAuth := func(ctx context.Context) error {
+		if err := c.Refresh(ctx); err == nil {
+			return nil
+		}
+		_, err := c.Login(ctx, email, password)
+		return err
+	}
 
 	id, err := identity.LoadOrCreate(identityPath())
 	if err != nil {
@@ -176,21 +183,23 @@ func run() error {
 	}
 	logger.Info("device ready", "device_id", deviceID, "name", deviceName())
 
+	guestCtx, guestCancel := context.WithCancel(context.Background())
+	defer guestCancel()
+	go a.runGuestCodeLoop(guestCtx, deviceID, ensureAuth)
+
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
 	backoff := time.Second
 	for {
 		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 20*time.Second)
-		if err := c.Refresh(refreshCtx); err != nil {
-			if _, err := c.Login(refreshCtx, email, password); err != nil {
-				refreshCancel()
-				logger.Warn("token refresh failed", "err", err)
-				time.Sleep(backoff)
-				if backoff < 30*time.Second {
-					backoff *= 2
-				}
-				continue
+		if err := ensureAuth(refreshCtx); err != nil {
+			refreshCancel()
+			logger.Warn("token refresh failed", "err", err)
+			time.Sleep(backoff)
+			if backoff < 30*time.Second {
+				backoff *= 2
 			}
+			continue
 		}
 		refreshCancel()
 		ws, err := c.DialSignal(wsCtx)
@@ -343,7 +352,7 @@ func (a *agent) ensureDevice(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	device, err := a.client.CreateDevice(ctx, deviceName(), runtime.GOOS, publicKey)
+	device, err := a.client.CreateDevice(ctx, deviceName(), runtime.GOOS, publicKey, "target")
 	if err != nil {
 		return "", fmt.Errorf("create device: %w", err)
 	}
