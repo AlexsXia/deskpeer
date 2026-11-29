@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/client"
-	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
@@ -37,7 +36,7 @@ func runShareOnly(baseURL string) error {
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
 		gate: unattended.NewGate(), statePath: unattendedPath(),
 		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
-		prompter: consent.New(), pending: make(map[string]*pendingApproval),
+		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 	}
 
 	var registration client.ShareRegistration

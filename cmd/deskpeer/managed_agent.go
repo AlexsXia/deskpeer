@@ -141,6 +141,8 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 		"DESKPEER_LOG_FILE=" + managedAgentLogPath(),
 		"DESKPEER_HOST_SESSION_PATH=" + hostsession.StatePath(),
 		"DESKPEER_HOST_SESSION_COMMAND_PATH=" + hostsession.CommandPath(),
+		"DESKPEER_HOST_APPROVAL_PATH=" + hostsession.ApprovalStatePath(),
+		"DESKPEER_HOST_APPROVAL_COMMAND_PATH=" + hostsession.ApprovalCommandPath(),
 		"DESKPEER_DEVICE_NAME=" + managedTargetDeviceName(),
 		"DESKPEER_PARENT_PID=" + strconv.Itoa(os.Getpid()),
 	}
@@ -232,6 +234,8 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd) {
 	}
 	if current && !a.quitting {
 		_ = hostsession.ClearState(hostsession.StatePath())
+		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
+		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 		a.update(func() {
 			a.clearHostSessionUI()
 		})
@@ -247,6 +251,8 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd) {
 
 func (a *app) stopManagedAgent() {
 	_ = hostsession.ClearState(hostsession.StatePath())
+	_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
+	_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 	a.managed.mu.Lock()
 	a.managed.wanted = false
 	cmd := a.managed.cmd

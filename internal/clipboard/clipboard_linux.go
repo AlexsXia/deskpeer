@@ -52,6 +52,9 @@ func (b *linuxBackend) Write(kind Kind, data []byte) error {
 	if err := validateEnvironment(b.wayland); err != nil {
 		return err
 	}
+	if kind == KindFiles {
+		return ErrUnsupported
+	}
 	if b.wayland {
 		args := []string{"--type", "text/plain;charset=utf-8"}
 		if kind == KindPNG {

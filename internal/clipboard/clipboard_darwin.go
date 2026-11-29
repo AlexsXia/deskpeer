@@ -45,6 +45,8 @@ func (darwinBackend) Write(kind Kind, data []byte) error {
 		return runDarwinInput("pbcopy", nil, data)
 	case KindPNG:
 		return writeDarwinPNG(data)
+	case KindFiles:
+		return ErrUnsupported
 	default:
 		return errors.New("unknown clipboard content kind")
 	}

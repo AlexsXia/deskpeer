@@ -1,0 +1,87 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/hostsession"
+)
+
+type uiApprovalPrompter struct {
+	statePath   string
+	commandPath string
+}
+
+func newApprovalPrompter() consent.Prompter {
+	if truthy(os.Getenv("DESKPEER_AUTO_APPROVE_ATTENDED")) {
+		return consent.New()
+	}
+	statePath := strings.TrimSpace(os.Getenv("DESKPEER_HOST_APPROVAL_PATH"))
+	commandPath := strings.TrimSpace(os.Getenv("DESKPEER_HOST_APPROVAL_COMMAND_PATH"))
+	if statePath != "" && commandPath != "" {
+		return &uiApprovalPrompter{statePath: statePath, commandPath: commandPath}
+	}
+	return consent.New()
+}
+
+func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (consent.Decision, error) {
+	if p == nil || p.statePath == "" || p.commandPath == "" {
+		return consent.Decision{}, consent.ErrDialogUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return consent.Decision{}, err
+	}
+	_ = hostsession.ClearApprovalCommand(p.commandPath)
+	now := time.Now()
+	state := hostsession.ApprovalState{
+		SessionID:    strings.TrimSpace(request.SessionID),
+		ControllerID: strings.TrimSpace(request.ControllerID),
+		TargetID:     strings.TrimSpace(request.TargetID),
+		Permissions:  request.NormalizedPermissions(),
+		RequestedAt:  now.Unix(),
+		ExpiresAt:    now.Add(consent.PromptTimeout).Unix(),
+	}
+	if err := hostsession.SaveApproval(p.statePath, state); err != nil {
+		return consent.Decision{}, err
+	}
+	defer hostsession.ClearApproval(p.statePath)
+
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return consent.Decision{}, ctx.Err()
+		case <-ticker.C:
+			command, err := hostsession.LoadApprovalCommand(p.commandPath)
+			if err != nil {
+				continue
+			}
+			_ = hostsession.ClearApprovalCommand(p.commandPath)
+			if command.SessionID != state.SessionID {
+				continue
+			}
+			switch command.Action {
+			case hostsession.ActionAllow:
+				return consent.Decision{Allowed: true, Permissions: command.Permissions.OrAllWhenEmpty()}, nil
+			case hostsession.ActionReject:
+				return consent.Decision{Allowed: false}, nil
+			default:
+				return consent.Decision{}, fmt.Errorf("unexpected host approval action %q", command.Action)
+			}
+		}
+	}
+}
+
+func truthy(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}

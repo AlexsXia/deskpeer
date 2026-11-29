@@ -26,8 +26,11 @@ type staticPrompter struct {
 	err     error
 }
 
-func (p staticPrompter) Ask(context.Context, consent.Request) (bool, error) {
-	return p.allowed, p.err
+func (p staticPrompter) Ask(context.Context, consent.Request) (consent.Decision, error) {
+	if p.err != nil {
+		return consent.Decision{}, p.err
+	}
+	return consent.Decision{Allowed: p.allowed, Permissions: protocol.DefaultAttendedPermissions()}, nil
 }
 
 func TestAttendedApprovalSendsAcceptOrReject(t *testing.T) {

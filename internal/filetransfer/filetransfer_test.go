@@ -96,3 +96,85 @@ func TestFileTransferRejectsChecksumMismatch(t *testing.T) {
 		t.Fatal("checksum mismatch was accepted")
 	}
 }
+func TestClipboardBatchRoundTrip(t *testing.T) {
+	sourceDir := t.TempDir()
+	destDir := t.TempDir()
+	paths := []string{
+		filepath.Join(sourceDir, "one.txt"),
+		filepath.Join(sourceDir, "two.txt"),
+	}
+	for i, path := range paths {
+		if err := os.WriteFile(path, []byte(strings.Repeat("clipboard file\n", i+1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var frames [][]byte
+	done := make(chan struct{})
+	if err := SendClipboardBatch(done, paths, func(data []byte) error {
+		frames = append(frames, append([]byte(nil), data...))
+		return nil
+	}, func() uint64 { return 0 }, nil); err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := NewReceiver(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch ClipboardBatch
+	var ready []string
+	for _, frame := range frames {
+		event, err := receiver.Handle(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if paths, complete := batch.Add(event); complete {
+			ready = paths
+		}
+	}
+	if len(ready) != len(paths) {
+		t.Fatalf("ready paths = %#v", ready)
+	}
+	for _, path := range ready {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("clipboard file missing: %v", err)
+		}
+	}
+}
+func TestReceiverCloseRemovesPartialFiles(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(t.TempDir(), "partial.txt")
+	if err := os.WriteFile(source, []byte(strings.Repeat("x", 1024)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var frames [][]byte
+	done := make(chan struct{})
+	if _, err := SendFile(done, source, func(data []byte) error {
+		frames = append(frames, append([]byte(nil), data...))
+		return nil
+	}, func() uint64 { return 0 }, nil); err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := NewReceiver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) < 2 {
+		t.Fatal("not enough file frames")
+	}
+	if _, err := receiver.Handle(frames[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := receiver.Handle(frames[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("partial files remain: %d", len(entries))
+	}
+}

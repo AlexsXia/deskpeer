@@ -54,3 +54,14 @@ func TestReadY4MFramesAcceptsResolutionChanges(t *testing.T) {
 		t.Fatalf("second frame = %dx%d", second.image.Width, second.image.Height)
 	}
 }
+
+func TestParseY4MHeaderRejectsOversizedFrames(t *testing.T) {
+	for _, header := range []string{
+		"YUV4MPEG2 W8193 H1080 F60:1 C420mpeg2",
+		"YUV4MPEG2 W8000 H6000 F30:1 C420mpeg2",
+	} {
+		if _, _, err := parseY4MHeader(header); err == nil {
+			t.Fatalf("parseY4MHeader(%q) accepted an oversized frame", header)
+		}
+	}
+}

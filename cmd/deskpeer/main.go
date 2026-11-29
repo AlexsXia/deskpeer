@@ -21,6 +21,7 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -86,6 +87,12 @@ type app struct {
 	hostSessionDisconnecting bool
 	hostSessionWin           *mygo.Window
 	hostSessionNote          *mygo.Notification
+	hostApproval             hostsession.ApprovalState
+	hostApprovalOpen         bool
+	hostApprovalRemaining    int
+	hostApprovalSubmitting   bool
+	hostApprovalError        string
+	hostApprovalPermissions  protocol.Permissions
 
 	win                    *mygo.Window
 	session                *controllerSession
@@ -148,6 +155,7 @@ func main() {
 		})
 		go app.watchGuestShare()
 		go app.watchHostSession()
+		go app.watchHostApproval()
 		app.startManagedAgent()
 		app.restoreSession()
 	})
@@ -172,6 +180,7 @@ func (a *app) view(c *ui.Context) {
 		} else {
 			a.devicesView(c, p)
 		}
+		a.hostApprovalModal(c, p)
 	})
 }
 

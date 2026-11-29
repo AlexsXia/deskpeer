@@ -18,8 +18,10 @@ const (
 	ControlClipboardState ControlType = "clipboard.state"
 	ControlAudioSystem    ControlType = "audio.system"
 	ControlAudioMic       ControlType = "audio.mic"
+	ControlPermissions    ControlType = "permissions"
 	ControlVideo          ControlType = "video.settings"
 	ControlVideoStatus    ControlType = "video.status"
+	ControlVideoFallback  ControlType = "video.fallback"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlError          ControlType = "error"
 )
@@ -34,15 +36,16 @@ type MonitorInfo struct {
 }
 
 type ControlMessage struct {
-	Type      ControlType    `json:"type"`
-	Monitors  []MonitorInfo  `json:"monitors,omitempty"`
-	MonitorID int            `json:"monitor_id,omitempty"`
-	Enabled   *bool          `json:"enabled,omitempty"`
-	Video     *VideoSettings `json:"video,omitempty"`
-	Transport string         `json:"transport,omitempty"`
-	Message   string         `json:"message,omitempty"`
-	FileID    string         `json:"file_id,omitempty"`
-	FileName  string         `json:"file_name,omitempty"`
-	Sent      int64          `json:"sent,omitempty"`
-	Total     int64          `json:"total,omitempty"`
+	Type        ControlType    `json:"type"`
+	Monitors    []MonitorInfo  `json:"monitors,omitempty"`
+	MonitorID   int            `json:"monitor_id,omitempty"`
+	Enabled     *bool          `json:"enabled,omitempty"`
+	Video       *VideoSettings `json:"video,omitempty"`
+	Transport   string         `json:"transport,omitempty"`
+	Message     string         `json:"message,omitempty"`
+	FileID      string         `json:"file_id,omitempty"`
+	FileName    string         `json:"file_name,omitempty"`
+	Sent        int64          `json:"sent,omitempty"`
+	Total       int64          `json:"total,omitempty"`
+	Permissions *Permissions   `json:"permissions,omitempty"`
 }

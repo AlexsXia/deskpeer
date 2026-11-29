@@ -43,10 +43,10 @@ func TestEffectiveH264FPSKeepsHardwareRateHigh(t *testing.T) {
 			t.Errorf("effectiveH264FPS(%d,%dx%d,relay=%v)=%d, want %d", tc.requested, tc.width, tc.height, tc.relay, got, tc.want)
 		}
 	}
-	if h264Bitrate(1920, 1080, false) <= 8_000_000 {
+	if h264Bitrate(1920, 1080, false, false) <= 8_000_000 {
 		t.Fatal("1080p hardware bitrate is too low")
 	}
-	if h264Bitrate(1920, 1080, true) > 5_000_000 {
+	if h264Bitrate(1920, 1080, true, false) > 5_000_000 {
 		t.Fatal("TURN bitrate is too high")
 	}
 }
@@ -83,5 +83,26 @@ func TestVideoFrameSizeRoundsForYUV420(t *testing.T) {
 	width, height := videoFrameSize(protocol.VideoSettings{Width: 1365, Height: 769}, false)
 	if width != 1364 || height != 768 {
 		t.Fatalf("videoFrameSize = %dx%d, want 1364x768", width, height)
+	}
+}
+
+func TestH264BitrateYieldsToFiles(t *testing.T) {
+	if got := h264Bitrate(1920, 1080, false, true); got != 4_000_000 {
+		t.Fatalf("file transfer P2P bitrate = %d, want 4 Mbps", got)
+	}
+	if got := h264Bitrate(1920, 1080, true, true); got != 3_000_000 {
+		t.Fatalf("file transfer TURN bitrate = %d, want 3 Mbps", got)
+	}
+}
+
+func TestScaledH264BitrateClampsAndScales(t *testing.T) {
+	if got := scaledH264Bitrate(16_000_000, 100); got != 16_000_000 {
+		t.Fatalf("100%% scale = %d", got)
+	}
+	if got := scaledH264Bitrate(16_000_000, 50); got != 8_000_000 {
+		t.Fatalf("50%% scale = %d", got)
+	}
+	if got := scaledH264Bitrate(16_000_000, 1); got != 6_400_000 {
+		t.Fatalf("minimum scale = %d", got)
 	}
 }

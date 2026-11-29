@@ -15,21 +15,27 @@ type commandPrompter struct{}
 
 func newPlatformPrompter() Prompter { return commandPrompter{} }
 
-func (commandPrompter) Ask(ctx context.Context, request Request) (bool, error) {
+func (commandPrompter) Ask(ctx context.Context, request Request) (Decision, error) {
 	text := promptText(request)
+	var allowed bool
+	var err error
 	switch runtime.GOOS {
 	case "darwin":
-		return askDarwin(ctx, text)
+		allowed, err = askDarwin(ctx, text)
 	case "linux":
-		return askLinux(ctx, text)
+		allowed, err = askLinux(ctx, text)
 	default:
-		return false, ErrDialogUnavailable
+		return Decision{}, ErrDialogUnavailable
 	}
+	if err != nil {
+		return Decision{}, err
+	}
+	return Decision{Allowed: allowed, Permissions: request.NormalizedPermissions()}, nil
 }
 
 func askDarwin(ctx context.Context, text string) (bool, error) {
 	script := "display dialog " + appleScriptString(strings.ReplaceAll(text, "\n", " ")) +
-		" with title \"DeskPeer\" buttons {\"Reject\", \"Accept\"} default button \"Reject\" cancel button \"Reject\" giving up after 30"
+		" with title \"DeskPeer 安全确认\" buttons {\"拒绝\", \"允许本次控制\"} default button \"拒绝\" cancel button \"拒绝\" giving up after 30"
 	out, err := exec.CommandContext(ctx, "osascript", "-e", script).CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -41,7 +47,7 @@ func askDarwin(ctx context.Context, text string) (bool, error) {
 	if strings.Contains(result, "gave up:true") {
 		return false, context.DeadlineExceeded
 	}
-	return strings.Contains(result, "button returned:Accept"), nil
+	return strings.Contains(result, "button returned:允许本次控制"), nil
 }
 
 func askLinux(ctx context.Context, text string) (bool, error) {
@@ -51,11 +57,11 @@ func askLinux(ctx context.Context, text string) (bool, error) {
 	}
 	cmd := exec.CommandContext(ctx, path,
 		"--question",
-		"--title=DeskPeer",
+		"--title=DeskPeer 安全确认",
 		"--text="+text,
 		"--timeout=30",
-		"--ok-label=Accept",
-		"--cancel-label=Reject",
+		"--ok-label=允许本次控制",
+		"--cancel-label=拒绝",
 	)
 	err = cmd.Run()
 	if err == nil {

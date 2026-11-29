@@ -146,6 +146,35 @@ func run(opts options) error {
 	}
 
 	sessionID := protocol.NewID()
+	var localICEMu sync.Mutex
+	localICEReady := false
+	var pendingLocalICE []webrtc.ICECandidateInit
+	sendLocalICE := func(candidate webrtc.ICECandidateInit) {
+		payload := protocol.ICEPayload{Candidate: candidate.Candidate}
+		if candidate.SDPMid != nil {
+			payload.SDPMid = *candidate.SDPMid
+		}
+		if candidate.SDPMLineIndex != nil {
+			payload.SDPMLineIndex = *candidate.SDPMLineIndex
+		}
+		if err := sendSignal(ws, protocol.TypeSignalICE, sessionID, controllerID, target.ID, payload); err != nil {
+			fmt.Printf("send ICE candidate: %v\n", err)
+		}
+	}
+	peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+		if candidate == nil {
+			return
+		}
+		init := candidate.ToJSON()
+		localICEMu.Lock()
+		if !localICEReady {
+			pendingLocalICE = append(pendingLocalICE, init)
+			localICEMu.Unlock()
+			return
+		}
+		localICEMu.Unlock()
+		sendLocalICE(init)
+	})
 	var screenFrames atomic.Int64
 	var screenBytes atomic.Int64
 	var screenFirstAt atomic.Int64
@@ -278,6 +307,14 @@ func run(opts options) error {
 	}
 	if err := sendSignal(ws, protocol.TypeSignalOffer, sessionID, controllerID, target.ID, protocol.SignalPayload{Type: "offer", SDP: offer.SDP}); err != nil {
 		return err
+	}
+	localICEMu.Lock()
+	localICEReady = true
+	pending := append([]webrtc.ICECandidateInit(nil), pendingLocalICE...)
+	pendingLocalICE = nil
+	localICEMu.Unlock()
+	for _, candidate := range pending {
+		sendLocalICE(candidate)
 	}
 
 	waitCtx, waitCancel := context.WithTimeout(context.Background(), 40*time.Second)

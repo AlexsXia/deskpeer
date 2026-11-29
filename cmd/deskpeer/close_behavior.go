@@ -37,6 +37,14 @@ func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 		a.destroyTray()
 		return
 	}
+	if a.hostApprovalOpen {
+		e.PreventDefault()
+		a.showMainWindow()
+		if a.win != nil {
+			a.win.Focus()
+		}
+		return
+	}
 	e.PreventDefault()
 	a.hideToTray()
 }

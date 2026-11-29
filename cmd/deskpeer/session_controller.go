@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/jpeg"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -61,30 +62,48 @@ type controllerSession struct {
 	screenPending          *pendingScreenFrame
 	screenReady            chan struct{}
 	remoteVideoTrack       *webrtc.TrackRemote
+	videoReceiver          *webrtc.RTPReceiver
+	lastPLI                atomic.Int64
 	videoTransport         string
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
 	videoDecoderCancel     context.CancelFunc
 	videoDecoderGeneration uint64
+	videoDecoderFailures   atomic.Int32
+	videoLastFailureAt     atomic.Int64
+	videoFallbackPending   atomic.Bool
 	videoDecoderDone       chan struct{}
 	videoFrames            chan *decodedVideoFrame
 	videoFree              chan []byte
+	videoRestartMu         sync.Mutex
 	remoteDescriptionReady bool
 	pendingRemoteICE       []webrtc.ICECandidateInit
+	pendingLocalICE        []webrtc.ICECandidateInit
+	localICEReady          bool
 	textKeys               map[uint32]bool
 	heldKeys               map[uint32]bool
 
-	clipboardOnce sync.Once
-	clipboardMu   sync.Mutex
-	clipboardHash [32]byte
-	filesReady    bool
-	done          chan struct{}
-	doneOnce      sync.Once
+	clipboardOnce       sync.Once
+	clipboardMu         sync.Mutex
+	clipboardHash       [32]byte
+	clipboardFileMu     sync.Mutex
+	clipboardFileCancel context.CancelFunc
+	clipboardFileSeq    uint64
+	filesReady          bool
+	fileOnce            sync.Once
+	fileRx              *filetransfer.Receiver
+	fileRxErr           error
+	clipboardBatch      filetransfer.ClipboardBatch
+	sendFilesMu         sync.Mutex
+	done                chan struct{}
+	doneOnce            sync.Once
 
 	audioSystemOn atomic.Bool
 	audioMicOn    atomic.Bool
 	systemPlayer  audio.Player
 	micPlayer     audio.Player
+	permissionsMu sync.RWMutex
+	permissions   protocol.Permissions
 }
 
 func (a *app) startSession() {
@@ -190,6 +209,7 @@ func (a *app) startSession() {
 		}
 		cs.audioSystemOn.Store(true)
 		cs.audioMicOn.Store(false)
+		cs.permissions = protocol.AllPermissions()
 		cs.bindChannels()
 		if runtime.GOOS == "windows" {
 			if _, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
@@ -211,20 +231,7 @@ func (a *app) startSession() {
 				}
 			})
 		})
-		peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-			if candidate == nil {
-				return
-			}
-			init := candidate.ToJSON()
-			payload := protocol.ICEPayload{Candidate: init.Candidate}
-			if init.SDPMid != nil {
-				payload.SDPMid = *init.SDPMid
-			}
-			if init.SDPMLineIndex != nil {
-				payload.SDPMLineIndex = *init.SDPMLineIndex
-			}
-			_ = cs.sendSignal(protocol.TypeSignalICE, payload)
-		})
+		peer.OnICECandidate(cs.onLocalICECandidate)
 
 		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin)
 		if err != nil {
@@ -253,6 +260,7 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
+		cs.markLocalICEReady()
 
 		a.update(func() {
 			a.session = cs
@@ -316,6 +324,9 @@ func (cs *controllerSession) bindChannels() {
 		cs.mu.Unlock()
 		cs.app.update(func() {})
 	})
+	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
+		cs.handleFile(msg.Data)
+	})
 }
 
 func (cs *controllerSession) audioLabel(source audio.Source) string {
@@ -332,6 +343,10 @@ func (cs *controllerSession) audioLabel(source audio.Source) string {
 }
 
 func (cs *controllerSession) toggleAudio(source audio.Source) {
+	permissions := cs.permissionSnapshot()
+	if (source == audio.SourceSystem && !permissions.AudioSystem) || (source == audio.SourceMicrophone && !permissions.AudioMic) {
+		return
+	}
 	if source == audio.SourceSystem {
 		enabled := !cs.audioSystemOn.Load()
 		cs.audioSystemOn.Store(enabled)
@@ -383,7 +398,7 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 	}
 }
 func (cs *controllerSession) chooseAndSendFile() {
-	if cs == nil || cs.channels.Files == nil {
+	if cs == nil || cs.channels.Files == nil || !cs.permissionSnapshot().Files {
 		return
 	}
 	go func() {
@@ -395,6 +410,8 @@ func (cs *controllerSession) chooseAndSendFile() {
 		if len(paths) == 0 {
 			return
 		}
+		cs.sendFilesMu.Lock()
+		defer cs.sendFilesMu.Unlock()
 		manifest, err := filetransfer.SendFile(cs.done, paths[0], cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
 			cs.app.update(func() {
 				cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
@@ -410,6 +427,170 @@ func (cs *controllerSession) chooseAndSendFile() {
 	}()
 }
 
+func (cs *controllerSession) filesAvailable() bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.filesReady && cs.channels.Files != nil && !cs.closed
+}
+
+func (cs *controllerSession) startClipboardFiles(paths []string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cs.clipboardFileMu.Lock()
+	previous := cs.clipboardFileCancel
+	seq := cs.clipboardFileSeq + 1
+	cs.clipboardFileSeq = seq
+	cs.clipboardFileCancel = cancel
+	cs.clipboardFileMu.Unlock()
+	if previous != nil {
+		previous()
+	}
+	go func() {
+		select {
+		case <-cs.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	go func() {
+		defer func() {
+			cs.clipboardFileMu.Lock()
+			if cs.clipboardFileSeq == seq {
+				cs.clipboardFileCancel = nil
+			}
+			cs.clipboardFileMu.Unlock()
+			cancel()
+		}()
+		cs.sendClipboardFiles(ctx, paths)
+	}()
+}
+
+func (cs *controllerSession) cancelClipboardFiles() {
+	cs.clipboardFileMu.Lock()
+	cancel := cs.clipboardFileCancel
+	cs.clipboardFileCancel = nil
+	cs.clipboardFileSeq++
+	cs.clipboardFileMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (cs *controllerSession) sendClipboardFiles(ctx context.Context, paths []string) {
+	cs.sendFilesMu.Lock()
+	defer cs.sendFilesMu.Unlock()
+	if ctx.Err() != nil || !cs.permissionSnapshot().ClipboardFiles || !cs.permissionSnapshot().Files || !cs.filesAvailable() {
+		return
+	}
+	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
+		cs.app.update(func() {
+			cs.status = fmt.Sprintf(tr("Sending clipboard file %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
+		})
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			cs.app.update(func() {
+				cs.status = tr("Clipboard file transfer failed: ") + err.Error()
+			})
+		}
+		return
+	}
+	cs.app.update(func() {
+		cs.status = fmt.Sprintf(tr("Clipboard files sent: %d"), len(paths))
+	})
+}
+
+func (cs *controllerSession) handleFile(data []byte) {
+	if !cs.permissionSnapshot().Files {
+		return
+	}
+	receiver := cs.fileReceiver()
+	if receiver == nil {
+		return
+	}
+	event, err := receiver.Handle(data)
+	if err != nil {
+		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: "File receive failed: " + err.Error()})
+		cs.app.update(func() {
+			cs.status = tr("File receive failed: ") + err.Error()
+		})
+		return
+	}
+	switch event.Type {
+	case "start", "progress":
+		cs.app.update(func() {
+			cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
+		})
+	case "complete":
+		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{
+			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+		})
+		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
+			if !cs.permissionSnapshot().ClipboardFiles {
+				return
+			}
+			if paths, ready := cs.clipboardBatch.Add(event); ready {
+				cs.setClipboardFiles(paths)
+			}
+			return
+		}
+		cs.app.update(func() {
+			cs.status = tr("File received: ") + event.Path
+		})
+	}
+}
+
+func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
+	cs.fileOnce.Do(func() {
+		cs.fileRx, cs.fileRxErr = filetransfer.NewReceiver(sessionDownloadDir())
+		if cs.fileRxErr != nil {
+			cs.app.update(func() {
+				cs.status = tr("File receive failed: ") + cs.fileRxErr.Error()
+			})
+		}
+	})
+	return cs.fileRx
+}
+
+func (cs *controllerSession) setClipboardFiles(paths []string) {
+	data, err := clipboard.EncodeFiles(paths)
+	if err != nil {
+		cs.app.update(func() {
+			cs.status = tr("Clipboard update failed")
+		})
+		return
+	}
+	sum, err := clipboard.FilesHash(paths)
+	if err != nil {
+		cs.app.update(func() {
+			cs.status = tr("Clipboard update failed")
+		})
+		return
+	}
+	cs.clipboardMu.Lock()
+	cs.clipboardHash = sum
+	cs.clipboardMu.Unlock()
+	if err := clipboard.New().Write(clipboard.KindFiles, data); err != nil {
+		cs.app.update(func() {
+			cs.status = tr("Clipboard update failed")
+		})
+		return
+	}
+	cs.app.update(func() {
+		cs.status = fmt.Sprintf(tr("Clipboard files ready to paste: %d"), len(paths))
+	})
+}
+
+func sessionDownloadDir() string {
+	if dir := strings.TrimSpace(os.Getenv("DESKPEER_DOWNLOAD_DIR")); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".", "DeskPeer")
+	}
+	return filepath.Join(home, "Downloads", "DeskPeer")
+}
+
 func (cs *controllerSession) closeDone() {
 	cs.doneOnce.Do(func() { close(cs.done) })
 }
@@ -421,7 +602,7 @@ func (cs *controllerSession) clipboardLoop() {
 		cs.mu.Lock()
 		closed := cs.closed
 		cs.mu.Unlock()
-		if closed || cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20 {
+		if closed || (!cs.permissionSnapshot().Clipboard && !cs.permissionSnapshot().ClipboardFiles) || cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20 {
 			if closed {
 				return
 			}
@@ -431,11 +612,37 @@ func (cs *controllerSession) clipboardLoop() {
 		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
 			continue
 		}
-		sum := clipboardHash(kind, data)
+		var sum [32]byte
+		var paths []string
+		if kind == clipboard.KindFiles {
+			paths, err = clipboard.DecodeFiles(data)
+			if err != nil {
+				continue
+			}
+			sum, err = clipboard.FilesHash(paths)
+			if err != nil {
+				continue
+			}
+		} else {
+			sum = clipboardHash(kind, data)
+		}
 		cs.clipboardMu.Lock()
 		same := sum == cs.clipboardHash
 		cs.clipboardMu.Unlock()
 		if same {
+			continue
+		}
+		if kind == clipboard.KindFiles {
+			if !cs.permissionSnapshot().ClipboardFiles || !cs.permissionSnapshot().Files || !cs.filesAvailable() {
+				continue
+			}
+			cs.clipboardMu.Lock()
+			cs.clipboardHash = sum
+			cs.clipboardMu.Unlock()
+			cs.startClipboardFiles(paths)
+			continue
+		}
+		if !cs.permissionSnapshot().Clipboard {
 			continue
 		}
 		if err := cs.channels.Clipboard.Send(session.EncodeFrame(byte(kind), data)); err != nil {
@@ -448,6 +655,9 @@ func (cs *controllerSession) clipboardLoop() {
 }
 
 func (cs *controllerSession) handleClipboard(data []byte) {
+	if !cs.permissionSnapshot().Clipboard {
+		return
+	}
 	rawKind, payload, err := session.DecodeFrame(data)
 	if err != nil {
 		return
@@ -496,6 +706,8 @@ func (cs *controllerSession) handleScreen(data []byte) {
 }
 
 func (cs *controllerSession) screenLoop() {
+	lastReport := time.Now()
+	decodedFrames := 0
 	for {
 		select {
 		case <-cs.done:
@@ -519,6 +731,19 @@ func (cs *controllerSession) screenLoop() {
 					cs.bitmap.Update(img)
 				})
 			}
+			decodedFrames++
+			if time.Since(lastReport) >= time.Second {
+				fps := decodedFrames
+				decodedFrames = 0
+				lastReport = time.Now()
+				bounds := img.Bounds()
+				width, height := bounds.Dx(), bounds.Dy()
+				cs.app.update(func() {
+					if cs.app.session == cs {
+						cs.status = fmt.Sprintf(tr("JPEG fallback: %d fps · %dx%d"), fps, width, height)
+					}
+				})
+			}
 		}
 	}
 }
@@ -528,6 +753,10 @@ func (cs *controllerSession) handleControl(data []byte) {
 		return
 	}
 	switch message.Type {
+	case protocol.ControlPermissions:
+		if message.Permissions != nil {
+			cs.setPermissions(*message.Permissions)
+		}
 	case protocol.ControlMonitors:
 		cs.app.update(func() {
 			cs.monitors = message.Monitors
@@ -551,14 +780,26 @@ func (cs *controllerSession) handleControl(data []byte) {
 		})
 	case protocol.ControlVideoStatus:
 		cs.mu.Lock()
+		oldTransport := cs.videoTransport
+		oldWidth, oldHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		cs.videoTransport = message.Transport
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
 		}
+		newWidth, newHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		cs.mu.Unlock()
 		if message.Transport == "h264-rtp" {
-			cs.maybeStartVideoDecoder()
+			if oldTransport != "h264-rtp" || oldWidth != newWidth || oldHeight != newHeight {
+				cs.videoDecoderFailures.Store(0)
+			}
+			if oldTransport == "h264-rtp" && oldWidth > 0 && oldHeight > 0 && (oldWidth != newWidth || oldHeight != newHeight) {
+				go cs.restartVideoDecoderForSize(newWidth, newHeight)
+			} else {
+				cs.maybeStartVideoDecoder()
+			}
 		} else {
+			cs.videoFallbackPending.Store(false)
+			cs.videoDecoderFailures.Store(0)
 			cs.stopVideoDecoder()
 		}
 		if message.Video != nil {
@@ -666,19 +907,26 @@ func (a *app) sessionView(c *ui.Context) {
 					}
 				}
 				ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-				if cs != nil && cs.status != "" {
-					ui.Text(c, cs.status).FontSize(11).TextColor(p.TextMuted)
+				if cs != nil {
+					access := cs.permissionSnapshot()
+					if !access.Mouse && !access.Keyboard {
+						pillBadge(c, p, "View only", badgeNeutral)
+					}
+					if cs.status != "" {
+						ui.Text(c, cs.status).FontSize(11).TextColor(p.TextMuted)
+					}
 				}
 				var filesReady, sysOn, micOn bool
 				if cs != nil {
+					access := cs.permissionSnapshot()
 					cs.mu.Lock()
 					filesReady = cs.filesReady
 					cs.mu.Unlock()
 					sysOn = cs.audioSystemOn.Load()
 					micOn = cs.audioMicOn.Load()
-					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, false, func() { cs.toggleAudio(audio.SourceSystem) })
-					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, false, func() { cs.toggleAudio(audio.SourceMicrophone) })
-					sessionToolButton(c, p, "Send file…", false, false, !filesReady, cs.chooseAndSendFile)
+					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, !access.AudioSystem, func() { cs.toggleAudio(audio.SourceSystem) })
+					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
+					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
 				}
 				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
 			})
@@ -861,11 +1109,51 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 }
 
 func (cs *controllerSession) sendInput(event input.Event) {
+	if !cs.inputAllowed(event.Type) {
+		return
+	}
 	data, err := json.Marshal(event)
 	if err != nil || cs.channels.Input == nil {
 		return
 	}
 	_ = cs.channels.Input.Send(data)
+}
+
+func (cs *controllerSession) permissionSnapshot() protocol.Permissions {
+	cs.permissionsMu.RLock()
+	defer cs.permissionsMu.RUnlock()
+	return cs.permissions
+}
+
+func (cs *controllerSession) inputAllowed(eventType string) bool {
+	permissions := cs.permissionSnapshot()
+	switch eventType {
+	case "mouse":
+		return permissions.Mouse
+	case "key", "text":
+		return permissions.Keyboard
+	default:
+		return true
+	}
+}
+
+func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
+	permissions = permissions.Normalized()
+	cs.permissionsMu.Lock()
+	cs.permissions = permissions
+	cs.permissionsMu.Unlock()
+	if !permissions.AudioSystem {
+		cs.audioSystemOn.Store(false)
+		if cs.systemPlayer != nil {
+			cs.systemPlayer.SetMuted(true)
+		}
+	}
+	if !permissions.AudioMic {
+		cs.audioMicOn.Store(false)
+		if cs.micPlayer != nil {
+			cs.micPlayer.SetMuted(true)
+		}
+	}
 }
 
 func (cs *controllerSession) normalized(c *ui.Context, localX, localY float32) (float64, float64, bool) {
@@ -1006,6 +1294,10 @@ func (cs *controllerSession) sendSignal(messageType protocol.Type, payload any) 
 }
 
 func (cs *controllerSession) close() {
+	cs.cancelClipboardFiles()
+	if cs.fileRx != nil {
+		_ = cs.fileRx.Close()
+	}
 	cs.mu.Lock()
 	if cs.closed {
 		cs.mu.Unlock()
@@ -1240,4 +1532,45 @@ func keyNameCode(key ui.Key) ui.KeyCode {
 
 func osHostname() (string, error) {
 	return os.Hostname()
+}
+
+func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate) {
+	if candidate == nil {
+		return
+	}
+	init := candidate.ToJSON()
+	cs.mu.Lock()
+	if !cs.localICEReady {
+		cs.pendingLocalICE = append(cs.pendingLocalICE, init)
+		cs.mu.Unlock()
+		return
+	}
+	cs.mu.Unlock()
+	cs.sendICECandidate(init)
+}
+
+func (cs *controllerSession) markLocalICEReady() {
+	cs.mu.Lock()
+	if cs.localICEReady {
+		cs.mu.Unlock()
+		return
+	}
+	cs.localICEReady = true
+	pending := append([]webrtc.ICECandidateInit(nil), cs.pendingLocalICE...)
+	cs.pendingLocalICE = nil
+	cs.mu.Unlock()
+	for _, candidate := range pending {
+		cs.sendICECandidate(candidate)
+	}
+}
+
+func (cs *controllerSession) sendICECandidate(candidate webrtc.ICECandidateInit) {
+	payload := protocol.ICEPayload{Candidate: candidate.Candidate}
+	if candidate.SDPMid != nil {
+		payload.SDPMid = *candidate.SDPMid
+	}
+	if candidate.SDPMLineIndex != nil {
+		payload.SDPMLineIndex = *candidate.SDPMLineIndex
+	}
+	_ = cs.sendSignal(protocol.TypeSignalICE, payload)
 }

@@ -12,14 +12,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	ChunkSize   = 256 << 10
-	MaxFileSize = int64(2 << 30)
+	ChunkSize              = 256 << 10
+	MaxFileSize            = int64(2 << 30)
+	MaxClipboardFiles      = 32
+	MaxClipboardBatchBytes = int64(2 << 30)
+	PurposeClipboard       = "clipboard"
 
 	frameManifest byte = 1
 	frameChunk    byte = 2
@@ -30,11 +34,22 @@ const (
 )
 
 type Manifest struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Size     int64     `json:"size"`
-	SHA256   string    `json:"sha256"`
-	Modified time.Time `json:"modified,omitempty"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Size       int64     `json:"size"`
+	SHA256     string    `json:"sha256"`
+	Modified   time.Time `json:"modified,omitempty"`
+	Purpose    string    `json:"purpose,omitempty"`
+	BatchID    string    `json:"batch_id,omitempty"`
+	BatchIndex int       `json:"batch_index,omitempty"`
+	BatchCount int       `json:"batch_count,omitempty"`
+}
+
+type SendOptions struct {
+	Purpose    string
+	BatchID    string
+	BatchIndex int
+	BatchCount int
 }
 
 type Complete struct {
@@ -130,6 +145,10 @@ func Decode(data []byte) (Type string, manifest Manifest, complete Complete, can
 }
 
 func SendFile(ctxDone <-chan struct{}, path string, send SendFunc, buffered BufferedFunc, progress ProgressFunc) (Manifest, error) {
+	return SendFileWithOptions(ctxDone, path, send, buffered, progress, SendOptions{})
+}
+
+func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, buffered BufferedFunc, progress ProgressFunc, options SendOptions) (Manifest, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Manifest{}, err
@@ -152,6 +171,7 @@ func SendFile(ctxDone <-chan struct{}, path string, send SendFunc, buffered Buff
 	manifest := Manifest{
 		ID: randomID(), Name: filepath.Base(path), Size: info.Size(),
 		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
+		Purpose: options.Purpose, BatchID: options.BatchID, BatchIndex: options.BatchIndex, BatchCount: options.BatchCount,
 	}
 	frame, err := EncodeManifest(manifest)
 	if err != nil {
@@ -209,6 +229,78 @@ func SendFile(ctxDone <-chan struct{}, path string, send SendFunc, buffered Buff
 	return manifest, nil
 }
 
+type ClipboardBatch struct {
+	mu    sync.Mutex
+	files map[string]map[int]string
+}
+
+func (b *ClipboardBatch) Add(event Event) ([]string, bool) {
+	manifest := event.Manifest
+	if event.Type != "complete" || manifest.Purpose != PurposeClipboard || manifest.BatchID == "" || manifest.BatchCount <= 0 || event.Path == "" {
+		return nil, false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.files == nil {
+		b.files = make(map[string]map[int]string)
+	}
+	batch := b.files[manifest.BatchID]
+	if batch == nil {
+		batch = make(map[int]string)
+		b.files[manifest.BatchID] = batch
+	}
+	batch[manifest.BatchIndex] = event.Path
+	if len(batch) != manifest.BatchCount {
+		return nil, false
+	}
+	indexes := make([]int, 0, len(batch))
+	for index := range batch {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+	paths := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		paths = append(paths, batch[index])
+	}
+	delete(b.files, manifest.BatchID)
+	return paths, true
+}
+
+func SendClipboardBatch(ctxDone <-chan struct{}, paths []string, send SendFunc, buffered BufferedFunc, progress ProgressFunc) error {
+	if len(paths) == 0 {
+		return errors.New("clipboard file list is empty")
+	}
+	if len(paths) > MaxClipboardFiles {
+		return errors.New("clipboard has too many files")
+	}
+	var total int64
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("clipboard file is unavailable: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("clipboard item must be a regular file")
+		}
+		if info.Size() > MaxFileSize {
+			return errors.New("clipboard file exceeds 2 GiB")
+		}
+		total += info.Size()
+		if total > MaxClipboardBatchBytes {
+			return errors.New("clipboard files exceed 2 GiB in total")
+		}
+	}
+	batchID := randomID()
+	for index, path := range paths {
+		if _, err := SendFileWithOptions(ctxDone, path, send, buffered, progress, SendOptions{
+			Purpose: PurposeClipboard, BatchID: batchID, BatchIndex: index, BatchCount: len(paths),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type incoming struct {
 	manifest Manifest
 	tempPath string
@@ -231,6 +323,24 @@ func NewReceiver(baseDir string) (*Receiver, error) {
 		return nil, err
 	}
 	return &Receiver{baseDir: baseDir, files: make(map[string]*incoming)}, nil
+}
+
+func (r *Receiver) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var errs []error
+	for id, state := range r.files {
+		if state.file != nil {
+			if err := state.file.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if err := os.Remove(state.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		delete(r.files, id)
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Receiver) Handle(data []byte) (Event, error) {
@@ -338,6 +448,16 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 }
 
 func validateManifest(manifest Manifest) error {
+	if manifest.Purpose != "" && manifest.Purpose != PurposeClipboard {
+		return errors.New("unknown file transfer purpose")
+	}
+	if manifest.Purpose == PurposeClipboard {
+		if len(manifest.BatchID) != 32 || manifest.BatchCount < 1 || manifest.BatchCount > MaxClipboardFiles || manifest.BatchIndex < 0 || manifest.BatchIndex >= manifest.BatchCount {
+			return errors.New("clipboard batch metadata is invalid")
+		}
+	} else if manifest.BatchID != "" || manifest.BatchIndex != 0 || manifest.BatchCount != 0 {
+		return errors.New("batch metadata requires clipboard purpose")
+	}
 	if len(manifest.ID) != 32 {
 		return errors.New("file id must be 32 hex characters")
 	}

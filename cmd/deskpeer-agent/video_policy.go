@@ -43,21 +43,43 @@ func effectiveH264FPS(requested, width, height int, relay bool) int {
 	return requested
 }
 
-func h264Bitrate(width, height int, relay bool) int {
-	if relay {
-		return 5_000_000
+func scaledH264Bitrate(base, scale int) int {
+	if scale <= 0 || scale > 100 {
+		scale = 100
 	}
-	switch {
-	case width*height > 2560*1440:
-		return 36_000_000
-	case width*height > 1920*1080:
-		return 24_000_000
-	case width*height > 1280*720:
-		return 16_000_000
-	default:
-		return 8_000_000
+	if scale < 40 {
+		scale = 40
 	}
+	return base * scale / 100
 }
+
+func h264Bitrate(width, height int, relay, fileActive bool) int {
+	bitrate := 0
+	if relay {
+		bitrate = 5_000_000
+	} else {
+		switch {
+		case width*height > 2560*1440:
+			bitrate = 36_000_000
+		case width*height > 1920*1080:
+			bitrate = 24_000_000
+		case width*height > 1280*720:
+			bitrate = 16_000_000
+		default:
+			bitrate = 8_000_000
+		}
+	}
+	if fileActive {
+		if relay && bitrate > 3_000_000 {
+			return 3_000_000
+		}
+		if !relay && bitrate > 4_000_000 {
+			return 4_000_000
+		}
+	}
+	return bitrate
+}
+
 func screenQueueLimit(relay bool) uint64 {
 	if relay {
 		return screenQueueRelay

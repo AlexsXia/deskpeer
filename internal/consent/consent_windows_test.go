@@ -2,10 +2,19 @@
 
 package consent
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+)
 
-func TestMessageBoxTimeoutWAvailable(t *testing.T) {
-	if err := procMessageBoxTimeoutW.Find(); err != nil {
-		t.Fatalf("MessageBoxTimeoutW is unavailable: %v", err)
+func TestWindowsPrompterRequiresAppUI(t *testing.T) {
+	t.Setenv("DESKPEER_AUTO_APPROVE_ATTENDED", "")
+	decision, err := New().Ask(context.Background(), Request{SessionID: "session-1", ControllerID: "controller-1"})
+	if decision.Allowed {
+		t.Fatal("Windows prompter allowed without the DeskPeer UI")
+	}
+	if !errors.Is(err, ErrDialogUnavailable) {
+		t.Fatalf("error = %v, want ErrDialogUnavailable", err)
 	}
 }

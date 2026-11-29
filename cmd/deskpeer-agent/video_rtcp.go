@@ -1,15 +1,89 @@
 package main
 
-import "github.com/pion/webrtc/v4"
+import (
+	"time"
+
+	"github.com/pion/rtcp"
+	"github.com/pion/webrtc/v4"
+)
 
 func (s *liveSession) readVideoRTCP(sender *webrtc.RTPSender) {
 	if sender == nil {
 		return
 	}
-	buffer := make([]byte, 1500)
+	buffer := make([]byte, 8192)
 	for {
-		if _, _, err := sender.Read(buffer); err != nil {
+		n, _, err := sender.Read(buffer)
+		if err != nil {
 			return
 		}
+		packets, err := rtcp.Unmarshal(buffer[:n])
+		if err != nil {
+			continue
+		}
+		var lossTotal, lossCount int
+		for _, packet := range packets {
+			switch report := packet.(type) {
+			case *rtcp.ReceiverReport:
+				for _, reception := range report.Reports {
+					lossTotal += int(reception.FractionLost)
+					lossCount++
+				}
+			case *rtcp.PictureLossIndication:
+				s.requestKeyframe()
+			}
+		}
+		if lossCount > 0 {
+			s.adjustVideoBitrate(uint8(lossTotal / lossCount))
+		}
 	}
+}
+
+func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
+	current := int(s.videoBitrateScale.Load())
+	if current <= 0 {
+		current = 100
+	}
+	next := nextVideoBitrateScale(current, fractionLost)
+	if next == current {
+		return
+	}
+	loss := int(fractionLost) * 100 / 256
+	now := time.Now().UnixNano()
+	last := s.lastBitrateChange.Load()
+	if last != 0 && now-last < int64(2*time.Second) {
+		return
+	}
+	if !s.lastBitrateChange.CompareAndSwap(last, now) {
+		return
+	}
+	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
+		s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next)
+		s.requestVideoReconfigure()
+	}
+}
+
+func nextVideoBitrateScale(current int, fractionLost uint8) int {
+	if current <= 0 {
+		current = 100
+	}
+	loss := int(fractionLost) * 100 / 256
+	switch {
+	case loss >= 8:
+		return max(40, current-20)
+	case loss <= 2:
+		return min(100, current+5)
+	default:
+		return current
+	}
+}
+
+func (s *liveSession) requestKeyframe() {
+	now := time.Now().UnixNano()
+	last := s.lastKeyframeRequest.Load()
+	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
+		return
+	}
+	s.agent.log.Info("remote requested H264 keyframe")
+	s.requestVideoReconfigure()
 }

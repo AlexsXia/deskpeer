@@ -11,6 +11,7 @@ import (
 
 type pendingApproval struct {
 	controllerID string
+	permissions  protocol.Permissions
 	approved     bool
 	expiresAt    time.Time
 	offer        *protocol.Envelope
@@ -52,18 +53,19 @@ func (a *agent) startAttendedApproval(env protocol.Envelope) error {
 
 	a.log.Info("awaiting local approval", "session_id", env.SessionID, "controller_device_id", env.DeviceID)
 	go func() {
-		allowed, askErr := a.prompter.Ask(ctx, consent.Request{
+		decision, askErr := a.prompter.Ask(ctx, consent.Request{
 			SessionID:    env.SessionID,
 			ControllerID: env.DeviceID,
 			TargetID:     a.identity.DeviceID,
+			Permissions:  protocol.DefaultAttendedPermissions(),
 		})
-		a.finishAttendedApproval(env, ctx, allowed, askErr)
+		a.finishAttendedApproval(env, ctx, decision, askErr)
 		cancel()
 	}()
 	return nil
 }
 
-func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Context, allowed bool, askErr error) {
+func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Context, decision consent.Decision, askErr error) {
 	a.approvalMu.Lock()
 	pending := a.pending[env.SessionID]
 	if pending != nil && pending.controllerID != env.DeviceID {
@@ -75,8 +77,9 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		a.approvalCancel = nil
 	}
 	if pending != nil {
-		if allowed && askErr == nil && ctx.Err() == nil {
+		if decision.Allowed && askErr == nil && ctx.Err() == nil {
 			pending.approved = true
+			pending.permissions = decision.Normalized().Permissions
 			pending.expiresAt = time.Now().Add(consent.PromptTimeout - 5*time.Second)
 		} else {
 			delete(a.pending, env.SessionID)
@@ -169,15 +172,16 @@ func (a *agent) holdICEForApproval(env protocol.Envelope) bool {
 	return true
 }
 
-func (a *agent) takePendingForOffer(sessionID, controllerID string) []protocol.Envelope {
+func (a *agent) takePendingForOffer(sessionID, controllerID string) ([]protocol.Envelope, protocol.Permissions) {
 	a.approvalMu.Lock()
 	defer a.approvalMu.Unlock()
 	pending := a.pending[sessionID]
 	if pending == nil || pending.controllerID != controllerID {
-		return nil
+		return nil, protocol.AllPermissions()
 	}
+	permissions := pending.permissions.OrAllWhenEmpty()
 	delete(a.pending, sessionID)
-	return append([]protocol.Envelope(nil), pending.ice...)
+	return append([]protocol.Envelope(nil), pending.ice...), permissions
 }
 
 func (a *agent) cancelApproval(sessionID string) {

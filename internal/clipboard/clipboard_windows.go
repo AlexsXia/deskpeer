@@ -3,7 +3,10 @@
 package clipboard
 
 import (
+	"encoding/binary"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -13,12 +16,18 @@ import (
 	"github.com/lxn/win"
 )
 
-const cfUnicodeText = 13
+const (
+	cfUnicodeText = 13
+	cfHDrop       = 15
+	dropFilesSize = 20
+)
 
 var (
 	user32                 = syscall.NewLazyDLL("user32.dll")
 	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	shell32                = syscall.NewLazyDLL("shell32.dll")
 	procRegisterFormat     = user32.NewProc("RegisterClipboardFormatW")
+	procDragQueryFile      = shell32.NewProc("DragQueryFileW")
 	procGlobalSize         = kernel32.NewProc("GlobalSize")
 	procGlobalFree         = kernel32.NewProc("GlobalFree")
 	clipboardMu            sync.Mutex
@@ -37,6 +46,16 @@ func (windowsBackend) Read() (Kind, []byte, error) {
 	}
 	defer win.CloseClipboard()
 
+	if win.IsClipboardFormatAvailable(cfHDrop) {
+		handle := win.GetClipboardData(cfHDrop)
+		if handle != 0 {
+			if paths, err := readClipboardFileList(win.HANDLE(handle)); err == nil && len(paths) > 0 {
+				if data, err := EncodeFiles(paths); err == nil {
+					return KindFiles, data, nil
+				}
+			}
+		}
+	}
 	pngFormat := registerFormat("PNG")
 	if pngFormat != 0 && win.IsClipboardFormatAvailable(pngFormat) {
 		if data, err := readClipboardBytes(pngFormat); err == nil && len(data) > 0 {
@@ -75,6 +94,19 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 	if err := Validate(kind, data); err != nil {
 		return err
 	}
+	var paths []string
+	var err error
+	if kind == KindFiles {
+		paths, err = DecodeFiles(data)
+		if err != nil {
+			return err
+		}
+		for _, path := range paths {
+			if err := validateClipboardFile(path); err != nil {
+				return err
+			}
+		}
+	}
 	clipboardMu.Lock()
 	defer clipboardMu.Unlock()
 	if err := openClipboard(); err != nil {
@@ -86,44 +118,128 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 	}
 	switch kind {
 	case KindText:
-		buffer := append(utf16.Encode([]rune(string(data))), 0)
-		handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(buffer))*2)
-		if handle == 0 {
-			return errors.New("could not allocate clipboard text")
-		}
-		ptr := win.GlobalLock(handle)
-		if ptr == nil {
-			globalFree(handle)
-			return errors.New("could not lock clipboard text")
-		}
-		copy(unsafe.Slice((*uint16)(ptr), len(buffer)), buffer)
-		win.GlobalUnlock(handle)
-		if win.SetClipboardData(cfUnicodeText, win.HANDLE(handle)) == 0 {
-			globalFree(handle)
-			return errors.New("could not set clipboard text")
-		}
+		return writeClipboardText(data)
 	case KindPNG:
-		format := registerFormat("PNG")
-		if format == 0 {
-			return errors.New("could not register PNG clipboard format")
-		}
-		handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(data)))
-		if handle == 0 {
-			return errors.New("could not allocate clipboard image")
-		}
-		ptr := win.GlobalLock(handle)
-		if ptr == nil {
-			globalFree(handle)
-			return errors.New("could not lock clipboard image")
-		}
-		copy(unsafe.Slice((*byte)(ptr), len(data)), data)
-		win.GlobalUnlock(handle)
-		if win.SetClipboardData(format, win.HANDLE(handle)) == 0 {
-			globalFree(handle)
-			return errors.New("could not set clipboard image")
-		}
+		return writeClipboardPNG(data)
+	case KindFiles:
+		return writeClipboardFiles(paths)
+	default:
+		return errors.New("unknown clipboard content kind")
+	}
+}
+
+func writeClipboardText(data []byte) error {
+	buffer := append(utf16.Encode([]rune(string(data))), 0)
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(buffer))*2)
+	if handle == 0 {
+		return errors.New("could not allocate clipboard text")
+	}
+	ptr := win.GlobalLock(handle)
+	if ptr == nil {
+		globalFree(handle)
+		return errors.New("could not lock clipboard text")
+	}
+	copy(unsafe.Slice((*uint16)(ptr), len(buffer)), buffer)
+	win.GlobalUnlock(handle)
+	if win.SetClipboardData(cfUnicodeText, win.HANDLE(handle)) == 0 {
+		globalFree(handle)
+		return errors.New("could not set clipboard text")
 	}
 	return nil
+}
+
+func writeClipboardPNG(data []byte) error {
+	format := registerFormat("PNG")
+	if format == 0 {
+		return errors.New("could not register PNG clipboard format")
+	}
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(data)))
+	if handle == 0 {
+		return errors.New("could not allocate clipboard image")
+	}
+	ptr := win.GlobalLock(handle)
+	if ptr == nil {
+		globalFree(handle)
+		return errors.New("could not lock clipboard image")
+	}
+	copy(unsafe.Slice((*byte)(ptr), len(data)), data)
+	win.GlobalUnlock(handle)
+	if win.SetClipboardData(format, win.HANDLE(handle)) == 0 {
+		globalFree(handle)
+		return errors.New("could not set clipboard image")
+	}
+	return nil
+}
+
+func writeClipboardFiles(paths []string) error {
+	buffer := encodeDropFiles(paths)
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(buffer)))
+	if handle == 0 {
+		return errors.New("could not allocate clipboard files")
+	}
+	ptr := win.GlobalLock(handle)
+	if ptr == nil {
+		globalFree(handle)
+		return errors.New("could not lock clipboard files")
+	}
+	copy(unsafe.Slice((*byte)(ptr), len(buffer)), buffer)
+	win.GlobalUnlock(handle)
+	if win.SetClipboardData(cfHDrop, win.HANDLE(handle)) == 0 {
+		globalFree(handle)
+		return errors.New("could not set clipboard files")
+	}
+	return nil
+}
+
+func validateClipboardFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return errors.New("clipboard file is unavailable")
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("clipboard file must be a regular file")
+	}
+	return nil
+}
+
+func encodeDropFiles(paths []string) []byte {
+	var units []uint16
+	for _, path := range paths {
+		units = append(units, utf16.Encode([]rune(filepath.Clean(path)))...)
+		units = append(units, 0)
+	}
+	units = append(units, 0)
+	buffer := make([]byte, dropFilesSize+len(units)*2)
+	binary.LittleEndian.PutUint32(buffer[0:4], dropFilesSize)
+	binary.LittleEndian.PutUint32(buffer[16:20], 1)
+	for i, unit := range units {
+		binary.LittleEndian.PutUint16(buffer[dropFilesSize+i*2:], unit)
+	}
+	return buffer
+}
+
+func readClipboardFileList(handle win.HANDLE) ([]string, error) {
+	count, _, _ := procDragQueryFile.Call(uintptr(handle), 0xFFFFFFFF, 0, 0)
+	if count == 0 {
+		return nil, errors.New("clipboard file list is empty")
+	}
+	if count > MaxFiles {
+		return nil, errors.New("clipboard has too many files")
+	}
+	paths := make([]string, 0, int(count))
+	for index := uintptr(0); index < count; index++ {
+		length, _, _ := procDragQueryFile.Call(uintptr(handle), index, 0, 0)
+		if length == 0 || length > MaxPathLength {
+			return nil, errors.New("clipboard file path has invalid length")
+		}
+		buffer := make([]uint16, int(length)+1)
+		copied, _, _ := procDragQueryFile.Call(uintptr(handle), index, uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)))
+		if copied == 0 {
+			return nil, errors.New("could not read clipboard file path")
+		}
+		paths = append(paths, syscall.UTF16ToString(buffer[:copied]))
+	}
+	return normalizeFilePaths(paths)
 }
 
 func readClipboardBytes(format uint32) ([]byte, error) {

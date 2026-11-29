@@ -77,3 +77,59 @@ func TestRejectsEmptySessionID(t *testing.T) {
 		t.Fatal("RequestDisconnect accepted an empty session id")
 	}
 }
+
+func TestApprovalStateAndDecision(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-approval.json")
+	commandPath := filepath.Join(dir, "host-approval-command.json")
+	now := time.Now().UTC()
+	state := ApprovalState{
+		SessionID:    "session-2",
+		ControllerID: "controller-2",
+		TargetID:     "target-2",
+		RequestedAt:  now.Unix(),
+		ExpiresAt:    now.Add(30 * time.Second).Unix(),
+	}
+	if err := SaveApproval(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadApproval(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Live(now) || got.SessionID != state.SessionID || got.ControllerID != state.ControllerID {
+		t.Fatalf("approval = %#v", got)
+	}
+	if got.Remaining(now) < 29*time.Second {
+		t.Fatalf("remaining = %v", got.Remaining(now))
+	}
+	if got.Live(now.Add(31 * time.Second)) {
+		t.Fatal("expired approval is still live")
+	}
+	if err := RequestApprovalDecision(commandPath, state.SessionID, ActionAllow); err != nil {
+		t.Fatal(err)
+	}
+	command, err := LoadApprovalCommand(commandPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.SessionID != state.SessionID || command.Action != ActionAllow || command.RequestedAt == 0 {
+		t.Fatalf("approval command = %#v", command)
+	}
+	if err := ClearApprovalCommand(commandPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearApproval(statePath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApprovalDecisionValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-approval-command.json")
+	if err := RequestApprovalDecision(path, "", ActionAllow); err == nil {
+		t.Fatal("accepted empty approval session")
+	}
+	if err := RequestApprovalDecision(path, "session-1", "invalid"); err == nil {
+		t.Fatal("accepted invalid approval action")
+	}
+}

@@ -28,6 +28,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
+		select {
+		case <-s.videoFallback:
+			return errVideoFallbackRequested
+		default:
+		}
 		for {
 			select {
 			case <-s.videoChanged:
@@ -42,12 +47,20 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		}
 		settings := s.currentVideoSettings()
 		relay := s.relayTransport.Load()
+		fileActive := s.fileTransferActive()
 		width, height := videoFrameSize(settings, relay)
 		fps := effectiveH264FPS(settings.FPS, width, height, relay)
+		if fileActive {
+			fps = min(fps, 15)
+		}
+		scale := int(s.videoBitrateScale.Load())
+		if scale <= 0 {
+			scale = 100
+		}
 		s.videoPacketizer.SetFPS(fps)
 		s.sendVideoPolicy()
 
-		args := h264CaptureArgs(monitor, width, height, fps, relay)
+		args := h264CaptureArgs(monitor, width, height, fps, relay, fileActive, scale)
 		procCtx, cancel := context.WithCancel(ctx)
 		cmd := exec.CommandContext(procCtx, s.ffmpegPath, args...)
 		mediaexec.ConfigureProcess(cmd)
@@ -62,7 +75,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 			cancel()
 			return fmt.Errorf("start H264 encoder: %w", err)
 		}
-		s.agent.log.Info("H264 encoder started", "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay)
+		s.agent.log.Info("H264 encoder started", "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive)
 
 		done := make(chan error, 1)
 		readerDone := make(chan struct{})
@@ -101,6 +114,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 			<-readerDone
 			_ = cmd.Wait()
 			continue
+		case <-s.videoFallback:
+			cancel()
+			<-readerDone
+			_ = cmd.Wait()
+			return errVideoFallbackRequested
 		case err := <-done:
 			cancel()
 			<-readerDone
@@ -119,10 +137,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 	}
 }
 
-func h264CaptureArgs(monitor capture.Monitor, width, height, fps int, relay bool) []string {
+func h264CaptureArgs(monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
 	captureWidth := monitor.Bounds.Dx()
 	captureHeight := monitor.Bounds.Dy()
-	bitrate := h264Bitrate(width, height, relay)
+	bitrate := scaledH264Bitrate(h264Bitrate(width, height, relay, fileActive), scale)
 	maxRate := bitrate * 6 / 5
 	return []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",

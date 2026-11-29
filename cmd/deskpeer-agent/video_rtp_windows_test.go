@@ -12,7 +12,7 @@ import (
 
 func TestH264CaptureArgsUseHardwareAndSelectedMonitor(t *testing.T) {
 	monitor := capture.Monitor{Bounds: image.Rect(100, 200, 2020, 1280), RefreshRate: 60}
-	args := h264CaptureArgs(monitor, 1920, 1080, 60, false)
+	args := h264CaptureArgs(monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"h264_mf",

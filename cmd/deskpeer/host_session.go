@@ -13,7 +13,7 @@ import (
 
 const (
 	hostSessionNotificationID = "deskpeer-host-session"
-	hostSessionOverlayWidth   = 480
+	hostSessionOverlayWidth   = 600
 	hostSessionOverlayHeight  = 82
 )
 
@@ -84,6 +84,7 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 				pillBadge(c, p, transport, badgeNeutral)
 			}
+			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
 			sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(28)
 		})
 }
@@ -108,6 +109,7 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 				if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 					pillBadge(c, p, transport, badgeNeutral)
 				}
+				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(30)
 				sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(30)
 			})
 	})
@@ -129,6 +131,39 @@ func hostSessionTransport(transport string) string {
 	default:
 		return ""
 	}
+}
+
+func (a *app) chooseHostFileToSend() {
+	sessionID := a.hostSession.SessionID
+	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" {
+		return
+	}
+	parent := a.hostSessionWin
+	if parent == nil {
+		parent = a.win
+	}
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: tr("Send a file to the controller")})
+		if err != nil {
+			a.update(func() {
+				a.err = tr("File picker: ") + err.Error()
+			})
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		if err := hostsession.RequestSendFile(hostsession.CommandPath(), sessionID, paths[0]); err != nil {
+			a.update(func() {
+				a.err = tr("Could not send the file.")
+			})
+			return
+		}
+		a.update(func() {
+			a.status = tr("File request sent.")
+			a.err = ""
+		})
+	}()
 }
 
 func (a *app) disconnectHostSession() {

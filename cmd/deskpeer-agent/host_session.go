@@ -25,11 +25,26 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 			continue
 		}
 		_ = hostsession.ClearCommand(a.hostCommandPath)
-		if command.Action != hostsession.ActionDisconnect || command.SessionID == "" {
+		if command.SessionID == "" {
 			continue
 		}
-		a.disconnectFromHost(command.SessionID)
+		switch command.Action {
+		case hostsession.ActionDisconnect:
+			a.disconnectFromHost(command.SessionID)
+		case hostsession.ActionSendFile:
+			a.sendFileFromHost(command.SessionID, command.Path)
+		}
 	}
+}
+
+func (a *agent) sendFileFromHost(sessionID, path string) {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	go current.sendFileToController(path)
 }
 
 func (a *agent) disconnectFromHost(sessionID string) {
