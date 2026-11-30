@@ -1,135 +1,145 @@
 # DeskPeer
 
-DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows 原生客户端、Android 原生控制端、随包运行的托管 Agent 和可自行部署的控制面组成；屏幕数据优先两端直连，直连失败时才通过 TURN 中继。桌面 UI 使用 Go + [MyGo](https://github.com/egoist/mygo)，Android 控制端使用 Jetpack Compose + WebRTC，均不依赖 WebView。
+**English** | [简体中文](README.zh-CN.md)
 
-> 当前正式支持 Windows x64，并提供 Android 8.0+ 的手机控制端。macOS 13+ 和 Linux 已有构建代码与平台后端，但尚未发布正式客户端安装包，也未完成真机验收。
+DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of a native Windows client, a native Android controller, a bundled managed Agent, and a self-hostable control plane. Screen data prefers a direct peer-to-peer connection and only falls back to a TURN relay when direct connectivity fails. The desktop UI uses Go + [MyGo](https://github.com/egoist/mygo), while the Android controller uses Jetpack Compose + WebRTC. Neither uses a WebView.
 
-## 目录
+> DeskPeer currently officially supports Windows x64 and provides an Android 8.0+ controller. macOS 13+ and Linux have build code and platform backends, but no official client installer has been released and physical-device acceptance has not been completed.
 
-- [普通用户](#普通用户)
-  - [下载安装](#下载安装)
-  - [Android 手机控制端](#android-手机控制端)
-  - [不用账号：远控码](#不用账号远控码)
-  - [使用账号：设备列表与无人值守](#使用账号设备列表与无人值守)
-  - [更新](#更新)
-  - [常见问题](#常见问题)
-- [自托管控制面](#自托管控制面)
-- [开发与贡献](#开发与贡献)
-- [项目状态](#项目状态)
+## Contents
 
-## 普通用户
+- [For users](#for-users)
+  - [Download and install](#download-and-install)
+  - [Android controller](#android-controller)
+  - [No account: remote code](#no-account-remote-code)
+  - [Using an account: device list and unattended access](#using-an-account-device-list-and-unattended-access)
+  - [Remote clipboard and files](#remote-clipboard-and-files)
+  - [Updates](#updates)
+  - [FAQ](#faq)
+- [Self-hosted control plane](#self-hosted-control-plane)
+- [Development and contributing](#development-and-contributing)
+- [Project status](#project-status)
+- [Documentation](#documentation)
+- [License](#license)
 
-### 下载安装
+## For users
 
-当前最新版是 [DeskPeer 0.0.10](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10)。Windows、Android 和可选的自托管 Server 包都在同一个 `v0.0.10` Release 中，不再拆成平台专用标签。Windows 用户只需要下载一个文件：
+### Download and install
 
-- [DeskPeer 0.0.10 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-setup-0.0.10-amd64.exe)
+The latest release is [DeskPeer 0.0.10](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10). Windows, Android, and the optional self-hosted Server package are all published under the same `v0.0.10` release instead of separate platform-specific tags. Windows users only need one file:
 
-安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
+- [DeskPeer 0.0.10 Windows installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-setup-0.0.10-amd64.exe)
 
-安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。
+The installer installs per user into `%LOCALAPPDATA%\Programs\DeskPeer` and does not require administrator privileges. If another location is selected during a new installation, the files are placed under a `DeskPeer` subdirectory of that location. Existing installations keep their current directory so they can be upgraded in place. The installation directory contains `Uninstall.exe`, and the Start menu also provides an “Uninstall DeskPeer” shortcut. The managed Agent and a pinned, SHA-256-verified FFmpeg LGPL-2.1-or-later runtime are included in the installer; they do not need to be downloaded, installed, or started separately.
 
-### Android 手机控制端
+The installer is not currently signed with Windows Authenticode. After downloading it through a browser, SmartScreen may report an “Unknown publisher” warning. Select `More info` → `Run anyway`. In-app updates use a separate Ed25519 signature; this is not the same thing as Windows Authenticode.
 
-Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的电脑，不支持手机被控。当前版本要求 Android 8.0 或更新版本。
+### Android controller
 
-Android 0.0.10 已发布（与 Windows 共用同一个 `v0.0.10` Release）：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-android-0.0.10-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
+The Android client is a controller only: it controls a computer running the DeskPeer Agent and does not support being controlled. The current version requires Android 8.0 or newer.
 
-APK 使用项目自签名证书，系统会要求允许“安装未知应用”。安装后用现有账号登录：手机可以看到同账号下电脑的在线状态；同一账号设备可直接发起远控，不需要电脑端确认。免登录远控码仍需要电脑端本地确认，6 位无人值守 PIN 继续保留。
+Android 0.0.10 has been released under the same `v0.0.10` release as Windows: [download the universal APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-android-0.0.10-universal.apk). The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
-手机控制会话默认横屏，可切换直接触控和触控板，支持左/右键、滚轮、软键盘、组合键、多显示器以及 720p/1080p/原生画质。v1 暂不支持手机被控、剪贴板、文件传输和音频。详细安装、使用和开发说明见 [Android 手机控制端](docs/android.md)。
+The APK uses the project's self-signed certificate, so Android will ask you to allow installation from unknown apps. After installation, sign in with an existing account. The phone can see the online status of computers under the same account, and devices on the same account can start a remote session directly without confirmation on the computer. Guest remote codes still require local confirmation on the computer, and the 6-digit unattended PIN remains available.
 
-### 不用账号：远控码
+Remote sessions default to landscape and support both direct touch and trackpad modes, left/right clicks, scrolling, the soft keyboard, key combinations, multiple monitors, and 720p/1080p/native quality. v1 does not yet support the phone as a target, clipboard, file transfer, or audio. See [Android controller](docs/android.md) for detailed installation, usage, and development instructions.
 
-这是最简单的临时远控方式，分享端和控制端都不需要 DeskPeer 账号。
+### No account: remote code
 
-1. 在被控电脑安装并打开 DeskPeer，进入“本机”。
-2. 在“分享本机”卡片中复制 9 位远控码，发给控制方。
-3. 控制方打开 DeskPeer 的“远控码”，输入远控码并发起连接。
-4. 被控电脑会弹出本地确认，必须由机主点击同意后才会共享屏幕和输入；会话开始后，被控电脑会持续显示受控提示条和系统通知，机主可随时在本机断开。
+This is the simplest way to start a temporary remote session. Neither the sharing computer nor the controller needs a DeskPeer account.
 
-远控码大约每 8 分钟刷新，旧码在 10 分钟后失效。被控电脑需要保持 DeskPeer 运行；关闭客户端后无法继续远控。每次新会话仍然需要目标端确认，远控码不能绕过无人值守 PIN。
+1. Install and open DeskPeer on the computer to be controlled, then open “This device”.
+2. In the “Share this device” card, copy the 9-digit remote code and send it to the controller.
+3. On the controller, open “Remote code”, enter the code, and start the connection.
+4. The controlled computer shows a local confirmation prompt. The screen and input are shared only after the owner approves. During the session, the controlled computer keeps showing a controlled-session banner and a system notification, and the owner can disconnect locally at any time.
 
-远控码相当于临时访问凭证，不要发到公开群聊或公开仓库。
+The remote code refreshes approximately every 8 minutes, and the previous code expires after 10 minutes. The controlled computer must keep DeskPeer running; closing the client ends remote access. Every new session still requires confirmation on the target, and a remote code cannot bypass the unattended PIN.
 
-### 使用账号：设备列表与无人值守
+Treat a remote code as a temporary access credential. Do not post it in public chats or public repositories.
 
-如果希望经常控制自己的多台电脑，可以让各端登录同一个 DeskPeer 账号。登录后，本机会注册为账号下的 `target`，其他登录同一账号的客户端会在设备列表里看到它。
+### Using an account: device list and unattended access
 
-- 有人值守连接：目标电脑会弹出本地确认。
-- 无人值守连接：先在目标电脑的“设置”中开启 6 位数字无人值守 PIN，再从控制端选择无人值守模式；PIN 错误或未开启时会被拒绝。
-- 从旧版本升级后，如果之前设置过无人值守密码，请在目标电脑重新设置 6 位 PIN。
-- 登录态使用本机安全存储保存，重启客户端会尝试恢复；不保存账号密码。
-- 退出登录会停止账号托管的 Agent，并切回免登录分享模式。
+If you frequently control multiple computers, sign in to the same DeskPeer account on each device. After sign-in, the local computer registers as a `target` under the account, and other clients signed in to the same account can see it in the device list.
 
-### 远程剪贴板与文件
+- Attended connection: the target computer shows a local confirmation prompt.
+- Unattended connection: first enable a 6-digit numeric unattended PIN in the target computer's Settings, then choose unattended mode on the controller. An incorrect PIN or a disabled PIN is rejected.
+- After upgrading from an older version, if an unattended password was configured previously, set a new 6-digit PIN on the target computer.
+- The signed-in session is stored in the local secure store, and the client tries to restore it after restart. Account passwords are not stored.
+- Signing out stops the account-managed Agent and switches back to anonymous sharing mode.
 
-- 文本和 PNG 图片支持双向剪贴板：在任意一端复制，稍候在另一端直接 `Ctrl+V`。
-- Windows 支持文件剪贴板：在资源管理器中复制最多 32 个普通文件（总计不超过 2 GiB），另一端会先保存到 `Downloads\DeskPeer`，随后可直接在资源管理器或支持文件粘贴的应用中 `Ctrl+V`。目录暂不支持。
-- 会话工具栏的“发送文件…”支持控制端发给被控端；被控端的受控提示条也提供“发送文件…”反向发送。
-- 文件剪贴板需要同时允许“文件剪贴板”和“文件传输”权限；文本/图片剪贴板使用独立权限；显式文件发送需要允许“文件传输”权限。
-### 更新
+### Remote clipboard and files
 
-应用启动约 10 秒后检查一次更新，之后每天检查。设置页可以手动检查更新；未登录首页也有更新入口。
+- Text and PNG images support bidirectional clipboard sync: copy on either side, then paste with `Ctrl+V` on the other side.
+- Windows supports file clipboard: copy up to 32 regular files in Explorer (2 GiB total), and the other side saves them to `Downloads\DeskPeer` first. They can then be pasted directly in Explorer or an app that supports file paste with `Ctrl+V`. Directories are not yet supported.
+- “Send file…” in the session toolbar sends a file from the controller to the target. The controlled-session banner on the target also provides “Send file…” for reverse transfers.
+- File clipboard requires both “File clipboard” and “File transfer” permissions. Text/image clipboard has a separate permission, and explicit file sends require “File transfer”.
 
-- 更新包从 GitHub Releases 下载，安装后自动重启。
-- 更新归档和清单使用 Ed25519 签名，签名不匹配不会安装。
-- 更新失败时可在 [Releases](https://github.com/Syngnat/deskpeer/releases) 手动下载最新安装器覆盖安装。
-- 从旧版本升级时，账号登录态和窗口位置会尽量保留；如果升级后出现异常，先退出并重新登录。
+### Updates
 
-### 常见问题
+The app checks for updates approximately 10 seconds after startup and then once per day. You can also check manually from Settings; the signed-out home screen also provides an update entry point.
 
-**“分享本机”一直显示正在准备**
-确认使用 `0.0.10` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+- Update packages are downloaded from GitHub Releases, and the app restarts automatically after installation.
+- Update archives and manifests are signed with Ed25519; the app will not install an update whose signature does not match.
+- If an update fails, download the latest installer manually from [Releases](https://github.com/Syngnat/deskpeer/releases) and install it over the existing version.
+- Account sign-in state and window positions are preserved where possible when upgrading. If something looks wrong after an upgrade, sign out and sign in again first.
 
-**远控码无效**
-远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
+### FAQ
 
-**看不到对方设备**
-确认两端连接的是同一个控制面、登录的是同一个账号，且目标电脑在线。P2P 失败时会尝试 TURN 中继，但网络策略仍可能阻止连接。
+**“Share this device” stays on “Preparing”**
 
-**输入或屏幕没有权限**
-Windows 首次运行时如果出现防火墙或系统安全提示，请允许 DeskPeer 访问本地网络；锁屏、UAC 安全桌面和登录界面目前仍不在支持范围内。
+Confirm that you are using `0.0.10` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
 
-**macOS / Linux 能直接用吗**
-目前没有正式安装包。可以按 [平台文档](docs/platforms.md) 从源码构建，但需要自行完成系统权限、采集、输入、音频和真机验收。
+**The remote code is invalid**
 
-## 自托管控制面
+A remote code is valid for 10 minutes by default. Keep DeskPeer open on the target computer and copy the current code again. Do not keep using an expired code.
 
-控制面负责账号、设备目录、信令和 TURN 临时凭证，不承载普通 P2P 媒体；只有在 ICE 无法直连时才使用 coturn 中继。
+**The other device is not visible**
 
-开发环境可以直接运行：
+Confirm that both sides use the same control plane, are signed in to the same account, and that the target computer is online. DeskPeer tries a TURN relay when P2P fails, but network policies may still block the connection.
+
+**Input or screen permission is missing**
+
+If Windows shows a firewall or security prompt on first run, allow DeskPeer to access the local network. The lock screen, UAC secure desktop, and sign-in screen are still outside the supported scope.
+
+**Can I use macOS / Linux directly?**
+
+There is no official installer yet. You can build from source using the [platform documentation](docs/platforms.md), but you must complete system permissions, capture, input, audio, and physical-device acceptance yourself.
+
+## Self-hosted control plane
+
+The control plane handles accounts, the device directory, signaling, and temporary TURN credentials. It does not carry ordinary P2P media; coturn relay is used only when ICE cannot establish a direct connection.
+
+For development, run it directly:
 
 ```sh
 go run ./cmd/deskpeer-server serve
 ```
 
-生产部署、coturn、证书和 systemd 配置见 [ONIE 部署说明](deploy/onie/README.md)。无界面 Agent、Windows 服务和诊断变量见 [Agent 运行与部署](docs/agent.md)。Cloudflare 的 `signal`、`turn`、`stun` 记录必须保持 DNS-only（灰云）；不要把 TURN/STUN 放到 Cloudflare 代理后面。
+For production deployment, coturn, certificates, and systemd configuration, see the [ONIE deployment guide](deploy/onie/README.md). For headless Agent operation, the Windows service, and diagnostic variables, see [Agent operation and deployment](docs/agent.md). Cloudflare `signal`, `turn`, and `stun` records must remain DNS-only (grey cloud). Never place TURN/STUN behind the Cloudflare proxy.
 
-生产环境需要自行管理：
+Production operators are responsible for:
 
-- 控制面数据库和备份。
-- TLS 证书与续期。
-- TURN secret、Cloudflare Token、私钥和其他凭据。
-- 防火墙、限流、日志保留和服务器升级。
+- The control-plane database and backups.
+- TLS certificates and renewal.
+- TURN secrets, Cloudflare tokens, private keys, and other credentials.
+- Firewalls, rate limiting, log retention, and server upgrades.
 
-不要把这些文件或凭据提交到仓库，也不要发到公开 Issue。
+Do not commit these files or credentials to the repository, and do not post them in public issues.
 
-## 开发与贡献
+## Development and contributing
 
-### 环境要求
+### Requirements
 
-- Go 1.27.3。
-- Android 控制端需要 JDK 21、Android SDK Platform 36 和 Build Tools 36.0.0。
-- Android 工程位于 `android/`，使用 Jetpack Compose、WebRTC Android SDK 和 Gradle Wrapper。
-- Windows 桌面构建需要 CGO 和 MinGW/UCRT64 工具链。
-- 仓库使用 MyGo；命令行通过 `go tool mygo` 调用，不需要额外安装全局 `mygo`。
-- 普通构建只读取 `third_party/ffmpeg/` 的最小媒体包；仅重新生成 FFmpeg 时需要 MSYS2 UCRT64 的 make、
-asm 和 pkgconf。
-- FFmpeg 不需要用户或开发者单独安装：`mygo build` 会运行 `cmd/deskpeer-mediaprep`，从仓库内 `third_party/ffmpeg/` 校验并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime；常规构建不需要联网。开发版也可以直接使用系统 `PATH` 中的 FFmpeg，或提前运行同一命令把运行文件放进 `resources/windows-amd64/ffmpeg/`。
-- macOS 真实采集后端需要 macOS + Xcode/CGO，不能把 Linux 交叉构建产物当成 macOS 真机通过。
+- Go 1.27.3.
+- The Android controller requires JDK 21, Android SDK Platform 36, and Build Tools 36.0.0.
+- The Android project is in `android/` and uses Jetpack Compose, the WebRTC Android SDK, and the Gradle Wrapper.
+- Windows desktop builds require CGO and a MinGW/UCRT64 toolchain.
+- The repository uses MyGo; invoke it from the command line with `go tool mygo`, with no global `mygo` installation required.
+- Normal builds only read the minimal media package in `third_party/ffmpeg/`. Regenerating FFmpeg requires make, asm, and pkgconf from MSYS2 UCRT64.
+- Users and developers do not need to install FFmpeg separately. `mygo build` runs `cmd/deskpeer-mediaprep`, verifies the minimal FFmpeg 8.1 LGPL-2.1-or-later shared runtime in `third_party/ffmpeg/`, and extracts it. Normal builds do not require network access. Development builds may also use an FFmpeg already on `PATH`, or run the same command in advance to place the runtime files under `resources/windows-amd64/ffmpeg/`.
+- The real macOS capture backend requires macOS + Xcode/CGO. A Linux cross-build cannot be treated as macOS physical-device acceptance.
 
-Windows PowerShell 示例：
+Windows PowerShell example:
 
 ```powershell
 $env:GOTOOLCHAIN='local'
@@ -139,104 +149,104 @@ $env:PATH='C:\msys64\ucrt64\bin;'+$env:PATH
 
 go mod download
 
-# 准备随包最小 FFmpeg；归档校验通过后会跳过
+# Prepare the bundled minimal FFmpeg; skipped after the archive is verified
 go run ./cmd/deskpeer-mediaprep
 
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.10-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.10-dev`. Official packaged builds do not include that suffix.
 
-
-Android 控制端：
+Android controller:
 
 ```powershell
 cd android
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
-连接模拟器或真机后可以运行 Compose 截图与交互测试：
+After connecting an emulator or physical device, you can run the Compose screenshot and interaction tests:
 
 ```powershell
 .\gradlew.bat connectedDebugAndroidTest
 ```
-### 常用命令
+
+### Common commands
 
 ```powershell
-# 全部测试和静态检查
+# Run all tests and static checks
 go test ./...
 go vet ./...
 
-# 构建客户端，不含 NSIS 安装器
+# Build the client without the NSIS installer
 go tool mygo build -skip-installer
 
-# 构建 Windows 安装器
+# Build the Windows installer
 go tool mygo build
 
-# Makefile 快捷入口
+# Makefile shortcuts
 make test vet client
 ```
 
-Agent、探针、服务助手和控制面的单独构建命令见 [Makefile](Makefile)。
+See the [Makefile](Makefile) for individual build commands for the Agent, probe, service helper, and control plane.
 
-### Fork 后连接自己的服务
+### Connect a fork to your own server
 
-开发时可以用 `DESKPEER_URL` 临时指向自己的控制面：
+During development, point `DESKPEER_URL` at your own control plane:
 
 ```powershell
 $env:DESKPEER_URL='https://signal.example.com:8443'
 go tool mygo dev
 ```
 
-如果要发布自己的客户端默认连接自己的服务器，需要修改：
+To publish your own client that connects to your server by default, update:
 
-- `cmd/deskpeer/main.go` 和 `cmd/deskpeer-agent/main.go` 中的 `defaultServerURL`。
-- `deploy/onie/` 中的域名、证书、TURN 地址和防火墙配置。
-- `mygo.json` 的 `updates.github`，换成自己的更新仓库。
-- 更新签名公钥 `mygo.json.updates.publicKey`；用 `go tool mygo keygen` 生成自己的密钥对，私钥只放本机或 CI secret。
+- `defaultServerURL` in `cmd/deskpeer/main.go` and `cmd/deskpeer-agent/main.go`.
+- The domain, certificate, TURN address, and firewall configuration in `deploy/onie/`.
+- `mygo.json`'s `updates.github` to your own update repository.
+- The update signing public key in `mygo.json.updates.publicKey`. Generate your own key pair with `go tool mygo keygen`, and keep the private key only on your machine or in a CI secret.
 
-不要在 fork 中沿用上游的更新私钥，也不要把任何私钥、数据库、TURN secret 或 Cloudflare Token 提交到仓库。配置说明见 [发布与在线更新](docs/release.md) 和 [ONIE 部署](deploy/onie/README.md)。
+Do not reuse the upstream update private key in a fork, and never commit private keys, databases, TURN secrets, or Cloudflare tokens. See [Release and in-app updates](docs/release.md) and [ONIE deployment](deploy/onie/README.md) for configuration details.
 
-### 架构概览
+### Architecture overview
 
 ```text
-Android（Jetpack Compose 控制端）      DeskPeer.exe（Windows 控制端 + UI）
+Android (Jetpack Compose controller)      DeskPeer.exe (Windows controller + UI)
                  \                         /
-                  \  WebSocket 信令 + WebRTC /
+                  \  WebSocket signaling + WebRTC /
                    ▼                       ▼
-              deskpeer-server：账号、设备目录、信令、访客令牌、TURN 临时凭证
+              deskpeer-server: accounts, device directory, signaling, guest tokens, temporary TURN credentials
                    │
                    ▼
-deskpeer-agent.exe（被控端）
+deskpeer-agent.exe (controlled target)
         │
-        ├── 登录模式：账号下持久化 target
-        └── 无登录模式：匿名临时 target + 远控码
+        ├── Signed in: persistent target under the account
+        └── Signed out: anonymous temporary target + remote code
 
-媒体：H.264 RTP + DataChannel；P2P 优先，失败时经 coturn 中继加密流量
+Media: H.264 RTP + DataChannel; P2P preferred, encrypted traffic relayed through coturn when direct fails
 ```
 
-更完整的信任边界、会话流程、消息格式和部署设计见 [整体架构](docs/architecture.md)。修改协议、安全、部署或媒体行为前，先读这份文档。
+See [Architecture](docs/architecture.md) for the complete trust boundaries, session flow, message formats, and deployment design. Read it before changing protocol, security, deployment, or media behavior.
 
-### 仓库结构
+### Repository layout
 
 ```text
 cmd/
-  deskpeer/           客户端 UI、设备管理、托管 Agent 生命周期
-  deskpeer-agent/     被控端 Agent、采集、输入、音频和会话
-  deskpeer-server/    控制面
-  deskpeer-service/   Windows 服务助手
-  deskpeer-probe/     无 UI 媒体验收探针
-  deskpeer-mediaprep/ 构建时准备最小 FFmpeg LGPL 运行时
-  android/            Android 控制端（Jetpack Compose + WebRTC）
-internal/             协议、认证、会话、采集、剪贴板、文件传输等
-deploy/               Agent 和 ONIE 部署资源
-docs/                 架构、平台、发布和实现状态
-resources/            客户端打包资源
-third_party/          FFmpeg 最小运行时归档、许可证和构建说明
-tools/                可复现的媒体构建工具
+  deskpeer/           Client UI, device management, managed Agent lifecycle
+  deskpeer-agent/     Target Agent, capture, input, audio, and sessions
+  deskpeer-server/    Control plane
+  deskpeer-service/   Windows service helper
+  deskpeer-probe/     Headless media acceptance probe
+  deskpeer-mediaprep/ Build-time minimal FFmpeg LGPL runtime preparation
+  android/            Android controller (Jetpack Compose + WebRTC)
+internal/             Protocol, authentication, sessions, capture, clipboard, file transfer, and more
+deploy/               Agent and ONIE deployment resources
+docs/                 Architecture, platforms, release, and implementation status
+resources/            Client packaging resources
+third_party/          Minimal FFmpeg runtime archive, licenses, and build notes
+tools/                Reproducible media build tooling
 ```
 
-### 测试与验收
+### Tests and acceptance
 
 ```sh
 go test ./...
@@ -244,50 +254,50 @@ go vet ./...
 go tool mygo build -skip-installer
 ```
 
-Android：
+Android:
 
 ```sh
 cd android
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-新增协议、客户端或平台代码时，请同时补对应单元测试或集成测试。UI 交互、窗口和布局改动遵守 [AGENTS.md](AGENTS.md)，并在提交说明中写清验收范围；不要用“构建通过”代替真实设备/真实会话验收。
+When adding protocol, client, or platform code, add corresponding unit or integration tests. UI interaction, window, and layout changes must follow [AGENTS.md](AGENTS.md), and the commit description must state the acceptance scope. Do not use “the build passes” as a substitute for real-device or real-session acceptance.
 
-### 贡献流程
+### Contribution workflow
 
-1. 先搜索 [Issues](https://github.com/Syngnat/deskpeer/issues)，避免重复工作。
-2. Fork 仓库并从 `main` 建分支。
-3. 保持改动聚焦，提交前运行 `go test ./...` 和 `go vet ./...`。
-4. 更新受影响的文档；协议、安全或部署变化必须同步架构文档。
-5. 提交 Pull Request，说明改动、测试方式、未覆盖的边界和平台验证情况。
+1. Search [Issues](https://github.com/Syngnat/deskpeer/issues) first to avoid duplicate work.
+2. Fork the repository and create a branch from `main`.
+3. Keep changes focused. Before submitting, run `go test ./...` and `go vet ./...`.
+4. Update affected documentation. Protocol, security, or deployment changes must update the architecture documentation.
+5. Submit a pull request describing the changes, how they were tested, uncovered edge cases, and platform validation status.
 
-不要在 PR、日志、截图或 Issue 中提交密码、私钥、数据库、TURN secret、Cloudflare Token 或真实远控码。
+Never submit passwords, private keys, databases, TURN secrets, Cloudflare tokens, or real remote codes in pull requests, logs, screenshots, or issues.
 
-发布和签名更新流程只由维护者执行，见 [发布与在线更新](docs/release.md)。
+Release and update-signing workflows are performed only by maintainers. See [Release and in-app updates](docs/release.md).
 
-## 项目状态
+## Project status
 
-- `0.0.10` 的 Windows 安装器为 11.61 MiB，完整更新包为 15.23 MiB；内置最小 FFmpeg 运行时 6.27 MiB（15 个文件），包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道。
-- Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
-- Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
-- Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
-- 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
-- Android 0.0.10 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
-- 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
+- The `0.0.10` Windows installer is 11.61 MiB, and the full update package is 15.23 MiB. The bundled minimal FFmpeg runtime is 6.27 MiB across 15 files and includes `gdigrab`, `h264_mf`, H.264 decoding, and the Y4M pipeline.
+- Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
+- Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
+- Since 0.0.7, the Windows primary screen path uses H.264 RTP + Media Foundation hardware encoding, up to 60 fps over P2P, with automatic JPEG fallback when FFmpeg fails. The local encode/decode loop has passed, but two-machine 1080p60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. VP9 text mode, Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
+- The installer is not yet signed with Windows Authenticode. Capture of the lock screen, sign-in screen, and UAC secure desktop is not yet supported.
+- The Android 0.0.10 controller has completed the Compose UI, account/remote-code, PIN, H.264/JPEG display, and input paths. The Pixel 7 API 36 emulator has passed UI, crash-regression, unit-test, lint, screenshot, and real P2P WebRTC session acceptance (60 fps, 1920×1080, all DataChannels OPEN, mouse move/down/up injection successful). Physical-phone 1080p60 temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
+- See [Current implementation and acceptance](docs/implementation-status.md) for detailed acceptance records. It is not a user installation guide.
 
-## 文档
+## Documentation
 
-- [整体架构](docs/architecture.md)
-- [当前实现与验收](docs/implementation-status.md)
-- [Android 手机控制端](docs/android.md)
-- [macOS 与 Linux 平台](docs/platforms.md)
-- [发布与在线更新](docs/release.md)
-- [第三方组件与许可证](THIRD_PARTY_NOTICES.md)
-- [Agent 运行与部署](docs/agent.md)
-- [ONIE 部署](deploy/onie/README.md)
+- [Architecture](docs/architecture.md)
+- [Current implementation and acceptance](docs/implementation-status.md)
+- [Android controller](docs/android.md)
+- [macOS and Linux platforms](docs/platforms.md)
+- [Release and in-app updates](docs/release.md)
+- [Third-party components and licenses](THIRD_PARTY_NOTICES.md)
+- [Agent operation and deployment](docs/agent.md)
+- [ONIE deployment](deploy/onie/README.md)
 
-## 许可证
+## License
 
-本项目采用 [MIT License](LICENSE)，Copyright (c) 2026 Syngnat。
+This project is licensed under the [MIT License](LICENSE), Copyright (c) 2026 Syngnat.
 
-你可以在保留版权声明和许可证文本的前提下使用、修改、合并、发布、再授权或销售本项目。第三方依赖仍分别遵循各自仓库中的许可证。
+You may use, modify, merge, publish, sublicense, or sell this project provided that the copyright notice and license text are retained. Third-party dependencies remain subject to the licenses in their respective repositories.
