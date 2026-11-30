@@ -88,7 +88,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
-import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import top.syngnat.deskpeer.AppViewModel
@@ -169,7 +168,7 @@ fun SessionScreen(
     Box(
         modifier = Modifier.fillMaxSize().background(StageBlack),
     ) {
-        if (engine != null) {
+        if (engine != null && state.phase == SessionPhase.CONNECTED) {
             VideoStage(engine = engine, state = state, jpeg = jpeg)
             RemoteGestureLayer(
                 engine = engine,
@@ -290,10 +289,10 @@ fun SessionScreen(
 @Composable
 private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: ImageBitmap?) {
     val context = LocalContext.current
-    val eglBase = remember { EglBase.create() }
-    val renderer = remember {
+    val eglBaseContext = engine.eglBaseContext ?: return
+    val renderer = remember(engine) {
         SurfaceViewRenderer(context).apply {
-            init(eglBase.eglBaseContext, null)
+            init(eglBaseContext, null)
             setEnableHardwareScaler(true)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             setMirror(false)
@@ -305,7 +304,6 @@ private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: Image
         onDispose {
             engine.detachRenderer(renderer)
             renderer.release()
-            eglBase.release()
         }
     }
     AndroidView(

@@ -415,7 +415,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - Pixel 7 API 36：Welcome、服务器地址 Sheet、Home、远控码、连接方式、Settings 截图通过；首次启动崩溃、远控码光标映射和本地 HTTP 开发服务器均已实测修复。
 - 匿名远控码端到端：`/api/v1/guest/join` 只请求一次；信令 WebSocket 建立；`session.request`/offer/ICE 均送达 Agent；有人值守请求自动批准；P2P 选中 `relay=false`；七个 DataChannel 全部 `OPEN`。
 - 媒体与输入：Agent 启动 H.264 RTP 编码，Android HUD 实测 `60 fps · 1920×1080`、`P2P · 4–15 ms`；点击 Android HUD 左键后 Agent 收到 `mouse move/down/up (0.5, 0.5)`。
-- 截图中的视频区域为黑色是 Android `SurfaceView` 不进入 `UiAutomation.takeScreenshot()` 的采集限制；帧率、分辨率统计和 Agent H.264 encoder 日志同时证明视频链路在工作。实体手机的屏幕观感与录屏行为仍需真机复核。
+- 截图中的视频区域为黑色仍是 Android `SurfaceView` 不进入 `UiAutomation.takeScreenshot()` 的采集限制，不能据此判断实体机渲染是否正常。
 - 语言跟随：Android 系统切换为 `zh-Hans` 时 Welcome 页面显示简体中文，切换为 `en-US` 时显示英文；`values-zh` 作为全部中文 locale 的兜底，`android:localeConfig` 声明英语和简体中文，会话状态与错误文本也已资源化。
 - 同账号直连：服务端只放行同账号已登录设备的 `trusted` 请求，Guest/share 仍拒绝该模式；Agent 自动接受并使用默认 attended 权限，Android 连接页显示“直接控制”，并有 UI 行为测试覆盖“直接控制不携带 PIN”。`go test ./internal/server ./cmd/deskpeer-agent`、`go test ./...`、`go vet ./...` 通过。
 - 应用内更新：正式 Android 包在设置页检查标签以 `v` 开头且包含 universal APK 的统一 Release，下载 APK 后校验 SHA-256、包名与当前签名，再通过 Android 系统安装器安装；开发版不执行更新。统一标签筛选代码已编译通过；Release 构建、APK 签名校验和 `0.1.1 → 0.0.10` 覆盖安装通过，下一次跨版本下载安装仍待后续版本验收。
@@ -430,6 +430,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - OkHttp WebSocket URL 误写为 `ws/wss` scheme。
 - 欢迎页无法在登录前修改自托管服务器地址；服务器保存与远控码连接之间存在登出竞态。
 - 指针移动增加 60 Hz 合并，避免高采样率触摸刷爆输入 DataChannel。
+- Android 实体机黑屏：硬件解码器使用 `SessionEngine` 的 EGL context，而 `SurfaceViewRenderer` 又创建了独立 `EglBase`，解码后的 OES 纹理不在同一个 EGL share group，导致有帧率统计但画面全黑。现已统一使用同一个 EGL context，并在断开后延迟到渲染器释放时再回收；`testDebugUnitTest` 和 `assembleDebug` 通过，实体机画面仍需复测。
 
 已实现的 v1 范围：
 

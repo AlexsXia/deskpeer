@@ -134,7 +134,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 4.5 Android 控制端
 
 - 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
-- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 H.264 RTP，`SurfaceViewRenderer` 硬件解码；JPEG 回退由 Compose Canvas 显示。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 H.264 RTP，`SurfaceViewRenderer` 硬件解码；JPEG 回退由 Compose Canvas 显示。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
 - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
 - DataChannel 与桌面对齐：`control`、`screen`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；v1 只使用前三者。
 - refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。

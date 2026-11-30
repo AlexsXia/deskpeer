@@ -122,7 +122,11 @@ class SessionEngine(
     private var signal: SignalSocket? = null
     private var peer: PeerConnection? = null
     private var factory: PeerConnectionFactory? = null
+    @Volatile
     private var eglBase: EglBase? = null
+    // Decoder OES textures and SurfaceViewRenderer must stay in one EGL share group.
+    val eglBaseContext: EglBase.Context?
+        get() = eglBase?.eglBaseContext
     private var remoteVideo: VideoTrack? = null
     private var renderer: SurfaceViewRenderer? = null
     private val channels = mutableMapOf<String, DataChannel>()
@@ -188,6 +192,7 @@ class SessionEngine(
         mainHandler.post {
             remoteVideo?.removeSink(view)
             if (renderer === view) renderer = null
+            releaseEglBaseIfUnused()
         }
     }
 
@@ -297,9 +302,9 @@ class SessionEngine(
 
         mainHandler.post {
             renderer?.let { view -> remoteVideo?.removeSink(view) }
-            renderer = null
+            remoteVideo = null
+            releaseEglBaseIfUnused()
         }
-        remoteVideo = null
         channels.values.forEach { runCatching { it.close() } }
         channels.clear()
         controlChannel = null
@@ -309,8 +314,6 @@ class SessionEngine(
         peer = null
         runCatching { factory?.dispose() }
         factory = null
-        runCatching { eglBase?.release() }
-        eglBase = null
         decodedFrames.close()
         scope.cancel()
     }
@@ -413,8 +416,7 @@ class SessionEngine(
 
     private fun createPeer(creds: IceCredentials) {
         WebRtcRuntime.initialize(appContext)
-        val egl = EglBase.create()
-        eglBase = egl
+        val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
@@ -766,6 +768,7 @@ class SessionEngine(
         }
     }
     private fun attachRemoteTrack(track: MediaStreamTrack?) {
+        if (closed.get()) return
         val video = track as? VideoTrack ?: return
         remoteVideo?.let { old ->
             mainHandler.post {
@@ -773,12 +776,22 @@ class SessionEngine(
             }
         }
         remoteVideo = video
+        Log.i("DeskPeerSession", "remote H.264 track attached")
+        if (stateFlow.value.videoMode != VideoMode.JPEG) {
+            stateFlow.update { it.copy(videoMode = VideoMode.H264) }
+        }
         mainHandler.post {
             renderer?.let { view ->
                 video.addSink(view)
-                stateFlow.update { it.copy(videoMode = VideoMode.H264) }
             }
         }
+    }
+
+    private fun releaseEglBaseIfUnused() {
+        if (!closed.get() || renderer != null) return
+        val egl = eglBase ?: return
+        eglBase = null
+        runCatching { egl.release() }
     }
 
     private val peerObserver = object : PeerConnection.Observer {
