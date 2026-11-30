@@ -40,6 +40,8 @@ macOS 首次启动若被 Gatekeeper 拦截，请到“系统设置 → 隐私与
 
 所有发布资产与校验值见 [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.16/SHA256SUMS)。
 
+应用内更新归档和签名清单发布在 [Syngnat/deskpeer-updates](https://github.com/Syngnat/deskpeer-updates/releases)。主 Release 只保留用户安装器和 4 个供旧客户端迁移的小体积清单，大体积 `.tar.gz` 更新包不再显示在主 Release。
+
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
 安装包目前没有 Windows Authenticode 签名。通过浏览器下载后，SmartScreen 可能提示“未知发布者”，需要在提示中选择 `More info` → `Run anyway`。应用内更新包使用独立的 Ed25519 签名，和 Windows Authenticode 不是同一件事。

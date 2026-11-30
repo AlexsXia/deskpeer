@@ -40,6 +40,8 @@ If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Sec
 
 All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.16/SHA256SUMS).
 
+Auto-update archives and their signed manifests are published in [Syngnat/deskpeer-updates](https://github.com/Syngnat/deskpeer-updates/releases). The main release keeps installers plus four small migration manifests for clients upgrading from older versions; the large `.tar.gz` update archives are intentionally not listed there.
+
 The installer installs per user into `%LOCALAPPDATA%\Programs\DeskPeer` and does not require administrator privileges. If another location is selected during a new installation, the files are placed under a `DeskPeer` subdirectory of that location. Existing installations keep their current directory so they can be upgraded in place. The installation directory contains `Uninstall.exe`, and the Start menu also provides an “Uninstall DeskPeer” shortcut. The managed Agent and a pinned, SHA-256-verified FFmpeg LGPL-2.1-or-later runtime are included in the installer; they do not need to be downloaded, installed, or started separately.
 
 The installer is not currently signed with Windows Authenticode. After downloading it through a browser, SmartScreen may report an “Unknown publisher” warning. Select `More info` → `Run anyway`. In-app updates use a separate Ed25519 signature; this is not the same thing as Windows Authenticode.
