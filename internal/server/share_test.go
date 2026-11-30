@@ -76,7 +76,11 @@ func TestAnonymousShareRegistrationCodeAndRouting(t *testing.T) {
 	defer guestConn.Close(websocket.StatusNormalClosure, "bye")
 
 	writeEnvelope(t, targetConn, protocol.TypeClientHello, "", share.DeviceID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Shared PC"})
+	writeEnvelope(t, targetConn, protocol.TypePing, "", share.DeviceID, "", nil)
+	readUntilType(t, targetConn, protocol.TypePong, 5*time.Second)
 	writeEnvelope(t, guestConn, protocol.TypeClientHello, "", joined.DeviceID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Guest Controller"})
+	writeEnvelope(t, guestConn, protocol.TypePing, "", joined.DeviceID, "", nil)
+	readUntilType(t, guestConn, protocol.TypePong, 5*time.Second)
 
 	unattendedID := protocol.NewID()
 	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, unattendedID, joined.DeviceID, share.DeviceID, protocol.SessionRequestPayload{Mode: protocol.SessionModeUnattended})
