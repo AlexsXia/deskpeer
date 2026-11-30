@@ -41,8 +41,19 @@ func (a *agent) startAttendedApproval(env protocol.Envelope) error {
 		}
 	}
 	if a.approvalBusy {
+		pendingSession := a.approvalSession
+		pendingController := ""
+		if pending := a.pending[pendingSession]; pending != nil {
+			pendingController = pending.controllerID
+		}
 		a.approvalMu.Unlock()
 		cancel()
+		a.log.Warn("session request rejected; another approval is pending",
+			"pending_session_id", pendingSession,
+			"pending_controller_device_id", pendingController,
+			"requested_session_id", env.SessionID,
+			"requested_controller_device_id", env.DeviceID,
+		)
 		a.sendReject(env, "Another remote approval is already pending.")
 		return errors.New("remote approval is already pending")
 	}
@@ -220,6 +231,7 @@ func (a *agent) cancelApproval(sessionID string) {
 		cancel = a.approvalCancel
 		a.approvalSession = ""
 		a.approvalCancel = nil
+		a.approvalBusy = false
 	}
 	if sessionID == "" {
 		clear(a.pending)
