@@ -6,6 +6,9 @@ on:
 permissions:
   contents: write
 
+env:
+  UPDATES_REPO: Syngnat/deskpeer-updates
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -14,6 +17,7 @@ jobs:
       sha: ${{ steps.version.outputs.sha }}
     env:
       GH_TOKEN: ${{ github.token }}
+      UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -88,7 +92,7 @@ jobs:
             exit 1
           fi
 
-          for name in MYGO_UPDATER_PRIVATE_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD; do
+          for name in UPDATES_REPO_TOKEN MYGO_UPDATER_PRIVATE_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD MACOS_CERTIFICATE_BASE64 MACOS_CERTIFICATE_PASSWORD; do
             if [ -z "${!name:-}" ]; then
               echo "::error::Missing GitHub Actions secret $name."
               missing=1
@@ -99,6 +103,17 @@ jobs:
           fi
 
           tag="v$version"
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v version="$version" '
+            $0 == "## " version { in_section = 1; next }
+            in_section && /^## / { exit }
+            in_section { print }
+          ' CHANGELOG.md >"$notes"
+          if [ ! -s "$notes" ]; then
+            echo "::error::Could not extract release notes for $version from CHANGELOG.md."
+            exit 1
+          fi
+
           if gh release view "$tag" --json isDraft --jq '.isDraft' >/tmp/release-draft 2>/dev/null; then
             if [ "$(cat /tmp/release-draft)" != "true" ]; then
               echo "::error::Release $tag is already published."
@@ -114,6 +129,22 @@ jobs:
           else
             git tag "$tag" "$GITHUB_SHA"
             git push origin "refs/tags/$tag"
+          fi
+
+          if gh release view "$tag" --json isDraft --jq '.isDraft' >/dev/null 2>&1; then
+            gh release edit "$tag" --title "DeskPeer $version" --notes-file "$notes"
+          else
+            gh release create "$tag" --draft --title "DeskPeer $version" --notes-file "$notes"
+          fi
+
+          if GH_TOKEN="$UPDATES_REPO_TOKEN" gh release view "$tag" --repo "$UPDATES_REPO" --json isDraft --jq '.isDraft' >/tmp/updates-release-draft 2>/dev/null; then
+            if [ "$(cat /tmp/updates-release-draft)" != "true" ]; then
+              echo "::error::Release $tag in $UPDATES_REPO is already published."
+              exit 1
+            fi
+            GH_TOKEN="$UPDATES_REPO_TOKEN" gh release edit "$tag" --repo "$UPDATES_REPO" --title "DeskPeer update feed $version" --notes-file "$notes"
+          else
+            GH_TOKEN="$UPDATES_REPO_TOKEN" gh release create "$tag" --repo "$UPDATES_REPO" --draft --target main --title "DeskPeer update feed $version" --notes-file "$notes"
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -142,7 +173,9 @@ jobs:
           go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - name: Prepare Windows Agent resources
         run: go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64
-      - name: Build and upload signed Windows assets
+      - name: Build signed Windows assets and upload the update feed
+        env:
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command -upload
       - name: Verify Windows architecture payloads
         shell: bash
@@ -155,6 +188,25 @@ jobs:
             go version -m "build/windows-$arch/DeskPeer.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-agent.exe" | grep -F "GOARCH=$arch"
           done
+      - name: Upload Windows installers and migration manifests to the main release
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          for arch in amd64 arm64; do
+            test -f "build/windows-$arch/deskpeer-setup-${VERSION}-${arch}.exe"
+            test -f "build/windows-$arch/update-windows-${arch}.json"
+          done
+          test -f "build/windows-amd64/install.ps1"
+          gh release upload "$tag" \
+            "build/windows-amd64/deskpeer-setup-${VERSION}-amd64.exe" \
+            "build/windows-arm64/deskpeer-setup-${VERSION}-arm64.exe" \
+            "build/windows-amd64/update-windows-amd64.json" \
+            "build/windows-arm64/update-windows-arm64.json" \
+            "build/windows-amd64/install.ps1" \
+            --clobber
 
   server:
     needs: [verify, windows]
@@ -241,6 +293,7 @@ jobs:
       - name: Build signed macOS packages and upload updates
         env:
           VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
           set -euo pipefail
           go tool mygo build \
@@ -270,8 +323,25 @@ jobs:
             archive="build/deskpeer-${VERSION}-macos-${arch}.zip"
             ditto -c -k --keepParent "$app" "$archive"
             test -s "$archive"
-            gh release upload "v${VERSION}" "$archive" --clobber
           done
+      - name: Upload macOS zips and migration manifests to the main release
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          for arch in arm64 amd64; do
+            test -f "build/deskpeer-${VERSION}-macos-${arch}.zip"
+            test -f "build/darwin-${arch}/update-darwin-${arch}.json"
+          done
+          test -f "build/darwin-arm64/install.sh"
+          gh release upload "$tag" \
+            "build/deskpeer-${VERSION}-macos-arm64.zip" \
+            "build/deskpeer-${VERSION}-macos-amd64.zip" \
+            "build/darwin-arm64/update-darwin-arm64.json" \
+            "build/darwin-amd64/update-darwin-amd64.json" \
+            "build/darwin-arm64/install.sh" \
+            --clobber
       - name: Delete temporary signing keychain
         if: always()
         run: |
@@ -356,6 +426,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      UPDATES_REPO_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - name: Verify assets, rebuild checksums, and publish latest
@@ -365,14 +436,10 @@ jobs:
           expected=(
             "deskpeer-setup-${VERSION}-amd64.exe"
             "deskpeer-setup-${VERSION}-arm64.exe"
-            "deskpeer-${VERSION}-windows-amd64.tar.gz"
-            "deskpeer-${VERSION}-windows-arm64.tar.gz"
             "update-windows-amd64.json"
             "update-windows-arm64.json"
             "deskpeer-${VERSION}-macos-arm64.zip"
             "deskpeer-${VERSION}-macos-amd64.zip"
-            "deskpeer-${VERSION}-darwin-arm64.tar.gz"
-            "deskpeer-${VERSION}-darwin-amd64.tar.gz"
             "update-darwin-arm64.json"
             "update-darwin-amd64.json"
             "install.ps1"
@@ -387,6 +454,14 @@ jobs:
               echo "::error::Release $tag is missing $asset."
               exit 1
             fi
+          done
+          for asset in "${uploaded[@]}"; do
+            case "$asset" in
+              *.tar.gz)
+                echo "::error::Update-only asset $asset must stay in $UPDATES_REPO."
+                exit 1
+                ;;
+            esac
           done
 
           mkdir -p release-assets
@@ -428,4 +503,38 @@ jobs:
             gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-body.md"
           fi
 
+          updates_expected=(
+            "deskpeer-${VERSION}-windows-amd64.tar.gz"
+            "deskpeer-${VERSION}-windows-arm64.tar.gz"
+            "update-windows-amd64.json"
+            "update-windows-arm64.json"
+            "deskpeer-${VERSION}-darwin-arm64.tar.gz"
+            "deskpeer-${VERSION}-darwin-amd64.tar.gz"
+            "update-darwin-arm64.json"
+            "update-darwin-amd64.json"
+            "install.ps1"
+            "install.sh"
+            "SHA256SUMS"
+          )
+          mapfile -t updates_uploaded < <(
+            GH_TOKEN="$UPDATES_REPO_TOKEN" gh release view "$tag" --repo "$UPDATES_REPO" --json assets --jq '.assets[].name'
+          )
+          for asset in "${updates_expected[@]}"; do
+            if ! printf '%s\n' "${updates_uploaded[@]}" | grep -Fxq "$asset"; then
+              echo "::error::Update release $tag in $UPDATES_REPO is missing $asset."
+              exit 1
+            fi
+          done
+
+          mkdir -p update-manifests
+          GH_TOKEN="$UPDATES_REPO_TOKEN" gh release download "$tag" --repo "$UPDATES_REPO" \
+            --pattern 'update-*.json' --dir update-manifests --clobber
+          for manifest in update-manifests/update-*.json; do
+            if ! grep -Fq "https://github.com/${UPDATES_REPO}/releases/download/${tag}/" "$manifest"; then
+              echo "::error::Update manifest $manifest does not point to $UPDATES_REPO."
+              exit 1
+            fi
+          done
+
+          GH_TOKEN="$UPDATES_REPO_TOKEN" gh release edit "$tag" --repo "$UPDATES_REPO" --draft=false --latest
           gh release edit "$tag" --draft=false --latest
