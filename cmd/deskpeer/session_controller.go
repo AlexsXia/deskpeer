@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,6 +84,8 @@ type controllerSession struct {
 	pendingRemoteICE       []webrtc.ICECandidateInit
 	pendingLocalICE        []webrtc.ICECandidateInit
 	localICEReady          bool
+	mediaConnected         atomic.Bool
+	negotiationTimer       *time.Timer
 	textKeys               map[uint32]bool
 	heldKeys               map[uint32]bool
 
@@ -216,7 +219,7 @@ func (a *app) startSession() {
 		cs.audioMicOn.Store(false)
 		cs.permissions = protocol.AllPermissions()
 		cs.bindChannels()
-		if runtime.GOOS == "windows" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			if _, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 				if err := peer.AddVideoReceiver(); err != nil {
 					cs.status = tr("H.264 RTP unavailable; using JPEG fallback")
@@ -226,15 +229,32 @@ func (a *app) startSession() {
 			}
 		}
 		peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
-			if state != webrtc.PeerConnectionStateFailed && state != webrtc.PeerConnectionStateClosed {
-				return
+			log.Printf("session %s peer state: %s", cs.id, state)
+			switch state {
+			case webrtc.PeerConnectionStateConnecting:
+				cs.app.update(func() {
+					if cs.app.session == cs && !cs.mediaConnected.Load() {
+						cs.status = "Connecting media…"
+					}
+				})
+			case webrtc.PeerConnectionStateConnected:
+				cs.mediaConnected.Store(true)
+				cs.stopNegotiationTimeout()
+				cs.app.update(func() {
+					if cs.app.session == cs && !strings.Contains(cs.status, "fps") {
+						cs.status = "Connected; waiting for screen…"
+					}
+				})
+			case webrtc.PeerConnectionStateFailed:
+				cs.failActiveSession(tr("WebRTC media connection failed. Check network or firewall settings on both devices."), "Session failed")
+			case webrtc.PeerConnectionStateClosed:
+				cs.app.update(func() {
+					if cs.app.session == cs {
+						cs.status = "Connection lost"
+						a.closeSession()
+					}
+				})
 			}
-			a.update(func() {
-				if a.session == cs {
-					cs.status = "Connection lost"
-					a.closeSession()
-				}
-			})
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
 
@@ -601,7 +621,11 @@ func sessionDownloadDir() string {
 }
 
 func (cs *controllerSession) closeDone() {
-	cs.doneOnce.Do(func() { close(cs.done) })
+	cs.doneOnce.Do(func() {
+		if cs.done != nil {
+			close(cs.done)
+		}
+	})
 }
 func (cs *controllerSession) clipboardLoop() {
 	backend := clipboard.New()
@@ -923,7 +947,7 @@ func (a *app) sessionView(c *ui.Context) {
 						pillBadge(c, p, "View only", badgeNeutral)
 					}
 					if cs.status != "" {
-						ui.Text(c, cs.status).FontSize(11).TextColor(p.TextMuted)
+						tText(c, cs.status).FontSize(11).TextColor(p.TextMuted)
 					}
 				}
 				var filesReady, sysOn, micOn bool
@@ -1201,6 +1225,95 @@ func (a *app) closeSession() {
 	a.status = "Disconnected"
 }
 
+const sessionNegotiationTimeout = 30 * time.Second
+
+func negotiationTimeoutReason(hasAnswer bool) string {
+	if !hasAnswer {
+		return tr("The remote device accepted the session, but did not return a WebRTC answer. Check the target PC's DeskPeer Agent log.")
+	}
+	return tr("WebRTC media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.")
+}
+
+func (cs *controllerSession) startNegotiationTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = sessionNegotiationTimeout
+	}
+	cs.mu.Lock()
+	if cs.closed || cs.mediaConnected.Load() {
+		cs.mu.Unlock()
+		return
+	}
+	if cs.negotiationTimer != nil {
+		cs.negotiationTimer.Stop()
+	}
+	cs.negotiationTimer = time.AfterFunc(timeout, cs.handleNegotiationTimeout)
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) stopNegotiationTimeout() {
+	cs.mu.Lock()
+	timer := cs.negotiationTimer
+	cs.negotiationTimer = nil
+	cs.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+}
+
+func (cs *controllerSession) handleNegotiationTimeout() {
+	cs.mu.Lock()
+	if cs.closed || cs.mediaConnected.Load() {
+		cs.mu.Unlock()
+		return
+	}
+	hasAnswer := cs.remoteDescriptionReady
+	cs.mu.Unlock()
+
+	reason := negotiationTimeoutReason(hasAnswer)
+	log.Printf("session %s negotiation timed out (has_answer=%t): %s", cs.id, hasAnswer, reason)
+	cs.failActiveSession(reason, "Session failed")
+}
+
+func (cs *controllerSession) failActiveSession(reason, appStatus string) {
+	if cs == nil || cs.app == nil {
+		return
+	}
+	cs.app.update(func() {
+		if cs.app.session == cs {
+			cs.status = reason
+			cs.app.closeSession()
+			cs.app.status = appStatus
+			cs.app.err = reason
+		}
+	})
+}
+
+func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
+	var payload protocol.SignalPayload
+	if err := env.DecodePayload(&payload); err != nil {
+		return err
+	}
+	if err := cs.peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP}); err != nil {
+		return err
+	}
+	cs.mu.Lock()
+	cs.remoteDescriptionReady = true
+	pending := cs.pendingRemoteICE
+	cs.pendingRemoteICE = nil
+	cs.mu.Unlock()
+	for _, candidate := range pending {
+		_ = cs.peer.AddICECandidate(candidate)
+	}
+	if cs.app != nil {
+		cs.app.update(func() {
+			if cs.app.session == cs && !cs.mediaConnected.Load() {
+				cs.status = "Exchanging ICE candidates…"
+			}
+		})
+	}
+	return nil
+}
+
 func (cs *controllerSession) receiveLoop() {
 	for {
 		env, err := cs.ws.Receive(context.Background())
@@ -1215,20 +1328,10 @@ func (cs *controllerSession) receiveLoop() {
 		}
 		switch env.Type {
 		case protocol.TypeSignalAnswer:
-			var payload protocol.SignalPayload
-			if err := env.DecodePayload(&payload); err != nil {
-				continue
-			}
-			if err := cs.peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP}); err != nil {
-				continue
-			}
-			cs.mu.Lock()
-			cs.remoteDescriptionReady = true
-			pending := cs.pendingRemoteICE
-			cs.pendingRemoteICE = nil
-			cs.mu.Unlock()
-			for _, candidate := range pending {
-				_ = cs.peer.AddICECandidate(candidate)
+			if err := cs.handleSignalAnswer(env); err != nil {
+				log.Printf("session %s set answer failed: %v", cs.id, err)
+				cs.failActiveSession(tr("Could not apply the remote WebRTC answer: ")+err.Error(), "Session failed")
+				return
 			}
 		case protocol.TypeSignalICE:
 			var payload protocol.ICEPayload
@@ -1253,8 +1356,11 @@ func (cs *controllerSession) receiveLoop() {
 			cs.mu.Unlock()
 			_ = cs.peer.AddICECandidate(init)
 		case protocol.TypeSessionAccept:
+			cs.startNegotiationTimeout(sessionNegotiationTimeout)
 			cs.app.update(func() {
-				cs.status = "Accepted"
+				if cs.app.session == cs && !cs.mediaConnected.Load() {
+					cs.status = "Accepted"
+				}
 			})
 		case protocol.TypeSessionReject:
 			var payload protocol.SessionAcceptPayload
@@ -1285,8 +1391,17 @@ func (cs *controllerSession) receiveLoop() {
 		case protocol.TypeError:
 			var payload protocol.ErrorPayload
 			_ = env.DecodePayload(&payload)
+			msg := strings.TrimSpace(payload.Message)
+			if msg == "" {
+				msg = tr("The remote device reported an error.")
+			}
+			if !cs.mediaConnected.Load() {
+				log.Printf("session %s signaling error before connect: %s", cs.id, msg)
+				cs.failActiveSession(msg, "Session failed")
+				return
+			}
 			cs.app.update(func() {
-				cs.status = tr("Error: ") + payload.Message
+				cs.status = tr("Error: ") + msg
 			})
 		}
 	}
@@ -1316,6 +1431,7 @@ func (cs *controllerSession) close() {
 	cs.closed = true
 	cs.inputReady = false
 	cs.mu.Unlock()
+	cs.stopNegotiationTimeout()
 	cs.stopVideoDecoder()
 	cs.releaseAll()
 	cs.closeDone()

@@ -136,12 +136,33 @@ func managedAgentExecutable() (string, error) {
 
 func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.Cmd, error) {
 	launchExecutable := executable
-	if appIsDev() && shouldStageManagedAgent() {
-		staged, err := stageManagedAgentExecutable(executable)
-		if err != nil {
-			return nil, fmt.Errorf("stage development agent: %w", err)
+	if appIsDev() {
+		if runtime.GOOS != "darwin" {
+			if repoRoot, ok := devAgentRepoRoot(); ok {
+				stale := executable == ""
+				if !stale {
+					stale, _ = devAgentStale(repoRoot, executable)
+				}
+				if stale {
+					staged, buildErr := stageBuiltManagedAgent(repoRoot)
+					if buildErr == nil {
+						launchExecutable = staged
+					} else {
+						if executable == "" {
+							return nil, fmt.Errorf("build development agent: %w", buildErr)
+						}
+						log.Printf("build development agent failed (%v); falling back to %s", buildErr, executable)
+					}
+				}
+			}
 		}
-		launchExecutable = staged
+		if launchExecutable == executable && shouldStageManagedAgent() {
+			staged, err := stageManagedAgentExecutable(executable)
+			if err != nil {
+				return nil, fmt.Errorf("stage development agent: %w", err)
+			}
+			launchExecutable = staged
+		}
 	}
 	cmd := exec.Command(launchExecutable)
 	env := []string{
@@ -193,10 +214,21 @@ func (a *app) startManagedAgent() {
 		log.Printf("start managed agent: %v", err)
 	}
 
+	if warning := staleDevMacAgentWarning(); warning != "" {
+		log.Printf("WARNING: %s", warning)
+	}
 	executable, err := managedAgentExecutable()
 	if err != nil {
-		fail(err)
-		return
+		if appIsDev() && runtime.GOOS != "darwin" {
+			if _, ok := devAgentRepoRoot(); ok {
+				executable = ""
+				err = nil
+			}
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
 	}
 	shareOnly := a.user.ID == ""
 	cmd, err := a.newManagedAgentCommand(executable, shareOnly)

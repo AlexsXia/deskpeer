@@ -193,3 +193,40 @@ func TestRestoreTokensRetriesLatestDiskSession(t *testing.T) {
 		t.Fatalf("stored session = %#v", stored)
 	}
 }
+
+func TestRefreshWithFallbackAdoptsSiblingDiskAccessTokenWithoutRotating(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	t.Setenv("DESKPEER_SESSION_PATH", path)
+	if err := sessionstore.SaveSession(path, sessionstore.Session{
+		AccessToken:     "disk-access",
+		RefreshToken:    "disk-refresh",
+		AccessExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/refresh":
+			t.Error("must not rotate refresh token when disk access token is valid")
+			http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+		case "/api/v1/me":
+			if got := r.Header.Get("Authorization"); got != "Bearer disk-access" {
+				http.Error(w, "wrong access token", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-1", "email": "user@example.com"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	a := &app{client: client.New(server.URL)}
+	a.client.SetSession("stale-access", "stale-refresh", time.Now().UTC().Add(-time.Minute))
+	if err := a.refreshWithFallback(context.Background(), "stale-refresh"); err != nil {
+		t.Fatalf("refreshWithFallback: %v", err)
+	}
+	if got := a.client.AccessToken(); got != "disk-access" {
+		t.Fatalf("access token = %q, want disk-access", got)
+	}
+}

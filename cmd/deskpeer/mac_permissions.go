@@ -17,11 +17,16 @@ func (a *app) loadMacPermissionReport() {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	staleWarning := staleDevMacAgentWarning()
 	report, err := permission.ReadReport(permission.StatusPath())
 	if err != nil {
 		if !os.IsNotExist(err) {
 			a.update(func() {
 				a.macPermissionsErr = err.Error()
+			})
+		} else if staleWarning != "" {
+			a.update(func() {
+				a.macPermissionsErr = tr(staleWarning)
 			})
 		}
 		return
@@ -29,6 +34,9 @@ func (a *app) loadMacPermissionReport() {
 	a.update(func() {
 		a.macPermissions = report
 		a.macPermissionsErr = ""
+		if staleWarning != "" {
+			a.macPermissionsErr = tr(staleWarning)
+		}
 		a.macPermissionsLoaded = true
 	})
 }
@@ -74,10 +82,14 @@ func (a *app) checkMacPermissions(request bool) {
 		}
 		a.update(func() {
 			a.macPermissionsBusy = false
+			staleWarning := staleDevMacAgentWarning()
 			if reportErr == nil {
 				a.macPermissions = report
 				a.macPermissionsLoaded = true
 				a.macPermissionsErr = ""
+				if staleWarning != "" {
+					a.macPermissionsErr = tr(staleWarning)
+				}
 				_ = permission.WriteReport(permission.StatusPath(), report)
 				return
 			}

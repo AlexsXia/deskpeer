@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/client"
 )
@@ -62,6 +63,67 @@ func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {
 	}
 	if string(data) != "agent-binary" {
 		t.Fatalf("staged content = %q", data)
+	}
+}
+
+func TestDevAgentStaleDetectsMissingOlderAndUpToDateBinary(t *testing.T) {
+	root := t.TempDir()
+	agentDir := filepath.Join(root, "cmd", "deskpeer-agent")
+	internalDir := filepath.Join(root, "internal", "capture")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(internalDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(agentDir, "main.go")
+	if err := os.WriteFile(src, []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testSrc := filepath.Join(internalDir, "capture_test.go")
+	if err := os.WriteFile(testSrc, []byte("package capture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srcTime := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(src, srcTime, srcTime); err != nil {
+		t.Fatal(err)
+	}
+	// Test files must be ignored even when newer than the binary.
+	futureTestTime := srcTime.Add(2 * time.Hour)
+	if err := os.Chtimes(testSrc, futureTestTime, futureTestTime); err != nil {
+		t.Fatal(err)
+	}
+
+	newest, err := devAgentNewestSourceTime(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !newest.Equal(srcTime) {
+		t.Fatalf("newest = %v, want %v", newest, srcTime)
+	}
+
+	binary := filepath.Join(root, "deskpeer-agent")
+	if stale, err := devAgentStale(root, binary); err != nil || !stale {
+		t.Fatalf("missing binary stale=(%v, %v), want (true, nil)", stale, err)
+	}
+
+	if err := os.WriteFile(binary, []byte("bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	older := srcTime.Add(-time.Minute)
+	if err := os.Chtimes(binary, older, older); err != nil {
+		t.Fatal(err)
+	}
+	if stale, err := devAgentStale(root, binary); err != nil || !stale {
+		t.Fatalf("older binary stale=(%v, %v), want (true, nil)", stale, err)
+	}
+
+	newer := srcTime.Add(time.Minute)
+	if err := os.Chtimes(binary, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	if stale, err := devAgentStale(root, binary); err != nil || stale {
+		t.Fatalf("up-to-date binary stale=(%v, %v), want (false, nil)", stale, err)
 	}
 }
 

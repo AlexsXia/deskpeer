@@ -71,12 +71,15 @@ type agent struct {
 }
 
 type liveSession struct {
-	agent        *agent
-	id           string
-	controllerID string
-	peer         *session.Peer
-	channels     session.Channels
-	permissions  protocol.Permissions
+	agent            *agent
+	id               string
+	controllerID     string
+	peer             *session.Peer
+	channels         session.Channels
+	permissions      protocol.Permissions
+	iceMu            sync.Mutex
+	remoteOfferReady bool
+	pendingRemoteICE []webrtc.ICECandidateInit
 
 	cancel           context.CancelFunc
 	cancelOnce       sync.Once
@@ -257,36 +260,9 @@ func run() error {
 		return fmt.Errorf("authenticate: %w", err)
 	}
 	logger.Info("signed in", "user", user.Email)
+	var refreshMu sync.Mutex
 	refreshAuth := func(ctx context.Context, force bool) error {
-		if !force && c.AccessValid(time.Now(), 30*time.Second) {
-			return nil
-		}
-		_, refresh, _ := c.Session()
-		if err := c.Refresh(ctx); err == nil {
-			persistSession()
-			return nil
-		}
-		if latest, loadErr := sessionstore.LoadSession(sessionstore.DefaultPath()); loadErr == nil && latest.RefreshToken != "" && latest.RefreshToken != refresh {
-			c.SetSession(latest.AccessToken, latest.RefreshToken, latest.AccessExpiresAt)
-			if c.AccessValid(time.Now(), 30*time.Second) {
-				if _, meErr := c.Me(ctx); meErr == nil {
-					return nil
-				}
-			}
-			c.SetSession("", latest.RefreshToken, time.Time{})
-			if err := c.Refresh(ctx); err == nil {
-				persistSession()
-				return nil
-			}
-		}
-		if password == "" {
-			return errors.New("agent session expired")
-		}
-		_, err := c.Login(ctx, email, password)
-		if err == nil {
-			persistSession()
-		}
-		return err
+		return refreshAgentSession(ctx, c, &refreshMu, sessionstore.DefaultPath(), force, email, password, persistSession, agentRefreshRetryDelay)
 	}
 	ensureAuth := func(ctx context.Context) error {
 		return refreshAuth(ctx, false)
@@ -540,7 +516,119 @@ func (a *agent) sendReject(env protocol.Envelope, reason string) {
 	if err != nil {
 		return
 	}
-	_ = a.ws.Send(context.Background(), reply)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = a.ws.Send(ctx, reply)
+}
+
+const agentRefreshRetryDelay = 200 * time.Millisecond
+
+func refreshAgentSession(
+	ctx context.Context,
+	c *client.Client,
+	mu *sync.Mutex,
+	sessionPath string,
+	force bool,
+	email string,
+	password string,
+	persistSession func(),
+	retryDelay time.Duration,
+) error {
+	if mu != nil {
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	if !force && c.AccessValid(time.Now(), 30*time.Second) {
+		return nil
+	}
+	if retryDelay <= 0 {
+		retryDelay = agentRefreshRetryDelay
+	}
+	currentAccess, currentRefresh, _ := c.Session()
+	if sessionPath != "" {
+		if latest, loadErr := sessionstore.LoadSession(sessionPath); loadErr == nil {
+			if adopted, err := tryAdoptAgentDiskSession(ctx, c, latest, currentAccess); err != nil {
+				return err
+			} else if adopted {
+				return nil
+			}
+			if latest.RefreshToken != "" && latest.RefreshToken != currentRefresh {
+				c.SetSession("", latest.RefreshToken, time.Time{})
+				currentRefresh = latest.RefreshToken
+			}
+		}
+	}
+	if err := c.Refresh(ctx); err == nil {
+		if persistSession != nil {
+			persistSession()
+		}
+		return nil
+	}
+	if sessionPath != "" {
+		for attempt := 0; attempt < 3; attempt++ {
+			if err := sleepWithContext(ctx, retryDelay); err != nil {
+				return err
+			}
+			latest, loadErr := sessionstore.LoadSession(sessionPath)
+			if loadErr != nil || latest.RefreshToken == "" || latest.RefreshToken == currentRefresh {
+				continue
+			}
+			currentRefresh = latest.RefreshToken
+			if adopted, err := tryAdoptAgentDiskSession(ctx, c, latest, currentAccess); err != nil {
+				return err
+			} else if adopted {
+				return nil
+			}
+			c.SetSession("", latest.RefreshToken, time.Time{})
+			if err := c.Refresh(ctx); err == nil {
+				if persistSession != nil {
+					persistSession()
+				}
+				return nil
+			}
+		}
+	}
+	if password == "" {
+		return errors.New("agent session expired")
+	}
+	if _, err := c.Login(ctx, email, password); err != nil {
+		return err
+	}
+	if persistSession != nil {
+		persistSession()
+	}
+	return nil
+}
+
+func tryAdoptAgentDiskSession(ctx context.Context, c *client.Client, latest sessionstore.Session, skipAccess string) (bool, error) {
+	if latest.AccessToken == "" || latest.AccessToken == skipAccess {
+		return false, nil
+	}
+	if !latest.AccessExpiresAt.After(time.Now().Add(30 * time.Second)) {
+		return false, nil
+	}
+	c.SetSession(latest.AccessToken, latest.RefreshToken, latest.AccessExpiresAt)
+	if _, err := c.Me(ctx); err != nil {
+		if agentAuthInvalid(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (a *agent) handleOffer(env protocol.Envelope) error {
@@ -570,6 +658,19 @@ func agentAuthInvalid(err error) bool {
 	return errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized
 }
 
+func offerFailureReason(err error) string {
+	if err == nil {
+		return "Remote device could not initialize the WebRTC media session."
+	}
+	if agentAuthInvalid(err) || strings.Contains(err.Error(), "agent session expired") {
+		return "Remote device authentication expired. Sign in again on the target PC."
+	}
+	if strings.Contains(err.Error(), "ICE credentials") {
+		return "Remote device could not obtain ICE credentials."
+	}
+	return "Remote device could not initialize the WebRTC media session."
+}
+
 func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	a.mu.Lock()
 	current := a.current
@@ -584,12 +685,24 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		a.sendReject(env, "session request was not approved")
 		return err
 	}
-	var payload protocol.SignalPayload
-	if err := env.DecodePayload(&payload); err != nil {
+	failOffer := func(ls *liveSession, err error) error {
+		if ls != nil {
+			ls.close()
+			a.mu.Lock()
+			if a.current == ls {
+				a.current = nil
+			}
+			a.mu.Unlock()
+		}
+		a.sendReject(env, offerFailureReason(err))
 		return err
 	}
+	var payload protocol.SignalPayload
+	if err := env.DecodePayload(&payload); err != nil {
+		return failOffer(nil, err)
+	}
 	if payload.SDP == "" {
-		return errors.New("empty offer SDP")
+		return failOffer(nil, errors.New("empty offer SDP"))
 	}
 	iceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	creds, err := a.iceCredentials(iceCtx)
@@ -600,19 +713,15 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cancel()
 	if err != nil {
-		return fmt.Errorf("get ICE credentials: %w", err)
+		return failOffer(nil, fmt.Errorf("get ICE credentials: %w", err))
 	}
 	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: a.forceRelay})
 	if err != nil {
-		return err
+		return failOffer(nil, err)
 	}
-	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
-	ls := &liveSession{agent: a, id: env.SessionID, controllerID: env.DeviceID, peer: peer, permissions: permissions, done: make(chan struct{}), videoChanged: make(chan struct{}, 1), videoFallback: make(chan struct{}), audioCancels: make(map[audio.Source]context.CancelFunc)}
+	ls := &liveSession{agent: a, id: env.SessionID, controllerID: env.DeviceID, peer: peer, done: make(chan struct{}), videoChanged: make(chan struct{}, 1), videoFallback: make(chan struct{}), audioCancels: make(map[audio.Source]context.CancelFunc)}
 	ls.monitorID.Store(-1)
 	ls.videoBitrateScale.Store(100)
-	ls.clipboardEnabled.Store(permissions.Clipboard)
-	ls.audioSystemEnabled.Store(permissions.AudioSystem)
-	ls.audioMicEnabled.Store(permissions.AudioMic)
 	a.mu.Lock()
 	old := a.current
 	a.current = ls
@@ -620,6 +729,11 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if old != nil {
 		old.close()
 	}
+	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
+	ls.permissions = permissions
+	ls.clipboardEnabled.Store(permissions.Clipboard)
+	ls.audioSystemEnabled.Store(permissions.AudioSystem)
+	ls.audioMicEnabled.Store(permissions.AudioMic)
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())
@@ -651,9 +765,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	})
 	peer.OnDataChannel(ls.attachDataChannel)
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
-		ls.close()
-		return err
+		return failOffer(ls, err)
 	}
+	ls.markRemoteOfferReady(pendingICE)
 	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.Contains(payload.SDP, "m=video") {
 		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 			settings := ls.currentVideoSettings()
@@ -676,28 +790,63 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	answer, err := peer.CreateAnswer(context.Background())
 	if err != nil {
-		ls.close()
-		a.mu.Lock()
-		if a.current == ls {
-			a.current = nil
-		}
-		a.mu.Unlock()
-		return err
-	}
-	for _, candidate := range pendingICE {
-		if err := a.handleICE(candidate); err != nil {
-			a.log.Debug("replay pending ICE", "session_id", env.SessionID, "err", err)
-		}
+		return failOffer(ls, err)
 	}
 	reply, err := protocol.NewEnvelope(protocol.TypeSignalAnswer, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SignalPayload{Type: "answer", SDP: answer.SDP})
 	if err != nil {
-		return err
+		return failOffer(ls, err)
 	}
 	if err := a.ws.Send(context.Background(), reply); err != nil {
-		return err
+		return failOffer(ls, err)
 	}
 	a.log.Info("session accepted", "session_id", env.SessionID)
 	return nil
+}
+
+func decodeICECandidate(payload protocol.ICEPayload) webrtc.ICECandidateInit {
+	mid := payload.SDPMid
+	index := payload.SDPMLineIndex
+	init := webrtc.ICECandidateInit{Candidate: payload.Candidate}
+	if mid != "" {
+		init.SDPMid = &mid
+	}
+	if index != 0 || mid != "" {
+		init.SDPMLineIndex = &index
+	}
+	return init
+}
+
+func (s *liveSession) addRemoteICE(init webrtc.ICECandidateInit) error {
+	s.iceMu.Lock()
+	if !s.remoteOfferReady {
+		s.pendingRemoteICE = append(s.pendingRemoteICE, init)
+		s.iceMu.Unlock()
+		return nil
+	}
+	s.iceMu.Unlock()
+	return s.peer.AddICECandidate(init)
+}
+
+func (s *liveSession) markRemoteOfferReady(queued []protocol.Envelope) {
+	for _, env := range queued {
+		var payload protocol.ICEPayload
+		if err := env.DecodePayload(&payload); err != nil {
+			continue
+		}
+		if err := s.peer.AddICECandidate(decodeICECandidate(payload)); err != nil {
+			s.agent.log.Debug("replay pending ICE", "session_id", env.SessionID, "err", err)
+		}
+	}
+	s.iceMu.Lock()
+	s.remoteOfferReady = true
+	pending := append([]webrtc.ICECandidateInit(nil), s.pendingRemoteICE...)
+	s.pendingRemoteICE = nil
+	s.iceMu.Unlock()
+	for _, candidate := range pending {
+		if err := s.peer.AddICECandidate(candidate); err != nil {
+			s.agent.log.Debug("replay buffered ICE", "session_id", s.id, "err", err)
+		}
+	}
 }
 
 func (a *agent) handleICE(env protocol.Envelope) error {
@@ -708,20 +857,11 @@ func (a *agent) handleICE(env protocol.Envelope) error {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.peer == nil {
+	if current == nil || current.peer == nil || current.id != env.SessionID {
 		a.holdICEForApproval(env)
 		return nil
 	}
-	mid := payload.SDPMid
-	index := payload.SDPMLineIndex
-	init := webrtc.ICECandidateInit{Candidate: payload.Candidate}
-	if mid != "" {
-		init.SDPMid = &mid
-	}
-	if index != 0 || mid != "" {
-		init.SDPMLineIndex = &index
-	}
-	return current.peer.AddICECandidate(init)
+	return current.addRemoteICE(decodeICECandidate(payload))
 }
 
 func (a *agent) endSession(sessionID string) {

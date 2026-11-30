@@ -86,6 +86,20 @@ func (b *backend) Capture(ctx context.Context, monitorID int) (Frame, error) {
 		}
 		waylandErr = err
 	}
+	if img, handled, err := capturePlatformDisplay(ctx, monitor); handled {
+		if err != nil {
+			if waylandErr != nil {
+				return Frame{}, fmt.Errorf("wayland capture failed: %v; display capture failed: %w", waylandErr, err)
+			}
+			return Frame{}, err
+		}
+		return Frame{
+			MonitorID:  monitor.ID,
+			Bounds:     monitor.Bounds,
+			Image:      img,
+			CapturedAt: time.Now(),
+		}, nil
+	}
 	img, err := screenshot.CaptureRect(monitor.Bounds)
 	if err != nil {
 		if waylandErr != nil {

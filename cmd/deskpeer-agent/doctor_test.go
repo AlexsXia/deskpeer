@@ -5,6 +5,8 @@ import (
 	"image/color"
 	"strings"
 	"testing"
+
+	"syngnat.top/deskpeer/internal/permission"
 )
 
 func TestFrameHasContent(t *testing.T) {
@@ -23,5 +25,14 @@ func TestDoctorRepairRequiresRequest(t *testing.T) {
 	err := runDoctor([]string{"--repair", "--capture=false", "--input=false"})
 	if err == nil || !strings.Contains(err.Error(), "requires --request") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestShouldResetScreenRecordingRespectsGrantWhenProbeDisabled(t *testing.T) {
+	if shouldResetScreenRecording(permission.Snapshot{ScreenRecording: permission.StatusGranted}, false) {
+		t.Fatal("granted screen recording should not reset when capture probe is disabled")
+	}
+	if !shouldResetScreenRecording(permission.Snapshot{ScreenRecording: permission.StatusDenied}, false) {
+		t.Fatal("denied screen recording should reset")
 	}
 }

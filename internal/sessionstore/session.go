@@ -105,10 +105,17 @@ func writeRecord(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close session temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("replace session: %w", err)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmpName, path)
+		if renameErr == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
-	return nil
+	return fmt.Errorf("replace session: %w", renameErr)
 }
 
 func Load(path string) (string, error) {

@@ -11,7 +11,10 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 )
 
-const sessionAccessMargin = 30 * time.Second
+const (
+	sessionAccessMargin   = 30 * time.Second
+	sessionDiskRetryDelay = 200 * time.Millisecond
+)
 
 func sessionPath() string {
 	return sessionstore.DefaultPath()
@@ -63,15 +66,73 @@ func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
 }
 
 func (a *app) refreshWithFallback(ctx context.Context, refresh string) error {
+	currentAccess, currentRefresh, _ := a.client.Session()
+	if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil {
+		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, latest, currentAccess); adoptErr != nil {
+			return adoptErr
+		} else if adopted {
+			return nil
+		}
+		if latest.RefreshToken != "" && latest.RefreshToken != currentRefresh && refresh == currentRefresh {
+			refresh = latest.RefreshToken
+		}
+	}
 	err := a.refreshStoredToken(ctx, refresh)
 	if err == nil || !sessionInvalid(err) {
 		return err
 	}
-	latest, loadErr := sessionstore.LoadSession(sessionPath())
-	if loadErr == nil && latest.RefreshToken != "" && latest.RefreshToken != refresh {
-		return a.refreshStoredToken(ctx, latest.RefreshToken)
+	seenRefresh := refresh
+	for attempt := 0; attempt <= 3; attempt++ {
+		if attempt > 0 {
+			if waitErr := sleepSessionRetry(ctx, sessionDiskRetryDelay); waitErr != nil {
+				return waitErr
+			}
+		}
+		latest, loadErr := sessionstore.LoadSession(sessionPath())
+		if loadErr != nil || latest.RefreshToken == "" || latest.RefreshToken == seenRefresh {
+			continue
+		}
+		seenRefresh = latest.RefreshToken
+		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, latest, currentAccess); adoptErr != nil {
+			return adoptErr
+		} else if adopted {
+			return nil
+		}
+		if retryErr := a.refreshStoredToken(ctx, latest.RefreshToken); retryErr == nil || !sessionInvalid(retryErr) {
+			return retryErr
+		} else {
+			err = retryErr
+		}
 	}
 	return err
+}
+
+func (a *app) tryAdoptDiskSession(ctx context.Context, latest sessionstore.Session, skipAccess string) (bool, error) {
+	if latest.AccessToken == "" || latest.AccessToken == skipAccess {
+		return false, nil
+	}
+	if !latest.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
+		return false, nil
+	}
+	a.client.SetSession(latest.AccessToken, latest.RefreshToken, latest.AccessExpiresAt)
+	if _, err := a.client.Me(ctx); err != nil {
+		if sessionInvalid(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func sleepSessionRetry(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (a *app) restoreSession() {

@@ -56,12 +56,17 @@ func runDoctor(args []string) error {
 	}
 	repairError := ""
 	if options.repair {
+		snapshot := permission.Check()
 		var failures []string
-		if err := permission.ResetAccess(permission.KindScreenRecording); err != nil {
-			failures = append(failures, err.Error())
+		if shouldResetScreenRecording(snapshot, options.capture) {
+			if err := permission.ResetAccess(permission.KindScreenRecording); err != nil {
+				failures = append(failures, err.Error())
+			}
 		}
-		if err := permission.ResetAccess(permission.KindAccessibility); err != nil {
-			failures = append(failures, err.Error())
+		if snapshot.Accessibility != permission.StatusGranted {
+			if err := permission.ResetAccess(permission.KindAccessibility); err != nil {
+				failures = append(failures, err.Error())
+			}
 		}
 		repairError = strings.Join(failures, "; ")
 	}
@@ -84,6 +89,24 @@ func runDoctor(args []string) error {
 	}
 	printDoctorReport(report, options.statusPath)
 	return nil
+}
+
+func shouldResetScreenRecording(snapshot permission.Snapshot, checkCapture bool) bool {
+	if snapshot.ScreenRecording != permission.StatusGranted {
+		return true
+	}
+	if !checkCapture {
+		return false
+	}
+	backend := capture.New()
+	monitors := backend.Monitors()
+	if len(monitors) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	frame, err := backend.Capture(ctx, monitors[0].ID)
+	return err != nil || frame.Image == nil || !frameHasContent(frame.Image)
 }
 
 func writeStartupPermissionReport(logger *slog.Logger) {
