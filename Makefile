@@ -1,7 +1,7 @@
 GO ?= go
 MYGO ?= $(GO) tool mygo
 
-.PHONY: all test vet fmt build agent server server-linux service probe client cross run mac-dev mac-dev-run
+.PHONY: all test vet fmt build agent server server-linux service probe client cross run
 
 all: test vet build client
 
@@ -33,18 +33,6 @@ agent:
 
 client:
 	$(MYGO) build -skip-installer
-
-mac-dev:
-	@identity="$$(security find-identity -v -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; \
-	if [ -z "$$identity" ]; then identity="$$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $$2; exit}')"; fi; \
-	if [ -z "$$identity" ]; then echo "No macOS code signing identity; TCC permissions would reset on every build." >&2; exit 1; fi; \
-	CGO_ENABLED=1 $(MYGO) build -skip-dmg -sign "$$identity"
-
-mac-dev-run:
-	@identity="$$(security find-identity -v -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; \
-	if [ -z "$$identity" ]; then identity="$$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $$2; exit}')"; fi; \
-	if [ -z "$$identity" ]; then echo "No macOS code signing identity; TCC permissions would reset on every reload." >&2; exit 1; fi; \
-	CGO_ENABLED=1 $(MYGO) dev -sign "$$identity"
 
 cross:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -o dist/deskpeer-agent-linux-amd64 ./cmd/deskpeer-agent

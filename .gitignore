@@ -17,9 +17,6 @@ Thumbs.db
 /work/
 /*.exe
 /resources/windows-amd64/deskpeer-agent.exe
-/resources/darwin-*/deskpeer-agent
-/resources/darwin-*/DeskPeerAgent.app
-/resources/linux-*/deskpeer-agent
 /.cache/
 /resources/windows-amd64/ffmpeg/
 /android/.gradle/

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/mediaexec"
-	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/sessionstore"
 )
 
@@ -84,13 +82,11 @@ func managedTargetDeviceName() string {
 
 func managedAgentExecutable() (string, error) {
 	var candidates []string
-	platformDir := runtime.GOOS + "-" + runtime.GOARCH
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_AGENT_EXE")); path != "" {
 		candidates = append(candidates, path)
 	}
 	if dir, err := mygo.App.Path(mygo.PathResources); err == nil && strings.TrimSpace(dir) != "" {
 		candidates = append(candidates,
-			filepath.Join(dir, "DeskPeerAgent.app", "Contents", "MacOS", "deskpeer-agent"),
 			filepath.Join(dir, "deskpeer-agent.exe"),
 			filepath.Join(dir, "deskpeer-agent"),
 			filepath.Join(dir, "windows-amd64", "deskpeer-agent.exe"),
@@ -102,19 +98,12 @@ func managedAgentExecutable() (string, error) {
 		candidates = append(candidates,
 			filepath.Join(dir, "deskpeer-agent.exe"),
 			filepath.Join(dir, "deskpeer-agent"),
-			filepath.Join(dir, "..", "Resources", "deskpeer-agent.exe"),
-			filepath.Join(dir, "..", "Resources", "deskpeer-agent"),
 		)
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		candidates = append(candidates,
-			filepath.Join(cwd, "resources", platformDir, "DeskPeerAgent.app", "Contents", "MacOS", "deskpeer-agent"),
-			filepath.Join(cwd, "resources", platformDir, "deskpeer-agent.exe"),
-			filepath.Join(cwd, "resources", platformDir, "deskpeer-agent"),
 			filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent.exe"),
 			filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent"),
-			filepath.Join(cwd, "build", platformDir, "deskpeer-agent.exe"),
-			filepath.Join(cwd, "build", platformDir, "deskpeer-agent"),
 			filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent.exe"),
 			filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent"),
 		)
@@ -131,12 +120,12 @@ func managedAgentExecutable() (string, error) {
 			return candidate, nil
 		}
 	}
-	return "", errors.New("deskpeer-agent is missing from the DeskPeer client package")
+	return "", errors.New("deskpeer-agent.exe is missing from the DeskPeer client package")
 }
 
 func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.Cmd, error) {
 	launchExecutable := executable
-	if appIsDev() && shouldStageManagedAgent() {
+	if appIsDev() {
 		staged, err := stageManagedAgentExecutable(executable)
 		if err != nil {
 			return nil, fmt.Errorf("stage development agent: %w", err)
@@ -154,7 +143,6 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 		"DESKPEER_HOST_SESSION_COMMAND_PATH=" + hostsession.CommandPath(),
 		"DESKPEER_HOST_APPROVAL_PATH=" + hostsession.ApprovalStatePath(),
 		"DESKPEER_HOST_APPROVAL_COMMAND_PATH=" + hostsession.ApprovalCommandPath(),
-		"DESKPEER_PERMISSION_STATUS_PATH=" + permission.StatusPath(),
 		"DESKPEER_DEVICE_NAME=" + managedTargetDeviceName(),
 		"DESKPEER_PARENT_PID=" + strconv.Itoa(os.Getpid()),
 	}

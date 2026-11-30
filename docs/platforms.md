@@ -91,26 +91,11 @@ sudo apt install pulseaudio-utils   # parec, paplay, pactl
 macOS 平台真实后端需要 CGO、Xcode Command Line Tools 和 macOS 13+：
 
 ```sh
-go run ./cmd/deskpeer-buildprep
-go tool mygo build -skip-dmg -sign "GoNavi Dev Signing"
-# 或自动选择本机可用的开发签名：
-make mac-dev
-
-# 热重载同样必须固定签名，否则每次重建都会重新申请 TCC 权限：
-make mac-dev-run
+CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -o dist/deskpeer-agent-darwin-arm64 ./cmd/deskpeer-agent
+CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 go build -o dist/deskpeer-agent-darwin-amd64 ./cmd/deskpeer-agent
 ```
 
-`cmd/deskpeer-buildprep` 会生成 `resources/darwin-<arch>/DeskPeerAgent.app`，其中包含：
-
-- `Contents/Info.plist`：固定 bundle ID `top.syngnat.deskpeer.agent` 和屏幕/麦克风用途说明。
-- `Contents/MacOS/deskpeer-agent`：使用 CGO 构建的 ScreenCaptureKit/CGEvent 后端。
-- 麦克风 entitlement：`com.apple.security.device.audio-input`。
-
-最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
-
-**开发签名很重要**：macOS TCC 把权限绑定到代码签名，ad-hoc 或每次重建都改变签名会让已授权项失效。`mygo dev` 在没有 Apple Development 证书时会回退到 ad-hoc，并明确警告“macOS asks again for its permissions ... after each build”。开发时固定使用同一个证书（例如 `GoNavi Dev Signing` 或本机 Apple Development）；正式分发必须使用 Developer ID 并完成 notarization。
-
-另外，Agent 启动时只做权限状态预检，不再实际抓屏；实际抓屏只发生在你点击“请求授权/重新检查”或开始远程会话时，避免启动和热重载时无意义地触发 TCC。
+`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
 ### 权限
 
@@ -120,23 +105,6 @@ make mac-dev-run
 - 辅助功能：CGEvent 键鼠注入。
 - 麦克风：麦克风采集。
 
-DeskPeer 的“本机”页有 **macOS 权限** 卡片，显示 Screen Recording、Accessibility 和 Microphone 的当前状态，并提供“请求授权 / 重新检查 / 对应设置页”按钮。权限状态由 Agent 写入：
-
-```text
-~/Library/Application Support/DeskPeer/permission-status.json
-```
-
-修改权限后必须退出并重新打开 DeskPeer。若同一台 Mac 上同时出现 `DeskPeer` 和 `DeskPeer Agent`，以实际发起采集的进程为准：当前客户端托管的 Agent 由 DeskPeer 启动，通常授权 `DeskPeer` 即可；通过 LaunchAgent 独立启动时授权 `DeskPeer Agent`。两者都保持允许最稳妥。
-
-可独立运行诊断：
-
-```sh
-build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/MacOS/deskpeer-agent \
-  doctor --json --input --capture-file /tmp/deskpeer-capture.png
-```
-
-诊断会输出权限、显示器数量、实际采集尺寸/是否黑屏、输入注入结果和 FFmpeg 编码器检测。`--request` 会请求权限；`--write-status` 可指定报告路径。
-
 ### 声音
 
 当前使用 FFmpeg AVFoundation 后端：
@@ -144,8 +112,6 @@ build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/Ma
 ```sh
 brew install ffmpeg
 ```
-
-DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。当前 macOS 屏幕主链路仍是 ScreenCaptureKit + JPEG；FFmpeg 只用于音频和可选的后续 H.264 路径。FFmpeg 缺失时麦克风/系统声音不可用，视频自动使用 JPEG。
 
 - 麦克风设备索引默认 `:0`，可用 `DESKPEER_DARWIN_MIC_INPUT` 覆盖。
 - macOS 不允许普通进程直接采集系统混音；需安装 BlackHole 等虚拟音频设备，并把其 AVFoundation 设备索引写入：
@@ -165,7 +131,7 @@ DESKPEER_DARWIN_SYSTEM_AUDIO_INPUT=2
 
 ## 真机验收清单
 
-- macOS：ScreenCaptureKit 画面、CGEvent 鼠标/键盘/Unicode、三处隐私权限、麦克风和 BlackHole 系统声音、pbcopy/pbpaste PNG、固定开发签名后的 TCC 复授权、`DeskPeerAgent.app` helper 签名与 entitlements、真实跨机 P2P/TURN 会话。
+- macOS：ScreenCaptureKit 画面、CGEvent 鼠标/键盘/Unicode、三处隐私权限、麦克风和 BlackHole 系统声音、pbcopy/pbpaste PNG。
 - Linux X11：Xinerama 双屏、XTEST 鼠标/键盘、xclip 文本和 PNG、PulseAudio monitor 系统声音。
 - Linux Wayland：grim 或 gnome-screenshot/spectacle 截图、ydotool/ydotoold 输入、wl-clipboard、显式屏幕尺寸。
 - 两端均需补：断网重连、2 小时稳定性、真实文件传输和 P2P/TURN 双路径。

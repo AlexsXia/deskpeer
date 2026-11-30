@@ -15,5 +15,3 @@ func configureManagedAgentProcess(cmd *exec.Cmd) {
 		CreationFlags: createNoWindow,
 	}
 }
-
-func shouldStageManagedAgent() bool { return true }

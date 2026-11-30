@@ -19,7 +19,6 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
-	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -98,14 +97,9 @@ type app struct {
 	sessionWin             *mygo.Window
 	updates                updateState
 	availableUpdateVersion string
-	macPermissions         permission.Report
-	macPermissionsErr      string
-	macPermissionsBusy     bool
-	macPermissionsLoaded   bool
 }
 
 func main() {
-	captureCheck := len(os.Args) > 1 && os.Args[1] == "capture-check"
 	mygo.App.SetLanguages("en", "zh-Hans")
 
 	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
@@ -134,13 +128,6 @@ func main() {
 	})
 
 	mygo.App.WhenReady(func() {
-		if captureCheck {
-			if err := runCaptureCheck(); err != nil {
-				log.Print(err)
-				os.Exit(1)
-			}
-			os.Exit(0)
-		}
 		app.loadAppearancePreference()
 		app.loadClosePreference()
 		app.win = mygo.NewWindow(mygo.WindowOptions{
@@ -163,7 +150,6 @@ func main() {
 		go app.watchHostApproval()
 		app.startManagedAgent()
 		app.restoreSession()
-		app.loadMacPermissionReport()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
