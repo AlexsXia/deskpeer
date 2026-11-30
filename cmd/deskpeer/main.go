@@ -129,6 +129,7 @@ func main() {
 		os.Getenv("TERM_PROGRAM"),
 	)
 	if app.macLaunchHost != "" && !macLaunchServicesRelaunchRequested() {
+		_ = os.Remove(permission.StatusPath())
 		if relaunched, err := relaunchMacAppFromFinder(); err != nil {
 			log.Printf("relaunch through LaunchServices failed: %v", err)
 		} else if relaunched {
