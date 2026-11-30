@@ -379,10 +379,10 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.10`。
-- Windows 安装器：`deskpeer-setup-0.0.10-amd64.exe`。
-- 统一 Release 同时包含 Windows 的 5 个客户端资产、Android universal APK、可选 Server ZIP 和统一的 `SHA256SUMS`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.15`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.15`。
+- Windows 安装器：`deskpeer-setup-0.0.15-amd64.exe`、`deskpeer-setup-0.0.15-arm64.exe`。
+- 统一 Release 同时包含 Windows amd64/arm64 安装器与更新资产、macOS arm64/amd64 zip 与更新资产、两个 Android APK、可选 Server ZIP 和统一的 `SHA256SUMS`。
 - `updates.deltas` 为 `0`，本版不发布 delta；旧客户端直接下载完整签名归档。
 - 不再创建 Android/Server 独立 Release；旧 `android-v0.1.0`、`android-v0.1.1`、`server-v0.0.10` 的 Release 和标签已删除，远端只保留统一版本标签。
 - 应用内更新：MyGo 签名更新引擎 + GitHub Releases + DeskPeer 原生右侧抽屉；后台检查、release notes、下载/安装/重启和签名校验。
@@ -401,6 +401,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-30：`v0.0.10` 统一 Release 已发布为 latest；tag `v0.0.10` 指向 `a7ac12d`。Windows 安装器 12,174,103 字节、完整更新归档 15,974,918 字节、更新清单 677 字节；Android APK 64,632,313 字节、SHA-256 `bc6889977e6b8bde8e2eac544c0243735afc46824ea6b4c4294b05ad970bbd9d`；Server ZIP 5,251,566 字节、SHA-256 `33f179bd946e17c6efa7ef4009837d49ef13c94b3e20cbcc822460b779658e30`。`SHA256SUMS` 586 字节，覆盖 6 个上传资产；各公开下载链接均返回 HTTP 200，远端下载摘要与统一清单逐项一致。旧 Android/Server 独立 Release 与标签已删除。
 - 2026-11-30：`v0.0.13` 统一 Release 已发布为 latest；tag `v0.0.13` 指向 `33e01bf`。Windows 安装器 12,292,450 字节（11.72 MiB）、完整更新归档 16,137,723 字节（15.39 MiB）、更新清单 1,100 字节；Android arm64 APK 28,742,401 字节、SHA-256 `d6dfcd56392ae5875ad086a96e239b058f02d8ade4051d727413efc8ba7f7a01`，universal APK 64,616,361 字节、SHA-256 `cc05a808be86539b0f40471aaa7395335e956c5b820e7a35ba624b3e90376896`；Server ZIP 5,160,959 字节、SHA-256 `638879cfccb1ab2971fabf8525b025e87ba79a1edfc233311abbfeaa70f01d4b`。`SHA256SUMS` 684 字节，覆盖 7 个上传资产；各公开下载均返回成功且 Range 响应为 HTTP 206。macOS 构建和签名校验通过并作为 Actions artifact 保留，仍不进入 Release。
 - 2026-11-30：`v0.0.14` 补丁 Release 已发布为 latest；tag `v0.0.14` 指向 `2fd6d6e`。修复 Agent 在长连接持有过期 access token 时请求 ICE 返回 401 的 macOS 卡连接问题；Agent 现在会在 ICE 前刷新 token，并在 401 后强制刷新重试。Windows 编码器显式输出 Baseline profile，Android 在 H.264 首帧持续未渲染时请求 JPEG 兼容通道。安装器 12,457,169 字节（11.88 MiB）、完整更新归档 16,296,111 字节（15.54 MiB）、更新清单 941 字节；Android arm64 APK 28,759,681 字节、SHA-256 `d09d9e0783e441a43bb218bd69c1b3a1e6f20fcec61614c4d9d8ba69d0889d8c`，universal APK 64,633,641 字节、SHA-256 `5035e6da8327b63029c6fc7becbc99e84becd9c35afce27046e270f6224ea508`；Server ZIP 5,160,958 字节、SHA-256 `67abf0516eeb49cdfe927db3542da01d844b1c852fee342b9250c43274572776`。`SHA256SUMS` 684 字节，覆盖 7 个上传资产；各公开下载 Range 响应均为 HTTP 206。
+- 2026-11-30：`v0.0.15` 统一 Release 已发布为 latest；tag `v0.0.15` 指向 `cabd9bd`，GitHub Actions run `46367232760` 的 verify、Windows、macOS、Android、Server、publish 全部成功。首次在同一 Release 发布 18 个资产：Windows x64/ARM64 安装器分别为 12,458,166 / 10,822,916 字节，完整更新归档 16,298,085 / 14,834,279 字节；macOS arm64/amd64 zip 分别为 12,516,848 / 14,026,278 字节，darwin 更新归档 12,731,194 / 14,175,370 字节；Android arm64/universal APK 28,763,665 / 64,637,625 字节；Server ZIP 5,160,955 字节。`SHA256SUMS` 1,636 字节覆盖全部上传资产，Windows ARM64 安装器和两份 macOS zip 的公网下载实测 HTTP 200。
 - 2026-11-30：ONIE 已部署从当前源码重建的 Server 0.0.10，旧二进制备份为 `/usr/local/bin/deskpeer-server.prev-20261130004445`；`deskpeer-server` 为 active，`/healthz` 返回 200 且版本为 `0.0.10`，`/api/v1/devices` 现在返回 Windows 开发版 `online=true`。旧服务端缺少 `online` 字段是 Android 把已在线 Windows 显示为离线的原因。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
 

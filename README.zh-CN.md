@@ -28,15 +28,17 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 当前最新版是 [DeskPeer 0.0.15](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.15)。Windows、macOS、Android 和可选的自托管 Server 包使用同一套 Release 标签，不再拆成平台专用标签。Windows 请按处理器架构选择一个安装器：
 
-- [DeskPeer 0.0.15 Windows x64 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
-- [DeskPeer 0.0.15 Windows ARM64 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
+- [DeskPeer 0.0.15 Windows x64 安装器（11.9 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
+- [DeskPeer 0.0.15 Windows ARM64 安装器（10.3 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
 
 macOS 13+ 包使用固定自签名证书，尚未 notarize：
 
-- [DeskPeer 0.0.15 macOS Apple 芯片版](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
-- [DeskPeer 0.0.15 macOS Intel 版](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
+- [DeskPeer 0.0.15 macOS Apple 芯片版（11.9 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
+- [DeskPeer 0.0.15 macOS Intel 版（13.4 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
 
 macOS 首次启动若被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer Agent 授予屏幕录制和辅助功能。
+
+所有发布资产与校验值见 [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/SHA256SUMS)。
 
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
@@ -48,8 +50,8 @@ Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的�
 
 Android 0.0.15 已发布（与桌面端共用同一个 `v0.0.15` Release）：
 
-- [Android arm64-v8a APK（推荐）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
-- [Android universal APK（模拟器和旧设备）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
+- [Android arm64-v8a APK（推荐，27.4 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
+- [Android universal APK（模拟器和旧设备，61.6 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
 
 arm64 包不再包含 x86、x86_64 和 32 位 ARM WebRTC 库。应用内更新会在 arm64 手机上自动选择小包，缺少对应资产时回退 universal。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
 
@@ -286,7 +288,7 @@ cd android
 
 ## 项目状态
 
-- `0.0.15` 的发布流水线会构建 Windows x64/ARM64 安装器和 macOS 13+ arm64/amd64 包；Windows 内置最小 FFmpeg 运行时包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道，ARM64 通过 Windows 11 x64 模拟使用该运行时。
+- `0.0.15` 已发布 11.9/10.3 MiB 的 Windows x64/ARM64 安装器、11.9/13.4 MiB 的 macOS arm64/amd64 zip 和 27.4/61.6 MiB 的 Android APK。Windows ARM64 通过 Windows 11 x64 模拟使用随包 FFmpeg；启动失败时回退 JPEG。
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。

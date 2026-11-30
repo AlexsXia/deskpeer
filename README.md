@@ -28,15 +28,17 @@ DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of 
 
 The latest release is [DeskPeer 0.0.15](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.15). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
 
-- [DeskPeer 0.0.15 Windows x64 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
-- [DeskPeer 0.0.15 Windows ARM64 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
+- [DeskPeer 0.0.15 Windows x64 installer (11.9 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
+- [DeskPeer 0.0.15 Windows ARM64 installer (10.3 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
 
 macOS 13+ packages use a fixed self-signed certificate and are not notarized:
 
-- [DeskPeer 0.0.15 macOS Apple silicon](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
-- [DeskPeer 0.0.15 macOS Intel](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
+- [DeskPeer 0.0.15 macOS Apple silicon (11.9 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
+- [DeskPeer 0.0.15 macOS Intel (13.4 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
 
 If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer Agent under Screen Recording and Accessibility.
+
+All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/SHA256SUMS).
 
 The installer installs per user into `%LOCALAPPDATA%\Programs\DeskPeer` and does not require administrator privileges. If another location is selected during a new installation, the files are placed under a `DeskPeer` subdirectory of that location. Existing installations keep their current directory so they can be upgraded in place. The installation directory contains `Uninstall.exe`, and the Start menu also provides an “Uninstall DeskPeer” shortcut. The managed Agent and a pinned, SHA-256-verified FFmpeg LGPL-2.1-or-later runtime are included in the installer; they do not need to be downloaded, installed, or started separately.
 
@@ -48,8 +50,8 @@ The Android client is a controller only: it controls a computer running the Desk
 
 Android 0.0.15 has been released under the same `v0.0.15` release as the desktop packages:
 
-- [Android arm64-v8a APK (recommended)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
-- [Android universal APK (emulators and older devices)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
+- [Android arm64-v8a APK (recommended, 27.4 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
+- [Android universal APK (emulators and older devices, 61.6 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
 
 The arm64 build omits x86, x86_64, and 32-bit ARM WebRTC libraries. The in-app updater selects it automatically on arm64 phones and falls back to the universal APK when needed. The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
@@ -290,7 +292,7 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 
 ## Project status
 
-- The `0.0.15` release workflow builds Windows x64/ARM64 installers and macOS 13+ arm64/amd64 packages. The bundled Windows minimal FFmpeg runtime includes `gdigrab`, `h264_mf`, H.264 decoding, and the Y4M pipeline; Windows ARM64 uses that x64 runtime through Windows 11 emulation.
+- The `0.0.15` release publishes 11.9/10.3 MiB Windows x64/ARM64 installers, 11.9/13.4 MiB macOS arm64/amd64 zips, and 27.4/61.6 MiB Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and falls back to JPEG if it cannot start.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
 - Since 0.0.7, the Windows primary screen path uses H.264 RTP + Media Foundation hardware encoding, up to 60 fps over P2P, with automatic JPEG fallback when FFmpeg fails. The local encode/decode loop has passed, but two-machine 1080p60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. VP9 text mode, Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
