@@ -53,6 +53,7 @@ type app struct {
 	languageIdx      int
 	activeNav        int
 	deviceQuery      string
+	deviceSortByName bool
 	expandedDeviceID string
 	connectMode      int
 	closeBehavior    int
@@ -96,6 +97,7 @@ type app struct {
 	win                    *mygo.Window
 	session                *controllerSession
 	sessionWin             *mygo.Window
+	devicePreviews         map[string]devicePreviewState
 	updates                updateState
 	availableUpdateVersion string
 	macPermissions         permission.Report
@@ -144,17 +146,18 @@ func main() {
 		app.loadAppearancePreference()
 		app.loadClosePreference()
 		app.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:           "DeskPeer",
-			StateKey:        "deskpeer-main",
-			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  46,
-			Vibrancy:        mygo.VibrancyMica,
-			BackgroundColor: "light-dark(#F3F3F3, #202020)",
-			Width:           1060,
-			Height:          700,
-			MinWidth:        840,
-			MinHeight:       580,
-			Content:         ui.View(app.view),
+			Title:                "DeskPeer",
+			StateKey:             "deskpeer-main",
+			TitleBarStyle:        mygo.TitleBarHidden,
+			TitleBarHeight:       46,
+			TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
+			Vibrancy:             mygo.VibrancyNone,
+			BackgroundColor:      "light-dark(#F3F0E9, #1E1C19)",
+			Width:                1180,
+			Height:               760,
+			MinWidth:             960,
+			MinHeight:            640,
+			Content:              ui.View(app.view),
 		})
 		app.win.OnClose(app.handleWindowClose)
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
@@ -297,6 +300,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.confirmPassword = ""
 		a.authMode = authModeSignIn
 		a.devices = devices
+		a.devicePreviews = nil
 		a.selected = a.preferredDeviceID(visible)
 		a.activeNav = navWorkspace
 		a.guestMode = false
@@ -312,6 +316,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		}
 		a.startManagedAgent()
 	})
+	a.preloadDevicePreviews(user.Email, visible)
 }
 
 func (a *app) refreshDevices() {
@@ -340,6 +345,7 @@ func (a *app) refreshDevices() {
 			}
 			a.localAgent = localState
 			a.devices = devices
+			a.preloadDevicePreviews(email, visible)
 			if !deviceIDIn(visible, a.selected) {
 				a.selected = a.preferredDeviceID(visible)
 			}
@@ -359,6 +365,7 @@ func (a *app) signOut() {
 	a.user = client.User{}
 	a.localAgent = localAgentState{}
 	a.devices = nil
+	a.devicePreviews = nil
 	a.selected = ""
 	a.guestMode = false
 	a.guestLocalID = ""
@@ -371,6 +378,7 @@ func (a *app) signOut() {
 	a.copyStatus = ""
 	a.copySeq++
 	a.deviceQuery = ""
+	a.deviceSortByName = false
 	a.expandedDeviceID = ""
 	a.activeNav = navWorkspace
 	a.connectMode = 0

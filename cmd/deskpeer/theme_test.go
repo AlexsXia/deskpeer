@@ -1,11 +1,14 @@
 package main
 
 import (
+	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -182,11 +185,14 @@ func TestLogoSVG(t *testing.T) {
 		"arrowRightSVG":   arrowRightSVG,
 		"playSVG":         playSVG,
 		"searchSVG":       searchSVG,
+		"sortSVG":         sortSVG,
 		"serverSVG":       serverSVG,
 		"plusSVG":         plusSVG,
 		"closeSVG":        closeSVG,
 		"copySVG":         copySVG,
 		"checkSVG":        checkSVG,
+		"clockSVG":        clockSVG,
+		"moreSVG":         moreSVG,
 	}
 	for name, icon := range icons {
 		if unsupported := icon.Unsupported(); len(unsupported) > 0 {
@@ -219,6 +225,49 @@ func TestLocalDeviceSelectionAndTimestamp(t *testing.T) {
 	}
 	if got := formatTimestamp("2026-11-29T04:55:56Z"); len(got) != 16 || got[10] != ' ' {
 		t.Fatalf("formatTimestamp(RFC3339) = %q, want YYYY-MM-DD HH:MM", got)
+	}
+}
+
+func TestClickingDeviceSelectsItForInspector(t *testing.T) {
+	origLocale, origChosen, origSet := appLocale, appChosenLocale, appSetLocale
+	origVersion, origIsDev := appVersion, appIsDev
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appChosenLocale = origChosen
+		appSetLocale = origSet
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+	appLocale = func() string { return "zh-Hans" }
+	appChosenLocale = func() string { return "zh-Hans" }
+	appSetLocale = func(string) {}
+	appVersion = func() string { return "0.0.2" }
+	appIsDev = func() bool { return false }
+
+	a := &app{
+		client:   client.New(defaultServerURL),
+		user:     client.User{ID: "u-1", Email: "user@example.com"},
+		identity: &identity.Identity{DeviceID: "controller-1"},
+		localAgent: localAgentState{
+			Configured: true,
+			Registered: true,
+			DeviceID:   "local-1",
+			Email:      "user@example.com",
+		},
+		devices: []client.Device{
+			{ID: "local-1", Name: "THIS-PC", Platform: "windows", Role: "target"},
+			{ID: "remote-1", Name: "Office-PC", Platform: "windows", Role: "target"},
+			{ID: "remote-2", Name: "MacBook-Pro-14", Platform: "darwin", Role: "target"},
+		},
+		selected:  "remote-1",
+		activeNav: navWorkspace,
+	}
+	tt := ui.NewTester(a.view, 1060, 700)
+	if err := tt.Click("MacBook-Pro-14"); err != nil {
+		t.Fatalf("click device: %v", err)
+	}
+	if a.selected != "remote-2" {
+		t.Fatalf("selected = %q, want remote-2", a.selected)
 	}
 }
 
@@ -258,6 +307,12 @@ func TestRenderUIViews(t *testing.T) {
 				{ID: "dev-7b6a5c4d-3333", Name: "Ubuntu-Build-Box", Platform: "linux", CreatedAt: "2026-11-25T06:05:00Z", LastSeenAt: "2026-11-29T02:15:00Z"},
 			},
 			selected: "dev-9a8b7c6d-1001",
+			devicePreviews: map[string]devicePreviewState{
+				"dev-9a8b7c6d-1001": {
+					Bitmap:     ui.NewBitmap(sampleDesktopPreview()),
+					CapturedAt: time.Date(2026, 11, 30, 9, 42, 0, 0, time.Local),
+				},
+			},
 		}
 	}
 
@@ -346,4 +401,30 @@ func TestRenderUIViews(t *testing.T) {
 	cs.audioSystemOn.Store(true)
 	sessApp.session = cs
 	renderAndSave("session_dark", sessApp.sessionView, 1120, 720)
+}
+
+func sampleDesktopPreview() image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, 640, 360))
+	for y := 0; y < 360; y++ {
+		for x := 0; x < 640; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: uint8(29 + y/18), G: uint8(39 + y/15), B: uint8(36 + y/24), A: 255})
+		}
+	}
+	fill := func(x0, y0, x1, y1 int, c color.RGBA) {
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				img.SetRGBA(x, y, c)
+			}
+		}
+	}
+	fill(54, 42, 586, 304, color.RGBA{R: 236, G: 232, B: 222, A: 255})
+	fill(54, 42, 586, 68, color.RGBA{R: 247, G: 244, B: 238, A: 255})
+	fill(76, 88, 170, 284, color.RGBA{R: 225, G: 219, B: 207, A: 255})
+	fill(188, 92, 540, 112, color.RGBA{R: 72, G: 101, B: 88, A: 255})
+	fill(188, 132, 480, 142, color.RGBA{R: 173, G: 168, B: 158, A: 255})
+	fill(188, 158, 520, 168, color.RGBA{R: 194, G: 189, B: 179, A: 255})
+	fill(188, 184, 450, 194, color.RGBA{R: 194, G: 189, B: 179, A: 255})
+	fill(188, 226, 350, 270, color.RGBA{R: 223, G: 235, B: 227, A: 255})
+	fill(365, 226, 528, 270, color.RGBA{R: 239, G: 230, B: 214, A: 255})
+	return img
 }

@@ -1,0 +1,107 @@
+package main
+
+import (
+	"image"
+	"image/color"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func TestDevicePreviewRoundTrip(t *testing.T) {
+	t.Setenv("DESKPEER_PREVIEW_DIR", t.TempDir())
+	path, err := devicePreviewPath("user@example.com", "device-1")
+	if err != nil {
+		t.Fatalf("devicePreviewPath: %v", err)
+	}
+	otherPath, err := devicePreviewPath("other@example.com", "device-1")
+	if err != nil {
+		t.Fatalf("devicePreviewPath other account: %v", err)
+	}
+	if path == otherPath {
+		t.Fatal("preview paths for different accounts must not collide")
+	}
+
+	src := image.NewRGBA(image.Rect(0, 0, 80, 45))
+	for y := 0; y < 45; y++ {
+		for x := 0; x < 80; x++ {
+			src.SetRGBA(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 140, A: 255})
+		}
+	}
+	if err := writeDevicePreview(path, src); err != nil {
+		t.Fatalf("writeDevicePreview: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat preview: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("preview mode = %o, want 600", got)
+	}
+
+	preview, ok := loadDevicePreview("user@example.com", "device-1")
+	if !ok || preview.Bitmap == nil {
+		t.Fatal("loadDevicePreview did not return a bitmap")
+	}
+	if width, height := preview.Bitmap.Size(); width != 80 || height != 45 {
+		t.Fatalf("preview size = %dx%d, want 80x45", width, height)
+	}
+}
+
+func TestScaleDevicePreviewCapsSize(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	got := scaleDevicePreview(src)
+	width, height := got.Bounds().Dx(), got.Bounds().Dy()
+	if width > devicePreviewMaxWidth || height > devicePreviewMaxHeight {
+		t.Fatalf("scaled preview = %dx%d, exceeds limits", width, height)
+	}
+	if width <= 0 || height <= 0 {
+		t.Fatalf("scaled preview has empty size %dx%d", width, height)
+	}
+}
+
+func TestYUVImageToImageCopiesI420Planes(t *testing.T) {
+	src := &ui.YUVImage{
+		Format: ui.I420,
+		Width:  4,
+		Height: 2,
+		Planes: [3][]byte{
+			{10, 20, 30, 40, 50, 60, 70, 80},
+			{90, 100},
+			{110, 120},
+		},
+		Strides: [3]int{4, 2, 2},
+		Matrix:  ui.BT709,
+	}
+	dst, ok := yuvImageToImage(src).(*image.YCbCr)
+	if !ok || dst == nil {
+		t.Fatal("yuvImageToImage did not return YCbCr")
+	}
+	if dst.Rect.Dx() != 4 || dst.Rect.Dy() != 2 {
+		t.Fatalf("converted size = %v, want 4x2", dst.Rect)
+	}
+	if dst.Y[0] != 10 || dst.Y[7] != 80 {
+		t.Fatalf("converted luma = %v", dst.Y[:8])
+	}
+	if dst.Cb[0] != 90 || dst.Cr[1] != 120 {
+		t.Fatalf("converted chroma = %v / %v", dst.Cb[:2], dst.Cr[:2])
+	}
+}
+
+func TestDevicePreviewPathStaysUnderRoot(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DESKPEER_PREVIEW_DIR", root)
+	path, err := devicePreviewPath("../user@example.com", "../../device")
+	if err != nil {
+		t.Fatalf("devicePreviewPath: %v", err)
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		t.Fatalf("filepath.Rel: %v", err)
+	}
+	if rel == ".." || len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator) {
+		t.Fatalf("preview path escaped root: %s", path)
+	}
+}

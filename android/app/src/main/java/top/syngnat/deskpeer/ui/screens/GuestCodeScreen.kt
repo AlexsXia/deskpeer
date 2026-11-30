@@ -38,8 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -60,19 +60,17 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
-import top.syngnat.deskpeer.ui.components.GlassPanel
-import top.syngnat.deskpeer.ui.components.NeonBackground
+import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
-import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.TopBackBar
-import top.syngnat.deskpeer.ui.theme.Border
-import top.syngnat.deskpeer.ui.theme.ElectricCyan
-import top.syngnat.deskpeer.ui.theme.IceBlue
-import top.syngnat.deskpeer.ui.theme.Surface1
-import top.syngnat.deskpeer.ui.theme.Surface2
-import top.syngnat.deskpeer.ui.theme.TextMuted
-import top.syngnat.deskpeer.ui.theme.TextPrimary
-import top.syngnat.deskpeer.ui.theme.TextSecondary
+import top.syngnat.deskpeer.ui.theme.Ink
+import top.syngnat.deskpeer.ui.theme.InkMuted
+import top.syngnat.deskpeer.ui.theme.InkSecondary
+import top.syngnat.deskpeer.ui.theme.Moss
+import top.syngnat.deskpeer.ui.theme.PaperLine
+import top.syngnat.deskpeer.ui.theme.PaperRaised
+import top.syngnat.deskpeer.ui.theme.PaperSunken
 
 @Composable
 fun GuestCodeScreen(
@@ -95,21 +93,20 @@ fun GuestCodeScreen(
         focusRequester.requestFocus()
     }
 
-    NeonBackground {
+    PaperBackground {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).imePadding()) {
             Spacer(Modifier.height(8.dp))
             TopBackBar(title = "", onBack = onBack)
-            Spacer(Modifier.height(14.dp))
-            SectionLabel(stringResource(R.string.guest_eyebrow), Modifier.padding(bottom = 10.dp))
-            Text(stringResource(R.string.guest_title), color = TextPrimary, style = MaterialTheme.typography.displayMedium)
-            Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.guest_subtitle), color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(18.dp))
+            Text(stringResource(R.string.guest_title), color = Ink, style = MaterialTheme.typography.displayMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.guest_subtitle), color = InkSecondary, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(24.dp))
 
-            GlassPanel(padding = 20.dp) {
+            PaperPanel(padding = 18.dp) {
                 Text(
                     stringResource(R.string.label_remote_code),
-                    color = TextSecondary,
+                    color = InkSecondary,
                     style = MaterialTheme.typography.labelLarge,
                     modifier = Modifier.padding(start = 4.dp, bottom = 9.dp),
                 )
@@ -118,8 +115,8 @@ fun GuestCodeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(78.dp)
-                        .background(Surface2.copy(alpha = 0.72f), RoundedCornerShape(18.dp))
-                        .border(1.dp, ElectricCyan.copy(alpha = 0.40f), RoundedCornerShape(18.dp))
+                        .background(PaperRaised, RoundedCornerShape(14.dp))
+                        .border(1.dp, PaperLine, RoundedCornerShape(14.dp))
                         .clickable(interactionSource = interaction, indication = null) { focusRequester.requestFocus() }
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
@@ -127,7 +124,7 @@ fun GuestCodeScreen(
                     if (codeValue.text.isBlank()) {
                         Text(
                             stringResource(R.string.remote_code_placeholder),
-                            color = TextMuted.copy(alpha = 0.6f),
+                            color = InkMuted.copy(alpha = 0.6f),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 27.sp,
                             letterSpacing = 2.sp,
@@ -144,7 +141,7 @@ fun GuestCodeScreen(
                         },
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).testTag("remote_code_field"),
                         textStyle = TextStyle(
-                            color = TextPrimary,
+                            color = Ink,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
@@ -152,14 +149,14 @@ fun GuestCodeScreen(
                             textAlign = TextAlign.Center,
                         ),
                         singleLine = true,
-                        cursorBrush = Brush.verticalGradient(listOf(ElectricCyan, IceBlue)),
+                        cursorBrush = SolidColor(Moss),
                         visualTransformation = RemoteCodeVisualTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submit() }),
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(stringResource(R.string.helper_remote_code), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.helper_remote_code), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(22.dp))
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
@@ -173,13 +170,13 @@ fun GuestCodeScreen(
 
             Spacer(Modifier.height(20.dp))
             Row(
-                modifier = Modifier.fillMaxWidth().background(Surface1.copy(alpha = 0.55f), CircleShape).padding(horizontal = 14.dp, vertical = 11.dp),
+                modifier = Modifier.fillMaxWidth().background(PaperSunken, CircleShape).padding(horizontal = 14.dp, vertical = 11.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Lock, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Lock, contentDescription = null, tint = InkMuted, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.size(7.dp))
-                Text(stringResource(R.string.guest_privacy), color = TextMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                Text(stringResource(R.string.guest_privacy), color = InkMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(36.dp))
         }

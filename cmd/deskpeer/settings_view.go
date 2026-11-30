@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/unattended"
@@ -102,7 +104,29 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 					tText(c, closeDescription).FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				})
 
-				// Card 4: About & updates
+				// Card 4: Account
+				elevatedCard(c, p, 14, 18, 8, func() {
+					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+						iconWell(c, p, lockSVG, 30, false)
+						ui.Column(c).Grow(1).Gap(2).Children(func() {
+							tText(c, "Current account").FontSize(13.5).FontWeight(600).TextColor(p.Text)
+							account := strings.TrimSpace(a.user.Email)
+							if account == "" {
+								account = tr("Not signed in")
+							}
+							ui.Text(c, account).FontSize(11.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Tooltip(account)
+						})
+						if a.user.ID == "" {
+							secondaryButton(c, p, "Sign in", arrowRightSVG, false, func() {
+								a.selectNav(navWorkspace)
+							}).Height(32)
+						} else {
+							secondaryButton(c, p, "Sign out", logOutSVG, false, a.signOut).Height(32)
+						}
+					})
+				})
+
+				// Card 5: About & updates
 				elevatedCard(c, p, 14, 18, 6, func() {
 					ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 						iconWell(c, p, serverSVG, 30, false)

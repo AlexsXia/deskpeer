@@ -76,6 +76,9 @@ type controllerSession struct {
 	videoFrames            chan *decodedVideoFrame
 	videoFree              chan []byte
 	videoRestartMu         sync.Mutex
+	previewOwner           string
+	previewMu              sync.Mutex
+	lastPreviewAt          time.Time
 	remoteDescriptionReady bool
 	pendingRemoteICE       []webrtc.ICECandidateInit
 	pendingLocalICE        []webrtc.ICECandidateInit
@@ -142,6 +145,7 @@ func (a *app) startSession() {
 	a.err = ""
 	a.status = "Preparing session…"
 	forceRelay := envFlag("DESKPEER_FORCE_TURN")
+	previewOwner := a.user.Email
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -206,6 +210,7 @@ func (a *app) startSession() {
 			app: a, id: protocol.NewID(), localID: localID, targetID: device.ID,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			selectedMonitor: -1, videoFPSIndex: -1, screenReady: make(chan struct{}, 1), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(true)
 		cs.audioMicOn.Store(false)
@@ -270,12 +275,13 @@ func (a *app) startSession() {
 			a.status = "Session connecting"
 			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
 			a.sessionWin = mygo.NewWindow(mygo.WindowOptions{
-				Title:           "DeskPeer — " + device.Name,
-				StateKey:        "deskpeer-session",
-				TitleBarStyle:   mygo.TitleBarHidden,
-				TitleBarHeight:  40,
-				BackgroundColor: "#090B0E",
-				Width:           1280, Height: 800, MinWidth: 720, MinHeight: 480,
+				Title:                "DeskPeer — " + device.Name,
+				StateKey:             "deskpeer-session",
+				TitleBarStyle:        mygo.TitleBarHidden,
+				TitleBarHeight:       40,
+				TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
+				BackgroundColor:      "#090B0E",
+				Width:                1280, Height: 800, MinWidth: 720, MinHeight: 480,
 				Content: ui.View(a.sessionView),
 			})
 			a.sessionWin.SetWindowButtonsTheme(mygo.ThemeDark)
@@ -731,6 +737,7 @@ func (cs *controllerSession) screenLoop() {
 					cs.bitmap.Update(img)
 				})
 			}
+			cs.captureImagePreview(img)
 			decodedFrames++
 			if time.Since(lastReport) >= time.Second {
 				fps := decodedFrames

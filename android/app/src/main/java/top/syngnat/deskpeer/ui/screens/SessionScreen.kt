@@ -70,7 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -97,23 +96,16 @@ import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.VideoMode
-import top.syngnat.deskpeer.ui.components.DeskPeerMark
-import top.syngnat.deskpeer.ui.components.GlassPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
-import top.syngnat.deskpeer.ui.components.StatusPill
-import top.syngnat.deskpeer.ui.theme.Border
-import top.syngnat.deskpeer.ui.theme.Danger
-import top.syngnat.deskpeer.ui.theme.ElectricCyan
-import top.syngnat.deskpeer.ui.theme.IceBlue
 import top.syngnat.deskpeer.ui.theme.StageBlack
-import top.syngnat.deskpeer.ui.theme.Success
-import top.syngnat.deskpeer.ui.theme.Surface1
-import top.syngnat.deskpeer.ui.theme.Surface2
-import top.syngnat.deskpeer.ui.theme.TextMuted
-import top.syngnat.deskpeer.ui.theme.TextPrimary
-import top.syngnat.deskpeer.ui.theme.TextSecondary
-import top.syngnat.deskpeer.ui.theme.Violet
+import top.syngnat.deskpeer.ui.theme.StageAccent
+import top.syngnat.deskpeer.ui.theme.StageBorder
+import top.syngnat.deskpeer.ui.theme.StageDanger
+import top.syngnat.deskpeer.ui.theme.StageMuted
+import top.syngnat.deskpeer.ui.theme.StageRaised
+import top.syngnat.deskpeer.ui.theme.StageSurface
+import top.syngnat.deskpeer.ui.theme.StageText
 
 @Composable
 fun SessionScreen(
@@ -201,7 +193,7 @@ fun SessionScreen(
             if (showGripHint && !controlsVisible) {
                 Text(
                     stringResource(R.string.session_controls_hint),
-                    color = TextPrimary.copy(alpha = 0.8f),
+                    color = StageText.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -252,9 +244,9 @@ fun SessionScreen(
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    CircularProgressIndicator(Modifier.size(16.dp), color = ElectricCyan, strokeWidth = 2.dp)
+                    CircularProgressIndicator(Modifier.size(16.dp), color = StageAccent, strokeWidth = 2.dp)
                     Spacer(Modifier.width(9.dp))
-                    Text(stringResource(R.string.session_no_video_hint), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.session_no_video_hint), color = StageMuted, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {
@@ -344,7 +336,7 @@ private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
                     .padding(top = 9.dp)
                     .size(width = 44.dp, height = 4.dp)
                     .clip(CircleShape)
-                    .background(if (controlsVisible) ElectricCyan else Color.White.copy(alpha = 0.52f)),
+                    .background(if (controlsVisible) StageAccent else Color.White.copy(alpha = 0.52f)),
             )
         }
     }
@@ -366,31 +358,40 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(Surface1.copy(alpha = 0.94f))
-            .border(1.dp, Border.copy(alpha = 0.8f), RoundedCornerShape(18.dp))
+            .background(StageSurface.copy(alpha = 0.96f))
+            .border(1.dp, StageBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 13.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DeskPeerMark(27.dp)
-        Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {
-            Text(state.targetName, color = TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            Text(stats, color = TextMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(state.targetName, color = StageText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            Text(stats, color = StageMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
-        StatusPill(path, if (path == stringResource(R.string.session_turn)) Danger else ElectricCyan)
+        Row(
+            modifier = Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(5.dp).clip(CircleShape).background(
+                    if (path == stringResource(R.string.session_turn)) StageDanger else StageAccent,
+                ),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(path, color = StageText, style = MaterialTheme.typography.labelMedium)
+        }
         if (state.rttMs != null) {
             Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.session_path_format, path, state.rttMs), color = TextMuted, style = MaterialTheme.typography.labelMedium)
+            Text(stringResource(R.string.session_path_format, path, state.rttMs), color = StageMuted, style = MaterialTheme.typography.labelMedium)
         }
         if (!state.permissions.mouse || !state.permissions.keyboard) {
             Spacer(Modifier.width(8.dp))
             Row(
-                Modifier.clip(CircleShape).background(Surface2).padding(horizontal = 9.dp, vertical = 5.dp),
+                Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Outlined.Visibility, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(14.dp))
+                Icon(Icons.Outlined.Visibility, contentDescription = null, tint = StageMuted, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(stringResource(R.string.session_view_only), color = TextSecondary, style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.session_view_only), color = StageMuted, style = MaterialTheme.typography.labelMedium)
             }
         }
         Spacer(Modifier.width(10.dp))
@@ -398,11 +399,11 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(Danger.copy(alpha = 0.13f))
+                .background(StageDanger.copy(alpha = 0.13f))
                 .clickable(onClick = onDisconnect),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = stringResource(R.string.session_disconnect), tint = Danger, modifier = Modifier.size(19.dp))
+            Icon(Icons.Outlined.PowerSettingsNew, contentDescription = stringResource(R.string.session_disconnect), tint = StageDanger, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -457,16 +458,16 @@ private fun HudTool(
     onClick: () -> Unit,
 ) {
     val color = when {
-        !enabled -> TextMuted.copy(alpha = 0.44f)
-        danger -> Danger
-        selected -> ElectricCyan
-        else -> TextSecondary
+        !enabled -> StageMuted.copy(alpha = 0.44f)
+        danger -> StageDanger
+        selected -> StageAccent
+        else -> StageMuted
     }
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(15.dp))
-            .background(if (selected) ElectricCyan.copy(alpha = 0.11f) else Surface1.copy(alpha = 0.92f))
-            .border(1.dp, if (selected) ElectricCyan.copy(alpha = 0.38f) else Border.copy(alpha = 0.72f), RoundedCornerShape(15.dp))
+            .background(if (selected) StageAccent.copy(alpha = 0.13f) else StageSurface.copy(alpha = 0.94f))
+            .border(1.dp, if (selected) StageAccent.copy(alpha = 0.36f) else StageBorder, RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = if (label == null) 12.dp else 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -482,21 +483,21 @@ private fun HudTool(
 
 @Composable
 private fun SessionConnectionStage(state: SessionUiState) {
-    Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Color(0xFF111827), StageBlack)))) {
+    Box(Modifier.fillMaxSize().background(StageBlack)) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            DeskPeerMark(58.dp)
-            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(color = StageAccent, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+            Spacer(Modifier.height(22.dp))
             Text(
                 text = when (state.phase) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_title)
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
                     else -> stringResource(R.string.session_preparing)
                 },
-                color = TextPrimary,
+                color = StageText,
                 style = MaterialTheme.typography.headlineLarge,
                 textAlign = TextAlign.Center,
             )
@@ -507,13 +508,12 @@ private fun SessionConnectionStage(state: SessionUiState) {
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_body)
                     else -> state.statusDetail
                 },
-                color = TextSecondary,
+                color = StageMuted,
                 style = MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 520.dp),
             )
             Spacer(Modifier.height(26.dp))
-            CircularProgressIndicator(color = ElectricCyan, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
         }
     }
 }
@@ -524,18 +524,25 @@ private fun SessionTerminalOverlay(state: SessionUiState, onExit: () -> Unit) {
         Modifier.fillMaxSize().background(StageBlack.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center,
     ) {
-        GlassPanel(modifier = Modifier.widthIn(max = 520.dp).padding(24.dp), padding = 25.dp) {
+        val shape = RoundedCornerShape(18.dp)
+        Surface(
+            modifier = Modifier.widthIn(max = 520.dp).padding(24.dp).clip(shape).border(1.dp, StageBorder, shape),
+            color = StageSurface,
+            contentColor = StageText,
+            shape = shape,
+        ) {
+            Column(Modifier.padding(24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(50.dp).clip(RoundedCornerShape(16.dp)).background(
-                        if (state.phase == SessionPhase.ERROR) Danger.copy(alpha = 0.14f) else Success.copy(alpha = 0.12f),
+                        if (state.phase == SessionPhase.ERROR) StageDanger.copy(alpha = 0.14f) else StageAccent.copy(alpha = 0.12f),
                     ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         if (state.phase == SessionPhase.ERROR) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = if (state.phase == SessionPhase.ERROR) Danger else Success,
+                        tint = if (state.phase == SessionPhase.ERROR) StageDanger else StageAccent,
                         modifier = Modifier.size(26.dp),
                     )
                 }
@@ -543,17 +550,17 @@ private fun SessionTerminalOverlay(state: SessionUiState, onExit: () -> Unit) {
                 Column {
                     Text(
                         if (state.phase == SessionPhase.ERROR) stringResource(R.string.session_error_title) else stringResource(R.string.session_ended_title),
-                        color = TextPrimary,
+                        color = StageText,
                         style = MaterialTheme.typography.headlineMedium,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text("DeskPeer", color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                    Text("DeskPeer", color = StageMuted, style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(Modifier.height(18.dp))
             Text(
                 state.error ?: state.statusDetail,
-                color = TextSecondary,
+                color = StageMuted,
                 style = MaterialTheme.typography.bodyLarge,
             )
             Spacer(Modifier.height(22.dp))
@@ -562,6 +569,7 @@ private fun SessionTerminalOverlay(state: SessionUiState, onExit: () -> Unit) {
                 onClick = onExit,
                 icon = Icons.Outlined.ArrowBack,
             )
+            }
         }
     }
 }

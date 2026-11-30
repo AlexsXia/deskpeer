@@ -446,6 +446,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 					cs.recycleVideoBuffer(previous)
 				}
 				previous = frame
+				cs.captureYUVPreview(frame.image)
 				decodedFrames++
 				if time.Since(lastReport) >= time.Second {
 					fps := decodedFrames

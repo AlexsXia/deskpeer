@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
-	"os"
 	"runtime"
+
+	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -15,43 +15,41 @@ const (
 
 func (a *app) guestView(c *ui.Context, p palette) {
 	ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
-		windowTitleBar(c, a, p, func() {
-			topNavTab(c, p, linkSVG, "Sign in", "", a.activeNav == navWorkspace, func() {
-				a.selectNav(navWorkspace)
-			})
-			topNavTab(c, p, monitorSVG, "Remote code", "", a.activeNav == navQuickConnect, func() {
-				a.selectNav(navQuickConnect)
-			})
-			topNavTab(c, p, laptopSVG, "Local PC", "", a.activeNav == navLocalHost, func() {
-				a.selectNav(navLocalHost)
-			})
-			topNavTab(c, p, settingsSVG, "Settings", "", a.activeNav == navSettings, func() {
-				a.selectNav(navSettings)
-			})
-		}, func() {
-			a.updateBadge(c, p)
+		windowTitleBar(c, a, p, workspaceNavLabel(true, a.activeNav), func() {
+			if a.hasUpdateBadge() {
+				a.updateBadge(c, p)
+			}
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 		a.hostSessionBanner(c, p)
 
-		switch a.activeNav {
-		case navQuickConnect:
-			a.quickConnectView(c, p)
-		case navLocalHost:
-			a.localHostView(c, p)
-		case navSettings:
-			a.settingsView(c, p)
-		default:
-			a.signInWorkspace(c, p)
+		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
+			a.desktopSidebar(c, p, true)
+			ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Background(p.WindowBG).Children(func() {
+				switch a.activeNav {
+				case navQuickConnect:
+					a.quickConnectView(c, p)
+				case navLocalHost:
+					a.localHostView(c, p)
+				case navSettings:
+					a.settingsView(c, p)
+				default:
+					a.signInWorkspace(c, p)
+				}
+			})
+		})
+
+		if a.status != "" {
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			ui.Row(c).Height(25).Padding(0, 20).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
+				tText(c, a.status).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+			})
 		}
 	})
 }
 
 func (a *app) localHostView(c *ui.Context, p palette) {
-	hostname, _ := os.Hostname()
-	if hostname == "" {
-		hostname = "This PC"
-	}
+	hostname := localHostName()
 
 	ui.Scroll(c).Grow(1).WidthPercent(100).Background(p.WindowBG).Children(func() {
 		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(24, 28, 32, 28).Children(func() {
@@ -59,7 +57,7 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 				ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 					iconWell(c, p, laptopSVG, 40, true)
 					ui.Column(c).Grow(1).Gap(2).Children(func() {
-						tText(c, "Local host").FontSize(20).FontWeight(700).TextColor(p.Text)
+						tText(c, "Local host").FontSize(20).FontWeight(650).TextColor(p.Text)
 						tText(c, "This computer").FontSize(12.5).TextColor(p.TextMuted)
 					})
 					if a.user.ID == "" {

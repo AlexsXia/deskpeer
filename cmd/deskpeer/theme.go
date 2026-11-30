@@ -21,8 +21,7 @@ var (
 	appSaveAppearance = func(mode int) error { return preferences.Set(appearancePreference, mode) }
 )
 
-// palette defines semantic color, elevation, and gradient tokens for DeskPeer's
-// native Windows 11 Mica / WinUI 3 desktop chrome across Light, Dark, and High Contrast modes.
+// palette defines semantic warm-paper color tokens for DeskPeer's native desktop UI.
 type palette struct {
 	Dark bool
 	Mica bool
@@ -71,11 +70,13 @@ type palette struct {
 	AccentSoft       ui.Color
 	AccentSoftBorder ui.Color
 
-	BrandTop    ui.Color
-	BrandBottom ui.Color
-	BrandBorder ui.Color
-	BrandGlow   ui.Color
-	BrandText   ui.Color
+	BrandTop     ui.Color
+	BrandBottom  ui.Color
+	BrandBorder  ui.Color
+	BrandGlow    ui.Color
+	BrandSurface ui.Color
+	BrandIcon    ui.Color
+	BrandText    ui.Color
 
 	Success       ui.Color
 	SuccessSoft   ui.Color
@@ -117,105 +118,110 @@ var (
 	arrowRightSVG   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12h15"/><path d="M13 6l6.5 6-6.5 6"/></svg>`))
 	playSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.8l12.5 7.2-12.5 7.2V4.8z"/></svg>`))
 	searchSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.8" cy="10.8" r="6.8"/><path d="M19.8 19.8l-3.9-3.9"/></svg>`))
+	sortSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4v16"/><path d="m4.5 7.5 3.5-3.5 3.5 3.5"/><path d="M16 20V4"/><path d="m12.5 16.5 3.5 3.5 3.5-3.5"/></svg>`))
 	serverSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><circle cx="7.5" cy="7.25" r="0.8" fill="currentColor"/><circle cx="7.5" cy="16.75" r="0.8" fill="currentColor"/></svg>`))
 	plusSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`))
 	closeSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 6.5l-11 11"/><path d="M6.5 6.5l11 11"/></svg>`))
 	copySVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11.5" height="11.5" rx="2"/><path d="M5 15H4.5a2 2 0 0 1-2-2V4.5a2 2 0 0 1 2-2H13a2 2 0 0 1 2 2V5"/></svg>`))
 	checkSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19.5 7"/></svg>`))
+	clockSVG        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>`))
+	moreSVG         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>`))
 )
 
 func lightPalette(highContrast, mica bool) palette {
 	p := palette{
 		Dark:               false,
 		Mica:               mica,
-		OpaqueBG:           ui.Hex("#F3F3F3"),
-		WindowBG:           ui.Hex("#F3F3F3"),
-		SidebarBG:          ui.Hex("#EAEBEF"),
-		TopBarBG:           ui.Hex("#F3F3F3"),
-		CardBG:             ui.Hex("#FFFFFF"),
-		InputBG:            ui.Hex("#FFFFFF"),
-		TrackBG:            ui.Hex("#E8E8EC"),
-		Surface:            ui.Hex("#FFFFFF"),
-		SurfaceSubtle:      ui.Hex("#F7F7F8"),
-		SurfaceHover:       ui.Hex("#EBECEE"),
-		SurfacePressed:     ui.Hex("#E2E4E8"),
-		NavPillBG:          ui.Hex("#FFFFFF"),
-		NavPillBorder:      ui.Hex("#D4D4DA"),
-		FlatNavActiveBG:    ui.Hex("#E7E8EC"),
-		FlatNavHoverBG:     ui.Hex("#ECEEF2"),
-		FlatTrackBG:        ui.Hex("#EFEFF2"),
-		FlatThumbBG:        ui.Hex("#FFFFFF"),
-		FlatButtonBG:       ui.Hex("#EFEFF2"),
-		FlatButtonHoverBG:  ui.Hex("#E5E6EB"),
-		OverlayBG:          ui.RGBA(0, 0, 0, 0.45),
-		OverlayBorder:      ui.RGBA(255, 255, 255, 0.20),
-		OverlayText:        ui.Hex("#F8FAFC"),
-		Border:             ui.Hex("#E4E4E7"),
-		BorderStrong:       ui.Hex("#D1D1D6"),
-		ControlBorder:      ui.Hex("#787882"), // >= 3.8:1 contrast on #FFFFFF
-		Text:               ui.Hex("#1A1A1D"),
-		TextMuted:          ui.Hex("#585862"), // >= 6.0:1 on #F3F3F3 and #FFFFFF
-		Accent:             ui.Hex("#0067C0"), // >= 5.8:1 with white text
-		AccentTop:          ui.Hex("#0E76D0"), // >= 4.7:1 with white text
-		AccentBottom:       ui.Hex("#005FB8"), // >= 6.3:1 with white text
-		AccentBorder:       ui.Hex("#00549E"),
-		AccentGlow:         ui.RGBA(0, 103, 192, 0.18),
-		AccentText:         ui.Hex("#FFFFFF"),
-		AccentHover:        ui.Hex("#005A9E"),
-		AccentPressed:      ui.Hex("#004C87"),
-		AccentOnSurface:    ui.Hex("#005FB8"), // >= 5.6:1 on #F3F3F3
-		AccentSoft:         ui.Hex("#EBF4FC"),
-		AccentSoftBorder:   ui.Hex("#B8D9F8"),
-		BrandTop:           ui.Hex("#2563EB"),
-		BrandBottom:        ui.Hex("#1D4ED8"),
-		BrandBorder:        ui.Hex("#1E40AF"),
-		BrandGlow:          ui.RGBA(29, 78, 216, 0.22),
-		BrandText:          ui.Hex("#FFFFFF"),
-		Success:            ui.Hex("#0F7B0F"),
-		SuccessSoft:        ui.Hex("#ECFDF3"),
-		SuccessBorder:      ui.Hex("#B7EBC9"),
-		Warning:            ui.Hex("#B45309"),
-		WarningSoft:        ui.Hex("#FFF4E5"),
-		WarningHover:       ui.Hex("#FDE7C7"),
-		WarningBorder:      ui.Hex("#F5C27B"),
-		Danger:             ui.Hex("#C42B1C"),
-		DangerSoft:         ui.Hex("#FEF2F2"),
-		DangerBorder:       ui.Hex("#F5C2C2"),
-		NeutralBadgeBG:     ui.Hex("#F1F2F4"),
-		NeutralBadgeBorder: ui.Hex("#DCDCE2"),
-		CardShadow:         ui.RGBA(0, 0, 0, 0.05),
-		ButtonShadow:       ui.RGBA(0, 0, 0, 0.06),
-		InsetBevel:         ui.RGBA(255, 255, 255, 0.24),
-		StageBG:            ui.Hex("#0B0D10"),
+		OpaqueBG:           ui.Hex("#F3F0E9"),
+		WindowBG:           ui.Hex("#F3F0E9"),
+		SidebarBG:          ui.Hex("#F8F4ED"),
+		TopBarBG:           ui.Hex("#FBF8F2"),
+		CardBG:             ui.Hex("#FFFDF9"),
+		InputBG:            ui.Hex("#FFFDF9"),
+		TrackBG:            ui.Hex("#E9E3D8"),
+		Surface:            ui.Hex("#FFFDF9"),
+		SurfaceSubtle:      ui.Hex("#F4EFE7"),
+		SurfaceHover:       ui.Hex("#EEE7DC"),
+		SurfacePressed:     ui.Hex("#E3DACD"),
+		NavPillBG:          ui.Hex("#FFFDF9"),
+		NavPillBorder:      ui.Hex("#D7CDBE"),
+		FlatNavActiveBG:    ui.Hex("#F0EAE0"),
+		FlatNavHoverBG:     ui.Hex("#EBE4D9"),
+		FlatTrackBG:        ui.Hex("#EDE6DA"),
+		FlatThumbBG:        ui.Hex("#FFFDF9"),
+		FlatButtonBG:       ui.Hex("#F4EEE5"),
+		FlatButtonHoverBG:  ui.Hex("#EEE7DC"),
+		OverlayBG:          ui.RGBA(0, 0, 0, 0.38),
+		OverlayBorder:      ui.RGBA(255, 253, 249, 0.18),
+		OverlayText:        ui.Hex("#F8F5ED"),
+		Border:             ui.Hex("#E0D8CA"),
+		BorderStrong:       ui.Hex("#C8BEAE"),
+		ControlBorder:      ui.Hex("#6F665A"),
+		Text:               ui.Hex("#25221E"),
+		TextMuted:          ui.Hex("#625A4F"),
+		Accent:             ui.Hex("#356D59"),
+		AccentTop:          ui.Hex("#3C7562"),
+		AccentBottom:       ui.Hex("#2F5F4D"),
+		AccentBorder:       ui.Hex("#295746"),
+		AccentGlow:         ui.RGBA(53, 109, 89, 0.16),
+		AccentText:         ui.Hex("#FFFDF9"),
+		AccentHover:        ui.Hex("#2E604F"),
+		AccentPressed:      ui.Hex("#275142"),
+		AccentOnSurface:    ui.Hex("#2F604E"),
+		AccentSoft:         ui.Hex("#E1EBE4"),
+		AccentSoftBorder:   ui.Hex("#C1D4C8"),
+		BrandTop:           ui.Hex("#356D59"),
+		BrandBottom:        ui.Hex("#2F5F4D"),
+		BrandBorder:        ui.Hex("#295746"),
+		BrandGlow:          ui.RGBA(53, 109, 89, 0.10),
+		BrandSurface:       ui.Hex("#F8F4ED"),
+		BrandIcon:          ui.Hex("#356D59"),
+		BrandText:          ui.Hex("#FFFDF9"),
+		Success:            ui.Hex("#2F6B55"),
+		SuccessSoft:        ui.Hex("#E2EEE7"),
+		SuccessBorder:      ui.Hex("#C4DBCF"),
+		Warning:            ui.Hex("#7E5B18"),
+		WarningSoft:        ui.Hex("#F3E9D4"),
+		WarningHover:       ui.Hex("#EADDC2"),
+		WarningBorder:      ui.Hex("#D6C08F"),
+		Danger:             ui.Hex("#A64A3D"),
+		DangerSoft:         ui.Hex("#F4E4DF"),
+		DangerBorder:       ui.Hex("#E1BFB6"),
+		NeutralBadgeBG:     ui.Hex("#F0EAE0"),
+		NeutralBadgeBorder: ui.Hex("#DCD2C3"),
+		CardShadow:         ui.RGBA(72, 52, 28, 0.06),
+		ButtonShadow:       ui.RGBA(72, 52, 28, 0.05),
+		InsetBevel:         ui.RGBA(255, 255, 255, 0.38),
+		StageBG:            ui.Hex("#111513"),
 	}
 	if mica {
 		p.WindowBG = ui.Transparent
 		p.TopBarBG = ui.Transparent
-		p.CardBG = ui.RGBA(255, 255, 255, 0.78)
-		p.SurfaceSubtle = ui.RGBA(255, 255, 255, 0.55)
-		p.InputBG = ui.RGBA(255, 255, 255, 0.90)
-		p.Border = ui.RGBA(0, 0, 0, 0.07)
-		p.NavPillBG = ui.RGBA(255, 255, 255, 0.72)
-		p.NavPillBorder = ui.RGBA(0, 0, 0, 0.09)
-		p.FlatNavActiveBG = ui.RGBA(0, 0, 0, 0.065)
-		p.FlatNavHoverBG = ui.RGBA(0, 0, 0, 0.045)
-		p.FlatTrackBG = ui.RGBA(0, 0, 0, 0.048)
-		p.FlatThumbBG = ui.Hex("#FFFFFF")
-		p.FlatButtonBG = ui.RGBA(0, 0, 0, 0.055)
-		p.FlatButtonHoverBG = ui.RGBA(0, 0, 0, 0.09)
-		p.WarningSoft = ui.RGBA(245, 158, 11, 0.14)
-		p.WarningHover = ui.RGBA(245, 158, 11, 0.22)
+		p.CardBG = ui.RGBA(255, 253, 249, 0.88)
+		p.SurfaceSubtle = ui.RGBA(255, 253, 249, 0.62)
+		p.InputBG = ui.RGBA(255, 253, 249, 0.94)
+		p.Border = ui.RGBA(80, 62, 40, 0.12)
+		p.NavPillBG = ui.RGBA(255, 253, 249, 0.82)
+		p.NavPillBorder = ui.RGBA(80, 62, 40, 0.14)
+		p.FlatNavActiveBG = ui.RGBA(80, 62, 40, 0.075)
+		p.FlatNavHoverBG = ui.RGBA(80, 62, 40, 0.05)
+		p.FlatTrackBG = ui.RGBA(80, 62, 40, 0.055)
+		p.FlatThumbBG = ui.Hex("#FFFDF9")
+		p.FlatButtonBG = ui.RGBA(80, 62, 40, 0.06)
+		p.FlatButtonHoverBG = ui.RGBA(80, 62, 40, 0.10)
+		p.WarningSoft = ui.RGBA(126, 91, 24, 0.14)
+		p.WarningHover = ui.RGBA(126, 91, 24, 0.22)
 	}
 	if highContrast {
-		p.Border = ui.Hex("#6B7280")
-		p.BorderStrong = ui.Hex("#52525B")
-		p.ControlBorder = ui.Hex("#3F3F46")
-		p.TextMuted = ui.Hex("#3F3F46")
-		p.Accent = ui.Hex("#004A8F")
-		p.AccentTop = ui.Hex("#0054A3")
-		p.AccentBottom = ui.Hex("#004280")
-		p.AccentBorder = ui.Hex("#003366")
-		p.AccentOnSurface = ui.Hex("#004A8F")
+		p.Border = ui.Hex("#756C60")
+		p.BorderStrong = ui.Hex("#5E564B")
+		p.ControlBorder = ui.Hex("#4D463D")
+		p.TextMuted = ui.Hex("#4D463D")
+		p.Accent = ui.Hex("#2B5A47")
+		p.AccentTop = ui.Hex("#2F604E")
+		p.AccentBottom = ui.Hex("#254F3F")
+		p.AccentBorder = ui.Hex("#1F4436")
+		p.AccentOnSurface = ui.Hex("#2B5A47")
 	}
 	return p
 }
@@ -224,97 +230,99 @@ func darkPalette(highContrast, mica bool) palette {
 	p := palette{
 		Dark:               true,
 		Mica:               mica,
-		OpaqueBG:           ui.Hex("#202020"),
-		WindowBG:           ui.Hex("#202020"),
-		SidebarBG:          ui.Hex("#242427"),
-		TopBarBG:           ui.Hex("#202020"),
-		CardBG:             ui.Hex("#2B2B2E"),
-		InputBG:            ui.Hex("#232326"),
-		TrackBG:            ui.Hex("#242428"),
-		Surface:            ui.Hex("#303034"),
-		SurfaceSubtle:      ui.Hex("#252528"),
-		SurfaceHover:       ui.Hex("#3A3A40"),
-		SurfacePressed:     ui.Hex("#44444C"),
-		NavPillBG:          ui.Hex("#2F2F33"),
-		NavPillBorder:      ui.Hex("#45454C"),
-		FlatNavActiveBG:    ui.Hex("#323238"),
-		FlatNavHoverBG:     ui.Hex("#2B2B30"),
-		FlatTrackBG:        ui.Hex("#232327"),
-		FlatThumbBG:        ui.Hex("#38383E"),
-		FlatButtonBG:       ui.Hex("#35353B"),
-		FlatButtonHoverBG:  ui.Hex("#3F3F47"),
-		OverlayBG:          ui.RGBA(0, 0, 0, 0.45),
-		OverlayBorder:      ui.RGBA(255, 255, 255, 0.20),
-		OverlayText:        ui.Hex("#F8FAFC"),
-		Border:             ui.Hex("#36363B"),
-		BorderStrong:       ui.Hex("#4A4A52"),
-		ControlBorder:      ui.Hex("#82828C"), // >= 3.6:1 contrast on #2B2B2E and #232326
-		Text:               ui.Hex("#F3F3F5"),
-		TextMuted:          ui.Hex("#AEAEB6"), // >= 6.7:1 on #202020, >= 5.6:1 on #2B2B2E
-		Accent:             ui.Hex("#60CDFF"), // >= 10.1:1 with #0B1926
-		AccentTop:          ui.Hex("#73D4FF"), // >= 10.9:1 with #0B1926
-		AccentBottom:       ui.Hex("#4CC2FF"), // >= 9.0:1 with #0B1926
-		AccentBorder:       ui.Hex("#7AD6FF"),
-		AccentGlow:         ui.RGBA(96, 205, 255, 0.24),
-		AccentText:         ui.Hex("#0B1926"),
-		AccentHover:        ui.Hex("#7AD6FF"),
-		AccentPressed:      ui.Hex("#47B8F0"),
-		AccentOnSurface:    ui.Hex("#60CDFF"), // >= 9.3:1 on #202020
-		AccentSoft:         ui.Hex("#1A3142"),
-		AccentSoftBorder:   ui.Hex("#2A506B"),
-		BrandTop:           ui.Hex("#2563EB"),
-		BrandBottom:        ui.Hex("#1D4ED8"),
-		BrandBorder:        ui.Hex("#3B82F6"),
-		BrandGlow:          ui.RGBA(37, 99, 235, 0.28),
-		BrandText:          ui.Hex("#FFFFFF"),
-		Success:            ui.Hex("#6CCB5F"),
-		SuccessSoft:        ui.Hex("#1A2E1B"),
-		SuccessBorder:      ui.Hex("#2E5431"),
-		Warning:            ui.Hex("#FBBF24"),
-		WarningSoft:        ui.Hex("#352611"),
-		WarningHover:       ui.Hex("#473316"),
-		WarningBorder:      ui.Hex("#854D0E"),
-		Danger:             ui.Hex("#FF99A4"),
-		DangerSoft:         ui.Hex("#361C1F"),
-		DangerBorder:       ui.Hex("#6E2F36"),
-		NeutralBadgeBG:     ui.Hex("#323236"),
-		NeutralBadgeBorder: ui.Hex("#46464D"),
-		CardShadow:         ui.RGBA(0, 0, 0, 0.28),
-		ButtonShadow:       ui.RGBA(0, 0, 0, 0.22),
-		InsetBevel:         ui.RGBA(255, 255, 255, 0.22),
-		StageBG:            ui.Hex("#090B0E"),
+		OpaqueBG:           ui.Hex("#1E1C19"),
+		WindowBG:           ui.Hex("#1E1C19"),
+		SidebarBG:          ui.Hex("#23211E"),
+		TopBarBG:           ui.Hex("#211F1C"),
+		CardBG:             ui.Hex("#292622"),
+		InputBG:            ui.Hex("#25221F"),
+		TrackBG:            ui.Hex("#26231F"),
+		Surface:            ui.Hex("#2A2723"),
+		SurfaceSubtle:      ui.Hex("#24221F"),
+		SurfaceHover:       ui.Hex("#35312C"),
+		SurfacePressed:     ui.Hex("#3E3932"),
+		NavPillBG:          ui.Hex("#2C2925"),
+		NavPillBorder:      ui.Hex("#443F38"),
+		FlatNavActiveBG:    ui.Hex("#302C27"),
+		FlatNavHoverBG:     ui.Hex("#292622"),
+		FlatTrackBG:        ui.Hex("#26231F"),
+		FlatThumbBG:        ui.Hex("#37332D"),
+		FlatButtonBG:       ui.Hex("#302D28"),
+		FlatButtonHoverBG:  ui.Hex("#3A352F"),
+		OverlayBG:          ui.RGBA(0, 0, 0, 0.46),
+		OverlayBorder:      ui.RGBA(255, 253, 249, 0.18),
+		OverlayText:        ui.Hex("#F8F5ED"),
+		Border:             ui.Hex("#3A3630"),
+		BorderStrong:       ui.Hex("#4F4941"),
+		ControlBorder:      ui.Hex("#938A7D"),
+		Text:               ui.Hex("#F2EEE7"),
+		TextMuted:          ui.Hex("#B8B0A5"),
+		Accent:             ui.Hex("#A8C8B8"),
+		AccentTop:          ui.Hex("#B4D2C3"),
+		AccentBottom:       ui.Hex("#95BCA9"),
+		AccentBorder:       ui.Hex("#C2DACC"),
+		AccentGlow:         ui.RGBA(168, 200, 184, 0.20),
+		AccentText:         ui.Hex("#16221D"),
+		AccentHover:        ui.Hex("#B8D6C7"),
+		AccentPressed:      ui.Hex("#8FB6A3"),
+		AccentOnSurface:    ui.Hex("#B4D5C4"),
+		AccentSoft:         ui.Hex("#27362F"),
+		AccentSoftBorder:   ui.Hex("#3E574B"),
+		BrandTop:           ui.Hex("#3E6D59"),
+		BrandBottom:        ui.Hex("#345C4B"),
+		BrandBorder:        ui.Hex("#6F9A86"),
+		BrandGlow:          ui.RGBA(62, 109, 89, 0.18),
+		BrandSurface:       ui.Hex("#23302A"),
+		BrandIcon:          ui.Hex("#B4D5C4"),
+		BrandText:          ui.Hex("#FFFDF9"),
+		Success:            ui.Hex("#8FD0B2"),
+		SuccessSoft:        ui.Hex("#20372D"),
+		SuccessBorder:      ui.Hex("#365846"),
+		Warning:            ui.Hex("#E5BE79"),
+		WarningSoft:        ui.Hex("#382D1B"),
+		WarningHover:       ui.Hex("#463823"),
+		WarningBorder:      ui.Hex("#72552A"),
+		Danger:             ui.Hex("#F0A79D"),
+		DangerSoft:         ui.Hex("#392422"),
+		DangerBorder:       ui.Hex("#6C3C37"),
+		NeutralBadgeBG:     ui.Hex("#302D28"),
+		NeutralBadgeBorder: ui.Hex("#46413A"),
+		CardShadow:         ui.RGBA(0, 0, 0, 0.25),
+		ButtonShadow:       ui.RGBA(0, 0, 0, 0.20),
+		InsetBevel:         ui.RGBA(255, 253, 249, 0.08),
+		StageBG:            ui.Hex("#0D1110"),
 	}
 	if mica {
 		p.WindowBG = ui.Transparent
 		p.TopBarBG = ui.Transparent
-		p.CardBG = ui.RGBA(255, 255, 255, 0.06)
-		p.SurfaceSubtle = ui.RGBA(255, 255, 255, 0.04)
-		p.InputBG = ui.RGBA(255, 255, 255, 0.055)
-		p.Border = ui.RGBA(255, 255, 255, 0.10)
-		p.NavPillBG = ui.RGBA(255, 255, 255, 0.08)
-		p.NavPillBorder = ui.RGBA(255, 255, 255, 0.12)
-		p.FlatNavActiveBG = ui.RGBA(255, 255, 255, 0.11)
-		p.FlatNavHoverBG = ui.RGBA(255, 255, 255, 0.07)
-		p.FlatTrackBG = ui.RGBA(255, 255, 255, 0.055)
-		p.FlatThumbBG = ui.RGBA(255, 255, 255, 0.14)
-		p.FlatButtonBG = ui.RGBA(255, 255, 255, 0.085)
-		p.FlatButtonHoverBG = ui.RGBA(255, 255, 255, 0.13)
-		p.WarningSoft = ui.RGBA(251, 191, 36, 0.16)
-		p.WarningHover = ui.RGBA(251, 191, 36, 0.24)
+		p.CardBG = ui.RGBA(255, 253, 249, 0.07)
+		p.SurfaceSubtle = ui.RGBA(255, 253, 249, 0.045)
+		p.InputBG = ui.RGBA(255, 253, 249, 0.06)
+		p.Border = ui.RGBA(255, 253, 249, 0.11)
+		p.NavPillBG = ui.RGBA(255, 253, 249, 0.09)
+		p.NavPillBorder = ui.RGBA(255, 253, 249, 0.13)
+		p.FlatNavActiveBG = ui.RGBA(255, 253, 249, 0.12)
+		p.FlatNavHoverBG = ui.RGBA(255, 253, 249, 0.075)
+		p.FlatTrackBG = ui.RGBA(255, 253, 249, 0.06)
+		p.FlatThumbBG = ui.RGBA(255, 253, 249, 0.15)
+		p.FlatButtonBG = ui.RGBA(255, 253, 249, 0.09)
+		p.FlatButtonHoverBG = ui.RGBA(255, 253, 249, 0.14)
+		p.WarningSoft = ui.RGBA(229, 190, 121, 0.16)
+		p.WarningHover = ui.RGBA(229, 190, 121, 0.24)
 	}
 	if highContrast {
-		p.Border = ui.Hex("#8B95A6")
-		p.BorderStrong = ui.Hex("#D4D4DC")
-		p.ControlBorder = ui.Hex("#D4D4DC")
-		p.TextMuted = ui.Hex("#D4D4DC")
-		p.Accent = ui.Hex("#8CE0FF")
-		p.AccentTop = ui.Hex("#9EE5FF")
-		p.AccentBottom = ui.Hex("#70D6FF")
-		p.AccentBorder = ui.Hex("#BCEEFF")
-		p.AccentHover = ui.Hex("#A8E8FF")
-		p.AccentPressed = ui.Hex("#5AC8FA")
-		p.AccentText = ui.Hex("#07131E")
-		p.AccentOnSurface = ui.Hex("#8CE0FF")
+		p.Border = ui.Hex("#8B8377")
+		p.BorderStrong = ui.Hex("#C9C1B5")
+		p.ControlBorder = ui.Hex("#C9C1B5")
+		p.TextMuted = ui.Hex("#D7D0C5")
+		p.Accent = ui.Hex("#B8D8C8")
+		p.AccentTop = ui.Hex("#C4E0D2")
+		p.AccentBottom = ui.Hex("#A9CEBC")
+		p.AccentBorder = ui.Hex("#D8EADF")
+		p.AccentHover = ui.Hex("#C9E1D4")
+		p.AccentPressed = ui.Hex("#9CC4B1")
+		p.AccentText = ui.Hex("#101A16")
+		p.AccentOnSurface = ui.Hex("#C1DDCF")
 	}
 	return p
 }
@@ -375,8 +383,7 @@ func (p palette) uiTheme(prefs ui.Preferences) *ui.Theme {
 	} else {
 		t = ui.LightTheme()
 	}
-	// Apply system accessibility/typography preferences while blocking OS accent
-	// color from overriding DeskPeer's Fluent Blue / Sky Blue primary controls.
+	// Apply system accessibility preferences while keeping DeskPeer's paper-and-moss palette.
 	t.FontSize = 13
 	prefs.Accent = ui.Color{}
 	t = t.WithPreferences(prefs)

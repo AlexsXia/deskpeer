@@ -60,18 +60,19 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
-import top.syngnat.deskpeer.ui.components.GlassPanel
-import top.syngnat.deskpeer.ui.components.NeonBackground
+import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
-import top.syngnat.deskpeer.ui.theme.Border
-import top.syngnat.deskpeer.ui.theme.ElectricCyan
-import top.syngnat.deskpeer.ui.theme.IceBlue
-import top.syngnat.deskpeer.ui.theme.Surface1
-import top.syngnat.deskpeer.ui.theme.Surface2
-import top.syngnat.deskpeer.ui.theme.TextMuted
-import top.syngnat.deskpeer.ui.theme.TextPrimary
-import top.syngnat.deskpeer.ui.theme.TextSecondary
+import top.syngnat.deskpeer.ui.theme.Ink
+import top.syngnat.deskpeer.ui.theme.InkMuted
+import top.syngnat.deskpeer.ui.theme.InkSecondary
+import top.syngnat.deskpeer.ui.theme.Moss
+import top.syngnat.deskpeer.ui.theme.MossInk
+import top.syngnat.deskpeer.ui.theme.MossSoft
+import top.syngnat.deskpeer.ui.theme.PaperLine
+import top.syngnat.deskpeer.ui.theme.PaperRaised
+import top.syngnat.deskpeer.ui.theme.PaperSunken
 
 private enum class AuthMode { LOGIN, REGISTER }
 
@@ -118,43 +119,26 @@ fun WelcomeScreen(
         if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
     }
 
-    NeonBackground {
+    PaperBackground {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 18.dp)
+                .padding(horizontal = 22.dp, vertical = 14.dp)
                 .imePadding(),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandLockup(Modifier.weight(1f))
                 ServerSelector(uiState.serverUrl) { showServerSheet = true }
             }
-            Spacer(Modifier.height(24.dp))
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(ElectricCyan.copy(alpha = 0.08f))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(ElectricCyan))
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    stringResource(R.string.welcome_eyebrow),
-                    color = ElectricCyan,
-                    style = MaterialTheme.typography.labelMedium,
-                    letterSpacing = 1.1.sp,
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(stringResource(R.string.welcome_title), color = TextPrimary, style = MaterialTheme.typography.displayLarge)
-            Spacer(Modifier.height(14.dp))
-            Text(stringResource(R.string.welcome_subtitle), color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
+            Text(stringResource(R.string.welcome_title), color = Ink, style = MaterialTheme.typography.displayMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.welcome_subtitle), color = InkSecondary, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(22.dp))
 
-            GlassPanel(padding = 20.dp) {
+            PaperPanel(padding = 18.dp) {
                 AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
                 Spacer(Modifier.height(20.dp))
                 DeskPeerTextField(
@@ -183,7 +167,7 @@ fun WelcomeScreen(
                             Icon(
                                 if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = null,
-                                tint = TextMuted,
+                                tint = InkMuted,
                             )
                         }
                     },
@@ -191,7 +175,7 @@ fun WelcomeScreen(
                 FieldError(errors.password?.let { authErrorText(it) })
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.helper_password), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.helper_password), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
                     DeskPeerTextField(
                         value = confirm,
@@ -213,22 +197,23 @@ fun WelcomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(18.dp))
-            Box(
+            Spacer(Modifier.height(14.dp))
+            PaperPanel(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Surface2.copy(alpha = 0.62f))
-                    .clickable(enabled = !uiState.busy, onClick = onGuest)
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                    .clickable(enabled = !uiState.busy, onClick = onGuest),
+                padding = 0.dp,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.guest_cta_title), color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.guest_cta_title), color = Ink, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.guest_cta_body), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.guest_cta_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = IceBlue, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = Moss, modifier = Modifier.size(19.dp))
                 }
             }
             Spacer(Modifier.height(24.dp))
@@ -255,18 +240,18 @@ private fun ServerSelector(serverUrl: String, onClick: () -> Unit) {
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(Surface2.copy(alpha = 0.62f))
-            .border(1.dp, Border.copy(alpha = 0.82f), CircleShape)
+            .background(PaperRaised)
+            .border(1.dp, PaperLine, CircleShape)
             .clickable(onClick = onClick)
             .semantics { contentDescription = changeDescription }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Dns, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+        Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(16.dp))
         Spacer(Modifier.size(6.dp))
-        Text(stringResource(R.string.settings_server), color = TextSecondary, style = MaterialTheme.typography.labelLarge)
+        Text(stringResource(R.string.settings_server), color = InkSecondary, style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.size(5.dp))
-        Icon(Icons.Outlined.Edit, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+        Icon(Icons.Outlined.Edit, contentDescription = null, tint = InkMuted, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -299,26 +284,26 @@ private fun ServerConnectionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Surface1,
-        contentColor = TextPrimary,
+        containerColor = PaperRaised,
+        contentColor = Ink,
         dragHandle = { SheetHandle() },
     ) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(ElectricCyan.copy(alpha = 0.10f)),
+                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MossSoft),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.size(12.dp))
                 Column {
-                    Text(stringResource(R.string.server_sheet_title), color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
-                    Text(stringResource(R.string.server_sheet_eyebrow), color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.server_sheet_title), color = Ink, style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.server_sheet_eyebrow), color = InkMuted, style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.server_sheet_body), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.server_sheet_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(18.dp))
             DeskPeerTextField(
                 value = server,
@@ -334,10 +319,10 @@ private fun ServerConnectionSheet(
             )
             FieldError(error)
             Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.server_sheet_hint), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.server_sheet_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
             if (BuildConfig.IS_DEV) {
                 Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.server_sheet_dev_hint), color = IceBlue, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.server_sheet_dev_hint), color = Moss, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(18.dp))
             PrimaryActionButton(
@@ -367,7 +352,7 @@ private fun AuthModeSwitch(mode: AuthMode, onChange: (AuthMode) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(15.dp))
-            .background(Surface2)
+            .background(PaperSunken)
             .padding(4.dp),
     ) {
         AuthModeItem(stringResource(R.string.login_tab), mode == AuthMode.LOGIN, Modifier.weight(1f)) { onChange(AuthMode.LOGIN) }
@@ -380,12 +365,12 @@ private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = M
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) ElectricCyan.copy(alpha = 0.14f) else Color.Transparent)
+            .background(if (selected) PaperRaised else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) ElectricCyan else TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Text(text, color = if (selected) MossInk else InkSecondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
     }
 }
 

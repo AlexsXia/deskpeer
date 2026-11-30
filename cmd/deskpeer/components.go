@@ -50,19 +50,20 @@ type passwordInputOptions struct {
 
 func deskpeerMark(c *ui.Context, p palette, size float32) {
 	iconSize := size * 0.58
-	ui.Column(c).
+	mark := ui.Column(c).
 		Width(size).
 		Height(size).
 		Radius(size*0.26).
-		LinearGradient(ui.LinearGradient{From: p.BrandTop, To: p.BrandBottom, Angle: 180, Oklab: true}).
+		Background(p.BrandSurface).
 		Border(1, p.BrandBorder).
-		InsetShadow(0, 1, 0, 0, p.InsetBevel).
-		Shadow(0, 2, 6, 0, p.BrandGlow).
 		Center().
 		Shrink(0).
 		Children(func() {
-			ui.Icon(c, deskpeerLogoSVG).Size(iconSize, iconSize).TextColor(p.BrandText)
+			ui.Icon(c, deskpeerLogoSVG).Size(iconSize, iconSize).TextColor(p.BrandIcon)
 		})
+	if p.Dark {
+		mark.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 253, 249, 0.08))
+	}
 }
 
 func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func()) ui.Element {
@@ -70,10 +71,10 @@ func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func(
 		WidthPercent(100).
 		Background(p.CardBG).
 		Border(1, p.Border).
-		Radius(12).
+		Radius(10).
 		Padding(padV, padH).
 		Gap(gap).
-		Shadow(0, 2, 8, 0, p.CardShadow)
+		Shadow(0, 1, 3, 0, p.CardShadow)
 	if p.Dark {
 		card.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.05))
 	} else {

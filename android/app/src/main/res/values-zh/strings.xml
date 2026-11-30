@@ -34,8 +34,8 @@
     <string name="server_saved_relogin">服务器已保存，请重新登录。</string>
 
     <string name="welcome_eyebrow">自托管 · P2P 加密</string>
-    <string name="welcome_title">把电脑，\n装进口袋。</string>
-    <string name="welcome_subtitle">快速、私密的远程控制。视频尽可能保持 P2P 直连。</string>
+    <string name="welcome_title">欢迎回来</string>
+    <string name="welcome_subtitle">登录后管理你的电脑，或使用远控码临时连接。</string>
     <string name="login_tab">登录</string>
     <string name="register_tab">创建账号</string>
     <string name="label_email">邮箱</string>
@@ -53,8 +53,9 @@
     <string name="guest_cta_body">无需账号也能连接，电脑端仍需确认。</string>
     <string name="button_use_remote_code">使用远控码</string>
 
-    <string name="home_greeting">随时准备连接</string>
-    <string name="home_subtitle">选择一台电脑，立即接管。</string>
+    <string name="home_greeting">我的设备</string>
+    <string name="home_subtitle">选择一台电脑开始远程控制。</string>
+    <string name="home_online_summary">%1$d / %2$d 台在线</string>
     <string name="label_computers">我的电脑</string>
     <string name="devices_empty_title">还没有电脑</string>
     <string name="devices_empty_body">在 Windows 电脑安装 DeskPeer 并登录，它会自动出现在这里。</string>
@@ -66,14 +67,14 @@
     <string name="device_platform_linux">Linux</string>
     <string name="device_platform_android">Android</string>
     <string name="device_platform_unknown">电脑</string>
-    <string name="quick_code_title">远控码</string>
-    <string name="quick_code_body">连接分享了 9 位远控码的电脑。</string>
+    <string name="quick_code_title">输入远控码</string>
+    <string name="quick_code_body">使用电脑上显示的 9 位一次性代码。</string>
     <string name="quick_code_action">打开</string>
     <string name="bottom_devices">设备</string>
     <string name="bottom_code">远控码</string>
     <string name="bottom_settings">设置</string>
     <string name="refresh_devices">刷新设备</string>
-    <string name="connection_sheet_eyebrow">安全握手</string>
+    <string name="connection_sheet_eyebrow">连接方式</string>
     <string name="connection_sheet_title">连接“%1$s”</string>
     <string name="unattended_option_title">无人值守 PIN</string>
     <string name="unattended_option_body">电脑已开启 6 位无人值守 PIN 时，可直接连接。</string>
@@ -101,7 +102,7 @@
     <string name="label_server_url">服务器地址</string>
     <string name="settings_about">关于</string>
     <string name="settings_version">DeskPeer Android %1$s</string>
-    <string name="settings_build">P2P 优先的远程桌面</string>
+    <string name="settings_build">版本与安全信息</string>
     <string name="settings_role_admin">管理员</string>
     <string name="settings_role_user">用户</string>
     <string name="settings_role_guest">访客</string>

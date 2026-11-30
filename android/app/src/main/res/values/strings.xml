@@ -34,8 +34,8 @@
     <string name="server_saved_relogin">Server saved. Sign in again.</string>
 
     <string name="welcome_eyebrow">SELF-HOSTED · P2P ENCRYPTED</string>
-    <string name="welcome_title">Your computer,\nin your pocket.</string>
-    <string name="welcome_subtitle">Fast, private remote control. Video stays peer-to-peer whenever possible.</string>
+    <string name="welcome_title">Welcome back</string>
+    <string name="welcome_subtitle">Sign in to manage your computers, or connect with a remote code.</string>
     <string name="login_tab">Sign in</string>
     <string name="register_tab">Create account</string>
     <string name="label_email">Email</string>
@@ -53,8 +53,9 @@
     <string name="guest_cta_body">Connect without an account. The PC owner still approves.</string>
     <string name="button_use_remote_code">Use a remote code</string>
 
-    <string name="home_greeting">Ready when you are</string>
-    <string name="home_subtitle">Choose a computer and take control.</string>
+    <string name="home_greeting">My devices</string>
+    <string name="home_subtitle">Choose a computer to start a remote session.</string>
+    <string name="home_online_summary">%1$d of %2$d online</string>
     <string name="label_computers">Your computers</string>
     <string name="devices_empty_title">No computers yet</string>
     <string name="devices_empty_body">Install DeskPeer on your PC and sign in there. It will show up here automatically.</string>
@@ -66,14 +67,14 @@
     <string name="device_platform_linux">Linux</string>
     <string name="device_platform_android">Android</string>
     <string name="device_platform_unknown">Computer</string>
-    <string name="quick_code_title">Remote code</string>
-    <string name="quick_code_body">Control a PC that shared a 9-digit code.</string>
+    <string name="quick_code_title">Enter remote code</string>
+    <string name="quick_code_body">Use the 9-digit one-time code shown on your PC.</string>
     <string name="quick_code_action">Open</string>
     <string name="bottom_devices">Devices</string>
     <string name="bottom_code">Remote code</string>
     <string name="bottom_settings">Settings</string>
     <string name="refresh_devices">Refresh devices</string>
-    <string name="connection_sheet_eyebrow">SECURE HANDSHAKE</string>
+    <string name="connection_sheet_eyebrow">Connection</string>
     <string name="connection_sheet_title">Start “%1$s”</string>
     <string name="unattended_option_title">Unattended PIN</string>
     <string name="unattended_option_body">Connect directly when the PC has enabled a 6-digit unattended PIN.</string>
@@ -101,7 +102,7 @@
     <string name="label_server_url">Server address</string>
     <string name="settings_about">About</string>
     <string name="settings_version">DeskPeer Android %1$s</string>
-    <string name="settings_build">P2P-first remote desktop</string>
+    <string name="settings_build">Version and security</string>
     <string name="settings_role_admin">Administrator</string>
     <string name="settings_role_user">User</string>
     <string name="settings_role_guest">Guest</string>

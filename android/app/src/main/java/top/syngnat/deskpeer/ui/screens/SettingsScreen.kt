@@ -47,20 +47,20 @@ import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
-import top.syngnat.deskpeer.ui.components.GlassPanel
-import top.syngnat.deskpeer.ui.components.NeonBackground
+import top.syngnat.deskpeer.ui.components.PaperBackground
+import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
-import top.syngnat.deskpeer.ui.theme.Danger
-import top.syngnat.deskpeer.ui.theme.ElectricCyan
-import top.syngnat.deskpeer.ui.theme.IceBlue
-import top.syngnat.deskpeer.ui.theme.Surface2
-import top.syngnat.deskpeer.ui.theme.TextMuted
-import top.syngnat.deskpeer.ui.theme.TextPrimary
-import top.syngnat.deskpeer.ui.theme.TextSecondary
+import top.syngnat.deskpeer.ui.theme.Clay
+import top.syngnat.deskpeer.ui.theme.Ink
+import top.syngnat.deskpeer.ui.theme.InkMuted
+import top.syngnat.deskpeer.ui.theme.InkSecondary
+import top.syngnat.deskpeer.ui.theme.Moss
+import top.syngnat.deskpeer.ui.theme.MossSoft
+import top.syngnat.deskpeer.ui.theme.PaperSunken
 import kotlin.math.roundToInt
 
 @Composable
@@ -77,44 +77,44 @@ fun SettingsScreen(
 ) {
     var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(uiState.serverUrl) }
 
-    NeonBackground {
+    PaperBackground {
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).imePadding(),
         ) {
             Spacer(Modifier.height(8.dp))
             TopBackBar(stringResource(R.string.settings_title), onBack)
-            Text(stringResource(R.string.settings_subtitle), color = TextSecondary, style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(R.string.settings_subtitle), color = InkSecondary, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(22.dp))
 
             SectionLabel(stringResource(R.string.settings_account), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            GlassPanel(padding = 18.dp) {
+            PaperPanel(padding = 18.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(ElectricCyan.copy(alpha = 0.12f)),
+                        Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(MossSoft),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Outlined.Person, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(23.dp))
+                        Icon(Icons.Outlined.Person, contentDescription = null, tint = Moss, modifier = Modifier.size(23.dp))
                     }
                     Spacer(Modifier.size(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(uiState.user?.email ?: stringResource(R.string.settings_not_signed_in), color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(uiState.user?.email ?: stringResource(R.string.settings_not_signed_in), color = Ink, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text(roleLabel(uiState.user?.role), color = TextMuted, style = MaterialTheme.typography.labelMedium)
+                        Text(roleLabel(uiState.user?.role), color = InkMuted, style = MaterialTheme.typography.labelMedium)
                     }
                     StatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
-                        color = if (uiState.loggedIn) ElectricCyan else TextMuted,
+                        color = if (uiState.loggedIn) Moss else InkMuted,
                     )
                 }
             }
 
             Spacer(Modifier.height(22.dp))
             SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            GlassPanel(padding = 18.dp) {
+            PaperPanel(padding = 18.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = IceBlue, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.size(9.dp))
-                    Text(stringResource(R.string.settings_server_hint), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.settings_server_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                 }
                 Spacer(Modifier.height(14.dp))
                 DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
@@ -128,28 +128,28 @@ fun SettingsScreen(
 
             Spacer(Modifier.height(22.dp))
             SectionLabel(stringResource(R.string.settings_about), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            GlassPanel(padding = 18.dp) {
+            PaperPanel(padding = 18.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DeskPeerMark(46.dp)
                     Spacer(Modifier.size(14.dp))
                     Column {
                         Text(
                             stringResource(R.string.settings_version, BuildConfig.ANDROID_VERSION_NAME + if (BuildConfig.IS_DEV) " · dev" else ""),
-                            color = TextPrimary,
+                            color = Ink,
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_build), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.settings_build), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(
-                    Modifier.fillMaxWidth().background(Surface2.copy(alpha = 0.56f), RoundedCornerShape(16.dp)).padding(13.dp),
+                    Modifier.fillMaxWidth().background(PaperSunken, RoundedCornerShape(14.dp)).padding(13.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = Moss, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(9.dp))
-                    Text(stringResource(R.string.security_note), color = TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.security_note), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
                 }
             }
 
@@ -187,22 +187,22 @@ private fun UpdateCard(
     onInstall: () -> Unit,
     onOpenInstallSettings: () -> Unit,
 ) {
-    GlassPanel(padding = 18.dp) {
+    PaperPanel(padding = 18.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(ElectricCyan.copy(alpha = 0.12f)),
+                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(MossSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Download, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(23.dp))
+                Icon(Icons.Outlined.Download, contentDescription = null, tint = Moss, modifier = Modifier.size(23.dp))
             }
             Spacer(Modifier.size(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.update_title), color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.update_title), color = Ink, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.update_current_version, state.currentVersion), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.update_current_version, state.currentVersion), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
             }
             if (state.checking) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ElectricCyan, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Moss, strokeWidth = 2.dp)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -217,14 +217,14 @@ private fun UpdateCard(
         }
         Text(
             status,
-            color = if (state.error != null) Danger else TextSecondary,
+            color = if (state.error != null) Clay else InkSecondary,
             style = MaterialTheme.typography.bodyMedium,
         )
         if (state.available != null && !state.downloading && !state.downloaded) {
             Spacer(Modifier.height(5.dp))
             Text(
                 Formatter.formatShortFileSize(LocalContext.current, state.available.size),
-                color = TextMuted,
+                color = InkMuted,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
@@ -235,19 +235,19 @@ private fun UpdateCard(
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp).semantics { contentDescription = progressLabel },
-                color = ElectricCyan,
-                trackColor = Surface2,
+                color = Moss,
+                trackColor = PaperSunken,
             )
             Spacer(Modifier.height(5.dp))
             Text(
                 stringResource(R.string.update_progress_format, (progress * 100).roundToInt()),
-                color = TextMuted,
+                color = InkMuted,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
         if (state.needsInstallPermission) {
             Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.update_permission), color = Danger, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.update_permission), color = Clay, style = MaterialTheme.typography.bodyMedium)
         }
         Spacer(Modifier.height(14.dp))
         when {

@@ -40,7 +40,7 @@ import top.syngnat.deskpeer.ui.screens.HomeScreen
 import top.syngnat.deskpeer.ui.screens.SessionScreen
 import top.syngnat.deskpeer.ui.screens.SettingsScreen
 import top.syngnat.deskpeer.ui.screens.WelcomeScreen
-import top.syngnat.deskpeer.ui.theme.Carbon
+import top.syngnat.deskpeer.ui.theme.Paper
 
 private const val ROUTE_WELCOME = "welcome"
 private const val ROUTE_HOME = "home"
@@ -85,7 +85,7 @@ fun AppRoot(viewModel: AppViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Carbon)) {
+    Box(Modifier.fillMaxSize().background(Paper)) {
         if (uiState.booting) {
             BootScreen(stringResource(R.string.boot_message))
         } else {

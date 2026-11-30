@@ -51,15 +51,14 @@ import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.theme.Border
-import top.syngnat.deskpeer.ui.theme.ElectricCyan
-import top.syngnat.deskpeer.ui.theme.IceBlue
-import top.syngnat.deskpeer.ui.theme.Surface1
-import top.syngnat.deskpeer.ui.theme.Surface2
-import top.syngnat.deskpeer.ui.theme.Surface3
-import top.syngnat.deskpeer.ui.theme.TextMuted
-import top.syngnat.deskpeer.ui.theme.TextPrimary
-import top.syngnat.deskpeer.ui.theme.TextSecondary
+import top.syngnat.deskpeer.ui.theme.Ink
+import top.syngnat.deskpeer.ui.theme.InkMuted
+import top.syngnat.deskpeer.ui.theme.InkSecondary
+import top.syngnat.deskpeer.ui.theme.Moss
+import top.syngnat.deskpeer.ui.theme.MossSoft
+import top.syngnat.deskpeer.ui.theme.PaperLine
+import top.syngnat.deskpeer.ui.theme.PaperRaised
+import top.syngnat.deskpeer.ui.theme.PaperSunken
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -74,8 +73,8 @@ fun KeyboardSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Surface1,
-        contentColor = TextPrimary,
+        containerColor = PaperRaised,
+        contentColor = Ink,
         dragHandle = { SheetHandle() },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
@@ -98,7 +97,7 @@ fun KeyboardSheet(
                 enabled = text.isNotBlank(),
             )
             Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.keyboard_hint), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.keyboard_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(20.dp))
 
             SectionLabel(stringResource(R.string.keyboard_modifiers))
@@ -154,8 +153,8 @@ fun MonitorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Surface1,
-        contentColor = TextPrimary,
+        containerColor = PaperRaised,
+        contentColor = Ink,
         dragHandle = { SheetHandle() },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
@@ -168,34 +167,34 @@ fun MonitorSheet(
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) ElectricCyan.copy(alpha = 0.10f) else Surface2.copy(alpha = 0.70f))
-                        .border(1.dp, if (selected) ElectricCyan.copy(alpha = 0.42f) else Border, RoundedCornerShape(18.dp))
+                        .background(if (selected) MossSoft else PaperSunken)
+                        .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, RoundedCornerShape(16.dp))
                         .clickable { onSelected(monitor.id) }
                         .padding(15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Surface3),
+                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(PaperRaised),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("${monitor.id + 1}", color = IceBlue, fontWeight = FontWeight.Bold)
+                        Text("${monitor.id + 1}", color = Moss, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.size(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) }, color = TextPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) }, color = Ink, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(3.dp))
                         Text(
                             "${monitor.width}×${monitor.height}" + if (monitor.refreshRate > 0) " · ${monitor.refreshRate} Hz" else "",
-                            color = TextMuted,
+                            color = InkMuted,
                             style = MaterialTheme.typography.labelMedium,
                         )
                         if (monitor.primary) {
                             Spacer(Modifier.height(4.dp))
-                            Text(stringResource(R.string.monitor_primary), color = ElectricCyan, style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.monitor_primary), color = Moss, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     if (selected) {
-                        Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = ElectricCyan)
+                        Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = Moss)
                     }
                 }
             }
@@ -216,8 +215,8 @@ fun QualitySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Surface1,
-        contentColor = TextPrimary,
+        containerColor = PaperRaised,
+        contentColor = Ink,
         dragHandle = { SheetHandle() },
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
@@ -244,7 +243,7 @@ fun QualitySheet(
                 }
             }
             Spacer(Modifier.height(18.dp))
-            Text(stringResource(R.string.quality_hint), color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.quality_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -253,18 +252,18 @@ fun QualitySheet(
 @Composable
 fun SheetHandle() {
     Box(
-        Modifier.padding(top = 10.dp, bottom = 8.dp).size(width = 42.dp, height = 4.dp).clip(CircleShape).background(TextMuted.copy(alpha = 0.45f)),
+        Modifier.padding(top = 10.dp, bottom = 8.dp).size(width = 40.dp, height = 4.dp).clip(CircleShape).background(PaperLine),
     )
 }
 
 @Composable
 private fun SheetTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(ElectricCyan.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(21.dp))
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MossSoft), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = Moss, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.size(12.dp))
-        Text(title, color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
+        Text(title, color = Ink, style = MaterialTheme.typography.headlineMedium)
     }
 }
 
@@ -273,11 +272,11 @@ private fun SheetChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .clip(CircleShape)
-            .background(if (selected) ElectricCyan.copy(alpha = 0.16f) else Surface2)
-            .border(1.dp, if (selected) ElectricCyan.copy(alpha = 0.48f) else Border, CircleShape)
+            .background(if (selected) MossSoft else PaperSunken)
+            .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
-        Text(text, color = if (selected) ElectricCyan else TextSecondary, style = MaterialTheme.typography.labelLarge)
+        Text(text, color = if (selected) Moss else InkSecondary, style = MaterialTheme.typography.labelLarge)
     }
 }
