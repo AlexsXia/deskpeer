@@ -39,6 +39,7 @@ func (s Snapshot) Ready() bool {
 type Report struct {
 	Platform        string    `json:"platform"`
 	Arch            string    `json:"arch"`
+	BundleID        string    `json:"bundle_id,omitempty"`
 	CheckedAt       time.Time `json:"checked_at"`
 	ScreenRecording Status    `json:"screen_recording"`
 	Accessibility   Status    `json:"accessibility"`
@@ -53,12 +54,14 @@ type Report struct {
 	FFmpeg          string    `json:"ffmpeg,omitempty"`
 	FFmpegError     string    `json:"ffmpeg_error,omitempty"`
 	H264Encoder     string    `json:"h264_encoder,omitempty"`
+	RepairError     string    `json:"repair_error,omitempty"`
 }
 
 func NewReport(snapshot Snapshot) Report {
 	return Report{
 		Platform:        platformName(),
 		Arch:            archName(),
+		BundleID:        bundleIdentifier(),
 		CheckedAt:       time.Now(),
 		ScreenRecording: snapshot.ScreenRecording,
 		Accessibility:   snapshot.Accessibility,
@@ -89,3 +92,18 @@ func OpenSettings(kind Kind) error {
 }
 
 var ErrSettingsUnavailable = errors.New("system settings are unavailable on this platform")
+var ErrPermissionRepairUnavailable = errors.New("this process has no macOS bundle identifier for permission repair")
+
+type RepairError struct {
+	Kind   Kind
+	Output string
+	Err    error
+}
+
+func (e *RepairError) Error() string {
+	return "reset " + string(e.Kind) + " access: " + e.Output + ": " + e.Err.Error()
+}
+
+func (e *RepairError) Unwrap() error {
+	return e.Err
+}

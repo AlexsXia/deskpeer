@@ -214,6 +214,7 @@ data class ControlMessage(
     val video: VideoSettings? = null,
     val transport: String? = null,
     val message: String? = null,
+    val code: String? = null,
     val permissions: Permissions? = null,
 )
 

@@ -25,6 +25,7 @@ import (
 type doctorOptions struct {
 	asJSON     bool
 	request    bool
+	repair     bool
 	capture    bool
 	captureCLI bool
 	input      bool
@@ -38,6 +39,7 @@ func runDoctor(args []string) error {
 	var options doctorOptions
 	flags.BoolVar(&options.asJSON, "json", false, "print the report as JSON")
 	flags.BoolVar(&options.request, "request", false, "ask macOS for missing privacy permissions")
+	flags.BoolVar(&options.repair, "repair", false, "remove stale TCC entries before requesting macOS permissions")
 	flags.BoolVar(&options.capture, "capture", true, "capture the primary display to verify screen access")
 	flags.BoolVar(&options.captureCLI, "capture-cli", false, "capture with /usr/sbin/screencapture instead of ScreenCaptureKit")
 	flags.BoolVar(&options.input, "input", false, "move and restore the pointer to verify Accessibility")
@@ -49,12 +51,31 @@ func runDoctor(args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected doctor arguments: %s", strings.Join(flags.Args(), " "))
 	}
+	if options.repair && !options.request {
+		return fmt.Errorf("--repair requires --request")
+	}
+	repairError := ""
+	if options.repair {
+		snapshot := permission.Check()
+		var failures []string
+		if snapshot.ScreenRecording != permission.StatusGranted {
+			if err := permission.ResetAccess(permission.KindScreenRecording); err != nil {
+				failures = append(failures, err.Error())
+			}
+		}
+		if snapshot.Accessibility != permission.StatusGranted {
+			if err := permission.ResetAccess(permission.KindAccessibility); err != nil {
+				failures = append(failures, err.Error())
+			}
+		}
+		repairError = strings.Join(failures, "; ")
+	}
 	if options.request {
-		permission.RequestAccessibility()
-		permission.RequestMicrophone()
 		permission.RequestScreenRecording()
+		permission.RequestAccessibility()
 	}
 	report := collectPermissionReport(options.capture, options.captureCLI, options.input, options.framePath)
+	report.RepairError = repairError
 	if err := permission.WriteReport(options.statusPath, report); err != nil {
 		return err
 	}
@@ -268,6 +289,9 @@ func writeCapturePNG(path string, img image.Image) error {
 func printDoctorReport(report permission.Report, statusPath string) {
 	fmt.Println("DeskPeer Agent doctor")
 	fmt.Printf("Platform:        %s/%s\n", report.Platform, report.Arch)
+	if report.BundleID != "" {
+		fmt.Printf("Bundle ID:       %s\n", report.BundleID)
+	}
 	fmt.Printf("Screen Recording:%s\n", doctorStatusSuffix(report.ScreenRecording))
 	fmt.Printf("Accessibility:   %s\n", doctorStatusSuffix(report.Accessibility))
 	fmt.Printf("Microphone:      %s\n", doctorStatusSuffix(report.Microphone))
@@ -293,6 +317,9 @@ func printDoctorReport(report permission.Report, statusPath string) {
 		}
 	} else {
 		fmt.Printf("FFmpeg:          unavailable: %s\n", report.FFmpegError)
+	}
+	if report.RepairError != "" {
+		fmt.Printf("Permission fix:  failed: %s\n", report.RepairError)
 	}
 	if statusPath != "" {
 		fmt.Printf("Report:          %s\n", statusPath)

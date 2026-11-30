@@ -7,8 +7,11 @@ package permission
 #cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework AVFoundation -framework Foundation
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreFoundation/CFBundle.h>
+#include <CoreFoundation/CoreFoundation.h>
 #import <AVFoundation/AVFoundation.h>
 #include <dispatch/dispatch.h>
+#include <stdlib.h>
 
 static int deskpeer_screen_recording_status(void) {
 	return CGPreflightScreenCaptureAccess() ? 1 : 0;
@@ -16,6 +19,30 @@ static int deskpeer_screen_recording_status(void) {
 
 static int deskpeer_request_screen_recording(void) {
 	return CGRequestScreenCaptureAccess() ? 1 : 0;
+}
+
+static char *deskpeer_bundle_identifier(void) {
+	CFBundleRef bundle = CFBundleGetMainBundle();
+	if (bundle == NULL) {
+		return NULL;
+	}
+	CFStringRef identifier = CFBundleGetIdentifier(bundle);
+	if (identifier == NULL) {
+		return NULL;
+	}
+	CFIndex capacity = CFStringGetMaximumSizeForEncoding(CFStringGetLength(identifier), kCFStringEncodingUTF8) + 1;
+	if (capacity <= 1) {
+		return NULL;
+	}
+	char *buffer = malloc((size_t)capacity);
+	if (buffer == NULL) {
+		return NULL;
+	}
+	if (!CFStringGetCString(identifier, buffer, capacity, kCFStringEncodingUTF8)) {
+		free(buffer);
+		return NULL;
+	}
+	return buffer;
 }
 
 static int deskpeer_accessibility_status(void) {
@@ -74,7 +101,9 @@ import "C"
 
 import (
 	"os/exec"
+	"strings"
 	"time"
+	"unsafe"
 )
 
 func Check() Snapshot {
@@ -83,6 +112,15 @@ func Check() Snapshot {
 		Accessibility:   accessibilityStatus(),
 		Microphone:      microphoneStatus(),
 	}
+}
+
+func bundleIdentifier() string {
+	identifier := C.deskpeer_bundle_identifier()
+	if identifier == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(identifier))
+	return C.GoString(identifier)
 }
 
 func screenRecordingStatus() Status {
@@ -145,6 +183,39 @@ func RequestMicrophone() Status {
 	default:
 		return microphoneStatus()
 	}
+}
+
+func ResetAccess(kind Kind) error {
+	service := ""
+	switch kind {
+	case KindScreenRecording:
+		service = "ScreenCapture"
+	case KindAccessibility:
+		service = "Accessibility"
+	case KindMicrophone:
+		service = "Microphone"
+	default:
+		return ErrSettingsUnavailable
+	}
+	identifier := bundleIdentifier()
+	if identifier == "" {
+		return ErrPermissionRepairUnavailable
+	}
+	output, err := exec.Command("/usr/bin/tccutil", "reset", service, identifier).CombinedOutput()
+	if err != nil {
+		if message := strings.TrimSpace(string(output)); message != "" {
+			if missingTCCEntry(message) {
+				return nil
+			}
+			return &RepairError{Kind: kind, Output: message, Err: err}
+		}
+		return err
+	}
+	return nil
+}
+
+func missingTCCEntry(message string) bool {
+	return strings.Contains(message, "No such bundle identifier") || strings.Contains(message, "-10814")
 }
 
 func openSettings(kind Kind) error {

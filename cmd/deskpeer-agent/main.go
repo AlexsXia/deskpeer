@@ -955,7 +955,7 @@ func (s *liveSession) startAudio(source audio.Source) {
 		s.audioMu.Unlock()
 		if err != nil && ctx.Err() == nil {
 			s.agent.log.Warn("audio capture stopped", "source", source, "err", err)
-			s.sendControlError("Audio capture unavailable: " + err.Error())
+			s.sendControlError(protocol.ErrorCodeAudioCapture, "Audio capture unavailable: "+err.Error())
 		}
 	}()
 }
@@ -986,7 +986,7 @@ func (s *liveSession) handleFile(data []byte) {
 	}
 	event, err := s.fileRx.Handle(data)
 	if err != nil {
-		_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: "File transfer: " + err.Error()})
+		s.sendControlError(protocol.ErrorCodeFileTransfer, "File transfer: "+err.Error())
 		s.setIncomingFileActive(false)
 		return
 	}
@@ -1214,7 +1214,7 @@ func (s *liveSession) startCapture() {
 		snapshot := permission.Check()
 		if snapshot.ScreenRecording != permission.StatusGranted {
 			s.agent.log.Warn("macOS Screen Recording permission is not granted")
-			s.sendControlError("Screen Recording permission is required. Open System Settings > Privacy & Security > Screen Recording, enable DeskPeer, then restart it.")
+			s.sendControlError(protocol.ErrorCodeScreenPermission, "Screen Recording access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer Agent, then reopen DeskPeer.")
 		}
 	}
 	if s.videoTrack != nil && s.videoRTP.Load() {
@@ -1302,11 +1302,11 @@ func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 	return width, height
 }
 
-func (s *liveSession) sendControlError(message string) {
+func (s *liveSession) sendControlError(code protocol.ErrorCode, message string) {
 	if s.channels.Control == nil {
 		return
 	}
-	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: message})
+	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Code: code, Message: message})
 }
 
 func (s *liveSession) reportCaptureError(err error) {
@@ -1315,12 +1315,14 @@ func (s *liveSession) reportCaptureError(err error) {
 		return
 	}
 	s.lastCaptureError.Store(now)
+	code := protocol.ErrorCodeScreenCapture
 	message := "Screen capture failed: " + err.Error()
 	if runtime.GOOS == "darwin" && permission.Check().ScreenRecording != permission.StatusGranted {
-		message = "Screen Recording permission is required. Open System Settings > Privacy & Security > Screen Recording, enable DeskPeer, then restart it."
+		code = protocol.ErrorCodeScreenPermission
+		message = "Screen Recording access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer Agent, then reopen DeskPeer."
 	}
 	s.agent.log.Warn("screen capture failed", "err", err)
-	s.sendControlError(message)
+	s.sendControlError(code, message)
 }
 
 func (s *liveSession) reportInputError(err error) {
@@ -1329,12 +1331,14 @@ func (s *liveSession) reportInputError(err error) {
 		return
 	}
 	s.lastInputError.Store(now)
+	code := protocol.ErrorCodeInput
 	message := "Input injection failed: " + err.Error()
 	if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
-		message = "Accessibility permission is required for mouse and keyboard control. Open System Settings > Privacy & Security > Accessibility, enable DeskPeer, then restart it."
+		code = protocol.ErrorCodeAccessibilityPermission
+		message = "Accessibility access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer Agent, then reopen DeskPeer."
 	}
 	s.agent.log.Warn("input rejected", "err", err)
-	s.sendControlError(message)
+	s.sendControlError(code, message)
 }
 
 func (s *liveSession) captureLoop(ctx context.Context) {

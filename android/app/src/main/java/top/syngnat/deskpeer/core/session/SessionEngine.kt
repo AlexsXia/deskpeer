@@ -626,8 +626,14 @@ class SessionEngine(
                     )
                 }
             }
-            "error" -> stateFlow.update { it.copy(warning = message.message ?: "Remote error") }
+            "error" -> stateFlow.update { it.copy(warning = remoteErrorMessage(message)) }
         }
+    }
+
+    private fun remoteErrorMessage(message: ControlMessage): String {
+        remoteErrorStringRes(message.code)?.let { return appContext.getString(it) }
+        return message.message?.takeIf { it.isNotBlank() }
+            ?: appContext.getString(R.string.session_error_remote_generic)
     }
 
     private fun sendControl(message: ControlMessage): Boolean {

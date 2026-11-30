@@ -204,6 +204,12 @@
     <string name="session_error_pin_invalid">无人值守 PIN 必须正好 6 位数字。</string>
     <string name="session_error_missing_key">这台设备没有加密密钥，请在目标电脑上重新登录。</string>
     <string name="session_error_start_generic">无法启动远程会话。</string>
+    <string name="session_error_screen_permission">Mac 没有授予屏幕录制权限。请在“系统设置 &gt; 隐私与安全性 &gt; 屏幕录制”中允许 DeskPeer Agent；如果开关已经打开，请先关闭再打开，然后重新启动 DeskPeer。</string>
+    <string name="session_error_accessibility_permission">Mac 没有授予辅助功能权限。请在“系统设置 &gt; 隐私与安全性 &gt; 辅助功能”中允许 DeskPeer Agent；如果开关已经打开，请先关闭再打开，然后重新启动 DeskPeer。</string>
+    <string name="session_error_screen_capture_failed">Mac 无法捕获屏幕，请检查 DeskPeer Agent 的“屏幕录制”权限后重试。</string>
+    <string name="session_error_input_failed">Mac 无法注入远程输入，请检查 DeskPeer Agent 的“辅助功能”权限后重试。</string>
+    <string name="session_error_audio_capture_failed">目标电脑采集音频失败。</string>
+    <string name="session_error_file_transfer_failed">目标电脑文件传输失败。</string>
     <string name="direct_option_title">直接控制</string>
     <string name="direct_option_body">与电脑登录同一账号，连接时无需电脑端确认。</string>
     <string name="connect_direct">立即连接</string>

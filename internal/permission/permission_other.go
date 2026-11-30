@@ -14,4 +14,7 @@ func RequestScreenRecording() Status { return StatusUnsupported }
 func RequestAccessibility() Status   { return StatusUnsupported }
 func RequestMicrophone() Status      { return StatusUnsupported }
 
+func bundleIdentifier() string { return "" }
+func ResetAccess(Kind) error   { return ErrPermissionRepairUnavailable }
+
 func openSettings(Kind) error { return ErrSettingsUnavailable }

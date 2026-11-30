@@ -12,6 +12,8 @@ const (
 
 type ControlType string
 
+type ErrorCode string
+
 const (
 	ControlMonitors       ControlType = "monitors"
 	ControlSelectMonitor  ControlType = "monitor.select"
@@ -24,6 +26,15 @@ const (
 	ControlVideoFallback  ControlType = "video.fallback"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlError          ControlType = "error"
+)
+
+const (
+	ErrorCodeScreenPermission        ErrorCode = "screen_permission_required"
+	ErrorCodeAccessibilityPermission ErrorCode = "accessibility_permission_required"
+	ErrorCodeScreenCapture           ErrorCode = "screen_capture_failed"
+	ErrorCodeInput                   ErrorCode = "input_failed"
+	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
+	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
 )
 
 type MonitorInfo struct {
@@ -43,6 +54,7 @@ type ControlMessage struct {
 	Video       *VideoSettings `json:"video,omitempty"`
 	Transport   string         `json:"transport,omitempty"`
 	Message     string         `json:"message,omitempty"`
+	Code        ErrorCode      `json:"code,omitempty"`
 	FileID      string         `json:"file_id,omitempty"`
 	FileName    string         `json:"file_name,omitempty"`
 	Sent        int64          `json:"sent,omitempty"`

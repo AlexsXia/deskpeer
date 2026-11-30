@@ -9,14 +9,14 @@ import (
 func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 	ready := a.macPermissionsReady()
 	header := "macOS permissions"
-	summary := "Run a permission check to see whether this Mac can share its screen and accept input."
+	summary := "Check whether DeskPeer Agent can share this Mac's screen and control it remotely."
 	badge := "Not checked"
 	if a.macPermissionsLoaded {
 		badge = "Needs attention"
-		summary = "Screen Recording and Accessibility access are required before this Mac can be controlled. Microphone access is optional."
+		summary = "Screen Recording and Accessibility must be allowed for DeskPeer Agent. Microphone access is optional."
 		if ready {
 			badge = "Ready"
-			summary = "Screen sharing and input control are ready for remote sessions."
+			summary = "DeskPeer Agent can share this Mac's screen and accept remote input."
 		}
 	}
 
@@ -37,10 +37,13 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 		macPermissionRow(c, a, p, "Microphone", "Optional. Used only when microphone audio is enabled for a session.", a.macPermissions.Microphone, permission.KindMicrophone, "Microphone settings")
 
 		if a.macPermissions.CaptureError != "" {
-			tText(c, a.macPermissions.CaptureError).FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+			tText(c, "DeskPeer Agent still cannot capture the screen. Check Screen Recording access.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 		}
 		if a.macPermissions.InputError != "" {
-			tText(c, a.macPermissions.InputError).FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+			tText(c, "DeskPeer Agent still cannot control input. Check Accessibility access.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+		}
+		if a.macPermissions.RepairError != "" {
+			tText(c, "macOS could not repair the saved permission. Remove DeskPeer Agent from the relevant list, then request access again.").FontSize(11.5).LineHeight(1.4).TextColor(p.Danger)
 		}
 
 		if a.macPermissionsErr != "" {
@@ -62,8 +65,9 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 			}).Height(30)
 		})
 
-		tText(c, "After changing Screen Recording or Accessibility, quit and reopen DeskPeer so the local Agent can use the new permission.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
-		tText(c, "If System Settings lists DeskPeer Agent separately, allow it as well.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+		tText(c, "Allow DeskPeer Agent in System Settings. DeskPeer itself does not capture the screen or inject input.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+		tText(c, "Request access repairs a stale macOS entry left by an earlier update before asking again.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
+		tText(c, "After changing Screen Recording or Accessibility, quit and reopen DeskPeer so DeskPeer Agent can use the new permission.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 	})
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 )
 
@@ -15,5 +16,12 @@ func TestFrameHasContent(t *testing.T) {
 	pixel.Set(7, 7, color.RGBA{R: 1, G: 2, B: 3, A: 255})
 	if !frameHasContent(pixel) {
 		t.Fatal("non-black frame not detected")
+	}
+}
+
+func TestDoctorRepairRequiresRequest(t *testing.T) {
+	err := runDoctor([]string{"--repair", "--capture=false", "--input=false"})
+	if err == nil || !strings.Contains(err.Error(), "requires --request") {
+		t.Fatalf("error = %v", err)
 	}
 }

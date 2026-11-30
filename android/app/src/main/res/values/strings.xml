@@ -204,6 +204,12 @@
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
     <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>
     <string name="session_error_start_generic">Could not start the remote session.</string>
+    <string name="session_error_screen_permission">Screen Recording access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Screen Recording, allow DeskPeer Agent. If it is already on, turn it off and back on, then reopen DeskPeer.</string>
+    <string name="session_error_accessibility_permission">Accessibility access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Accessibility, allow DeskPeer Agent. If it is already on, turn it off and back on, then reopen DeskPeer.</string>
+    <string name="session_error_screen_capture_failed">The Mac could not capture its screen. Check Screen Recording access for DeskPeer Agent and try again.</string>
+    <string name="session_error_input_failed">The Mac could not inject remote input. Check Accessibility access for DeskPeer Agent and try again.</string>
+    <string name="session_error_audio_capture_failed">Audio capture failed on the target computer.</string>
+    <string name="session_error_file_transfer_failed">File transfer failed on the target computer.</string>
     <string name="direct_option_title">Direct control</string>
     <string name="direct_option_body">Signed in to the same account. Connects without approval on the PC.</string>
     <string name="connect_direct">Connect now</string>
