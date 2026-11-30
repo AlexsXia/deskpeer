@@ -1,0 +1,234 @@
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify version, release state, and signing secrets
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run the release workflow from main."
+            exit 1
+          fi
+
+          version="$(jq -r '.version' mygo.json)"
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Invalid version in mygo.json: $version"
+            exit 1
+          fi
+
+          android_version="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n1)"
+          android_code="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -n1)"
+          if [ "$android_version" != "$version" ] || [ -z "$android_code" ]; then
+            echo "::error::Android versionName/versionCode do not match $version."
+            exit 1
+          fi
+          if ! grep -Fq "const Version = \"$version\"" internal/server/server.go; then
+            echo "::error::internal/server/server.go does not use version $version."
+            exit 1
+          fi
+          if ! grep -Fxq "## $version" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $version."
+            exit 1
+          fi
+
+          for name in MYGO_UPDATER_PRIVATE_KEY ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret $name."
+              missing=1
+            fi
+          done
+          if [ "${missing:-0}" = "1" ]; then
+            exit 1
+          fi
+
+          tag="v$version"
+          if gh release view "$tag" --json isDraft --jq '.isDraft' >/tmp/release-draft 2>/dev/null; then
+            if [ "$(cat /tmp/release-draft)" != "true" ]; then
+              echo "::error::Release $tag is already published."
+              exit 1
+            fi
+          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "::error::Tag $tag already exists without a draft release."
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Releasing DeskPeer $version from $GITHUB_SHA"
+
+  windows:
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - run: go mod download
+      - name: Test and vet
+        run: |
+          go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+      - name: Build and upload signed Windows assets
+        run: go tool mygo build -platform windows/amd64 -upload
+
+  server:
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Build server package
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist out
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
+            -o dist/deskpeer-server-linux-amd64 ./cmd/deskpeer-server
+          zip -j "out/deskpeer-server-${VERSION}-linux-amd64.zip" dist/deskpeer-server-linux-amd64
+          gh release upload "v${VERSION}" "out/deskpeer-server-${VERSION}-linux-amd64.zip" --clobber
+
+  android:
+    needs: [verify, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install Android SDK packages
+        run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - name: Decode signing keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/deskpeer-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/deskpeer-release.jks" >> "$GITHUB_ENV"
+      - name: Build signed APK
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
+      - name: Verify and upload APK
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs "$apk"
+          badging="$("$tools/aapt2" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -F "versionName='$VERSION'"
+          printf '%s\n' "$badging" | grep -F "versionCode='$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -n1)'"
+          mkdir -p out
+          target="out/deskpeer-android-${VERSION}-universal.apk"
+          cp "$apk" "$target"
+          gh release upload "v${VERSION}" "$target" --clobber
+
+  publish:
+    needs: [verify, windows, server, android]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Verify assets, rebuild checksums, and publish latest
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          expected=(
+            "deskpeer-setup-${VERSION}-amd64.exe"
+            "deskpeer-${VERSION}-windows-amd64.tar.gz"
+            "update-windows-amd64.json"
+            "install.ps1"
+            "deskpeer-android-${VERSION}-universal.apk"
+            "deskpeer-server-${VERSION}-linux-amd64.zip"
+          )
+          mapfile -t uploaded < <(gh release view "$tag" --json assets --jq '.assets[].name')
+          for asset in "${expected[@]}"; do
+            if ! printf '%s\n' "${uploaded[@]}" | grep -Fxq "$asset"; then
+              echo "::error::Release $tag is missing $asset."
+              exit 1
+            fi
+          done
+
+          mkdir -p release-assets
+          for asset in "${uploaded[@]}"; do
+            if [ "$asset" = "SHA256SUMS" ]; then
+              continue
+            fi
+            gh release download "$tag" --pattern "$asset" --dir release-assets --clobber
+          done
+          (
+            cd release-assets
+            sha256sum -- * | sort -k2 > SHA256SUMS
+          )
+          gh release upload "$tag" release-assets/SHA256SUMS --clobber
+
+          body="$(gh release view "$tag" --json body --jq '.body')"
+          if ! grep -Fxq '## Downloads' <<<"$body"; then
+            {
+              echo '## Downloads'
+              echo
+              echo "Windows: [DeskPeer ${VERSION} installer](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-setup-${VERSION}-amd64.exe)"
+              echo
+              echo "Android: [DeskPeer ${VERSION} universal APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-universal.apk)"
+              echo
+              echo "Self-hosted Server: optional, not required by client users."
+              echo
+              printf '%s\n' "$body"
+            } > "$RUNNER_TEMP/release-body.md"
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-body.md"
+          fi
+
+          gh release edit "$tag" --draft=false --latest

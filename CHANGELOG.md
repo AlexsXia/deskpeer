@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.11
+
+- Fix Android H.264 sessions staying black by using one EGL share group for the hardware decoder and `SurfaceViewRenderer`, and release it only after the renderer is detached.
+- Add an English default README with `README.zh-CN.md` as the full Simplified Chinese version and language links in both files.
+- Add one unified GitHub Actions release workflow for Windows, Android, and the optional self-hosted Server package. Signing keys come only from repository secrets, so releases can be triggered from Windows or macOS.
+
 ## 0.0.10
 
 - Publish Windows, Android and the optional self-hosted server package under one `v0.0.10` GitHub Release. Android now follows the desktop version instead of a separate `0.1.x` release line.
