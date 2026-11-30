@@ -78,3 +78,41 @@ func TestMacPermissionStatusPrefersActualProbeResult(t *testing.T) {
 		})
 	}
 }
+
+func TestMacTerminalLaunchHost(t *testing.T) {
+	tests := []struct {
+		name       string
+		bundleID   string
+		cfBundleID string
+		term       string
+		want       string
+	}{
+		{name: "launch services", bundleID: "top.syngnat.deskpeer", cfBundleID: "top.syngnat.deskpeer", term: "Tabby", want: ""},
+		{name: "terminal host bundle", bundleID: "top.syngnat.deskpeer.dev", cfBundleID: "org.tabby", want: "org.tabby"},
+		{name: "terminal program only", bundleID: "top.syngnat.deskpeer.dev", term: "Tabby", want: "Tabby"},
+		{name: "finder launch", bundleID: "top.syngnat.deskpeer"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := macTerminalLaunchHost(test.bundleID, test.cfBundleID, test.term); got != test.want {
+				t.Fatalf("host = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestMacPermissionsNotReadyWhenLaunchedFromTerminal(t *testing.T) {
+	a := &app{
+		macLaunchHost:        "org.tabby",
+		macPermissionsLoaded: true,
+		macPermissions: permission.Report{
+			ScreenRecording: permission.StatusGranted,
+			Accessibility:   permission.StatusGranted,
+			CaptureOK:       true,
+			InputOK:         true,
+		},
+	}
+	if a.macPermissionsReady() {
+		t.Fatal("terminal-launched app reported permissions as ready")
+	}
+}

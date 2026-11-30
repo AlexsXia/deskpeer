@@ -171,10 +171,10 @@ go tool mygo dev
 
 `go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.16-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
-在 macOS 上，直接运行 `go tool mygo dev` 不会执行 `buildCommand`，主界面更新后仍可能继续使用旧的内置 Agent。请使用下面的 Makefile 入口，它会先重建 Agent，再用固定签名启动：
+在 macOS 上，直接运行 `go tool mygo dev` 会从终端启动。App 检测到后会自动通过 LaunchServices 重新拉起一次，让“屏幕录制”和“辅助功能”归属于 DeskPeer 而不是终端；原来的 `mygo dev` 监听进程会退出。需要一次构建并正确启动时使用：
 
 ```sh
-make mac-dev-run
+make mac-dev-open
 ```
 
 Android 控制端：

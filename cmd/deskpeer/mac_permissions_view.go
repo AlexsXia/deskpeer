@@ -11,7 +11,10 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 	header := "macOS permissions"
 	summary := "Check whether DeskPeer can share this Mac's screen and control it remotely."
 	badge := "Not checked"
-	if a.macPermissionsLoaded {
+	if a.macLaunchHost != "" {
+		badge = "Relaunch from Finder"
+		summary = trf("DeskPeer was launched by %s. macOS attributes screen and input permissions to that terminal.", a.macLaunchHost)
+	} else if a.macPermissionsLoaded {
 		badge = "Needs attention"
 		summary = "Screen Recording and Accessibility are required for remote control."
 		if ready {
@@ -34,6 +37,10 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
+		if a.macLaunchHost != "" {
+			macTerminalLaunchWarning(c, p, a.macLaunchHost)
+		}
+
 		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 			macPermissionRow(c, a, p, "Screen Recording", "Required to share this Mac's screen.", a.macScreenStatus(), permission.KindScreenRecording)
 			macPermissionRow(c, a, p, "Accessibility", "Required for remote mouse and keyboard input.", a.macInputStatus(), permission.KindAccessibility)
@@ -44,6 +51,7 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
+		disabled := a.macPermissionsBusy || a.macLaunchHost != ""
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 			if a.macPermissionsBusy {
 				tText(c, "Checking permission status…").FontSize(11.5).TextColor(p.TextMuted)
@@ -51,15 +59,17 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 				tText(c, trf("Checked %s", a.macPermissions.CheckedAt.Local().Format("2006-01-02 15:04"))).FontSize(11.5).TextColor(p.TextMuted)
 			}
 			ui.Box(c).Grow(1)
-			primaryButton(c, p, "Request access", shieldSVG, a.macPermissionsBusy, func() {
+			primaryButton(c, p, "Request access", shieldSVG, disabled, func() {
 				a.checkMacPermissions(true)
 			}).Height(30)
-			secondaryButton(c, p, "Check again", refreshSVG, a.macPermissionsBusy, func() {
+			secondaryButton(c, p, "Check again", refreshSVG, disabled, func() {
 				a.checkMacPermissions(false)
 			}).Height(30)
 		})
 
-		macPermissionHint(c, p)
+		if a.macLaunchHost == "" {
+			macPermissionHint(c, p)
+		}
 	})
 }
 
@@ -71,6 +81,10 @@ func macPermissionRow(c *ui.Context, a *app, p palette, title, description strin
 			tText(c, description).FontSize(11.5).LineHeight(1.35).TextColor(p.TextMuted)
 		})
 		ui.Row(c).Width(92).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			if a.macLaunchHost != "" {
+				ringStatusBadge(c, p, "Not verified", false)
+				return
+			}
 			ringStatusBadge(c, p, macPermissionStatusLabelFor(kind, status), granted)
 		})
 		toolbarIconButton(c, p, settingsSVG, "Open settings", func() {
@@ -134,6 +148,25 @@ func macPermissionHint(c *ui.Context, p palette) {
 		ui.Icon(c, infoSVG).Size(14, 14).TextColor(p.TextMuted).Margin(1, 0, 0, 0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			tText(c, "macOS may list this as DeskPeer or DeskPeer Agent. If a switch is already on but the check fails, use Request access to reset the old entry; Check again reloads the local Agent.").FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+		})
+	})
+}
+
+func macTerminalLaunchWarning(c *ui.Context, p palette, host string) {
+	callout := ui.Row(c).
+		WidthPercent(100).
+		Padding(10, 12).
+		Background(p.WarningSoft).
+		Radius(8).
+		Gap(8).
+		AlignItems(ui.Start)
+	if c.Preferences().HighContrast {
+		callout.Border(1, p.WarningBorder)
+	}
+	callout.Children(func() {
+		ui.Icon(c, alertSVG).Size(14, 14).TextColor(p.Warning).Margin(1, 0, 0, 0)
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			tText(c, trf("Quit this instance and open the signed DeskPeer.app from Finder. A terminal-launched app inherits %s's TCC permissions, so DeskPeer cannot verify its own Screen Recording or Accessibility access here.", host)).FontSize(11).LineHeight(1.4).TextColor(p.Warning)
 		})
 	})
 }

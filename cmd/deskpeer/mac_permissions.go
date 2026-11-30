@@ -45,6 +45,10 @@ func (a *app) checkMacPermissions(request bool) {
 	if runtime.GOOS != "darwin" || a.macPermissionsBusy {
 		return
 	}
+	if a.macLaunchHost != "" {
+		a.macPermissionsErr = tr("Relaunch DeskPeer from Finder before checking macOS permissions.")
+		return
+	}
 	executable, err := managedAgentExecutable()
 	if err != nil {
 		a.macPermissionsErr = err.Error()
@@ -150,7 +154,9 @@ func macPermissionStatusLabel(status permission.Status) string {
 }
 
 func (a *app) macPermissionsReady() bool {
-	return a.macPermissionsLoaded && macPermissionReportReady(a.macPermissions)
+	return a.macLaunchHost == "" &&
+		a.macPermissionsLoaded &&
+		macPermissionReportReady(a.macPermissions)
 }
 
 func (a *app) macScreenStatus() permission.Status {
@@ -184,4 +190,16 @@ func macInputStatus(report permission.Report) permission.Status {
 		return permission.StatusDenied
 	}
 	return report.Accessibility
+}
+
+func macTerminalLaunchHost(bundleID, cfBundleID, termProgram string) string {
+	host := strings.TrimSpace(cfBundleID)
+	current := strings.TrimSpace(bundleID)
+	if host != "" {
+		if current != "" && host == current {
+			return ""
+		}
+		return host
+	}
+	return strings.TrimSpace(termProgram)
 }

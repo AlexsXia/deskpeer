@@ -97,7 +97,7 @@ go tool mygo build -skip-dmg -sign "DeskPeer Self-Signed"
 make mac-dev
 
 # 热重载同样必须固定签名，否则每次重建都会重新申请 TCC 权限：
-make mac-dev-run
+make mac-dev-open
 ```
 
 视频主链路需要 FFmpeg 的 AVFoundation 采集和 VideoToolbox 编码：
@@ -114,7 +114,7 @@ brew install ffmpeg
 
 最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
-**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-run` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。直接运行 `go tool mygo dev` 不会执行 `buildCommand`，主界面更新后仍可能继续使用旧的内置 Agent；用它测试屏幕录制或辅助功能前必须先重建 Agent。若机器没有可用的 Apple Development 身份，它还可能会退回 ad-hoc 签名，并在每次重建后失去旧授权。
+**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-open` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。直接运行 `go tool mygo dev` 不会执行 `buildCommand`，主界面更新后仍可能继续使用旧的内置 Agent；此外它由终端启动，macOS 会把 TCC 权限归属给终端。App 会在检测到这种启动方式时通过 LaunchServices 自动重新拉起一次，原来的 `mygo dev` 进程随之退出。权限验收建议直接使用 `make mac-dev-open`。
 
 需要注意：macOS 对未受 Apple 信任的自签名代码，TCC 仍可能把授权绑定到本次二进制的 CDHash。升级后系统设置里的开关可能看起来仍然打开，但实际检查会失败。这时在“本机 → macOS 权限”点一次“请求授权”，`doctor --repair --request` 会清理旧记录并重新申请。GitHub Actions 使用 Secret 中的固定自签名证书，保证签名证书本身不会每次变化。
 

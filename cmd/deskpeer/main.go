@@ -104,6 +104,7 @@ type app struct {
 	macPermissionsErr      string
 	macPermissionsBusy     bool
 	macPermissionsLoaded   bool
+	macLaunchHost          string
 }
 
 func main() {
@@ -118,6 +119,22 @@ func main() {
 	app := &app{
 		client: client.New(baseURL),
 		status: "Not signed in",
+	}
+	if strings.Contains(filepath.ToSlash(os.Args[0]), "/DeskPeer Dev.app/") {
+		appIsDev = func() bool { return true }
+	}
+	app.macLaunchHost = macTerminalLaunchHost(
+		permission.BundleIdentifier(),
+		os.Getenv("__CFBundleIdentifier"),
+		os.Getenv("TERM_PROGRAM"),
+	)
+	if app.macLaunchHost != "" && !macLaunchServicesRelaunchRequested() {
+		if relaunched, err := relaunchMacAppFromFinder(); err != nil {
+			log.Printf("relaunch through LaunchServices failed: %v", err)
+		} else if relaunched {
+			log.Printf("relaunched through LaunchServices to detach macOS permissions from %s", app.macLaunchHost)
+			return
+		}
 	}
 	if id, err := loadIdentity(); err == nil {
 		app.identity = id

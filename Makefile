@@ -1,7 +1,7 @@
 GO ?= go
 MYGO ?= $(GO) tool mygo
 
-.PHONY: all test vet fmt build agent server server-linux service probe client cross run mac-dev mac-dev-run
+.PHONY: all test vet fmt build agent server server-linux service probe client cross run mac-dev mac-dev-open mac-dev-run
 
 all: test vet build client
 
@@ -53,6 +53,15 @@ mac-dev:
 			case "$$requirement" in *cdhash*) echo "Refusing a macOS build whose TCC identity is CDHash-only: $$bundle" >&2; exit 1;; esac; \
 		done; \
 	done
+
+mac-dev-open: mac-dev
+	@set -e; \
+	case "$$(uname -m)" in \
+		arm64) app="build/darwin-arm64/DeskPeer.app" ;; \
+		x86_64) app="build/darwin-amd64/DeskPeer.app" ;; \
+		*) echo "Unsupported macOS architecture: $$(uname -m)" >&2; exit 1 ;; \
+	esac; \
+	open -n "$$app"
 
 mac-dev-run:
 	@set -e; \

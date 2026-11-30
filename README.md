@@ -175,10 +175,10 @@ go tool mygo dev
 
 `go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.16-dev`. Official packaged builds do not include that suffix.
 
-On macOS, plain `go tool mygo dev` does not run `buildCommand`, so it can reuse an old embedded Agent even when the main UI is new. Use the Makefile shortcut, which rebuilds the Agent first and signs with a fixed identity:
+On macOS, plain `go tool mygo dev` launches from the terminal. The app detects this and relaunches itself once through LaunchServices so Screen Recording and Accessibility belong to DeskPeer rather than the terminal; the original `mygo dev` watcher then exits. For a one-shot signed build that opens correctly, use:
 
 ```sh
-make mac-dev-run
+make mac-dev-open
 ```
 
 Android controller:
