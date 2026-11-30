@@ -183,10 +183,10 @@ func run() error {
 		return runShareOnly(baseURL)
 	}
 	email, password, credentialErr := loadCredentials()
-	var sessionToken string
+	var savedSession sessionstore.Session
 	if credentialErr != nil {
 		var sessionErr error
-		sessionToken, sessionErr = sessionstore.Load(sessionstore.DefaultPath())
+		savedSession, sessionErr = sessionstore.LoadSession(sessionstore.DefaultPath())
 		if sessionErr != nil {
 			return credentialErr
 		}
@@ -198,30 +198,44 @@ func run() error {
 	}
 	defer closeLog()
 	startParentWatch(logger)
-	logger.Info("starting agent", "url", baseURL, "session", sessionToken != "")
+	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
 	c := client.New(baseURL)
 	persistSession := func() {
-		_, refresh := c.Tokens()
+		access, refresh, expiresAt := c.Session()
 		if refresh == "" {
 			return
 		}
-		if err := sessionstore.Save(sessionstore.DefaultPath(), refresh); err != nil {
+		saved := sessionstore.Session{RefreshToken: refresh}
+		if access != "" && expiresAt.After(time.Now().Add(30*time.Second)) {
+			saved.AccessToken = access
+			saved.AccessExpiresAt = expiresAt.UTC()
+		}
+		if err := sessionstore.SaveSession(sessionstore.DefaultPath(), saved); err != nil {
 			logger.Warn("save agent session", "err", err)
 		}
 	}
 	loginCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	var user client.User
-	if sessionToken != "" {
-		c.SetTokens("", sessionToken)
-		if err := c.Refresh(loginCtx); err != nil {
-			cancel()
-			logger.Error("restore session failed", "err", err)
-			return fmt.Errorf("restore agent session: %w", err)
+	if savedSession.RefreshToken != "" {
+		c.SetSession(savedSession.AccessToken, savedSession.RefreshToken, savedSession.AccessExpiresAt)
+		if c.AccessValid(time.Now(), 30*time.Second) {
+			user, err = c.Me(loginCtx)
 		}
-		persistSession()
-		user, err = c.Me(loginCtx)
+		if user.ID == "" {
+			c.SetSession("", savedSession.RefreshToken, time.Time{})
+			if err := c.Refresh(loginCtx); err != nil {
+				cancel()
+				logger.Error("restore session failed", "err", err)
+				return fmt.Errorf("restore agent session: %w", err)
+			}
+			persistSession()
+			user, err = c.Me(loginCtx)
+		}
 	} else {
 		user, err = c.Login(loginCtx, email, password)
+		if err == nil {
+			persistSession()
+		}
 	}
 	cancel()
 	if err != nil {
@@ -230,12 +244,22 @@ func run() error {
 	}
 	logger.Info("signed in", "user", user.Email)
 	ensureAuth := func(ctx context.Context) error {
+		if c.AccessValid(time.Now(), 30*time.Second) {
+			return nil
+		}
+		_, refresh, _ := c.Session()
 		if err := c.Refresh(ctx); err == nil {
 			persistSession()
 			return nil
 		}
-		if token, loadErr := sessionstore.Load(sessionstore.DefaultPath()); loadErr == nil {
-			c.SetTokens("", token)
+		if latest, loadErr := sessionstore.LoadSession(sessionstore.DefaultPath()); loadErr == nil && latest.RefreshToken != "" && latest.RefreshToken != refresh {
+			c.SetSession(latest.AccessToken, latest.RefreshToken, latest.AccessExpiresAt)
+			if c.AccessValid(time.Now(), 30*time.Second) {
+				if _, meErr := c.Me(ctx); meErr == nil {
+					return nil
+				}
+			}
+			c.SetSession("", latest.RefreshToken, time.Time{})
 			if err := c.Refresh(ctx); err == nil {
 				persistSession()
 				return nil
@@ -245,6 +269,9 @@ func run() error {
 			return errors.New("agent session expired")
 		}
 		_, err := c.Login(ctx, email, password)
+		if err == nil {
+			persistSession()
+		}
 		return err
 	}
 
@@ -464,6 +491,8 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	switch mode {
 	case protocol.SessionModeAttended:
 		return a.startAttendedApproval(env)
+	case protocol.SessionModeTrusted:
+		return a.acceptTrustedRequest(env, mode)
 	case protocol.SessionModeUnattended:
 		if a.gate == nil {
 			a.gate = unattended.NewGate()

@@ -407,14 +407,16 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 已完成的证据：
 
 - `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、DPS1 JPEG 头、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
-- `lintDebug`、`assembleDebug`、`assembleRelease`：通过；`connectedDebugAndroidTest` 共 8 项，7 项通过，1 项是需要传入 `guestCode` 的可选端到端测试。
+- `lintDebug`、`assembleDebug`、`assembleRelease`：通过；`connectedDebugAndroidTest` 共 9 项，8 项通过，1 项是需要传入 `guestCode` 的可选端到端测试。
 - Debug APK：`top.syngnat.deskpeer.dev`，版本名 `0.1.0-dev`。
-- Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.1.0-universal.apk`；APK Signature Scheme v2 通过，文件 64,588,849 字节，SHA-256 为 `f658fca3643a60b6db252e52e8308b7bf9722024346820476784bbd150855324`。
+- Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.1.1-universal.apk`；版本名 `0.1.1`、versionCode 2，APK Signature Scheme v2 通过，文件 64,632,317 字节，SHA-256 为 `79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4`。
 - Pixel 7 API 36：Welcome、服务器地址 Sheet、Home、远控码、连接方式、Settings 截图通过；首次启动崩溃、远控码光标映射和本地 HTTP 开发服务器均已实测修复。
 - 匿名远控码端到端：`/api/v1/guest/join` 只请求一次；信令 WebSocket 建立；`session.request`/offer/ICE 均送达 Agent；有人值守请求自动批准；P2P 选中 `relay=false`；七个 DataChannel 全部 `OPEN`。
 - 媒体与输入：Agent 启动 H.264 RTP 编码，Android HUD 实测 `60 fps · 1920×1080`、`P2P · 4–15 ms`；点击 Android HUD 左键后 Agent 收到 `mouse move/down/up (0.5, 0.5)`。
 - 截图中的视频区域为黑色是 Android `SurfaceView` 不进入 `UiAutomation.takeScreenshot()` 的采集限制；帧率、分辨率统计和 Agent H.264 encoder 日志同时证明视频链路在工作。实体手机的屏幕观感与录屏行为仍需真机复核。
 - 语言跟随：Android 系统切换为 `zh-Hans` 时 Welcome 页面显示简体中文，切换为 `en-US` 时显示英文；`values-zh` 作为全部中文 locale 的兜底，`android:localeConfig` 声明英语和简体中文，会话状态与错误文本也已资源化。
+- 同账号直连：服务端只放行同账号已登录设备的 `trusted` 请求，Guest/share 仍拒绝该模式；Agent 自动接受并使用默认 attended 权限，Android 连接页显示“直接控制”，并有 UI 行为测试覆盖“直接控制不携带 PIN”。`go test ./internal/server ./cmd/deskpeer-agent`、`go test ./...`、`go vet ./...` 通过。
+- 应用内更新：正式 Android 包在设置页检查 GitHub Android Release，下载 universal APK 后校验 SHA-256、包名与当前签名，再通过 Android 系统安装器安装；开发版不执行更新。Release 构建通过，跨版本真实下载安装待发布后验收。
 
 本轮修复的关键问题：
 
@@ -427,9 +429,9 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 已实现的 v1 范围：
 
-- 账号登录、refresh token 轮换、隐藏 `controller` 设备注册、设备列表。
+- 账号登录、refresh token 轮换、隐藏 `controller` 设备注册、设备列表、在线状态和同账号 `trusted` 直连。
 - 免登录远控码 `/ws/guest`；欢迎页可在登录前修改服务器地址。
-- 有人值守和 6 位无人值守 PIN，使用 Android 本地 X25519 + HKDF-SHA256 + AES-GCM。
+- 同账号免确认直连、有人值守和 6 位无人值守 PIN；PIN 使用 Android 本地 X25519 + HKDF-SHA256 + AES-GCM。
 - H.264 RTP 接收和 `SurfaceViewRenderer` 硬件解码，JPEG `DPS1` 回退。
 - 直接触控/触控板、左/右键、滚轮、软键盘、快捷组合键、多显示器和画质切换。
 - 横屏会话、前台服务、通知断开、安全区与深浅色资源跟随系统语言。

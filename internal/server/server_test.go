@@ -431,6 +431,13 @@ func TestGuestCodePairingAndSessionRouting(t *testing.T) {
 		t.Fatalf("unexpected guest error: %#v", rejected)
 	}
 
+	trustedID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, trustedID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{Mode: protocol.SessionModeTrusted})
+	rejected = readUntilType(t, guestConn, protocol.TypeError, 5*time.Second)
+	if rejected.SessionID != trustedID {
+		t.Fatalf("unexpected trusted guest error: %#v", rejected)
+	}
+
 	sessionID := protocol.NewID()
 	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, sessionID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{Mode: "attended"})
 	request := readUntilType(t, targetConn, protocol.TypeSessionRequest, 5*time.Second)
@@ -470,11 +477,36 @@ func TestWebSocketSessionRouting(t *testing.T) {
 	writeEnvelope(t, connB, protocol.TypeClientHello, "", deviceB.ID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Target"})
 	readUntilType(t, connB, protocol.TypePresenceUpdate, 5*time.Second)
 
+	status, body := env.request(http.MethodGet, "/api/v1/devices", token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("list devices status = %d body=%s", status, body)
+	}
+	var listed struct {
+		Devices []deviceJSON `json:"devices"`
+	}
+	if err := json.Unmarshal(body, &listed); err != nil {
+		t.Fatal(err)
+	}
+	online := make(map[string]bool, len(listed.Devices))
+	for _, item := range listed.Devices {
+		online[item.ID] = item.Online
+	}
+	if !online[deviceA.ID] || !online[deviceB.ID] {
+		t.Fatalf("online devices = %#v", online)
+	}
+
 	sessionID := protocol.NewID()
-	writeEnvelope(t, connA, protocol.TypeSessionRequest, sessionID, deviceA.ID, deviceB.ID, protocol.SessionRequestPayload{Mode: "attended"})
+	writeEnvelope(t, connA, protocol.TypeSessionRequest, sessionID, deviceA.ID, deviceB.ID, protocol.SessionRequestPayload{Mode: protocol.SessionModeTrusted})
 	request := readUntilType(t, connB, protocol.TypeSessionRequest, 5*time.Second)
 	if request.DeviceID != deviceA.ID || request.SessionID != sessionID {
 		t.Fatalf("bad forwarded request: %#v", request)
+	}
+	var requestPayload protocol.SessionRequestPayload
+	if err := request.DecodePayload(&requestPayload); err != nil {
+		t.Fatal(err)
+	}
+	if requestPayload.Mode != protocol.SessionModeTrusted {
+		t.Fatalf("forwarded mode = %q", requestPayload.Mode)
 	}
 
 	writeEnvelope(t, connB, protocol.TypeSessionAccept, sessionID, deviceB.ID, deviceA.ID, protocol.SessionAcceptPayload{Accepted: true})

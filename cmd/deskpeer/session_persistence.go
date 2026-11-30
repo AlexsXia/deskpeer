@@ -11,16 +11,23 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 )
 
+const sessionAccessMargin = 30 * time.Second
+
 func sessionPath() string {
 	return sessionstore.DefaultPath()
 }
 
 func (a *app) persistSession() {
-	_, refresh := a.client.Tokens()
+	access, refresh, expiresAt := a.client.Session()
 	if refresh == "" {
 		return
 	}
-	if err := sessionstore.Save(sessionPath(), refresh); err != nil {
+	saved := sessionstore.Session{RefreshToken: refresh}
+	if access != "" && expiresAt.After(time.Now().Add(sessionAccessMargin)) {
+		saved.AccessToken = access
+		saved.AccessExpiresAt = expiresAt.UTC()
+	}
+	if err := sessionstore.SaveSession(sessionPath(), saved); err != nil {
 		log.Printf("save session: %v", err)
 	}
 }
@@ -32,26 +39,46 @@ func (a *app) clearSession() {
 }
 
 func (a *app) refreshAccessToken(ctx context.Context) error {
-	if token, err := sessionstore.Load(sessionPath()); err == nil {
-		a.client.SetTokens("", token)
+	_, refresh, _ := a.client.Session()
+	if refresh == "" {
+		saved, err := sessionstore.LoadSession(sessionPath())
+		if err != nil {
+			return err
+		}
+		refresh = saved.RefreshToken
 	}
+	return a.refreshWithFallback(ctx, refresh)
+}
+
+func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
+	if refresh == "" {
+		return errors.New("no refresh token")
+	}
+	a.client.SetSession("", refresh, time.Time{})
 	if err := a.client.Refresh(ctx); err != nil {
 		return err
 	}
-	if _, refresh := a.client.Tokens(); refresh != "" {
-		if err := sessionstore.Save(sessionPath(), refresh); err != nil {
-			log.Printf("save refreshed session: %v", err)
-		}
-	}
+	a.persistSession()
 	return nil
 }
 
+func (a *app) refreshWithFallback(ctx context.Context, refresh string) error {
+	err := a.refreshStoredToken(ctx, refresh)
+	if err == nil || !sessionInvalid(err) {
+		return err
+	}
+	latest, loadErr := sessionstore.LoadSession(sessionPath())
+	if loadErr == nil && latest.RefreshToken != "" && latest.RefreshToken != refresh {
+		return a.refreshStoredToken(ctx, latest.RefreshToken)
+	}
+	return err
+}
+
 func (a *app) restoreSession() {
-	token, err := sessionstore.Load(sessionPath())
+	saved, err := sessionstore.LoadSession(sessionPath())
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("load session: %v", err)
-			_ = sessionstore.Clear(sessionPath())
 		}
 		return
 	}
@@ -63,12 +90,9 @@ func (a *app) restoreSession() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		user, err := a.restoreTokens(ctx, token)
+		user, err := a.restoreSavedSession(ctx, saved)
 		if err != nil {
-			if sessionInvalid(err) {
-				_ = sessionstore.Clear(sessionPath())
-			}
-			a.client.SetTokens("", "")
+			a.client.SetSession("", "", time.Time{})
 			a.update(func() {
 				a.busy = false
 				a.status = "Not signed in"
@@ -80,22 +104,25 @@ func (a *app) restoreSession() {
 	}()
 }
 
-func (a *app) restoreTokens(ctx context.Context, token string) (client.User, error) {
-	a.client.SetTokens("", token)
-	if err := a.client.Refresh(ctx); err != nil {
-		return client.User{}, err
-	}
-	_, refresh := a.client.Tokens()
-	if refresh != "" {
-		if err := sessionstore.Save(sessionPath(), refresh); err != nil {
-			log.Printf("save refreshed session: %v", err)
+func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Session) (client.User, error) {
+	if saved.AccessToken != "" && saved.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
+		a.client.SetSession(saved.AccessToken, saved.RefreshToken, saved.AccessExpiresAt)
+		user, err := a.client.Me(ctx)
+		if err == nil {
+			return user, nil
+		}
+		if !sessionInvalid(err) {
+			return client.User{}, err
 		}
 	}
-	user, err := a.client.Me(ctx)
-	if err != nil {
+	return a.restoreTokens(ctx, saved.RefreshToken)
+}
+
+func (a *app) restoreTokens(ctx context.Context, token string) (client.User, error) {
+	if err := a.refreshWithFallback(ctx, token); err != nil {
 		return client.User{}, err
 	}
-	return user, nil
+	return a.client.Me(ctx)
 }
 
 func sessionInvalid(err error) bool {

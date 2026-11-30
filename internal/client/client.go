@@ -20,11 +20,12 @@ type Client struct {
 	http      *http.Client
 	refreshMu sync.Mutex
 
-	mu           sync.RWMutex
-	accessToken  string
-	refreshToken string
-	guestSignal  bool
-	shareSignal  bool
+	mu              sync.RWMutex
+	accessToken     string
+	refreshToken    string
+	accessExpiresAt time.Time
+	guestSignal     bool
+	shareSignal     bool
 }
 
 type User struct {
@@ -97,10 +98,27 @@ func (c *Client) Tokens() (string, string) {
 }
 
 func (c *Client) SetTokens(access, refresh string) {
+	c.SetSession(access, refresh, time.Time{})
+}
+
+func (c *Client) SetSession(access, refresh string, accessExpiresAt time.Time) {
 	c.mu.Lock()
 	c.accessToken = access
 	c.refreshToken = refresh
+	c.accessExpiresAt = accessExpiresAt
 	c.mu.Unlock()
+}
+
+func (c *Client) Session() (string, string, time.Time) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.accessToken, c.refreshToken, c.accessExpiresAt
+}
+
+func (c *Client) AccessValid(now time.Time, margin time.Duration) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.accessToken != "" && !c.accessExpiresAt.IsZero() && c.accessExpiresAt.After(now.Add(margin))
 }
 
 func (c *Client) SetGuestSignal(guest bool) {
@@ -137,6 +155,7 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 	var response struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 		User         User   `json:"user"`
 	}
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
@@ -146,7 +165,7 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 		return User{}, err
 	}
 	c.SetGuestSignal(false)
-	c.SetTokens(response.AccessToken, response.RefreshToken)
+	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return response.User, nil
 }
 
@@ -154,6 +173,7 @@ func (c *Client) Register(ctx context.Context, email, password string) (User, er
 	var response struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 		User         User   `json:"user"`
 	}
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
@@ -163,9 +183,17 @@ func (c *Client) Register(ctx context.Context, email, password string) (User, er
 		return User{}, err
 	}
 	c.SetGuestSignal(false)
-	c.SetTokens(response.AccessToken, response.RefreshToken)
+	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return response.User, nil
 }
+func (c *Client) setAuthTokens(access, refresh string, expiresIn int64) {
+	var expiresAt time.Time
+	if expiresIn > 0 {
+		expiresAt = time.Now().Add(time.Duration(expiresIn) * time.Second)
+	}
+	c.SetSession(access, refresh, expiresAt)
+}
+
 func (c *Client) Refresh(ctx context.Context) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
@@ -177,6 +205,7 @@ func (c *Client) Refresh(ctx context.Context) error {
 	var response struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
 		User         User   `json:"user"`
 	}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/refresh", "", map[string]string{
@@ -185,7 +214,7 @@ func (c *Client) Refresh(ctx context.Context) error {
 		return err
 	}
 	c.SetGuestSignal(false)
-	c.SetTokens(response.AccessToken, response.RefreshToken)
+	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return nil
 }
 

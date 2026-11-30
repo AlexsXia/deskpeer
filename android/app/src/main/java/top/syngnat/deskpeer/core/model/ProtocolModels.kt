@@ -25,6 +25,7 @@ object Wire {
 
     const val MODE_ATTENDED = "attended"
     const val MODE_UNATTENDED = "unattended"
+    const val MODE_TRUSTED = "trusted"
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_SCREEN = "screen"
@@ -80,6 +81,7 @@ data class Device(
     val role: String = "target",
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
+    val online: Boolean = false,
 )
 
 @Serializable

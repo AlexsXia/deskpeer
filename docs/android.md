@@ -6,7 +6,7 @@
 
 Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent 的 Windows 电脑：
 
-- 账号登录、设备列表、有人值守连接。
+- 账号登录、设备列表、同账号设备在线状态和免确认直连。
 - 免登录 9 位远控码；目标电脑仍必须本地确认。
 - 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
 - H.264 RTP 解码显示；Agent 返回 JPEG 回退时显示兼容画面。
@@ -16,6 +16,7 @@ Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent �
 v1 不支持：
 
 - Android 被控端。
+- 同账号免确认直连需要更新后的桌面 Agent；旧版 Agent 不支持 `trusted`，会拒绝该模式。
 - 手机与电脑之间同步剪贴板。
 - Android 文件传输。
 - 音频播放或麦克风采集。
@@ -23,10 +24,10 @@ v1 不支持：
 
 ## 安装
 
-Android 0.1.0 已发布。直接下载：[deskpeer-android-0.1.0-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.0/deskpeer-android-0.1.0-universal.apk)
+Android 0.1.1 已发布。直接下载：[deskpeer-android-0.1.1-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.1/deskpeer-android-0.1.1-universal.apk)
 
 ```text
-SHA-256: f658fca3643a60b6db252e52e8308b7bf9722024346820476784bbd150855324
+SHA-256: 79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4
 ```
 
 Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。同一个 APK 包含 WebRTC 的 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86` 原生库。
@@ -42,10 +43,16 @@ Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前
 ### 账号控制
 
 1. 用现有 DeskPeer 账号登录。Android 会静默注册一个隐藏的 `controller` 设备，不需要手动“注册本机”。
-2. 在设备列表选择电脑。
-3. 选择“请求电脑确认”，或输入目标电脑已开启的 6 位无人值守 PIN。
-4. 会话默认横屏。顶部握柄可唤出控制栏，5 秒无操作自动隐藏。
+2. 手机设备列表会显示同账号电脑及其在线状态。
+3. 选择在线电脑并点击“直接控制”。同账号设备使用服务端校验的 `trusted` 会话，不再等待电脑端确认。
+4. 如需兼容旧版 Agent 或使用无人值守场景，仍可输入目标电脑已开启的 6 位 PIN。
+5. 会话默认横屏。顶部握柄可唤出控制栏，5 秒无操作自动隐藏。
 
+### 应用内更新
+
+正式包在“设置 → 应用更新”中检查 GitHub 最新 Android Release。发现新版本后可下载 APK，客户端会校验 SHA-256，并校验 APK 包名与当前应用签名；随后交回 Android 系统安装器。
+
+Android 不允许普通应用静默覆盖自身。第一次安装更新时需要在系统设置中允许 DeskPeer 安装未知应用，之后每次更新仍需在系统安装界面确认。开发版 `top.syngnat.deskpeer.dev` 不执行应用内更新，避免覆盖开发包。
 ### 远控码
 
 不登录也能进入“远控码”，输入电脑上显示的 9 位远控码。远控码只用于建立临时访客连接，目标电脑仍会弹窗确认；不能绕过无人值守 PIN。

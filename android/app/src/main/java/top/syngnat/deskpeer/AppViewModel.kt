@@ -6,9 +6,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.User
@@ -17,6 +19,7 @@ import top.syngnat.deskpeer.core.net.ApiException
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
+import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
 import java.net.ConnectException
@@ -50,9 +53,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _jpegFrame = MutableStateFlow<ImageBitmap?>(null)
     val jpegFrame: StateFlow<ImageBitmap?> = _jpegFrame
 
+    val updateState: StateFlow<UpdateUiState> = container.update.state
+
     private var sessionEngine: SessionEngine? = null
     private var sessionJob: Job? = null
     private var frameJob: Job? = null
+    private var deviceRefreshJob: Job? = null
 
     init {
         api.restoreRefreshToken()
@@ -131,6 +137,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun checkForUpdates() {
+        viewModelScope.launch { container.update.check() }
+    }
+
+    fun downloadUpdate() {
+        viewModelScope.launch { container.update.download() }
+    }
+
+    fun installUpdate() {
+        container.update.install()
+    }
+
+    fun openUpdateInstallSettings() {
+        container.update.openInstallSettings()
+    }
     fun refreshDevices() {
         val state = _uiState.value
         if (!state.loggedIn || state.busy) return
@@ -232,6 +253,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout(onDone: () -> Unit) {
+        deviceRefreshJob?.cancel()
+        deviceRefreshJob = null
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             runCatching { api.logout() }
@@ -256,6 +279,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveServerUrl(raw: String, onDone: () -> Unit) {
+        deviceRefreshJob?.cancel()
+        deviceRefreshJob = null
         val value = raw.trim().trimEnd('/')
         if (!value.startsWith("https://") && !(BuildConfig.IS_DEV && value.startsWith("http://"))) {
             _uiState.update { it.copy(error = app.getString(R.string.error_https_required)) }
@@ -332,6 +357,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 error = null,
                 serverUrl = api.currentBaseUrl(),
             )
+        }
+        startDeviceRefreshLoop()
+    }
+
+    private fun startDeviceRefreshLoop() {
+        deviceRefreshJob?.cancel()
+        deviceRefreshJob = viewModelScope.launch {
+            while (isActive) {
+                delay(10_000)
+                val state = _uiState.value
+                if (!state.loggedIn || state.guestMode || state.busy) continue
+                runCatching { loadTargetDevices() }.onSuccess { devices ->
+                    _uiState.update { it.copy(devices = devices) }
+                }
+            }
         }
     }
 
@@ -426,6 +466,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        deviceRefreshJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)
         super.onCleared()

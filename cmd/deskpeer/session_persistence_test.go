@@ -98,3 +98,98 @@ func TestRestoreTokens(t *testing.T) {
 		t.Fatalf("stored refresh token = %q", stored)
 	}
 }
+
+func TestRestoreSavedSessionUsesFreshAccessToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	t.Setenv("DESKPEER_SESSION_PATH", path)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/me":
+			if got := r.Header.Get("Authorization"); got != "Bearer fresh-access" {
+				http.Error(w, "wrong access token", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "user-1", "email": "user@example.com", "role": "user",
+			})
+		case "/api/v1/auth/refresh":
+			t.Error("fresh access token must not rotate the refresh token")
+			http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	saved := sessionstore.Session{
+		AccessToken:     "fresh-access",
+		RefreshToken:    "refresh-token",
+		AccessExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	}
+	a := &app{client: client.New(server.URL)}
+	user, err := a.restoreSavedSession(context.Background(), saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.ID != "user-1" {
+		t.Fatalf("user = %#v", user)
+	}
+}
+
+func TestRestoreTokensRetriesLatestDiskSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	t.Setenv("DESKPEER_SESSION_PATH", path)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/refresh":
+			var body map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				http.Error(w, "bad json", http.StatusBadRequest)
+				return
+			}
+			switch body["refresh_token"] {
+			case "old-refresh":
+				if err := sessionstore.SaveSession(path, sessionstore.Session{RefreshToken: "new-refresh"}); err != nil {
+					t.Error(err)
+				}
+				http.Error(w, "rotated elsewhere", http.StatusUnauthorized)
+			case "new-refresh":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "new-access",
+					"refresh_token": "final-refresh",
+					"expires_in":    60,
+				})
+			default:
+				http.Error(w, "bad refresh", http.StatusUnauthorized)
+			}
+		case "/api/v1/me":
+			if got := r.Header.Get("Authorization"); got != "Bearer new-access" {
+				http.Error(w, "wrong access token", http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "user-1", "email": "user@example.com", "role": "user",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	a := &app{client: client.New(server.URL)}
+	user, err := a.restoreTokens(context.Background(), "old-refresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.ID != "user-1" {
+		t.Fatalf("user = %#v", user)
+	}
+	stored, err := sessionstore.LoadSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.RefreshToken != "final-refresh" || stored.AccessToken != "new-access" {
+		t.Fatalf("stored session = %#v", stored)
+	}
+}

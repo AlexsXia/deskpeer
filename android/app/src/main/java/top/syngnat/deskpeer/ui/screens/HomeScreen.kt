@@ -77,7 +77,6 @@ import top.syngnat.deskpeer.ui.theme.TextMuted
 import top.syngnat.deskpeer.ui.theme.TextPrimary
 import top.syngnat.deskpeer.ui.theme.TextSecondary
 import top.syngnat.deskpeer.ui.theme.Violet
-import java.time.Duration
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -190,7 +189,7 @@ private fun EmptyComputersCard() {
 
 @Composable
 private fun DeviceCard(device: Device, onClick: () -> Unit) {
-    val online = deviceOnline(device)
+    val online = device.online
     val platform = when (device.platform.lowercase()) {
         "windows" -> stringResource(R.string.device_platform_windows)
         "darwin", "macos" -> stringResource(R.string.device_platform_macos)
@@ -229,10 +228,6 @@ private fun DeviceCard(device: Device, onClick: () -> Unit) {
     }
 }
 
-private fun deviceOnline(device: Device): Boolean {
-    val seen = device.lastSeenAt?.takeIf { it.isNotBlank() } ?: return false
-    return runCatching { Duration.between(java.time.Instant.parse(seen), java.time.Instant.now()).seconds in 0..150 }.getOrDefault(false)
-}
 
 @Composable
 private fun HomeBottomBar(onOpenGuest: () -> Unit, onOpenSettings: () -> Unit) {
@@ -267,7 +262,7 @@ private fun ConnectionSheet(device: Device, sheetState: SheetState, onDismiss: (
             SectionLabel(stringResource(R.string.connection_sheet_eyebrow), Modifier.padding(bottom = 8.dp))
             Text(stringResource(R.string.connection_sheet_title, device.name), color = TextPrimary, style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(18.dp))
-            ConnectionOption(Icons.Outlined.Computer, stringResource(R.string.attended_option_title), stringResource(R.string.attended_option_body), stringResource(R.string.connect_attended)) { onConnect(device, null) }
+            ConnectionOption(Icons.Outlined.Computer, stringResource(R.string.direct_option_title), stringResource(R.string.direct_option_body), stringResource(R.string.connect_direct)) { onConnect(device, null) }
             Spacer(Modifier.height(12.dp))
             ConnectionOption(Icons.Outlined.Password, stringResource(R.string.unattended_option_title), stringResource(R.string.unattended_option_body), stringResource(R.string.connect_unattended), selected = pinMode) { pinMode = true }
             if (pinMode) {

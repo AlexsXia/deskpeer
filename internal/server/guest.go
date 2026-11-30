@@ -319,7 +319,7 @@ func (s *Server) handleGuestWSMessage(r *http.Request, c *client, env protocol.E
 		if err := env.DecodePayload(&payload); err != nil {
 			return err
 		}
-		if payload.Mode == protocol.SessionModeUnattended {
+		if payload.Mode == protocol.SessionModeUnattended || payload.Mode == protocol.SessionModeTrusted {
 			return errors.New("guest sessions require local approval")
 		}
 		return s.forwardToTarget(r, c, env, true)

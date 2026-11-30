@@ -1,6 +1,6 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`、`0.0.8`、`0.0.9`。
+DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`、`0.0.8`、`0.0.9`、`0.0.10`。
 
 ## 签名密钥
 
@@ -82,7 +82,11 @@ gh release create server-v0.0.9 dist/deskpeer-server-0.0.9-linux-amd64.zip --tit
 
 ## Android 控制端发布
 
-Android 版本独立于 Windows 桌面补丁号，首个版本为 `0.1.0`。Android Release 必须使用独立标签 `android-v<version>`，例如 `android-v0.1.0`，并且必须使用 `--latest=false`，避免抢走 Windows 客户端使用的 latest Release。
+Android 版本独立于 Windows 桌面补丁号，首个版本为 `0.1.0`。
+
+Android 正式包通过 GitHub Releases API 检查更新，下载 APK 后校验 `SHA256SUMS` 与 APK 签名，再由 Android 系统安装器确认安装；不依赖 Google Play。`0.1.1` 起提供该能力。
+
+Android Release 必须使用独立标签 `android-v<version>`，例如 `android-v0.1.0`，并且必须使用 `--latest=false`，避免抢走 Windows 客户端使用的 latest Release。
 
 签名密钥位于仓库之外：
 

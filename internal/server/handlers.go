@@ -207,6 +207,7 @@ type deviceJSON struct {
 	Platform   string `json:"platform"`
 	PublicKey  string `json:"public_key,omitempty"`
 	Role       string `json:"role"`
+	Online     bool   `json:"online"`
 	CreatedAt  string `json:"created_at"`
 	LastSeenAt string `json:"last_seen_at,omitempty"`
 }
@@ -235,7 +236,11 @@ func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]deviceJSON, 0, len(devices))
 	for _, device := range devices {
-		out = append(out, toDeviceJSON(device))
+		item := toDeviceJSON(device)
+		if _, online := s.hub.get(device.ID); online {
+			item.Online = true
+		}
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }

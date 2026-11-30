@@ -156,7 +156,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 1. 控制端向服务端请求连接目标设备。
 2. 服务端检查账号、设备归属、并发额度和设备在线状态。
-3. 被控端收到 `session.request`，选择人工同意或无人值守验证。
+3. 同账号的已登录 `controller`/`target` 使用 `trusted` 会话由 Agent 直接接受；访客/远控码仍选择人工同意，无人值守 PIN 单独验证。
 4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate；SDP 不再等待完整 ICE gathering，候选采用 trickle 方式增量发送，早到的候选在远端描述就绪前缓存。
 5. ICE 先尝试 host/srflx 直连；失败后使用服务端下发的临时 TURN 凭证。
 6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
@@ -170,8 +170,10 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - Agent 先验证 PIN，再签发 30 秒、单次使用的 offer 授权；错误 PIN 和关闭状态不会创建 PeerConnection。
 - 当前 Agent 进程内连续 5 次失败会阻断无人值守尝试 30 秒；重启后计数重置。无人值守默认关闭，用户必须在设备上显式开启。
 
-### 5.4 有人值守确认
+### 5.4 有人值守确认与同账号直连
 
+- 已登录且属于同一账号的 `controller`/`target` 使用 `trusted` 模式；服务端验证双方账号一致，Agent 不弹本地确认，直接按默认 attended 权限接受（麦克风仍默认关闭）。
+- `trusted` 模式不接受 guest/share 设备；免登录远控码仍强制 `attended` 和本机确认。
 - Agent 收到 `attended` 请求后不会自动接受，而是通过本机审批文件通知 DeskPeer UI；Windows 使用 MyGo 应用内模态框，不弹 Windows 原生窗口。
 - 审批框展示控制方、会话、倒计时和授权范围。屏幕查看始终启用；鼠标、键盘、文本/图片剪贴板、文件剪贴板、文件传输、系统声音和麦克风由机主按会话独立勾选。
 - 审批结果写入本机审批命令文件，除 `allow` / `reject` 外还携带 `permissions`。用户拒绝或 30 秒超时，Agent 发送 `session.reject`，不创建 PeerConnection。
@@ -247,7 +249,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `ping` / `pong`
 - `error`
 
-`session.request.payload.mode` 为 `attended` 或 `unattended`。无人值守时，`unattended` 携带已加密的密码封装；服务端只做透明路由，不持有解密密钥。Agent 在创建 PeerConnection 前完成认证，并对通过的请求签发 30 秒、单次使用的 offer 授权。
+`session.request.payload.mode` 为 `attended`、`unattended` 或 `trusted`；`trusted` 仅允许同账号的已登录设备。无人值守时，`unattended` 携带已加密的密码封装；服务端只做透明路由，不持有解密密钥。Agent 在创建 PeerConnection 前完成认证，并对通过的请求签发 30 秒、单次使用的 offer 授权。
 
 服务端只做鉴权、路由和状态机，不解析 SDP 内的媒体内容。重复 `id` 的消息按幂等处理。
 
@@ -382,6 +384,7 @@ type Frame struct {
 ### 9.1 信任边界
 
 - 服务端被信任用于鉴权、设备目录和信令路由；不被信任读取媒体内容。
+- 同账号直连的 `trusted` 模式由服务端校验设备账号后放行，guest/share 不能使用。
 - 媒体通过 DTLS-SRTP 加密，DataChannel 同样由 DTLS 保护。
 - 设备公钥在注册时绑定；控制端显示指纹，支持用户核对。
 - SDP 中的 DTLS fingerprint 由设备 Ed25519 密钥签名，控制端验证后才接受媒体。

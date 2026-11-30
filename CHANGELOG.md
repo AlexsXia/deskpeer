@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.10
+
+- Allow devices signed in to the same account to show server-side online state and connect directly with a server-validated trusted session; account-free guest codes still require local approval.
+- Reuse a still-valid persisted access token on restart and recover from refresh-token rotation, keeping desktop sign-in state across restarts and development reloads.
+
 ## 0.0.9
 
 - Switch Windows builds to a checked-in minimal FFmpeg 8.1 shared runtime (6.2 MiB unpacked, 2.4 MiB archive), reducing the installer from about 60.7 MiB to about 12.6 MiB and the full update archive from about 82.7 MiB to about 16.6 MiB.
@@ -76,6 +81,11 @@
 - P2P-first remote desktop with TURN relay fallback.
 - Screen, keyboard, mouse, system audio, microphone, clipboard, file transfer and monitor selection.
 - Signed in-app updates from GitHub Releases.
+
+## Android 0.1.1
+
+- Allow signed-in devices in the same account to connect directly with a server-validated trusted session; guest remote codes still require local approval.
+- Add in-app Android update checks against GitHub Releases, APK checksum and signer verification, and the Android system installer flow.
 
 ## Android 0.1.0
 

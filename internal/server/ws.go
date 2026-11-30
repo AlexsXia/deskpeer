@@ -146,6 +146,9 @@ func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelo
 	if !ok {
 		return errors.New("target device is offline")
 	}
+	if err := validateTrustedTarget(c, target, env); err != nil {
+		return err
+	}
 	switch {
 	case c.guest != nil:
 		if targetID != c.guest.pair.target.ID {
@@ -168,6 +171,26 @@ func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelo
 	env.TargetDeviceID = targetID
 	if err := target.send(r.Context(), env); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateTrustedTarget(controller, target *client, env protocol.Envelope) error {
+	if env.Type != protocol.TypeSessionRequest || len(env.Payload) == 0 {
+		return nil
+	}
+	var payload protocol.SessionRequestPayload
+	if err := env.DecodePayload(&payload); err != nil {
+		return err
+	}
+	if payload.Mode != protocol.SessionModeTrusted {
+		return nil
+	}
+	if controller.guest != nil || controller.share != nil || target.guest != nil || target.share != nil {
+		return errors.New("trusted sessions require signed-in devices")
+	}
+	if controller.user.ID == "" || target.user.ID != controller.user.ID {
+		return errors.New("trusted sessions require the same account")
 	}
 	return nil
 }

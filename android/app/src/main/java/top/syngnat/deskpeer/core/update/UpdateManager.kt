@@ -1,0 +1,383 @@
+package top.syngnat.deskpeer.core.update
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import top.syngnat.deskpeer.BuildConfig
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class AvailableUpdate(
+    val version: String,
+    val tag: String,
+    val apkName: String,
+    val apkUrl: String,
+    val size: Long,
+    val sha256: String,
+)
+
+enum class UpdateError {
+    DEV_BUILD,
+    NETWORK,
+    NO_RELEASE,
+    CHECKSUM,
+    SIGNATURE,
+    INSTALL,
+    UNKNOWN,
+}
+
+data class UpdateUiState(
+    val currentVersion: String,
+    val checking: Boolean = false,
+    val checked: Boolean = false,
+    val available: AvailableUpdate? = null,
+    val downloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val downloaded: Boolean = false,
+    val installing: Boolean = false,
+    val needsInstallPermission: Boolean = false,
+    val error: UpdateError? = null,
+)
+
+class UpdateManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
+    private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
+    private var downloadedFile: File? = null
+
+    val state: StateFlow<UpdateUiState> = stateFlow
+
+    suspend fun check() {
+        val current = stateFlow.value
+        if (current.checking || current.downloading || current.installing) return
+        stateFlow.update {
+            it.copy(
+                checking = true,
+                checked = false,
+                available = null,
+                downloading = false,
+                downloadProgress = null,
+                downloaded = false,
+                installing = false,
+                needsInstallPermission = false,
+                error = null,
+            )
+        }
+        downloadedFile = null
+        if (BuildConfig.IS_DEV) {
+            stateFlow.update {
+                it.copy(checking = false, checked = true, error = UpdateError.DEV_BUILD)
+            }
+            return
+        }
+        try {
+            val release = latestRelease()
+                ?: throw UpdateException(UpdateError.NO_RELEASE, "No Android release found")
+            val version = release.version()
+            if (compareVersions(version, currentVersion) <= 0) {
+                stateFlow.update { it.copy(checking = false, checked = true) }
+                return
+            }
+            val apk = release.assets.firstOrNull { it.name.endsWith("-universal.apk") }
+                ?: throw UpdateException(UpdateError.NO_RELEASE, "Release has no universal APK")
+            val checksum = apk.digest?.removePrefix("sha256:")?.lowercase(Locale.US)
+                ?.takeIf { it.isNotBlank() }
+                ?: release.assets
+                    .firstOrNull { it.name == "SHA256SUMS" || it.name == "android-SHA256SUMS" }
+                    ?.let { fetchChecksum(it.downloadUrl, apk.name) }
+                ?: throw UpdateException(UpdateError.CHECKSUM, "Release has no checksum")
+            stateFlow.update {
+                it.copy(
+                    checking = false,
+                    checked = true,
+                    available = AvailableUpdate(
+                        version = version,
+                        tag = release.tagName,
+                        apkName = apk.name,
+                        apkUrl = apk.downloadUrl,
+                        size = apk.size,
+                        sha256 = checksum,
+                    ),
+                )
+            }
+        } catch (error: UpdateException) {
+            stateFlow.update { it.copy(checking = false, checked = true, error = error.kind) }
+        } catch (_: IOException) {
+            stateFlow.update { it.copy(checking = false, checked = true, error = UpdateError.NETWORK) }
+        } catch (_: Throwable) {
+            stateFlow.update { it.copy(checking = false, checked = true, error = UpdateError.UNKNOWN) }
+        }
+    }
+
+    suspend fun download() {
+        val update = stateFlow.value.available ?: return
+        if (stateFlow.value.downloading || stateFlow.value.downloaded) return
+        stateFlow.update {
+            it.copy(
+                downloading = true,
+                downloadProgress = 0f,
+                downloaded = false,
+                needsInstallPermission = false,
+                error = null,
+            )
+        }
+        try {
+            val file = withContext(Dispatchers.IO) { downloadFile(update) }
+            withContext(Dispatchers.IO) { verifyApk(file, update) }
+            downloadedFile = file
+            stateFlow.update {
+                it.copy(downloading = false, downloadProgress = 1f, downloaded = true)
+            }
+        } catch (error: UpdateException) {
+            stateFlow.update {
+                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = error.kind)
+            }
+        } catch (_: IOException) {
+            stateFlow.update {
+                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.NETWORK)
+            }
+        } catch (_: Throwable) {
+            stateFlow.update {
+                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.UNKNOWN)
+            }
+        }
+    }
+
+    fun install(): Boolean {
+        val file = downloadedFile ?: return false
+        if (Build.VERSION.SDK_INT >= 26 && !appContext.packageManager.canRequestPackageInstalls()) {
+            stateFlow.update { it.copy(needsInstallPermission = true) }
+            return false
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                file,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            stateFlow.update { it.copy(installing = true, error = null, needsInstallPermission = false) }
+            true
+        } catch (_: Throwable) {
+            stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+            false
+        }
+    }
+
+    fun openInstallSettings() {
+        if (Build.VERSION.SDK_INT < 26) return
+        try {
+            appContext.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: Throwable) {
+            stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+        }
+    }
+
+    private suspend fun latestRelease(): GitHubRelease? = withContext(Dispatchers.IO) {
+        val request = Request.Builder()
+            .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=30")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
+            val body = response.body?.string() ?: throw IOException("empty release response")
+            json.decodeFromString<List<GitHubRelease>>(body)
+                .filter { !it.draft && !it.prerelease && it.tagName.startsWith("android-v") }
+                .sortedWith { left, right -> compareVersions(left.version(), right.version()) }
+                .lastOrNull()
+        }
+    }
+
+    private fun fetchChecksum(url: String, apkName: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
+            val text = response.body?.string() ?: throw IOException("empty checksum response")
+            return text.lineSequence()
+                .map { it.trim().split(Regex("\\s+"), limit = 2) }
+                .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
+                ?.first()
+                ?.lowercase(Locale.US)
+                ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
+        }
+    }
+
+    private fun downloadFile(update: AvailableUpdate): File {
+        val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        val target = File(dir, update.apkName)
+        val temp = File(dir, "${update.apkName}.part")
+        if (temp.exists()) temp.delete()
+        val request = Request.Builder()
+            .url(update.apkUrl)
+            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("APK request failed: ${response.code}")
+            val body = response.body ?: throw IOException("empty APK response")
+            val total = body.contentLength().takeIf { it > 0 } ?: update.size
+            var received = 0L
+            var lastProgress = -1
+            temp.outputStream().use { output ->
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        received += read
+                        if (total > 0) {
+                            val progress = (received.toFloat() / total).coerceIn(0f, 1f)
+                            val bucket = (progress * 100).toInt()
+                            if (bucket != lastProgress) {
+                                lastProgress = bucket
+                                stateFlow.update { it.copy(downloadProgress = progress) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+        return target
+    }
+
+    private fun verifyApk(file: File, update: AvailableUpdate) {
+        val actual = sha256(file)
+        if (!actual.equals(update.sha256, ignoreCase = true)) {
+            throw UpdateException(UpdateError.CHECKSUM, "APK checksum mismatch")
+        }
+        val pm = appContext.packageManager
+        val archive = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
+        }
+        if (archive?.packageName != BuildConfig.APPLICATION_ID) {
+            throw UpdateException(UpdateError.SIGNATURE, "APK package does not match")
+        }
+        val currentSignatures = currentSignatures(pm)
+        val archiveSignatures = archiveSignatures(archive)
+        if (currentSignatures.isNotEmpty() && currentSignatures != archiveSignatures) {
+            throw UpdateException(UpdateError.SIGNATURE, "APK signature does not match")
+        }
+    }
+
+    private fun currentSignatures(pm: PackageManager): Set<String> {
+        val info = if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
+        }
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures.orEmpty()
+        }
+        return signatures.map { sha256(it.toByteArray()) }.toSet()
+    }
+
+    private fun archiveSignatures(info: android.content.pm.PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners.orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures.orEmpty()
+        }
+        return signatures.map { sha256(it.toByteArray()) }.toSet()
+    }
+
+    private fun sha256(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun compareVersions(left: String, right: String): Int {
+        val a = versionParts(left)
+        val b = versionParts(right)
+        for (index in 0 until maxOf(a.size, b.size)) {
+            val diff = (a.getOrElse(index) { 0 }).compareTo(b.getOrElse(index) { 0 })
+            if (diff != 0) return diff
+        }
+        return 0
+    }
+
+    private fun versionParts(value: String): List<Int> =
+        value.split('.', '-').map { it.toIntOrNull() ?: 0 }
+
+    private class UpdateException(val kind: UpdateError, message: String) : Exception(message)
+
+    @Serializable
+    private data class GitHubRelease(
+        @SerialName("tag_name") val tagName: String,
+        val draft: Boolean = false,
+        val prerelease: Boolean = false,
+        val assets: List<GitHubAsset> = emptyList(),
+    ) {
+        fun version(): String = tagName.removePrefix("android-v")
+    }
+
+    @Serializable
+    private data class GitHubAsset(
+        val name: String,
+        @SerialName("browser_download_url") val downloadUrl: String,
+        val size: Long = 0,
+        val digest: String? = null,
+    )
+}

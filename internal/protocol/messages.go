@@ -14,6 +14,7 @@ const Version = 1
 const (
 	SessionModeAttended   = "attended"
 	SessionModeUnattended = "unattended"
+	SessionModeTrusted    = "trusted"
 )
 
 const (

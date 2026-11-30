@@ -53,6 +53,7 @@ fun AppRoot(viewModel: AppViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
     val jpegFrame by viewModel.jpegFrame.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -88,7 +89,7 @@ fun AppRoot(viewModel: AppViewModel) {
         if (uiState.booting) {
             BootScreen(stringResource(R.string.boot_message))
         } else {
-            AppNavigation(viewModel, uiState, sessionState, jpegFrame)
+            AppNavigation(viewModel, uiState, sessionState, jpegFrame, updateState)
         }
         SnackbarHost(
             hostState = snackbar,
@@ -103,6 +104,7 @@ private fun AppNavigation(
     uiState: AppUiState,
     sessionState: top.syngnat.deskpeer.core.session.SessionUiState?,
     jpegFrame: androidx.compose.ui.graphics.ImageBitmap?,
+    updateState: top.syngnat.deskpeer.core.update.UpdateUiState,
 ) {
     val navController = rememberNavController()
     val startDestination = if (uiState.loggedIn) ROUTE_HOME else ROUTE_WELCOME
@@ -162,6 +164,11 @@ private fun AppNavigation(
                 onBack = { navController.popBackStack() },
                 onSaveServer = { url -> viewModel.saveServerUrl(url) { goWelcome() } },
                 onSignOut = { viewModel.logout { goWelcome() } },
+                updateState = updateState,
+                onCheckUpdate = viewModel::checkForUpdates,
+                onDownloadUpdate = viewModel::downloadUpdate,
+                onInstallUpdate = viewModel::installUpdate,
+                onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
             )
         }
         composable(ROUTE_SESSION) {

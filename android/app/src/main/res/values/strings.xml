@@ -75,14 +75,11 @@
     <string name="refresh_devices">Refresh devices</string>
     <string name="connection_sheet_eyebrow">SECURE HANDSHAKE</string>
     <string name="connection_sheet_title">Start “%1$s”</string>
-    <string name="attended_option_title">Ask for approval</string>
-    <string name="attended_option_body">The person at the PC confirms and chooses permissions. Best for shared computers.</string>
     <string name="unattended_option_title">Unattended PIN</string>
     <string name="unattended_option_body">Connect directly when the PC has enabled a 6-digit unattended PIN.</string>
     <string name="label_unattended_pin">Unattended PIN</string>
     <string name="helper_unattended_pin">6 digits</string>
     <string name="error_pin_length">Enter exactly 6 digits.</string>
-    <string name="connect_attended">Ask this PC</string>
     <string name="connect_unattended">Connect with PIN</string>
 
     <string name="guest_eyebrow">TEMP ACCESS</string>
@@ -205,4 +202,29 @@
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
     <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>
     <string name="session_error_start_generic">Could not start the remote session.</string>
+    <string name="direct_option_title">Direct control</string>
+    <string name="direct_option_body">Signed in to the same account. Connects without approval on the PC.</string>
+    <string name="connect_direct">Connect now</string>
+    <string name="update_title">App update</string>
+    <string name="update_current_version">Current version %1$s</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_latest">You\'re up to date</string>
+    <string name="update_download">Download update</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_downloaded">Update downloaded</string>
+    <string name="update_install">Install update</string>
+    <string name="update_installing">Opening the installer…</string>
+    <string name="update_permission">Allow DeskPeer to install updates.</string>
+    <string name="update_open_settings">Open install settings</string>
+    <string name="update_error_dev">Development builds do not support in-app updates.</string>
+    <string name="update_error_network">Could not check or download the update.</string>
+    <string name="update_error_no_release">No usable Android release was found.</string>
+    <string name="update_error_checksum">The update checksum did not match.</string>
+    <string name="update_error_signature">The update signature did not match this app.</string>
+    <string name="update_error_install">Could not start the installer.</string>
+    <string name="update_error_unknown">The update failed.</string>
+    <string name="update_progress_format">%1$d%%</string>
+    <string name="update_progress_accessibility">Update download progress</string>
 </resources>

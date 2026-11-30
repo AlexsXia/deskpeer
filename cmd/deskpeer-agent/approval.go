@@ -7,6 +7,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/unattended"
 )
 
 type pendingApproval struct {
@@ -121,6 +122,34 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 			a.log.Error("handle approved offer", "session_id", env.SessionID, "err", aerr)
 		}
 	}
+}
+
+func (a *agent) acceptTrustedRequest(env protocol.Envelope, mode string) error {
+	if a.ws == nil {
+		return errors.New("signaling connection is not ready")
+	}
+	if a.gate == nil {
+		a.gate = unattended.NewGate()
+	}
+	a.approvalMu.Lock()
+	if a.pending == nil {
+		a.pending = make(map[string]*pendingApproval)
+	}
+	a.pending[env.SessionID] = &pendingApproval{
+		controllerID: env.DeviceID,
+		permissions:  protocol.DefaultAttendedPermissions(),
+		approved:     true,
+		expiresAt:    time.Now().Add(30 * time.Second),
+	}
+	a.approvalMu.Unlock()
+
+	a.gate.Approve(env.SessionID, env.DeviceID)
+	if err := a.acceptApprovedRequest(env, mode); err != nil {
+		a.gate.Revoke(env.SessionID)
+		a.cancelApproval(env.SessionID)
+		return err
+	}
+	return nil
 }
 
 func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error {

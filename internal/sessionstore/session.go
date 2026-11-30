@@ -8,9 +8,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-const version = 1
+const (
+	version       = 2
+	legacyVersion = 1
+)
+
+type Session struct {
+	AccessToken     string    `json:"access_token,omitempty"`
+	RefreshToken    string    `json:"refresh_token"`
+	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
+}
 
 func DefaultPath() string {
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_SESSION_PATH")); path != "" {
@@ -27,30 +37,50 @@ func DefaultPath() string {
 }
 
 type record struct {
-	Version   int    `json:"version"`
-	Protected bool   `json:"protected"`
-	Token     string `json:"token"`
+	Version         int       `json:"version"`
+	Protected       bool      `json:"protected"`
+	Token           string    `json:"token"`
+	AccessToken     string    `json:"access_token,omitempty"`
+	AccessExpiresAt time.Time `json:"access_expires_at,omitempty"`
 }
 
 func Save(path, token string) error {
+	return SaveSession(path, Session{RefreshToken: token})
+}
+
+func SaveSession(path string, session Session) error {
 	if path == "" {
 		return errors.New("session path is required")
 	}
-	if token == "" {
+	if session.RefreshToken == "" {
 		return errors.New("session token is required")
 	}
-	protected, err := protectToken([]byte(token))
+	protected, err := protectToken([]byte(session.RefreshToken))
 	if err != nil {
 		return fmt.Errorf("protect session token: %w", err)
 	}
+	access := ""
+	if session.AccessToken != "" {
+		protectedAccess, protectErr := protectToken([]byte(session.AccessToken))
+		if protectErr != nil {
+			return fmt.Errorf("protect access token: %w", protectErr)
+		}
+		access = base64.RawStdEncoding.EncodeToString(protectedAccess)
+	}
 	data, err := json.Marshal(record{
-		Version:   version,
-		Protected: tokenProtected(),
-		Token:     base64.RawStdEncoding.EncodeToString(protected),
+		Version:         version,
+		Protected:       tokenProtected(),
+		Token:           base64.RawStdEncoding.EncodeToString(protected),
+		AccessToken:     access,
+		AccessExpiresAt: session.AccessExpiresAt.UTC(),
 	})
 	if err != nil {
 		return fmt.Errorf("encode session: %w", err)
 	}
+	return writeRecord(path, data)
+}
+
+func writeRecord(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create session directory: %w", err)
 	}
@@ -82,34 +112,64 @@ func Save(path, token string) error {
 }
 
 func Load(path string) (string, error) {
+	session, err := LoadSession(path)
+	if err != nil {
+		return "", err
+	}
+	return session.RefreshToken, nil
+}
+
+func LoadSession(path string) (Session, error) {
 	if path == "" {
-		return "", errors.New("session path is required")
+		return Session{}, errors.New("session path is required")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read session: %w", err)
+		return Session{}, fmt.Errorf("read session: %w", err)
 	}
 	var rec record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", fmt.Errorf("decode session: %w", err)
+		return Session{}, fmt.Errorf("decode session: %w", err)
 	}
-	if rec.Version != version {
-		return "", fmt.Errorf("unsupported session version %d", rec.Version)
+	if rec.Version != legacyVersion && rec.Version != version {
+		return Session{}, fmt.Errorf("unsupported session version %d", rec.Version)
 	}
-	protected, err := base64.RawStdEncoding.DecodeString(rec.Token)
+	refresh, err := decodeToken(rec.Token, rec.Protected)
 	if err != nil {
-		return "", fmt.Errorf("decode session token: %w", err)
+		return Session{}, fmt.Errorf("decode refresh token: %w", err)
 	}
-	if rec.Protected {
-		protected, err = unprotectToken(protected)
+	if refresh == "" {
+		return Session{}, errors.New("session token is empty")
+	}
+	access := ""
+	if rec.AccessToken != "" {
+		access, err = decodeToken(rec.AccessToken, rec.Protected)
 		if err != nil {
-			return "", fmt.Errorf("unprotect session token: %w", err)
+			return Session{}, fmt.Errorf("decode access token: %w", err)
 		}
 	}
-	if len(protected) == 0 {
-		return "", errors.New("session token is empty")
+	return Session{
+		AccessToken:     access,
+		RefreshToken:    refresh,
+		AccessExpiresAt: rec.AccessExpiresAt,
+	}, nil
+}
+
+func decodeToken(encoded string, protected bool) (string, error) {
+	token, err := base64.RawStdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
 	}
-	return string(protected), nil
+	if protected {
+		token, err = unprotectToken(token)
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(token) == 0 {
+		return "", errors.New("token is empty")
+	}
+	return string(token), nil
 }
 
 func Clear(path string) error {

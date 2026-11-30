@@ -7,10 +7,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import top.syngnat.deskpeer.AppUiState
+import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.ui.screens.GuestCodeScreen
@@ -63,8 +66,8 @@ class ScreenVisualTest {
     @Test fun captureHome() {
         val user = User(id = "u1", email = "hello@example.com")
         val devices = listOf(
-            Device(id = "d1", name = "DESKTOP-P68O8P6", platform = "windows", role = "target", lastSeenAt = Instant.now().toString()),
-            Device(id = "d2", name = "Studio Mac Mini", platform = "macos", role = "target", lastSeenAt = Instant.now().minusSeconds(30).toString()),
+            Device(id = "d1", name = "DESKTOP-P68O8P6", platform = "windows", role = "target", online = true, lastSeenAt = Instant.now().toString()),
+            Device(id = "d2", name = "Studio Mac Mini", platform = "macos", role = "target", online = true, lastSeenAt = Instant.now().minusSeconds(30).toString()),
         )
         compose.setContent {
             DeskPeerTheme {
@@ -107,7 +110,7 @@ class ScreenVisualTest {
                         loggedIn = true,
                         user = user,
                         devices = listOf(
-                            Device(id = "d1", name = "DESKTOP-P68O8P6", platform = "windows", role = "target", lastSeenAt = Instant.now().toString()),
+                            Device(id = "d1", name = "DESKTOP-P68O8P6", platform = "windows", role = "target", online = true, lastSeenAt = Instant.now().toString()),
                         ),
                         serverUrl = "https://signal.syngnat.top:8443",
                     ),
@@ -124,6 +127,36 @@ class ScreenVisualTest {
         save("connection-sheet")
     }
 
+    @Test fun directConnectionDoesNotRequestPin() {
+        var connected: Device? = null
+        var connectedPin: String? = "sentinel"
+        val device = Device(id = "d1", name = "DESKTOP-P68O8P6", platform = "windows", role = "target", online = true)
+        compose.setContent {
+            DeskPeerTheme {
+                HomeScreen(
+                    uiState = AppUiState(
+                        booting = false,
+                        loggedIn = true,
+                        user = User(id = "u1", email = "hello@example.com"),
+                        devices = listOf(device),
+                        serverUrl = "https://signal.syngnat.top:8443",
+                    ),
+                    onRefresh = {},
+                    onOpenGuest = {},
+                    onOpenSettings = {},
+                    onConnect = { target, pin -> connected = target; connectedPin = pin },
+                )
+            }
+        }
+        compose.onNodeWithText(device.name).performClick()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+        val directTitle = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.direct_option_title)
+        compose.onNodeWithText(directTitle).performClick()
+        compose.waitForIdle()
+        assertEquals(device.id, connected?.id)
+        assertNull(connectedPin)
+    }
     @Test fun captureGuestCode() {
         compose.setContent {
             DeskPeerTheme {

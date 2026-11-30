@@ -88,6 +88,54 @@ func TestAttendedApprovalSendsAcceptOrReject(t *testing.T) {
 	}
 }
 
+func TestTrustedRequestAutoAccepts(t *testing.T) {
+	serverConn, signalConn, closeServer := newTestSignalPair(t)
+	defer closeServer()
+
+	target, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.DeviceID = "target-1"
+	a := &agent{
+		identity: target,
+		ws:       signalConn,
+		gate:     unattended.NewGate(),
+		pending:  make(map[string]*pendingApproval),
+		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	request, err := protocol.NewEnvelope(protocol.TypeSessionRequest, "session-1", "controller-1", "target-1", protocol.SessionRequestPayload{
+		Mode: protocol.SessionModeTrusted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleRequest(request); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	messageType, data, err := serverConn.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageType != websocket.MessageText {
+		t.Fatalf("message type = %v", messageType)
+	}
+	var reply protocol.Envelope
+	if err := json.Unmarshal(data, &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply.Type != protocol.TypeSessionAccept || reply.SessionID != "session-1" {
+		t.Fatalf("reply = %#v", reply)
+	}
+	_, permissions := a.takePendingForOffer("session-1", "controller-1")
+	if !permissions.Screen || !permissions.Mouse || permissions.AudioMic {
+		t.Fatalf("permissions = %#v", permissions)
+	}
+}
+
 func newTestSignalPair(t *testing.T) (*websocket.Conn, *client.SignalConn, func()) {
 	t.Helper()
 	accepted := make(chan *websocket.Conn, 1)

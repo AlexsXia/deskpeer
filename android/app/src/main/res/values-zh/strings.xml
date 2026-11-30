@@ -75,14 +75,11 @@
     <string name="refresh_devices">刷新设备</string>
     <string name="connection_sheet_eyebrow">安全握手</string>
     <string name="connection_sheet_title">连接“%1$s”</string>
-    <string name="attended_option_title">请求电脑确认</string>
-    <string name="attended_option_body">电脑旁的人确认会话并选择权限，适合共享电脑。</string>
     <string name="unattended_option_title">无人值守 PIN</string>
     <string name="unattended_option_body">电脑已开启 6 位无人值守 PIN 时，可直接连接。</string>
     <string name="label_unattended_pin">无人值守 PIN</string>
     <string name="helper_unattended_pin">6 位数字</string>
     <string name="error_pin_length">请输入正好 6 位数字。</string>
-    <string name="connect_attended">请求确认</string>
     <string name="connect_unattended">使用 PIN 连接</string>
 
     <string name="guest_eyebrow">临时访问</string>
@@ -205,4 +202,29 @@
     <string name="session_error_pin_invalid">无人值守 PIN 必须正好 6 位数字。</string>
     <string name="session_error_missing_key">这台设备没有加密密钥，请在目标电脑上重新登录。</string>
     <string name="session_error_start_generic">无法启动远程会话。</string>
+    <string name="direct_option_title">直接控制</string>
+    <string name="direct_option_body">与电脑登录同一账号，连接时无需电脑端确认。</string>
+    <string name="connect_direct">立即连接</string>
+    <string name="update_title">应用更新</string>
+    <string name="update_current_version">当前版本 %1$s</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="update_latest">已是最新版本</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_downloading">正在下载更新…</string>
+    <string name="update_downloaded">更新已下载</string>
+    <string name="update_install">安装更新</string>
+    <string name="update_installing">正在打开安装器…</string>
+    <string name="update_permission">请允许 DeskPeer 安装更新。</string>
+    <string name="update_open_settings">打开安装权限设置</string>
+    <string name="update_error_dev">开发版不支持应用内更新。</string>
+    <string name="update_error_network">无法检查或下载更新。</string>
+    <string name="update_error_no_release">没有找到可用的 Android Release。</string>
+    <string name="update_error_checksum">更新包校验和不一致。</string>
+    <string name="update_error_signature">更新包签名与当前应用不一致。</string>
+    <string name="update_error_install">无法启动安装器。</string>
+    <string name="update_error_unknown">更新失败。</string>
+    <string name="update_progress_format">%1$d%%</string>
+    <string name="update_progress_accessibility">更新下载进度</string>
 </resources>

@@ -555,8 +555,11 @@ class SessionEngine(
     private fun buildRequestPayload(): SessionRequestPayload {
         val capabilities = InputMappings.keyboardCapabilities
         val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { !guest && pin.isNotBlank() }
-        if (normalizedPin.isNullOrBlank()) {
+        if (guest) {
             return SessionRequestPayload(Wire.MODE_ATTENDED, null, capabilities)
+        }
+        if (normalizedPin.isNullOrBlank()) {
+            return SessionRequestPayload(Wire.MODE_TRUSTED, null, capabilities)
         }
         if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
         val targetKey = target.publicKey?.takeIf { it.isNotBlank() }
