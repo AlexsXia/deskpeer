@@ -3,27 +3,145 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 func main() {
-	if err := prepare(runtime.GOOS, runtime.GOARCH); err != nil {
+	rawTargets := flag.String("targets", "native", "native, all architectures of the host OS, or comma-separated GOOS/GOARCH targets")
+	flag.Parse()
+	targets, err := buildTargets(runtime.GOOS, runtime.GOARCH, *rawTargets)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := prepareTargets(targets); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func prepare(goos, goarch string) error {
-	if goos == "windows" {
-		if err := run("go", "run", "./cmd/deskpeer-mediaprep"); err != nil {
-			return err
+type buildTarget struct {
+	goos   string
+	goarch string
+}
+
+func buildTargets(hostOS, hostArch, raw string) ([]buildTarget, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "native":
+		return []buildTarget{{goos: hostOS, goarch: hostArch}}, nil
+	case "all":
+		switch hostOS {
+		case "darwin":
+			return []buildTarget{{goos: "darwin", goarch: "arm64"}, {goos: "darwin", goarch: "amd64"}}, nil
+		case "windows":
+			return []buildTarget{{goos: "windows", goarch: "amd64"}, {goos: "windows", goarch: "arm64"}}, nil
+		default:
+			return []buildTarget{{goos: hostOS, goarch: hostArch}}, nil
 		}
 	}
-	return buildAgent(goos, goarch)
+	var targets []buildTarget
+	for _, value := range strings.Split(raw, ",") {
+		goos, goarch, ok := strings.Cut(strings.TrimSpace(value), "/")
+		if !ok || goos == "" || goarch == "" || strings.Contains(goarch, "/") {
+			return nil, fmt.Errorf("invalid build target %q", value)
+		}
+		targets = append(targets, buildTarget{goos: goos, goarch: goarch})
+	}
+	if len(targets) == 0 {
+		return nil, errors.New("no build targets")
+	}
+	return targets, nil
+}
+
+func prepareTargets(targets []buildTarget) error {
+	windowsMedia := false
+	for _, target := range targets {
+		if target.goos == "windows" && !windowsMedia {
+			if err := run("go", "run", "./cmd/deskpeer-mediaprep"); err != nil {
+				return err
+			}
+			windowsMedia = true
+		}
+		if err := buildAgent(target.goos, target.goarch); err != nil {
+			return err
+		}
+		if target.goos == "windows" && target.goarch == "arm64" {
+			if err := copyFFmpegRuntime("amd64", "arm64"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func copyFFmpegRuntime(sourceArch, targetArch string) error {
+	source := filepath.Join("resources", "windows-"+sourceArch, "ffmpeg")
+	target := filepath.Join("resources", "windows-"+targetArch, "ffmpeg")
+	if info, err := os.Stat(source); err != nil || !info.IsDir() {
+		return fmt.Errorf("Windows %s FFmpeg runtime is missing: %s", sourceArch, source)
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return fmt.Errorf("replace Windows %s FFmpeg runtime: %w", targetArch, err)
+	}
+	if err := copyDirectory(source, target); err != nil {
+		return err
+	}
+	notice := "This Windows ARM64 package uses the x64 FFmpeg runtime through Windows 11 x64 emulation. The DeskPeer Agent itself is native ARM64.\n"
+	if err := os.WriteFile(filepath.Join(target, "PLATFORM.txt"), []byte(notice), 0o644); err != nil {
+		return fmt.Errorf("write Windows ARM64 runtime notice: %w", err)
+	}
+	fmt.Println("Windows ARM64 FFmpeg runtime ready:", target)
+	return nil
+}
+
+func copyDirectory(source, target string) error {
+	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(source, path)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(target, relative)
+		if entry.IsDir() {
+			return os.MkdirAll(destination, 0o755)
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("unsupported file in FFmpeg runtime: %s", path)
+		}
+		return copyFile(path, destination, info.Mode().Perm())
+	})
+}
+
+func copyFile(source, target string, mode os.FileMode) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", source, err)
+	}
+	defer input.Close()
+	output, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", target, err)
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		_ = output.Close()
+		return fmt.Errorf("copy %s: %w", source, err)
+	}
+	if err := output.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", target, err)
+	}
+	return nil
 }
 
 func buildAgent(goos, goarch string) error {
@@ -65,18 +183,26 @@ func buildDarwinAgent(goarch string) error {
 	if err := os.MkdirAll(filepath.Dir(executable), 0o755); err != nil {
 		return fmt.Errorf("create Agent bundle: %w", err)
 	}
-	version, err := projectVersion()
+	config, err := projectBuildConfig()
 	if err != nil {
 		return err
 	}
 	command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", executable, "./cmd/deskpeer-agent")
 	command.Env = append(os.Environ(), "GOOS=darwin", "GOARCH="+goarch, "CGO_ENABLED=1")
+	if config.MacOS.MinimumSystemVersion != "" {
+		target := config.MacOS.MinimumSystemVersion
+		command.Env = append(command.Env,
+			"MACOSX_DEPLOYMENT_TARGET="+target,
+			"CGO_CFLAGS=-O2 -g -mmacosx-version-min="+target,
+			"CGO_LDFLAGS=-mmacosx-version-min="+target,
+		)
+	}
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
 		return fmt.Errorf("build DeskPeer Agent for darwin/%s: %w", goarch, err)
 	}
-	if err := writeAgentInfoPlist(filepath.Join(bundle, "Contents", "Info.plist"), version); err != nil {
+	if err := writeAgentInfoPlist(filepath.Join(bundle, "Contents", "Info.plist"), config.Version); err != nil {
 		return err
 	}
 	localized := filepath.Join(bundle, "Contents", "Resources", "zh-Hans.lproj")
@@ -103,20 +229,33 @@ func agentBundlePath(goarch string) string {
 }
 
 func projectVersion() (string, error) {
-	data, err := os.ReadFile("mygo.json")
+	config, err := projectBuildConfig()
 	if err != nil {
-		return "", fmt.Errorf("read mygo.json: %w", err)
-	}
-	var config struct {
-		Version string `json:"version"`
-	}
-	if err := json.Unmarshal(data, &config); err != nil {
-		return "", fmt.Errorf("decode mygo.json: %w", err)
-	}
-	if config.Version == "" {
-		return "0.0.0", nil
+		return "", err
 	}
 	return config.Version, nil
+}
+
+type buildConfig struct {
+	Version string `json:"version"`
+	MacOS   struct {
+		MinimumSystemVersion string `json:"minimumSystemVersion"`
+	} `json:"macos"`
+}
+
+func projectBuildConfig() (buildConfig, error) {
+	data, err := os.ReadFile("mygo.json")
+	if err != nil {
+		return buildConfig{}, fmt.Errorf("read mygo.json: %w", err)
+	}
+	var config buildConfig
+	if err := json.Unmarshal(data, &config); err != nil {
+		return buildConfig{}, fmt.Errorf("decode mygo.json: %w", err)
+	}
+	if config.Version == "" {
+		config.Version = "0.0.0"
+	}
+	return config, nil
 }
 
 func writeAgentInfoPlist(path, version string) error {

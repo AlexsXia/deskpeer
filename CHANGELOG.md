@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.15
+
+- Fix macOS reporting Screen Recording and Accessibility as denied after they were already enabled, and add a one-click repair that clears stale TCC entries before requesting permission again.
+- Send structured session error codes from the Agent and localize macOS screen/accessibility failures in the Android controller instead of showing raw English text.
+- Build both macOS arm64 and amd64 packages with a fixed self-signed certificate, publish their zip/update assets, and verify architecture plus macOS 13 minimum deployment in the release workflow.
+- Build native Windows ARM64 clients and Agents alongside amd64, with both installers and architecture-specific update manifests.
+- Prepare multi-architecture Agent resources automatically and accept Windows-style backslash paths inside the bundled FFmpeg ZIP.
+
 ## 0.0.14
 
 - Refresh the managed Agent's access token immediately before requesting ICE credentials, fixing Android-to-macOS sessions stalling when the long-lived signaling connection outlives the access token.

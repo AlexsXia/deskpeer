@@ -35,16 +35,34 @@ client:
 	$(MYGO) build -skip-installer
 
 mac-dev:
-	@identity="$$(security find-identity -v -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; \
-	if [ -z "$$identity" ]; then identity="$$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $$2; exit}')"; fi; \
-	if [ -z "$$identity" ]; then echo "No macOS code signing identity; TCC permissions would reset on every build." >&2; exit 1; fi; \
-	CGO_ENABLED=1 $(MYGO) build -skip-dmg -sign "$$identity"
+	@set -e; \
+	identity="$${MAC_SIGNING_IDENTITY:-}"; \
+	if [ -z "$$identity" ]; then identity="$$(security find-identity -p codesigning | awk -F'"' '/DeskPeer Self-Signed/{print $$2; exit}')"; fi; \
+	if [ -z "$$identity" ]; then identity="$$(security find-identity -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; fi; \
+	if [ -z "$$identity" ]; then echo "No macOS code signing identity; ad-hoc signing changes the TCC identity on every build." >&2; exit 1; fi; \
+	case "$$identity" in "-") echo "Ad-hoc signing is not allowed here." >&2; exit 1;; esac; \
+	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" $(MYGO) build -platform darwin/arm64,darwin/amd64 -skip-dmg -sign "$$identity"; \
+	for arch in arm64 amd64; do \
+		app="build/darwin-$$arch/DeskPeer.app"; \
+		if [ ! -d "$$app" ]; then echo "macOS $$arch app bundle was not produced." >&2; exit 1; fi; \
+		for bundle in "$$app" "$$app/Contents/Resources/DeskPeerAgent.app"; do \
+			codesign --verify --strict "$$bundle" >/dev/null; \
+			signature="$$(codesign -dv --verbose=4 "$$bundle" 2>&1)"; \
+			case "$$signature" in *"Authority="*) ;; *) echo "Refusing an unsigned macOS build: $$bundle" >&2; exit 1;; esac; \
+			requirement="$$(codesign -d -r- "$$bundle" 2>&1)"; \
+			case "$$requirement" in *cdhash*) echo "Refusing a macOS build whose TCC identity is CDHash-only: $$bundle" >&2; exit 1;; esac; \
+		done; \
+	done
 
 mac-dev-run:
-	@identity="$$(security find-identity -v -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; \
-	if [ -z "$$identity" ]; then identity="$$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development/{print $$2; exit}')"; fi; \
-	if [ -z "$$identity" ]; then echo "No macOS code signing identity; TCC permissions would reset on every reload." >&2; exit 1; fi; \
-	CGO_ENABLED=1 $(MYGO) dev -sign "$$identity"
+	@set -e; \
+	identity="$${MAC_SIGNING_IDENTITY:-}"; \
+	if [ -z "$$identity" ]; then identity="$$(security find-identity -p codesigning | awk -F'"' '/DeskPeer Self-Signed/{print $$2; exit}')"; fi; \
+	if [ -z "$$identity" ]; then identity="$$(security find-identity -p codesigning | awk -F'"' '/GoNavi Dev Signing/{print $$2; exit}')"; fi; \
+	if [ -z "$$identity" ]; then echo "No macOS code signing identity; ad-hoc signing changes the TCC identity on every reload." >&2; exit 1; fi; \
+	case "$$identity" in "-") echo "Ad-hoc signing is not allowed here." >&2; exit 1;; esac; \
+	go run ./cmd/deskpeer-buildprep; \
+	MACOSX_DEPLOYMENT_TARGET=13.0 CGO_ENABLED=1 CGO_CFLAGS="-O2 -g -mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" $(MYGO) dev -sign "$$identity"
 
 cross:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -o dist/deskpeer-agent-linux-amd64 ./cmd/deskpeer-agent

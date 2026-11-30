@@ -1,7 +1,10 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +28,117 @@ func TestAgentBundlePath(t *testing.T) {
 	want := filepath.Join("resources", "darwin-arm64", "DeskPeerAgent.app")
 	if got := agentBundlePath("arm64"); got != want {
 		t.Fatalf("agentBundlePath(%q) = %q, want %q", "arm64", got, want)
+	}
+}
+
+func TestWriteAgentInfoPlistUsesCurrentBundleMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Info.plist")
+	if err := writeAgentInfoPlist(path, "9.8.7"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plist := string(data)
+	for _, want := range []string{
+		"<string>top.syngnat.deskpeer.agent</string>",
+		"<key>CFBundleShortVersionString</key><string>9.8.7</string>",
+		"<key>CFBundleVersion</key><string>9.8.7</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Fatalf("Info.plist is missing %q:\n%s", want, plist)
+		}
+	}
+}
+
+func TestBuildTargets(t *testing.T) {
+	tests := []struct {
+		name     string
+		hostOS   string
+		hostArch string
+		raw      string
+		want     []buildTarget
+	}{
+		{
+			name:     "native",
+			hostOS:   "darwin",
+			hostArch: "arm64",
+			raw:      "native",
+			want:     []buildTarget{{goos: "darwin", goarch: "arm64"}},
+		},
+		{
+			name:     "all macOS",
+			hostOS:   "darwin",
+			hostArch: "arm64",
+			raw:      "all",
+			want: []buildTarget{
+				{goos: "darwin", goarch: "arm64"},
+				{goos: "darwin", goarch: "amd64"},
+			},
+		},
+		{
+			name:     "all Windows",
+			hostOS:   "windows",
+			hostArch: "amd64",
+			raw:      "all",
+			want: []buildTarget{
+				{goos: "windows", goarch: "amd64"},
+				{goos: "windows", goarch: "arm64"},
+			},
+		},
+		{
+			name:     "explicit",
+			hostOS:   "linux",
+			hostArch: "amd64",
+			raw:      "darwin/arm64, windows/arm64",
+			want: []buildTarget{
+				{goos: "darwin", goarch: "arm64"},
+				{goos: "windows", goarch: "arm64"},
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := buildTargets(test.hostOS, test.hostArch, test.raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("targets = %#v, want %#v", got, test.want)
+			}
+		})
+	}
+	if _, err := buildTargets("darwin", "arm64", "darwin"); err == nil {
+		t.Fatal("invalid target accepted")
+	}
+}
+
+func TestCopyFFmpegRuntime(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+	source := filepath.Join("resources", "windows-amd64", "ffmpeg")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "ffmpeg.exe"), []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFFmpegRuntime("amd64", "arm64"); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join("resources", "windows-arm64", "ffmpeg", "ffmpeg.exe")); err != nil || string(data) != "exe" {
+		t.Fatalf("copied runtime = %q, err=%v", data, err)
+	}
+	notice, err := os.ReadFile(filepath.Join("resources", "windows-arm64", "ffmpeg", "PLATFORM.txt"))
+	if err != nil || !strings.Contains(string(notice), "native ARM64") {
+		t.Fatalf("platform notice = %q, err=%v", notice, err)
 	}
 }

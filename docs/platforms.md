@@ -92,8 +92,8 @@ macOS 平台真实后端需要 CGO、Xcode Command Line Tools 和 macOS 13+：
 
 ```sh
 go run ./cmd/deskpeer-buildprep
-go tool mygo build -skip-dmg -sign "GoNavi Dev Signing"
-# 或自动选择本机可用的开发签名：
+go tool mygo build -skip-dmg -sign "DeskPeer Self-Signed"
+# 或让 Makefile 选择 DeskPeer Self-Signed / GoNavi Dev Signing：
 make mac-dev
 
 # 热重载同样必须固定签名，否则每次重建都会重新申请 TCC 权限：
@@ -114,7 +114,9 @@ brew install ffmpeg
 
 最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
-**开发签名很重要**：macOS TCC 把权限绑定到代码签名，ad-hoc 或每次重建都改变签名会让已授权项失效。`mygo dev` 在没有 Apple Development 证书时会回退到 ad-hoc，并明确警告“macOS asks again for its permissions ... after each build”。开发时固定使用同一个证书（例如 `GoNavi Dev Signing` 或本机 Apple Development）；正式分发必须使用 Developer ID 并完成 notarization。
+**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-run` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。
+
+需要注意：macOS 对未受 Apple 信任的自签名代码，TCC 仍可能把授权绑定到本次二进制的 CDHash。升级后系统设置里的开关可能看起来仍然打开，但实际检查会失败。这时在“本机 → macOS 权限”点一次“请求授权”，`doctor --repair --request` 会清理旧记录并重新申请。GitHub Actions 使用 Secret 中的固定自签名证书，保证签名证书本身不会每次变化。
 
 另外，Agent 启动时只做权限状态预检，不再实际抓屏；实际抓屏只发生在你点击“请求授权/重新检查”或开始远程会话时，避免启动和热重载时无意义地触发 TCC。
 
@@ -132,7 +134,7 @@ DeskPeer 的“本机”页有 **macOS 权限** 卡片，显示 Screen Recording
 ~/Library/Application Support/DeskPeer/permission-status.json
 ```
 
-修改权限后必须退出并重新打开 DeskPeer。若同一台 Mac 上同时出现 `DeskPeer` 和 `DeskPeer Agent`，以实际发起采集的进程为准：当前客户端托管的 Agent 由 DeskPeer 启动，通常授权 `DeskPeer` 即可；通过 LaunchAgent 独立启动时授权 `DeskPeer Agent`。两者都保持允许最稳妥。
+实际抓屏和输入注入都在 `DeskPeerAgent.app` 中完成，因此应授权 `DeskPeer Agent`，而不是只授权主界面 `DeskPeer`。修改权限后必须退出并重新打开 DeskPeer。若系统设置里某一项已经显示打开、但权限卡片仍显示“未授权”，在卡片中点击一次“请求授权”：它会先清理旧版本遗留的失效 TCC 记录，再由 Agent 重新申请权限。
 
 可独立运行诊断：
 
@@ -141,7 +143,7 @@ build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/Ma
   doctor --json --input --capture-file /tmp/deskpeer-capture.png
 ```
 
-诊断会输出权限、显示器数量、实际采集尺寸/是否黑屏、输入注入结果和 FFmpeg 编码器检测。`--request` 会请求权限；`--write-status` 可指定报告路径。
+诊断会输出 bundle ID、权限、显示器数量、实际采集尺寸/是否黑屏、输入注入结果和 FFmpeg 编码器检测。`--request` 会请求权限；`--repair` 会先清理当前 Agent bundle 的失效 TCC 记录；`--write-status` 可指定报告路径。
 
 ### 声音
 

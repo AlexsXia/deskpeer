@@ -2,11 +2,11 @@
   "name": "DeskPeer",
   "slug": "deskpeer",
   "identifier": "top.syngnat.deskpeer",
-  "version": "0.0.14",
+  "version": "0.0.15",
   "publisher": "Syngnat",
   "copyright": "© 2026 Syngnat",
   "main": "./cmd/deskpeer",
-  "buildCommand": "go run ./cmd/deskpeer-buildprep",
+  "buildCommand": "go run ./cmd/deskpeer-buildprep -targets all",
   "resourcesExclude": ["windows-amd64/.gitkeep"],
   "out": "build",
   "macos": {

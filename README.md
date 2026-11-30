@@ -4,7 +4,7 @@
 
 DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of a native Windows client, a native Android controller, a bundled managed Agent, and a self-hostable control plane. Screen data prefers a direct peer-to-peer connection and only falls back to a TURN relay when direct connectivity fails. The desktop UI uses Go + [MyGo](https://github.com/egoist/mygo), while the Android controller uses Jetpack Compose + WebRTC. Neither uses a WebView.
 
-> DeskPeer currently officially supports Windows x64 and provides an Android 8.0+ controller. macOS 13+ and Linux have build code and platform backends, but no official client installer has been released and physical-device acceptance has not been completed.
+> DeskPeer supports Windows x64/ARM64 and provides an Android 8.0+ controller. The release workflow also builds macOS 13+ arm64/amd64 packages with a fixed self-signed certificate; macOS and Linux still need the listed physical-device acceptance. Linux has no packaged client yet.
 
 ## Contents
 
@@ -26,9 +26,17 @@ DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of 
 
 ### Download and install
 
-The latest release is [DeskPeer 0.0.14](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.14). Windows, Android, and the optional self-hosted Server package are all published under the same `v0.0.14` release instead of separate platform-specific tags. Windows users only need one file:
+The latest release is [DeskPeer 0.0.15](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.15). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
 
-- [DeskPeer 0.0.14 Windows installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-setup-0.0.14-amd64.exe)
+- [DeskPeer 0.0.15 Windows x64 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
+- [DeskPeer 0.0.15 Windows ARM64 installer](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
+
+macOS 13+ packages use a fixed self-signed certificate and are not notarized:
+
+- [DeskPeer 0.0.15 macOS Apple silicon](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
+- [DeskPeer 0.0.15 macOS Intel](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
+
+If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer Agent under Screen Recording and Accessibility.
 
 The installer installs per user into `%LOCALAPPDATA%\Programs\DeskPeer` and does not require administrator privileges. If another location is selected during a new installation, the files are placed under a `DeskPeer` subdirectory of that location. Existing installations keep their current directory so they can be upgraded in place. The installation directory contains `Uninstall.exe`, and the Start menu also provides an “Uninstall DeskPeer” shortcut. The managed Agent and a pinned, SHA-256-verified FFmpeg LGPL-2.1-or-later runtime are included in the installer; they do not need to be downloaded, installed, or started separately.
 
@@ -38,10 +46,10 @@ The installer is not currently signed with Windows Authenticode. After downloadi
 
 The Android client is a controller only: it controls a computer running the DeskPeer Agent and does not support being controlled. The current version requires Android 8.0 or newer.
 
-Android 0.0.14 has been released under the same `v0.0.14` release as Windows:
+Android 0.0.15 has been released under the same `v0.0.15` release as the desktop packages:
 
-- [Android arm64-v8a APK (recommended, 27.43 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-android-0.0.14-arm64-v8a.apk)
-- [Android universal APK (emulators and older devices, 61.64 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-android-0.0.14-universal.apk)
+- [Android arm64-v8a APK (recommended)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
+- [Android universal APK (emulators and older devices)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
 
 The arm64 build omits x86, x86_64, and 32-bit ARM WebRTC libraries. The in-app updater selects it automatically on arm64 phones and falls back to the universal APK when needed. The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
@@ -92,7 +100,7 @@ The app checks for updates approximately 10 seconds after startup and then once 
 
 **“Share this device” stays on “Preparing”**
 
-Confirm that you are using `0.0.14` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
+Confirm that you are using `0.0.15` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
 
 **The remote code is invalid**
 
@@ -108,7 +116,7 @@ If Windows shows a firewall or security prompt on first run, allow DeskPeer to a
 
 **Can I use macOS / Linux directly?**
 
-There is no official installer yet. You can build from source using the [platform documentation](docs/platforms.md), but you must complete system permissions, capture, input, audio, and physical-device acceptance yourself.
+The release workflow builds signed but not notarized macOS arm64/amd64 packages. If Gatekeeper blocks the first launch, use System Settings > Privacy & Security > Open Anyway, then grant DeskPeer Agent Screen Recording and Accessibility. Linux still requires building from source with the [platform documentation](docs/platforms.md).
 
 ## Self-hosted control plane
 
@@ -160,7 +168,7 @@ go run ./cmd/deskpeer-mediaprep
 go tool mygo dev
 ```
 
-`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.14-dev`. Official packaged builds do not include that suffix.
+`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.15-dev`. Official packaged builds do not include that suffix.
 
 Android controller:
 
@@ -282,12 +290,12 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 
 ## Project status
 
-- The `0.0.14` Windows installer is 11.88 MiB, and the full update package is 15.54 MiB. The bundled minimal FFmpeg runtime is 6.27 MiB across 15 files and includes `gdigrab`, `h264_mf`, H.264 decoding, and the Y4M pipeline.
+- The `0.0.15` release workflow builds Windows x64/ARM64 installers and macOS 13+ arm64/amd64 packages. The bundled Windows minimal FFmpeg runtime includes `gdigrab`, `h264_mf`, H.264 decoding, and the Y4M pipeline; Windows ARM64 uses that x64 runtime through Windows 11 emulation.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
 - Since 0.0.7, the Windows primary screen path uses H.264 RTP + Media Foundation hardware encoding, up to 60 fps over P2P, with automatic JPEG fallback when FFmpeg fails. The local encode/decode loop has passed, but two-machine 1080p60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. VP9 text mode, Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
 - The installer is not yet signed with Windows Authenticode. Capture of the lock screen, sign-in screen, and UAC secure desktop is not yet supported.
-- The Android 0.0.14 controller has completed the Compose UI, account/remote-code, PIN, H.264/JPEG display, and input paths. The arm64 APK is 27.43 MiB and the universal APK is 61.64 MiB. The Pixel 7 API 36 emulator has passed UI, crash-regression, unit-test, lint, screenshot, and real P2P WebRTC session acceptance (60 fps, 1920×1080, all DataChannels OPEN, mouse move/down/up injection successful). Physical-phone 1080p60 temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
+- The Android 0.0.15 controller has completed the Compose UI, account/remote-code, PIN, H.264/JPEG display, localized macOS permission errors, and input paths. The Pixel 7 API 36 emulator has passed UI, crash-regression, unit-test, lint, screenshot, and real P2P WebRTC session acceptance; physical-phone 1080p60 temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
 - See [Current implementation and acceptance](docs/implementation-status.md) for detailed acceptance records. It is not a user installation guide.
 
 ## Documentation

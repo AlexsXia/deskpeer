@@ -172,7 +172,7 @@ func extractFFmpeg(archivePath, destination string) error {
 	hasRoot := archiveHas(archive.File, "bin/ffmpeg.exe")
 	if !hasRoot {
 		for _, entry := range archive.File {
-			name := filepath.ToSlash(entry.Name)
+			name := slashZipPath(entry.Name)
 			if strings.HasSuffix(name, "/bin/ffmpeg.exe") {
 				prefix = strings.TrimSuffix(name, "bin/ffmpeg.exe")
 				break
@@ -188,7 +188,7 @@ func extractFFmpeg(archivePath, destination string) error {
 		if entry.FileInfo().IsDir() {
 			continue
 		}
-		name := filepath.ToSlash(entry.Name)
+		name := slashZipPath(entry.Name)
 		if strings.Contains(name, "..") {
 			continue
 		}
@@ -226,11 +226,15 @@ func extractFFmpeg(archivePath, destination string) error {
 
 func archiveHas(entries []*zip.File, name string) bool {
 	for _, entry := range entries {
-		if filepath.ToSlash(entry.Name) == name {
+		if slashZipPath(entry.Name) == name {
 			return true
 		}
 	}
 	return false
+}
+
+func slashZipPath(name string) string {
+	return strings.ReplaceAll(filepath.ToSlash(name), `\`, "/")
 }
 
 func copyZipEntry(entry *zip.File, destination string, mode os.FileMode) error {

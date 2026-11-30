@@ -4,7 +4,7 @@
 
 DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows 原生客户端、Android 原生控制端、随包运行的托管 Agent 和可自行部署的控制面组成；屏幕数据优先两端直连，直连失败时才通过 TURN 中继。桌面 UI 使用 Go + [MyGo](https://github.com/egoist/mygo)，Android 控制端使用 Jetpack Compose + WebRTC，均不依赖 WebView。
 
-> 当前正式支持 Windows x64，并提供 Android 8.0+ 的手机控制端。macOS 13+ 和 Linux 已有构建代码与平台后端，但尚未发布正式客户端安装包，也未完成真机验收。
+> 支持 Windows x64/ARM64，并提供 Android 8.0+ 手机控制端。发布流水线也会构建 macOS 13+ arm64/amd64 自签名安装包；macOS 和 Linux 仍需完成文档列出的真机验收，Linux 暂未提供打包客户端。
 
 ## 目录
 
@@ -26,9 +26,17 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.14](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.14)。Windows、Android 和可选的自托管 Server 包都在同一个 `v0.0.14` Release 中，不再拆成平台专用标签。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.15](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.15)。Windows、macOS、Android 和可选的自托管 Server 包使用同一套 Release 标签，不再拆成平台专用标签。Windows 请按处理器架构选择一个安装器：
 
-- [DeskPeer 0.0.14 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-setup-0.0.14-amd64.exe)
+- [DeskPeer 0.0.15 Windows x64 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-amd64.exe)
+- [DeskPeer 0.0.15 Windows ARM64 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-setup-0.0.15-arm64.exe)
+
+macOS 13+ 包使用固定自签名证书，尚未 notarize：
+
+- [DeskPeer 0.0.15 macOS Apple 芯片版](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
+- [DeskPeer 0.0.15 macOS Intel 版](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
+
+macOS 首次启动若被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer Agent 授予屏幕录制和辅助功能。
 
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
@@ -38,10 +46,10 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的电脑，不支持手机被控。当前版本要求 Android 8.0 或更新版本。
 
-Android 0.0.14 已发布（与 Windows 共用同一个 `v0.0.14` Release）：
+Android 0.0.15 已发布（与桌面端共用同一个 `v0.0.15` Release）：
 
-- [Android arm64-v8a APK（推荐，27.43 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-android-0.0.14-arm64-v8a.apk)
-- [Android universal APK（模拟器和旧设备，61.64 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.14/deskpeer-android-0.0.14-universal.apk)
+- [Android arm64-v8a APK（推荐）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-arm64-v8a.apk)
+- [Android universal APK（模拟器和旧设备）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-android-0.0.15-universal.apk)
 
 arm64 包不再包含 x86、x86_64 和 32 位 ARM WebRTC 库。应用内更新会在 arm64 手机上自动选择小包，缺少对应资产时回退 universal。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
 
@@ -91,7 +99,7 @@ APK 使用项目自签名证书，系统会要求允许“安装未知应用”�
 ### 常见问题
 
 **“分享本机”一直显示正在准备**
-确认使用 `0.0.14` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+确认使用 `0.0.15` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
 
 **远控码无效**
 远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
@@ -103,7 +111,7 @@ APK 使用项目自签名证书，系统会要求允许“安装未知应用”�
 Windows 首次运行时如果出现防火墙或系统安全提示，请允许 DeskPeer 访问本地网络；锁屏、UAC 安全桌面和登录界面目前仍不在支持范围内。
 
 **macOS / Linux 能直接用吗**
-目前没有正式安装包。可以按 [平台文档](docs/platforms.md) 从源码构建，但需要自行完成系统权限、采集、输入、音频和真机验收。
+发布流水线会构建 macOS arm64/amd64 包，使用自签名证书、尚未 notarize。若首次启动被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer Agent 授予屏幕录制和辅助功能。Linux 仍需按 [平台文档](docs/platforms.md) 从源码构建。
 
 ## 自托管控制面
 
@@ -156,7 +164,7 @@ go run ./cmd/deskpeer-mediaprep
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.14-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.15-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
 
 Android 控制端：
@@ -278,12 +286,12 @@ cd android
 
 ## 项目状态
 
-- `0.0.14` 的 Windows 安装器为 11.88 MiB，完整更新包为 15.54 MiB；内置最小 FFmpeg 运行时 6.27 MiB（15 个文件），包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道。
+- `0.0.15` 的发布流水线会构建 Windows x64/ARM64 安装器和 macOS 13+ arm64/amd64 包；Windows 内置最小 FFmpeg 运行时包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道，ARM64 通过 Windows 11 x64 模拟使用该运行时。
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
-- Android 0.0.14 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。arm64 包为 27.43 MiB，universal 包为 61.64 MiB。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
+- Android 0.0.15 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示、macOS 权限错误中文化和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档

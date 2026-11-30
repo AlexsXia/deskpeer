@@ -44,6 +44,10 @@ jobs:
         run: CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./cmd/deskpeer-agent
       - name: darwin arm64 agent
         run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/deskpeer-agent
+      - name: windows amd64 agent
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./cmd/deskpeer-agent
+      - name: windows arm64 agent
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build ./cmd/deskpeer-agent
       - name: linux server
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/deskpeer-server
       - name: linux service stub

@@ -72,3 +72,45 @@ func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 		t.Fatalf("ffplay.exe should not be bundled: %v", err)
 	}
 }
+
+func TestExtractFFmpegAcceptsWindowsZipPaths(t *testing.T) {
+	dir := t.TempDir()
+	archivePath := filepath.Join(dir, "ffmpeg.zip")
+	archive, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(archive)
+	for name, content := range map[string]string{
+		`bin\ffmpeg.exe`:            "ffmpeg",
+		`bin\avcodec-62.dll`:        "codec",
+		`LICENSE.txt`:               "LGPL",
+		`libwinpthread-COPYING.txt`: "license",
+	} {
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "runtime")
+	if err := os.Mkdir(destination, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractFFmpeg(archivePath, destination); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt"} {
+		if _, err := os.Stat(filepath.Join(destination, name)); err != nil {
+			t.Errorf("%s was not extracted: %v", name, err)
+		}
+	}
+}

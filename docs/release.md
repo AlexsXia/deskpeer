@@ -1,8 +1,8 @@
 # 发布与在线更新
 
-DeskPeer 的 Windows 客户端、Android 控制端和可选的自托管 Server 包共用一条版本线，并发布到同一个 GitHub Release。
+DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的自托管 Server 包共用一条版本线，并发布到同一个 GitHub Release。
 
-一个版本只对应一个标签，例如 `v0.0.11`。不要创建 `android-v*` 或 `server-v*` 标签，也不要为单个平台另建 Release。这样 Windows、Android 和 Server 的版本号、下载入口、校验清单和发布说明始终一致。
+一个版本只对应一个标签，例如 `v0.0.11`。不要创建 `android-v*` 或 `server-v*` 标签，也不要为单个平台另建 Release。这样 Windows、macOS、Android 和 Server 的版本号、下载入口、校验清单和发布说明始终一致。
 
 ## 发布物边界
 
@@ -11,15 +11,27 @@ DeskPeer 的 Windows 客户端、Android 控制端和可选的自托管 Server �
 | 资产 | 用途 |
 | --- | --- |
 | `deskpeer-setup-<version>-amd64.exe` | Windows 安装器，普通 Windows 用户只需要这个文件 |
+| `deskpeer-setup-<version>-arm64.exe` | Windows ARM64 安装器，原生 ARM64 主程序与 Agent |
 | `deskpeer-<version>-windows-amd64.tar.gz` | Windows 完整签名更新归档，由客户端自动下载 |
+| `deskpeer-<version>-windows-arm64.tar.gz` | Windows ARM64 完整签名更新归档，由客户端自动下载 |
 | `update-windows-amd64.json` | Windows 在线更新清单，由客户端自动读取 |
+| `update-windows-arm64.json` | Windows ARM64 在线更新清单，由客户端自动读取 |
+| `deskpeer-<version>-macos-arm64.zip` | macOS 13+ Apple silicon 客户端 |
+| `deskpeer-<version>-macos-amd64.zip` | macOS 13+ Intel 客户端 |
+| `deskpeer-<version>-darwin-arm64.tar.gz` | macOS arm64 完整签名更新归档 |
+| `deskpeer-<version>-darwin-amd64.tar.gz` | macOS amd64 完整签名更新归档 |
+| `update-darwin-arm64.json` | macOS arm64 在线更新清单 |
+| `update-darwin-amd64.json` | macOS amd64 在线更新清单 |
 | `install.ps1` | Windows 脚本安装备用入口 |
+| `install.sh` | macOS 更新脚本 |
 | `deskpeer-android-<version>-arm64-v8a.apk` | 64 位 ARM Android 推荐包，实体手机优先使用 |
 | `deskpeer-android-<version>-universal.apk` | Android 通用兼容包，供模拟器、32 位 ARM 和旧设备使用 |
 | `deskpeer-server-<version>-linux-amd64.zip` | 可选的自托管控制面包，普通客户端用户不需要下载 |
 | `SHA256SUMS` | 同一个 Release 内所有上传资产的统一 SHA-256 清单 |
 
-macOS 构建目前只作为 Actions artifact 产出，**不写入 GitHub Release**：发布工作流会构建并做签名校验，但还需要内置并签名 FFmpeg 运行时、使用 Developer ID 并完成 notarization 后，才能作为正式 macOS 安装包发布。
+macOS 包使用 GitHub Secret 中的固定自签名证书，不使用 Apple Developer 认证，也暂未 notarize。下载后首次启动可能需要到“系统设置 → 隐私与安全性”选择“仍要打开”。macOS 对未受 Apple 信任的自签名代码可能把 TCC 权限绑定到 CDHash；升级后若权限仍显示已开启但无法采集，在本机权限卡点击一次“请求授权”即可清理旧记录并重新授权。
+
+Windows ARM64 主程序和 Agent 是原生 AArch64；当前随包的 FFmpeg 仍是 x64 minimal runtime，在 Windows 11 ARM64 上通过 x64 模拟运行。如果模拟或 FFmpeg 启动失败，会自动使用 JPEG 兼容通道显示画面。
 
 自动更新文件继续放在当前仓库的 Release 中，不迁移到独立更新仓库或 R2。`mygo.json` 将 `updates.deltas` 设为 `0`，后续版本不生成 delta，旧客户端直接下载完整签名归档。
 
@@ -35,11 +47,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 
 每次发布前同时更新以下位置：
 
-1. `mygo.json` 的 `version`，例如从 `0.0.13` 改为 `0.0.14`。
+1. `mygo.json` 的 `version`，例如从 `0.0.14` 改为 `0.0.15`。
 2. `android/app/build.gradle.kts` 的 `versionName`，必须与 `mygo.json` 完全相同。
-3. Android 的 `versionCode`，必须严格递增。当前 `0.0.14` 对应 `14`；不要为了对齐版本号而降低 versionCode。
+3. Android 的 `versionCode`，必须严格递增。当前 `0.0.15` 对应 `15`；不要为了对齐版本号而降低 versionCode。
 4. `internal/server/server.go` 的 `Version`，健康检查和 `deskpeer-server version` 必须与统一版本一致。
-5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.14`；该段会显示在 DeskPeer 右侧更新抽屉。
+5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.15`；该段会显示在 DeskPeer 右侧更新抽屉。
 6. `README.md`、`README.zh-CN.md`、Android 文档和发布说明里的下载链接、APK 名称与 SHA-256。
 
 平台不各自维护版本线。Android 不再使用 `0.1.x`，Server 不再使用独立的 `server-v*` 版本标签。
@@ -51,10 +63,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 流水线按顺序完成：
 
 1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，确认目标 Release 尚不存在或仍是 draft，并把 `v<version>` 标签固定到本次构建 SHA，避免并发提交导致源码与资产不一致。
-2. 在 `windows-latest` 上运行测试和 `go tool mygo build -platform windows/amd64 -upload`，生成 Windows 安装器、更新归档、更新清单和 `install.ps1`。
+2. 在 `windows-latest` 上运行测试，先准备 Windows amd64/arm64 Agent 资源，再用 `go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command -upload` 生成两套 Windows 安装器、更新归档、更新清单和 `install.ps1`。
 3. 在 Ubuntu runner 上生成 Linux amd64 Server ZIP。
-4. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，同时构建 `arm64-v8a` 与 universal 两个签名 APK，并用 `apksigner`、`aapt2` 校验 ABI 和版本。
-5. 下载同一个 draft Release 的全部资产，重新生成统一 `SHA256SUMS`，补全下载入口，最后发布为 latest。
+4. 在 `macos-latest` 上导入固定自签名证书，构建并签名 macOS arm64/amd64 `.app`，校验架构、macOS 13 最低版本和 designated requirement，然后上传 zip、更新归档和更新清单。
+5. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，同时构建 `arm64-v8a` 与 universal 两个签名 APK，并用 `apksigner`、`aapt2` 校验 ABI 和版本。
+6. 下载同一个 draft Release 的全部资产，重新生成统一 `SHA256SUMS`，补全下载入口，最后发布为 latest。
 
 ### GitHub Actions Secrets
 
@@ -67,6 +80,8 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 | `ANDROID_KEYSTORE_PASSWORD` | Android keystore 密码 |
 | `ANDROID_KEY_ALIAS` | Android Release key alias |
 | `ANDROID_KEY_PASSWORD` | Android Release key 密码 |
+| `MACOS_CERTIFICATE_BASE64` | macOS 固定自签名代码签名证书 P12 的 Base64 内容 |
+| `MACOS_CERTIFICATE_PASSWORD` | 上述 P12 的密码 |
 
 `MYGO_UPDATER_PRIVATE_KEY` 已配置在仓库中。Android 四个 Secret 只需从持有现有 Release keystore 的机器上传一次；上传后，Mac 和 Windows 都可以触发发布。
 
@@ -105,6 +120,6 @@ Android 不允许普通应用静默覆盖自身。首次安装更新时需要在
 - 已发布最新版时显示 up to date。
 - 发布一个补丁版本后，旧版能显示 release notes、下载并安装。
 - 签名错误或文件被篡改时必须拒绝安装。
-- `gh release view v<version> --json assets` 中，Windows 安装器、Android APK 和 Server ZIP 位于同一个 Release；不再出现 `android-v*` 或 `server-v*` Release。
-- 统一 `SHA256SUMS` 同时包含 Windows、Android 和 Server 资产，且每一行都能与远端文件摘要一致。
+- `gh release view v<version> --json assets` 中，Windows amd64/ARM64、macOS arm64/amd64、Android APK 和 Server ZIP 位于同一个 Release；不再出现 `android-v*` 或 `server-v*` Release。
+- 统一 `SHA256SUMS` 同时包含 Windows、macOS、Android 和 Server 资产，且每一行都能与远端文件摘要一致。
 - 新构建的 Windows 安装器应约为 12–15 MiB；若回到约 60 MiB，检查 `resources/windows-amd64/ffmpeg` 是否被完整 FFmpeg 覆盖，并确认 `ffmpeg -encoders` 仍包含 `h264_mf` 和 `wrapped_avframe`。

@@ -538,7 +538,7 @@ ONIE 实测资源：
 
 - `mygo.json` 的 `buildCommand` 先运行 `cmd/deskpeer-mediaprep` 准备 `resources/windows-amd64/ffmpeg/`，再把 `deskpeer-agent.exe` 构建到 Windows 平台资源目录；安装器随客户端一起分发托管 Agent 和最小 FFmpeg LGPL 运行时。
 - Windows：Authenticode 签名；无证书时只出未签名开发包。
-- macOS：Developer ID 签名 + notarization；当前没有 Mac 环境，发布门槛后置。
+- macOS：固定自签名证书，暂不 notarize；本机权限卡提供 TCC 失效记录修复。
 - Linux：`.deb` / `.rpm` / tarball；首版不做自动更新。
 - 自动更新使用 MyGo 的签名更新引擎；客户端以 DeskPeer 原生右侧抽屉展示 release notes、下载状态和重启操作，更新包必须签名，禁止明文 HTTP。
 
