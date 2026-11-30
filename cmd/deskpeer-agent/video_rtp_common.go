@@ -13,18 +13,31 @@ import (
 	"sync/atomic"
 	"time"
 
-	"syngnat.top/deskpeer/internal/h264stream"
 	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
-const h264FirstFrameTimeout = 8 * time.Second
+var errVideoReconfigure = errors.New("video reconfigure requested")
 
-func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
-	if s.videoTrack == nil || s.ffmpegPath == "" {
-		return errors.New("H264 RTP is not configured")
+func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
+	if codec == protocol.VideoCodecAV1 {
+		return 15 * time.Second
 	}
-	if s.videoPacketizer == nil {
-		s.videoPacketizer = h264stream.NewPacketizer(60)
+	return 10 * time.Second
+}
+
+func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCodec) error {
+	track := s.videoTracks[codec]
+	encoder := s.agent.videoEncoder(codec)
+	if track == nil {
+		return fmt.Errorf("%s RTP track is not configured", codec)
+	}
+	if s.ffmpegPath == "" {
+		return errors.New("ffmpeg is not configured")
+	}
+	if encoder == "" {
+		return fmt.Errorf("%s encoder is unavailable", codec)
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -33,25 +46,19 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		select {
 		case <-s.videoFallback:
 			return errVideoFallbackRequested
+		case <-s.videoChanged:
+			return errVideoReconfigure
 		default:
-		}
-		for {
-			select {
-			case <-s.videoChanged:
-				continue
-			default:
-			}
-			break
 		}
 		monitor, ok := s.currentMonitor()
 		if !ok {
-			return errors.New("no monitor is available for H264 capture")
+			return errors.New("no monitor is available for RTP capture")
 		}
 		settings := s.currentVideoSettings()
 		relay := s.relayTransport.Load()
 		fileActive := s.fileTransferActive()
-		width, height := videoFrameSize(settings, relay)
-		fps := effectiveH264FPS(settings.FPS, width, height, relay)
+		width, height := videoFrameSizeForCodec(settings, relay, codec)
+		fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay)
 		if fileActive {
 			fps = min(fps, 15)
 		}
@@ -59,10 +66,22 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		if scale <= 0 {
 			scale = 100
 		}
-		s.videoPacketizer.SetFPS(fps)
+		packetizer := s.videoPacketizers[codec]
+		if packetizer == nil {
+			var err error
+			packetizer, err = videostream.NewPacketizer(codec, fps)
+			if err != nil {
+				return err
+			}
+			if s.videoPacketizers != nil {
+				s.videoPacketizers[codec] = packetizer
+			}
+		} else {
+			packetizer.SetFPS(fps)
+		}
 		s.sendVideoPolicy()
 
-		args := h264CaptureArgs(monitor, width, height, fps, relay, fileActive, scale)
+		args := videoCaptureArgs(codec, encoder, monitor, width, height, fps, relay, fileActive, scale)
 		procCtx, cancel := context.WithCancel(ctx)
 		cmd := exec.CommandContext(procCtx, s.ffmpegPath, args...)
 		mediaexec.ConfigureProcess(cmd)
@@ -75,13 +94,13 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		cmd.Stderr = stderr
 		if err := cmd.Start(); err != nil {
 			cancel()
-			return fmt.Errorf("start H264 encoder: %w", err)
+			return fmt.Errorf("start %s encoder: %w", codec, err)
 		}
-		s.agent.log.Info("H264 encoder started", "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive)
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive)
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool
-		firstFrameTimer := time.AfterFunc(h264FirstFrameTimeout, func() {
+		firstFrameTimer := time.AfterFunc(videoFirstFrameTimeout(codec), func() {
 			if !firstFrameSeen.Load() {
 				firstFrameTimedOut.Store(true)
 				cancel()
@@ -92,9 +111,13 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		readerDone := make(chan struct{})
 		go func() {
 			defer close(readerDone)
-			reader := h264stream.NewAccessUnitReader(stdout)
+			reader, err := videostream.NewIVFFrameReader(stdout, codec)
+			if err != nil {
+				done <- err
+				return
+			}
 			for {
-				accessUnit, err := reader.ReadAccessUnit()
+				frame, err := reader.ReadFrame()
 				if err != nil {
 					if errors.Is(err, io.EOF) {
 						done <- nil
@@ -106,8 +129,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()
 				}
-				for _, packet := range s.videoPacketizer.Packetize(accessUnit) {
-					if err := s.videoTrack.WriteRTP(packet); err != nil {
+				for _, packet := range packetizer.Packetize(frame) {
+					if err := track.WriteRTP(packet); err != nil {
 						done <- err
 						return
 					}
@@ -125,11 +148,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 		case <-s.videoChanged:
 			firstFrameTimer.Stop()
 			cancel()
-			// The old reader shares the packetizer with the next encoder.
-			// Let it leave before changing the frame rate or restarting.
 			<-readerDone
 			_ = cmd.Wait()
-			continue
+			return errVideoReconfigure
 		case <-s.videoFallback:
 			firstFrameTimer.Stop()
 			cancel()
@@ -142,7 +163,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 			<-readerDone
 			waitErr := cmd.Wait()
 			if firstFrameTimedOut.Load() {
-				return fmt.Errorf("H264 encoder produced no frames within %s; %s", h264FirstFrameTimeout, stderr.String())
+				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderr.String())
 			}
 			if ctx.Err() != nil {
 				return nil
@@ -151,9 +172,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context) error {
 				err = waitErr
 			}
 			if err != nil {
-				return fmt.Errorf("H264 encoder stopped: %w; %s", err, stderr.String())
+				return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderr.String())
 			}
-			return errors.New("H264 encoder exited without an error")
+			return fmt.Errorf("%s encoder exited without an error", codec)
 		}
 	}
 }

@@ -264,7 +264,7 @@ func (a *app) applyUpdatePreview() bool {
 	if mode == "" {
 		return false
 	}
-	const notes = "- 安装包缩小到 12.6 MB，下载和更新更快。\n- H.264 连接更稳，改善丢包恢复和控制端解码。\n- 文件剪贴板支持双向复制粘贴与传输回执。"
+	const notes = "- 安装包保持精简，下载和更新更快。\n- VP9/VP8 连接更稳，改善丢包恢复和控制端解码。\n- 文件剪贴板支持双向复制粘贴与传输回执。"
 	release := &mygo.Update{Version: "0.0.9", Notes: notes}
 	a.update(func() {
 		a.updates.release = release

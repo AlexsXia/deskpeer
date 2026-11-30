@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -48,6 +51,7 @@ import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionQuality
+import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
@@ -207,8 +211,11 @@ fun MonitorSheet(
 @Composable
 fun QualitySheet(
     quality: SessionQuality,
+    availableCodecs: List<VideoCodec>,
+    codecEnabled: Boolean,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
+    onCodec: (VideoCodec) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -219,7 +226,12 @@ fun QualitySheet(
         contentColor = Ink,
         dragHandle = { SheetHandle() },
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp),
+        ) {
             SheetTitle(Icons.Outlined.Tune, stringResource(R.string.quality_title))
             Spacer(Modifier.height(16.dp))
             SectionLabel(stringResource(R.string.quality_fps))
@@ -241,6 +253,34 @@ fun QualitySheet(
                 SheetChip(stringResource(R.string.quality_native), quality.resolution == ResolutionPreset.NATIVE) {
                     onResolution(ResolutionPreset.NATIVE)
                 }
+            }
+            Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.quality_codec))
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SheetChip(
+                    stringResource(R.string.quality_codec_auto),
+                    quality.codec == VideoCodec.AUTO,
+                    enabled = codecEnabled,
+                ) { onCodec(VideoCodec.AUTO) }
+                SheetChip(
+                    stringResource(R.string.quality_codec_vp9),
+                    quality.codec == VideoCodec.VP9,
+                    enabled = codecEnabled && VideoCodec.VP9 in availableCodecs,
+                ) { onCodec(VideoCodec.VP9) }
+                SheetChip(
+                    stringResource(R.string.quality_codec_vp8),
+                    quality.codec == VideoCodec.VP8,
+                    enabled = codecEnabled && VideoCodec.VP8 in availableCodecs,
+                ) { onCodec(VideoCodec.VP8) }
+                SheetChip(
+                    stringResource(R.string.quality_codec_av1),
+                    quality.codec == VideoCodec.AV1,
+                    enabled = codecEnabled && VideoCodec.AV1 in availableCodecs,
+                ) { onCodec(VideoCodec.AV1) }
             }
             Spacer(Modifier.height(18.dp))
             Text(stringResource(R.string.quality_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
@@ -268,13 +308,15 @@ private fun SheetTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
 }
 
 @Composable
-private fun SheetChip(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(if (selected) MossSoft else PaperSunken)
             .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 9.dp),
     ) {
         Text(text, color = if (selected) Moss else InkSecondary, style = MaterialTheme.typography.labelLarge)

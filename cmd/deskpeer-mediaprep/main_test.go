@@ -38,6 +38,7 @@ func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 		"ffmpeg-build/bin/ffplay.exe":            "unused",
 		"ffmpeg-build/LICENSE.txt":               "LGPL",
 		"ffmpeg-build/FFMPEG-LICENSE.md":         "license",
+		"ffmpeg-build/LIBVPX-LICENSE.txt":        "BSD",
 		"ffmpeg-build/libwinpthread-COPYING.txt": "license",
 		"ffmpeg-build/BUILD.txt":                 "build",
 	}
@@ -63,7 +64,7 @@ func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 	if err := extractFFmpeg(archivePath, destination); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt", "FFMPEG-LICENSE.md", "libwinpthread-COPYING.txt", "BUILD.txt"} {
+	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt", "FFMPEG-LICENSE.md", "LIBVPX-LICENSE.txt", "libwinpthread-COPYING.txt", "BUILD.txt"} {
 		if _, err := os.Stat(filepath.Join(destination, name)); err != nil {
 			t.Errorf("%s was not extracted: %v", name, err)
 		}
@@ -85,6 +86,7 @@ func TestExtractFFmpegAcceptsWindowsZipPaths(t *testing.T) {
 		`bin\ffmpeg.exe`:            "ffmpeg",
 		`bin\avcodec-62.dll`:        "codec",
 		`LICENSE.txt`:               "LGPL",
+		`LIBVPX-LICENSE.txt`:        "BSD",
 		`libwinpthread-COPYING.txt`: "license",
 	} {
 		entry, err := writer.Create(name)

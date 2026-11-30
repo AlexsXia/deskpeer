@@ -120,7 +120,7 @@
     <string name="session_waiting_title">Waiting for approval</string>
     <string name="session_waiting_body">Confirm the request on the PC. This screen will connect automatically.</string>
     <string name="session_negotiating_title">Building the media path</string>
-    <string name="session_negotiating_body">Exchanging ICE candidates and starting H.264 video.</string>
+    <string name="session_negotiating_body">Exchanging ICE candidates and starting video.</string>
     <string name="session_error_title">Session could not start</string>
     <string name="session_ended_title">Session ended</string>
     <string name="session_return">Back to devices</string>
@@ -139,12 +139,12 @@
     <string name="session_tool_quality">Quality</string>
     <string name="session_tool_disconnect">End</string>
     <string name="session_video_fallback">JPEG compatibility mode</string>
-    <string name="session_h264">H.264 RTP</string>
-    <string name="session_h264_stalled">H.264 produced no frame; switching to compatibility mode.</string>
+    <string name="session_codec_stalled">%1$s produced no frame; switching to %2$s.</string>
     <string name="session_stat_format">%1$d fps · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d fps</string>
     <string name="session_path_format">%1$s · %2$d ms</string>
     <string name="session_no_video_hint">Waiting for the first video frame…</string>
+    <string name="session_jpeg_waiting_hint">Waiting for the compatibility video frame…</string>
     <string name="session_control_hidden">Controls hidden</string>
     <string name="error_mouse_permission">The PC did not grant mouse control.</string>
     <string name="error_keyboard_permission">The PC did not grant keyboard control.</string>
@@ -166,12 +166,17 @@
     <string name="quality_title">Video quality</string>
     <string name="quality_fps">Frame rate</string>
     <string name="quality_resolution">Resolution</string>
+    <string name="quality_codec">Encoding format</string>
+    <string name="quality_codec_auto">Auto (VP9/VP8)</string>
+    <string name="quality_codec_vp9">VP9</string>
+    <string name="quality_codec_vp8">VP8</string>
+    <string name="quality_codec_av1">AV1 (experimental)</string>
     <string name="quality_30">30 fps</string>
     <string name="quality_60">60 fps</string>
     <string name="quality_720">720p</string>
     <string name="quality_1080">1080p</string>
     <string name="quality_native">Native</string>
-    <string name="quality_hint">60 fps and 1080p use hardware H.264 decoding.</string>
+    <string name="quality_hint">Higher frame rates and resolutions use hardware video decoding when available.</string>
 
     <string name="accessibility_back">Go back</string>
     <string name="accessibility_settings">Open settings</string>

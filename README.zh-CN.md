@@ -150,7 +150,7 @@ go run ./cmd/deskpeer-server serve
 - 仓库使用 MyGo；命令行通过 `go tool mygo` 调用，不需要额外安装全局 `mygo`。
 - 普通构建只读取 `third_party/ffmpeg/` 的最小媒体包；仅重新生成 FFmpeg 时需要 MSYS2 UCRT64 的 make、
 asm 和 pkgconf。
-- FFmpeg 不需要用户或开发者单独安装：`mygo build` 会运行 `cmd/deskpeer-mediaprep`，从仓库内 `third_party/ffmpeg/` 校验并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime；常规构建不需要联网。开发版也可以直接使用系统 `PATH` 中的 FFmpeg，或提前运行同一命令把运行文件放进 `resources/windows-amd64/ffmpeg/`。
+- Windows 用户和开发者不需要单独安装 FFmpeg：`mygo build` 会运行 `cmd/deskpeer-mediaprep`，从仓库内 `third_party/ffmpeg/` 校验并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime；常规 Windows 构建不需要联网。macOS 当前使用系统 FFmpeg 跑 RTP（`brew install ffmpeg`），未安装时只能走 JPEG。开发版也可以直接使用系统 `PATH` 中的 FFmpeg，或提前运行同一命令把运行文件放进 `resources/windows-amd64/ffmpeg/`。
 - macOS 真实采集后端需要 macOS + Xcode/CGO，不能把 Linux 交叉构建产物当成 macOS 真机通过。
 
 Windows PowerShell 示例：
@@ -241,7 +241,7 @@ deskpeer-agent.exe（被控端）
         ├── 登录模式：账号下持久化 target
         └── 无登录模式：匿名临时 target + 远控码
 
-媒体：H.264 RTP + DataChannel；P2P 优先，失败时经 coturn 中继加密流量
+媒体：VP9/VP8/AV1 RTP + DataChannel；P2P 优先，失败时经 coturn 中继加密流量
 ```
 
 更完整的信任边界、会话流程、消息格式和部署设计见 [整体架构](docs/architecture.md)。修改协议、安全、部署或媒体行为前，先读这份文档。
@@ -299,9 +299,9 @@ cd android
 - `0.0.18` 已发布 11.9/10.3 MiB 的 Windows x64/ARM64 安装器、12.0/13.4 MiB 的 macOS arm64/amd64 zip 和 27.4/61.6 MiB 的 Android APK。Windows ARM64 通过 Windows 11 x64 模拟使用随包 FFmpeg；启动失败时回退 JPEG。
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
-- Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
+- 屏幕主链路现默认 VP9 RTP，VP9 失败自动降 VP8，AV1 仅在双方都声明支持且用户显式选择时作为实验选项；JPEG 是最后保护。本机 VP9/VP8 编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 1080p30/60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。H.264 已不再协商、编码或解码。Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
-- Android 0.0.18 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示、macOS 权限错误中文化和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
+- Android 控制端已完成 Compose UI、账号/远控码、PIN、VP9/VP8/AV1 与 JPEG 显示、macOS 权限错误中文化和输入链路；codec 能力探测、多轨预协商和 VP9→VP8→JPEG 回退已实现。实体手机的 1080p 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档

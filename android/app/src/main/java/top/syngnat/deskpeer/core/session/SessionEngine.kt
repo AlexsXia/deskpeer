@@ -37,10 +37,13 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.RTCStatsCollectorCallback
 import org.webrtc.RTCStatsReport
 import org.webrtc.RtpReceiver
+import org.webrtc.RtpCapabilities
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoFrame
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.ControlMessage
@@ -71,12 +74,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class SessionPhase { CONNECTING, WAITING_APPROVAL, NEGOTIATING, CONNECTED, ENDED, ERROR }
-enum class VideoMode { UNKNOWN, H264, JPEG }
 enum class ResolutionPreset { P720, P1080, NATIVE }
 
 data class SessionQuality(
     val fps: Int = 60,
     val resolution: ResolutionPreset = ResolutionPreset.P1080,
+    val codec: VideoCodec = VideoCodec.AUTO,
 )
 
 data class SessionUiState(
@@ -88,7 +91,8 @@ data class SessionUiState(
     val permissions: Permissions = Permissions(screen = true, mouse = true, keyboard = true),
     val monitors: List<MonitorInfo> = emptyList(),
     val selectedMonitor: Int? = null,
-    val videoMode: VideoMode = VideoMode.UNKNOWN,
+    val videoCodec: VideoCodec = VideoCodec.AUTO,
+    val negotiatedVideoCodecs: List<VideoCodec> = emptyList(),
     val transport: String? = null,
     val fps: Int? = null,
     val frameWidth: Int? = null,
@@ -123,16 +127,28 @@ class SessionEngine(
     private var signal: SignalSocket? = null
     private var peer: PeerConnection? = null
     private var factory: PeerConnectionFactory? = null
+    private var localVideoCodecs: List<VideoCodec> = emptyList()
+    private var localVideoCapabilities: Map<VideoCodec, List<RtpCapabilities.CodecCapability>> = emptyMap()
+    private var allVideoCapabilities: List<RtpCapabilities.CodecCapability> = emptyList()
     @Volatile
     private var eglBase: EglBase? = null
     // Decoder OES textures and SurfaceViewRenderer must stay in one EGL share group.
     val eglBaseContext: EglBase.Context?
         get() = eglBase?.eglBaseContext
-    private var remoteVideo: VideoTrack? = null
+    @Volatile
     private var renderer: SurfaceViewRenderer? = null
-    private val rendererFirstFrame = AtomicBoolean(false)
-    private val videoFallbackRequested = AtomicBoolean(false)
-    private var videoFallbackWatchdogScheduled = false
+    private val remoteVideoTracks = mutableMapOf<VideoCodec, VideoTrack>()
+    private var activeVideoTrack: VideoTrack? = null
+    @Volatile
+    private var activeRendererSink: RendererFrameSink? = null
+    @Volatile
+    private var activeVideoCodec = VideoCodec.AUTO
+    private var autoCodecRequested = true
+    private var activeVideoGeneration = 0L
+    private var videoWatchdog: Runnable? = null
+    private var videoWatchdogCodec = VideoCodec.AUTO
+    private var videoWatchdogGeneration = 0L
+    private var fallbackRequestedGeneration = -1L
     private var negotiationTimeoutJob: Job? = null
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
@@ -141,6 +157,7 @@ class SessionEngine(
     private var localDeviceId: String = ""
 
     private val lock = Any()
+    private var negotiationStarted = false
     private var offerSent = false
     private var remoteDescriptionReady = false
     private val localIceQueue = mutableListOf<IceCandidate>()
@@ -157,7 +174,6 @@ class SessionEngine(
             localDeviceId = api.signalDeviceId()
             val creds = api.ice()
             val token = api.signalToken()
-            val requestPayload = buildRequestPayload()
 
             val socket = SignalSocket.connect(api.signalUrl(), token)
             signal = socket
@@ -176,38 +192,44 @@ class SessionEngine(
             )
 
             createPeer(creds)
+            probeVideoCapabilities()
             scope.launch { receiveSignals(socket) }
             scope.launch { collectStats() }
             scope.launch { decodeScreenFrames() }
-            createOfferAndRequest(requestPayload)
+            sendSessionRequest(buildRequestPayload())
         } catch (error: Throwable) {
             fail(error)
         }
     }
 
     fun attachRenderer(view: SurfaceViewRenderer) {
-        mainHandler.post {
-            if (closed.get()) return@post
+        runOnMain {
+            if (closed.get()) return@runOnMain
             renderer = view
-            remoteVideo?.addSink(view)
-            scheduleVideoFallbackWatchdog()
+            restartActiveRendererGeneration()
         }
     }
 
     fun onRendererFirstFrame() {
         mainHandler.post {
             if (closed.get()) return@post
-            if (rendererFirstFrame.compareAndSet(false, true)) {
-                Log.i("DeskPeerSession", "H.264 renderer produced its first frame")
-            }
+            Log.i("DeskPeerSession", "renderer reported a frame for ${activeVideoCodec.wireValue}")
         }
     }
 
     fun detachRenderer(view: SurfaceViewRenderer) {
-        mainHandler.post {
-            remoteVideo?.removeSink(view)
+        runOnMain {
+            detachActiveRendererSink()
             if (renderer === view) renderer = null
             releaseEglBaseIfUnused()
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
         }
     }
 
@@ -218,14 +240,43 @@ class SessionEngine(
         sendVideoSettings()
     }
 
-    fun setQuality(fps: Int? = null, resolution: ResolutionPreset? = null) {
+    fun setQuality(
+        fps: Int? = null,
+        resolution: ResolutionPreset? = null,
+        codec: VideoCodec? = null,
+    ) {
         val current = stateFlow.value.quality
+        if (codec != null && stateFlow.value.videoCodec == VideoCodec.JPEG) {
+            return
+        }
+        if (codec != null && codec != VideoCodec.AUTO && codec !in stateFlow.value.negotiatedVideoCodecs) {
+            return
+        }
+        if (codec != null) {
+            autoCodecRequested = codec == VideoCodec.AUTO
+        }
         val next = current.copy(
             fps = fps ?: current.fps,
             resolution = resolution ?: current.resolution,
+            codec = codec ?: current.codec,
         )
         stateFlow.update { it.copy(quality = next) }
-        sendVideoSettings()
+        when (codec) {
+            VideoCodec.AUTO -> {
+                val target = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
+                if (target != null) {
+                    mainHandler.post { activateVideoCodec(target, forceNewGeneration = true) }
+                    sendVideoSettings(codecOverride = VideoCodec.AUTO)
+                } else {
+                    mainHandler.post { requestAutoJpegFallback() }
+                }
+            }
+            null -> sendVideoSettings()
+            else -> {
+                mainHandler.post { activateVideoCodec(codec, forceNewGeneration = true) }
+                sendVideoSettings(codecOverride = codec)
+            }
+        }
     }
 
     fun movePointerAbsolute(x: Double, y: Double) {
@@ -316,8 +367,12 @@ class SessionEngine(
         }
 
         mainHandler.post {
-            renderer?.let { view -> remoteVideo?.removeSink(view) }
-            remoteVideo = null
+            videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+            videoWatchdog = null
+            detachActiveRendererSink()
+            remoteVideoTracks.clear()
+            activeVideoTrack = null
+            activeVideoCodec = VideoCodec.AUTO
             releaseEglBaseIfUnused()
         }
         channels.values.forEach { runCatching { it.close() } }
@@ -400,13 +455,26 @@ class SessionEngine(
                 if (!queued) connection.addIceCandidate(candidate)
             }
             Wire.TYPE_SESSION_ACCEPT -> {
-                val payload = decode<SessionAcceptPayload>(envelope)
-                if (payload?.accepted == false) {
+                val payload = decode<SessionAcceptPayload>(envelope) ?: run {
+                    failMessage(appContext.getString(R.string.session_error_remote_generic))
+                    return
+                }
+                if (!payload.accepted) {
                     failMessage(appContext.getString(R.string.session_error_remote_declined))
                     return
                 }
+                val shouldNegotiate = synchronized(lock) {
+                    if (negotiationStarted) {
+                        false
+                    } else {
+                        negotiationStarted = true
+                        true
+                    }
+                }
+                if (!shouldNegotiate) return
                 stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_approved)) }
                 startNegotiationTimeout()
+                beginOfferAfterAccept(payload)
             }
             Wire.TYPE_SESSION_REJECT -> {
                 val payload = decode<SessionAcceptPayload>(envelope)
@@ -470,19 +538,6 @@ class SessionEngine(
             ?: throw IllegalStateException("WebRTC peer connection could not be created")
         peer = connection
 
-        val videoTransceiver = connection.addTransceiver(
-            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
-            RtpTransceiver.RtpTransceiverInit(
-                RtpTransceiver.RtpTransceiverDirection.RECV_ONLY,
-                listOf("deskpeer"),
-            ),
-        )
-        val receiverCaps = connectionFactory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
-        val h264 = receiverCaps.codecs.filter { it.name.equals("H264", ignoreCase = true) }
-        if (h264.isNotEmpty()) {
-            videoTransceiver.setCodecPreferences(h264)
-        }
-
         createChannels(connection)
     }
 
@@ -527,7 +582,16 @@ class SessionEngine(
                 when (label) {
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
-                        if (open) sendVideoSettings()
+                        if (open) {
+                            val state = stateFlow.value
+                            if (autoCodecRequested &&
+                                automaticVideoCodec(state.negotiatedVideoCodecs) == null
+                            ) {
+                                requestAutoJpegFallback()
+                            } else {
+                                sendVideoSettings()
+                            }
+                        }
                     }
                     Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
                 }
@@ -543,9 +607,82 @@ class SessionEngine(
         }
     }
 
-    private fun createOfferAndRequest(requestPayload: SessionRequestPayload) {
-        val connection = peer ?: return
-        stateFlow.update { it.copy(phase = SessionPhase.WAITING_APPROVAL, statusDetail = appContext.getString(R.string.session_status_waiting_remote)) }
+    private suspend fun sendSessionRequest(requestPayload: SessionRequestPayload) {
+        val socket = signal ?: throw SessionSetupException(appContext.getString(R.string.session_error_start_generic))
+        stateFlow.update {
+            it.copy(
+                phase = SessionPhase.WAITING_APPROVAL,
+                statusDetail = appContext.getString(R.string.session_status_waiting_remote),
+            )
+        }
+        val sent = socket.send(
+            protocolEnvelope(
+                Wire.TYPE_SESSION_REQUEST,
+                sessionId = sessionId,
+                deviceId = localDeviceId,
+                targetDeviceId = target.id,
+                payload = payloadOf(requestPayload),
+            ),
+        )
+        if (!sent) throw SessionSetupException(appContext.getString(R.string.session_error_start_generic))
+    }
+
+    private fun probeVideoCapabilities() {
+        val connectionFactory = factory ?: return
+        val capabilities = runCatching {
+            connectionFactory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        }.getOrElse { error ->
+            Log.w("DeskPeerSession", "could not query video receiver capabilities", error)
+            return
+        }
+        allVideoCapabilities = capabilities.codecs.orEmpty()
+        val grouped = LinkedHashMap<VideoCodec, MutableList<RtpCapabilities.CodecCapability>>()
+        allVideoCapabilities.forEach { capability ->
+            val codec = VideoCodec.fromRtpName(capability.name) ?: return@forEach
+            grouped.getOrPut(codec) { mutableListOf() }.add(capability)
+        }
+        localVideoCapabilities = grouped
+        localVideoCodecs = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1).filter { codec ->
+            grouped[codec].orEmpty().isNotEmpty()
+        }
+        Log.i(
+            "DeskPeerSession",
+            "Android video receive capabilities: ${localVideoCodecs.joinToString { it.wireValue }}",
+        )
+    }
+
+    private fun beginOfferAfterAccept(payload: SessionAcceptPayload) {
+        val connection = peer ?: run {
+            failMessage(appContext.getString(R.string.session_error_start_generic))
+            return
+        }
+        val agentCodecs = payload.videoCodecs.orEmpty()
+            .mapNotNull { VideoCodec.fromWire(it) }
+            .distinct()
+        val negotiated = videoCodecNegotiationOrder(
+            local = localVideoCodecs,
+            remote = agentCodecs,
+        )
+        val added = addVideoTransceivers(connection, negotiated)
+        val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
+        val initialCodec = when {
+            preferred == VideoCodec.AUTO -> automaticVideoCodec(added)
+            preferred in added -> preferred
+            else -> automaticVideoCodec(added)
+        }
+        activeVideoCodec = initialCodec ?: VideoCodec.AUTO
+        stateFlow.update {
+            it.copy(
+                negotiatedVideoCodecs = added,
+                videoCodec = initialCodec ?: VideoCodec.AUTO,
+                transport = initialCodec?.transport,
+            )
+        }
+        Log.i(
+            "DeskPeerSession",
+            "agent codecs=${agentCodecs.joinToString { it.wireValue }} " +
+                "negotiated=${added.joinToString { it.wireValue }}",
+        )
         connection.createOffer(
             simpleSdpObserver(
                 onCreateSuccess = { description ->
@@ -554,13 +691,6 @@ class SessionEngine(
                             onSetSuccess = {
                                 scope.launch {
                                     val socket = signal ?: return@launch
-                                    val requestEnvelope = protocolEnvelope(
-                                        Wire.TYPE_SESSION_REQUEST,
-                                        sessionId = sessionId,
-                                        deviceId = localDeviceId,
-                                        targetDeviceId = target.id,
-                                        payload = payloadOf(requestPayload),
-                                    )
                                     val offerEnvelope = protocolEnvelope(
                                         Wire.TYPE_SIGNAL_OFFER,
                                         sessionId = sessionId,
@@ -568,8 +698,10 @@ class SessionEngine(
                                         targetDeviceId = target.id,
                                         payload = payloadOf(SignalPayload("offer", description.description)),
                                     )
-                                    socket.send(requestEnvelope)
-                                    socket.send(offerEnvelope)
+                                    if (!socket.send(offerEnvelope)) {
+                                        failMessage(appContext.getString(R.string.session_error_create_offer, "send failed"))
+                                        return@launch
+                                    }
                                     val queued = synchronized(lock) {
                                         offerSent = true
                                         val copy = localIceQueue.toList()
@@ -577,7 +709,6 @@ class SessionEngine(
                                         copy
                                     }
                                     queued.forEach(::sendIce)
-                                    stateFlow.update { it.copy(phase = SessionPhase.WAITING_APPROVAL) }
                                 }
                             },
                             onSetFailure = { failMessage(appContext.getString(R.string.session_error_local_sdp, it)) },
@@ -590,21 +721,81 @@ class SessionEngine(
             MediaConstraints(),
         )
     }
+
+    private fun addVideoTransceivers(
+        connection: PeerConnection,
+        codecs: List<VideoCodec>,
+    ): List<VideoCodec> {
+        val added = mutableListOf<VideoCodec>()
+        codecs.forEach { codec ->
+            val primary = localVideoCapabilities[codec].orEmpty()
+            if (primary.isEmpty()) {
+                Log.w("DeskPeerSession", "no local receiver capability for ${codec.wireValue}; skipping m-line")
+                return@forEach
+            }
+            val preferences = videoCodecPreferences(primary, allVideoCapabilities)
+            val transceiver = connection.addTransceiver(
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.RECV_ONLY,
+                    listOf("deskpeer"),
+                ),
+            )
+            val result = transceiver.setCodecPreferences(preferences)
+            if (result.isError) {
+                Log.w(
+                    "DeskPeerSession",
+                    "set ${codec.wireValue} codec preferences failed: ${result.error()?.message}",
+                )
+                transceiver.stop()
+                return@forEach
+            }
+            added += codec
+            Log.i(
+                "DeskPeerSession",
+                "video m-line ${added.size}: ${codec.wireValue} " +
+                    "primary=${primary.map { it.preferredPayloadType }} " +
+                    "rtx=${preferences.drop(primary.size).map { it.preferredPayloadType }}",
+            )
+        }
+        return added
+    }
+
     private fun buildRequestPayload(): SessionRequestPayload {
         val capabilities = InputMappings.keyboardCapabilities
+        val videoCodecs = localVideoCodecs.map { it.wireValue }
+        val requestedCodec = stateFlow.value.quality.codec.takeIf {
+            it != VideoCodec.AUTO && it in localVideoCodecs
+        } ?: VideoCodec.AUTO
         val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { !guest && pin.isNotBlank() }
         if (guest) {
-            return SessionRequestPayload(Wire.MODE_ATTENDED, null, capabilities)
+            return SessionRequestPayload(
+                mode = Wire.MODE_ATTENDED,
+                capabilities = capabilities,
+                videoCodecs = videoCodecs,
+                videoCodec = requestedCodec.wireValue,
+            )
         }
         if (normalizedPin.isNullOrBlank()) {
-            return SessionRequestPayload(Wire.MODE_TRUSTED, null, capabilities)
+            return SessionRequestPayload(
+                mode = Wire.MODE_TRUSTED,
+                capabilities = capabilities,
+                videoCodecs = videoCodecs,
+                videoCodec = requestedCodec.wireValue,
+            )
         }
         if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
         val targetKey = target.publicKey?.takeIf { it.isNotBlank() }
             ?: throw SessionSetupException(appContext.getString(R.string.session_error_missing_key))
         val context = identityManager.sessionContext(sessionId, localDeviceId, target.id)
         val encrypted = identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
-        return SessionRequestPayload(Wire.MODE_UNATTENDED, encrypted, capabilities)
+        return SessionRequestPayload(
+            mode = Wire.MODE_UNATTENDED,
+            unattended = encrypted,
+            capabilities = capabilities,
+            videoCodecs = videoCodecs,
+            videoCodec = requestedCodec.wireValue,
+        )
     }
 
     private fun handleControl(raw: String) {
@@ -628,27 +819,8 @@ class SessionEngine(
                 }
                 if (monitors.isNotEmpty()) sendVideoSettings()
             }
-            "video.status" -> {
-                val h264 = message.transport == "h264-rtp"
-                stateFlow.update {
-                    it.copy(
-                        videoMode = if (h264) VideoMode.H264 else VideoMode.JPEG,
-                        transport = message.transport,
-                        fps = message.video?.fps ?: it.fps,
-                        frameWidth = message.video?.width ?: it.frameWidth,
-                        frameHeight = message.video?.height ?: it.frameHeight,
-                    )
-                }
-                if (h264) scheduleVideoFallbackWatchdog()
-            }
-            "video.fallback" -> {
-                stateFlow.update {
-                    it.copy(
-                        videoMode = VideoMode.JPEG,
-                        transport = "jpeg-datachannel",
-                    )
-                }
-            }
+            "video.status" -> mainHandler.post { handleVideoStatus(message) }
+            "video.fallback" -> mainHandler.post { handleIncomingVideoFallback(message) }
             "error" -> stateFlow.update { it.copy(warning = remoteErrorMessage(message)) }
         }
     }
@@ -666,7 +838,7 @@ class SessionEngine(
         return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
     }
 
-    private fun sendVideoSettings() {
+    private fun sendVideoSettings(codecOverride: VideoCodec? = null) {
         val state = stateFlow.value
         val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
         val selectedHeight = when (state.quality.resolution) {
@@ -678,12 +850,42 @@ class SessionEngine(
         val nativeWidth = monitor?.width?.takeIf { it > 0 } ?: 1920
         val height = min(selectedHeight, nativeHeight)
         val width = max(1, (nativeWidth.toDouble() * height / nativeHeight).roundToInt())
+        val codec = codecOverride ?: when {
+            state.videoCodec.isRtp -> state.videoCodec
+            state.videoCodec == VideoCodec.JPEG -> VideoCodec.JPEG
+            state.quality.codec != VideoCodec.AUTO -> state.quality.codec
+            else -> VideoCodec.AUTO
+        }
+        if (codec == VideoCodec.AUTO && automaticVideoCodec(state.negotiatedVideoCodecs) == null) {
+            Log.w("DeskPeerSession", "auto video requested without a VP9/VP8 RTP codec; using JPEG fallback")
+            return
+        }
         sendControl(
             ControlMessage(
                 type = "video.settings",
-                video = VideoSettings(state.quality.fps, width, height),
+                video = VideoSettings(state.quality.fps, width, height, codec.wireValue),
             ),
         )
+    }
+
+    private fun requestAutoJpegFallback(): Boolean {
+        if (!autoCodecRequested) return false
+        if (stateFlow.value.videoCodec == VideoCodec.JPEG) return true
+        val sent = sendControl(
+            ControlMessage(
+                type = "video.fallback",
+                codec = VideoCodec.JPEG.wireValue,
+                message = "Auto mode has no VP9/VP8 RTP codec",
+            ),
+        )
+        if (sent) {
+            mainHandler.post {
+                if (autoCodecRequested) {
+                    activateVideoCodec(VideoCodec.JPEG, forceNewGeneration = true)
+                }
+            }
+        }
+        return sent
     }
 
     private fun sendInput(event: InputEvent): Boolean {
@@ -778,12 +980,19 @@ class SessionEngine(
             var frameCount = 0
             for (data in decodedFrames) {
                 if (closed.get()) break
-                if (stateFlow.value.videoMode == VideoMode.H264) continue
+                if (activeVideoCodec.isRtp) continue
                 val frame = runCatching { ScreenFrameParser.parse(data) }.getOrNull() ?: continue
                 val bitmap = withContext(Dispatchers.Default) {
                     BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size)
                 } ?: continue
                 jpegState.value = bitmap.asImageBitmap()
+                if (activeVideoCodec != VideoCodec.JPEG) {
+                    mainHandler.post {
+                        if (!closed.get() && !activeVideoCodec.isRtp) {
+                            activateVideoCodec(VideoCodec.JPEG, forceNewGeneration = true)
+                        }
+                    }
+                }
                 frameCount++
                 val now = System.currentTimeMillis()
                 if (now - windowStart >= 1_000) {
@@ -792,7 +1001,6 @@ class SessionEngine(
                     windowStart = now
                     stateFlow.update {
                         it.copy(
-                            videoMode = VideoMode.JPEG,
                             fps = fps,
                             frameWidth = frame.width,
                             frameHeight = frame.height,
@@ -801,7 +1009,6 @@ class SessionEngine(
                 } else {
                     stateFlow.update {
                         it.copy(
-                            videoMode = VideoMode.JPEG,
                             frameWidth = frame.width,
                             frameHeight = frame.height,
                         )
@@ -810,56 +1017,255 @@ class SessionEngine(
             }
         }
     }
-    private fun attachRemoteTrack(track: MediaStreamTrack?) {
-        if (closed.get()) return
+
+    private fun handleRemoteVideoTrack(receiver: RtpReceiver?, track: MediaStreamTrack?) {
         val video = track as? VideoTrack ?: return
-        remoteVideo?.let { old ->
-            mainHandler.post {
-                renderer?.let { view -> old.removeSink(view) }
-            }
-        }
-        remoteVideo = video
-        rendererFirstFrame.set(false)
-        Log.i("DeskPeerSession", "remote H.264 track attached")
-        if (stateFlow.value.transport == "h264-rtp") {
-            stateFlow.update { it.copy(videoMode = VideoMode.H264) }
-        }
+        val codec = receiver?.parameters?.codecs.orEmpty()
+            .firstNotNullOfOrNull { VideoCodec.fromRtpName(it.name) }
+            ?: VideoCodec.fromWire(video.id().removePrefix("screen-"))
+            ?: return
         mainHandler.post {
-            renderer?.let { view ->
-                video.addSink(view)
+            if (closed.get()) return@post
+            val existing = remoteVideoTracks[codec]
+            if (existing != null && existing.id() == video.id()) return@post
+            if (existing != null) {
+                if (activeVideoTrack === existing) {
+                    detachActiveRendererSink()
+                    activeVideoTrack = null
+                }
             }
-            scheduleVideoFallbackWatchdog()
+            remoteVideoTracks[codec] = video
+            Log.i("DeskPeerSession", "remote ${codec.wireValue} track ready")
+            if (activeVideoCodec == codec) {
+                activateVideoCodec(codec, forceNewGeneration = true)
+            }
         }
     }
 
-    private fun scheduleVideoFallbackWatchdog() {
-        mainHandler.post {
-            if (closed.get() || videoFallbackWatchdogScheduled) return@post
-            if (renderer == null || remoteVideo == null) return@post
-            videoFallbackWatchdogScheduled = true
-            mainHandler.postDelayed({
-                videoFallbackWatchdogScheduled = false
-                if (closed.get() || rendererFirstFrame.get()) {
-                    return@postDelayed
+    private fun handleVideoStatus(message: ControlMessage) {
+        if (closed.get()) return
+        val statusCodecs = message.codecs.orEmpty()
+            .mapNotNull { VideoCodec.fromWire(it) }
+            .filter { it in localVideoCodecs }
+            .distinct()
+        val reported = (
+            VideoCodec.fromWire(message.codec)?.takeIf { it != VideoCodec.AUTO }
+                ?: VideoCodec.fromTransport(message.transport)?.takeIf { it != VideoCodec.AUTO }
+                ?: VideoCodec.fromWire(message.video?.codec)?.takeIf { it != VideoCodec.AUTO }
+            )
+        stateFlow.update {
+            it.copy(
+                negotiatedVideoCodecs = statusCodecs.ifEmpty { it.negotiatedVideoCodecs },
+                transport = message.transport ?: reported?.transport ?: it.transport,
+                fps = message.video?.fps ?: it.fps,
+                frameWidth = message.video?.width ?: it.frameWidth,
+                frameHeight = message.video?.height ?: it.frameHeight,
+            )
+        }
+        if (reported != null) {
+            if (reported == VideoCodec.AV1 && autoCodecRequested) {
+                val autoCodec = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
+                if (autoCodec != null) {
+                    activateVideoCodec(
+                        autoCodec,
+                        forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
+                    )
+                    sendVideoSettings(codecOverride = VideoCodec.AUTO)
+                } else {
+                    requestAutoJpegFallback()
                 }
-                if (stateFlow.value.videoMode != VideoMode.H264) return@postDelayed
-                if (!videoFallbackRequested.compareAndSet(false, true)) return@postDelayed
-                Log.w("DeskPeerSession", "H.264 renderer produced no first frame; requesting JPEG fallback")
-                val sent = sendControl(
-                    ControlMessage(
-                        type = "video.fallback",
-                        message = "Android H.264 renderer produced no first frame",
-                    ),
+            } else {
+                activateVideoCodec(
+                    reported,
+                    forceNewGeneration = reported != activeVideoCodec || (reported.isRtp && activeVideoTrack == null),
                 )
-                if (!sent) {
-                    videoFallbackRequested.set(false)
-                    scheduleVideoFallbackWatchdog()
-                    return@postDelayed
+            }
+        }
+    }
+
+    private fun handleIncomingVideoFallback(message: ControlMessage) {
+        if (closed.get()) return
+        val target = VideoCodec.fromWire(message.codec)
+            ?.takeIf { it == VideoCodec.VP8 || it == VideoCodec.JPEG }
+            ?: VideoCodec.JPEG
+        activateVideoCodec(target, forceNewGeneration = true)
+    }
+
+    private fun activateVideoCodec(codec: VideoCodec, forceNewGeneration: Boolean = false) {
+        if (closed.get()) return
+        if (codec == VideoCodec.AV1 && autoCodecRequested) return
+        val shouldRearm = codec != activeVideoCodec ||
+            forceNewGeneration ||
+            (codec.isRtp && activeVideoTrack == null && videoWatchdog == null)
+        if (!shouldRearm) return
+
+        val previousCodec = activeVideoCodec
+        detachActiveRendererSink()
+        videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+        videoWatchdog = null
+        activeVideoTrack = null
+        activeVideoCodec = codec
+        activeVideoGeneration += 1
+        fallbackRequestedGeneration = -1L
+        if (codec == VideoCodec.JPEG && previousCodec != VideoCodec.JPEG) {
+            jpegState.value = null
+        }
+
+        stateFlow.update {
+            it.copy(
+                videoCodec = codec,
+                transport = codec.transport.ifEmpty { null },
+            )
+        }
+        if (!codec.isRtp) return
+
+        val track = remoteVideoTracks[codec]
+        activeVideoTrack = track
+        attachActiveRendererSink()
+        scheduleVideoWatchdog(codec, activeVideoGeneration)
+    }
+
+    private fun attachActiveRendererSink() {
+        if (activeRendererSink != null || !activeVideoCodec.isRtp) return
+        val track = activeVideoTrack ?: return
+        val target = renderer ?: return
+        val sink = RendererFrameSink(
+            track = track,
+            codec = activeVideoCodec,
+            generation = activeVideoGeneration,
+            target = target,
+        )
+        activeRendererSink = sink
+        track.addSink(sink)
+    }
+
+    private fun detachActiveRendererSink() {
+        val sink = activeRendererSink ?: return
+        activeRendererSink = null
+        sink.track.removeSink(sink)
+    }
+
+    private fun restartActiveRendererGeneration() {
+        if (!activeVideoCodec.isRtp) return
+        detachActiveRendererSink()
+        videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+        videoWatchdog = null
+        activeVideoGeneration += 1
+        fallbackRequestedGeneration = -1L
+        attachActiveRendererSink()
+        scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
+    }
+
+    private fun scheduleVideoWatchdog(
+        codec: VideoCodec,
+        generation: Long,
+        delayMs: Long = videoFirstFrameTimeout(codec),
+    ) {
+        if (!codec.isRtp || closed.get()) return
+        videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+        videoWatchdogCodec = codec
+        videoWatchdogGeneration = generation
+        val runnable = Runnable {
+            if (closed.get() ||
+                activeVideoCodec != codec ||
+                activeVideoGeneration != generation ||
+                videoWatchdogCodec != codec ||
+                videoWatchdogGeneration != generation
+            ) {
+                return@Runnable
+            }
+            videoWatchdog = null
+            if (fallbackRequestedGeneration == generation) return@Runnable
+            val target = nextVideoCodecFallback(codec, stateFlow.value.negotiatedVideoCodecs)
+            val sent = sendControl(
+                ControlMessage(
+                    type = "video.fallback",
+                    codec = target.wireValue,
+                    message = "Android ${codec.wireValue} produced no first frame",
+                ),
+            )
+            if (!sent) {
+                scheduleVideoWatchdog(codec, generation, delayMs = 1_000)
+                return@Runnable
+            }
+            fallbackRequestedGeneration = generation
+            Log.w(
+                "DeskPeerSession",
+                "${codec.wireValue} produced no first frame; requesting ${target.wireValue}",
+            )
+            stateFlow.update {
+                val warning = appContext.getString(
+                    R.string.session_codec_stalled,
+                    codec.hudLabel,
+                    target.hudLabel,
+                )
+                it.copy(
+                    quality = it.quality.copy(codec = target),
+                    warning = warning,
+                    statusDetail = warning,
+                )
+            }
+            activateVideoCodec(target, forceNewGeneration = true)
+        }
+        videoWatchdog = runnable
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
+    private fun onVideoFrameSeen(codec: VideoCodec, generation: Long) {
+        if (closed.get() ||
+            activeVideoCodec != codec ||
+            activeVideoGeneration != generation
+        ) {
+            return
+        }
+        videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+        videoWatchdog = null
+        Log.i("DeskPeerSession", "${codec.wireValue} produced its first frame (generation=$generation)")
+        stateFlow.update {
+            if (it.statusDetail.isBlank() && it.warning == null) {
+                it
+            } else {
+                it.copy(
+                    statusDetail = appContext.getString(R.string.session_status_connected),
+                    warning = null,
+                )
+            }
+        }
+    }
+
+    private fun videoFirstFrameTimeout(codec: VideoCodec): Long = when (codec) {
+        VideoCodec.VP8 -> 6_000L
+        VideoCodec.VP9 -> 8_000L
+        VideoCodec.AV1 -> 10_000L
+        else -> 8_000L
+    }
+
+    private inner class RendererFrameSink(
+        val track: VideoTrack,
+        private val codec: VideoCodec,
+        private val generation: Long,
+        private val target: SurfaceViewRenderer,
+    ) : VideoSink {
+        private val firstFrame = AtomicBoolean(false)
+
+        override fun onFrame(frame: VideoFrame) {
+            if (closed.get() || activeRendererSink !== this) return
+            try {
+                target.onFrame(frame)
+            } catch (error: Throwable) {
+                Log.w("DeskPeerSession", "renderer rejected ${codec.wireValue} frame", error)
+                return
+            }
+            if (!firstFrame.compareAndSet(false, true)) return
+            mainHandler.post {
+                if (!closed.get() &&
+                    activeRendererSink === this &&
+                    activeVideoCodec == codec &&
+                    activeVideoGeneration == generation
+                ) {
+                    onVideoFrameSeen(codec, generation)
                 }
-                stateFlow.update {
-                    it.copy(statusDetail = appContext.getString(R.string.session_h264_stalled))
-                }
-            }, 6_000)
+            }
         }
     }
 
@@ -921,11 +1327,11 @@ class SessionEngine(
         }
 
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
-            attachRemoteTrack(receiver?.track())
+            handleRemoteVideoTrack(receiver, receiver?.track())
         }
 
         override fun onTrack(transceiver: RtpTransceiver?) {
-            attachRemoteTrack(transceiver?.receiver?.track())
+            handleRemoteVideoTrack(transceiver?.receiver, transceiver?.receiver?.track())
         }
     }
 

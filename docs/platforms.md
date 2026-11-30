@@ -153,7 +153,7 @@ build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/Ma
 brew install ffmpeg
 ```
 
-DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。macOS 屏幕主链路已与 Windows 对齐为 `avfoundation + h264_videotoolbox + H.264 RTP`；FFmpeg 缺失、编码器启动失败或 8 秒内没有首帧时，自动回退到 `screen` DataChannel 的 JPEG。系统声音仍需 FFmpeg/AVFoundation 与 BlackHole 等虚拟设备。
+DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。macOS 屏幕主链路为 `avfoundation + libvpx-vp9/libvpx + VP9/VP8 RTP`；FFmpeg 缺失、VP9 编码失败或首帧超时时，自动降 VP8，VP8 再失败才回退到 `screen` DataChannel 的 JPEG。AV1 仅在系统 FFmpeg 提供编码器且控制端支持时作为实验选项。系统声音仍需 FFmpeg/AVFoundation 与 BlackHole 等虚拟设备。
 
 - 麦克风设备索引默认 `:0`，可用 `DESKPEER_DARWIN_MIC_INPUT` 覆盖。
 - macOS 不允许普通进程直接采集系统混音；需安装 BlackHole 等虚拟音频设备，并把其 AVFoundation 设备索引写入：

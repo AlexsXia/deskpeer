@@ -7,10 +7,21 @@ import (
 
 var VideoFPSOptions = []int{30, 60, 120, 240}
 
+type VideoCodec string
+
+const (
+	VideoCodecAuto VideoCodec = "auto"
+	VideoCodecVP9  VideoCodec = "vp9"
+	VideoCodecVP8  VideoCodec = "vp8"
+	VideoCodecAV1  VideoCodec = "av1"
+	VideoCodecJPEG VideoCodec = "jpeg"
+)
+
 type VideoSettings struct {
-	FPS    int `json:"fps"`
-	Width  int `json:"width"`
-	Height int `json:"height"`
+	FPS    int        `json:"fps"`
+	Width  int        `json:"width"`
+	Height int        `json:"height"`
+	Codec  VideoCodec `json:"codec,omitempty"`
 }
 
 type ResolutionPreset struct {
@@ -19,9 +30,113 @@ type ResolutionPreset struct {
 	Height int
 }
 
-// DefaultFPS keeps hardware H.264 and its JPEG fallback responsive. Higher
+// DefaultFPS keeps RTP video and its JPEG fallback responsive. Higher
 // frame rates remain explicit opt-ins instead of following monitor refresh.
 func DefaultFPS(int) int { return 60 }
+
+func NormalizeVideoCodec(codec VideoCodec) VideoCodec {
+	switch codec {
+	case VideoCodecVP9, VideoCodecVP8, VideoCodecAV1, VideoCodecJPEG:
+		return codec
+	default:
+		return VideoCodecAuto
+	}
+}
+
+func VideoTransport(codec VideoCodec) string {
+	switch codec {
+	case VideoCodecVP9:
+		return "vp9-rtp"
+	case VideoCodecVP8:
+		return "vp8-rtp"
+	case VideoCodecAV1:
+		return "av1-rtp"
+	case VideoCodecJPEG:
+		return "jpeg-datachannel"
+	default:
+		return ""
+	}
+}
+
+func VideoCodecFromTransport(transport string) VideoCodec {
+	switch transport {
+	case "vp9-rtp":
+		return VideoCodecVP9
+	case "vp8-rtp":
+		return VideoCodecVP8
+	case "av1-rtp":
+		return VideoCodecAV1
+	case "jpeg-datachannel":
+		return VideoCodecJPEG
+	default:
+		return VideoCodecAuto
+	}
+}
+
+func VideoCodecFallbackOrder(requested VideoCodec) []VideoCodec {
+	switch NormalizeVideoCodec(requested) {
+	case VideoCodecVP8:
+		return []VideoCodec{VideoCodecVP8}
+	case VideoCodecAV1:
+		return []VideoCodec{VideoCodecAV1, VideoCodecVP8}
+	case VideoCodecVP9:
+		return []VideoCodec{VideoCodecVP9, VideoCodecVP8}
+	default:
+		return []VideoCodec{VideoCodecVP9, VideoCodecVP8}
+	}
+}
+
+func VideoCodecSupported(codec VideoCodec, available []VideoCodec) bool {
+	for _, candidate := range available {
+		if candidate == codec {
+			return true
+		}
+	}
+	return false
+}
+
+func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) []VideoCodec {
+	available := make(map[VideoCodec]bool)
+	for _, codec := range controller {
+		if VideoCodecSupported(codec, agent) {
+			available[codec] = true
+		}
+	}
+	out := make([]VideoCodec, 0, 2)
+	for _, codec := range VideoCodecFallbackOrder(requested) {
+		if available[codec] {
+			out = append(out, codec)
+		}
+	}
+	return out
+}
+
+// VideoCodecNegotiationOrder advertises every codec both peers can handle.
+// The active codec is still selected separately, so AV1 remains opt-in.
+func VideoCodecNegotiationOrder(controller, agent []VideoCodec) []VideoCodec {
+	out := make([]VideoCodec, 0, 3)
+	for _, codec := range []VideoCodec{VideoCodecVP9, VideoCodecVP8} {
+		if VideoCodecSupported(codec, controller) && VideoCodecSupported(codec, agent) {
+			out = append(out, codec)
+		}
+	}
+	if len(out) > 0 && VideoCodecSupported(VideoCodecAV1, controller) && VideoCodecSupported(VideoCodecAV1, agent) {
+		out = append(out, VideoCodecAV1)
+	}
+	return out
+}
+
+func NextVideoFallback(codec VideoCodec, available []VideoCodec) VideoCodec {
+	switch codec {
+	case VideoCodecVP9, VideoCodecAV1:
+		if VideoCodecSupported(VideoCodecVP8, available) {
+			return VideoCodecVP8
+		}
+		return VideoCodecJPEG
+	default:
+		return VideoCodecJPEG
+	}
+}
 
 func FPSIndex(fps int) int {
 	for index, option := range VideoFPSOptions {
@@ -51,7 +166,7 @@ func ResolutionPresets(width, height int) []ResolutionPreset {
 }
 
 func DefaultVideoSettings(width, height, refreshRate int) VideoSettings {
-	return VideoSettings{FPS: DefaultFPS(refreshRate), Width: width, Height: height}
+	return VideoSettings{FPS: DefaultFPS(refreshRate), Width: width, Height: height, Codec: VideoCodecAuto}
 }
 
 func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, refreshRate int) VideoSettings {
@@ -59,6 +174,7 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 	if settings == nil {
 		return out
 	}
+	out.Codec = NormalizeVideoCodec(settings.Codec)
 	if FPSIndex(settings.FPS) >= 0 {
 		out.FPS = settings.FPS
 	}

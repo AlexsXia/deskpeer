@@ -1,5 +1,11 @@
 package main
 
+import (
+	"strconv"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
 const (
 	defaultJPEGQuality  = 55
 	minJPEGQuality      = 40
@@ -27,14 +33,12 @@ func effectiveScreenFPS(requested, width, height int, relay bool) int {
 	return requested
 }
 
-func effectiveH264FPS(requested, width, height int, relay bool) int {
+func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, relay bool) int {
 	if requested <= 0 {
 		requested = 60
 	}
 	maxFPS := 60
-	if relay {
-		maxFPS = 30
-	} else if width*height > 2560*1440 {
+	if relay || codec == protocol.VideoCodecAV1 || width*height > 1920*1080 {
 		maxFPS = 30
 	}
 	if requested > maxFPS {
@@ -43,7 +47,7 @@ func effectiveH264FPS(requested, width, height int, relay bool) int {
 	return requested
 }
 
-func scaledH264Bitrate(base, scale int) int {
+func scaledVideoBitrate(base, scale int) int {
 	if scale <= 0 || scale > 100 {
 		scale = 100
 	}
@@ -53,7 +57,7 @@ func scaledH264Bitrate(base, scale int) int {
 	return base * scale / 100
 }
 
-func h264Bitrate(width, height int, relay, fileActive bool) int {
+func videoBitrate(width, height int, relay, fileActive bool) int {
 	bitrate := 0
 	if relay {
 		bitrate = 5_000_000
@@ -78,6 +82,77 @@ func h264Bitrate(width, height int, relay, fileActive bool) int {
 		}
 	}
 	return bitrate
+}
+
+func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
+	maxRate := bitrate * 6 / 5
+	keyframe := max(fps, 1)
+	args := []string{"-c:v", encoder}
+	switch encoder {
+	case "libvpx-vp9":
+		args = append(args,
+			"-profile:v", "0",
+			"-pix_fmt", "yuv420p",
+			"-deadline", "realtime",
+			"-cpu-used", "8",
+			"-row-mt", "1",
+			"-lag-in-frames", "0",
+			"-tune-content", "screen",
+			"-error-resilient", "1",
+		)
+	case "libvpx":
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-deadline", "realtime",
+			"-cpu-used", "8",
+			"-lag-in-frames", "0",
+			"-error-resilient", "1",
+		)
+	case "libsvtav1":
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-preset", "12",
+			"-svtav1-params", "rc=1",
+		)
+	case "libaom-av1":
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-cpu-used", "8",
+			"-row-mt", "1",
+			"-lag-in-frames", "0",
+		)
+	case "av1_mf":
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-scenario", "display_remoting",
+			"-quality", "80",
+		)
+	default:
+		args = append(args, "-pix_fmt", "yuv420p")
+	}
+	if encoder == "libsvtav1" {
+		return append(args,
+			"-b:v", strconv.Itoa(bitrate),
+			"-g", strconv.Itoa(keyframe),
+			"-keyint_min", strconv.Itoa(keyframe),
+			"-bf", "0",
+			"-flush_packets", "1",
+			"-f", "ivf",
+			"pipe:1",
+		)
+	}
+	args = append(args,
+		"-b:v", strconv.Itoa(bitrate),
+		"-maxrate", strconv.Itoa(maxRate),
+		"-bufsize", strconv.Itoa(bitrate/2),
+		"-g", strconv.Itoa(keyframe),
+		"-keyint_min", strconv.Itoa(keyframe),
+		"-bf", "0",
+		"-flush_packets", "1",
+		"-f", "ivf",
+	)
+	args = append(args, "pipe:1")
+	return args
 }
 
 func screenQueueLimit(relay bool) uint64 {

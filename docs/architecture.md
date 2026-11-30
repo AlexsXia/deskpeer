@@ -135,7 +135,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 4.5 Android 控制端
 
 - 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
-- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 H.264 RTP，`SurfaceViewRenderer` 硬件解码；JPEG 回退由 Compose Canvas 显示。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 VP9/VP8/AV1 RTP，`SurfaceViewRenderer` 优先硬件解码、失败时软件解码；JPEG 回退由 Compose Canvas 显示。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
 - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
 - DataChannel 与桌面对齐：`control`、`screen`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；v1 只使用前三者。
 - refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。
@@ -256,11 +256,13 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；macOS 使用 FFmpeg `avfoundation` 采集 `Capture screen <id>`，调用 `h264_videotoolbox` 编码，并复用同一套 RTP/RTCP 逻辑；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。控制端对 RTP 使用 30 ms 乱序重排窗口；检测到序号缺口后丢弃残缺访问单元直到下一帧 IDR，并发送 PLI 请求关键帧。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低编码码率并在丢包恢复后回升；文件传输期间 H.264 降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
+屏幕主链路默认使用 VP9 RTP，兼容回退为 VP8，AV1 仅作为双方能力都支持时的实验选项，JPEG 是最后一层保护。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libvpx-vp9` / `libvpx`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 只有平台 FFmpeg 暴露 `libsvtav1`、`libaom-av1`、`av1_mf` 等编码器时才广告和启用，绝不进入自动回退链。
 
-键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。控制端 H.264 解码器连续失败 3 次后会通过 `video.fallback` 请求 Agent 停止 RTP；请求会持续重试，直到收到 `jpeg-datachannel` 的 `video.status`，避免单条控制消息丢失后停在黑屏。
+控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 VP9、VP8、AV1），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 VP9 运行中失败可以切到已经预协商的 VP8，AV1 只在用户显式选择时激活。P2P 路径目标最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
-Windows 安装包会携带固定版本、SHA-256 校验的最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
+键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。VP9/VP8 编码失败时 Agent 先把 `video.status.codec` 切到 VP8，再失败才 `jpeg-datachannel`；AV1 手动模式失败同样先回 VP8，再回 JPEG。控制端解码器连续失败 3 次后通过 `video.fallback.codec` 请求下一编码器，收到新的 `video.status` 后切换解码器；请求会重试，避免单条控制消息丢失后停在黑屏。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码。
+
+Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-later shared runtime，包含 libvpx VP8/VP9 编码、VP8/VP9/AV1 解码和 IVF 容器；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。H.264 不再协商、编码或解码。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
 
 ### 7.1 WebRTC 通道
 
@@ -268,8 +270,10 @@ Windows 安装包会携带固定版本、SHA-256 校验的最小 FFmpeg 8.1 LGPL
 
 | 通道 | 类型 | 用途 |
 |---|---|---|
-| `video-h264` | RTP H.264 | 屏幕主链路；Media Foundation 硬件编码，最高 60 fps，Constrained Baseline |
-| `screen` | DataChannel JPEG | `video-h264` 不可用或运行中失败时的回退链路 |
+| `video-vp9` | RTP VP9 | 屏幕默认主链路；libvpx 软件编码，profile 0 |
+| `video-vp8` | RTP VP8 | VP9 编码失败时的兼容回退 |
+| `video-av1` | RTP AV1 | 双方能力都支持且用户显式选择时的实验链路 |
+| `screen` | DataChannel JPEG | 所有 RTP 编码都失败时的最后保护 |
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
 | `clipboard` | DataChannel reliable | 文本和图片剪贴板；文件列表先转为 `files` 批次 |
@@ -282,33 +286,31 @@ Windows 安装包会携带固定版本、SHA-256 校验的最小 FFmpeg 8.1 LGPL
 
 | 通道 | 类型 | 目标 |
 |---|---|---|
-| `video-text` | RTP VP9 4:4:4 | 静止/文字画面，低帧率、清晰优先 |
+| `video-text` | RTP VP9 4:4:4 | 后续文字增强模式；不作为默认主链路 |
 | `audio-system`、`audio-mic` | RTP Opus | 降低带宽并支持 AEC/NS/AGC |
 | `metrics` | DataChannel unreliable | 延迟、丢包、码率、编码耗时 |
 
-H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激活一条屏幕主链路。模式切换时先在目标轨道发关键帧，再切换渲染源，避免黑屏。
+VP9/VP8/AV1 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕主链路。模式切换时先让目标编码器产生关键帧，再切换渲染源，避免黑屏；AV1 不参与自动回退。
 
 ### 7.2 编码策略
 
-- Windows 屏幕主链路使用 FFmpeg 的 `h264_mf`，强制硬件编码，`display_remoting` 场景；macOS 使用 FFmpeg `avfoundation` + `h264_videotoolbox`；两者都输出 Constrained Baseline、4:2:0 8-bit、关闭 B 帧，关键帧间隔约 1 秒。
-- P2P 有效帧率最高 60 fps；4K 默认限制为 30 fps。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps、4K 36 Mbps，实际值由峰值约束 VBR 控制。
+- Windows/macOS 屏幕主链路使用 FFmpeg 的 `libvpx-vp9`；VP8 使用 `libvpx`；AV1 仅在平台提供编码器时使用 `libsvtav1`/`libaom-av1`/`av1_mf`。统一输出 4:2:0 8-bit、关闭 B 帧，关键帧间隔约 1 秒。
+- P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/24 Mbps，不会直接以 4K/36 Mbps 出流。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps，实际值由峰值约束 VBR 控制。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
-- H.264 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、FU-A 分片和每访问单元末尾 marker；SDP 的 `profile-level-id` 根据宏块数和每秒宏块数选 Level 4.2/5.0/5.1/5.2。
-- `h264_mf`、`h264_videotoolbox` 启动失败、运行中断、FFmpeg 缺失或 8 秒内没有首帧时，Agent 自动回退到 JPEG/DataChannel；JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。回退保证会话可用，但不是高帧率主方案。
-- H.264 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
-- H.264 RTP 接收端使用 30 ms 重排窗口；缺口后丢弃 P 帧和缺失 FU-A start 的残片，直到完整的 SPS/PPS + IDR 访问单元到达，并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
+- VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 锁定 profile 0。
+- 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 VP9→VP8→JPEG 回退；AV1 手动模式按 AV1→VP8→JPEG。JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。
+- 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
+- 控制端把 RTP 包交给 Pion `ivfwriter` 重建 IVF，再让 FFmpeg 以 `-f ivf` 解码为 I420；RTP 接收端使用 30 ms 重排窗口，缺口时丢弃残缺帧并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
 - Windows 包内的 FFmpeg 使用按需裁剪的 LGPL-2.1-or-later shared build，源码固定在 FFmpeg commit `8524289d26289716f667e3386378a02c69272332`；仓库内归档在构建时校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
-- H.264 专利授权仍需在正式商业分发前评估；个人/小团队自用风险较低，但不能忽略。
-
-如果 Pion/SDP 对 VP9 4:4:4 的协商不稳定，回退方案是 H.264 4:2:0 高码率 + 文本锐化，不阻塞 Windows 首版。
+- H.264 不再进入 SDP、不再启动编码器或解码器；旧版本互操作不在本次范围内。
 
 ### 7.3 采集后端
 
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
 | Windows 10 22H2/11 | FFmpeg `gdigrab`（当前）；DXGI Desktop Duplication 为后续优化 | WASAPI loopback | SendInput |
-| macOS 13+ | FFmpeg `avfoundation` + `h264_videotoolbox`（ScreenCaptureKit 用于单帧诊断和权限检查） | AVFoundation/BlackHole | CGEvent |
+| macOS 13+ | FFmpeg `avfoundation` + `libvpx-vp9`/`libvpx`（ScreenCaptureKit 用于单帧诊断和权限检查） | AVFoundation/BlackHole | CGEvent |
 | Ubuntu 24.04 X11 | XShm | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire | PipeWire monitor | RemoteDesktop portal |
 
@@ -331,10 +333,10 @@ type Frame struct {
 
 ### 7.4 解码与显示
 
-- Windows 控制端把 RTP H.264 解包为 Annex-B 流，交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。
+- Windows 控制端把 VP9/VP8/AV1 RTP 交给 Pion `ivfwriter` 重建 IVF，再交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。
 - `UpdateYUV` 直接引用 YUV 平面，MyGo 会一直读到下一次更新。显示循环因此延迟一帧回收：当前帧上传成功后，才把上一帧归还复用池，避免花屏、撕裂或错误复用。
 - 解码线程只保留最新一帧，视频队列满时丢弃旧帧并回收缓冲，不把网络抖动累积成延迟。
-- 编码器因分辨率、显示器或帧率变化而重启时，控制端停止并重建 H.264 解码器；Y4M 解析仍接受新的 header，但不会把同一条解码器的旧尺寸继续用于新画面。
+- 编码器因分辨率、显示器、帧率或 codec 变化而重启时，控制端停止并重建对应解码器；Y4M 解析仍接受新的 header，但不会把同一条解码器的旧尺寸继续用于新画面。
 - 音频目前仍由独立的 DataChannel 接收并用 WinMM 播放；RTCP Sender Report 的 A/V 同步属于 Opus/RTP 后续目标，当前不宣称已实现。
 
 ## 8. 核心功能
@@ -527,9 +529,9 @@ ONIE 实测资源：
 ### 12.2 依赖边界
 
 - Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
-- FFmpeg 8.1 LGPL-2.1-or-later 最小 shared build：仅包含 Windows 屏幕采集、Media Foundation H.264 硬件编码和解码所需组件；以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
+- FFmpeg 8.1 LGPL-2.1-or-later 最小 shared build：包含 Windows 屏幕采集、libvpx VP8/VP9 编码、VP8/VP9/AV1 解码和 IVF 容器所需组件；以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
 - `cmd/deskpeer-mediaprep`：校验仓库内最小 FFmpeg 归档的 SHA-256，只提取 `ffmpeg.exe`、必要 DLL、许可证与构建说明；常规构建不需要联网或另装 FFmpeg。重新生成方法见 `third_party/ffmpeg/README.md`。
-- libvpx：未来 VP9 文字模式的依赖。
+- libvpx：VP9/VP8 编码依赖，静态链接进 FFmpeg 运行时。
 - libopus：未来 Opus 音频的依赖。
 - `webrtc-audio-processing`：未来 AEC/NS/AGC 的依赖。
 - 不使用 libx264，不静态链接 GPL 组件。
@@ -598,11 +600,11 @@ ONIE 实测资源：
 - 免登录远控码与访客令牌只保存在服务端内存，`deskpeer-server` 重启后必须重新输入远控码；服务端集成测试已覆盖配对与路由，跨账号双机真实画面验收尚未执行。
 - 托管 Agent 是客户端子进程；正常退出会立即回收，客户端崩溃时父进程看门狗最多需要 5 秒发现并结束 Agent。
 - MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
-- H.264 专利授权需要在正式商业分发前评估；首版避免 GPL 编码器。
-- Windows H.264 RTP 依赖外部 FFmpeg 子进程和可用的 Media Foundation 硬件编码器；初始化或运行失败会自动回退 JPEG，但回退路径的帧率和清晰度低于 H.264。
-- H.264 RTP 的本机编码/解码闭环已通过，但真实双机 P2P/TURN 的 1080p60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
+- VP9/VP8 使用 BSD 许可的 libvpx，不依赖 H.264 专利授权；AV1 仅在平台编码器可用时作为实验选项。
+- Windows/macOS VP9/VP8 RTP 依赖外部 FFmpeg 子进程和 libvpx；初始化或运行失败会按 VP9→VP8→JPEG 回退。
+- VP9/VP8 的本机编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 P2P/TURN 的 1080p30/60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
 - Windows 采集当前使用 FFmpeg `gdigrab`；4K 或高运动场景的采集开销可能成为瓶颈，DXGI Desktop Duplication 尚未接入。
-- VP9 4:4:4 在 Pion/SDP 中的协商需要早期验证，失败时按文档回退。
+- VP9 4:4:4 文字增强模式仍未默认启用；默认锁定 profile 0（4:2:0），4:4:4 需要单独验证。
 - ONIE 流量套餐未知；TURN 全量中继可能很快耗尽月度流量。
 - Cloudflare 代理不能承载 TURN；DNS 记录必须保持灰云。
 - 没有 Windows 代码签名证书时，SmartScreen 会拦截安装包。

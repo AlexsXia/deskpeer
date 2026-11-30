@@ -60,6 +60,7 @@ $configureLines = @(
     'set -e',
     'export MSYSTEM=UCRT64 MINGW_PREFIX=/ucrt64 MINGW_CHOST=x86_64-w64-mingw32 MSYSTEM_CARCH=x86_64 MSYSTEM_PREFIX=/ucrt64',
     'export PATH=/ucrt64/bin:/usr/bin:$PATH',
+    'export PKG_CONFIG_PATH=/ucrt64/lib/pkgconfig:${PKG_CONFIG_PATH:-}',
     'cd "$1"',
     'command -v make >/dev/null',
     'command -v nasm >/dev/null',
@@ -68,11 +69,12 @@ $configureLines = @(
     '  --prefix="$PWD/out" \',
     '  --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect \',
     '  --disable-static --enable-shared --disable-ffplay --disable-ffprobe \',
-    '  --enable-mediafoundation --enable-d3d11va \',
-    '  --enable-indev=gdigrab --enable-encoder=h264_mf,wrapped_avframe \',
-    '  --enable-decoder=h264,bmp --enable-demuxer=h264 \',
-    '  --enable-muxer=h264,yuv4mpegpipe --enable-parser=h264 \',
-    '  --enable-bsf=h264_mp4toannexb --enable-filter=scale,format,buffer,buffersink \',
+    '  --pkg-config-flags=--static \',
+    '  --enable-libvpx \',
+    '  --enable-indev=gdigrab --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe \',
+    '  --enable-decoder=vp8,vp9,av1,bmp --enable-demuxer=ivf,obu \',
+    '  --enable-muxer=ivf,yuv4mpegpipe --enable-parser=vp8,vp9,av1 \',
+    '  --enable-filter=scale,format,buffer,buffersink \',
     '  --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma \',
     '  > configure-minimal.log 2>&1 || { tail -100 configure-minimal.log; exit 1; }',
     'make -j"$2" > make-minimal.log 2>&1 || { tail -160 make-minimal.log; exit 1; }',
@@ -87,25 +89,32 @@ $bin = Join-Path $stage 'bin'
 New-Item -ItemType Directory -Path $bin | Out-Null
 Copy-Item -LiteralPath (Join-Path $outDir 'bin\ffmpeg.exe') -Destination $bin
 Copy-Item -Path (Join-Path $outDir 'bin\*.dll') -Destination $bin
+Get-ChildItem -Path (Join-Path $MsysRoot 'ucrt64\bin') -Filter 'libvpx*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $bin
 Copy-Item -LiteralPath (Join-Path $MsysRoot 'ucrt64\bin\libwinpthread-1.dll') -Destination $bin
 Copy-Item -LiteralPath (Join-Path $buildDir 'COPYING.LGPLv2.1') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $buildDir 'LICENSE.md') -Destination (Join-Path $stage 'FFMPEG-LICENSE.md')
 Copy-Item -LiteralPath (Join-Path $MsysRoot 'ucrt64\share\licenses\libwinpthread\COPYING') -Destination (Join-Path $stage 'libwinpthread-COPYING.txt')
+$libvpxLicense = Join-Path $MsysRoot 'ucrt64\share\licenses\libvpx\COPYING'
+if (-not (Test-Path -LiteralPath $libvpxLicense)) { throw "libvpx license not found: $libvpxLicense" }
+Copy-Item -LiteralPath $libvpxLicense -Destination (Join-Path $stage 'LIBVPX-LICENSE.txt')
 $buildLines = @(
     'DeskPeer minimal FFmpeg runtime',
     "Source: https://github.com/FFmpeg/FFmpeg/tree/$ffmpegCommit",
     "Source archive SHA-256: $sourceSHA256",
     'License: LGPL-2.1-or-later',
     'Toolchain: MSYS2 UCRT64, GCC 16.1.0, NASM 3.01',
-    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-mediafoundation --enable-d3d11va --enable-indev=gdigrab --enable-encoder=h264_mf,wrapped_avframe --enable-decoder=h264,bmp --enable-demuxer=h264 --enable-muxer=h264,yuv4mpegpipe --enable-parser=h264 --enable-bsf=h264_mp4toannexb --enable-filter=scale,format,buffer,buffersink --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
+    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-indev=gdigrab --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe --enable-decoder=vp8,vp9,av1,bmp --enable-demuxer=ivf,obu --enable-muxer=ivf,yuv4mpegpipe --enable-parser=vp8,vp9,av1 --enable-filter=scale,format,buffer,buffersink --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
 )
 [System.IO.File]::WriteAllText((Join-Path $stage 'BUILD.txt'), (($buildLines -join "`n") + "`n"), $utf8)
 
 $ffmpeg = Join-Path $bin 'ffmpeg.exe'
 $checks = @(
     [pscustomobject]@{ Args = @('-devices'); Pattern = 'gdigrab' },
-    [pscustomobject]@{ Args = @('-encoders'); Pattern = 'h264_mf' },
+    [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx-vp9' },
+    [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx VP8' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'wrapped_avframe' },
+    [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp9' },
+    [pscustomobject]@{ Args = @('-muxers'); Pattern = 'ivf' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'yuv4mpegpipe' }
 )
 foreach ($check in $checks) {

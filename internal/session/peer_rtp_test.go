@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -9,11 +8,13 @@ import (
 
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
+
 	"syngnat.top/deskpeer/internal/client"
-	"syngnat.top/deskpeer/internal/h264stream"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
-func TestH264VideoAnswerNegotiatesSendOnly(t *testing.T) {
+func TestVP9VideoAnswerNegotiatesSendOnly(t *testing.T) {
 	controller, err := New(client.ICECredentials{})
 	if err != nil {
 		t.Fatal(err)
@@ -25,7 +26,7 @@ func TestH264VideoAnswerNegotiatesSendOnly(t *testing.T) {
 	}
 	defer agent.Close()
 
-	if err := controller.AddVideoReceiver(); err != nil {
+	if err := controller.AddVideoReceiver(protocol.VideoCodecVP9); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -34,10 +35,17 @@ func TestH264VideoAnswerNegotiatesSendOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	codecs, err := VideoCodecsFromSDP(offer.SDP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(codecs) != 1 || codecs[0] != protocol.VideoCodecVP9 {
+		t.Fatalf("offer codecs = %v, want VP9", codecs)
+	}
 	if err := agent.SetRemoteOffer(offer); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := agent.AddH264Track(h264stream.FmtpLine(1920, 1080, 60)); err != nil {
+	if _, _, err := agent.AddVideoTrack(protocol.VideoCodecVP9); err != nil {
 		t.Fatal(err)
 	}
 	answer, err := agent.CreateAnswer(ctx)
@@ -45,15 +53,15 @@ func TestH264VideoAnswerNegotiatesSendOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	upper := strings.ToUpper(answer.SDP)
-	if !strings.Contains(upper, "M=VIDEO") || !strings.Contains(upper, "H264") {
-		t.Fatalf("answer did not include H264 video: %s", answer.SDP)
+	if !strings.Contains(upper, "M=VIDEO") || !strings.Contains(upper, "VP9") {
+		t.Fatalf("answer did not include VP9 video: %s", answer.SDP)
 	}
 	if !strings.Contains(answer.SDP, "a=sendonly") && !strings.Contains(answer.SDP, "a=sendrecv") {
 		t.Fatalf("answer video is not send-only or send-recv: %s", answer.SDP)
 	}
 }
 
-func TestH264RTPFlowsOverLoopback(t *testing.T) {
+func TestVP9AndVP8TracksNegotiateOnSeparateLines(t *testing.T) {
 	controller, err := New(client.ICECredentials{})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +73,59 @@ func TestH264RTPFlowsOverLoopback(t *testing.T) {
 	}
 	defer agent.Close()
 
-	if err := controller.AddVideoReceiver(); err != nil {
+	if err := controller.AddVideoReceiver(protocol.VideoCodecVP9); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.AddVideoReceiver(protocol.VideoCodecVP8); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	offer, err := controller.CreateOffer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codecs, err := VideoCodecsFromSDP(offer.SDP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(codecs) != 2 || codecs[0] != protocol.VideoCodecVP9 || codecs[1] != protocol.VideoCodecVP8 {
+		t.Fatalf("offer codecs = %v, want VP9 then VP8", codecs)
+	}
+	if err := agent.SetRemoteOffer(offer); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := agent.AddVideoTrack(protocol.VideoCodecVP9); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := agent.AddVideoTrack(protocol.VideoCodecVP8); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := agent.CreateAnswer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(strings.ToLower(answer.SDP), "m=video"); got != 2 {
+		t.Fatalf("answer has %d video lines, want 2: %s", got, answer.SDP)
+	}
+	if !strings.Contains(answer.SDP, "VP9") || !strings.Contains(answer.SDP, "VP8") {
+		t.Fatalf("answer does not include both codecs: %s", answer.SDP)
+	}
+}
+
+func TestVP8RTPFlowsOverLoopback(t *testing.T) {
+	controller, err := New(client.ICECredentials{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.Close()
+	agent, err := New(client.ICECredentials{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+
+	if err := controller.AddVideoReceiver(protocol.VideoCodecVP8); err != nil {
 		t.Fatal(err)
 	}
 	trackCh := make(chan *webrtc.TrackRemote, 1)
@@ -98,7 +158,7 @@ func TestH264RTPFlowsOverLoopback(t *testing.T) {
 	if err := agent.SetRemoteOffer(offer); err != nil {
 		t.Fatal(err)
 	}
-	localTrack, _, err := agent.AddH264Track(h264stream.FmtpLine(1920, 1080, 60))
+	localTrack, _, err := agent.AddVideoTrack(protocol.VideoCodecVP8)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +187,11 @@ connected:
 	sendDone := make(chan struct{})
 	go func() {
 		defer close(sendDone)
-		packetizer := h264stream.NewPacketizer(60)
-		packets := packetizer.Packetize([]byte{0, 0, 0, 1, 0x65, 0x80, 0x01})
+		packetizer, packetizerErr := videostream.NewPacketizer(protocol.VideoCodecVP8, 60)
+		if packetizerErr != nil {
+			return
+		}
+		packets := packetizer.Packetize([]byte{0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01})
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -148,7 +211,7 @@ connected:
 	case <-ctx.Done():
 		stopSending()
 		<-sendDone
-		t.Fatal("timed out waiting for H264 track")
+		t.Fatal("timed out waiting for VP8 track")
 	}
 	stopSending()
 	<-sendDone
@@ -162,12 +225,13 @@ connected:
 	if len(packet.Payload) == 0 {
 		t.Fatal("received empty RTP payload")
 	}
-	nal, err := (&codecs.H264Packet{}).Unmarshal(packet.Payload)
+	vp8 := &codecs.VP8Packet{}
+	payload, err := vp8.Unmarshal(packet.Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(nal, []byte{0, 0, 0, 1}) && !bytes.HasPrefix(nal, []byte{0, 0, 1}) {
-		t.Fatalf("depacketized H264 has no Annex-B start code: %x", nal)
+	if len(payload) == 0 {
+		t.Fatal("depacketized VP8 payload is empty")
 	}
 }
 

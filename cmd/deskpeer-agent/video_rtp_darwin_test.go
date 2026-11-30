@@ -8,30 +8,43 @@ import (
 	"testing"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func TestH264CaptureArgsUseVideoToolboxAndSelectedScreen(t *testing.T) {
+func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 	monitor := capture.Monitor{ID: 1, Bounds: image.Rect(0, 0, 2048, 1152), RefreshRate: 60}
-	args := h264CaptureArgs(monitor, 1920, 1080, 60, false, false, 100)
+	args := videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-f avfoundation",
 		"-pixel_format nv12",
 		"-i 1:none",
-		"h264_videotoolbox",
-		"-realtime 1",
-		"-profile:v constrained_baseline",
+		"libvpx-vp9",
+		"-deadline realtime",
+		"-cpu-used 8",
+		"-row-mt 1",
+		"-tune-content screen",
 		"-capture_cursor 1",
 		"-framerate 60",
 		"-b:v 16000000",
 		"scale=1920:1080",
+		"-f ivf",
 		"pipe:1",
 	} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("H264 args missing %q: %s", want, joined)
+			t.Errorf("VP9 args missing %q: %s", want, joined)
 		}
 	}
-	if strings.Contains(joined, "libx264") {
-		t.Fatalf("H264 args should use VideoToolbox hardware encoding: %s", joined)
+	if strings.Contains(joined, "h264") || strings.Contains(joined, "libx264") {
+		t.Fatalf("VP9 args must not use H.264: %s", joined)
+	}
+}
+
+func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
+	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
+	args := videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, false, false, 100)
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-f ivf") {
+		t.Fatalf("VP8 args = %s", joined)
 	}
 }

@@ -132,12 +132,16 @@ data class SessionRequestPayload(
     val mode: String,
     val unattended: String? = null,
     val capabilities: List<String>,
+    @SerialName("video_codecs") val videoCodecs: List<String>? = null,
+    @SerialName("video_codec") val videoCodec: String? = null,
 )
 
 @Serializable
 data class SessionAcceptPayload(
     val accepted: Boolean,
     val reason: String? = null,
+    @SerialName("video_codecs") val videoCodecs: List<String>? = null,
+    @SerialName("video_codec") val videoCodec: String? = null,
 )
 
 @Serializable
@@ -191,6 +195,7 @@ data class VideoSettings(
     val fps: Int,
     val width: Int,
     val height: Int,
+    val codec: String? = null,
 )
 
 @Serializable
@@ -213,6 +218,8 @@ data class ControlMessage(
     val enabled: Boolean? = null,
     val video: VideoSettings? = null,
     val transport: String? = null,
+    val codec: String? = null,
+    val codecs: List<String>? = null,
     val message: String? = null,
     val code: String? = null,
     val permissions: Permissions? = null,

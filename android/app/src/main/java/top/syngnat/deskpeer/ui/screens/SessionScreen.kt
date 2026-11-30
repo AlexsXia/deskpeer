@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -95,7 +96,7 @@ import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
-import top.syngnat.deskpeer.core.session.VideoMode
+import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.theme.StageBlack
@@ -156,6 +157,12 @@ fun SessionScreen(
     val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
     val remoteWidth = state.frameWidth ?: monitor?.width ?: 1920
     val remoteHeight = state.frameHeight ?: monitor?.height ?: 1080
+    val waitingForVideo = (state.videoCodec == VideoCodec.AUTO || state.videoCodec == VideoCodec.JPEG) && jpeg == null
+    val waitingText = if (state.videoCodec == VideoCodec.JPEG) {
+        stringResource(R.string.session_jpeg_waiting_hint)
+    } else {
+        stringResource(R.string.session_no_video_hint)
+    }
 
     Box(
         modifier = Modifier.fillMaxSize().background(StageBlack),
@@ -235,7 +242,7 @@ fun SessionScreen(
                 )
             }
 
-            if (state.videoMode == VideoMode.UNKNOWN && jpeg == null) {
+            if (waitingForVideo) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -246,7 +253,7 @@ fun SessionScreen(
                 ) {
                     CircularProgressIndicator(Modifier.size(16.dp), color = StageAccent, strokeWidth = 2.dp)
                     Spacer(Modifier.width(9.dp))
-                    Text(stringResource(R.string.session_no_video_hint), color = StageMuted, style = MaterialTheme.typography.bodyMedium)
+                    Text(waitingText, color = StageMuted, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {
@@ -271,8 +278,11 @@ fun SessionScreen(
     if (showQuality && engine != null) {
         QualitySheet(
             quality = state.quality,
+            availableCodecs = state.negotiatedVideoCodecs,
+            codecEnabled = state.videoCodec != VideoCodec.JPEG,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
+            onCodec = { engine.setQuality(codec = it) },
             onDismiss = { showQuality = false },
         )
     }
@@ -308,10 +318,10 @@ private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: Image
         factory = { renderer },
         modifier = Modifier.fillMaxSize(),
         update = { view ->
-            view.visibility = if (state.videoMode == VideoMode.JPEG && jpeg != null) View.INVISIBLE else View.VISIBLE
+            view.visibility = if (state.videoCodec == VideoCodec.JPEG) View.INVISIBLE else View.VISIBLE
         },
     )
-    if (jpeg != null && state.videoMode == VideoMode.JPEG) {
+    if (jpeg != null && state.videoCodec == VideoCodec.JPEG) {
         Image(
             bitmap = jpeg,
             contentDescription = stringResource(R.string.accessibility_video),
@@ -351,6 +361,7 @@ private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
     val path = state.pathLabel.ifBlank { "—" }
+    val codec = state.videoCodec.hudLabel
     val stats = if (state.fps != null && state.frameWidth != null && state.frameHeight != null) {
         stringResource(R.string.session_stat_format, state.fps, state.frameWidth, state.frameHeight)
     } else if (state.fps != null) {
@@ -371,7 +382,16 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(state.targetName, color = StageText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            Text(stats, color = StageMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text("$codec · $stats", color = StageMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            state.warning?.takeIf { it.isNotBlank() }?.let { warning ->
+                Text(
+                    warning,
+                    color = StageAccent,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         Row(
             modifier = Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),

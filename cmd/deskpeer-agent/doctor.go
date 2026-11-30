@@ -133,7 +133,7 @@ func collectPermissionReport(captureFrame, captureCLI, testInput bool, framePath
 		report.FFmpegError = ffmpegErr.Error()
 	} else {
 		report.FFmpeg = ffmpeg
-		report.H264Encoder = encoder
+		report.VideoEncoders = encoder
 	}
 	backend := capture.New()
 	monitors := backend.Monitors()
@@ -252,25 +252,22 @@ func ffmpegReport() (string, string, error) {
 		return "", "", err
 	}
 	out, _ := exec.Command(path, "-hide_banner", "-encoders").Output()
-	encoder := ""
-	switch runtime.GOOS {
-	case "darwin":
-		if strings.Contains(string(out), "h264_videotoolbox") {
-			encoder = "h264_videotoolbox"
+	text := string(out)
+	var encoders []string
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		for _, name := range []string{"libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1", "av1_mf"} {
+			if strings.Contains(text, name) {
+				encoders = append(encoders, name)
+			}
 		}
-	case "windows":
-		if strings.Contains(string(out), "h264_mf") {
-			encoder = "h264_mf"
-		}
-	case "linux":
-		for _, name := range []string{"h264_nvenc", "h264_vaapi", "libx264"} {
-			if strings.Contains(string(out), name) {
-				encoder = name
-				break
+	} else if runtime.GOOS == "linux" {
+		for _, name := range []string{"libvpx-vp9", "libvpx"} {
+			if strings.Contains(text, name) {
+				encoders = append(encoders, name)
 			}
 		}
 	}
-	return path, encoder, nil
+	return path, strings.Join(encoders, ","), nil
 }
 
 func frameHasContent(img image.Image) bool {
@@ -330,10 +327,10 @@ func printDoctorReport(report permission.Report, statusPath string) {
 	}
 	if report.FFmpeg != "" {
 		fmt.Printf("FFmpeg:          %s\n", report.FFmpeg)
-		if report.H264Encoder != "" {
-			fmt.Printf("H.264 encoder:   %s\n", report.H264Encoder)
+		if report.VideoEncoders != "" {
+			fmt.Printf("Video encoders: %s\n", report.VideoEncoders)
 		} else {
-			fmt.Println("H.264 encoder:   not detected")
+			fmt.Println("Video encoder:   not detected")
 		}
 	} else {
 		fmt.Printf("FFmpeg:          unavailable: %s\n", report.FFmpegError)

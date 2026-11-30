@@ -154,7 +154,7 @@ Do not commit these files or credentials to the repository, and do not post them
 - Windows desktop builds require CGO and a MinGW/UCRT64 toolchain.
 - The repository uses MyGo; invoke it from the command line with `go tool mygo`, with no global `mygo` installation required.
 - Normal builds only read the minimal media package in `third_party/ffmpeg/`. Regenerating FFmpeg requires make, asm, and pkgconf from MSYS2 UCRT64.
-- Users and developers do not need to install FFmpeg separately. `mygo build` runs `cmd/deskpeer-mediaprep`, verifies the minimal FFmpeg 8.1 LGPL-2.1-or-later shared runtime in `third_party/ffmpeg/`, and extracts it. Normal builds do not require network access. Development builds may also use an FFmpeg already on `PATH`, or run the same command in advance to place the runtime files under `resources/windows-amd64/ffmpeg/`.
+- Windows users and developers do not need to install FFmpeg separately: `mygo build` runs `cmd/deskpeer-mediaprep`, verifies the minimal FFmpeg 8.1 LGPL-2.1-or-later shared runtime in `third_party/ffmpeg/`, and extracts it. Normal Windows builds do not require network access. macOS currently uses the system FFmpeg for RTP (`brew install ffmpeg`); without it, macOS sends JPEG only. Development builds may also use an FFmpeg already on `PATH`, or run the same command in advance to place the runtime files under `resources/windows-amd64/ffmpeg/`.
 - The real macOS capture backend requires macOS + Xcode/CGO. A Linux cross-build cannot be treated as macOS physical-device acceptance.
 
 Windows PowerShell example:
@@ -246,7 +246,7 @@ deskpeer-agent.exe (controlled target)
         ├── Signed in: persistent target under the account
         └── Signed out: anonymous temporary target + remote code
 
-Media: H.264 RTP + DataChannel; P2P preferred, encrypted traffic relayed through coturn when direct fails
+Media: VP9/VP8/AV1 RTP + DataChannel; P2P preferred, encrypted traffic relayed through coturn when direct fails
 ```
 
 See [Architecture](docs/architecture.md) for the complete trust boundaries, session flow, message formats, and deployment design. Read it before changing protocol, security, deployment, or media behavior.
@@ -304,9 +304,9 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 - The `0.0.18` release publishes 11.9/10.3 MiB Windows x64/ARM64 installers, 12.0/13.4 MiB macOS arm64/amd64 zips, and 27.4/61.6 MiB Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and falls back to JPEG if it cannot start.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
-- Since 0.0.7, the Windows primary screen path uses H.264 RTP + Media Foundation hardware encoding, up to 60 fps over P2P, with automatic JPEG fallback when FFmpeg fails. The local encode/decode loop has passed, but two-machine 1080p60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. VP9 text mode, Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
+- The screen path now defaults to VP9 RTP, falls back to VP8, and keeps AV1 as an experimental option only when both ends advertise it. JPEG remains the last-resort channel. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
 - The installer is not yet signed with Windows Authenticode. Capture of the lock screen, sign-in screen, and UAC secure desktop is not yet supported.
-- The Android 0.0.18 controller has completed the Compose UI, account/remote-code, PIN, H.264/JPEG display, localized macOS permission errors, and input paths. The Pixel 7 API 36 emulator has passed UI, crash-regression, unit-test, lint, screenshot, and real P2P WebRTC session acceptance; physical-phone 1080p60 temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
+- The Android controller has completed the Compose UI, account/remote-code, PIN, VP9/VP8/AV1 and JPEG display paths, localized macOS permission errors, and input handling. Codec capability discovery, multi-track pre-negotiation, and VP9→VP8→JPEG fallback are implemented; physical-phone 1080p temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
 - See [Current implementation and acceptance](docs/implementation-status.md) for detailed acceptance records. It is not a user installation guide.
 
 ## Documentation

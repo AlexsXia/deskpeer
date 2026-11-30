@@ -13,7 +13,14 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 
 这证明控制面、coturn、信令、WebRTC、DataChannel 和 Windows 采集/输入链路不是只通过了单元测试，而是完成了实际转发与会话。
 
-2026-11-29 的 H.264 RTP 改造把 Windows 屏幕主链路从 JPEG/DataChannel 切到 FFmpeg `gdigrab + h264_mf` 硬件编码和 WebRTC RTP；本机编码、RTP 回环和解码上屏链路已通过，但尚未完成两台真实 Windows 设备之间的 P2P/TURN 1080p60 验收。下文把这两类证据分开记录。
+2026-11-30 的媒体改造已把屏幕主链路从 H.264 切换为 VP9，VP8 作为兼容回退，AV1 仅在双方能力都支持且用户显式选择时启用，JPEG 保留为最后保护。Agent 与控制端在 SDP 前交换 codec 能力，预建 VP9/VP8/AV1 多轨，运行中通过 `video.settings.codec` 切 active track，不再重新协商 SDP。H.264 已不再进入 SDP，也不再启动 H.264 编解码器。下文中 2026-11-29 的 H.264 记录仅作为历史证据保留。
+
+当前已完成的本地证据：
+
+- Windows 随包 FFmpeg 已换成 libvpx 运行时：`libvpx-vp9`、`libvpx`、VP8/VP9/AV1 解码、IVF 容器；归档 SHA-256 为 `e0bcb4418de81144aac96b1327901f1032dee176c4f90cbbe4c6b7182349f3c3`。
+- `go test ./...` 通过；Pion 多 m-line 协商测试覆盖 VP9 单轨、VP9+VP8 双轨、VP8 RTP 回环。
+- 本机 FFmpeg 已验证 VP9/VP8 编码 → IVF → FFmpeg 解码；VP9 与 AV1 的 IVF 帧经 Pion payloader/depayloader 和 `ivfwriter` 重建后仍可解码。
+- 尚未完成两台真实设备之间的 VP9/VP8 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟、丢包恢复和 Android 真机温度验收。
 
 ## 2. 控制面与 coturn
 
@@ -274,7 +281,7 @@ TURN 下画面帧率明显低于 P2P。文件传输期间 Agent 将画面降到 
 go test -count=1 ./...
 go vet ./...
 go tool mygo vet
-CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go test -race -count=1 ./internal/session ./internal/h264stream ./cmd/deskpeer-agent ./cmd/deskpeer
+CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go test -race -count=1 ./internal/session ./internal/videostream ./internal/protocol ./cmd/deskpeer-agent ./cmd/deskpeer
 go run ./cmd/deskpeer-mediaprep
 CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go tool mygo build -skip-installer
 CGO_ENABLED=1 CC=C:\msys64\ucrt64\bin\gcc.exe go tool mygo build
@@ -339,7 +346,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的 ONIE 端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
 | P2P 优先 | 已实现；trickle ICE 改造构建通过 | 旧版实测 `srflx ↔ host`；现在 SDP 不再等待完整候选收集，早到 ICE 会缓存，双机首帧/重连复测待补 |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
-| 屏幕 | H.264 RTP 本机闭环通过；双机待验收 | Windows 优先 `h264_mf` 硬件编码，最高 60fps，1080p 约 16Mbps；FFmpeg 失败自动回退 JPEG；RTP 30ms 重排、缺口后等待 IDR/PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p60 帧率、清晰度、丢包恢复和延迟待复测 |
+| 屏幕 | VP9/VP8 RTP 本机闭环通过；双机待验收 | 默认 VP9，VP8 兼容回退，AV1 仅在双方能力支持且显式选择时启用；Windows/macOS 使用 libvpx 软件编码，最高 60fps、1080p 约 16Mbps，4K 先降到 1440p/30；FFmpeg 失败按 VP9→VP8→JPEG 回退；RTP 30ms 重排、PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p 帧率、清晰度、丢包恢复和延迟待复测 |
 | 本机受控提示 | 已实现；状态通道单测通过 | 置顶浮条 + 主窗口告警 + 系统通知；机主本机断开经 0600 状态/命令文件发送 `session.end`；双机 UI 和断线路径待验收 |
 | 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
 | 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
@@ -364,8 +371,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 双物理显示器下的切换和 DPI/缩放矩阵；Agent 已显式设置 Per-Monitor V2，单屏采集/输入 E2E 通过，双屏硬件矩阵待复核。
 - Windows 服务助手已管理员安装并实测：`DeskPeerService` Running/Automatic/LocalSystem，Agent SessionId=3 与控制台会话一致，Agent 重启和服务停启通过；UAC 安全桌面输入和未登录桌面仍未实现。登录后 HKCU Run 自启已实现但验收时已移除以避免双开。
 - Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
-- Windows H.264 RTP 本机编码/解码闭环已通过；两台真实 Windows 设备的 P2P/TURN 1080p60 首帧、持续帧率、清晰度、输入延迟和丢包恢复仍未完成。
-- VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 回退路径保留，旧版 1440p/720p 实测约 10–13fps；120/240fps 仍是请求档位，H.264 当前有效上限为 60fps。
+- Windows/macOS VP9/VP8 RTP 本机编码/解码闭环已通过；两台真实设备的 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟和丢包恢复仍未完成。
+- VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 回退路径保留，旧版 1440p/720p 实测约 10–13fps；120/240fps 仍是请求档位，VP9/VP8 当前有效上限为 60fps。
 - Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
 - Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
 - 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。
@@ -414,6 +421,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 2026-11-30 新增 `android/` Jetpack Compose 控制端，并在 Pixel 7 API 36 模拟器 + Windows 匿名分享 Agent 上完成本地端到端验收。
 
+该节保留 v1 的 H.264 验收记录；当前代码已迁移到 VP9/VP8/AV1 多轨预协商，当前状态以第 1 节为准。
+
 已完成的证据：
 
 - `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、DPS1 JPEG 头、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
@@ -445,7 +454,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 账号登录、refresh token 轮换、隐藏 `controller` 设备注册、设备列表、在线状态和同账号 `trusted` 直连。
 - 免登录远控码 `/ws/guest`；欢迎页可在登录前修改服务器地址。
 - 同账号免确认直连、有人值守和 6 位无人值守 PIN；PIN 使用 Android 本地 X25519 + HKDF-SHA256 + AES-GCM。
-- H.264 RTP 接收和 `SurfaceViewRenderer` 硬件解码，JPEG `DPS1` 回退。
+- VP9/VP8/AV1 RTP 接收和 `SurfaceViewRenderer` 硬件优先解码，JPEG `DPS1` 回退。
 - 直接触控/触控板、左/右键、滚轮、软键盘、快捷组合键、多显示器和画质切换。
 - 横屏会话、前台服务、通知断开、安全区与深浅色资源跟随系统语言。
 

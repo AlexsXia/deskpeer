@@ -15,6 +15,7 @@ import (
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media/ivfwriter"
 
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -31,20 +32,32 @@ func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receive
 	if track == nil || track.Kind() != webrtc.RTPCodecTypeVideo {
 		return
 	}
+	codec := session.VideoCodecFromMime(track.Codec().MimeType)
+	if codec == protocol.VideoCodecAuto {
+		return
+	}
 	cs.mu.Lock()
-	cs.remoteVideoTrack = track
-	cs.videoReceiver = receiver
+	cs.videoTracks[codec] = track
+	cs.videoReceivers[codec] = receiver
+	if cs.activeVideoCodec == codec || cs.activeVideoCodec == protocol.VideoCodecAuto {
+		cs.remoteVideoTrack = track
+		cs.videoReceiver = receiver
+	}
 	cs.mu.Unlock()
 	cs.maybeStartVideoDecoder()
 }
 
 func (cs *controllerSession) maybeStartVideoDecoder() {
 	cs.mu.Lock()
-	if cs.closed || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || cs.remoteVideoTrack == nil || cs.videoTransport != "h264-rtp" || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	codec := cs.activeVideoCodec
+	track := cs.videoTracks[codec]
+	if cs.closed || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || codec == protocol.VideoCodecJPEG || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
-	track := cs.remoteVideoTrack
+	cs.remoteVideoTrack = track
+	cs.videoReceiver = cs.videoReceivers[codec]
+	width, height := cs.videoSettings.Width, cs.videoSettings.Height
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	generation := cs.videoDecoderGeneration + 1
@@ -53,7 +66,7 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 	cs.videoDecoderCancel = cancel
 	cs.videoDecoderDone = done
 	cs.mu.Unlock()
-	go cs.runVideoDecoder(ctx, cancel, track, generation, done)
+	go cs.runVideoDecoder(ctx, cancel, track, codec, width, height, generation, done)
 }
 
 func (cs *controllerSession) stopVideoDecoder() {
@@ -80,7 +93,7 @@ func (cs *controllerSession) stopVideoDecoder() {
 	}
 }
 
-func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, generation uint64, done chan struct{}) {
+func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height int, generation uint64, done chan struct{}) {
 	unblockCleanup := func() {}
 	defer func() {
 		unblockCleanup()
@@ -97,35 +110,34 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	}()
 	ffmpeg, err := mediaexec.FindFFmpeg()
 	if err != nil {
-		cs.reportVideoDecoderFailure(generation, tr("H.264 decoding requires ffmpeg on this PC."))
+		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer", "-flags", "low_delay",
-		"-probesize", "32", "-analyzeduration", "0",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
-		"-f", "h264", "-i", "pipe:0",
+		"-f", "ivf", "-i", "pipe:0",
 		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
 	}
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		cs.reportVideoDecoderFailure(generation, tr("Could not start the H.264 decoder.")+": "+err.Error())
+		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		cs.reportVideoDecoderFailure(generation, tr("Could not start the H.264 decoder.")+": "+err.Error())
+		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
 	stderr := newTailBuffer(16 << 10)
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
-		cs.reportVideoDecoderFailure(generation, tr("Could not start the H.264 decoder.")+": "+err.Error())
+		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("Could not start the %s decoder."), strings.ToUpper(string(codec)))+": "+err.Error())
 		return
 	}
 	unblockDone := make(chan struct{})
@@ -144,7 +156,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	feedDone := make(chan struct{})
 	go func() {
 		defer close(feedDone)
-		cs.feedVideoRTP(ctx, track, stdin)
+		cs.feedVideoRTP(ctx, track, stdin, codec, width, height)
 	}()
 	err = cs.readY4MFrames(ctx, stdout)
 	_ = stdin.Close()
@@ -167,7 +179,13 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	}
 }
 
-func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer) {
+func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int) {
+	writer, err := newVideoIVFWriter(dst, codec, width, height)
+	if err != nil {
+		cs.setVideoStatus(fmt.Sprintf(tr("Could not prepare the %s stream."), strings.ToUpper(string(codec))) + ": " + err.Error())
+		return
+	}
+	defer func() { _ = writer.Close() }()
 	packets := make(chan *rtp.Packet, 256)
 	readerDone := make(chan struct{})
 	readerCtx, readerCancel := context.WithCancel(ctx)
@@ -192,8 +210,9 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}()
 
 	reorderer := newRTPReorderer()
-	depacketizer := &codecs.H264Packet{}
-	waitingForKeyframe := true
+	dropUntilMarker := false
+	dropUntilKeyframe := false
+	var framePackets []*rtp.Packet
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	stopTimer := func() {
@@ -211,29 +230,38 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}
 	writePackets := func(batch []*rtp.Packet, gap bool) bool {
 		if gap {
-			depacketizer = &codecs.H264Packet{}
-			waitingForKeyframe = true
+			dropUntilMarker = true
+			dropUntilKeyframe = true
+			framePackets = nil
 			cs.requestVideoKeyframe(track)
 		}
 		for _, packet := range batch {
 			if len(packet.Payload) == 0 {
 				continue
 			}
-			if !acceptH264Packet(packet.Payload, &waitingForKeyframe) {
-				continue
-			}
-			nal, err := depacketizer.Unmarshal(packet.Payload)
-			if err != nil || len(nal) == 0 {
-				if err != nil {
-					depacketizer = &codecs.H264Packet{}
-					waitingForKeyframe = true
-					cs.requestVideoKeyframe(track)
+			if dropUntilMarker {
+				if packet.Marker {
+					dropUntilMarker = false
 				}
 				continue
 			}
-			if _, err := dst.Write(nal); err != nil {
-				return false
+			framePackets = append(framePackets, packet)
+			if !packet.Marker {
+				continue
 			}
+			if dropUntilKeyframe {
+				if !isKeyframeFrame(codec, framePackets) {
+					framePackets = framePackets[:0]
+					continue
+				}
+				dropUntilKeyframe = false
+			}
+			for _, framePacket := range framePackets {
+				if err := writer.WriteRTP(framePacket); err != nil {
+					return false
+				}
+			}
+			framePackets = framePackets[:0]
 		}
 		return true
 	}
@@ -267,6 +295,38 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 				armTimer()
 			}
 		}
+	}
+}
+
+func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height int) (*ivfwriter.IVFWriter, error) {
+	return ivfwriter.NewWith(
+		dst,
+		ivfwriter.WithCodec(session.VideoCodecMime(codec)),
+		ivfwriter.WithWidthAndHeight(uint16(width), uint16(height)),
+		ivfwriter.WithFrameRate(1, 90000),
+		ivfwriter.WithDirectPTS(),
+	)
+}
+
+func isKeyframeFrame(codec protocol.VideoCodec, packets []*rtp.Packet) bool {
+	if len(packets) == 0 || len(packets[0].Payload) == 0 {
+		return false
+	}
+	switch codec {
+	case protocol.VideoCodecVP8:
+		packet := &codecs.VP8Packet{}
+		payload, err := packet.Unmarshal(packets[0].Payload)
+		return err == nil && packet.S == 1 && len(payload) > 0 && payload[0]&0x01 == 0
+	case protocol.VideoCodecVP9:
+		packet := &codecs.VP9Packet{}
+		_, err := packet.Unmarshal(packets[0].Payload)
+		return err == nil && packet.B && !packet.P
+	case protocol.VideoCodecAV1:
+		packet := &codecs.AV1Depacketizer{}
+		_, err := packet.Unmarshal(packets[0].Payload)
+		return err == nil && packet.N
+	default:
+		return false
 	}
 }
 
@@ -453,9 +513,12 @@ func (cs *controllerSession) videoDisplayLoop() {
 					decodedFrames = 0
 					lastReport = time.Now()
 					width, height := frame.image.Width, frame.image.Height
+					cs.mu.Lock()
+					codec := cs.activeVideoCodec
+					cs.mu.Unlock()
 					cs.app.update(func() {
 						if cs.app.session == cs {
-							cs.status = fmt.Sprintf(tr("H.264 stream: %d fps · %dx%d"), fps, width, height)
+							cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), fps, width, height)
 						}
 					})
 				}
@@ -474,11 +537,11 @@ func (cs *controllerSession) setVideoStatus(message string) {
 	})
 }
 
-func (cs *controllerSession) restartVideoDecoderForSize(width, height int) {
+func (cs *controllerSession) restartVideoDecoderForSize(codec protocol.VideoCodec, width, height int) {
 	cs.videoRestartMu.Lock()
 	defer cs.videoRestartMu.Unlock()
 	cs.mu.Lock()
-	if cs.closed || cs.videoFallbackPending.Load() || cs.videoTransport != "h264-rtp" || cs.videoSettings.Width != width || cs.videoSettings.Height != height {
+	if cs.closed || cs.videoFallbackPending.Load() || cs.activeVideoCodec != codec || cs.videoSettings.Width != width || cs.videoSettings.Height != height {
 		cs.mu.Unlock()
 		return
 	}
@@ -493,19 +556,21 @@ func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail
 		return
 	}
 	cs.mu.Lock()
-	active := !cs.closed && cs.videoTransport == "h264-rtp" && cs.videoDecoderGeneration == generation
+	active := !cs.closed && cs.activeVideoCodec != protocol.VideoCodecJPEG && cs.activeVideoCodec != protocol.VideoCodecAuto && cs.videoDecoderGeneration == generation
+	codec := cs.activeVideoCodec
 	cs.mu.Unlock()
 	if active {
-		cs.setVideoStatus(tr("H.264 decoder stopped: ") + detail)
+		cs.setVideoStatus(fmt.Sprintf(tr("%s decoder stopped: "), strings.ToUpper(string(codec))) + detail)
 	}
 }
 
 func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail string) bool {
 	cs.mu.Lock()
-	if cs.closed || cs.videoDecoderGeneration != generation || cs.videoTransport != "h264-rtp" {
+	if cs.closed || cs.videoDecoderGeneration != generation || cs.activeVideoCodec == protocol.VideoCodecJPEG || cs.activeVideoCodec == protocol.VideoCodecAuto {
 		cs.mu.Unlock()
 		return false
 	}
+	codec := cs.activeVideoCodec
 	if cs.videoFallbackPending.Load() {
 		cs.mu.Unlock()
 		return true
@@ -519,8 +584,13 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 	failures := cs.videoDecoderFailures.Add(1)
 	if failures >= 3 {
 		if cs.videoFallbackPending.CompareAndSwap(false, true) {
-			cs.setVideoStatus(tr("H.264 decoder failed; switching to JPEG fallback"))
-			go cs.requestAgentVideoFallback(detail)
+			target := protocol.NextVideoFallback(codec, cs.availableVideoCodecs())
+			if target == protocol.VideoCodecJPEG {
+				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to JPEG fallback"), strings.ToUpper(string(codec))))
+			} else {
+				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to %s"), strings.ToUpper(string(codec)), strings.ToUpper(string(target))))
+			}
+			go cs.requestAgentVideoFallback(detail, codec, target)
 		}
 		return true
 	}
@@ -528,14 +598,24 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 	return false
 }
 
-func (cs *controllerSession) requestAgentVideoFallback(detail string) {
+func (cs *controllerSession) availableVideoCodecs() []protocol.VideoCodec {
+	out := make([]protocol.VideoCodec, 0, len(cs.videoCodecChoices))
+	for _, codec := range cs.videoCodecChoices {
+		if codec != protocol.VideoCodecAuto {
+			out = append(out, codec)
+		}
+	}
+	return out
+}
+
+func (cs *controllerSession) requestAgentVideoFallback(detail string, fromCodec, targetCodec protocol.VideoCodec) {
 	detail = strings.TrimSpace(detail)
 	if len(detail) > 1024 {
 		detail = detail[:1024]
 	}
 	for {
 		cs.mu.Lock()
-		if cs.closed || cs.videoTransport != "h264-rtp" || !cs.videoFallbackPending.Load() {
+		if cs.closed || cs.activeVideoCodec != fromCodec || !cs.videoFallbackPending.Load() {
 			cs.mu.Unlock()
 			return
 		}
@@ -545,6 +625,7 @@ func (cs *controllerSession) requestAgentVideoFallback(detail string) {
 			_ = session.SendControl(control, protocol.ControlMessage{
 				Type:    protocol.ControlVideoFallback,
 				Message: detail,
+				Codec:   targetCodec,
 			})
 		}
 		timer := time.NewTimer(500 * time.Millisecond)

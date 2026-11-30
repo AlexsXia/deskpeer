@@ -136,14 +136,18 @@ type PresencePayload struct {
 }
 
 type SessionRequestPayload struct {
-	Mode         string   `json:"mode"`
-	Unattended   string   `json:"unattended,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	Mode         string       `json:"mode"`
+	Unattended   string       `json:"unattended,omitempty"`
+	Capabilities []string     `json:"capabilities,omitempty"`
+	VideoCodecs  []VideoCodec `json:"video_codecs,omitempty"`
+	VideoCodec   VideoCodec   `json:"video_codec,omitempty"`
 }
 
 type SessionAcceptPayload struct {
-	Accepted bool   `json:"accepted"`
-	Reason   string `json:"reason,omitempty"`
+	Accepted    bool         `json:"accepted"`
+	Reason      string       `json:"reason,omitempty"`
+	VideoCodecs []VideoCodec `json:"video_codecs,omitempty"`
+	VideoCodec  VideoCodec   `json:"video_codec,omitempty"`
 }
 
 type SignalPayload struct {

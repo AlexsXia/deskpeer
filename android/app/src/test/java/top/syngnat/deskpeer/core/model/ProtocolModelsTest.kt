@@ -9,7 +9,12 @@ import org.junit.Test
 
 class ProtocolModelsTest {
     @Test fun envelopeRoundTripsSessionRequest() {
-        val payload = SessionRequestPayload(mode = Wire.MODE_ATTENDED, capabilities = listOf("screen", "input"))
+        val payload = SessionRequestPayload(
+            mode = Wire.MODE_ATTENDED,
+            capabilities = listOf("screen", "input"),
+            videoCodecs = listOf("vp9", "vp8", "av1"),
+            videoCodec = "auto",
+        )
         val envelope = protocolEnvelope(
             type = Wire.TYPE_SESSION_REQUEST,
             sessionId = "session-1",
@@ -26,6 +31,24 @@ class ProtocolModelsTest {
         assertEquals(Wire.TYPE_SESSION_REQUEST, decoded.type)
         assertEquals(Wire.MODE_ATTENDED, request.mode)
         assertEquals(listOf("screen", "input"), request.capabilities)
+        assertEquals(listOf("vp9", "vp8", "av1"), request.videoCodecs)
+        assertEquals("auto", request.videoCodec)
+    }
+
+    @Test fun sessionAcceptAndVideoStatusDecodeCodecFields() {
+        val accept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"video_codecs":["vp9","vp8"],"video_codec":"vp9"}""",
+        )
+        assertEquals(listOf("vp9", "vp8"), accept.videoCodecs)
+        assertEquals("vp9", accept.videoCodec)
+
+        val status = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"video.status","transport":"vp8-rtp","codec":"vp8","codecs":["vp9","vp8"],"video":{"fps":60,"width":1920,"height":1080,"codec":"vp8"}}""",
+        )
+        assertEquals("vp8-rtp", status.transport)
+        assertEquals("vp8", status.codec)
+        assertEquals(listOf("vp9", "vp8"), status.codecs)
+        assertEquals("vp8", status.video?.codec)
     }
 
     @Test fun inputEventOmitsUnusedFields() {

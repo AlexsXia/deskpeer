@@ -27,7 +27,6 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/input"
-	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -57,6 +56,13 @@ type controllerSession struct {
 	resolutionPresets      []protocol.ResolutionPreset
 	videoFPSIndex          int
 	videoResolutionIndex   int
+	videoCodecIndex        int
+	videoCodecChoices      []protocol.VideoCodec
+	agentVideoCodecs       []protocol.VideoCodec
+	preferredVideoCodec    protocol.VideoCodec
+	activeVideoCodec       protocol.VideoCodec
+	videoTracks            map[protocol.VideoCodec]*webrtc.TrackRemote
+	videoReceivers         map[protocol.VideoCodec]*webrtc.RTPReceiver
 	inputReady             bool
 	lastSequence           uint32
 	screenMu               sync.Mutex
@@ -80,6 +86,7 @@ type controllerSession struct {
 	previewOwner           string
 	previewMu              sync.Mutex
 	lastPreviewAt          time.Time
+	offerSent              bool
 	remoteDescriptionReady bool
 	pendingRemoteICE       []webrtc.ICECandidateInit
 	pendingLocalICE        []webrtc.ICECandidateInit
@@ -212,22 +219,14 @@ func (a *app) startSession() {
 		cs := &controllerSession{
 			app: a, id: protocol.NewID(), localID: localID, targetID: device.ID,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, screenReady: make(chan struct{}, 1), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), screenReady: make(chan struct{}, 1), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(true)
 		cs.audioMicOn.Store(false)
 		cs.permissions = protocol.AllPermissions()
 		cs.bindChannels()
-		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-			if _, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
-				if err := peer.AddVideoReceiver(); err != nil {
-					cs.status = tr("H.264 RTP unavailable; using JPEG fallback")
-				} else {
-					peer.OnTrack(cs.attachVideoTrack)
-				}
-			}
-		}
+		peer.OnTrack(cs.attachVideoTrack)
 		peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 			log.Printf("session %s peer state: %s", cs.id, state)
 			switch state {
@@ -264,6 +263,8 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
+		requestPayload.VideoCodecs = desktopVideoCodecs()
+		requestPayload.VideoCodec = protocol.VideoCodecAuto
 		switch requestPayload.Mode {
 		case protocol.SessionModeUnattended:
 			cs.status = "Negotiating unattended access…"
@@ -272,26 +273,16 @@ func (a *app) startSession() {
 		default:
 			cs.status = "Waiting for remote approval…"
 		}
-		offer, err := peer.CreateOffer(ctx)
-		if err != nil {
-			cs.close()
-			a.failSession(err)
-			return
-		}
+		a.update(func() {
+			a.session = cs
+		})
 		if err := cs.sendSignal(protocol.TypeSessionRequest, requestPayload); err != nil {
 			cs.close()
 			a.failSession(err)
 			return
 		}
-		if err := cs.sendSignal(protocol.TypeSignalOffer, protocol.SignalPayload{Type: "offer", SDP: offer.SDP}); err != nil {
-			cs.close()
-			a.failSession(err)
-			return
-		}
-		cs.markLocalICEReady()
 
 		a.update(func() {
-			a.session = cs
 			a.unattendedPassword = ""
 			a.sessionAuthErr = ""
 			a.busy = false
@@ -815,19 +806,34 @@ func (cs *controllerSession) handleControl(data []byte) {
 	case protocol.ControlVideoStatus:
 		cs.mu.Lock()
 		oldTransport := cs.videoTransport
+		oldCodec := cs.activeVideoCodec
 		oldWidth, oldHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		cs.videoTransport = message.Transport
+		cs.activeVideoCodec = message.Codec
+		if cs.activeVideoCodec == protocol.VideoCodecAuto {
+			if message.Video != nil {
+				cs.activeVideoCodec = protocol.NormalizeVideoCodec(message.Video.Codec)
+			}
+		}
+		if cs.activeVideoCodec == protocol.VideoCodecAuto {
+			cs.activeVideoCodec = protocol.VideoCodecFromTransport(message.Transport)
+		}
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
 		}
 		newWidth, newHeight := cs.videoSettings.Width, cs.videoSettings.Height
+		activeCodec := cs.activeVideoCodec
 		cs.mu.Unlock()
-		if message.Transport == "h264-rtp" {
-			if oldTransport != "h264-rtp" || oldWidth != newWidth || oldHeight != newHeight {
+		if activeCodec != protocol.VideoCodecJPEG && activeCodec != protocol.VideoCodecAuto {
+			cs.videoFallbackPending.Store(false)
+			if oldTransport != message.Transport || oldCodec != activeCodec {
+				cs.stopVideoDecoder()
+			}
+			if oldTransport != message.Transport || oldCodec != activeCodec || oldWidth != newWidth || oldHeight != newHeight {
 				cs.videoDecoderFailures.Store(0)
 			}
-			if oldTransport == "h264-rtp" && oldWidth > 0 && oldHeight > 0 && (oldWidth != newWidth || oldHeight != newHeight) {
-				go cs.restartVideoDecoderForSize(newWidth, newHeight)
+			if oldTransport == message.Transport && oldCodec == activeCodec && oldWidth > 0 && oldHeight > 0 && (oldWidth != newWidth || oldHeight != newHeight) {
+				go cs.restartVideoDecoderForSize(activeCodec, newWidth, newHeight)
 			} else {
 				cs.maybeStartVideoDecoder()
 			}
@@ -837,12 +843,15 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.stopVideoDecoder()
 		}
 		if message.Video != nil {
-			label := "JPEG fallback: %d fps · %dx%d"
-			if message.Transport == "h264-rtp" {
-				label = "H.264 stream: %d fps · %dx%d"
-			}
 			cs.app.update(func() {
-				cs.status = fmt.Sprintf(tr(label), message.Video.FPS, message.Video.Width, message.Video.Height)
+				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != protocol.VideoCodecJPEG && oldCodec != activeCodec {
+					cs.adoptActiveVideoCodec(activeCodec)
+				}
+				if activeCodec == protocol.VideoCodecJPEG {
+					cs.status = fmt.Sprintf(tr("JPEG fallback: %d fps · %dx%d"), message.Video.FPS, message.Video.Width, message.Video.Height)
+				} else {
+					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
+				}
 			})
 		}
 	case protocol.ControlError:
@@ -968,7 +977,7 @@ func (a *app) sessionView(c *ui.Context) {
 			if cs != nil && len(cs.resolutionPresets) > 0 {
 				ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
-					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate")).Tooltip(tr("Hardware H.264 RTP targets 60 fps. 120/240 fps requests are capped to keep latency low."))
+					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate")).Tooltip(tr("VP9 / VP8 RTP targets 60 fps. 120/240 fps requests are capped to keep latency low."))
 					if fps.Changed() {
 						cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 						cs.sendVideoSettings()
@@ -986,6 +995,28 @@ func (a *app) sessionView(c *ui.Context) {
 						cs.sendVideoSettings()
 					}
 				})
+				cs.mu.Lock()
+				showCodec := len(cs.videoCodecChoices) > 1 && cs.activeVideoCodec != protocol.VideoCodecJPEG
+				cs.mu.Unlock()
+				if showCodec {
+					ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
+						tText(c, "Codec").FontSize(11).TextColor(p.TextMuted)
+						labels := make([]string, len(cs.videoCodecChoices))
+						for index, codec := range cs.videoCodecChoices {
+							if codec == protocol.VideoCodecAuto {
+								labels[index] = tr("Auto")
+								continue
+							}
+							labels[index] = strings.ToUpper(string(codec))
+						}
+						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP9, then VP8, then JPEG. AV1 is experimental and never an automatic fallback."))
+						if codec.Changed() {
+							cs.preferredVideoCodec = cs.currentVideoCodecPreference()
+							cs.status = tr("Codec: ") + labels[cs.videoCodecIndex]
+							cs.sendVideoSettings()
+						}
+					})
+				}
 				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			}
 			if cs != nil && cs.bitmap != nil {
@@ -1040,7 +1071,35 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		return protocol.VideoSettings{}, false
 	}
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
-	return protocol.VideoSettings{FPS: protocol.VideoFPSOptions[cs.videoFPSIndex], Width: preset.Width, Height: preset.Height}, true
+	return protocol.VideoSettings{
+		FPS:    protocol.VideoFPSOptions[cs.videoFPSIndex],
+		Width:  preset.Width,
+		Height: preset.Height,
+		Codec:  cs.currentVideoCodecPreference(),
+	}, true
+}
+
+func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
+	if cs.videoCodecIndex >= 0 && cs.videoCodecIndex < len(cs.videoCodecChoices) {
+		return cs.videoCodecChoices[cs.videoCodecIndex]
+	}
+	return protocol.VideoCodecAuto
+}
+
+func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
+	if codec == protocol.VideoCodecJPEG || codec == protocol.VideoCodecAuto {
+		cs.preferredVideoCodec = protocol.VideoCodecAuto
+		cs.videoCodecIndex = 0
+		return
+	}
+	for index, choice := range cs.videoCodecChoices {
+		if choice == codec {
+			cs.preferredVideoCodec = codec
+			cs.videoCodecIndex = index
+			return
+		}
+	}
+	cs.preferredVideoCodec = codec
 }
 
 func (cs *controllerSession) sendVideoSettings() {
@@ -1356,7 +1415,10 @@ func (cs *controllerSession) receiveLoop() {
 			cs.mu.Unlock()
 			_ = cs.peer.AddICECandidate(init)
 		case protocol.TypeSessionAccept:
+			var payload protocol.SessionAcceptPayload
+			_ = env.DecodePayload(&payload)
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
+			cs.beginOffer(payload.VideoCodecs)
 			cs.app.update(func() {
 				if cs.app.session == cs && !cs.mediaConnected.Load() {
 					cs.status = "Accepted"
@@ -1416,6 +1478,46 @@ func (cs *controllerSession) sendSignal(messageType protocol.Type, payload any) 
 		return err
 	}
 	return cs.ws.Send(context.Background(), env)
+}
+
+func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
+	if cs == nil || cs.offerSent {
+		return
+	}
+	cs.offerSent = true
+	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
+	negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), agentCodecs)
+	if len(negotiated) > 0 {
+		added := make([]protocol.VideoCodec, 0, len(negotiated))
+		for _, codec := range negotiated {
+			if err := cs.peer.AddVideoReceiver(codec); err != nil {
+				log.Printf("session %s add %s video receiver: %v", cs.id, codec, err)
+				continue
+			}
+			added = append(added, codec)
+		}
+		negotiated = added
+	}
+	if len(negotiated) == 0 {
+		cs.app.update(func() { cs.status = tr("No common RTP video codec; using JPEG fallback") })
+	} else {
+		cs.app.update(func() {
+			cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+			cs.videoCodecIndex = 0
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	offer, err := cs.peer.CreateOffer(ctx)
+	if err != nil {
+		cs.failActiveSession(tr("Could not create the video offer: ")+err.Error(), "Session failed")
+		return
+	}
+	if err := cs.sendSignal(protocol.TypeSignalOffer, protocol.SignalPayload{Type: "offer", SDP: offer.SDP}); err != nil {
+		cs.failActiveSession(tr("Could not send the video offer: ")+err.Error(), "Session failed")
+		return
+	}
+	cs.markLocalICEReady()
 }
 
 func (cs *controllerSession) close() {

@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/pion/rtp/codecs"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
@@ -29,7 +28,7 @@ import (
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
 
-var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic", "video-h264"}
+var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic", "video-vp9", "video-vp8"}
 
 type options struct {
 	configPath     string
@@ -137,8 +136,11 @@ func run(opts options) error {
 		return err
 	}
 	defer peer.Close()
-	if err := peer.AddVideoReceiver(); err != nil {
-		return fmt.Errorf("add video receiver: %w", err)
+	if err := peer.AddVideoReceiver(protocol.VideoCodecVP9); err != nil {
+		return fmt.Errorf("add VP9 video receiver: %w", err)
+	}
+	if err := peer.AddVideoReceiver(protocol.VideoCodecVP8); err != nil {
+		return fmt.Errorf("add VP8 video receiver: %w", err)
 	}
 	channels, err := peer.OpenChannels()
 	if err != nil {
@@ -194,7 +196,6 @@ func run(opts options) error {
 			return
 		}
 		go func() {
-			depacketizer := &codecs.H264Packet{}
 			for {
 				packet, _, err := track.ReadRTP()
 				if err != nil {
@@ -208,7 +209,6 @@ func run(opts options) error {
 				firstRTP.Do(func() {
 					fmt.Printf("first RTP video packet seq=%d bytes=%d payload_type=%d\n", packet.SequenceNumber, len(packet.Payload), packet.PayloadType)
 				})
-				_, _ = depacketizer.Unmarshal(packet.Payload)
 			}
 		}()
 	})
@@ -331,7 +331,7 @@ func run(opts options) error {
 	}
 	enabled := true
 	if opts.fps > 0 || opts.width > 0 || opts.height > 0 {
-		video := protocol.VideoSettings{FPS: opts.fps, Width: opts.width, Height: opts.height}
+		video := protocol.VideoSettings{FPS: opts.fps, Width: opts.width, Height: opts.height, Codec: protocol.VideoCodecAuto}
 		if err := session.SendControl(channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &video}); err != nil {
 			fmt.Printf("set video settings: %v\n", err)
 		} else {

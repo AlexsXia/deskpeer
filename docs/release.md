@@ -135,4 +135,4 @@ Android 不允许普通应用静默覆盖自身。首次安装更新时需要在
 - 主 Release 不包含任何 `.tar.gz`；更新归档和 4 个更新清单全部位于 `Syngnat/deskpeer-updates`。
 - 主 Release 的 4 个迁移 `update-*.json` 中，归档 URL 指向 `Syngnat/deskpeer-updates`。
 - 主 Release 与更新仓库各自的 `SHA256SUMS` 都能与双方远端文件摘要一致。
-- 新构建的 Windows 安装器应约为 12–15 MiB；若回到约 60 MiB，检查 `resources/windows-amd64/ffmpeg` 是否被完整 FFmpeg 覆盖，并确认 `ffmpeg -encoders` 仍包含 `h264_mf` 和 `wrapped_avframe`。
+- 新构建的 Windows 安装器应保持体积可控；确认 `resources/windows-amd64/ffmpeg` 来自仓库内的 libvpx 运行时，并确认 `ffmpeg -encoders` 包含 `libvpx-vp9`、`libvpx` 和 `wrapped_avframe`，`ffmpeg -muxers` 包含 `ivf`。不要再把完整 FFmpeg 运行时塞进安装包。

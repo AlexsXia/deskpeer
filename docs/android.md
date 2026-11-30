@@ -1,6 +1,6 @@
 # Android 手机控制端
 
-状态：v1 控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK，以及 Pixel 7 API 36 到 Windows 分享 Agent 的真实 P2P/H.264/鼠标输入会话已完成；尚未在实体 Android 手机上完成温度、弱网和长时间稳定性验收。
+状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测、多轨预协商和 JPEG 最终回退已实现。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
 
 ## 能力范围
 
@@ -9,7 +9,7 @@ Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent �
 - 账号登录、设备列表、同账号设备在线状态和免确认直连。
 - 免登录 9 位远控码；目标电脑仍必须本地确认。
 - 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
-- H.264 RTP 解码显示；Agent 返回 JPEG 回退时显示兼容画面。
+- VP9/VP8/AV1 RTP 解码显示；Agent 返回 JPEG 回退时显示兼容画面。
 - 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器和 720p/1080p/原生画质切换。
 - 前台会话服务、通知栏断开按钮、横屏沉浸会话。
 
@@ -175,7 +175,7 @@ Release 工作流：
 Android (Jetpack Compose)
   ├── REST: 登录、刷新、设备、ICE、远控码加入
   ├── WebSocket: /ws 或 /ws/guest，协议 deskpeer.v1
-  ├── WebRTC: H.264 RTP 视频 + screen/control/input DataChannel
+  ├── WebRTC: VP9/VP8/AV1 RTP 视频 + screen/control/input DataChannel
   ├── Android Keystore: refresh token、控制器 ID、Ed25519/X25519 身份
   └── Foreground Service: 会话期间保持网络和通知断开入口
 ```

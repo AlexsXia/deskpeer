@@ -84,6 +84,6 @@ func (s *liveSession) requestKeyframe() {
 	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
 		return
 	}
-	s.agent.log.Info("remote requested H264 keyframe")
+	s.agent.log.Info("remote requested video keyframe", "codec", s.currentVideoCodec())
 	s.requestVideoReconfigure()
 }

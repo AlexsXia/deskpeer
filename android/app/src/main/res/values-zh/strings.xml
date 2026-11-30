@@ -120,7 +120,7 @@
     <string name="session_waiting_title">等待电脑确认</string>
     <string name="session_waiting_body">请在电脑上确认连接，成功后会自动进入桌面。</string>
     <string name="session_negotiating_title">正在建立媒体链路</string>
-    <string name="session_negotiating_body">正在交换 ICE 候选并启动 H.264 视频。</string>
+    <string name="session_negotiating_body">正在交换 ICE 候选并启动视频。</string>
     <string name="session_error_title">会话无法启动</string>
     <string name="session_ended_title">会话已结束</string>
     <string name="session_return">返回设备列表</string>
@@ -139,12 +139,12 @@
     <string name="session_tool_quality">画质</string>
     <string name="session_tool_disconnect">结束</string>
     <string name="session_video_fallback">JPEG 兼容模式</string>
-    <string name="session_h264">H.264 RTP</string>
-    <string name="session_h264_stalled">H.264 未产生画面，正在切换到兼容模式。</string>
+    <string name="session_codec_stalled">%1$s 未产生画面，正在切换到 %2$s。</string>
     <string name="session_stat_format">%1$d 帧 · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d 帧</string>
     <string name="session_path_format">%1$s · %2$d 毫秒</string>
     <string name="session_no_video_hint">正在等待第一帧画面…</string>
+    <string name="session_jpeg_waiting_hint">正在等待兼容画面…</string>
     <string name="session_control_hidden">控制栏已隐藏</string>
     <string name="error_mouse_permission">电脑没有授予鼠标控制权限。</string>
     <string name="error_keyboard_permission">电脑没有授予键盘控制权限。</string>
@@ -166,12 +166,17 @@
     <string name="quality_title">画质设置</string>
     <string name="quality_fps">帧率</string>
     <string name="quality_resolution">分辨率</string>
+    <string name="quality_codec">编码格式</string>
+    <string name="quality_codec_auto">自动（VP9/VP8）</string>
+    <string name="quality_codec_vp9">VP9</string>
+    <string name="quality_codec_vp8">VP8</string>
+    <string name="quality_codec_av1">AV1（实验）</string>
     <string name="quality_30">30 帧</string>
     <string name="quality_60">60 帧</string>
     <string name="quality_720">720p</string>
     <string name="quality_1080">1080p</string>
     <string name="quality_native">原始分辨率</string>
-    <string name="quality_hint">60 帧与 1080p 使用硬件 H.264 解码。</string>
+    <string name="quality_hint">较高帧率和分辨率会使用可用的硬件视频解码能力。</string>
 
     <string name="accessibility_back">返回</string>
     <string name="accessibility_settings">打开设置</string>

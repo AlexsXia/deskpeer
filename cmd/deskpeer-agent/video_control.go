@@ -7,6 +7,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
 
@@ -22,7 +23,46 @@ func (s *liveSession) requestVideoReconfigure() {
 	}
 }
 
-func (s *liveSession) requestVideoFallback() {
+func (s *liveSession) currentVideoCodec() protocol.VideoCodec {
+	if value := s.videoCodec.Load(); value != nil {
+		if codec, ok := value.(protocol.VideoCodec); ok {
+			return codec
+		}
+	}
+	return protocol.VideoCodecAuto
+}
+
+func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
+	s.videoCodec.Store(codec)
+}
+
+func (s *liveSession) fallbackVideo(reason string, requested protocol.VideoCodec) bool {
+	current := s.currentVideoCodec()
+	next := protocol.NormalizeVideoCodec(requested)
+	if next == protocol.VideoCodecAuto {
+		next = protocol.NextVideoFallback(current, s.videoCodecs)
+	}
+	if next != protocol.VideoCodecJPEG && !protocol.VideoCodecSupported(next, s.videoCodecs) {
+		next = protocol.NextVideoFallback(current, s.videoCodecs)
+	}
+	if next == current {
+		s.sendVideoPolicy()
+		return true
+	}
+	if next == protocol.VideoCodecJPEG {
+		s.switchToJPEG()
+		return false
+	}
+	s.setVideoCodec(next)
+	if s.agent != nil {
+		s.agent.log.Warn("video codec fallback", "from", current, "to", next, "reason", reason)
+	}
+	s.sendVideoPolicy()
+	s.requestVideoReconfigure()
+	return true
+}
+
+func (s *liveSession) switchToJPEG() {
 	s.videoRTP.Store(false)
 	s.sendVideoPolicy()
 	s.videoFallbackOnce.Do(func() {

@@ -7,6 +7,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type Options struct {
@@ -33,7 +34,11 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	}
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine))
+	mediaEngine, err := newVideoMediaEngine()
+	if err != nil {
+		return nil, err
+	}
+	api := webrtc.NewAPI(webrtc.WithMediaEngine(mediaEngine), webrtc.WithSettingEngine(settingEngine))
 	configuration := webrtc.Configuration{ICEServers: iceServers}
 	if options.ForceRelay {
 		configuration.ICETransportPolicy = webrtc.ICETransportPolicyRelay
@@ -53,28 +58,50 @@ func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
 	p.pc.OnConnectionStateChange(fn)
 }
 
-func (p *Peer) AddVideoReceiver() error {
-	_, err := p.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {
+	transceiver, err := p.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
 	if err != nil {
 		return fmt.Errorf("add video receiver: %w", err)
+	}
+	parameters, err := VideoCodecParameters(codec)
+	if err != nil {
+		return err
+	}
+	if err := transceiver.SetCodecPreferences(parameters); err != nil {
+		_ = transceiver.Stop()
+		return fmt.Errorf("set %s codec preference: %w", codec, err)
 	}
 	return nil
 }
 
-func (p *Peer) AddH264Track(fmtpLine string) (*webrtc.TrackLocalStaticRTP, *webrtc.RTPSender, error) {
+func (p *Peer) AddVideoTrack(codec protocol.VideoCodec) (*webrtc.TrackLocalStaticRTP, *webrtc.RTPSender, error) {
+	mimeType := VideoCodecMime(codec)
+	if mimeType == "" {
+		return nil, nil, fmt.Errorf("unsupported video codec %q", codec)
+	}
 	track, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
-		MimeType:    webrtc.MimeTypeH264,
+		MimeType:    mimeType,
 		ClockRate:   90000,
-		SDPFmtpLine: fmtpLine,
-	}, "screen", "deskpeer")
+		SDPFmtpLine: VideoCodecFmtp(codec),
+	}, "screen-"+string(codec), "deskpeer")
 	if err != nil {
-		return nil, nil, fmt.Errorf("create H264 track: %w", err)
+		return nil, nil, fmt.Errorf("create %s track: %w", codec, err)
 	}
 	sender, err := p.pc.AddTrack(track)
 	if err != nil {
-		return nil, nil, fmt.Errorf("add H264 track: %w", err)
+		return nil, nil, fmt.Errorf("add %s track: %w", codec, err)
 	}
 	return track, sender, nil
+}
+
+func (p *Peer) RemoveTrack(sender *webrtc.RTPSender) error {
+	if sender == nil {
+		return nil
+	}
+	if err := p.pc.RemoveTrack(sender); err != nil {
+		return fmt.Errorf("remove video track: %w", err)
+	}
+	return nil
 }
 
 func (p *Peer) OnTrack(fn func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) {

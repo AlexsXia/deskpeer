@@ -34,6 +34,7 @@ import androidx.navigation.compose.rememberNavController
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.ui.components.BootScreen
 import top.syngnat.deskpeer.ui.screens.GuestCodeScreen
 import top.syngnat.deskpeer.ui.screens.HomeScreen
@@ -78,9 +79,10 @@ fun AppRoot(viewModel: AppViewModel) {
             viewModel.consumeNotice()
         }
     }
-    LaunchedEffect(sessionState?.warning) {
-        sessionState?.warning?.let {
-            snackbar.showSnackbar(it)
+    LaunchedEffect(sessionState?.warning, sessionState?.phase) {
+        val session = sessionState
+        if (session?.warning != null && session.phase != SessionPhase.CONNECTED) {
+            snackbar.showSnackbar(session.warning)
             viewModel.consumeSessionWarning()
         }
     }

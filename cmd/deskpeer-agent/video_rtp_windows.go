@@ -7,14 +7,14 @@ import (
 	"strconv"
 
 	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func h264CaptureArgs(monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
+func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
 	captureWidth := monitor.Bounds.Dx()
 	captureHeight := monitor.Bounds.Dy()
-	bitrate := scaledH264Bitrate(h264Bitrate(width, height, relay, fileActive), scale)
-	maxRate := bitrate * 6 / 5
-	return []string{
+	bitrate := scaledVideoBitrate(videoBitrate(width, height, relay, fileActive), scale)
+	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
 		"-f", "gdigrab",
@@ -25,22 +25,7 @@ func h264CaptureArgs(monitor capture.Monitor, width, height, fps int, relay, fil
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),
 		"-i", "desktop",
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic,format=nv12", width, height),
-		"-c:v", "h264_mf",
-		"-profile:v", "baseline",
-		"-hw_encoding", "1",
-		"-scenario", "display_remoting",
-		"-rate_control", "pc_vbr",
-		"-quality", "80",
-		"-b:v", strconv.Itoa(bitrate),
-		"-maxrate", strconv.Itoa(maxRate),
-		"-bufsize", strconv.Itoa(bitrate / 2),
-		"-g", strconv.Itoa(max(fps, 1)),
-		"-keyint_min", strconv.Itoa(max(fps, 1)),
-		"-bf", "0",
-		"-pix_fmt", "nv12",
-		"-flush_packets", "1",
-		"-f", "h264",
-		"pipe:1",
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic,format=yuv420p", width, height),
 	}
+	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
 }

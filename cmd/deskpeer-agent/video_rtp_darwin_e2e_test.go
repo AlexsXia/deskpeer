@@ -11,22 +11,23 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
-	"syngnat.top/deskpeer/internal/h264stream"
 	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
-func TestDarwinH264CaptureE2E(t *testing.T) {
-	if os.Getenv("DESKPEER_H264_E2E") != "1" {
-		t.Skip("set DESKPEER_H264_E2E=1 to capture and encode the current screen")
+func TestDarwinVP9CaptureE2E(t *testing.T) {
+	if os.Getenv("DESKPEER_VIDEO_E2E") != "1" {
+		t.Skip("set DESKPEER_VIDEO_E2E=1 to capture and encode the current screen")
 	}
 	ffmpeg, err := mediaexec.FindFFmpeg()
 	if err != nil {
 		t.Skipf("ffmpeg is unavailable: %v", err)
 	}
 	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 2048, 1152)}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, h264CaptureArgs(monitor, 1280, 720, 30, false, false, 100)...)
+	cmd := exec.CommandContext(ctx, ffmpeg, videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1280, 720, 30, false, false, 100)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -38,33 +39,22 @@ func TestDarwinH264CaptureE2E(t *testing.T) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	}()
-	accessUnit, err := h264stream.NewAccessUnitReader(stdout).ReadAccessUnit()
+	frame, err := videostream.NewIVFFrameReader(stdout, protocol.VideoCodecVP9)
 	if err != nil {
-		t.Fatalf("read H264 access unit: %v", err)
+		t.Fatalf("open IVF stream: %v", err)
 	}
-	if len(accessUnit) == 0 {
-		t.Fatal("empty H264 access unit")
+	payload, err := frame.ReadFrame()
+	if err != nil {
+		t.Fatalf("read VP9 IVF frame: %v", err)
 	}
-	var nalTypes []byte
-	for i := 0; i+3 < len(accessUnit); i++ {
-		if accessUnit[i] == 0 && accessUnit[i+1] == 0 && accessUnit[i+2] == 1 {
-			nalTypes = append(nalTypes, accessUnit[i+3]&0x1f)
-			i += 2
-		}
+	if len(payload) == 0 {
+		t.Fatal("empty VP9 frame")
 	}
-	t.Logf("first access unit bytes=%d nal_types=%v", len(accessUnit), nalTypes)
-	foundIDR := false
-	for _, nalType := range nalTypes {
-		if nalType == 5 {
-			foundIDR = true
-			break
-		}
+	packetizer, err := videostream.NewPacketizer(protocol.VideoCodecVP9, 30)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !foundIDR {
-		t.Fatalf("first access unit has no IDR slice: %v", nalTypes)
-	}
-	packets := h264stream.NewPacketizer(30).Packetize(accessUnit)
-	if len(packets) == 0 {
-		t.Fatal("first access unit produced no RTP packets")
+	if packets := packetizer.Packetize(payload); len(packets) == 0 {
+		t.Fatal("VP9 frame produced no RTP packets")
 	}
 }

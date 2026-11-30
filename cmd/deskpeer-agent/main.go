@@ -31,7 +31,6 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/filetransfer"
-	"syngnat.top/deskpeer/internal/h264stream"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
@@ -41,6 +40,7 @@ import (
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/videostream"
 )
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
@@ -122,9 +122,12 @@ type liveSession struct {
 	lastBitrateChange   atomic.Int64
 	lastKeyframeRequest atomic.Int64
 	videoRTP            atomic.Bool
-	videoTrack          *webrtc.TrackLocalStaticRTP
-	videoSender         *webrtc.RTPSender
-	videoPacketizer     *h264stream.Packetizer
+	videoTracks         map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
+	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
+	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
+	videoCodec          atomic.Value
+	videoCodecs         []protocol.VideoCodec
+	videoPolicyMu       sync.Mutex
 	ffmpegPath          string
 	lastCaptureError    atomic.Int64
 	lastInputError      atomic.Int64
@@ -770,22 +773,57 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	ls.markRemoteOfferReady(pendingICE)
 	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.Contains(payload.SDP, "m=video") {
 		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
-			settings := ls.currentVideoSettings()
-			width, height := videoFrameSize(settings, false)
-			fps := effectiveH264FPS(settings.FPS, width, height, false)
-			track, sender, trackErr := peer.AddH264Track(h264stream.FmtpLine(width, height, fps))
-			if trackErr == nil {
-				ls.videoTrack = track
-				ls.videoSender = sender
+			offered, parseErr := session.VideoCodecsFromSDP(payload.SDP)
+			if parseErr != nil {
+				a.log.Warn("parse video codecs from offer", "err", parseErr)
+			}
+			supported := a.videoCodecCapabilities()
+			ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
+			ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
+			ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
+			var setupErr error
+			for _, codec := range offered {
+				if !protocol.VideoCodecSupported(codec, supported) {
+					setupErr = fmt.Errorf("unsupported offered codec %s", codec)
+					break
+				}
+			}
+			if setupErr == nil {
+				for _, codec := range offered {
+					track, sender, trackErr := peer.AddVideoTrack(codec)
+					if trackErr != nil {
+						setupErr = fmt.Errorf("add %s track: %w", codec, trackErr)
+						break
+					}
+					ls.videoTracks[codec] = track
+					ls.videoSenders[codec] = sender
+					ls.videoCodecs = append(ls.videoCodecs, codec)
+					go ls.readVideoRTCP(sender)
+				}
+			}
+			if setupErr != nil {
+				for _, sender := range ls.videoSenders {
+					if err := peer.RemoveTrack(sender); err != nil {
+						a.log.Warn("rollback video track", "err", err)
+					}
+				}
+				ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
+				ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
+				ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
+				ls.videoCodecs = nil
+				ls.videoRTP.Store(false)
+				a.log.Warn("video disabled: could not bind every offered codec", "err", setupErr, "offered", offered)
+			}
+			if setupErr == nil && len(ls.videoCodecs) > 0 {
+				ls.setVideoCodec(ls.videoCodecs[0])
 				ls.ffmpegPath = ffmpeg
 				ls.videoRTP.Store(true)
-				go ls.readVideoRTCP(sender)
-				a.log.Info("H264 video track ready", "ffmpeg", ffmpeg)
-			} else {
-				a.log.Warn("add H264 video track", "err", trackErr)
+				a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg)
+			} else if setupErr == nil {
+				a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported)
 			}
 		} else {
-			a.log.Warn("H264 video disabled: ffmpeg unavailable", "err", ffmpegErr)
+			a.log.Warn("video disabled: ffmpeg unavailable", "err", ffmpegErr)
 		}
 	}
 	answer, err := peer.CreateAnswer(context.Background())
@@ -996,23 +1034,30 @@ func (s *liveSession) sendVideoPolicy() {
 	if s.channels.Control == nil {
 		return
 	}
+	s.videoPolicyMu.Lock()
+	defer s.videoPolicyMu.Unlock()
 	settings := s.currentVideoSettings()
 	relay := s.relayTransport.Load()
+	codec := s.currentVideoCodec()
 	width, height := videoFrameSize(settings, relay)
-	transport := "jpeg-datachannel"
+	transport := protocol.VideoTransport(protocol.VideoCodecJPEG)
 	fps := effectiveScreenFPS(settings.FPS, width, height, relay)
 	if s.videoRTP.Load() {
-		transport = "h264-rtp"
-		fps = effectiveH264FPS(settings.FPS, width, height, relay)
+		width, height = videoFrameSizeForCodec(settings, relay, codec)
+		transport = protocol.VideoTransport(codec)
+		fps = effectiveVideoFPS(codec, settings.FPS, width, height, relay)
 		if s.fileTransferActive() {
 			fps = min(fps, 15)
 		}
-	} else if s.fileTransferActive() {
-		fps = 1
+	} else {
+		codec = protocol.VideoCodecJPEG
+		if s.fileTransferActive() {
+			fps = 1
+		}
 	}
 	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
-		Type: protocol.ControlVideoStatus, Transport: transport,
-		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height},
+		Type: protocol.ControlVideoStatus, Transport: transport, Codec: codec, Codecs: s.videoCodecs,
+		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height, Codec: codec},
 	})
 }
 
@@ -1057,7 +1102,7 @@ func (s *liveSession) handleControl(data []byte) {
 			}
 		}
 	case protocol.ControlVideoFallback:
-		s.requestVideoFallback()
+		s.fallbackVideo(message.Message, message.Codec)
 	case protocol.ControlFileProgress:
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
 	case protocol.ControlError:
@@ -1356,7 +1401,7 @@ func (s *liveSession) startCapture() {
 			s.agent.log.Warn("macOS Screen Recording preflight is not granted; verifying with the actual capture path")
 		}
 	}
-	if s.videoTrack != nil && s.videoRTP.Load() {
+	if len(s.videoTracks) > 0 && s.videoRTP.Load() {
 		go s.videoLoop(ctx)
 		return
 	}
@@ -1383,6 +1428,29 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		return protocol.VideoSettings{}
 	}
 	normalized := protocol.NormalizeVideoSettings(settings, monitor.Bounds.Dx(), monitor.Bounds.Dy(), monitor.RefreshRate)
+	if normalized.Codec == protocol.VideoCodecJPEG {
+		s.videoSettings.Store(&normalized)
+		if s.videoRTP.Load() {
+			s.switchToJPEG()
+		}
+		return normalized
+	}
+	if len(s.videoCodecs) > 0 {
+		active := s.currentVideoCodec()
+		requested := normalized.Codec
+		switch {
+		case requested == protocol.VideoCodecAuto:
+			active = s.videoCodecs[0]
+		case protocol.VideoCodecSupported(requested, s.videoCodecs):
+			active = requested
+		case !protocol.VideoCodecSupported(active, s.videoCodecs):
+			active = s.videoCodecs[0]
+		}
+		if active != s.currentVideoCodec() {
+			s.setVideoCodec(active)
+		}
+		normalized.Codec = active
+	}
 	s.videoSettings.Store(&normalized)
 	if s.videoChanged != nil {
 		select {
@@ -1390,7 +1458,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		default:
 		}
 	}
-	s.agent.log.Info("video settings", "fps", normalized.FPS, "width", normalized.Width, "height", normalized.Height, "refresh_hz", monitor.RefreshRate)
+	s.agent.log.Info("video settings", "fps", normalized.FPS, "width", normalized.Width, "height", normalized.Height, "codec", normalized.Codec, "refresh_hz", monitor.RefreshRate)
 	return normalized
 }
 
@@ -1431,7 +1499,30 @@ func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 		width = min(width, relayMaxFrameWidth)
 		height = min(height, relayMaxFrameHeight)
 	}
-	// H.264 4:2:0 and NV12 need whole chroma pairs.
+	// YUV 4:2:0 needs whole chroma pairs.
+	if width > 1 {
+		width &^= 1
+	}
+	if height > 1 {
+		height &^= 1
+	}
+	return width, height
+}
+
+func videoFrameSizeForCodec(settings protocol.VideoSettings, relay bool, codec protocol.VideoCodec) (int, int) {
+	width, height := videoFrameSize(settings, relay)
+	if codec == protocol.VideoCodecJPEG || codec == protocol.VideoCodecAuto {
+		return width, height
+	}
+	const maxWidth, maxHeight = 2560, 1440
+	if width > maxWidth {
+		height = max(2, height*maxWidth/width)
+		width = maxWidth
+	}
+	if height > maxHeight {
+		width = max(2, width*maxHeight/height)
+		height = maxHeight
+	}
 	if width > 1 {
 		width &^= 1
 	}

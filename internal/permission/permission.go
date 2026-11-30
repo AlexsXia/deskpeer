@@ -53,7 +53,7 @@ type Report struct {
 	InputError      string    `json:"input_error,omitempty"`
 	FFmpeg          string    `json:"ffmpeg,omitempty"`
 	FFmpegError     string    `json:"ffmpeg_error,omitempty"`
-	H264Encoder     string    `json:"h264_encoder,omitempty"`
+	VideoEncoders   string    `json:"video_encoders,omitempty"`
 	RepairError     string    `json:"repair_error,omitempty"`
 }
 

@@ -188,6 +188,13 @@ jobs:
             go version -m "build/windows-$arch/DeskPeer.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-agent.exe" | grep -F "GOARCH=$arch"
           done
+          for arch in amd64 arm64; do
+            ffmpeg="build/windows-$arch/ffmpeg/ffmpeg.exe"
+            "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
+            "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+            "$ffmpeg" -hide_banner -decoders | grep -E " (vp8|vp9|av1) "
+            "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
+          done
       - name: Upload Windows installers and migration manifests to the main release
         shell: bash
         env:

@@ -167,7 +167,12 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	if a.ws == nil {
 		return errors.New("signaling connection is not ready")
 	}
-	reply, err := protocol.NewEnvelope(protocol.TypeSessionAccept, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SessionAcceptPayload{Accepted: true})
+	codecs := a.videoCodecCapabilities()
+	payload := protocol.SessionAcceptPayload{Accepted: true, VideoCodecs: codecs}
+	if len(codecs) > 0 {
+		payload.VideoCodec = codecs[0]
+	}
+	reply, err := protocol.NewEnvelope(protocol.TypeSessionAccept, env.SessionID, a.identity.DeviceID, env.DeviceID, payload)
 	if err != nil {
 		return err
 	}

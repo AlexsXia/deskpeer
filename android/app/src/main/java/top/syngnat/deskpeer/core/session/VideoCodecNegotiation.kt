@@ -1,0 +1,80 @@
+package top.syngnat.deskpeer.core.session
+
+import org.webrtc.RtpCapabilities
+
+enum class VideoCodec(val wireValue: String, val transport: String) {
+    AUTO("auto", ""),
+    VP9("vp9", "vp9-rtp"),
+    VP8("vp8", "vp8-rtp"),
+    AV1("av1", "av1-rtp"),
+    JPEG("jpeg", "jpeg-datachannel");
+
+    val isRtp: Boolean
+        get() = this == VP9 || this == VP8 || this == AV1
+
+    val hudLabel: String
+        get() = if (this == AUTO) "—" else name
+
+    companion object {
+        fun fromWire(value: String?): VideoCodec? = entries.firstOrNull {
+            it.wireValue.equals(value?.trim(), ignoreCase = true)
+        }
+
+        fun fromTransport(value: String?): VideoCodec? = entries.firstOrNull {
+            it.transport.isNotEmpty() && it.transport.equals(value?.trim(), ignoreCase = true)
+        }
+
+        fun fromRtpName(value: String?): VideoCodec? = when (value?.trim()?.uppercase()) {
+            "VP9" -> VP9
+            "VP8" -> VP8
+            "AV1" -> AV1
+            else -> null
+        }
+    }
+}
+
+fun videoCodecNegotiationOrder(
+    local: Collection<VideoCodec>,
+    remote: Collection<VideoCodec>,
+): List<VideoCodec> {
+    val localSet = local.toSet()
+    val remoteSet = remote.toSet()
+    val base = listOf(VideoCodec.VP9, VideoCodec.VP8)
+        .filter { it in localSet && it in remoteSet }
+    if (base.isEmpty()) return emptyList()
+    return if (VideoCodec.AV1 in localSet && VideoCodec.AV1 in remoteSet) {
+        base + VideoCodec.AV1
+    } else {
+        base
+    }
+}
+
+fun automaticVideoCodec(negotiated: Collection<VideoCodec>): VideoCodec? {
+    return when {
+        VideoCodec.VP9 in negotiated -> VideoCodec.VP9
+        VideoCodec.VP8 in negotiated -> VideoCodec.VP8
+        else -> null
+    }
+}
+
+fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec {
+    return when (active) {
+        VideoCodec.VP9, VideoCodec.AV1 -> {
+            if (VideoCodec.VP8 in negotiated) VideoCodec.VP8 else VideoCodec.JPEG
+        }
+        else -> VideoCodec.JPEG
+    }
+}
+
+fun videoCodecPreferences(
+    primary: List<RtpCapabilities.CodecCapability>,
+    all: List<RtpCapabilities.CodecCapability>,
+): List<RtpCapabilities.CodecCapability> {
+    if (primary.isEmpty()) return emptyList()
+    val primaryPayloadTypes = primary.map { it.preferredPayloadType }.toSet()
+    val rtx = all.filter { capability ->
+        capability.name?.equals("RTX", ignoreCase = true) == true &&
+            capability.parameters?.get("apt")?.toIntOrNull() in primaryPayloadTypes
+    }
+    return primary + rtx
+}
