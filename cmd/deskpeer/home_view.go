@@ -113,6 +113,10 @@ func (a *app) localHostView(c *ui.Context, p palette) {
 					})
 				})
 
+				if runtime.GOOS == "darwin" {
+					a.macPermissionsCard(c, p)
+				}
+
 				a.guestShareCard(c, p)
 			})
 		})

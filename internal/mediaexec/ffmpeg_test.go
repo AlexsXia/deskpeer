@@ -30,7 +30,15 @@ func TestFindFFmpegFindsBundledRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Clean(got) != filepath.Clean(executable) {
+	gotResolved, err := filepath.EvalSymlinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResolved, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(gotResolved) != filepath.Clean(wantResolved) {
 		t.Fatalf("FindFFmpeg() = %s, want %s", got, executable)
 	}
 }

@@ -23,4 +23,7 @@ func (a *app) selectNav(nav int) {
 		a.guestTarget = client.Device{}
 	}
 	a.activeNav = nav
+	if nav == navLocalHost {
+		a.loadMacPermissionReport()
+	}
 }

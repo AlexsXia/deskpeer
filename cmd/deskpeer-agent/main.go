@@ -35,6 +35,7 @@ import (
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
@@ -119,6 +120,8 @@ type liveSession struct {
 	videoSender         *webrtc.RTPSender
 	videoPacketizer     *h264stream.Packetizer
 	ffmpegPath          string
+	lastCaptureError    atomic.Int64
+	lastInputError      atomic.Int64
 }
 
 func main() {
@@ -145,6 +148,13 @@ func main() {
 	}
 	if len(args) > 0 && args[0] == "autostart" {
 		if err := runAutostart(args[1:], configPath); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "doctor" {
+		if err := runDoctor(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 			os.Exit(1)
 		}
@@ -199,6 +209,7 @@ func run() error {
 	defer closeLog()
 	startParentWatch(logger)
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
+	writeStartupPermissionReport(logger)
 	c := client.New(baseURL)
 	persistSession := func() {
 		access, refresh, expiresAt := c.Session()
@@ -739,7 +750,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 				return
 			}
 			if err := s.agent.injector.Inject(event); err != nil {
-				s.agent.log.Debug("input rejected", "err", err)
+				s.reportInputError(err)
 			}
 		})
 	case protocol.DataChannelClipboard:
@@ -915,7 +926,8 @@ func (s *liveSession) startAudio(source audio.Source) {
 		delete(s.audioCancels, source)
 		s.audioMu.Unlock()
 		if err != nil && ctx.Err() == nil {
-			s.agent.log.Debug("audio capture stopped", "source", source, "err", err)
+			s.agent.log.Warn("audio capture stopped", "source", source, "err", err)
+			s.sendControlError("Audio capture unavailable: " + err.Error())
 		}
 	}()
 }
@@ -1170,6 +1182,13 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 func (s *liveSession) startCapture() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	if runtime.GOOS == "darwin" {
+		snapshot := permission.Check()
+		if snapshot.ScreenRecording != permission.StatusGranted {
+			s.agent.log.Warn("macOS Screen Recording permission is not granted")
+			s.sendControlError("Screen Recording permission is required. Open System Settings > Privacy & Security > Screen Recording, enable DeskPeer, then restart it.")
+		}
+	}
 	if s.videoTrack != nil && s.videoRTP.Load() {
 		go s.videoLoop(ctx)
 		return
@@ -1255,6 +1274,41 @@ func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 	return width, height
 }
 
+func (s *liveSession) sendControlError(message string) {
+	if s.channels.Control == nil {
+		return
+	}
+	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: message})
+}
+
+func (s *liveSession) reportCaptureError(err error) {
+	now := time.Now().Unix()
+	if now-s.lastCaptureError.Load() < 5 {
+		return
+	}
+	s.lastCaptureError.Store(now)
+	message := "Screen capture failed: " + err.Error()
+	if runtime.GOOS == "darwin" && permission.Check().ScreenRecording != permission.StatusGranted {
+		message = "Screen Recording permission is required. Open System Settings > Privacy & Security > Screen Recording, enable DeskPeer, then restart it."
+	}
+	s.agent.log.Warn("screen capture failed", "err", err)
+	s.sendControlError(message)
+}
+
+func (s *liveSession) reportInputError(err error) {
+	now := time.Now().Unix()
+	if now-s.lastInputError.Load() < 5 {
+		return
+	}
+	s.lastInputError.Store(now)
+	message := "Input injection failed: " + err.Error()
+	if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
+		message = "Accessibility permission is required for mouse and keyboard control. Open System Settings > Privacy & Security > Accessibility, enable DeskPeer, then restart it."
+	}
+	s.agent.log.Warn("input rejected", "err", err)
+	s.sendControlError(message)
+}
+
 func (s *liveSession) captureLoop(ctx context.Context) {
 	backend := capture.New()
 	monitors := s.monitorList()
@@ -1325,6 +1379,8 @@ func (s *liveSession) captureLoop(ctx context.Context) {
 						}
 					}
 				}
+			} else {
+				s.reportCaptureError(err)
 			}
 		}
 		wait := frameInterval - time.Since(started)

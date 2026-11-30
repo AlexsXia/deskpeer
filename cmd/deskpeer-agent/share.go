@@ -22,6 +22,7 @@ func runShareOnly(baseURL string) error {
 	defer closeLog()
 	startParentWatch(logger)
 	logger.Info("starting share agent", "url", baseURL)
+	writeStartupPermissionReport(logger)
 
 	c := client.New(baseURL)
 	id, err := identity.LoadOrCreate(identityPath())

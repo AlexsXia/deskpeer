@@ -14,9 +14,14 @@ func FindFFmpeg() (string, error) {
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_FFMPEG_PATH")); path != "" {
 		candidates = append(candidates, path)
 	}
-	names := []string{"ffmpeg"}
-	if runtime.GOOS == "windows" {
-		names = []string{"ffmpeg.exe", "ffmpeg"}
+	names := []string{"ffmpeg", "ffmpeg.exe"}
+	platformDir := runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "darwin" {
+		candidates = append(candidates,
+			"/opt/homebrew/bin/ffmpeg",
+			"/usr/local/bin/ffmpeg",
+			"/opt/local/bin/ffmpeg",
+		)
 	}
 	if executable, err := os.Executable(); err == nil {
 		dir := filepath.Dir(executable)
@@ -24,6 +29,10 @@ func FindFFmpeg() (string, error) {
 			candidates = append(candidates,
 				filepath.Join(dir, name),
 				filepath.Join(dir, "ffmpeg", name),
+				filepath.Join(dir, "..", "Resources", "ffmpeg", name),
+				filepath.Join(dir, "..", "Resources", name),
+				filepath.Join(dir, "resources", platformDir, name),
+				filepath.Join(dir, "resources", platformDir, "ffmpeg", name),
 				filepath.Join(dir, "resources", "windows-amd64", name),
 				filepath.Join(dir, "resources", "windows-amd64", "ffmpeg", name),
 				filepath.Join(dir, "resources", name),
@@ -33,8 +42,12 @@ func FindFFmpeg() (string, error) {
 	if cwd, err := os.Getwd(); err == nil {
 		for _, name := range names {
 			candidates = append(candidates,
+				filepath.Join(cwd, "resources", platformDir, name),
+				filepath.Join(cwd, "resources", platformDir, "ffmpeg", name),
 				filepath.Join(cwd, "resources", "windows-amd64", name),
 				filepath.Join(cwd, "resources", "windows-amd64", "ffmpeg", name),
+				filepath.Join(cwd, "build", platformDir, name),
+				filepath.Join(cwd, "build", platformDir, "ffmpeg", name),
 				filepath.Join(cwd, "build", "windows-amd64", name),
 				filepath.Join(cwd, "build", "windows-amd64", "ffmpeg", name),
 				filepath.Join(cwd, name),
