@@ -5,6 +5,7 @@
 - Add a dedicated arm64-v8a Android APK that omits x86, x86_64, and 32-bit ARM WebRTC libraries, reducing the Android download from about 62 MiB to about 28 MiB.
 - Keep the universal APK for emulators, 32-bit ARM devices, and compatibility fallback.
 - Select the arm64 APK automatically on 64-bit ARM devices, with universal fallback when the smaller asset is unavailable.
+- Fix the Agent approval state staying busy after a cancelled remote approval, which could block later sessions.
 
 ## 0.0.11
 
