@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import top.syngnat.deskpeer.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -132,6 +133,7 @@ class SessionEngine(
     private val rendererFirstFrame = AtomicBoolean(false)
     private val videoFallbackRequested = AtomicBoolean(false)
     private var videoFallbackWatchdogScheduled = false
+    private var negotiationTimeoutJob: Job? = null
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
@@ -328,6 +330,8 @@ class SessionEngine(
         runCatching { factory?.dispose() }
         factory = null
         decodedFrames.close()
+        negotiationTimeoutJob?.cancel()
+        negotiationTimeoutJob = null
         scope.cancel()
     }
     private suspend fun receiveSignals(socket: SignalSocket) {
@@ -402,6 +406,7 @@ class SessionEngine(
                     return
                 }
                 stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_approved)) }
+                startNegotiationTimeout()
             }
             Wire.TYPE_SESSION_REJECT -> {
                 val payload = decode<SessionAcceptPayload>(envelope)
@@ -422,8 +427,26 @@ class SessionEngine(
             Wire.TYPE_ERROR -> {
                 val payload = decode<ErrorPayload>(envelope)
                 Log.w("DeskPeerSession", "signal error code=${payload?.code} message=${payload?.message}")
-                stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
+                if (stateFlow.value.phase != SessionPhase.CONNECTED) {
+                    failMessage(payload?.message?.takeIf { it.isNotBlank() } ?: appContext.getString(R.string.session_error_remote_generic))
+                } else {
+                    stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
+                }
             }
+        }
+    }
+
+    private fun startNegotiationTimeout() {
+        negotiationTimeoutJob?.cancel()
+        negotiationTimeoutJob = scope.launch {
+            delay(30_000)
+            if (closed.get() || stateFlow.value.phase != SessionPhase.NEGOTIATING) return@launch
+            val hasAnswer = synchronized(lock) { remoteDescriptionReady }
+            val message = appContext.getString(
+                if (hasAnswer) R.string.session_error_ice_timeout else R.string.session_error_answer_timeout,
+            )
+            Log.w("DeskPeerSession", "media negotiation timed out (hasAnswer=$hasAnswer)")
+            failMessage(message)
         }
     }
 
@@ -878,6 +901,8 @@ class SessionEngine(
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
+                    negotiationTimeoutJob?.cancel()
+                    negotiationTimeoutJob = null
                     stateFlow.update {
                         it.copy(
                             phase = SessionPhase.CONNECTED,

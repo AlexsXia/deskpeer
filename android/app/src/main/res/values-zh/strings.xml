@@ -201,6 +201,8 @@
     <string name="session_error_local_sdp">无法创建本地 SDP：%1$s</string>
     <string name="session_error_create_offer">无法创建 WebRTC Offer：%1$s</string>
     <string name="session_error_webrtc_failed">WebRTC 连接失败</string>
+    <string name="session_error_answer_timeout">远端电脑已同意连接，但未返回 WebRTC 应答，请检查目标电脑的 DeskPeer Agent 日志。</string>
+    <string name="session_error_ice_timeout">媒体链路协商在交换 ICE 候选时超时，请检查双方的网络或防火墙设置。</string>
     <string name="session_error_pin_invalid">无人值守 PIN 必须正好 6 位数字。</string>
     <string name="session_error_missing_key">这台设备没有加密密钥，请在目标电脑上重新登录。</string>
     <string name="session_error_start_generic">无法启动远程会话。</string>

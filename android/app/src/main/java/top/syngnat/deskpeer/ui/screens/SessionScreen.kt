@@ -519,6 +519,16 @@ private fun SessionConnectionStage(state: SessionUiState) {
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(max = 520.dp),
             )
+            if (state.phase == SessionPhase.NEGOTIATING && state.statusDetail.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = state.statusDetail,
+                    color = StageMuted.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.widthIn(max = 520.dp),
+                )
+            }
             Spacer(Modifier.height(26.dp))
         }
     }

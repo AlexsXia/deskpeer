@@ -201,6 +201,8 @@
     <string name="session_error_local_sdp">Could not create local SDP: %1$s</string>
     <string name="session_error_create_offer">Could not create WebRTC offer: %1$s</string>
     <string name="session_error_webrtc_failed">WebRTC connection failed</string>
+    <string name="session_error_answer_timeout">The remote device accepted the session, but did not return a WebRTC answer. Check the target PC\'s DeskPeer Agent log.</string>
+    <string name="session_error_ice_timeout">Media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.</string>
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
     <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>
     <string name="session_error_start_generic">Could not start the remote session.</string>

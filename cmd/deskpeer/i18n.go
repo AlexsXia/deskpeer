@@ -495,6 +495,15 @@ var zhHansMessages = map[string]string{
 	"Allow sending and receiving files from the session toolbar.":                                       "允许通过会话工具栏发送和接收文件。",
 	"File request sent.": "文件请求已发送。",
 	"unknown":            "未知",
+	"The embedded DeskPeer Agent is outdated. Run go run ./cmd/deskpeer-buildprep or make mac-dev-run before testing.": "内置 DeskPeer Agent 已过期，请先运行 go run ./cmd/deskpeer-buildprep 或 make mac-dev-run 重建后再测试。",
+	"Connecting media…":              "正在建立媒体连接…",
+	"Connected; waiting for screen…": "已连接，等待画面…",
+	"Exchanging ICE candidates…":     "正在交换 ICE 候选…",
+	"WebRTC media connection failed. Check network or firewall settings on both devices.":                                     "WebRTC 媒体连接失败，请检查双方的网络或防火墙设置。",
+	"Could not apply the remote WebRTC answer: ":                                                                              "无法应用远端 WebRTC 应答：",
+	"The remote device accepted the session, but did not return a WebRTC answer. Check the target PC's DeskPeer Agent log.":   "远端设备已同意连接，但未返回 WebRTC 应答，请检查目标电脑的 DeskPeer Agent 日志。",
+	"WebRTC media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.": "WebRTC 媒体协商在交换 ICE 候选时超时，请检查双方的网络或防火墙设置。",
+	"The remote device reported an error.":                                                                                    "远端设备报告了错误。",
 }
 
 var (
