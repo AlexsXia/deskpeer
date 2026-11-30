@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.14
+
+- Refresh the managed Agent's access token immediately before requesting ICE credentials, fixing Android-to-macOS sessions stalling when the long-lived signaling connection outlives the access token.
+- Retry ICE credential acquisition once after a 401 by forcing a refresh-token rotation or password fallback.
+- Explicitly request Baseline H.264 from the Windows Media Foundation encoder so the encoded profile matches the SDP and Android decoder expectations.
+- Detect an Android H.264 renderer that receives no first frame and request the Agent's JPEG compatibility channel instead of leaving the session permanently black.
+
 ## 0.0.13
 
 - Redesign the native desktop client around a warm-paper visual system: left workspace navigation, one device list, and a detail inspector, without duplicating devices in the sidebar.
