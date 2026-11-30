@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.13
+
+- Redesign the native desktop client around a warm-paper visual system: left workspace navigation, one device list, and a detail inspector, without duplicating devices in the sidebar.
+- Show a real last-screen thumbnail in the device inspector, captured from decoded H.264 and JPEG session frames, cached per account with `0600` permissions, and never uploaded to the control plane.
+- Align the macOS traffic lights with the custom titlebar mark on both the main and session windows.
+- Apply the warm-paper visual system across the Android controller, including welcome, devices, remote code, session controls, settings, launcher foreground, and light system chrome, with less marketing-style copy.
+- Add interaction coverage confirming that selecting a device updates the inspector.
+
 ## 0.0.12
 
 - Add a dedicated arm64-v8a Android APK that omits x86, x86_64, and 32-bit ARM WebRTC libraries, reducing the Android download from about 62 MiB to about 28 MiB.
