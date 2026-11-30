@@ -15,6 +15,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -365,7 +366,36 @@ func TestRenderUIViews(t *testing.T) {
 	hostApp := newSampleApp(appearanceLight)
 	hostApp.user = client.User{}
 	hostApp.activeNav = navLocalHost
+	hostApp.macPermissionsLoaded = true
+	hostApp.macPermissions = permission.Report{
+		ScreenRecording: permission.StatusGranted,
+		Accessibility:   permission.StatusGranted,
+		Microphone:      permission.StatusNotDetermined,
+		CheckedAt:       time.Date(2026, 11, 30, 14, 46, 0, 0, time.Local),
+	}
 	renderAndSave("localhost_light", hostApp.view, 1060, 700)
+	renderAndSave("mac_permissions_light", func(c *ui.Context) {
+		p := hostApp.resolvePalette(c, false)
+		ui.Column(c).Fill().Background(p.WindowBG).Padding(24).Children(func() {
+			hostApp.macPermissionsCard(c, p)
+		})
+	}, 720, 640)
+	attentionApp := newSampleApp(appearanceLight)
+	attentionApp.macPermissionsLoaded = true
+	attentionApp.macPermissions = permission.Report{
+		ScreenRecording: permission.StatusGranted,
+		Accessibility:   permission.StatusDenied,
+		Microphone:      permission.StatusNotDetermined,
+		CaptureError:    "cannot capture display",
+		InputError:      "macOS Accessibility permission is required for DeskPeer input",
+		CheckedAt:       time.Date(2026, 11, 30, 14, 46, 0, 0, time.Local),
+	}
+	renderAndSave("mac_permissions_attention_light", func(c *ui.Context) {
+		p := attentionApp.resolvePalette(c, false)
+		ui.Column(c).Fill().Background(p.WindowBG).Padding(24).Children(func() {
+			attentionApp.macPermissionsCard(c, p)
+		})
+	}, 720, 760)
 
 	localOnlyApp := newSampleApp(appearanceLight)
 	localOnlyApp.devices = localOnlyApp.devices[:1]

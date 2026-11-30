@@ -469,7 +469,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 未完成 / 阻塞：
 
-- 已确认 TCC 显示开启但仍拒绝的根因：macOS 对自签名 app/helper 可能只保存 20 字节 CDHash；每次重建 CDHash 改变，旧开关就不再生效。项目按用户要求继续使用自签名证书，不使用 Apple Developer 认证；macOS 权限请求改由 `DeskPeerAgent.app` 通过 LaunchServices 发起，并为 Android 增加结构化中文错误码。对于已经存在的失效记录，Agent 的 `doctor --repair --request` 会在用户点击“请求授权”时重置自身 bundle 的 TCC 项再重新申请。真实跨机会话仍需在完成一次复授权后复测。
+- 已确认 TCC 显示开启但仍拒绝的根因：macOS 对自签名 app/helper 可能只保存 CDHash；每次重建 CDHash 改变，旧开关就不再生效。项目按用户要求继续使用固定自签名证书，不使用 Apple Developer 认证；macOS 权限检查与请求改为直接运行和实际抓屏相同的托管 Agent，不再通过 LaunchServices 启动另一个进程。检查固定使用 `--input=false`，不会移动鼠标；实际抓屏结果优先于 TCC 预检，授权成功后自动重新加载托管 Agent，`doctor --repair --request` 会无条件清理主程序与 Agent 的旧记录再重新申请。另修复 macOS 误选 `resources/windows-amd64/ffmpeg/ffmpeg.exe` 导致 H.264 启动失败、退回黑屏 JPEG 的跨平台路径错误。真实跨机会话仍需在完成一次复授权后复测。
+- 已确认 macOS 桌面控制端同账号连接仍发送 `attended`，导致 Windows Agent 等待本地确认；无人点击时控制器先打开黑屏会话窗口，约 35 秒后收到 `Remote approval timed out or is unavailable.`。桌面端现已与 Android/架构约定一致：已登录同账号设备发送服务端校验的 `trusted`，免登录远控码继续发送 `attended`，无人值守 PIN 仍发送 `unattended`。待用新版双端做真实 Mac→Windows 首帧验收。
 - FFmpeg 已安装用于本机验证，但还没有随 macOS `.app` 打包 Mac FFmpeg 运行时；正式分发必须内置并签名，或改用原生 VideoToolbox 实现。系统声音仍需 BlackHole 等虚拟设备。
 - macOS H.264 RTP 的 FFmpeg 编码参数和本机输出已验证，Android 端真实跨机首帧、持续帧率、TCC 授权后的采集、丢包回退和 P2P/TURN 双路径仍待复测。
 - pbcopy/pbpaste 文本和 PNG、osascript 确认框、LaunchAgent 登录自启、真实文件传输、P2P/TURN 双路径、2 小时稳定性、Windows ARM64/macOS 双架构包真机验收和 Apple notarization 仍待验收；项目当前按要求使用自签名证书。

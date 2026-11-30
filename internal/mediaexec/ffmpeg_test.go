@@ -3,6 +3,7 @@ package mediaexec
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -13,11 +14,15 @@ func TestFindFFmpegFindsBundledRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(previous) })
-	bundled := filepath.Join(root, "resources", "windows-amd64", "ffmpeg")
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bundled := filepath.Join(root, "resources", runtime.GOOS+"-"+runtime.GOARCH, "ffmpeg")
 	if err := os.MkdirAll(bundled, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	executable := filepath.Join(bundled, "ffmpeg.exe")
+	executable := filepath.Join(bundled, name)
 	if err := os.WriteFile(executable, []byte("test"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -42,11 +42,6 @@ func (a *app) checkMacPermissions(request bool) {
 		a.macPermissionsErr = err.Error()
 		return
 	}
-	bundle, err := managedAgentAppBundle(executable)
-	if err != nil {
-		a.macPermissionsErr = err.Error()
-		return
-	}
 	probePath, err := newPermissionProbePath()
 	if err != nil {
 		a.macPermissionsErr = err.Error()
@@ -63,8 +58,9 @@ func (a *app) checkMacPermissions(request bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		args := permissionDoctorArgs(request, probePath)
-		commandArgs := append([]string{"-W", "-n", "-a", bundle, "--args"}, args...)
-		output, commandErr := exec.CommandContext(ctx, "/usr/bin/open", commandArgs...).CombinedOutput()
+		command := exec.CommandContext(ctx, executable, args...)
+		command.Env = append(os.Environ(), "DESKPEER_PARENT_BUNDLE_ID="+permission.BundleIdentifier())
+		output, commandErr := command.CombinedOutput()
 		report, reportErr := permission.ReadReport(probePath)
 		message := ""
 		if reportErr != nil {
@@ -87,25 +83,16 @@ func (a *app) checkMacPermissions(request bool) {
 			}
 			a.macPermissionsErr = message
 		})
+		if reportErr == nil && macPermissionReportReady(report) {
+			a.restartManagedAgent()
+		}
 	}()
 }
 
-func managedAgentAppBundle(executable string) (string, error) {
-	bundle := filepath.Clean(filepath.Join(filepath.Dir(executable), "..", ".."))
-	if !strings.HasSuffix(bundle, ".app") {
-		return "", fmt.Errorf("DeskPeer Agent must run from DeskPeerAgent.app so macOS assigns permissions to the Agent")
-	}
-	info, err := os.Stat(filepath.Join(bundle, "Contents", "Info.plist"))
-	if err != nil || info.IsDir() {
-		return "", fmt.Errorf("DeskPeer Agent app bundle is incomplete: %s", bundle)
-	}
-	return bundle, nil
-}
-
 func permissionDoctorArgs(request bool, statusPath string) []string {
-	args := []string{"doctor", "--json", "--capture=true", "--input=true", "--write-status", statusPath}
+	args := []string{"doctor", "--json", "--capture=true", "--input=false", "--write-status", statusPath}
 	if request {
-		args = []string{"doctor", "--repair", "--request", "--json", "--capture=true", "--input=true", "--write-status", statusPath}
+		args = []string{"doctor", "--request", "--repair", "--json", "--capture=true", "--input=false", "--write-status", statusPath}
 	}
 	return args
 }
@@ -151,21 +138,38 @@ func macPermissionStatusLabel(status permission.Status) string {
 }
 
 func (a *app) macPermissionsReady() bool {
-	return a.macPermissionsLoaded &&
-		a.macScreenStatus() == permission.StatusGranted &&
-		a.macInputStatus() == permission.StatusGranted
+	return a.macPermissionsLoaded && macPermissionReportReady(a.macPermissions)
 }
 
 func (a *app) macScreenStatus() permission.Status {
-	if a.macPermissions.CaptureOK {
-		return permission.StatusGranted
-	}
-	return a.macPermissions.ScreenRecording
+	return macScreenStatus(a.macPermissions)
 }
 
 func (a *app) macInputStatus() permission.Status {
-	if a.macPermissions.InputOK {
-		return permission.StatusGranted
+	return macInputStatus(a.macPermissions)
+}
+
+func macPermissionReportReady(report permission.Report) bool {
+	return macScreenStatus(report) == permission.StatusGranted &&
+		macInputStatus(report) == permission.StatusGranted
+}
+
+func macScreenStatus(report permission.Report) permission.Status {
+	if report.CaptureOK || strings.TrimSpace(report.CaptureError) != "" {
+		if report.CaptureOK {
+			return permission.StatusGranted
+		}
+		return permission.StatusDenied
 	}
-	return a.macPermissions.Accessibility
+	return report.ScreenRecording
+}
+
+func macInputStatus(report permission.Report) permission.Status {
+	if report.InputOK || strings.TrimSpace(report.InputError) != "" {
+		if report.InputOK {
+			return permission.StatusGranted
+		}
+		return permission.StatusDenied
+	}
+	return report.Accessibility
 }

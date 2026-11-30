@@ -146,6 +146,7 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 	cmd := exec.Command(launchExecutable)
 	env := []string{
 		"DESKPEER_URL=" + a.client.BaseURL(),
+		"DESKPEER_PARENT_BUNDLE_ID=" + permission.BundleIdentifier(),
 		"DESKPEER_SESSION_PATH=" + sessionstore.DefaultPath(),
 		"DESKPEER_IDENTITY_PATH=" + managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH=" + managedAgentGuestCodePath(),
@@ -275,6 +276,17 @@ func (a *app) stopManagedAgent() {
 			log.Printf("stop managed agent: %v", err)
 		}
 	}
+}
+
+func (a *app) restartManagedAgent() {
+	a.managed.mu.Lock()
+	wanted := a.managed.wanted
+	a.managed.mu.Unlock()
+	if !wanted {
+		return
+	}
+	a.stopManagedAgent()
+	a.startManagedAgent()
 }
 
 func (a *app) watchManagedAgentIdentity() {

@@ -266,7 +266,7 @@ func (a *app) devicesWorkspace(c *ui.Context, p palette) {
 			})
 		})
 		ui.Row(c).WidthPercent(100).Padding(0, 20, 11, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-			if craftedSegmented(c, p, &a.connectMode, tr("Connection mode"), "Attended", "Unattended") {
+			if craftedSegmented(c, p, &a.connectMode, tr("Connection mode"), "Direct", "Unattended") {
 				a.unattendedConnect = a.connectMode == 1
 				if !a.unattendedConnect {
 					a.unattendedPassword = ""

@@ -100,6 +100,7 @@ static int deskpeer_request_microphone(void) {
 import "C"
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -197,19 +198,34 @@ func ResetAccess(kind Kind) error {
 	default:
 		return ErrSettingsUnavailable
 	}
-	identifier := bundleIdentifier()
-	if identifier == "" {
+	ownIdentifier := bundleIdentifier()
+	if ownIdentifier == "" {
 		return ErrPermissionRepairUnavailable
 	}
-	output, err := exec.Command("/usr/bin/tccutil", "reset", service, identifier).CombinedOutput()
-	if err != nil {
-		if message := strings.TrimSpace(string(output)); message != "" {
-			if missingTCCEntry(message) {
-				return nil
+	identifiers := []string{ownIdentifier}
+	if parent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_BUNDLE_ID")); parent != "" && parent != ownIdentifier {
+		identifiers = append(identifiers, parent)
+	}
+	var failures []string
+	var failure error
+	for _, identifier := range identifiers {
+		output, err := exec.Command("/usr/bin/tccutil", "reset", service, identifier).CombinedOutput()
+		if err != nil {
+			message := strings.TrimSpace(string(output))
+			if message != "" && missingTCCEntry(message) {
+				continue
 			}
-			return &RepairError{Kind: kind, Output: message, Err: err}
+			if message == "" {
+				message = err.Error()
+			}
+			failures = append(failures, identifier+": "+message)
+			if failure == nil {
+				failure = err
+			}
 		}
-		return err
+	}
+	if len(failures) > 0 {
+		return &RepairError{Kind: kind, Output: strings.Join(failures, "; "), Err: failure}
 	}
 	return nil
 }

@@ -238,15 +238,18 @@ func (a *app) startSession() {
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
 
-		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin)
+		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !a.guestMode && a.user.ID != "")
 		if err != nil {
 			cs.close()
 			a.failSession(err)
 			return
 		}
-		if requestPayload.Mode == protocol.SessionModeUnattended {
+		switch requestPayload.Mode {
+		case protocol.SessionModeUnattended:
 			cs.status = "Negotiating unattended access…"
-		} else {
+		case protocol.SessionModeTrusted:
+			cs.status = "Connecting directly…"
+		default:
 			cs.status = "Waiting for remote approval…"
 		}
 		offer, err := peer.CreateOffer(ctx)

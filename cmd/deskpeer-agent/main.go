@@ -1213,8 +1213,7 @@ func (s *liveSession) startCapture() {
 	if runtime.GOOS == "darwin" {
 		snapshot := permission.Check()
 		if snapshot.ScreenRecording != permission.StatusGranted {
-			s.agent.log.Warn("macOS Screen Recording permission is not granted")
-			s.sendControlError(protocol.ErrorCodeScreenPermission, "Screen Recording access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer Agent, then reopen DeskPeer.")
+			s.agent.log.Warn("macOS Screen Recording preflight is not granted; verifying with the actual capture path")
 		}
 	}
 	if s.videoTrack != nil && s.videoRTP.Load() {
@@ -1319,7 +1318,7 @@ func (s *liveSession) reportCaptureError(err error) {
 	message := "Screen capture failed: " + err.Error()
 	if runtime.GOOS == "darwin" && permission.Check().ScreenRecording != permission.StatusGranted {
 		code = protocol.ErrorCodeScreenPermission
-		message = "Screen Recording access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer Agent, then reopen DeskPeer."
+		message = "Screen Recording access for DeskPeer is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
 	}
 	s.agent.log.Warn("screen capture failed", "err", err)
 	s.sendControlError(code, message)
@@ -1335,7 +1334,7 @@ func (s *liveSession) reportInputError(err error) {
 	message := "Input injection failed: " + err.Error()
 	if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
 		code = protocol.ErrorCodeAccessibilityPermission
-		message = "Accessibility access for DeskPeer Agent is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer Agent, then reopen DeskPeer."
+		message = "Accessibility access for DeskPeer is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
 	}
 	s.agent.log.Warn("input rejected", "err", err)
 	s.sendControlError(code, message)

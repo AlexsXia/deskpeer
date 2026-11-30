@@ -36,7 +36,7 @@ macOS 13+ packages use a fixed self-signed certificate and are not notarized:
 - [DeskPeer 0.0.15 macOS Apple silicon (11.9 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
 - [DeskPeer 0.0.15 macOS Intel (13.4 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
 
-If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer Agent under Screen Recording and Accessibility.
+If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer (or DeskPeer Agent if macOS lists it) under Screen Recording and Accessibility.
 
 All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/SHA256SUMS).
 
@@ -76,7 +76,8 @@ Treat a remote code as a temporary access credential. Do not post it in public c
 
 If you frequently control multiple computers, sign in to the same DeskPeer account on each device. After sign-in, the local computer registers as a `target` under the account, and other clients signed in to the same account can see it in the device list.
 
-- Attended connection: the target computer shows a local confirmation prompt.
+- Same-account devices connect directly with a server-validated `trusted` session; the target does not ask for confirmation.
+- Guest remote codes still show a local confirmation prompt on the target computer.
 - Unattended connection: first enable a 6-digit numeric unattended PIN in the target computer's Settings, then choose unattended mode on the controller. An incorrect PIN or a disabled PIN is rejected.
 - After upgrading from an older version, if an unattended password was configured previously, set a new 6-digit PIN on the target computer.
 - The signed-in session is stored in the local secure store, and the client tries to restore it after restart. Account passwords are not stored.
@@ -118,7 +119,7 @@ If Windows shows a firewall or security prompt on first run, allow DeskPeer to a
 
 **Can I use macOS / Linux directly?**
 
-The release workflow builds signed but not notarized macOS arm64/amd64 packages. If Gatekeeper blocks the first launch, use System Settings > Privacy & Security > Open Anyway, then grant DeskPeer Agent Screen Recording and Accessibility. Linux still requires building from source with the [platform documentation](docs/platforms.md).
+The release workflow builds signed but not notarized macOS arm64/amd64 packages. If Gatekeeper blocks the first launch, use System Settings > Privacy & Security > Open Anyway, then grant DeskPeer (or DeskPeer Agent if macOS lists it) Screen Recording and Accessibility. Linux still requires building from source with the [platform documentation](docs/platforms.md).
 
 ## Self-hosted control plane
 
@@ -171,6 +172,12 @@ go tool mygo dev
 ```
 
 `go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.15-dev`. Official packaged builds do not include that suffix.
+
+On macOS, do not use plain `go tool mygo dev` while testing Screen Recording or Accessibility. It produces an ad-hoc signature, so macOS ties the permission to the current binary hash and every rebuild invalidates it. Use a fixed self-signed identity instead:
+
+```sh
+make mac-dev-run
+```
 
 Android controller:
 

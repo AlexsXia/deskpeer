@@ -26,10 +26,14 @@ func FindFFmpeg() (string, error) {
 				filepath.Join(dir, "..", "Resources", name),
 				filepath.Join(dir, "resources", platformDir, name),
 				filepath.Join(dir, "resources", platformDir, "ffmpeg", name),
-				filepath.Join(dir, "resources", "windows-amd64", name),
-				filepath.Join(dir, "resources", "windows-amd64", "ffmpeg", name),
 				filepath.Join(dir, "resources", name),
 			)
+			if runtime.GOOS == "windows" {
+				candidates = append(candidates,
+					filepath.Join(dir, "resources", "windows-amd64", name),
+					filepath.Join(dir, "resources", "windows-amd64", "ffmpeg", name),
+				)
+			}
 		}
 	}
 	if cwd, err := os.Getwd(); err == nil {
@@ -37,14 +41,18 @@ func FindFFmpeg() (string, error) {
 			candidates = append(candidates,
 				filepath.Join(cwd, "resources", platformDir, name),
 				filepath.Join(cwd, "resources", platformDir, "ffmpeg", name),
-				filepath.Join(cwd, "resources", "windows-amd64", name),
-				filepath.Join(cwd, "resources", "windows-amd64", "ffmpeg", name),
 				filepath.Join(cwd, "build", platformDir, name),
 				filepath.Join(cwd, "build", platformDir, "ffmpeg", name),
-				filepath.Join(cwd, "build", "windows-amd64", name),
-				filepath.Join(cwd, "build", "windows-amd64", "ffmpeg", name),
 				filepath.Join(cwd, name),
 			)
+			if runtime.GOOS == "windows" {
+				candidates = append(candidates,
+					filepath.Join(cwd, "resources", "windows-amd64", name),
+					filepath.Join(cwd, "resources", "windows-amd64", "ffmpeg", name),
+					filepath.Join(cwd, "build", "windows-amd64", name),
+					filepath.Join(cwd, "build", "windows-amd64", "ffmpeg", name),
+				)
+			}
 		}
 	}
 	if runtime.GOOS == "darwin" {

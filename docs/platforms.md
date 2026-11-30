@@ -114,7 +114,7 @@ brew install ffmpeg
 
 最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
-**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-run` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。
+**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-run` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。直接运行 `go tool mygo dev` 会得到 ad-hoc 签名，只适合纯 UI 调整；用它测试屏幕录制或辅助功能会在每次重建后失去旧授权。
 
 需要注意：macOS 对未受 Apple 信任的自签名代码，TCC 仍可能把授权绑定到本次二进制的 CDHash。升级后系统设置里的开关可能看起来仍然打开，但实际检查会失败。这时在“本机 → macOS 权限”点一次“请求授权”，`doctor --repair --request` 会清理旧记录并重新申请。GitHub Actions 使用 Secret 中的固定自签名证书，保证签名证书本身不会每次变化。
 
@@ -134,16 +134,16 @@ DeskPeer 的“本机”页有 **macOS 权限** 卡片，显示 Screen Recording
 ~/Library/Application Support/DeskPeer/permission-status.json
 ```
 
-实际抓屏和输入注入都在 `DeskPeerAgent.app` 中完成，因此应授权 `DeskPeer Agent`，而不是只授权主界面 `DeskPeer`。修改权限后必须退出并重新打开 DeskPeer。若系统设置里某一项已经显示打开、但权限卡片仍显示“未授权”，在卡片中点击一次“请求授权”：它会先清理旧版本遗留的失效 TCC 记录，再由 Agent 重新申请权限。
+抓屏和输入注入由主程序拉起的内嵌 Agent 子进程完成。macOS 可能把权限记在主程序 `DeskPeer` 名下，也可能记在 `DeskPeer Agent` 名下；以“系统设置 → 隐私与安全性”里实际出现的条目为准，两者出现时都要允许。权限变化后，在“本机 → macOS 权限”点一次“重新检查”：应用会用与真实抓屏相同的 Agent 可执行文件重新检查，再重新加载托管 Agent；正在进行的远程会话可能因此重新连接。若某一项已经显示打开、但实际抓屏或输入仍失败，点一次“请求授权”：它会无条件清理主程序和 Agent 的旧 TCC 记录，再重新申请。
 
 可独立运行诊断：
 
 ```sh
 build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/MacOS/deskpeer-agent \
-  doctor --json --input --capture-file /tmp/deskpeer-capture.png
+  doctor --json --input=false --capture-file /tmp/deskpeer-capture.png
 ```
 
-诊断会输出 bundle ID、权限、显示器数量、实际采集尺寸/是否黑屏、输入注入结果和 FFmpeg 编码器检测。`--request` 会请求权限；`--repair` 会先清理当前 Agent bundle 的失效 TCC 记录；`--write-status` 可指定报告路径。
+诊断会输出 bundle ID、权限、显示器数量、实际采集尺寸/是否黑屏和 FFmpeg 编码器检测。应用内检查固定使用 `--input=false`，不会移动鼠标；只有手动诊断并明确传入 `--input=true` 时才会移动并还原指针。`--request` 会请求权限；`--repair` 会清理主程序和 Agent 的旧 TCC 记录；`--write-status` 可指定报告路径。
 
 ### 声音
 

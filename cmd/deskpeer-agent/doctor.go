@@ -56,17 +56,12 @@ func runDoctor(args []string) error {
 	}
 	repairError := ""
 	if options.repair {
-		snapshot := permission.Check()
 		var failures []string
-		if snapshot.ScreenRecording != permission.StatusGranted {
-			if err := permission.ResetAccess(permission.KindScreenRecording); err != nil {
-				failures = append(failures, err.Error())
-			}
+		if err := permission.ResetAccess(permission.KindScreenRecording); err != nil {
+			failures = append(failures, err.Error())
 		}
-		if snapshot.Accessibility != permission.StatusGranted {
-			if err := permission.ResetAccess(permission.KindAccessibility); err != nil {
-				failures = append(failures, err.Error())
-			}
+		if err := permission.ResetAccess(permission.KindAccessibility); err != nil {
+			failures = append(failures, err.Error())
 		}
 		repairError = strings.Join(failures, "; ")
 	}
@@ -94,11 +89,13 @@ func runDoctor(args []string) error {
 func writeStartupPermissionReport(logger *slog.Logger) {
 	report := collectPermissionReport(false, false, false, "")
 	if path := permission.StatusPath(); path != "" {
-		if err := permission.WriteReport(path, report); err != nil {
-			logger.Warn("write permission report", "err", err)
+		if _, err := os.Stat(path); err == nil {
+			logger.Info("preserving existing permission report", "path", path)
+		} else if err := permission.WriteReport(path, report); err != nil {
+			logger.Warn("write initial permission report", "err", err)
 		}
 	}
-	logger.Info("platform permissions",
+	logger.Info("platform permission preflight",
 		"screen_recording", report.ScreenRecording,
 		"accessibility", report.Accessibility,
 		"microphone", report.Microphone,

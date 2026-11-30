@@ -91,6 +91,10 @@ func OpenSettings(kind Kind) error {
 	return openSettings(kind)
 }
 
+func BundleIdentifier() string {
+	return bundleIdentifier()
+}
+
 var ErrSettingsUnavailable = errors.New("system settings are unavailable on this platform")
 var ErrPermissionRepairUnavailable = errors.New("this process has no macOS bundle identifier for permission repair")
 

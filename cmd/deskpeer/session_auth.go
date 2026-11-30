@@ -11,10 +11,13 @@ import (
 
 var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
 
-func buildSessionRequestPayload(target client.Device, sessionID, localID, pin string) (protocol.SessionRequestPayload, error) {
+func buildSessionRequestPayload(target client.Device, sessionID, localID, pin string, trusted bool) (protocol.SessionRequestPayload, error) {
 	payload := protocol.SessionRequestPayload{
 		Mode:         protocol.SessionModeAttended,
 		Capabilities: sessionCapabilities,
+	}
+	if trusted {
+		payload.Mode = protocol.SessionModeTrusted
 	}
 	if pin == "" {
 		return payload, nil

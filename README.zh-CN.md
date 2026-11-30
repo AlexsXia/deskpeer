@@ -36,7 +36,7 @@ macOS 13+ 包使用固定自签名证书，尚未 notarize：
 - [DeskPeer 0.0.15 macOS Apple 芯片版（11.9 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-arm64.zip)
 - [DeskPeer 0.0.15 macOS Intel 版（13.4 MiB）](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/deskpeer-0.0.15-macos-amd64.zip)
 
-macOS 首次启动若被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer Agent 授予屏幕录制和辅助功能。
+macOS 首次启动若被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer（如果系统列出的是 DeskPeer Agent，也请允许）授予屏幕录制和辅助功能。
 
 所有发布资产与校验值见 [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.15/SHA256SUMS)。
 
@@ -76,7 +76,8 @@ APK 使用项目自签名证书，系统会要求允许“安装未知应用”�
 
 如果希望经常控制自己的多台电脑，可以让各端登录同一个 DeskPeer 账号。登录后，本机会注册为账号下的 `target`，其他登录同一账号的客户端会在设备列表里看到它。
 
-- 有人值守连接：目标电脑会弹出本地确认。
+- 同账号设备使用服务端校验的 `trusted` 会话直接连接，目标电脑不会弹确认框。
+- 免登录远控码仍会在目标电脑上弹出本地确认框。
 - 无人值守连接：先在目标电脑的“设置”中开启 6 位数字无人值守 PIN，再从控制端选择无人值守模式；PIN 错误或未开启时会被拒绝。
 - 从旧版本升级后，如果之前设置过无人值守密码，请在目标电脑重新设置 6 位 PIN。
 - 登录态使用本机安全存储保存，重启客户端会尝试恢复；不保存账号密码。
@@ -113,7 +114,7 @@ APK 使用项目自签名证书，系统会要求允许“安装未知应用”�
 Windows 首次运行时如果出现防火墙或系统安全提示，请允许 DeskPeer 访问本地网络；锁屏、UAC 安全桌面和登录界面目前仍不在支持范围内。
 
 **macOS / Linux 能直接用吗**
-发布流水线会构建 macOS arm64/amd64 包，使用自签名证书、尚未 notarize。若首次启动被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer Agent 授予屏幕录制和辅助功能。Linux 仍需按 [平台文档](docs/platforms.md) 从源码构建。
+发布流水线会构建 macOS arm64/amd64 包，使用固定自签名证书、尚未 notarize。若首次启动被 Gatekeeper 拦截，请到“系统设置 → 隐私与安全性”选择“仍要打开”，再给 DeskPeer（如果系统列出的是 DeskPeer Agent，也请允许）授予屏幕录制和辅助功能。Linux 仍需按 [平台文档](docs/platforms.md) 从源码构建。
 
 ## 自托管控制面
 
@@ -168,6 +169,11 @@ go tool mygo dev
 
 `go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.15-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
+在 macOS 上测试“屏幕录制”或“辅助功能”时不要直接运行 `go tool mygo dev`。它会生成 ad-hoc 签名，macOS 会把权限绑定到当前二进制哈希，每次重建都会让旧授权失效。请使用固定自签名证书：
+
+```sh
+make mac-dev-run
+```
 
 Android 控制端：
 

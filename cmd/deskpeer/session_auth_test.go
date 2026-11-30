@@ -21,7 +21,7 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 	}
 	device := client.Device{ID: "target-1", PublicKey: bundle}
 
-	attended, err := buildSessionRequestPayload(device, "session-1", "controller-1", "")
+	attended, err := buildSessionRequestPayload(device, "session-1", "controller-1", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +29,16 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 		t.Fatalf("attended payload = %+v", attended)
 	}
 
+	trusted, err := buildSessionRequestPayload(device, "session-1", "controller-1", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trusted.Mode != protocol.SessionModeTrusted || trusted.Unattended != "" {
+		t.Fatalf("trusted payload = %+v", trusted)
+	}
+
 	const pin = "012345"
-	payload, err := buildSessionRequestPayload(device, "session-1", "controller-1", pin)
+	payload, err := buildSessionRequestPayload(device, "session-1", "controller-1", pin, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,11 +55,11 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 	}
 
 	for _, invalid := range []string{"12345", "1234567", "12345a"} {
-		if _, err := buildSessionRequestPayload(device, "session-1", "controller-1", invalid); err == nil {
+		if _, err := buildSessionRequestPayload(device, "session-1", "controller-1", invalid, false); err == nil {
 			t.Fatalf("invalid PIN %q accepted", invalid)
 		}
 	}
-	if _, err := buildSessionRequestPayload(client.Device{ID: "target-2"}, "session-1", "controller-1", pin); err == nil {
+	if _, err := buildSessionRequestPayload(client.Device{ID: "target-2"}, "session-1", "controller-1", pin, false); err == nil {
 		t.Fatal("device without public key accepted")
 	}
 }
