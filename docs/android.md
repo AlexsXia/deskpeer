@@ -27,7 +27,7 @@ v1 不支持：
 Android 0.0.11 已发布，和 Windows 共用同一个 [`v0.0.11` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.11)。直接下载：[deskpeer-android-0.0.11-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-android-0.0.11-universal.apk)
 
 ```text
-SHA-256：见 v0.0.11 Release 中的 SHA256SUMS
+SHA-256: 47b09baa694027d4d195dc6c9fe3c3c7d0bfe57b8c97b12e279aac9716ecf9f9
 ```
 
 > 0.0.10 起 Android 与桌面使用同一版本号和同一个 Release。曾安装 Android 0.1.x 的用户需要手动覆盖安装一次 0.0.10；之后的应用内更新会继续从统一的 `v*` Release 检查。
