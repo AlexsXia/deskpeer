@@ -140,6 +140,7 @@
     <string name="session_tool_disconnect">End</string>
     <string name="session_video_fallback">JPEG compatibility mode</string>
     <string name="session_h264">H.264 RTP</string>
+    <string name="session_h264_stalled">H.264 produced no frame; switching to compatibility mode.</string>
     <string name="session_stat_format">%1$d fps · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d fps</string>
     <string name="session_path_format">%1$s · %2$d ms</string>

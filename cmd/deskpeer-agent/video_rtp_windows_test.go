@@ -16,6 +16,7 @@ func TestH264CaptureArgsUseHardwareAndSelectedMonitor(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"h264_mf",
+		"-profile:v baseline",
 		"-hw_encoding 1",
 		"-scenario display_remoting",
 		"-offset_x 100",

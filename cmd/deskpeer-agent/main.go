@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,6 +57,8 @@ type agent struct {
 	hostStatePath   string
 	hostCommandPath string
 	prompter        consent.Prompter
+	ensureAuth      func(context.Context) error
+	refreshAuth     func(context.Context, bool) error
 	offerMu         sync.Mutex
 	approvalMu      sync.Mutex
 	approvalBusy    bool
@@ -254,8 +257,8 @@ func run() error {
 		return fmt.Errorf("authenticate: %w", err)
 	}
 	logger.Info("signed in", "user", user.Email)
-	ensureAuth := func(ctx context.Context) error {
-		if c.AccessValid(time.Now(), 30*time.Second) {
+	refreshAuth := func(ctx context.Context, force bool) error {
+		if !force && c.AccessValid(time.Now(), 30*time.Second) {
 			return nil
 		}
 		_, refresh, _ := c.Session()
@@ -285,6 +288,9 @@ func run() error {
 		}
 		return err
 	}
+	ensureAuth := func(ctx context.Context) error {
+		return refreshAuth(ctx, false)
+	}
 
 	id, err := identity.LoadOrCreate(identityPath())
 	if err != nil {
@@ -295,6 +301,7 @@ func run() error {
 		gate: unattended.NewGate(), statePath: unattendedPath(),
 		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
+		ensureAuth: ensureAuth, refreshAuth: refreshAuth,
 	}
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
 	deviceID, err := a.ensureDevice(context.Background())
@@ -542,6 +549,27 @@ func (a *agent) handleOffer(env protocol.Envelope) error {
 	return a.handleOfferLocked(env)
 }
 
+func (a *agent) iceCredentials(ctx context.Context) (client.ICECredentials, error) {
+	if a.ensureAuth != nil {
+		if err := a.ensureAuth(ctx); err != nil {
+			return client.ICECredentials{}, fmt.Errorf("refresh auth before ICE: %w", err)
+		}
+	}
+	creds, err := a.client.ICE(ctx)
+	if err == nil || !agentAuthInvalid(err) || a.refreshAuth == nil {
+		return creds, err
+	}
+	if refreshErr := a.refreshAuth(ctx, true); refreshErr != nil {
+		return client.ICECredentials{}, fmt.Errorf("refresh rejected ICE token: %w", refreshErr)
+	}
+	return a.client.ICE(ctx)
+}
+
+func agentAuthInvalid(err error) bool {
+	var httpErr *client.HTTPError
+	return errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized
+}
+
 func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	a.mu.Lock()
 	current := a.current
@@ -564,7 +592,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		return errors.New("empty offer SDP")
 	}
 	iceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	creds, err := a.client.ICE(iceCtx)
+	creds, err := a.iceCredentials(iceCtx)
 	if err == nil {
 		creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", a.forceRelay)

@@ -284,7 +284,13 @@ private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: Image
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
         SurfaceViewRenderer(context).apply {
-            init(eglBaseContext, null)
+            init(
+                eglBaseContext,
+                object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() = engine.onRendererFirstFrame()
+                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) = Unit
+                },
+            )
             setEnableHardwareScaler(true)
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
             setMirror(false)

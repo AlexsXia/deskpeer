@@ -129,6 +129,9 @@ class SessionEngine(
         get() = eglBase?.eglBaseContext
     private var remoteVideo: VideoTrack? = null
     private var renderer: SurfaceViewRenderer? = null
+    private val rendererFirstFrame = AtomicBoolean(false)
+    private val videoFallbackRequested = AtomicBoolean(false)
+    private var videoFallbackWatchdogScheduled = false
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
@@ -185,6 +188,16 @@ class SessionEngine(
             if (closed.get()) return@post
             renderer = view
             remoteVideo?.addSink(view)
+            scheduleVideoFallbackWatchdog()
+        }
+    }
+
+    fun onRendererFirstFrame() {
+        mainHandler.post {
+            if (closed.get()) return@post
+            if (rendererFirstFrame.compareAndSet(false, true)) {
+                Log.i("DeskPeerSession", "H.264 renderer produced its first frame")
+            }
         }
     }
 
@@ -603,6 +616,7 @@ class SessionEngine(
                         frameHeight = message.video?.height ?: it.frameHeight,
                     )
                 }
+                if (h264) scheduleVideoFallbackWatchdog()
             }
             "video.fallback" -> {
                 stateFlow.update {
@@ -776,6 +790,7 @@ class SessionEngine(
             }
         }
         remoteVideo = video
+        rendererFirstFrame.set(false)
         Log.i("DeskPeerSession", "remote H.264 track attached")
         if (stateFlow.value.transport == "h264-rtp") {
             stateFlow.update { it.copy(videoMode = VideoMode.H264) }
@@ -784,6 +799,38 @@ class SessionEngine(
             renderer?.let { view ->
                 video.addSink(view)
             }
+            scheduleVideoFallbackWatchdog()
+        }
+    }
+
+    private fun scheduleVideoFallbackWatchdog() {
+        mainHandler.post {
+            if (closed.get() || videoFallbackWatchdogScheduled) return@post
+            if (renderer == null || remoteVideo == null) return@post
+            videoFallbackWatchdogScheduled = true
+            mainHandler.postDelayed({
+                videoFallbackWatchdogScheduled = false
+                if (closed.get() || rendererFirstFrame.get()) {
+                    return@postDelayed
+                }
+                if (stateFlow.value.videoMode != VideoMode.H264) return@postDelayed
+                if (!videoFallbackRequested.compareAndSet(false, true)) return@postDelayed
+                Log.w("DeskPeerSession", "H.264 renderer produced no first frame; requesting JPEG fallback")
+                val sent = sendControl(
+                    ControlMessage(
+                        type = "video.fallback",
+                        message = "Android H.264 renderer produced no first frame",
+                    ),
+                )
+                if (!sent) {
+                    videoFallbackRequested.set(false)
+                    scheduleVideoFallbackWatchdog()
+                    return@postDelayed
+                }
+                stateFlow.update {
+                    it.copy(statusDetail = appContext.getString(R.string.session_h264_stalled))
+                }
+            }, 6_000)
         }
     }
 

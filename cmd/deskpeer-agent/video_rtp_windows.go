@@ -27,6 +27,7 @@ func h264CaptureArgs(monitor capture.Monitor, width, height, fps int, relay, fil
 		"-an",
 		"-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic,format=nv12", width, height),
 		"-c:v", "h264_mf",
+		"-profile:v", "baseline",
 		"-hw_encoding", "1",
 		"-scenario", "display_remoting",
 		"-rate_control", "pc_vbr",
