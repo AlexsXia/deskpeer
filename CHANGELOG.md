@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.17
+
+- Fix Mac-to-Windows and Mac-to-Mac media setup by buffering ICE candidates per session until the matching offer is ready, rejecting failed offers instead of leaving the controller waiting, and adding a 30-second answer/ICE negotiation timeout.
+- Prefer a valid sibling access token from the shared session file before rotating refresh tokens, fixing session-expired failures when the desktop client and managed Agent refresh concurrently.
+- Use ScreenCaptureKit for the macOS controller's screen preview instead of the CoreGraphics capture path that could return black frames.
+- Detect stale embedded development Agents and rebuild them before launch, and avoid resetting an already granted Screen Recording permission when an actual capture probe succeeds.
+- Move signed auto-update archives and update manifests to `Syngnat/deskpeer-updates`; the main release keeps user installers, platform packages, install scripts, and four small migration manifests for older clients.
+
 ## 0.0.16
 
 - Fix macOS permission checks to run through the same managed Agent executable as real capture, prefer the actual capture result over stale TCC preflight, reload the managed Agent after a successful check, and reset both the DeskPeer and DeskPeer Agent TCC entries without moving the pointer.
