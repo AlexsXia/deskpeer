@@ -102,9 +102,16 @@ jobs:
               echo "::error::Release $tag is already published."
               exit 1
             fi
-          elif git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "::error::Tag $tag already exists without a draft release."
-            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag_sha="$(git rev-list -n1 "refs/tags/$tag")"
+            if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $tag points to $tag_sha, not the build commit $GITHUB_SHA."
+              exit 1
+            fi
+          else
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
           fi
 
           echo "version=$version" >> "$GITHUB_OUTPUT"

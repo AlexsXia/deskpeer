@@ -47,7 +47,7 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 
 流水线按顺序完成：
 
-1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，并确认目标 Release 尚不存在或仍是 draft。
+1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，确认目标 Release 尚不存在或仍是 draft，并把 `v<version>` 标签固定到本次构建 SHA，避免并发提交导致源码与资产不一致。
 2. 在 `windows-latest` 上运行测试和 `go tool mygo build -platform windows/amd64 -upload`，生成 Windows 安装器、更新归档、更新清单和 `install.ps1`。
 3. 在 Ubuntu runner 上生成 Linux amd64 Server ZIP。
 4. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，构建签名 APK，并用 `apksigner`、`aapt2` 校验。
