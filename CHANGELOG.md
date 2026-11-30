@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.19
+
+- Replace the H.264 screen path with VP9 by default, VP8 compatibility fallback, AV1 as an explicit experimental option, and JPEG as the final protection.
+- Negotiate VP9/VP8/AV1 capabilities before SDP, pre-negotiate one video m-line per codec, and switch the active track without renegotiating the session.
+- Replace the Windows FFmpeg runtime with a libvpx build that encodes VP9/VP8, decodes VP8/VP9/AV1, and outputs IVF.
+- Add per-codec renderer-aware first-frame watchdogs, 48dp codec controls, and clear JPEG fallback waiting/status messaging on Android.
+
 ## 0.0.18
 
 - Clear the cached macOS permission report before relaunching a terminal-launched app through LaunchServices, preventing Screen Recording and Accessibility from remaining green with the terminal's TCC result.
