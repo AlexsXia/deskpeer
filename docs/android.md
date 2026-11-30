@@ -24,15 +24,19 @@ v1 不支持：
 
 ## 安装
 
-Android 0.0.11 已发布，和 Windows 共用同一个 [`v0.0.11` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.11)。直接下载：[deskpeer-android-0.0.11-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-android-0.0.11-universal.apk)
+Android 0.0.12 已发布，和 Windows 共用同一个 [`v0.0.12` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.12)。
+
+- 推荐：[deskpeer-android-0.0.12-arm64-v8a.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.12/deskpeer-android-0.0.12-arm64-v8a.apk)，约 27.4 MiB
+- 兼容：[deskpeer-android-0.0.12-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.12/deskpeer-android-0.0.12-universal.apk)，约 61.6 MiB
 
 ```text
-SHA-256: 47b09baa694027d4d195dc6c9fe3c3c7d0bfe57b8c97b12e279aac9716ecf9f9
+SHA-256 arm64-v8a: e02c780cc54c853aa82e4b5490261baaca70694897e2bedd86d3e3dc9a14584a
+SHA-256 universal: feb40aea4ef4a7527b90efc4088a5283e8b378290d2935b62b12181438c4bd79
 ```
 
 > 0.0.10 起 Android 与桌面使用同一版本号和同一个 Release。曾安装 Android 0.1.x 的用户需要手动覆盖安装一次 0.0.10；之后的应用内更新会继续从统一的 `v*` Release 检查。
 
-Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。同一个 APK 包含 WebRTC 的 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86` 原生库。
+Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。arm64 包只包含 `arm64-v8a` WebRTC 原生库；universal 包包含 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86`。
 
 首次启动不再立即请求通知权限；进入第一个远程会话时，Android 13+ 会询问通知权限，用于保持前台会话和提供通知栏断开入口。拒绝通知权限仍可控制电脑，但系统通知可能不可见。
 
@@ -86,6 +90,19 @@ cd android
 .\gradlew.bat testDebugUnitTest lintDebug assembleDebug
 ```
 
+正式双包构建：
+
+```powershell
+.\gradlew.bat assembleRelease -PdeskpeerAbiSplits=true
+```
+
+输出：
+
+```text
+android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+android/app/build/outputs/apk/release/app-universal-release.apk
+```
+
 macOS/Linux：
 
 ```sh
@@ -93,6 +110,12 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 cd android
 ./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+正式双包构建：
+
+```sh
+./gradlew assembleRelease -PdeskpeerAbiSplits=true
 ```
 
 Debug APK：
