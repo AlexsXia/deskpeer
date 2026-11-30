@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.12
+
+- Add a dedicated arm64-v8a Android APK that omits x86, x86_64, and 32-bit ARM WebRTC libraries, reducing the Android download from about 62 MiB to about 28 MiB.
+- Keep the universal APK for emulators, 32-bit ARM devices, and compatibility fallback.
+- Select the arm64 APK automatically on 64-bit ARM devices, with universal fallback when the smaller asset is unavailable.
+
 ## 0.0.11
 
 - Fix Android H.264 sessions staying black by using one EGL share group for the hardware decoder and `SurfaceViewRenderer`, and release it only after the renderer is detached.

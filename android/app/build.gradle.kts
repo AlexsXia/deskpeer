@@ -23,6 +23,7 @@ val releaseStorePassword = signingValue("storePassword", "ANDROID_KEYSTORE_PASSW
 val releaseKeyAlias = signingValue("keyAlias", "ANDROID_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "ANDROID_KEY_PASSWORD")
 val hasReleaseSigning = releaseStore != null && releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+val abiSplitsEnabled = providers.gradleProperty("deskpeerAbiSplits").orNull == "true"
 
 android {
     namespace = "top.syngnat.deskpeer"
@@ -33,8 +34,8 @@ android {
         applicationId = "top.syngnat.deskpeer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.0.11"
+        versionCode = 12
+        versionName = "0.0.12"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://signal.syngnat.top:8443\"")
@@ -70,6 +71,15 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = abiSplitsEnabled
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = true
         }
     }
 

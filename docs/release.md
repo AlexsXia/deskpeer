@@ -14,7 +14,8 @@ DeskPeer 的 Windows 客户端、Android 控制端和可选的自托管 Server �
 | `deskpeer-<version>-windows-amd64.tar.gz` | Windows 完整签名更新归档，由客户端自动下载 |
 | `update-windows-amd64.json` | Windows 在线更新清单，由客户端自动读取 |
 | `install.ps1` | Windows 脚本安装备用入口 |
-| `deskpeer-android-<version>-universal.apk` | Android 通用 APK，普通 Android 用户只需要这个文件 |
+| `deskpeer-android-<version>-arm64-v8a.apk` | 64 位 ARM Android 推荐包，实体手机优先使用 |
+| `deskpeer-android-<version>-universal.apk` | Android 通用兼容包，供模拟器、32 位 ARM 和旧设备使用 |
 | `deskpeer-server-<version>-linux-amd64.zip` | 可选的自托管控制面包，普通客户端用户不需要下载 |
 | `SHA256SUMS` | 同一个 Release 内所有上传资产的统一 SHA-256 清单 |
 
@@ -32,11 +33,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 
 每次发布前同时更新以下位置：
 
-1. `mygo.json` 的 `version`，例如从 `0.0.10` 改为 `0.0.11`。
+1. `mygo.json` 的 `version`，例如从 `0.0.11` 改为 `0.0.12`。
 2. `android/app/build.gradle.kts` 的 `versionName`，必须与 `mygo.json` 完全相同。
-3. Android 的 `versionCode`，必须严格递增。当前 `0.0.11` 对应 `11`；不要为了对齐版本号而降低 versionCode。
+3. Android 的 `versionCode`，必须严格递增。当前 `0.0.12` 对应 `12`；不要为了对齐版本号而降低 versionCode。
 4. `internal/server/server.go` 的 `Version`，健康检查和 `deskpeer-server version` 必须与统一版本一致。
-5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.11`；该段会显示在 DeskPeer 右侧更新抽屉。
+5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.12`；该段会显示在 DeskPeer 右侧更新抽屉。
 6. `README.md`、`README.zh-CN.md`、Android 文档和发布说明里的下载链接、APK 名称与 SHA-256。
 
 平台不各自维护版本线。Android 不再使用 `0.1.x`，Server 不再使用独立的 `server-v*` 版本标签。
@@ -50,7 +51,7 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，确认目标 Release 尚不存在或仍是 draft，并把 `v<version>` 标签固定到本次构建 SHA，避免并发提交导致源码与资产不一致。
 2. 在 `windows-latest` 上运行测试和 `go tool mygo build -platform windows/amd64 -upload`，生成 Windows 安装器、更新归档、更新清单和 `install.ps1`。
 3. 在 Ubuntu runner 上生成 Linux amd64 Server ZIP。
-4. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，构建签名 APK，并用 `apksigner`、`aapt2` 校验。
+4. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，同时构建 `arm64-v8a` 与 universal 两个签名 APK，并用 `apksigner`、`aapt2` 校验 ABI 和版本。
 5. 下载同一个 draft Release 的全部资产，重新生成统一 `SHA256SUMS`，补全下载入口，最后发布为 latest。
 
 ### GitHub Actions Secrets

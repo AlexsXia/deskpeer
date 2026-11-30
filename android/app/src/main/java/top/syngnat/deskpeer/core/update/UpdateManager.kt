@@ -102,8 +102,11 @@ class UpdateManager(context: Context) {
                 stateFlow.update { it.copy(checking = false, checked = true) }
                 return
             }
-            val apk = release.assets.firstOrNull { it.name.endsWith("-universal.apk") }
-                ?: throw UpdateException(UpdateError.NO_RELEASE, "Release has no universal APK")
+            val apkName = selectAndroidApkName(
+                release.assets.map { it.name },
+                Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
+            ) ?: throw UpdateException(UpdateError.NO_RELEASE, "Release has no compatible APK")
+            val apk = release.assets.first { it.name == apkName }
             val checksum = apk.digest?.removePrefix("sha256:")?.lowercase(Locale.US)
                 ?.takeIf { it.isNotBlank() }
                 ?: release.assets
