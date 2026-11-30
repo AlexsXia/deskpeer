@@ -73,6 +73,7 @@ func TestPaletteContrast(t *testing.T) {
 				{"accent text on gradient bottom", p.AccentText, p.AccentBottom, 4.5},
 				{"brand text on top", p.BrandText, p.BrandTop, 4.5},
 				{"brand text on bottom", p.BrandText, p.BrandBottom, 4.5},
+				{"brand icon on brand surface", p.BrandIcon, p.BrandSurface, 3.0},
 				{"accent text on opaque bg", p.AccentOnSurface, p.OpaqueBG, 4.5},
 				{"warning on warningSoft", p.Warning, p.WarningSoft, 4.5},
 				{"danger on dangerSoft", p.Danger, p.DangerSoft, 4.5},

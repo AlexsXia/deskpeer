@@ -43,6 +43,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -56,6 +59,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.ui.theme.Clay
 import top.syngnat.deskpeer.ui.theme.Ink
 import top.syngnat.deskpeer.ui.theme.InkMuted
 import top.syngnat.deskpeer.ui.theme.InkSecondary
@@ -85,30 +89,65 @@ fun PaperBackground(
 @Composable
 fun DeskPeerMark(size: Dp = 44.dp, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.size(size)) {
-        val radius = this.size.width * 0.27f
-        val stroke = this.size.width * 0.065f
+        val s = this.size.width
+        val corner = CornerRadius(s * 0.25f, s * 0.25f)
         drawRoundRect(
             color = PaperRaised,
-            cornerRadius = CornerRadius(radius, radius),
+            cornerRadius = corner,
         )
         drawRoundRect(
-            color = Moss,
-            cornerRadius = CornerRadius(radius, radius),
-            style = Stroke(width = stroke),
+            color = MossInk,
+            cornerRadius = corner,
+            style = Stroke(width = maxOf(1.dp.toPx(), s * 0.036f)),
         )
-        val inset = this.size.width * 0.23f
         drawRoundRect(
+            color = Paper,
+            topLeft = Offset(s * 0.21f, s * 0.25f),
+            size = Size(s * 0.58f, s * 0.39f),
+            cornerRadius = CornerRadius(s * 0.06f, s * 0.06f),
+        )
+        val monitorPath = Path().apply {
+            moveTo(s * 0.53f, s * 0.65f)
+            lineTo(s * 0.27f, s * 0.65f)
+            quadraticTo(s * 0.20f, s * 0.65f, s * 0.20f, s * 0.58f)
+            lineTo(s * 0.20f, s * 0.31f)
+            quadraticTo(s * 0.20f, s * 0.24f, s * 0.27f, s * 0.24f)
+            lineTo(s * 0.73f, s * 0.24f)
+            quadraticTo(s * 0.80f, s * 0.24f, s * 0.80f, s * 0.31f)
+            lineTo(s * 0.80f, s * 0.45f)
+        }
+        drawPath(
+            path = monitorPath,
             color = Moss,
-            topLeft = Offset(inset, inset),
-            size = Size(this.size.width - inset * 2f, this.size.height - inset * 2f),
-            cornerRadius = CornerRadius(this.size.width * 0.09f, this.size.width * 0.09f),
-            style = Stroke(width = stroke),
+            style = Stroke(
+                width = s * 0.082f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+        drawLine(
+            color = Moss,
+            start = Offset(s * 0.38f, s * 0.76f),
+            end = Offset(s * 0.60f, s * 0.76f),
+            strokeWidth = s * 0.075f,
+            cap = StrokeCap.Round,
         )
         drawCircle(
-            color = Paper,
-            radius = this.size.width * 0.06f,
-            center = center,
+            color = Clay,
+            radius = s * 0.038f,
+            center = Offset(s * 0.31f, s * 0.35f),
         )
+        val cursorPath = Path().apply {
+            moveTo(s * 0.58f, s * 0.48f)
+            lineTo(s * 0.80f, s * 0.59f)
+            lineTo(s * 0.715f, s * 0.612f)
+            lineTo(s * 0.78f, s * 0.69f)
+            lineTo(s * 0.745f, s * 0.72f)
+            lineTo(s * 0.68f, s * 0.642f)
+            lineTo(s * 0.64f, s * 0.705f)
+            close()
+        }
+        drawPath(path = cursorPath, color = Ink)
     }
 }
 
