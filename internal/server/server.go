@@ -14,6 +14,8 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
+const Version = "0.0.10"
+
 type userContextKey struct{}
 
 type Server struct {
@@ -75,7 +77,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":  "ok",
 		"service": "deskpeer-server",
-		"version": "0.1.0-dev",
+		"version": Version,
 	})
 }
 

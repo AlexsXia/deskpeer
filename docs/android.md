@@ -24,11 +24,13 @@ v1 不支持：
 
 ## 安装
 
-Android 0.1.1 已发布。直接下载：[deskpeer-android-0.1.1-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.1/deskpeer-android-0.1.1-universal.apk)
+Android 0.0.10 已发布，和 Windows 共用同一个 [`v0.0.10` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10)。直接下载：[deskpeer-android-0.0.10-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-android-0.0.10-universal.apk)
 
 ```text
-SHA-256: 79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4
+SHA-256: bc6889977e6b8bde8e2eac544c0243735afc46824ea6b4c4294b05ad970bbd9d
 ```
+
+> 0.0.10 起 Android 与桌面使用同一版本号和同一个 Release。曾安装 Android 0.1.x 的用户需要手动覆盖安装一次 0.0.10；之后的应用内更新会继续从统一的 `v*` Release 检查。
 
 Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。同一个 APK 包含 WebRTC 的 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86` 原生库。
 
@@ -50,9 +52,10 @@ Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前
 
 ### 应用内更新
 
-正式包在“设置 → 应用更新”中检查 GitHub 最新 Android Release。发现新版本后可下载 APK，客户端会校验 SHA-256，并校验 APK 包名与当前应用签名；随后交回 Android 系统安装器。
+正式包在“设置 → 应用更新”中检查 GitHub 上最新的统一 DeskPeer Release（`v<version>`）。发现新版本后可下载通用 APK，客户端会校验 SHA-256，并校验 APK 包名与当前应用签名；随后交回 Android 系统安装器。
 
 Android 不允许普通应用静默覆盖自身。第一次安装更新时需要在系统设置中允许 DeskPeer 安装未知应用，之后每次更新仍需在系统安装界面确认。开发版 `top.syngnat.deskpeer.dev` 不执行应用内更新，避免覆盖开发包。
+
 ### 远控码
 
 不登录也能进入“远控码”，输入电脑上显示的 9 位远控码。远控码只用于建立临时访客连接，目标电脑仍会弹窗确认；不能绕过无人值守 PIN。
@@ -138,9 +141,10 @@ Android 发布必须签名。签名密钥位于仓库之外，例如：
 Release 工作流：
 
 - 文件：`.github/workflows/android-release.yml`
-- 标签：`android-v<version>`，例如 `android-v0.1.0`
-- 资产：`deskpeer-android-<version>-universal.apk`、`SHA256SUMS`
-- 使用 `--latest=false`，不会抢走 Windows 桌面版的 `latest` Release，也不会影响 MyGo 自动更新。
+- 版本：与 Windows、Server 共用 `v<version>`，不再创建 `android-v*` 标签。
+- 行为：读取 `android/app/build.gradle.kts` 的版本，构建签名 APK，验证 `versionCode`/`versionName` 后上传到已有的统一 Release。
+- 资产：只新增或替换 `deskpeer-android-<version>-universal.apk`，并把 APK 条目合并进已有的统一 `SHA256SUMS`；不创建新 Release，也不修改 latest 状态。
+- 版本号：每次发版同步更新 `versionName`，并确保 `versionCode` 严格递增。
 
 ## 架构
 

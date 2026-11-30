@@ -1,48 +1,56 @@
 # 发布与在线更新
 
-DeskPeer 使用 MyGo 自带的签名更新器。版本从 `0.0.1` 开始，每次发布只增加补丁号：`0.0.1`、`0.0.2`、`0.0.3`、`0.0.4`、`0.0.5`、`0.0.6`、`0.0.7`、`0.0.8`、`0.0.9`、`0.0.10`。
+DeskPeer 的 Windows 客户端、Android 控制端和可选的自托管 Server 包共用一条版本线，并发布到同一个 GitHub Release。
 
-## 签名密钥
-
-发布密钥位于仓库之外，例如：
-
-```text
-%APPDATA%\DeskPeer\release\update-keys\mygo-update.key
-%APPDATA%\DeskPeer\release\update-keys\mygo-update.pub
-```
-
-`mygo-update.pub` 的内容已经写入 `mygo.json` 的 `updates.publicKey`。私钥同时保存在 GitHub 仓库 secret `MYGO_UPDATER_PRIVATE_KEY`，但绝不能提交到仓库或发到聊天里。丢失私钥后，已安装客户端将无法接受后续更新。
+一个版本只对应一个标签，例如 `v0.0.10`。不要创建 `android-v*` 或 `server-v*` 标签，也不要为单个平台另建 Release。这样 Windows、Android 和 Server 的版本号、下载入口、校验清单和发布说明始终一致。
 
 ## 发布物边界
 
-桌面客户端 Release 中保留以下资产：
+统一 Release `v<version>` 可以包含：
 
-- 用户下载：`deskpeer-setup-<version>-amd64.exe`
-- 自动更新：`deskpeer-<version>-windows-amd64.tar.gz`、`update-windows-amd64.json`
-- 安装辅助：`SHA256SUMS`、`install.ps1`
+| 资产 | 用途 |
+| --- | --- |
+| `deskpeer-setup-<version>-amd64.exe` | Windows 安装器，普通 Windows 用户只需要这个文件 |
+| `deskpeer-<version>-windows-amd64.tar.gz` | Windows 完整签名更新归档，由客户端自动下载 |
+| `update-windows-amd64.json` | Windows 在线更新清单，由客户端自动读取 |
+| `install.ps1` | Windows 脚本安装备用入口 |
+| `deskpeer-android-<version>-universal.apk` | Android 通用 APK，普通 Android 用户只需要这个文件 |
+| `deskpeer-server-<version>-linux-amd64.zip` | 可选的自托管控制面包，普通客户端用户不需要下载 |
+| `SHA256SUMS` | 同一个 Release 内所有上传资产的统一 SHA-256 清单 |
 
 自动更新文件继续放在当前仓库的 Release 中，不迁移到独立更新仓库或 R2。`mygo.json` 将 `updates.deltas` 设为 `0`，后续版本不生成 delta，旧客户端直接下载完整签名归档。
 
-不要再往桌面客户端 Release 上传以下文件：
+不要再上传以下文件：
 
-- `deskpeer-agent-<version>-windows-amd64.zip`：托管 Agent 已经内置在安装器中，普通用户不需要单独安装。
-- `deskpeer-server-<version>-linux-amd64.zip`：属于自托管控制面，发布到独立服务端 Release 或 CI artifact。
-- `deskpeer-<version>-CHECKSUMS.txt`：与 MyGo 自动生成的 `SHA256SUMS` 重复。
+- `deskpeer-agent-<version>-windows-amd64.zip`：托管 Agent 已经内置在安装器中。
+- `deskpeer-<version>-CHECKSUMS.txt`：与统一 `SHA256SUMS` 重复。
+- 单独的平台 `SHA256SUMS`：统一清单由发布流程持续合并，不要用只包含一个 APK 的文件覆盖它。
 
-GitHub 自动附加的 Source code 压缩包无法关闭。Release 页面必须把 Windows 安装器放在说明顶部，并明确写出“普通用户只需要这一个文件”。
+GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安装包，不需要写进统一校验清单。
 
-## 发布步骤
+## 版本同步
 
-1. 修改 `mygo.json` 的 `version`，例如从 `0.0.8` 改为 `0.0.9`。
-2. 在 `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.9`；该段会显示在 DeskPeer 右侧更新抽屉。
-3. 运行测试：
+每次发布前同时更新以下位置：
+
+1. `mygo.json` 的 `version`，例如从 `0.0.9` 改为 `0.0.10`。
+2. `android/app/build.gradle.kts` 的 `versionName`，必须与 `mygo.json` 完全相同。
+3. Android 的 `versionCode`，必须严格递增。当前 `0.0.10` 对应 `10`；不要为了对齐版本号而降低 versionCode。
+4. `internal/server/server.go` 的 `Version`，健康检查和 `deskpeer-server version` 必须与统一版本一致。
+5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.10`；该段会显示在 DeskPeer 右侧更新抽屉。
+6. README、Android 文档和发布说明里的下载链接、APK 名称与 SHA-256。
+
+平台不各自维护版本线。Android 不再使用 `0.1.x`，Server 不再使用独立的 `server-v*` 版本标签。
+
+## Windows 发布
+
+1. 运行测试：
 
 ```powershell
 go test ./...
 go vet ./...
 ```
 
-4. 用私钥执行签名构建并上传到 GitHub draft release：
+2. 用仓库外的私钥执行签名构建并上传到 GitHub draft release：
 
 ```powershell
 $env:MYGO_UPDATER_PRIVATE_KEY = Get-Content "$env:APPDATA\DeskPeer\release\update-keys\mygo-update.key" -Raw
@@ -50,43 +58,29 @@ go tool mygo build -upload
 Remove-Item Env:MYGO_UPDATER_PRIVATE_KEY
 ```
 
-`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`：`cmd/deskpeer-mediaprep` 校验仓库内 `third_party/ffmpeg/deskpeer-ffmpeg-8.1.4-win64-lgpl-shared-minimal.zip` 的 SHA-256，并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime 到 `resources/windows-amd64/ffmpeg/`，随后构建 `deskpeer-agent.exe`。归档约 2.4 MiB，运行时解压后约 6.2 MiB，常规构建不需要联网。媒体包只保留 `gdigrab`、`h264_mf`、H.264 解码、`scale`/`format`、raw H.264 和 Y4M 管道；重新生成方法见 `third_party/ffmpeg/README.md`。构建完成后可检查 `build/windows-amd64/ffmpeg/ffmpeg.exe`、`LICENSE.txt` 和 `BUILD.txt`，再上传安装器、完整更新归档、`SHA256SUMS`、`install.ps1` 和 `update-windows-amd64.json`。
+`mygo build -upload` 会先执行 `mygo.json` 的 `buildCommand`：`cmd/deskpeer-mediaprep` 校验仓库内 `third_party/ffmpeg/deskpeer-ffmpeg-8.1.4-win64-lgpl-shared-minimal.zip` 的 SHA-256，并解压最小 FFmpeg 8.1 LGPL-2.1-or-later shared runtime 到 `resources/windows-amd64/ffmpeg/`，随后构建 `deskpeer-agent.exe`。归档约 2.4 MiB，运行时解压后约 6.2 MiB，常规构建不需要联网。媒体包只保留 `gdigrab`、`h264_mf`、H.264 解码、`scale`/`format`、raw H.264 和 Y4M 管道；重新生成方法见 `third_party/ffmpeg/README.md`。
 
-5. 在 draft release 的说明顶部加入下载入口，例如：
+3. 在同一个 draft release 的说明顶部加入所有平台的下载入口：
 
 ```markdown
-## Windows 用户下载
+## 同一版本下载
 
-只下载一个文件即可：
+Windows 用户：
 
 [DeskPeer <version> Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v<version>/deskpeer-setup-<version>-amd64.exe)
 
-安装后直接运行，托管 Agent 会自动启动。更新归档、更新清单和校验和由客户端自动使用，不需要手动下载。
+Android 用户：
 
-macOS/Linux 客户端尚未正式发布。
+[DeskPeer <version> Android 通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v<version>/deskpeer-android-<version>-universal.apk)
+
+自托管 Server 包是可选项，普通客户端用户不需要下载。
 ```
 
-6. 检查 draft release 的资产，只保留安装器、完整更新归档、更新清单、`SHA256SUMS` 和 `install.ps1`。不要上传 Agent ZIP、Server ZIP 或重复的 `CHECKSUMS` 文件。然后发布为 latest：
+Windows 安装后直接运行，托管 Agent 会自动启动。更新归档、更新清单和校验和由客户端自动使用，不需要手动下载。
 
-```powershell
-gh release edit v0.0.9 --draft=false --latest
-```
+## Android 发布
 
-发布后，旧版客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。
-
-服务端需要发布时，单独创建服务端 Release，避免覆盖桌面客户端的 latest：
-
-```powershell
-gh release create server-v0.0.9 dist/deskpeer-server-0.0.9-linux-amd64.zip --title "DeskPeer Server 0.0.9" --notes "Linux control plane package" --latest=false
-```
-
-## Android 控制端发布
-
-Android 版本独立于 Windows 桌面补丁号，首个版本为 `0.1.0`。
-
-Android 正式包通过 GitHub Releases API 检查更新，下载 APK 后校验 `SHA256SUMS` 与 APK 签名，再由 Android 系统安装器确认安装；不依赖 Google Play。`0.1.1` 起提供该能力。
-
-Android Release 必须使用独立标签 `android-v<version>`，例如 `android-v0.1.0`，并且必须使用 `--latest=false`，避免抢走 Windows 客户端使用的 latest Release。
+Android 版本由 `android/app/build.gradle.kts` 读取，并与桌面使用同一个标签。发布前先把 `versionName` 改为当前桌面版本，并让 `versionCode` 严格递增。
 
 签名密钥位于仓库之外：
 
@@ -95,30 +89,76 @@ Android Release 必须使用独立标签 `android-v<version>`，例如 `android-
 %APPDATA%\DeskPeer\release\android\keystore.properties
 ```
 
-本地构建 `android/keystore.properties` 会自动读取；GitHub Actions 需要以下 secrets：
+本地 `android/keystore.properties` 会自动读取；GitHub Actions 需要以下 secrets：
 
-- `ANDROID_KEYSTORE_BASE64`：keystore 文件的 Base64
+- `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
 
-发布流程由 `.github/workflows/android-release.yml` 执行：
+统一发布流程由 `.github/workflows/android-release.yml` 执行：
 
-1. 解码 keystore。
-2. 运行 Android 单元测试和 lint。
-3. 构建签名 `assembleRelease`。
-4. 用 `apksigner verify` 校验签名。
-5. 生成 `deskpeer-android-<version>-universal.apk` 和 `SHA256SUMS`。
-6. 创建或更新 `android-v<version>` Release，并设置 `--latest=false`。
+1. 从 Gradle 文件读取 `versionName` 和 `versionCode`。
+2. 确认已存在对应的 `v<version>` Release；不存在时失败，不会创建平台专用 Release。
+3. 运行 Android 单元测试和 lint，构建签名 `assembleRelease`。
+4. 用 `apksigner verify` 校验签名，并用 `aapt2 dump badging` 校验 APK 的版本名和 versionCode。
+5. 上传 `deskpeer-android-<version>-universal.apk` 到 `v<version>`。
+6. 下载已有的统一 `SHA256SUMS`，替换或追加 APK 条目，再上传回去。不要覆盖 Windows 和 Server 的条目。
 
-本地验收：
+Android 更新器只检查标签以 `v` 开头、且包含 `*-universal.apk` 的非草稿、非预发布 Release。`android-v*` 和 `server-v*` 不会被识别。
 
-- APK 包名为 `top.syngnat.deskpeer`，最低 Android 8.0，targetSdk 36。
-- `deskpeer-android-<version>-universal.apk` 能安装，且与 Debug 包 `top.syngnat.deskpeer.dev` 并存。
-- 登录态在应用重启后恢复，不保存密码。
-- 远控码和账号设备都能进入会话；有人值守、无人值守 PIN、拒绝、超时、目标离线和 TURN 路径都要覆盖。
-- 真机至少验证 1080p60 画面、直接触控、触控板、右键、滚轮、软键盘、组合键、多显示器、横竖屏切换、切后台和通知栏断开。
-- 不把 Android 测试包、AAB、keystore 或密码上传到公开 Release。
+Android `0.1.x` 的旧更新器只查找 `android-v*`。这些独立标签删除后，旧安装必须手动覆盖安装一次 `0.0.10`；`0.0.10` 起的新更新器会读取统一的 `v*` Release。
+
+Android 不允许普通应用静默覆盖自身。首次安装更新时需要在系统设置中允许 DeskPeer 安装未知应用，之后每次更新仍需在系统安装界面确认。开发版 `top.syngnat.deskpeer.dev` 不执行应用内更新。
+
+## Server 发布
+
+Server 是可选的自托管控制面，仍然和客户端使用同一个版本号。构建 Linux amd64 包：
+
+```powershell
+$version = (Get-Content mygo.json -Raw | ConvertFrom-Json).version
+$env:CGO_ENABLED = '0'
+$env:GOOS = 'linux'
+$env:GOARCH = 'amd64'
+go build -trimpath -ldflags "-s -w" -o "build/deskpeer-server-$version-linux-amd64" ./cmd/deskpeer-server
+Compress-Archive -Path "build/deskpeer-server-$version-linux-amd64" -DestinationPath "dist/deskpeer-server-$version-linux-amd64.zip" -Force
+gh release upload "v$version" "dist/deskpeer-server-$version-linux-amd64.zip" --clobber
+```
+
+Server 资产只追加到统一 Release，不创建 `server-v*` 标签，也不改变 latest 状态。
+
+## 统一 SHA256SUMS
+
+所有平台资产上传完成后，用远端 Release 重新生成一次统一清单：
+
+```powershell
+$tag = 'v0.0.10'
+$dir = 'build/release-assets'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$assets = gh release view $tag --json assets --jq '.assets[].name' | Where-Object { $_ -ne 'SHA256SUMS' }
+foreach ($asset in $assets) {
+  gh release download $tag --pattern $asset --dir $dir --clobber
+}
+$lines = Get-ChildItem $dir -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | ForEach-Object {
+  $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+  "$hash  $($_.Name)"
+}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllLines((Join-Path $dir 'SHA256SUMS'), ($lines | Sort-Object), $utf8)
+gh release upload $tag "$dir\SHA256SUMS" --clobber
+```
+
+清单必须覆盖安装器、Windows 更新归档和清单、`install.ps1`、Android APK 和 Server ZIP；不要包含 `SHA256SUMS` 自身或 GitHub 自动生成的源码压缩包。
+
+## 发布 latest
+
+所有平台资产和统一校验清单就绪后，把 draft 发布为 latest：
+
+```powershell
+gh release edit v0.0.10 --draft=false --latest
+```
+
+发布后，旧版 Windows 客户端会从 `Syngnat/deskpeer` 读取 `update-windows-amd64.json`，验证 Ed25519 签名后直接下载完整更新归档并重启。Android 客户端会检查统一 `v*` Release，下载 universal APK 后校验 SHA-256 和签名。
 
 ## 本地验收
 
@@ -126,5 +166,6 @@ Android Release 必须使用独立标签 `android-v<version>`，例如 `android-
 - 已发布最新版时显示 up to date。
 - 发布一个补丁版本后，旧版能显示 release notes、下载并安装。
 - 签名错误或文件被篡改时必须拒绝安装。
-- `gh release view <tag> --json assets` 中只存在一个面向用户的平台安装器；其余资产为自动更新文件、`SHA256SUMS`、`install.ps1` 或 GitHub 源码附件。
+- `gh release view v<version> --json assets` 中，Windows 安装器、Android APK 和 Server ZIP 位于同一个 Release；不再出现 `android-v*` 或 `server-v*` Release。
+- 统一 `SHA256SUMS` 同时包含 Windows、Android 和 Server 资产，且每一行都能与远端文件摘要一致。
 - 新构建的 Windows 安装器应约为 12–15 MiB；若回到约 60 MiB，检查 `resources/windows-amd64/ffmpeg` 是否被完整 FFmpeg 覆盖，并确认 `ffmpeg -encoders` 仍包含 `h264_mf` 和 `wrapped_avframe`。

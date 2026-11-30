@@ -21,7 +21,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.10](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10)。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.10](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10)。Windows、Android 和可选的自托管 Server 包都在同一个 `v0.0.10` Release 中，不再拆成平台专用标签。Windows 用户只需要下载一个文件：
 
 - [DeskPeer 0.0.10 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-setup-0.0.10-amd64.exe)
 
@@ -33,7 +33,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的电脑，不支持手机被控。当前版本要求 Android 8.0 或更新版本。
 
-Android 0.1.1 已发布：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/android-v0.1.1/deskpeer-android-0.1.1-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页可直接检查、下载并安装后续版本。
+Android 0.0.10 已发布（与 Windows 共用同一个 `v0.0.10` Release）：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-android-0.0.10-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
 
 APK 使用项目自签名证书，系统会要求允许“安装未知应用”。安装后用现有账号登录：手机可以看到同账号下电脑的在线状态；同一账号设备可直接发起远控，不需要电脑端确认。免登录远控码仍需要电脑端本地确认，6 位无人值守 PIN 继续保留。
 
@@ -272,7 +272,7 @@ cd android
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
-- Android 0.1.1 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
+- Android 0.0.10 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档

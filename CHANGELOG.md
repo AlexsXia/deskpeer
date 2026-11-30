@@ -2,8 +2,13 @@
 
 ## 0.0.10
 
+- Publish Windows, Android and the optional self-hosted server package under one `v0.0.10` GitHub Release. Android now follows the desktop version instead of a separate `0.1.x` release line.
 - Allow devices signed in to the same account to show server-side online state and connect directly with a server-validated trusted session; account-free guest codes still require local approval.
+- Deploy the 0.0.10 control plane with the device `online` field in `/api/v1/devices`, fixing Android showing a connected Windows device as offline.
 - Reuse a still-valid persisted access token on restart and recover from refresh-token rotation, keeping desktop sign-in state across restarts and development reloads.
+- Add a native Android 8.0+ controller with account login, device lists, guest remote codes, attended approval, encrypted 6-digit unattended PINs, H.264 RTP with JPEG fallback, direct-touch and trackpad input, monitor switching and 720p/1080p/native quality controls.
+- Add Android in-app updates against unified `v*` releases, with APK SHA-256 checksum and signer verification before handing installation to the Android system installer.
+- Persist Android tokens and Ed25519/X25519 identity material with Android Keystore AES-GCM encryption, and follow the Android system language for English and Simplified Chinese.
 
 ## 0.0.9
 
@@ -81,24 +86,3 @@
 - P2P-first remote desktop with TURN relay fallback.
 - Screen, keyboard, mouse, system audio, microphone, clipboard, file transfer and monitor selection.
 - Signed in-app updates from GitHub Releases.
-
-## Android 0.1.1
-
-- Allow signed-in devices in the same account to connect directly with a server-validated trusted session; guest remote codes still require local approval.
-- Add in-app Android update checks against GitHub Releases, APK checksum and signer verification, and the Android system installer flow.
-
-## Android 0.1.0
-
-- Add a native Android 8.0+ controller built with Jetpack Compose and the Android WebRTC SDK.
-- Support account login, refresh-token rotation, hidden controller registration, device lists, and account-free 9-digit remote codes.
-- Support attended approval and encrypted 6-digit unattended PIN connections.
-- Receive H.264 RTP with hardware decoding and fall back to DeskPeer DPS1 JPEG frames when needed.
-- Add direct-touch and trackpad modes, left/right click, wheel, soft keyboard, shortcuts, monitor switching, and 720p/1080p/native quality controls.
-- Persist tokens and Ed25519/X25519 identity material with Android Keystore AES-GCM encryption.
-- Add a foreground session service with a notification disconnect action and a responsive dark/light-aware high-contrast UI.
-- Add Android unit tests, lint, Compose screenshot instrumentation, CI, and a signed universal APK release workflow.
-- Allow changing the self-hosted control-plane address from the welcome screen before login.
-- Coalesce high-rate pointer movement to 60 Hz while keeping button events immediate.
-- Fix protocol-envelope required fields, REST response looping, WebSocket URL construction, guest SessionEngine startup, and server-change/session races.
-- Add an opt-in end-to-end guest session test with P2P H.264, DataChannel, and remote-input verification.
-- Follow the Android system language with English and Simplified Chinese resources, including localized session status and error messages.

@@ -379,12 +379,12 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 ## 10. 发布与在线更新
 
 - GitHub：`https://github.com/Syngnat/deskpeer`
-- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.9`（已发布，latest）。
-- 初始版本：`0.0.1`；当前版本：`0.0.9`。
-- Windows 安装器：`deskpeer-setup-0.0.9-amd64.exe`。
-- 桌面 Release 保留 5 个上传资产：安装器、完整更新归档、`update-windows-amd64.json`、`SHA256SUMS` 和 `install.ps1`。
+- 发布页：`https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10`（已发布，latest）。
+- 初始版本：`0.0.1`；当前版本：`0.0.10`。
+- Windows 安装器：`deskpeer-setup-0.0.10-amd64.exe`。
+- 统一 Release 同时包含 Windows 的 5 个客户端资产、Android universal APK、可选 Server ZIP 和统一的 `SHA256SUMS`。
 - `updates.deltas` 为 `0`，本版不发布 delta；旧客户端直接下载完整签名归档。
-- 独立 Agent ZIP、Linux Server ZIP 和重复的 `CHECKSUMS` 不再混入桌面客户端 Release；控制面需要单独发布并设置 `--latest=false`。
+- 不再创建 Android/Server 独立 Release；旧 `android-v0.1.0`、`android-v0.1.1`、`server-v0.0.10` 的 Release 和标签已删除，远端只保留统一版本标签。
 - 应用内更新：MyGo 签名更新引擎 + GitHub Releases + DeskPeer 原生右侧抽屉；后台检查、release notes、下载/安装/重启和签名校验。
 - 更新归档的 Ed25519 签名已用内置公钥本地验证为 `VALID`；0.0.3 及更早版本的 delta 也通过签名验证。
 - 签名私钥保存在仓库之外的 `%APPDATA%\DeskPeer\release\update-keys\mygo-update.key`，并已写入 GitHub secret `MYGO_UPDATER_PRIVATE_KEY`；不得提交到仓库。
@@ -398,7 +398,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-29：`0.0.7` 已上传 5 个发布资产并发布为 latest；tag `v0.0.7` 指向版本提交 `feb3fcd`。安装器 63,588,044 字节、完整更新归档 86,662,406 字节、更新清单 1,750 字节。5 个公开下载链接均返回 HTTP 200，远端 `update-windows-amd64.json` 与 `SHA256SUMS` 和本地逐字节一致；更新归档 Ed25519 签名验证为有效，归档内包含 `DeskPeer.exe`、Agent 和 `ffmpeg/`。`0.0.6` 到 `0.0.7` 的应用内安装升级仍待执行。
 - 2026-11-29：`0.0.8` 已上传 5 个发布资产并发布为 latest；tag `v0.0.8` 指向版本提交 `227e446`。安装器 63,650,809 字节、完整更新归档 86,753,694 字节、更新清单 2,032 字节。5 个公开下载链接均返回 HTTP 200，GitHub Release 资产摘要与本地构建一致；完整更新归档 Ed25519 签名验证为有效。`0.0.7` 到 `0.0.8` 的应用内安装升级和双机文件粘贴/1080p60 媒体验收仍待执行。
 - 2026-11-29：`0.0.9` 已发布为 latest；tag `v0.0.9` 指向版本提交 `f9472de`。安装器 12,165,446 字节（11.60 MiB），完整更新归档 15,967,207 字节（15.23 MiB），更新清单 918 字节。5 个公开下载链接均返回 HTTP 200 且下载大小与 Release 资产一致；安装器和更新归档 SHA-256 与本地构建一致，更新归档 Ed25519 签名验证为有效。内置最小 FFmpeg 运行时共 15 个文件、6,573,996 字节，`gdigrab`、`h264_mf` 和 `wrapped_avframe` 检查通过。`0.0.8 → 0.0.9` 的应用内安装升级仍待执行。
-- 2026-11-30：`0.0.10` 已发布为 latest；tag `v0.0.10` 指向 `a7ac12d`。安装器 12,174,103 字节，完整更新归档 15,974,918 字节，更新清单 677 字节；安装器、更新归档、更新清单、`SHA256SUMS` 和 `install.ps1` 的公网下载均返回 HTTP 200，下载摘要与本地构建一致。Android `android-v0.1.1` 与 Server `server-v0.0.10` 已作为独立非 latest Release 发布。
+- 2026-11-30：`v0.0.10` 统一 Release 已发布为 latest；tag `v0.0.10` 指向 `a7ac12d`。Windows 安装器 12,174,103 字节、完整更新归档 15,974,918 字节、更新清单 677 字节；Android APK 64,632,313 字节、SHA-256 `bc6889977e6b8bde8e2eac544c0243735afc46824ea6b4c4294b05ad970bbd9d`；Server ZIP 5,251,566 字节、SHA-256 `33f179bd946e17c6efa7ef4009837d49ef13c94b3e20cbcc822460b779658e30`。`SHA256SUMS` 586 字节，覆盖 6 个上传资产；各公开下载链接均返回 HTTP 200，远端下载摘要与统一清单逐项一致。旧 Android/Server 独立 Release 与标签已删除。
+- 2026-11-30：ONIE 已部署从当前源码重建的 Server 0.0.10，旧二进制备份为 `/usr/local/bin/deskpeer-server.prev-20261130004445`；`deskpeer-server` 为 active，`/healthz` 返回 200 且版本为 `0.0.10`，`/api/v1/devices` 现在返回 Windows 开发版 `online=true`。旧服务端缺少 `online` 字段是 Android 把已在线 Windows 显示为离线的原因。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
 
 ## 11. Android 控制端 v1
@@ -409,16 +410,17 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 - `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、DPS1 JPEG 头、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
 - `lintDebug`、`assembleDebug`、`assembleRelease`：通过；`connectedDebugAndroidTest` 共 9 项，8 项通过，1 项是需要传入 `guestCode` 的可选端到端测试。
-- Debug APK：`top.syngnat.deskpeer.dev`，版本名 `0.1.0-dev`。
-- Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.1.1-universal.apk`；版本名 `0.1.1`、versionCode 2，APK Signature Scheme v2 通过，文件 64,632,317 字节，SHA-256 为 `79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4`。
+- Debug APK：`top.syngnat.deskpeer.dev`，版本名 `0.0.10-dev`。
+- Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.0.10-universal.apk`；版本名 `0.0.10`、versionCode 10，APK Signature Scheme v2 通过，文件 64,632,313 字节，SHA-256 为 `bc6889977e6b8bde8e2eac544c0243735afc46824ea6b4c4294b05ad970bbd9d`。
 - Pixel 7 API 36：Welcome、服务器地址 Sheet、Home、远控码、连接方式、Settings 截图通过；首次启动崩溃、远控码光标映射和本地 HTTP 开发服务器均已实测修复。
 - 匿名远控码端到端：`/api/v1/guest/join` 只请求一次；信令 WebSocket 建立；`session.request`/offer/ICE 均送达 Agent；有人值守请求自动批准；P2P 选中 `relay=false`；七个 DataChannel 全部 `OPEN`。
 - 媒体与输入：Agent 启动 H.264 RTP 编码，Android HUD 实测 `60 fps · 1920×1080`、`P2P · 4–15 ms`；点击 Android HUD 左键后 Agent 收到 `mouse move/down/up (0.5, 0.5)`。
 - 截图中的视频区域为黑色是 Android `SurfaceView` 不进入 `UiAutomation.takeScreenshot()` 的采集限制；帧率、分辨率统计和 Agent H.264 encoder 日志同时证明视频链路在工作。实体手机的屏幕观感与录屏行为仍需真机复核。
 - 语言跟随：Android 系统切换为 `zh-Hans` 时 Welcome 页面显示简体中文，切换为 `en-US` 时显示英文；`values-zh` 作为全部中文 locale 的兜底，`android:localeConfig` 声明英语和简体中文，会话状态与错误文本也已资源化。
 - 同账号直连：服务端只放行同账号已登录设备的 `trusted` 请求，Guest/share 仍拒绝该模式；Agent 自动接受并使用默认 attended 权限，Android 连接页显示“直接控制”，并有 UI 行为测试覆盖“直接控制不携带 PIN”。`go test ./internal/server ./cmd/deskpeer-agent`、`go test ./...`、`go vet ./...` 通过。
-- 应用内更新：正式 Android 包在设置页检查 GitHub Android Release，下载 universal APK 后校验 SHA-256、包名与当前签名，再通过 Android 系统安装器安装；开发版不执行更新。Release 构建通过，跨版本真实下载安装待发布后验收。
-- GitHub Release：`android-v0.1.1` APK 64,632,317 字节、SHA-256 `79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4`，公网下载 HTTP 200 且远端摘要一致；`server-v0.0.10` ZIP 5,251,595 字节，摘要与本地一致。
+- 应用内更新：正式 Android 包在设置页检查标签以 `v` 开头且包含 universal APK 的统一 Release，下载 APK 后校验 SHA-256、包名与当前签名，再通过 Android 系统安装器安装；开发版不执行更新。统一标签筛选代码已编译通过；Release 构建、APK 签名校验和 `0.1.1 → 0.0.10` 覆盖安装通过，下一次跨版本下载安装仍待后续版本验收。
+- GitHub Release：`v0.0.10` 同时包含 Android APK 和 Server ZIP；APK 与 Server 的公网下载均返回 HTTP 200，远端摘要与统一 `SHA256SUMS` 一致，不再存在 `android-v*` 或 `server-v*` Release。
+- Android 版本迁移：Pixel 7 API 36 模拟器已从已安装的 `0.1.1`（versionCode 2）执行覆盖安装，`adb install -r` 成功，包名保持 `top.syngnat.deskpeer`，安装后版本为 `0.0.10`、versionCode 10。
 
 本轮修复的关键问题：
 

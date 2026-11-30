@@ -37,7 +37,7 @@ func run(args []string) error {
 	case "admin":
 		return adminCommand(args[1:])
 	case "version", "--version", "-version":
-		fmt.Println("deskpeer-server 0.1.0-dev")
+		fmt.Println("deskpeer-server " + server.Version)
 		return nil
 	case "help", "--help", "-h":
 		usage()

@@ -96,7 +96,7 @@ class UpdateManager(context: Context) {
         }
         try {
             val release = latestRelease()
-                ?: throw UpdateException(UpdateError.NO_RELEASE, "No Android release found")
+                ?: throw UpdateException(UpdateError.NO_RELEASE, "No DeskPeer release found")
             val version = release.version()
             if (compareVersions(version, currentVersion) <= 0) {
                 stateFlow.update { it.copy(checking = false, checked = true) }
@@ -217,7 +217,12 @@ class UpdateManager(context: Context) {
             if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
             val body = response.body?.string() ?: throw IOException("empty release response")
             json.decodeFromString<List<GitHubRelease>>(body)
-                .filter { !it.draft && !it.prerelease && it.tagName.startsWith("android-v") }
+                .filter {
+                    !it.draft &&
+                        !it.prerelease &&
+                        it.tagName.startsWith("v") &&
+                        it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+                }
                 .sortedWith { left, right -> compareVersions(left.version(), right.version()) }
                 .lastOrNull()
         }
@@ -370,7 +375,7 @@ class UpdateManager(context: Context) {
         val prerelease: Boolean = false,
         val assets: List<GitHubAsset> = emptyList(),
     ) {
-        fun version(): String = tagName.removePrefix("android-v")
+        fun version(): String = tagName.removePrefix("v")
     }
 
     @Serializable

@@ -2,14 +2,6 @@ name: android-release
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Android version without prefix (example: 0.1.0)"
-        required: true
-        default: "0.1.0"
-  push:
-    tags:
-      - "android-v*"
 
 permissions:
   contents: write
@@ -28,14 +20,26 @@ jobs:
           packages: 'platform-tools'
       - name: Install Android SDK packages
         run: sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0"
-      - name: Resolve Android version
+      - name: Resolve version from Gradle
         run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            VERSION="${GITHUB_REF_NAME#android-v}"
-          else
-            VERSION="${{ inputs.version }}"
+          VERSION="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' android/app/build.gradle.kts | head -n1)"
+          VERSION_CODE="$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' android/app/build.gradle.kts | head -n1)"
+          if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "Invalid Android versionName: $VERSION" >&2
+            exit 1
+          fi
+          if [ -z "$VERSION_CODE" ]; then
+            echo "Missing Android versionCode" >&2
+            exit 1
           fi
           echo "ANDROID_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Android version ${VERSION} (${VERSION_CODE})"
+      - name: Verify unified release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "v${ANDROID_VERSION}" >/dev/null
       - name: Decode signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -51,22 +55,33 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew testDebugUnitTest lintDebug assembleRelease --no-daemon
-      - name: Verify and prepare release assets
+      - name: Verify and prepare release asset
         run: |
           APK="android/app/build/outputs/apk/release/app-release.apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          echo "$BADGING" | grep -F "versionCode='${ANDROID_VERSION_CODE}'"
+          echo "$BADGING" | grep -F "versionName='${ANDROID_VERSION}'"
           mkdir -p out
           TARGET="out/deskpeer-android-${ANDROID_VERSION}-universal.apk"
           cp "$APK" "$TARGET"
-          (cd out && sha256sum "deskpeer-android-${ANDROID_VERSION}-universal.apk" > SHA256SUMS)
-      - name: Publish Android release
+          sha256sum "$TARGET" | tee out/android-SHA256SUMS
+      - name: Upload to unified release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="android-v${ANDROID_VERSION}"
-          NOTES="DeskPeer Android control client ${ANDROID_VERSION}. Requires Android 8.0 or newer. Download the APK below; the PC still uses the normal DeskPeer Windows installer."
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/* --clobber
+          TAG="v${ANDROID_VERSION}"
+          APK_NAME="deskpeer-android-${ANDROID_VERSION}-universal.apk"
+          gh release upload "$TAG" "out/${APK_NAME}" --clobber
+          rm -rf release-assets
+          mkdir -p release-assets
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "SHA256SUMS"; then
+            gh release download "$TAG" --pattern SHA256SUMS --dir release-assets
+            grep -v -E '^[0-9a-fA-F]{64}[[:space:]]+\*?deskpeer-android-.*-universal\.apk$' release-assets/SHA256SUMS > out/SHA256SUMS || true
           else
-            gh release create "$TAG" out/* --latest=false --title "DeskPeer Android ${ANDROID_VERSION}" --notes "$NOTES"
+            : > out/SHA256SUMS
           fi
+          (cd out && sha256sum "$APK_NAME") >> out/SHA256SUMS
+          sort -u out/SHA256SUMS -o out/SHA256SUMS
+          gh release upload "$TAG" out/SHA256SUMS --clobber
