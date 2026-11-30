@@ -40,8 +40,6 @@ The Android client is a controller only: it controls a computer running the Desk
 
 Android 0.0.11 has been released under the same `v0.0.11` release as Windows: [download the universal APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-android-0.0.11-universal.apk). The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
-> Android 0.0.11 uses a new release signing certificate managed in GitHub Actions because the previous signing key was not available for automation. Devices still running 0.0.10 must uninstall the old app once and install 0.0.11 manually. Later versions keep this certificate.
-
 The APK uses the project's self-signed certificate, so Android will ask you to allow installation from unknown apps. After installation, sign in with an existing account. The phone can see the online status of computers under the same account, and devices on the same account can start a remote session directly without confirmation on the computer. Guest remote codes still require local confirmation on the computer, and the 6-digit unattended PIN remains available.
 
 Remote sessions default to landscape and support both direct touch and trackpad modes, left/right clicks, scrolling, the soft keyboard, key combinations, multiple monitors, and 720p/1080p/native quality. v1 does not yet support the phone as a target, clipboard, file transfer, or audio. See [Android controller](docs/android.md) for detailed installation, usage, and development instructions.

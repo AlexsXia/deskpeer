@@ -5,7 +5,6 @@
 - Fix Android H.264 sessions staying black by using one EGL share group for the hardware decoder and `SurfaceViewRenderer`, and release it only after the renderer is detached.
 - Add an English default README with `README.zh-CN.md` as the full Simplified Chinese version and language links in both files.
 - Add one unified GitHub Actions release workflow for Windows, Android, and the optional self-hosted Server package. Signing keys come only from repository secrets, so releases can be triggered from Windows or macOS.
-- **Breaking (Android):** move Android signing to a new release certificate managed only in GitHub Actions. Android 0.0.10 installations must be uninstalled and installed once from the 0.0.11 APK; later versions keep the same signing key.
 
 ## 0.0.10
 

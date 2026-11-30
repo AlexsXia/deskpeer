@@ -23,6 +23,38 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify Android signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          keystore="$RUNNER_TEMP/deskpeer-release.jks"
+          csr="$RUNNER_TEMP/deskpeer-release.csr"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          fingerprint="$(keytool -list -v \
+            -keystore "$keystore" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_KEY_ALIAS" \
+            | sed -n 's/^[[:space:]]*SHA256: //p' \
+            | head -n1 \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')"
+          expected="2f15248e987462c19f4a7717ccc81eb16f5d9372a2c691ba93d3e0bb9f2dbe43"
+          if [ "$fingerprint" != "$expected" ]; then
+            echo "::error::Android signing key does not match the existing 0.0.10 certificate."
+            exit 1
+          fi
+          keytool -certreq \
+            -alias "$ANDROID_KEY_ALIAS" \
+            -keystore "$keystore" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_KEY_PASSWORD \
+            -file "$csr" >/dev/null
+          rm -f "$keystore" "$csr"
+          echo "Android signing certificate matches the existing release key."
       - name: Verify version, release state, and signing secrets
         id: version
         shell: bash

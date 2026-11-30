@@ -30,8 +30,6 @@ Android 0.0.11 已发布，和 Windows 共用同一个 [`v0.0.11` Release](https
 SHA-256：见 v0.0.11 Release 中的 SHA256SUMS
 ```
 
-> 旧 Android 签名密钥无法用于 GitHub Actions，因此 0.0.11 使用新的发布证书。仍在使用 0.0.10 的设备需要卸载旧版一次，再手动安装 0.0.11；后续版本继续使用同一证书。
-
 > 0.0.10 起 Android 与桌面使用同一版本号和同一个 Release。曾安装 Android 0.1.x 的用户需要手动覆盖安装一次 0.0.10；之后的应用内更新会继续从统一的 `v*` Release 检查。
 
 Android 8.0（API 26）或更新版本可用。界面跟随系统语言，当前提供英文和简体中文。APK 使用项目自签名证书，不走 Google Play，因此系统会要求允许浏览器或文件管理器“安装未知应用”。同一个 APK 包含 WebRTC 的 `arm64-v8a`、`armeabi-v7a`、`x86_64` 和 `x86` 原生库。

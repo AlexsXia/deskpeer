@@ -40,8 +40,6 @@ Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的�
 
 Android 0.0.11 已发布（与 Windows 共用同一个 `v0.0.11` Release）：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-android-0.0.11-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
 
-> 旧 Android 签名密钥无法用于 GitHub Actions，因此 0.0.11 使用新的发布证书。仍在使用 0.0.10 的设备需要卸载旧版一次，再手动安装 0.0.11；后续版本继续使用同一证书。
-
 APK 使用项目自签名证书，系统会要求允许“安装未知应用”。安装后用现有账号登录：手机可以看到同账号下电脑的在线状态；同一账号设备可直接发起远控，不需要电脑端确认。免登录远控码仍需要电脑端本地确认，6 位无人值守 PIN 继续保留。
 
 手机控制会话默认横屏，可切换直接触控和触控板，支持左/右键、滚轮、软键盘、组合键、多显示器以及 720p/1080p/原生画质。v1 暂不支持手机被控、剪贴板、文件传输和音频。详细安装、使用和开发说明见 [Android 手机控制端](docs/android.md)。
