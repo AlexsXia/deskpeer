@@ -1,0 +1,163 @@
+//go:build darwin && cgo
+
+package permission
+
+/*
+#cgo CFLAGS: -x objective-c
+#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework AVFoundation -framework Foundation
+#include <ApplicationServices/ApplicationServices.h>
+#include <CoreGraphics/CoreGraphics.h>
+#import <AVFoundation/AVFoundation.h>
+#include <dispatch/dispatch.h>
+
+static int deskpeer_screen_recording_status(void) {
+	return CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
+
+static int deskpeer_request_screen_recording(void) {
+	return CGRequestScreenCaptureAccess() ? 1 : 0;
+}
+
+static int deskpeer_accessibility_status(void) {
+	return AXIsProcessTrusted() ? 1 : 0;
+}
+
+static int deskpeer_request_accessibility(void) {
+	CFStringRef keys[] = { kAXTrustedCheckOptionPrompt };
+	CFBooleanRef values[] = { kCFBooleanTrue };
+	CFDictionaryRef options = CFDictionaryCreate(
+		NULL,
+		(const void **)keys,
+		(const void **)values,
+		1,
+		&kCFTypeDictionaryKeyCallBacks,
+		&kCFTypeDictionaryValueCallBacks);
+	if (options == NULL) {
+		return 0;
+	}
+	Boolean trusted = AXIsProcessTrustedWithOptions(options);
+	CFRelease(options);
+	return trusted ? 1 : 0;
+}
+
+static int deskpeer_microphone_status(void) {
+	switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
+	case AVAuthorizationStatusAuthorized:
+		return 1;
+	case AVAuthorizationStatusDenied:
+		return 2;
+	case AVAuthorizationStatusRestricted:
+		return 3;
+	case AVAuthorizationStatusNotDetermined:
+		return 0;
+	default:
+		return -1;
+	}
+}
+
+static int deskpeer_request_microphone(void) {
+	dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+	__block int granted = 0;
+	[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed) {
+		granted = allowed ? 1 : 0;
+		dispatch_semaphore_signal(semaphore);
+	}];
+	long timedOut = dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+	dispatch_release(semaphore);
+	if (timedOut != 0) {
+		return 0;
+	}
+	return granted;
+}
+*/
+import "C"
+
+import (
+	"os/exec"
+	"time"
+)
+
+func Check() Snapshot {
+	return Snapshot{
+		ScreenRecording: screenRecordingStatus(),
+		Accessibility:   accessibilityStatus(),
+		Microphone:      microphoneStatus(),
+	}
+}
+
+func screenRecordingStatus() Status {
+	switch C.deskpeer_screen_recording_status() {
+	case 1:
+		return StatusGranted
+	default:
+		return StatusDenied
+	}
+}
+
+func accessibilityStatus() Status {
+	if C.deskpeer_accessibility_status() == 1 {
+		return StatusGranted
+	}
+	return StatusDenied
+}
+
+func microphoneStatus() Status {
+	switch C.deskpeer_microphone_status() {
+	case 1:
+		return StatusGranted
+	case 2:
+		return StatusDenied
+	case 3:
+		return StatusRestricted
+	case 0:
+		return StatusNotDetermined
+	default:
+		return StatusUnknown
+	}
+}
+
+func RequestScreenRecording() Status {
+	if screenRecordingStatus() == StatusGranted {
+		return StatusGranted
+	}
+	C.deskpeer_request_screen_recording()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if screenRecordingStatus() == StatusGranted {
+			return StatusGranted
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return screenRecordingStatus()
+}
+
+func RequestAccessibility() Status {
+	if C.deskpeer_request_accessibility() == 1 {
+		return StatusGranted
+	}
+	return StatusDenied
+}
+
+func RequestMicrophone() Status {
+	switch C.deskpeer_request_microphone() {
+	case 1:
+		return StatusGranted
+	default:
+		return microphoneStatus()
+	}
+}
+
+func openSettings(kind Kind) error {
+	url := ""
+	switch kind {
+	case KindScreenRecording:
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+	case KindAccessibility:
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+	case KindMicrophone:
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+	default:
+		return ErrSettingsUnavailable
+	}
+	return exec.Command("open", url).Start()
+}

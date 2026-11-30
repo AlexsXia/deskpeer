@@ -32,6 +32,9 @@ func TestManagedAgentCommandMarksAnonymousShareMode(t *testing.T) {
 }
 
 func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {
+	if !shouldStageManagedAgent() {
+		t.Skip("this platform replaces a running Agent without staging it")
+	}
 	originalIsDev := appIsDev
 	appIsDev = func() bool { return true }
 	t.Cleanup(func() { appIsDev = originalIsDev })

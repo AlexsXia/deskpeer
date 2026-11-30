@@ -1,0 +1,91 @@
+package permission
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"time"
+)
+
+type Status string
+
+const (
+	StatusUnknown       Status = "unknown"
+	StatusGranted       Status = "granted"
+	StatusDenied        Status = "denied"
+	StatusNotDetermined Status = "not_determined"
+	StatusRestricted    Status = "restricted"
+	StatusUnsupported   Status = "unsupported"
+)
+
+type Kind string
+
+const (
+	KindScreenRecording Kind = "screen_recording"
+	KindAccessibility   Kind = "accessibility"
+	KindMicrophone      Kind = "microphone"
+)
+
+type Snapshot struct {
+	ScreenRecording Status
+	Accessibility   Status
+	Microphone      Status
+}
+
+func (s Snapshot) Ready() bool {
+	return s.ScreenRecording == StatusGranted && s.Accessibility == StatusGranted
+}
+
+type Report struct {
+	Platform        string    `json:"platform"`
+	Arch            string    `json:"arch"`
+	CheckedAt       time.Time `json:"checked_at"`
+	ScreenRecording Status    `json:"screen_recording"`
+	Accessibility   Status    `json:"accessibility"`
+	Microphone      Status    `json:"microphone"`
+	MonitorCount    int       `json:"monitor_count,omitempty"`
+	CaptureOK       bool      `json:"capture_ok"`
+	CaptureWidth    int       `json:"capture_width,omitempty"`
+	CaptureHeight   int       `json:"capture_height,omitempty"`
+	CaptureError    string    `json:"capture_error,omitempty"`
+	InputOK         bool      `json:"input_ok"`
+	InputError      string    `json:"input_error,omitempty"`
+	FFmpeg          string    `json:"ffmpeg,omitempty"`
+	FFmpegError     string    `json:"ffmpeg_error,omitempty"`
+	H264Encoder     string    `json:"h264_encoder,omitempty"`
+}
+
+func NewReport(snapshot Snapshot) Report {
+	return Report{
+		Platform:        platformName(),
+		Arch:            archName(),
+		CheckedAt:       time.Now(),
+		ScreenRecording: snapshot.ScreenRecording,
+		Accessibility:   snapshot.Accessibility,
+		Microphone:      snapshot.Microphone,
+	}
+}
+
+func (r Report) NeedsAttention() bool {
+	return r.ScreenRecording != StatusGranted ||
+		r.Accessibility != StatusGranted ||
+		r.Microphone == StatusDenied ||
+		r.Microphone == StatusRestricted
+}
+
+func StatusPath() string {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_PERMISSION_STATUS_PATH")); path != "" {
+		return path
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return dir + string(os.PathSeparator) + "DeskPeer" + string(os.PathSeparator) + "permission-status.json"
+}
+
+func OpenSettings(kind Kind) error {
+	return openSettings(kind)
+}
+
+var ErrSettingsUnavailable = errors.New("system settings are unavailable on this platform")

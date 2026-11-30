@@ -212,6 +212,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.verify.outputs.version }}
     steps:
       - name: Verify assets, rebuild checksums, and publish latest
