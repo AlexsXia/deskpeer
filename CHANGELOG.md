@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.16
+
+- Fix macOS permission checks to run through the same managed Agent executable as real capture, prefer the actual capture result over stale TCC preflight, reload the managed Agent after a successful check, and reset both the DeskPeer and DeskPeer Agent TCC entries without moving the pointer.
+- Preserve verified permission reports across Agent restarts and stop macOS from selecting the Windows FFmpeg executable, fixing H.264 startup failures and the resulting black JPEG fallback.
+- Fix desktop same-account connections to use server-validated `trusted` sessions instead of `attended`, so macOS-to-Windows sessions no longer wait for a local approval that can time out.
+- Redesign the macOS permission card with aligned status and action columns, a single explanatory callout, a clearer optional microphone state, and ready/attention UI previews.
+- Clarify English and Chinese permission guidance and require a fixed signing identity when testing macOS permissions in development.
+
 ## 0.0.15
 
 - Fix macOS reporting Screen Recording and Accessibility as denied after they were already enabled, and add a one-click repair that clears stale TCC entries before requesting permission again.
