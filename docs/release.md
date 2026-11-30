@@ -19,6 +19,8 @@ DeskPeer 的 Windows 客户端、Android 控制端和可选的自托管 Server �
 | `deskpeer-server-<version>-linux-amd64.zip` | 可选的自托管控制面包，普通客户端用户不需要下载 |
 | `SHA256SUMS` | 同一个 Release 内所有上传资产的统一 SHA-256 清单 |
 
+macOS 构建目前只作为 Actions artifact 产出，**不写入 GitHub Release**：发布工作流会构建并做签名校验，但还需要内置并签名 FFmpeg 运行时、使用 Developer ID 并完成 notarization 后，才能作为正式 macOS 安装包发布。
+
 自动更新文件继续放在当前仓库的 Release 中，不迁移到独立更新仓库或 R2。`mygo.json` 将 `updates.deltas` 设为 `0`，后续版本不生成 delta，旧客户端直接下载完整签名归档。
 
 不要再上传以下文件：

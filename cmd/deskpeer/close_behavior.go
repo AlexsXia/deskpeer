@@ -106,7 +106,11 @@ func (a *app) trayMenu() *mygo.Menu {
 
 func (a *app) showMainWindow() {
 	if a.win != nil {
+		if a.win.IsMinimized() {
+			a.win.Restore()
+		}
 		a.win.Show()
+		a.win.Focus()
 	}
 }
 

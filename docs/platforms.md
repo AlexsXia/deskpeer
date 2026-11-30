@@ -1,6 +1,6 @@
 # macOS 与 Linux 平台后端
 
-状态：代码已实现；Linux 已通过交叉构建和 ONIE 纯逻辑测试。macOS 的 CGO 后端尚未在 Mac 上编译，也未在 macOS/Linux 真机完成输入、采集、音频和权限验收。Windows 仍是唯一完成真实端到端会话验收的平台。仓库 CI 会在 `macos-latest` 上以 CGO 编译 macOS 后端，并在 `ubuntu-latest` 上执行纯逻辑测试。
+状态：代码已实现；Linux 已通过交叉构建和 ONIE 纯逻辑测试。macOS 的 CGO 后端已在 Apple Silicon Mac 上编译，ScreenCaptureKit/AVFoundation 采集、CGEvent 输入和权限诊断已做本机验证；真实跨机 P2P/TURN 会话仍在验收。Windows 仍是唯一完成完整真实端到端会话验收的平台。仓库 CI 会在 `macos-latest` 上以 CGO 编译 macOS 后端，并在 `ubuntu-latest` 上执行纯逻辑测试。
 
 ## Linux
 
@@ -100,6 +100,12 @@ make mac-dev
 make mac-dev-run
 ```
 
+视频主链路需要 FFmpeg 的 AVFoundation 采集和 VideoToolbox 编码：
+
+```sh
+brew install ffmpeg
+```
+
 `cmd/deskpeer-buildprep` 会生成 `resources/darwin-<arch>/DeskPeerAgent.app`，其中包含：
 
 - `Contents/Info.plist`：固定 bundle ID `top.syngnat.deskpeer.agent` 和屏幕/麦克风用途说明。
@@ -145,7 +151,7 @@ build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/Ma
 brew install ffmpeg
 ```
 
-DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。当前 macOS 屏幕主链路仍是 ScreenCaptureKit + JPEG；FFmpeg 只用于音频和可选的后续 H.264 路径。FFmpeg 缺失时麦克风/系统声音不可用，视频自动使用 JPEG。
+DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。macOS 屏幕主链路已与 Windows 对齐为 `avfoundation + h264_videotoolbox + H.264 RTP`；FFmpeg 缺失、编码器启动失败或 8 秒内没有首帧时，自动回退到 `screen` DataChannel 的 JPEG。系统声音仍需 FFmpeg/AVFoundation 与 BlackHole 等虚拟设备。
 
 - 麦克风设备索引默认 `:0`，可用 `DESKPEER_DARWIN_MIC_INPUT` 覆盖。
 - macOS 不允许普通进程直接采集系统混音；需安装 BlackHole 等虚拟音频设备，并把其 AVFoundation 设备索引写入：

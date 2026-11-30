@@ -16,13 +16,6 @@ func FindFFmpeg() (string, error) {
 	}
 	names := []string{"ffmpeg", "ffmpeg.exe"}
 	platformDir := runtime.GOOS + "-" + runtime.GOARCH
-	if runtime.GOOS == "darwin" {
-		candidates = append(candidates,
-			"/opt/homebrew/bin/ffmpeg",
-			"/usr/local/bin/ffmpeg",
-			"/opt/local/bin/ffmpeg",
-		)
-	}
 	if executable, err := os.Executable(); err == nil {
 		dir := filepath.Dir(executable)
 		for _, name := range names {
@@ -53,6 +46,13 @@ func FindFFmpeg() (string, error) {
 				filepath.Join(cwd, name),
 			)
 		}
+	}
+	if runtime.GOOS == "darwin" {
+		candidates = append(candidates,
+			"/opt/homebrew/bin/ffmpeg",
+			"/usr/local/bin/ffmpeg",
+			"/opt/local/bin/ffmpeg",
+		)
 	}
 	seen := map[string]bool{}
 	for _, candidate := range candidates {

@@ -157,6 +157,11 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(app.handleWindowClose)
+		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows || (app.win != nil && app.win.IsMinimized()) {
+				app.showMainWindow()
+			}
+		})
 		app.startUpdateChecks()
 		go app.watchGuestShare()
 		go app.watchHostSession()

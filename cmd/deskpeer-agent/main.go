@@ -626,7 +626,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		ls.close()
 		return err
 	}
-	if runtime.GOOS == "windows" && strings.Contains(payload.SDP, "m=video") {
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.Contains(payload.SDP, "m=video") {
 		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 			settings := ls.currentVideoSettings()
 			width, height := videoFrameSize(settings, false)

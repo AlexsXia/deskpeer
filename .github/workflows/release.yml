@@ -164,6 +164,41 @@ jobs:
           zip -j "out/deskpeer-server-${VERSION}-linux-amd64.zip" dist/deskpeer-server-linux-amd64
           gh release upload "v${VERSION}" "out/deskpeer-server-${VERSION}-linux-amd64.zip" --clobber
 
+  macos:
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - run: go mod download
+      - name: Test and vet non-UI packages
+        run: |
+          go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+      - name: Build macOS app without publishing
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          go tool mygo build -skip-dmg
+          app="$(find build -maxdepth 2 -type d -name 'DeskPeer.app' | head -n1)"
+          test -n "$app"
+          test -d "$app"
+          codesign --verify --deep --strict "$app"
+          arch="$(basename "$(dirname "$app")")"
+          ditto -c -k --keepParent "$app" "build/deskpeer-${VERSION}-macos-${arch#darwin-}.zip"
+          test -s "build/deskpeer-${VERSION}-macos-${arch#darwin-}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskpeer-macos-${{ needs.verify.outputs.version }}
+          path: build/deskpeer-${{ needs.verify.outputs.version }}-macos-*.zip
+          if-no-files-found: error
+
   android:
     needs: [verify, windows]
     runs-on: ubuntu-latest
@@ -231,7 +266,7 @@ jobs:
           gh release upload "v${VERSION}" "$arm64_target" "$universal_target" --clobber
 
   publish:
-    needs: [verify, windows, server, android]
+    needs: [verify, windows, server, macos, android]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

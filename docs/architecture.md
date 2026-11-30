@@ -111,6 +111,7 @@ Go 单进程控制面，部署在 ONIE：
 
 - **控制端**：MyGo 原生窗口，登录、设备列表、会话画面、工具栏和设置。
 - **托管 Agent**：随客户端安装包分发，负责采集、编码、输入注入、音频、剪贴板和文件。普通用户不需要单独安装或启动它。
+- 控制端从实际解码后的会话帧生成最近画面缩略图，按账号隔离保存在本机（文件权限 `0600`），只用于设备页预览，不上传控制面；从未建立过会话的设备显示空状态。
 
 进程模型：
 
@@ -255,7 +256,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。控制端对 RTP 使用 30 ms 乱序重排窗口；检测到序号缺口后丢弃残缺访问单元直到下一帧 IDR，并发送 PLI 请求关键帧。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低编码码率并在丢包恢复后回升；文件传输期间 H.264 降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
+Windows x64 当前优先使用 H.264 RTP：Agent 用 FFmpeg 的 `gdigrab` 采集当前显示器，调用 Windows Media Foundation `h264_mf` 硬件编码为 Constrained Baseline H.264，再按 1200 字节负载拆成 RTP；macOS 使用 FFmpeg `avfoundation` 采集 `Capture screen <id>`，调用 `h264_videotoolbox` 编码，并复用同一套 RTP/RTCP 逻辑；控制端用 FFmpeg 解码为 I420，经 `ui.Bitmap.UpdateYUV` 直接上屏。P2P 路径配置目标为原生分辨率最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps、4K 约 36 Mbps；TURN 路径强制 1280×720、最高 30 fps、约 5 Mbps。关键帧间隔约 1 秒，SDP 的 `profile-level-id` 按实际分辨率和帧率计算，不再错误声明为 Level 3.1。控制端对 RTP 使用 30 ms 乱序重排窗口；检测到序号缺口后丢弃残缺访问单元直到下一帧 IDR，并发送 PLI 请求关键帧。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低编码码率并在丢包恢复后回升；文件传输期间 H.264 降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
 键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。若 FFmpeg、`h264_mf` 或硬件编码初始化失败，Agent 自动回退到 JPEG DataChannel，并把 `video.status.transport` 改回 `jpeg-datachannel`，控制端随即停止 H.264 解码器。JPEG 回退通道使用 unordered + 500 ms 上限重传，按分辨率和传输路径限帧，发送缓冲限制为 512 KiB（P2P）或 192 KiB（TURN）；控制端只保留最新 JPEG 帧并异步解码，避免阻塞输入、音频和控制。控制端 H.264 解码器连续失败 3 次后会通过 `video.fallback` 请求 Agent 停止 RTP；请求会持续重试，直到收到 `jpeg-datachannel` 的 `video.status`，避免单条控制消息丢失后停在黑屏。
 
@@ -289,11 +290,11 @@ H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激
 
 ### 7.2 编码策略
 
-- Windows 屏幕主链路使用 FFmpeg 的 `h264_mf`，强制硬件编码，`display_remoting` 场景，Constrained Baseline，4:2:0 8-bit，关闭 B 帧，关键帧间隔约 1 秒。
+- Windows 屏幕主链路使用 FFmpeg 的 `h264_mf`，强制硬件编码，`display_remoting` 场景；macOS 使用 FFmpeg `avfoundation` + `h264_videotoolbox`；两者都输出 Constrained Baseline、4:2:0 8-bit、关闭 B 帧，关键帧间隔约 1 秒。
 - P2P 有效帧率最高 60 fps；4K 默认限制为 30 fps。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps、4K 36 Mbps，实际值由峰值约束 VBR 控制。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
 - H.264 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、FU-A 分片和每访问单元末尾 marker；SDP 的 `profile-level-id` 根据宏块数和每秒宏块数选 Level 4.2/5.0/5.1/5.2。
-- `h264_mf` 启动失败、运行中断或 FFmpeg 缺失时，Agent 自动回退到 JPEG/DataChannel；JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。回退保证会话可用，但不是高帧率主方案。
+- `h264_mf`、`h264_videotoolbox` 启动失败、运行中断、FFmpeg 缺失或 8 秒内没有首帧时，Agent 自动回退到 JPEG/DataChannel；JPEG 回退在请求 60 fps 时，1080p 最多 30 fps、720p 最多 60 fps，按像素量与传输路径限帧，质量按目标帧大小自适应。回退保证会话可用，但不是高帧率主方案。
 - H.264 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
 - H.264 RTP 接收端使用 30 ms 重排窗口；缺口后丢弃 P 帧和缺失 FU-A start 的残片，直到完整的 SPS/PPS + IDR 访问单元到达，并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
@@ -307,7 +308,7 @@ H.264 与后续文字轨道可以在 SDP 中预先协商，但同一时刻只激
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
 | Windows 10 22H2/11 | FFmpeg `gdigrab`（当前）；DXGI Desktop Duplication 为后续优化 | WASAPI loopback | SendInput |
-| macOS 13+ | ScreenCaptureKit | ScreenCaptureKit audio | CGEvent |
+| macOS 13+ | FFmpeg `avfoundation` + `h264_videotoolbox`（ScreenCaptureKit 用于单帧诊断和权限检查） | AVFoundation/BlackHole | CGEvent |
 | Ubuntu 24.04 X11 | XShm | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire | PipeWire monitor | RemoteDesktop portal |
 

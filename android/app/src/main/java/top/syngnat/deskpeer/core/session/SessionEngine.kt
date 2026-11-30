@@ -777,7 +777,7 @@ class SessionEngine(
         }
         remoteVideo = video
         Log.i("DeskPeerSession", "remote H.264 track attached")
-        if (stateFlow.value.videoMode != VideoMode.JPEG) {
+        if (stateFlow.value.transport == "h264-rtp") {
             stateFlow.update { it.copy(videoMode = VideoMode.H264) }
         }
         mainHandler.post {

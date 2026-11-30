@@ -458,6 +458,8 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - `go tool mygo build -skip-dmg -sign "GoNavi Dev Signing"` 生成 28.2 MiB 的 `DeskPeer.app`；`codesign --verify --deep --strict` 通过。
 - `cmd/deskpeer-buildprep` 生成 `DeskPeerAgent.app` helper，包含固定 bundle ID `top.syngnat.deskpeer.agent`、`NSScreenCaptureUsageDescription`、`NSMicrophoneUsageDescription` 和 `com.apple.security.device.audio-input` entitlement；helper 由 MyGo 一并签名。
 - ScreenCaptureKit 采集在已授权的进程上下文中成功，单帧 2048×1152；`doctor --json` 能报告权限、显示器、实际采集尺寸、黑帧检测和 FFmpeg 编码器状态。
+- macOS 已新增与 Windows 对齐的 H.264 RTP 主链路：FFmpeg `avfoundation` 采集 `Capture screen <id>`，`h264_videotoolbox` 输出 Constrained Baseline H.264，复用现有 RTP packetizer、RTCP 码率反馈和 JPEG 回退；8 秒内没有首帧会自动回退。
+- FFmpeg 9.1 已验证 `h264_videotoolbox`、`avfoundation` 和 `h264_videotoolbox` 编码输出；本机测试帧为 1280×720 Constrained Baseline，RTP/Android 跨机首帧仍待复测。
 - CGEvent 输入注入 E2E 曾在已授权的空闲桌面通过；后续复测时用户正在移动鼠标，坐标校验被干扰，因此尚未形成稳定的自动化结论。
 - 应用内新增“本机 → macOS 权限”卡片，读取 `~/Library/Application Support/DeskPeer/permission-status.json`，并提供请求授权、重新检查、打开对应系统设置页和“修改后需重启”的提示。
 - 主 App 启动后会拉起 `Contents/Resources/DeskPeerAgent.app` 中的托管 Agent；日志确认 share target 与登录账号 Agent 都能注册并 online。
@@ -465,6 +467,6 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 未完成 / 阻塞：
 
 - TCC 权限与代码签名绑定。调试期间经历了多次 ad-hoc 重建，系统设置中的 `DeskPeer` 开关仍显示开启，但新签名进程实际被拒绝；必须固定开发签名后，在“屏幕录制”和“辅助功能/设备控制和数据访问”中把 DeskPeer 各关闭再开启一次，并重启 DeskPeer。当前尚未完成这次最终复授权和真实跨机会话。
-- 本机没有 FFmpeg，麦克风/系统声音和后续 H.264 路径无法实测；系统声音仍需 BlackHole 等虚拟设备。
-- macOS 屏幕主链路仍是 ScreenCaptureKit + JPEG；尚未实现 VideoToolbox H.264 RTP。
+- FFmpeg 已安装用于本机验证，但还没有随 macOS `.app` 打包 Mac FFmpeg 运行时；正式分发必须内置并签名，或改用原生 VideoToolbox 实现。系统声音仍需 BlackHole 等虚拟设备。
+- macOS H.264 RTP 的 FFmpeg 编码参数和本机输出已验证，Android 端真实跨机首帧、持续帧率、TCC 授权后的采集、丢包回退和 P2P/TURN 双路径仍待复测。
 - pbcopy/pbpaste 文本和 PNG、osascript 确认框、LaunchAgent 登录自启、真实文件传输、P2P/TURN 双路径、2 小时稳定性、Developer ID 签名和 notarization 仍待验收。
