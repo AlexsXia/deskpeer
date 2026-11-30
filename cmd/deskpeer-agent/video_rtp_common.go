@@ -18,8 +18,6 @@ import (
 	"syngnat.top/deskpeer/internal/videostream"
 )
 
-var errVideoReconfigure = errors.New("video reconfigure requested")
-
 func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
 	if codec == protocol.VideoCodecAV1 {
 		return 15 * time.Second

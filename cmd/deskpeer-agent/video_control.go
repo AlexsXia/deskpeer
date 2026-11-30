@@ -11,7 +11,10 @@ import (
 	"syngnat.top/deskpeer/internal/session"
 )
 
-var errVideoFallbackRequested = errors.New("video fallback requested")
+var (
+	errVideoFallbackRequested = errors.New("video fallback requested")
+	errVideoReconfigure       = errors.New("video reconfigure requested")
+)
 
 func (s *liveSession) requestVideoReconfigure() {
 	if s.videoChanged == nil {
