@@ -398,6 +398,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-29：`0.0.7` 已上传 5 个发布资产并发布为 latest；tag `v0.0.7` 指向版本提交 `feb3fcd`。安装器 63,588,044 字节、完整更新归档 86,662,406 字节、更新清单 1,750 字节。5 个公开下载链接均返回 HTTP 200，远端 `update-windows-amd64.json` 与 `SHA256SUMS` 和本地逐字节一致；更新归档 Ed25519 签名验证为有效，归档内包含 `DeskPeer.exe`、Agent 和 `ffmpeg/`。`0.0.6` 到 `0.0.7` 的应用内安装升级仍待执行。
 - 2026-11-29：`0.0.8` 已上传 5 个发布资产并发布为 latest；tag `v0.0.8` 指向版本提交 `227e446`。安装器 63,650,809 字节、完整更新归档 86,753,694 字节、更新清单 2,032 字节。5 个公开下载链接均返回 HTTP 200，GitHub Release 资产摘要与本地构建一致；完整更新归档 Ed25519 签名验证为有效。`0.0.7` 到 `0.0.8` 的应用内安装升级和双机文件粘贴/1080p60 媒体验收仍待执行。
 - 2026-11-29：`0.0.9` 已发布为 latest；tag `v0.0.9` 指向版本提交 `f9472de`。安装器 12,165,446 字节（11.60 MiB），完整更新归档 15,967,207 字节（15.23 MiB），更新清单 918 字节。5 个公开下载链接均返回 HTTP 200 且下载大小与 Release 资产一致；安装器和更新归档 SHA-256 与本地构建一致，更新归档 Ed25519 签名验证为有效。内置最小 FFmpeg 运行时共 15 个文件、6,573,996 字节，`gdigrab`、`h264_mf` 和 `wrapped_avframe` 检查通过。`0.0.8 → 0.0.9` 的应用内安装升级仍待执行。
+- 2026-11-30：`0.0.10` 已发布为 latest；tag `v0.0.10` 指向 `a7ac12d`。安装器 12,174,103 字节，完整更新归档 15,974,918 字节，更新清单 677 字节；安装器、更新归档、更新清单、`SHA256SUMS` 和 `install.ps1` 的公网下载均返回 HTTP 200，下载摘要与本地构建一致。Android `android-v0.1.1` 与 Server `server-v0.0.10` 已作为独立非 latest Release 发布。
 - 2026-11-28：使用发布页安装器静默安装 0.0.1，并验证当时最新版本为 up to date。
 
 ## 11. Android 控制端 v1
@@ -417,6 +418,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 语言跟随：Android 系统切换为 `zh-Hans` 时 Welcome 页面显示简体中文，切换为 `en-US` 时显示英文；`values-zh` 作为全部中文 locale 的兜底，`android:localeConfig` 声明英语和简体中文，会话状态与错误文本也已资源化。
 - 同账号直连：服务端只放行同账号已登录设备的 `trusted` 请求，Guest/share 仍拒绝该模式；Agent 自动接受并使用默认 attended 权限，Android 连接页显示“直接控制”，并有 UI 行为测试覆盖“直接控制不携带 PIN”。`go test ./internal/server ./cmd/deskpeer-agent`、`go test ./...`、`go vet ./...` 通过。
 - 应用内更新：正式 Android 包在设置页检查 GitHub Android Release，下载 universal APK 后校验 SHA-256、包名与当前签名，再通过 Android 系统安装器安装；开发版不执行更新。Release 构建通过，跨版本真实下载安装待发布后验收。
+- GitHub Release：`android-v0.1.1` APK 64,632,317 字节、SHA-256 `79676a5145233a6bf1a02eca18d3d943d9048973b5b624dc87593a9747fa0cc4`，公网下载 HTTP 200 且远端摘要一致；`server-v0.0.10` ZIP 5,251,595 字节，摘要与本地一致。
 
 本轮修复的关键问题：
 
