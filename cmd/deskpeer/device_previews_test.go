@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -37,7 +38,7 @@ func TestDevicePreviewRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat preview: %v", err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
+	if got := info.Mode().Perm(); runtime.GOOS != "windows" && got != 0o600 {
 		t.Fatalf("preview mode = %o, want 600", got)
 	}
 
