@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- Clear the cached macOS permission report before relaunching a terminal-launched app through LaunchServices, preventing Screen Recording and Accessibility from remaining green with the terminal's TCC result.
+
 ## 0.0.17
 
 - Fix Mac-to-Windows and Mac-to-Mac media setup by buffering ICE candidates per session until the matching offer is ready, rejecting failed offers instead of leaving the controller waiting, and adding a 30-second answer/ICE negotiation timeout.
