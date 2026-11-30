@@ -24,14 +24,14 @@ v1 不支持：
 
 ## 安装
 
-Android 0.0.12 已发布，和 Windows 共用同一个 [`v0.0.12` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.12)。
+Android 0.0.13 已发布，和 Windows 共用同一个 [`v0.0.13` Release](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.13)。
 
-- 推荐：[deskpeer-android-0.0.12-arm64-v8a.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.12/deskpeer-android-0.0.12-arm64-v8a.apk)，约 27.4 MiB
-- 兼容：[deskpeer-android-0.0.12-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.12/deskpeer-android-0.0.12-universal.apk)，约 61.6 MiB
+- 推荐：[deskpeer-android-0.0.13-arm64-v8a.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.13/deskpeer-android-0.0.13-arm64-v8a.apk)，约 27.41 MiB
+- 兼容：[deskpeer-android-0.0.13-universal.apk](https://github.com/Syngnat/deskpeer/releases/download/v0.0.13/deskpeer-android-0.0.13-universal.apk)，约 61.62 MiB
 
 ```text
-SHA-256 arm64-v8a: e02c780cc54c853aa82e4b5490261baaca70694897e2bedd86d3e3dc9a14584a
-SHA-256 universal: feb40aea4ef4a7527b90efc4088a5283e8b378290d2935b62b12181438c4bd79
+SHA-256 arm64-v8a: d6dfcd56392ae5875ad086a96e239b058f02d8ade4051d727413efc8ba7f7a01
+SHA-256 universal: cc05a808be86539b0f40471aaa7395335e956c5b820e7a35ba624b3e90376896
 ```
 
 > 0.0.10 起 Android 与桌面使用同一版本号和同一个 Release。曾安装 Android 0.1.x 的用户需要手动覆盖安装一次 0.0.10；之后的应用内更新会继续从统一的 `v*` Release 检查。
