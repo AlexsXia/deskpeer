@@ -26,9 +26,9 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 ### 下载安装
 
-当前最新版是 [DeskPeer 0.0.10](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.10)。Windows、Android 和可选的自托管 Server 包都在同一个 `v0.0.10` Release 中，不再拆成平台专用标签。Windows 用户只需要下载一个文件：
+当前最新版是 [DeskPeer 0.0.11](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.11)。Windows、Android 和可选的自托管 Server 包都在同一个 `v0.0.11` Release 中，不再拆成平台专用标签。Windows 用户只需要下载一个文件：
 
-- [DeskPeer 0.0.10 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-setup-0.0.10-amd64.exe)
+- [DeskPeer 0.0.11 Windows 安装器](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-setup-0.0.11-amd64.exe)
 
 安装器按当前用户安装到 `%LOCALAPPDATA%\Programs\DeskPeer`，不需要管理员权限。新安装时如果选择了其他位置，文件会放进所选目录下的 `DeskPeer` 子目录；已有安装保持原目录以便覆盖升级。安装目录会生成 `Uninstall.exe`，开始菜单中也有“Uninstall DeskPeer”快捷方式。托管 Agent 和固定版本、SHA-256 校验的 FFmpeg LGPL-2.1-or-later 运行时已包含在安装包内，不需要单独下载、安装或启动。
 
@@ -38,7 +38,9 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面应用。它由 Windows �
 
 Android 客户端只作为控制端：用手机控制运行 DeskPeer Agent 的电脑，不支持手机被控。当前版本要求 Android 8.0 或更新版本。
 
-Android 0.0.10 已发布（与 Windows 共用同一个 `v0.0.10` Release）：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.10/deskpeer-android-0.0.10-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
+Android 0.0.11 已发布（与 Windows 共用同一个 `v0.0.11` Release）：[下载通用 APK](https://github.com/Syngnat/deskpeer/releases/download/v0.0.11/deskpeer-android-0.0.11-universal.apk)。界面语言跟随 Android 系统语言：英文系统显示英文，简体中文系统显示中文；设置页会检查统一的 DeskPeer Release 并下载后续版本。
+
+> 旧 Android 签名密钥无法用于 GitHub Actions，因此 0.0.11 使用新的发布证书。仍在使用 0.0.10 的设备需要卸载旧版一次，再手动安装 0.0.11；后续版本继续使用同一证书。
 
 APK 使用项目自签名证书，系统会要求允许“安装未知应用”。安装后用现有账号登录：手机可以看到同账号下电脑的在线状态；同一账号设备可直接发起远控，不需要电脑端确认。免登录远控码仍需要电脑端本地确认，6 位无人值守 PIN 继续保留。
 
@@ -86,7 +88,7 @@ APK 使用项目自签名证书，系统会要求允许“安装未知应用”�
 ### 常见问题
 
 **“分享本机”一直显示正在准备**
-确认使用 `0.0.10` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
+确认使用 `0.0.11` 或更新的开发构建，并检查 `%APPDATA%\DeskPeer\managed-agent.log`。如果仍在旧版本，请先升级；如果日志出现 `agent exited`，把日志和版本信息一起反馈到 [Issues](https://github.com/Syngnat/deskpeer/issues)。
 
 **远控码无效**
 远控码默认 10 分钟有效。让目标电脑保持 DeskPeer 打开并重新复制当前码；不要继续使用已经过期的码。
@@ -151,7 +153,7 @@ go run ./cmd/deskpeer-mediaprep
 go tool mygo dev
 ```
 
-`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.10-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
+`go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.11-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。
 
 
 Android 控制端：
@@ -273,12 +275,12 @@ cd android
 
 ## 项目状态
 
-- `0.0.10` 的 Windows 安装器为 11.61 MiB，完整更新包为 15.23 MiB；内置最小 FFmpeg 运行时 6.27 MiB（15 个文件），包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道。
+- `0.0.11` 沿用 `0.0.10` 的 Windows 包结构：上一版安装器为 11.61 MiB，完整更新包为 15.23 MiB；内置最小 FFmpeg 运行时 6.27 MiB（15 个文件），包含 `gdigrab`、`h264_mf`、H.264 解码和 Y4M 管道。
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
 - Windows 屏幕主链路从 0.0.7 起改为 H.264 RTP + Media Foundation 硬件编码，P2P 最高 60 fps，FFmpeg 失败时自动回退 JPEG；本机编码/解码闭环已通过，真实双机 1080p60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。VP9 文字模式、Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
-- Android 0.0.10 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
+- Android 0.0.11 控制端已完成 Compose UI、账号/远控码、PIN、H.264/JPEG 显示和输入链路。Pixel 7 API 36 模拟器已通过 UI、崩溃回归、单元测试、lint、截图和真实 P2P WebRTC 会话验收（60 fps、1920×1080、全部 DataChannel OPEN、鼠标 move/down/up 注入成功）；实体手机的 1080p60 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。
 
 ## 文档
