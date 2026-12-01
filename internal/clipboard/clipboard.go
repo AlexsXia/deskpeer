@@ -30,6 +30,12 @@ type Backend interface {
 	Write(kind Kind, data []byte) error
 }
 
+// ChangeCounter reports a monotonic platform clipboard sequence number so
+// polling loops can skip expensive reads when the clipboard has not changed.
+type ChangeCounter interface {
+	ChangeCount() (uint64, bool)
+}
+
 type FileList struct {
 	Paths []string `json:"paths"`
 }

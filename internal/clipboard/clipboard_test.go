@@ -3,6 +3,7 @@ package clipboard
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -69,5 +70,23 @@ func TestFilesHashTracksMetadata(t *testing.T) {
 	}
 	if first == second {
 		t.Fatal("file metadata change did not change the clipboard hash")
+	}
+}
+
+func TestClipboardChangeCounter(t *testing.T) {
+	counter, ok := New().(ChangeCounter)
+	if !ok {
+		if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+			t.Fatalf("expected ChangeCounter implementation on %s", runtime.GOOS)
+		}
+		return
+	}
+	seq1, valid1 := counter.ChangeCount()
+	seq2, valid2 := counter.ChangeCount()
+	if valid1 != valid2 {
+		t.Fatalf("ChangeCount validity changed between calls: %t vs %t", valid1, valid2)
+	}
+	if runtime.GOOS == "darwin" && (!valid1 || seq1 != seq2) {
+		t.Fatalf("darwin ChangeCount = (%d, %t) then (%d, %t), want stable valid count", seq1, valid1, seq2, valid2)
 	}
 }

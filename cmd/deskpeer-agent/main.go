@@ -1372,6 +1372,9 @@ func (s *liveSession) startClipboard() {
 
 func (s *liveSession) clipboardLoop() {
 	backend := clipboard.New()
+	counter, hasCounter := backend.(clipboard.ChangeCounter)
+	var lastChange uint64
+	var hasLastChange bool
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -1383,7 +1386,18 @@ func (s *liveSession) clipboardLoop() {
 		if (!s.permissions.Clipboard && !s.permissions.ClipboardFiles) || s.channels.Clipboard == nil || s.channels.Clipboard.BufferedAmount() > 2<<20 {
 			continue
 		}
+		var seq uint64
+		var validSeq bool
+		if hasCounter {
+			seq, validSeq = counter.ChangeCount()
+			if validSeq && hasLastChange && seq == lastChange {
+				continue
+			}
+		}
 		kind, data, err := backend.Read()
+		if validSeq {
+			lastChange, hasLastChange = seq, true
+		}
 		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
 			continue
 		}
@@ -1692,12 +1706,16 @@ func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
 	if event.Type != "mouse" {
 		return event, nil
 	}
-	monitors := s.monitorList()
-	monitorID := int(s.monitorID.Load())
-	if monitorID < 0 && len(monitors) > 0 {
-		monitorID = monitors[0].ID
+	s.monitorsMu.Lock()
+	defer s.monitorsMu.Unlock()
+	if len(s.monitors) == 0 {
+		s.monitors = capture.New().Monitors()
 	}
-	x, y, err := capture.MapMonitorPoint(monitors, monitorID, event.X, event.Y)
+	monitorID := int(s.monitorID.Load())
+	if monitorID < 0 && len(s.monitors) > 0 {
+		monitorID = s.monitors[0].ID
+	}
+	x, y, err := capture.MapMonitorPoint(s.monitors, monitorID, event.X, event.Y)
 	if err != nil {
 		return event, err
 	}

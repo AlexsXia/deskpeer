@@ -23,20 +23,29 @@ const (
 )
 
 var (
-	user32                 = syscall.NewLazyDLL("user32.dll")
-	kernel32               = syscall.NewLazyDLL("kernel32.dll")
-	shell32                = syscall.NewLazyDLL("shell32.dll")
-	procRegisterFormat     = user32.NewProc("RegisterClipboardFormatW")
-	procDragQueryFile      = shell32.NewProc("DragQueryFileW")
-	procGlobalSize         = kernel32.NewProc("GlobalSize")
-	procGlobalFree         = kernel32.NewProc("GlobalFree")
-	clipboardMu            sync.Mutex
-	sharedClipboardBackend = windowsBackend{}
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
+	procRegisterFormat           = user32.NewProc("RegisterClipboardFormatW")
+	procDragQueryFile            = shell32.NewProc("DragQueryFileW")
+	procGlobalSize               = kernel32.NewProc("GlobalSize")
+	procGlobalFree               = kernel32.NewProc("GlobalFree")
+	clipboardMu                  sync.Mutex
+	sharedClipboardBackend       = windowsBackend{}
 )
 
 type windowsBackend struct{}
 
 func newPlatformBackend() Backend { return sharedClipboardBackend }
+
+func (windowsBackend) ChangeCount() (uint64, bool) {
+	r1, _, _ := procGetClipboardSequenceNumber.Call()
+	if r1 == 0 {
+		return 0, false
+	}
+	return uint64(r1), true
+}
 
 func (windowsBackend) Read() (Kind, []byte, error) {
 	clipboardMu.Lock()
