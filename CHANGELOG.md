@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.29
+
+- Add end-to-end Ed25519 signing and verification for WebRTC SDP DTLS fingerprints across Go desktop controller, Go agent, and Android client.
+- Harden control-plane server, SQLite store, and wire protocol validation (WAL/0600 permissions, transactional refresh-token rotation, envelope identifier caps, GCM/unattended guards, clipboard wire validation, and rate/WebSocket hardening).
+- Fix Go desktop, agent, Windows service, and media/IO subsystems (network timeouts and redirect guards, file transfer quotas, WASAPI/audio backpressure, multi-platform input/capture/refresh rate fixes, atomic session/window cleanup, RTP keyframe recovery, and queued host commands).
+- Fix Android client security, rendering, lifecycle, and gesture bugs (logout old server before switching URL, URL validation, 401 refresh concurrency, fail-closed APK signature verification, aspect-ratio-preserving `VideoStage` touch mapping, single-threaded WebRTC executor and `DataChannel` disposal, stats `type` extraction, foreground service disconnect receiver, and scrollable landscape sheets).
+
 ## 0.0.28
 
 - Replace sub-millisecond Windows RTP burst sleeps with a bounded coarse pacing plan (`rtpPacingPlan`) so high-resolution frames no longer stall on Windows 1–15.6 ms timer quantums.
