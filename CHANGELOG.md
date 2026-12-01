@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.20
+
+- Remove the JPEG screen fallback on desktop and Android. VP9/AV1 failures now retry VP8; a VP8 failure stops video with an explicit error instead of silently degrading.
+- Prefetch ICE credentials as soon as the Agent accepts a session, reuse the registered controller device ID, keep idle REST connections warm longer, and lower the natural relay nomination wait to 1 second for faster connection setup.
+- Build and bundle a signed static minimal FFmpeg runtime with libvpx inside the macOS Agent app, so macOS users no longer need Homebrew FFmpeg.
+- Make Android automatic codec selection prefer VP8, gate the first-frame watchdog on the actual Surface renderer callback, show a first-frame waiting state, and stop restarting the Agent encoder before the first frame or on post-first-frame PLI.
+- Add controller-side session phase timing logs and release-archive checks for the bundled Agent and libvpx FFmpeg runtime.
+
 ## 0.0.19
 
 - Replace the H.264 screen path with VP9 by default, VP8 compatibility fallback, AV1 as an explicit experimental option, and JPEG as the final protection.

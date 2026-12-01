@@ -1,6 +1,6 @@
 # Android 手机控制端
 
-状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测、多轨预协商和 JPEG 最终回退已实现。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
+状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测和多轨预协商已实现。Android 自动模式优先 VP8 以兼容更多硬件解码器，VP9/AV1 可显式选择；视频失败最多回退 VP8，VP8 再失败就显示错误，不再回退 JPEG。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
 
 ## 能力范围
 
@@ -9,7 +9,7 @@ Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent �
 - 账号登录、设备列表、同账号设备在线状态和免确认直连。
 - 免登录 9 位远控码；目标电脑仍必须本地确认。
 - 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
-- VP9/VP8/AV1 RTP 解码显示；Agent 返回 JPEG 回退时显示兼容画面。
+- VP9/VP8/AV1 RTP 解码显示；自动模式优先 VP8，VP9/AV1 失败时回退 VP8，VP8 失败时显示明确视频错误。首帧 watchdog 只认 `SurfaceViewRenderer.onFirstFrameRendered()`，不再把“解码器产帧”误判为“屏幕已显示”。
 - 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器和 720p/1080p/原生画质切换。
 - 前台会话服务、通知栏断开按钮、横屏沉浸会话。
 
@@ -175,14 +175,14 @@ Release 工作流：
 Android (Jetpack Compose)
   ├── REST: 登录、刷新、设备、ICE、远控码加入
   ├── WebSocket: /ws 或 /ws/guest，协议 deskpeer.v1
-  ├── WebRTC: VP9/VP8/AV1 RTP 视频 + screen/control/input DataChannel
+  ├── WebRTC: VP9/VP8/AV1 RTP 视频 + control/input DataChannel
   ├── Android Keystore: refresh token、控制器 ID、Ed25519/X25519 身份
   └── Foreground Service: 会话期间保持网络和通知断开入口
 ```
 
 - 控制器设备使用 Ed25519 + X25519 公钥 bundle 静默注册为 `role=controller`。
 - 无人值守 PIN 使用目标设备 X25519 公钥，HKDF-SHA256 + AES-GCM，绑定 `sessionID:controllerID:targetID`。
-- `screen` 通道的 JPEG 回退格式为 `DPS1` magic + 24 字节大端头 + JPEG。
+- 屏幕视频只使用 RTP；不再创建 `screen` DataChannel，也不再解析 `DPS1` JPEG 帧。
 - 输入事件沿用桌面端 `internal/input.Event` JSON，坐标按当前远端显示器归一化到 `0..1`。
 - Android UI 使用 Jetpack Compose 和 `io.github.webrtc-sdk:android`，不使用 WebView 或 MyGo Android 视频插件。
 
@@ -190,5 +190,5 @@ Android (Jetpack Compose)
 
 - 真实 Android 手机尚未接入本仓库的最终验收环境；模拟器已用于 UI、崩溃回归和 Compose 截图测试。
 - 真机 1080p60 实际帧率、解码温度、Wi-Fi 丢包、切后台和长时间连接仍需在至少一台 Android 8.0+ 手机上完成。
-- Android 端暂未实现 JPEG 以外的音频兼容、剪贴板和文件传输。
+- Android 端暂未实现音频兼容、剪贴板和文件传输。
 - 手机横屏被系统分屏或多窗口限制时，布局会自动适配；Android 16 大屏设备可能忽略强制横屏请求。

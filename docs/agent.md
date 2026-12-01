@@ -81,6 +81,7 @@ DESKPEER_CREDENTIALS_FILE=/path/to/credentials.txt deskpeer-agent.exe
 | `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件；Agent 和控制端必须指向同一文件。 |
 | `DESKPEER_FORCE_TURN=1` | 只使用 TURN relay，供诊断使用。 |
 | `DESKPEER_TURN_IP` | 在本地 DNS/Fake-IP 干扰时覆盖 TURN 的 IP。 |
+| `DESKPEER_RELAY_ACCEPTANCE_MS` | 自然回落时允许 relay 候选被选中的最短等待，默认 `1000` 毫秒；设回 `2000` 可恢复 Pion 原默认。 |
 | `DESKPEER_AUTO_APPROVE_ATTENDED=1` | 仅限 headless/CI 自动同意，生产设备不要设置。 |
 
 ### 登录后自启（Windows）

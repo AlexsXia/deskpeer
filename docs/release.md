@@ -41,7 +41,9 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 
 macOS 包使用 GitHub Secret 中的固定自签名证书，不使用 Apple Developer 认证，也暂未 notarize。下载后首次启动可能需要到“系统设置 → 隐私与安全性”选择“仍要打开”。macOS 对未受 Apple 信任的自签名代码可能把 TCC 权限绑定到 CDHash；升级后若权限仍显示已开启但无法采集，在本机权限卡点击一次“请求授权”即可清理旧记录并重新授权。
 
-Windows ARM64 主程序和 Agent 是原生 AArch64；当前随包的 FFmpeg 仍是 x64 minimal runtime，在 Windows 11 ARM64 上通过 x64 模拟运行。如果模拟或 FFmpeg 启动失败，会自动使用 JPEG 兼容通道显示画面。
+macOS Release 不允许依赖用户的 Homebrew。CI 在两个原生架构 runner 上构建静态 minimal FFmpeg（libvpx VP8/VP9、AVFoundation、IVF/Y4M），把运行时放进 `DeskPeerAgent.app/Contents/Resources/ffmpeg/`，签名后再由 MyGo 打进主 App 和更新归档。
+
+Windows ARM64 主程序和 Agent 是原生 AArch64；当前随包的 FFmpeg 仍是 x64 minimal runtime，在 Windows 11 ARM64 上通过 x64 模拟运行。如果模拟或 FFmpeg 启动失败，会停止 RTP 视频并显示明确错误，不再回退 JPEG。
 
 `mygo.json` 将 `updates.github` 指向 `Syngnat/deskpeer-updates`，并把 `updates.deltas` 设为 `0`；后续版本不生成 delta，客户端直接下载完整签名归档。
 
@@ -57,11 +59,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 
 每次发布前同时更新以下位置：
 
-1. `mygo.json` 的 `version`，例如从 `0.0.18` 改为 `0.0.19`。
+1. `mygo.json` 的 `version`，例如从 `0.0.19` 改为 `0.0.20`。
 2. `android/app/build.gradle.kts` 的 `versionName`，必须与 `mygo.json` 完全相同。
-3. Android 的 `versionCode`，必须严格递增。当前 `0.0.19` 对应 `19`；不要为了对齐版本号而降低 versionCode。
+3. Android 的 `versionCode`，必须严格递增。当前 `0.0.20` 对应 `20`；不要为了对齐版本号而降低 versionCode。
 4. `internal/server/server.go` 的 `Version`，健康检查和 `deskpeer-server version` 必须与统一版本一致。
-5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.19`；该段会显示在 DeskPeer 右侧更新抽屉。
+5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.20`；该段会显示在 DeskPeer 右侧更新抽屉。
 6. `README.md`、`README.zh-CN.md`、Android 文档和发布说明里的下载链接、APK 名称与 SHA-256。
 
 平台不各自维护版本线。Android 不再使用 `0.1.x`，Server 不再使用独立的 `server-v*` 版本标签。
@@ -75,7 +77,7 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，确认目标 Release 尚不存在或仍是 draft，并把 `v<version>` 标签固定到本次构建 SHA，避免并发提交导致源码与资产不一致。
 2. 在 `windows-latest` 上运行测试，准备 Windows amd64/arm64 Agent 资源；用更新仓库 Token 执行 `mygo build -upload`，把 Windows 更新归档、清单和脚本写入 `Syngnat/deskpeer-updates`，再把安装器和迁移清单上传到主 Release。
 3. 在 Ubuntu runner 上生成 Linux amd64 Server ZIP。
-4. 在 `macos-latest` 上导入固定自签名证书，构建并签名 macOS arm64/amd64 `.app`，校验架构、macOS 13 最低版本和 designated requirement；更新归档与清单上传到更新仓库，zip 和迁移清单上传到主 Release。
+4. 独立 `macos-media` matrix 在 arm64/Intel runner 上分别构建静态 minimal FFmpeg（libvpx、AVFoundation、IVF/Y4M），上传为 workflow artifact；`macos` 作业下载两份运行时、嵌入各自 `DeskPeerAgent.app`、签名，再导入固定自签名证书构建并签名 macOS arm64/amd64 `.app`。校验程序与 FFmpeg 架构、macOS 13 最低版本和 designated requirement；更新归档与清单上传到更新仓库，zip 和迁移清单上传到主 Release。
 5. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，同时构建 `arm64-v8a` 与 universal 两个签名 APK，并用 `apksigner`、`aapt2` 校验 ABI 和版本。
 6. 主 Release 只验证用户安装资产和迁移清单，重新生成主 Release 的 `SHA256SUMS`；更新仓库单独校验 4 个归档、4 个清单、脚本和 `SHA256SUMS`，确认清单 URL 指向更新仓库后再发布 latest。
 
@@ -136,3 +138,4 @@ Android 不允许普通应用静默覆盖自身。首次安装更新时需要在
 - 主 Release 的 4 个迁移 `update-*.json` 中，归档 URL 指向 `Syngnat/deskpeer-updates`。
 - 主 Release 与更新仓库各自的 `SHA256SUMS` 都能与双方远端文件摘要一致。
 - 新构建的 Windows 安装器应保持体积可控；确认 `resources/windows-amd64/ffmpeg` 来自仓库内的 libvpx 运行时，并确认 `ffmpeg -encoders` 包含 `libvpx-vp9`、`libvpx` 和 `wrapped_avframe`，`ffmpeg -muxers` 包含 `ivf`。不要再把完整 FFmpeg 运行时塞进安装包。
+- 新构建的 macOS App 必须在 `DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg` 内含对应架构的已签名 FFmpeg，`lipo -archs` 与 App 一致，并能列出 `libvpx-vp9`、`libvpx VP8`、AVFoundation、IVF 和 `yuv4mpegpipe`。用户机器上不需要安装 Homebrew FFmpeg。

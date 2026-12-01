@@ -100,7 +100,7 @@ make mac-dev
 make mac-dev-open
 ```
 
-视频主链路需要 FFmpeg 的 AVFoundation 采集和 VideoToolbox 编码：
+Release 包会内置静态 minimal FFmpeg（含 AVFoundation 输入、libvpx VP8/VP9 编码和 IVF/Y4M）；普通用户不需要安装 Homebrew FFmpeg。本地开发若没有使用 `-macos-ffmpeg-root` 准备随包运行时，才需要：
 
 ```sh
 brew install ffmpeg
@@ -110,11 +110,12 @@ brew install ffmpeg
 
 - `Contents/Info.plist`：固定 bundle ID `top.syngnat.deskpeer.agent` 和屏幕/麦克风用途说明。
 - `Contents/MacOS/deskpeer-agent`：使用 CGO 构建的 ScreenCaptureKit/CGEvent 后端。
+- `Contents/Resources/ffmpeg/ffmpeg`：发布构建注入的静态 minimal FFmpeg；主程序也从同一个嵌套 Agent.app 读取，避免依赖用户环境。
 - 麦克风 entitlement：`com.apple.security.device.audio-input`。
 
 最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
-**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-open` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。直接运行 `go tool mygo dev` 不会执行 `buildCommand`，主界面更新后仍可能继续使用旧的内置 Agent；此外它由终端启动，macOS 会把 TCC 权限归属给终端。App 会在检测到这种启动方式时通过 LaunchServices 自动重新拉起一次，原来的 `mygo dev` 进程随之退出。权限验收建议直接使用 `make mac-dev-open`。
+**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-open` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。`mygo dev` 现在会先执行 `deskpeer-devprep` 重建当前平台 Agent 并准备 Windows FFmpeg，但由终端启动时 macOS 仍会把 TCC 权限归属给终端。App 会在检测到这种启动方式时通过 LaunchServices 自动重新拉起一次，原来的 `mygo dev` 进程随之退出。权限验收建议直接使用 `make mac-dev-open`。
 
 需要注意：macOS 对未受 Apple 信任的自签名代码，TCC 仍可能把授权绑定到本次二进制的 CDHash。升级后系统设置里的开关可能看起来仍然打开，但实际检查会失败。这时在“本机 → macOS 权限”点一次“请求授权”，`doctor --repair --request` 会清理旧记录并重新申请。GitHub Actions 使用 Secret 中的固定自签名证书，保证签名证书本身不会每次变化。
 
@@ -147,13 +148,7 @@ build/darwin-arm64/DeskPeer.app/Contents/Resources/DeskPeerAgent.app/Contents/Ma
 
 ### 声音
 
-当前使用 FFmpeg AVFoundation 后端：
-
-```sh
-brew install ffmpeg
-```
-
-DeskPeer 会额外查找 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg` 和 `/opt/local/bin/ffmpeg`，因此从 Finder 启动时不必依赖 shell 的 `PATH`。macOS 屏幕主链路为 `avfoundation + libvpx-vp9/libvpx + VP9/VP8 RTP`；FFmpeg 缺失、VP9 编码失败或首帧超时时，自动降 VP8，VP8 再失败才回退到 `screen` DataChannel 的 JPEG。AV1 仅在系统 FFmpeg 提供编码器且控制端支持时作为实验选项。系统声音仍需 FFmpeg/AVFoundation 与 BlackHole 等虚拟设备。
+当前使用随包 FFmpeg 的 AVFoundation 后端。Release 用户的查找顺序包含主程序资源、嵌套的 `DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg` 和开发目录；系统 `/opt/homebrew/bin/ffmpeg`、`/usr/local/bin/ffmpeg`、`/opt/local/bin/ffmpeg` 只作为本地开发或旧包兼容路径。macOS 屏幕主链路为 `avfoundation + libvpx-vp9/libvpx + VP9/VP8 RTP`；FFmpeg 缺失、VP9 编码失败或首帧超时时，自动降 VP8，VP8 再失败就停止视频并显示错误，不再回退 JPEG。AV1 仅在随包/系统 FFmpeg 提供编码器且控制端支持时作为实验选项。系统声音仍需 BlackHole 等虚拟设备，但不再要求用户另装 FFmpeg。
 
 - 麦克风设备索引默认 `:0`，可用 `DESKPEER_DARWIN_MIC_INPUT` 覆盖。
 - macOS 不允许普通进程直接采集系统混音；需安装 BlackHole 等虚拟音频设备，并把其 AVFoundation 设备索引写入：

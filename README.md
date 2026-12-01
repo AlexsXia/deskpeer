@@ -26,19 +26,19 @@ DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of 
 
 ### Download and install
 
-The latest release is [DeskPeer 0.0.19](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.19). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
+The latest release is [DeskPeer 0.0.20](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.20). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
 
-- [DeskPeer 0.0.19 Windows x64 installer (12.8 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-setup-0.0.19-amd64.exe)
-- [DeskPeer 0.0.19 Windows ARM64 installer (11.3 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-setup-0.0.19-arm64.exe)
+- [DeskPeer 0.0.20 Windows x64 installer (12.8 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-setup-0.0.20-amd64.exe)
+- [DeskPeer 0.0.20 Windows ARM64 installer (11.2 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-setup-0.0.20-arm64.exe)
 
 macOS 13+ packages use a fixed self-signed certificate and are not notarized:
 
-- [DeskPeer 0.0.19 macOS Apple silicon (12.0 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-0.0.19-macos-arm64.zip)
-- [DeskPeer 0.0.19 macOS Intel (13.5 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-0.0.19-macos-amd64.zip)
+- [DeskPeer 0.0.20 macOS Apple silicon](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-0.0.20-macos-arm64.zip)
+- [DeskPeer 0.0.20 macOS Intel](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-0.0.20-macos-amd64.zip)
 
 If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer (or DeskPeer Agent if macOS lists it) under Screen Recording and Accessibility.
 
-All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/SHA256SUMS).
+All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/SHA256SUMS).
 
 Auto-update archives and their signed manifests are published in [Syngnat/deskpeer-updates](https://github.com/Syngnat/deskpeer-updates/releases). The main release keeps installers plus four small migration manifests for clients upgrading from older versions; the large `.tar.gz` update archives are intentionally not listed there.
 
@@ -50,10 +50,10 @@ The installer is not currently signed with Windows Authenticode. After downloadi
 
 The Android client is a controller only: it controls a computer running the DeskPeer Agent and does not support being controlled. The current version requires Android 8.0 or newer.
 
-Android 0.0.19 has been released under the same `v0.0.19` release as the desktop packages:
+Android 0.0.20 has been released under the same `v0.0.20` release as the desktop packages:
 
-- [Android arm64-v8a APK (recommended, 27.5 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-android-0.0.19-arm64-v8a.apk)
-- [Android universal APK (emulators and older devices, 61.7 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.19/deskpeer-android-0.0.19-universal.apk)
+- [Android arm64-v8a APK (recommended, 27.5 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-android-0.0.20-arm64-v8a.apk)
+- [Android universal APK (emulators and older devices, 61.7 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-android-0.0.20-universal.apk)
 
 The arm64 build omits x86, x86_64, and 32-bit ARM WebRTC libraries. The in-app updater selects it automatically on arm64 phones and falls back to the universal APK when needed. The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
@@ -105,7 +105,7 @@ The app checks for updates approximately 10 seconds after startup and then once 
 
 **“Share this device” stays on “Preparing”**
 
-Confirm that you are using `0.0.19` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
+Confirm that you are using `0.0.20` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
 
 **The remote code is invalid**
 
@@ -154,7 +154,7 @@ Do not commit these files or credentials to the repository, and do not post them
 - Windows desktop builds require CGO and a MinGW/UCRT64 toolchain.
 - The repository uses MyGo; invoke it from the command line with `go tool mygo`, with no global `mygo` installation required.
 - Normal builds only read the minimal media package in `third_party/ffmpeg/`. Regenerating FFmpeg requires make, asm, and pkgconf from MSYS2 UCRT64.
-- Windows users and developers do not need to install FFmpeg separately: `mygo build` runs `cmd/deskpeer-mediaprep`, verifies the minimal FFmpeg 8.1 LGPL-2.1-or-later shared runtime in `third_party/ffmpeg/`, and extracts it. Normal Windows builds do not require network access. macOS currently uses the system FFmpeg for RTP (`brew install ffmpeg`); without it, macOS sends JPEG only. Development builds may also use an FFmpeg already on `PATH`, or run the same command in advance to place the runtime files under `resources/windows-amd64/ffmpeg/`.
+- Windows and macOS users do not need to install FFmpeg. Windows `mygo build` verifies and extracts the minimal LGPL FFmpeg runtime in `third_party/ffmpeg/`; macOS Release CI builds a static minimal FFmpeg on each architecture runner, embeds it in `DeskPeerAgent.app/Contents/Resources/ffmpeg/`, and signs it with the app. Development builds may still use an FFmpeg already on `PATH`; to produce the same macOS bundle locally, run `tools/build-ffmpeg-minimal-macos.sh` and pass the result to `deskpeer-buildprep -macos-ffmpeg-root`.
 - The real macOS capture backend requires macOS + Xcode/CGO. A Linux cross-build cannot be treated as macOS physical-device acceptance.
 
 Windows PowerShell example:
@@ -167,13 +167,12 @@ $env:PATH='C:\msys64\ucrt64\bin;'+$env:PATH
 
 go mod download
 
-# Prepare the bundled minimal FFmpeg; skipped after the archive is verified
-go run ./cmd/deskpeer-mediaprep
-
 go tool mygo dev
 ```
 
-`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.19-dev`. Official packaged builds do not include that suffix.
+`mygo dev` does not run `buildCommand`. The checked-in `devCommand` therefore runs `cmd/deskpeer-devprep` first: it rebuilds the native Agent, prepares the Windows FFmpeg runtime, and only then opens the readiness URL that lets MyGo launch the app. Editing Agent code and pressing `r` still rebuilds the Agent on Windows through the development stale check.
+
+`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.20-dev`. Official packaged builds do not include that suffix. `mygo build` continues to run the production `buildCommand`, so release and update archives are unaffected by the development gate.
 
 On macOS, plain `go tool mygo dev` launches from the terminal. The app detects this and relaunches itself once through LaunchServices so Screen Recording and Accessibility belong to DeskPeer rather than the terminal; the original `mygo dev` watcher then exits. For a one-shot signed build that opens correctly, use:
 
@@ -301,12 +300,12 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 
 ## Project status
 
-- The `0.0.19` release publishes 12.8/11.3 MiB Windows x64/ARM64 installers, 12.0/13.5 MiB macOS arm64/amd64 zips, and 27.5/61.7 MiB Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and falls back to JPEG if it cannot start.
+- The `0.0.20` release publishes Windows x64/ARM64 installers, macOS arm64/amd64 zips with bundled static FFmpeg, and Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and reports an RTP video error if it cannot start; JPEG is not used as a fallback.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
-- The screen path now defaults to VP9 RTP, falls back to VP8, and keeps AV1 as an experimental option only when both ends advertise it. JPEG remains the last-resort channel. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
+- The screen path now defaults to VP9 RTP, falls back to VP8, and keeps AV1 as an experimental option only when both ends advertise it. VP9/AV1 failures stop at VP8; a VP8 failure stops video with an explicit error instead of switching to JPEG. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
 - The installer is not yet signed with Windows Authenticode. Capture of the lock screen, sign-in screen, and UAC secure desktop is not yet supported.
-- The Android controller has completed the Compose UI, account/remote-code, PIN, VP9/VP8/AV1 and JPEG display paths, localized macOS permission errors, and input handling. Codec capability discovery, multi-track pre-negotiation, and VP9→VP8→JPEG fallback are implemented; physical-phone 1080p temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
+- The Android controller has completed the Compose UI, account/remote-code, PIN, VP9/VP8/AV1 RTP display paths, localized macOS permission errors, and input handling. Codec capability discovery, multi-track pre-negotiation, and VP9/AV1→VP8 fallback are implemented; a VP8 failure reports a video error. Physical-phone 1080p temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
 - See [Current implementation and acceptance](docs/implementation-status.md) for detailed acceptance records. It is not a user installation guide.
 
 ## Documentation

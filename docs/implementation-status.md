@@ -13,7 +13,7 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 
 这证明控制面、coturn、信令、WebRTC、DataChannel 和 Windows 采集/输入链路不是只通过了单元测试，而是完成了实际转发与会话。
 
-2026-11-30 的媒体改造已把屏幕主链路从 H.264 切换为 VP9，VP8 作为兼容回退，AV1 仅在双方能力都支持且用户显式选择时启用，JPEG 保留为最后保护。Agent 与控制端在 SDP 前交换 codec 能力，预建 VP9/VP8/AV1 多轨，运行中通过 `video.settings.codec` 切 active track，不再重新协商 SDP。H.264 已不再进入 SDP，也不再启动 H.264 编解码器。下文中 2026-11-29 的 H.264 记录仅作为历史证据保留。
+2026-11-30 的媒体改造已把屏幕主链路从 H.264 切换为 VP9，VP8 作为兼容回退，AV1 仅在双方能力都支持且用户显式选择时启用。VP9/AV1 失败最多回退 VP8；VP8 再失败就停止视频并显示明确错误，JPEG 屏幕路径已删除。Agent 与控制端在 SDP 前交换 codec 能力，预建 VP9/VP8/AV1 多轨，运行中通过 `video.settings.codec` 切 active track，不再重新协商 SDP。H.264 已不再进入 SDP，也不再启动 H.264 编解码器。下文中 2026-11-29 的 H.264 和更早的 JPEG 记录仅作为历史证据保留。
 
 当前已完成的本地证据：
 
@@ -21,6 +21,7 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 - `go test ./...` 通过；Pion 多 m-line 协商测试覆盖 VP9 单轨、VP9+VP8 双轨、VP8 RTP 回环。
 - 本机 FFmpeg 已验证 VP9/VP8 编码 → IVF → FFmpeg 解码；VP9 与 AV1 的 IVF 帧经 Pion payloader/depayloader 和 `ivfwriter` 重建后仍可解码。
 - 尚未完成两台真实设备之间的 VP9/VP8 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟、丢包恢复和 Android 真机温度验收。
+- 连接路径已做低风险预热：Agent 在发送 accept 后预取本会话 ICE 凭证；控制端复用已注册的 controller device ID，点击时不再重复 `ListDevices`；REST 空闲连接保持 5 分钟；自然回落时 relay 候选提名等待从 Pion 默认 2 秒降为 1 秒（`DESKPEER_RELAY_ACCEPTANCE_MS` 可覆盖）。P2P/TURN 首帧 p50/p95 仍需双机复测，不能据此宣称已经达到 UU 的速度。
 
 ## 2. 控制面与 coturn
 
@@ -346,7 +347,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 | 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的 ONIE 端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
 | P2P 优先 | 已实现；trickle ICE 改造构建通过 | 旧版实测 `srflx ↔ host`；现在 SDP 不再等待完整候选收集，早到 ICE 会缓存，双机首帧/重连复测待补 |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
-| 屏幕 | VP9/VP8 RTP 本机闭环通过；双机待验收 | 默认 VP9，VP8 兼容回退，AV1 仅在双方能力支持且显式选择时启用；Windows/macOS 使用 libvpx 软件编码，最高 60fps、1080p 约 16Mbps，4K 先降到 1440p/30；FFmpeg 失败按 VP9→VP8→JPEG 回退；RTP 30ms 重排、PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p 帧率、清晰度、丢包恢复和延迟待复测 |
+| 屏幕 | VP9/VP8 RTP 本机闭环通过；双机待验收 | 默认 VP9，VP8 兼容回退，AV1 仅在双方能力支持且显式选择时启用；VP9/AV1 失败最多降 VP8，VP8 再失败停止并报错，不回退 JPEG；Windows/macOS 使用 libvpx 软件编码，最高 60fps、1080p 约 16Mbps，4K 先降到 1440p/30；RTP 30ms 重排、PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p 帧率、清晰度、丢包恢复和延迟待复测 |
 | 本机受控提示 | 已实现；状态通道单测通过 | 置顶浮条 + 主窗口告警 + 系统通知；机主本机断开经 0600 状态/命令文件发送 `session.end`；双机 UI 和断线路径待验收 |
 | 鼠标 | 已实现并实测 | 绝对坐标注入并恢复 |
 | 键盘 | 已实现并实测 | Unicode 文本 + VK + HID scan-code 写入原生 EDIT；IME 组字待补 |
@@ -372,7 +373,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - Windows 服务助手已管理员安装并实测：`DeskPeerService` Running/Automatic/LocalSystem，Agent SessionId=3 与控制台会话一致，Agent 重启和服务停启通过；UAC 安全桌面输入和未登录桌面仍未实现。登录后 HKCU Run 自启已实现但验收时已移除以避免双开。
 - Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
 - Windows/macOS VP9/VP8 RTP 本机编码/解码闭环已通过；两台真实设备的 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟和丢包恢复仍未完成。
-- VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 回退路径保留，旧版 1440p/720p 实测约 10–13fps；120/240fps 仍是请求档位，VP9/VP8 当前有效上限为 60fps。
+- VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 屏幕回退路径已删除；120/240fps 仍是请求档位，VP9/VP8 当前有效上限为 60fps。
 - Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
 - Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
 - 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。
@@ -426,7 +427,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 已完成的证据：
 
-- `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、DPS1 JPEG 头、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
+- `testDebugUnitTest`：协议 envelope（含必填 `v/id/ts`）、远控码光标映射、视口坐标、WebRTC stats、PIN 加解密和输入 JSON 测试通过。
 - `lintDebug`、`assembleDebug`、`assembleRelease`：通过；`connectedDebugAndroidTest` 共 9 项，8 项通过，1 项是需要传入 `guestCode` 的可选端到端测试。
 - Debug APK：`top.syngnat.deskpeer.dev`，版本名 `0.0.10-dev`。
 - Release APK：使用仓库外自签名 keystore 生成 `dist/deskpeer-android-0.0.10-universal.apk`；版本名 `0.0.10`、versionCode 10，APK Signature Scheme v2 通过，文件 64,632,313 字节，SHA-256 为 `bc6889977e6b8bde8e2eac544c0243735afc46824ea6b4c4294b05ad970bbd9d`。
@@ -455,7 +456,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 账号登录、refresh token 轮换、隐藏 `controller` 设备注册、设备列表、在线状态和同账号 `trusted` 直连。
 - 免登录远控码 `/ws/guest`；欢迎页可在登录前修改服务器地址。
 - 同账号免确认直连、有人值守和 6 位无人值守 PIN；PIN 使用 Android 本地 X25519 + HKDF-SHA256 + AES-GCM。
-- VP9/VP8/AV1 RTP 接收和 `SurfaceViewRenderer` 硬件优先解码，JPEG `DPS1` 回退。
+- VP9/VP8/AV1 RTP 接收和 `SurfaceViewRenderer` 硬件优先解码；VP9/AV1 失败最多回退 VP8，VP8 失败显示明确错误。
 - 直接触控/触控板、左/右键、滚轮、软键盘、快捷组合键、多显示器和画质切换。
 - 横屏会话、前台服务、通知断开、安全区与深浅色资源跟随系统语言。
 
@@ -486,6 +487,6 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 
 - 已确认 TCC 显示开启但仍拒绝的根因：macOS 对自签名 app/helper 可能只保存 CDHash；每次重建 CDHash 改变，旧开关就不再生效。项目按用户要求继续使用固定自签名证书，不使用 Apple Developer 认证；macOS 权限检查与请求改为直接运行和实际抓屏相同的托管 Agent，不再通过 LaunchServices 启动另一个进程。检查固定使用 `--input=false`，不会移动鼠标；实际抓屏结果优先于 TCC 预检，授权成功后自动重新加载托管 Agent，`doctor --repair --request` 会无条件清理主程序与 Agent 的旧记录再重新申请。另修复 macOS 误选 `resources/windows-amd64/ffmpeg/ffmpeg.exe` 导致 H.264 启动失败、退回黑屏 JPEG 的跨平台路径错误。真实跨机会话仍需在完成一次复授权后复测。
 - 已确认 macOS 桌面控制端同账号连接仍发送 `attended`，导致 Windows Agent 等待本地确认；无人点击时控制器先打开黑屏会话窗口，约 35 秒后收到 `Remote approval timed out or is unavailable.`。桌面端现已与 Android/架构约定一致：已登录同账号设备发送服务端校验的 `trusted`，免登录远控码继续发送 `attended`，无人值守 PIN 仍发送 `unattended`。待用新版双端做真实 Mac→Windows 首帧验收。
-- FFmpeg 已安装用于本机验证，但还没有随 macOS `.app` 打包 Mac FFmpeg 运行时；正式分发必须内置并签名，或改用原生 VideoToolbox 实现。系统声音仍需 BlackHole 等虚拟设备。
+- macOS Release CI 已增加独立架构的静态 minimal FFmpeg 构建和嵌入流程：运行时位于 `DeskPeerAgent.app/Contents/Resources/ffmpeg/`，随 App 一起签名，普通用户不再依赖 Homebrew。当前开发机是 Windows，流程本身仍需下一次 macOS CI 验证构建/签名，随后做真机首帧验收。系统声音仍需 BlackHole 等虚拟设备。
 - macOS H.264 RTP 的 FFmpeg 编码参数和本机输出已验证，Android 端真实跨机首帧、持续帧率、TCC 授权后的采集、丢包回退和 P2P/TURN 双路径仍待复测。
 - pbcopy/pbpaste 文本和 PNG、osascript 确认框、LaunchAgent 登录自启、真实文件传输、P2P/TURN 双路径、2 小时稳定性、Windows ARM64/macOS 双架构包真机验收和 Apple notarization 仍待验收；项目当前按要求使用自签名证书。
