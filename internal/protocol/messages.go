@@ -31,37 +31,39 @@ func NormalizeSessionTransport(value string) string {
 }
 
 const (
-	TypeClientHello    Type = "client.hello"
-	TypeAuthResume     Type = "auth.resume"
-	TypePresenceUpdate Type = "presence.update"
-	TypeSessionRequest Type = "session.request"
-	TypeSessionAccept  Type = "session.accept"
-	TypeSessionReject  Type = "session.reject"
-	TypeSignalOffer    Type = "signal.offer"
-	TypeSignalAnswer   Type = "signal.answer"
-	TypeSignalICE      Type = "signal.ice"
-	TypeSessionEnd     Type = "session.end"
-	TypePing           Type = "ping"
-	TypePong           Type = "pong"
-	TypeError          Type = "error"
+	TypeClientHello       Type = "client.hello"
+	TypeAuthResume        Type = "auth.resume"
+	TypePresenceUpdate    Type = "presence.update"
+	TypePreferencesUpdate Type = "preferences.update"
+	TypeSessionRequest    Type = "session.request"
+	TypeSessionAccept     Type = "session.accept"
+	TypeSessionReject     Type = "session.reject"
+	TypeSignalOffer       Type = "signal.offer"
+	TypeSignalAnswer      Type = "signal.answer"
+	TypeSignalICE         Type = "signal.ice"
+	TypeSessionEnd        Type = "session.end"
+	TypePing              Type = "ping"
+	TypePong              Type = "pong"
+	TypeError             Type = "error"
 )
 
 type Type string
 
 var validTypes = map[Type]struct{}{
-	TypeClientHello:    {},
-	TypeAuthResume:     {},
-	TypePresenceUpdate: {},
-	TypeSessionRequest: {},
-	TypeSessionAccept:  {},
-	TypeSessionReject:  {},
-	TypeSignalOffer:    {},
-	TypeSignalAnswer:   {},
-	TypeSignalICE:      {},
-	TypeSessionEnd:     {},
-	TypePing:           {},
-	TypePong:           {},
-	TypeError:          {},
+	TypeClientHello:       {},
+	TypeAuthResume:        {},
+	TypePresenceUpdate:    {},
+	TypePreferencesUpdate: {},
+	TypeSessionRequest:    {},
+	TypeSessionAccept:     {},
+	TypeSessionReject:     {},
+	TypeSignalOffer:       {},
+	TypeSignalAnswer:      {},
+	TypeSignalICE:         {},
+	TypeSessionEnd:        {},
+	TypePing:              {},
+	TypePong:              {},
+	TypeError:             {},
 }
 
 func (t Type) Valid() bool {
@@ -151,13 +153,29 @@ type PresencePayload struct {
 	Online   bool   `json:"online"`
 }
 
+type PreferencesUpdatePayload struct {
+	ThemePreset           string `json:"theme_preset"`
+	ColorMode             string `json:"color_mode"`
+	DefaultCodec          string `json:"default_codec"`
+	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
+	DefaultTurn           bool   `json:"default_turn"`
+	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
+	DefaultAllowFiles     bool   `json:"default_allow_files"`
+	UpdatedAt             string `json:"updated_at,omitempty"`
+}
+
 type SessionRequestPayload struct {
-	Mode         string       `json:"mode"`
-	Unattended   string       `json:"unattended,omitempty"`
-	Capabilities []string     `json:"capabilities,omitempty"`
-	VideoCodecs  []VideoCodec `json:"video_codecs,omitempty"`
-	VideoCodec   VideoCodec   `json:"video_codec,omitempty"`
-	Transport    string       `json:"transport,omitempty"`
+	Mode                string       `json:"mode"`
+	Unattended          string       `json:"unattended,omitempty"`
+	Capabilities        []string     `json:"capabilities,omitempty"`
+	VideoCodecs         []VideoCodec `json:"video_codecs,omitempty"`
+	VideoCodec          VideoCodec   `json:"video_codec,omitempty"`
+	Transport           string       `json:"transport,omitempty"`
+	ControllerName      string       `json:"controller_name,omitempty"`
+	ControllerOS        string       `json:"controller_os,omitempty"`
+	ControllerEmail     string       `json:"controller_email,omitempty"`
+	ControllerPublicKey string       `json:"controller_public_key,omitempty"`
 }
 
 type SessionAcceptPayload struct {

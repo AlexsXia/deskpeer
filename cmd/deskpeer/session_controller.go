@@ -43,6 +43,7 @@ type controllerSession struct {
 	id              string
 	localID         string
 	targetID        string
+	targetName      string
 	targetPlatform  string
 	targetPublicKey string
 	guestMode       bool
@@ -157,6 +158,14 @@ type controllerSession struct {
 	micPlayer     audio.Player
 	permissionsMu sync.RWMutex
 	permissions   protocol.Permissions
+
+	telemetryMu     sync.Mutex
+	telemetry       session.TelemetrySnapshot
+	rttHistory      []float64
+	bitrateMbps     float64
+	prevBytes       uint64
+	prevSampleAt    time.Time
+	diagnosticsOpen bool
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -285,6 +294,7 @@ func (a *app) startSession() {
 			return
 		}
 		log.Printf("session %s ICE credentials ready after %s (urls=%d force_turn=%t p2p_only=%t ice_urls=%v)", sessionID, time.Since(started), len(creds.URLs), forceRelay, p2pOnly, creds.URLs)
+		a.stopAccountSync()
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
 			failIfCurrent(err)
@@ -332,7 +342,7 @@ func (a *app) startSession() {
 			return
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
@@ -404,6 +414,11 @@ func (a *app) startSession() {
 		}
 		requestPayload.VideoCodecs = desktopVideoCodecs()
 		requestPayload.VideoCodec = protocol.VideoCodecAuto
+		if name := localHostName(); name != "" {
+			requestPayload.ControllerName = name
+		}
+		requestPayload.ControllerOS = runtime.GOOS
+		requestPayload.ControllerEmail = a.user.Email
 		requestPayload.Transport = protocol.SessionTransportP2P
 		if forceRelay {
 			requestPayload.Transport = protocol.SessionTransportTURN
@@ -482,6 +497,7 @@ func (a *app) startSession() {
 		})
 		go cs.videoDisplayLoop()
 		go cs.receiveLoop()
+		go cs.telemetryLoop()
 	}()
 }
 
@@ -1198,6 +1214,10 @@ func (a *app) sessionView(c *ui.Context) {
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, !access.AudioSystem, func() { cs.toggleAudio(audio.SourceSystem) })
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
 					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
+					sessionToolButton(c, p, "Send Ctrl+Alt+Del", false, false, !access.Keyboard, cs.sendCtrlAltDel)
+					sessionToolButton(c, p, "Diagnostics / PIN", cs.diagnosticsOpen, false, false, func() {
+						cs.diagnosticsOpen = !cs.diagnosticsOpen
+					})
 				}
 				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
 			})
@@ -1263,25 +1283,30 @@ func (a *app) sessionView(c *ui.Context) {
 					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
 				}
 			}
-			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
-				if cs != nil && cs.bitmap != nil {
-					imageView := ui.Image(c, cs.bitmap).
-						Fill().
-						Fit(ui.Contain).
-						Bind(&cs.screen).
-						Focusable().
-						AutoFocus().
-						TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-					if cs.shouldHideLocalCursor() {
-						imageView = imageView.Cursor(ui.CursorNone)
+			ui.Row(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
+				ui.Box(c).Grow(1).HeightPercent(100).MinWidth(0).Children(func() {
+					if cs != nil && cs.bitmap != nil {
+						imageView := ui.Image(c, cs.bitmap).
+							Fill().
+							Fit(ui.Contain).
+							Bind(&cs.screen).
+							Focusable().
+							AutoFocus().
+							TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
+						if cs.shouldHideLocalCursor() {
+							imageView = imageView.Cursor(ui.CursorNone)
+						}
+						imageView.HandleInput(func(ev ui.InputEvent) bool {
+							return cs.handleInput(c, ev)
+						})
+					} else {
+						ui.Column(c).Fill().Center().Gap(6).Children(func() {
+							tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
+						})
 					}
-					imageView.HandleInput(func(ev ui.InputEvent) bool {
-						return cs.handleInput(c, ev)
-					})
-				} else {
-					ui.Column(c).Fill().Center().Gap(6).Children(func() {
-						tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
-					})
+				})
+				if cs != nil {
+					cs.diagnosticsDrawer(c, p)
 				}
 			})
 		})
@@ -1967,6 +1992,7 @@ func (a *app) closeSession() {
 		window.Close()
 	}
 	a.status = "Disconnected"
+	a.startAccountSync()
 }
 
 const (
@@ -2257,6 +2283,10 @@ func (cs *controllerSession) receiveLoop() {
 			cs.updateSessionUI(func() {
 				cs.status = tr("Error: ") + msg
 			})
+		case protocol.TypePreferencesUpdate, protocol.TypePresenceUpdate:
+			if cs.app != nil {
+				cs.app.handleAccountSyncEnvelope(env)
+			}
 		}
 	}
 }

@@ -307,3 +307,34 @@ func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string,
 		}
 	}()
 }
+
+func (s *Server) broadcastPreferences(_ context.Context, userID string, prefs store.AccountPreferences) {
+	if userID == "" {
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.TypePreferencesUpdate, "", "", "", protocol.PreferencesUpdatePayload{
+		ThemePreset:           prefs.ThemePreset,
+		ColorMode:             prefs.ColorMode,
+		DefaultCodec:          prefs.DefaultCodec,
+		BitrateCapMbps:        prefs.BitrateCapMbps,
+		DefaultTurn:           prefs.DefaultTurn,
+		AutoLockOnDisconnect:  prefs.AutoLockOnDisconnect,
+		DefaultAllowClipboard: prefs.DefaultAllowClipboard,
+		DefaultAllowFiles:     prefs.DefaultAllowFiles,
+		UpdatedAt:             prefs.UpdatedAt.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return
+	}
+	peers := s.hub.userClients(userID)
+	if len(peers) == 0 {
+		return
+	}
+	s.wsWG.Add(1)
+	go func() {
+		defer s.wsWG.Done()
+		for _, peer := range peers {
+			_ = peer.send(s.lifecycleCtx, env)
+		}
+	}()
+}

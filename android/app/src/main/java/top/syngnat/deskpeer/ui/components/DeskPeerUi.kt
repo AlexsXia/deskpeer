@@ -1,6 +1,6 @@
 package top.syngnat.deskpeer.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,15 +39,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,23 +54,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.ui.theme.Clay
-import top.syngnat.deskpeer.ui.theme.Ink
-import top.syngnat.deskpeer.ui.theme.InkMuted
-import top.syngnat.deskpeer.ui.theme.InkSecondary
-import top.syngnat.deskpeer.ui.theme.Moss
-import top.syngnat.deskpeer.ui.theme.MossInk
-import top.syngnat.deskpeer.ui.theme.Paper
-import top.syngnat.deskpeer.ui.theme.PaperLine
-import top.syngnat.deskpeer.ui.theme.PaperRaised
-import top.syngnat.deskpeer.ui.theme.PaperSunken
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @Composable
 fun PaperBackground(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(modifier.fillMaxSize().background(Paper)) {
+    val p = LocalDeskPeerPalette.current
+    Box(modifier.fillMaxSize().background(p.bg)) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -88,66 +75,24 @@ fun PaperBackground(
 
 @Composable
 fun DeskPeerMark(size: Dp = 44.dp, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.size(size)) {
-        val s = this.size.width
-        val corner = CornerRadius(s * 0.25f, s * 0.25f)
-        drawRoundRect(
-            color = PaperRaised,
-            cornerRadius = corner,
+    val p = LocalDeskPeerPalette.current
+    val shape = RoundedCornerShape(percent = 24)
+    val borderWidth = maxOf(1.dp, size * 0.028f)
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+            .background(Color(0xFF141117), shape)
+            .border(borderWidth, p.accent.copy(alpha = 0.55f), shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(scaleX = 1.38f, scaleY = 1.38f),
         )
-        drawRoundRect(
-            color = MossInk,
-            cornerRadius = corner,
-            style = Stroke(width = maxOf(1.dp.toPx(), s * 0.036f)),
-        )
-        drawRoundRect(
-            color = Paper,
-            topLeft = Offset(s * 0.21f, s * 0.25f),
-            size = Size(s * 0.58f, s * 0.39f),
-            cornerRadius = CornerRadius(s * 0.06f, s * 0.06f),
-        )
-        val monitorPath = Path().apply {
-            moveTo(s * 0.53f, s * 0.65f)
-            lineTo(s * 0.27f, s * 0.65f)
-            quadraticTo(s * 0.20f, s * 0.65f, s * 0.20f, s * 0.58f)
-            lineTo(s * 0.20f, s * 0.31f)
-            quadraticTo(s * 0.20f, s * 0.24f, s * 0.27f, s * 0.24f)
-            lineTo(s * 0.73f, s * 0.24f)
-            quadraticTo(s * 0.80f, s * 0.24f, s * 0.80f, s * 0.31f)
-            lineTo(s * 0.80f, s * 0.45f)
-        }
-        drawPath(
-            path = monitorPath,
-            color = Moss,
-            style = Stroke(
-                width = s * 0.082f,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-        drawLine(
-            color = Moss,
-            start = Offset(s * 0.38f, s * 0.76f),
-            end = Offset(s * 0.60f, s * 0.76f),
-            strokeWidth = s * 0.075f,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = Clay,
-            radius = s * 0.038f,
-            center = Offset(s * 0.31f, s * 0.35f),
-        )
-        val cursorPath = Path().apply {
-            moveTo(s * 0.58f, s * 0.48f)
-            lineTo(s * 0.80f, s * 0.59f)
-            lineTo(s * 0.715f, s * 0.612f)
-            lineTo(s * 0.78f, s * 0.69f)
-            lineTo(s * 0.745f, s * 0.72f)
-            lineTo(s * 0.68f, s * 0.642f)
-            lineTo(s * 0.64f, s * 0.705f)
-            close()
-        }
-        drawPath(path = cursorPath, color = Ink)
     }
 }
 
@@ -156,19 +101,31 @@ fun BrandLockup(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
+    val p = LocalDeskPeerPalette.current
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         DeskPeerMark(if (compact) 28.dp else 32.dp)
-        Text(
-            text = "DeskPeer",
-            color = Ink,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = if (compact) 16.sp else 18.sp,
-            letterSpacing = (-0.2).sp,
-        )
+        Column {
+            Text(
+                text = "DeskPeer",
+                color = p.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = if (compact) 16.sp else 18.sp,
+                letterSpacing = (-0.2).sp,
+            )
+            if (!compact) {
+                Text(
+                    text = "12T OPTICAL",
+                    color = p.accent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.2.sp,
+                )
+            }
+        }
     }
 }
 
@@ -176,16 +133,18 @@ fun BrandLockup(
 fun PaperPanel(
     modifier: Modifier = Modifier,
     padding: Dp = 18.dp,
+    highlighted: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(18.dp)
     Surface(
         modifier = modifier
             .clip(shape)
-            .border(1.dp, PaperLine, shape),
+            .border(1.dp, if (highlighted) p.accentBorder else p.border, shape),
         shape = shape,
-        color = PaperRaised,
-        contentColor = Ink,
+        color = if (highlighted) p.surfaceAlt else p.surface,
+        contentColor = p.textPrimary,
         shadowElevation = 0.dp,
     ) {
         Column(
@@ -204,13 +163,14 @@ fun PrimaryActionButton(
     loading: Boolean = false,
     icon: ImageVector? = null,
 ) {
+    val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(50.dp)
             .clip(shape)
-            .background(if (enabled) Moss else PaperSunken)
+            .background(if (enabled) p.accent else p.surfaceAlt)
             .clickable(
                 enabled = enabled && !loading,
                 role = Role.Button,
@@ -224,17 +184,17 @@ fun PrimaryActionButton(
         if (loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(19.dp),
-                color = PaperRaised,
+                color = p.accentText,
                 strokeWidth = 2.dp,
             )
             Spacer(Modifier.size(9.dp))
         } else if (icon != null) {
-            Icon(icon, contentDescription = null, tint = PaperRaised, modifier = Modifier.size(19.dp))
+            Icon(icon, contentDescription = null, tint = if (enabled) p.accentText else p.textMuted, modifier = Modifier.size(19.dp))
             Spacer(Modifier.size(8.dp))
         }
         Text(
             text = text,
-            color = if (enabled) PaperRaised else InkMuted,
+            color = if (enabled) p.accentText else p.textMuted,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.5.sp,
         )
@@ -249,24 +209,25 @@ fun SecondaryActionButton(
     enabled: Boolean = true,
     icon: ImageVector? = null,
 ) {
+    val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(48.dp)
             .clip(shape)
-            .border(1.dp, PaperLine, shape)
-            .background(PaperRaised)
+            .border(1.dp, p.controlBorder.copy(alpha = 0.65f), shape)
+            .background(p.surfaceAlt)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = Moss, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.size(8.dp))
         }
-        Text(text, color = if (enabled) Ink else InkMuted, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Text(text, color = if (enabled) p.textPrimary else p.textMuted, fontWeight = FontWeight.Medium, fontSize = 14.sp)
     }
 }
 
@@ -284,6 +245,7 @@ fun DeskPeerTextField(
     maxLines: Int = 1,
     trailingIcon: (@Composable () -> Unit)? = null,
 ) {
+    val p = LocalDeskPeerPalette.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -297,23 +259,23 @@ fun DeskPeerTextField(
         keyboardOptions = keyboardOptions,
         visualTransformation = visualTransformation,
         trailingIcon = trailingIcon,
-        textStyle = LocalTextStyle.current.copy(color = Ink),
+        textStyle = LocalTextStyle.current.copy(color = p.textPrimary),
         shape = RoundedCornerShape(13.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = PaperRaised,
-            unfocusedContainerColor = PaperRaised,
-            disabledContainerColor = PaperSunken,
-            errorContainerColor = PaperRaised,
-            focusedBorderColor = Moss,
-            unfocusedBorderColor = PaperLine,
-            disabledBorderColor = PaperLine,
-            errorBorderColor = MaterialTheme.colorScheme.error,
-            focusedLabelColor = Moss,
-            unfocusedLabelColor = InkSecondary,
-            cursorColor = Moss,
-            focusedTextColor = Ink,
-            unfocusedTextColor = Ink,
-            disabledTextColor = InkMuted,
+            focusedContainerColor = p.surfaceAlt,
+            unfocusedContainerColor = p.surfaceAlt,
+            disabledContainerColor = p.surface,
+            errorContainerColor = p.surfaceAlt,
+            focusedBorderColor = p.accent,
+            unfocusedBorderColor = p.controlBorder,
+            disabledBorderColor = p.border,
+            errorBorderColor = p.danger,
+            focusedLabelColor = p.accent,
+            unfocusedLabelColor = p.textSecondary,
+            cursorColor = p.accent,
+            focusedTextColor = p.textPrimary,
+            unfocusedTextColor = p.textPrimary,
+            disabledTextColor = p.textMuted,
         ),
     )
 }
@@ -321,9 +283,10 @@ fun DeskPeerTextField(
 @Composable
 fun FieldError(text: String?) {
     if (text.isNullOrBlank()) return
+    val p = LocalDeskPeerPalette.current
     Text(
         text = text,
-        color = MaterialTheme.colorScheme.error,
+        color = p.danger,
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(top = 6.dp, start = 4.dp),
     )
@@ -336,6 +299,7 @@ fun TopBackBar(
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    val p = LocalDeskPeerPalette.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -343,11 +307,11 @@ fun TopBackBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Outlined.ArrowBack, contentDescription = stringResource(R.string.accessibility_back), tint = Ink)
+            Icon(Icons.Outlined.ArrowBack, contentDescription = stringResource(R.string.accessibility_back), tint = p.textPrimary)
         }
         Text(
             title,
-            color = Ink,
+            color = p.textPrimary,
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.weight(1f),
         )
@@ -364,10 +328,11 @@ fun StatusPill(
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(color.copy(alpha = 0.11f))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.35f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             Modifier
@@ -375,16 +340,17 @@ fun StatusPill(
                 .clip(CircleShape)
                 .background(color),
         )
-        Text(text, color = if (color == Moss) MossInk else color, style = MaterialTheme.typography.labelMedium)
+        Text(text, color = color, style = MaterialTheme.typography.labelMedium)
     }
 }
 
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    val p = LocalDeskPeerPalette.current
     Text(
         text = text,
         modifier = modifier,
-        color = InkMuted,
+        color = p.textMuted,
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.SemiBold,
     )
@@ -392,6 +358,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 
 @Composable
 fun BootScreen(message: String) {
+    val p = LocalDeskPeerPalette.current
     PaperBackground {
         Column(
             modifier = Modifier
@@ -404,20 +371,20 @@ fun BootScreen(message: String) {
             Spacer(Modifier.height(18.dp))
             Text(
                 "DeskPeer",
-                color = Ink,
+                color = p.textPrimary,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 21.sp,
             )
             Spacer(Modifier.height(20.dp))
             CircularProgressIndicator(
                 modifier = Modifier.size(24.dp),
-                color = Moss,
+                color = p.accent,
                 strokeWidth = 2.dp,
             )
             Spacer(Modifier.height(16.dp))
             Text(
                 message,
-                color = InkSecondary,
+                color = p.textSecondary,
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )

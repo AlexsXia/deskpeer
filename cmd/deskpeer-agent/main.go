@@ -171,10 +171,20 @@ type liveSession struct {
 	agent            *agent
 	id               string
 	controllerID     string
+	controllerName   string
+	controllerEmail  string
+	controllerOS     string
+	controllerFingerprint string
 	peer             *session.Peer
 	channelsMu       sync.RWMutex
 	channels         session.Channels
+	permsMu          sync.RWMutex
 	permissions      protocol.Permissions
+	paused           atomic.Bool
+	privacyCurtain   atomic.Bool
+	localPriority    atomic.Bool
+	auditMu          sync.Mutex
+	auditEvents      []hostsession.AuditEvent
 	iceMu            sync.Mutex
 	remoteOfferReady bool
 	pendingRemoteICE []webrtc.ICECandidateInit
@@ -639,9 +649,9 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	}
 	switch mode {
 	case protocol.SessionModeAttended:
-		return a.startAttendedApproval(env)
+		return a.startAttendedApprovalWithPayload(env, payload)
 	case protocol.SessionModeTrusted:
-		return a.acceptTrustedRequest(env, mode)
+		return a.acceptTrustedRequestWithPayload(env, mode, payload)
 	case protocol.SessionModeUnattended:
 		if a.gate == nil {
 			a.gate = unattended.NewGate()
@@ -976,20 +986,26 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(nil, err)
 	}
+	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	ls := &liveSession{
-		agent:        a,
-		id:           env.SessionID,
-		controllerID: env.DeviceID,
-		peer:         peer,
-		permissions:  permissions,
-		ctx:          lsCtx,
-		cancel:       lsCancel,
-		done:         make(chan struct{}),
-		videoChanged: make(chan struct{}, 1),
-		audioCancels: make(map[audio.Source]context.CancelFunc),
+		agent:                 a,
+		id:                    env.SessionID,
+		controllerID:          env.DeviceID,
+		controllerName:        cName,
+		controllerOS:          cOS,
+		controllerEmail:       cEmail,
+		controllerFingerprint: cFP,
+		peer:                  peer,
+		permissions:           permissions,
+		ctx:                   lsCtx,
+		cancel:                lsCancel,
+		done:                  make(chan struct{}),
+		videoChanged:          make(chan struct{}, 1),
+		audioCancels:          make(map[audio.Source]context.CancelFunc),
 	}
+	ls.addHostAudit("session", "已建立端到端加密远程控制会话")
 	ls.clipboardEnabled.Store(permissions.Clipboard)
 	ls.audioSystemEnabled.Store(permissions.AudioSystem)
 	ls.audioMicEnabled.Store(permissions.AudioMic)
@@ -1353,12 +1369,36 @@ func (s *liveSession) acceptPointerSeq(seq uint64) bool {
 	}
 }
 
+func (s *liveSession) currentPermissions() protocol.Permissions {
+	s.permsMu.RLock()
+	defer s.permsMu.RUnlock()
+	return s.permissions
+}
+
+func (s *liveSession) addHostAudit(kind, summary string) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	ev := hostsession.AuditEvent{
+		Timestamp: time.Now().UTC().Unix(),
+		Kind:      kind,
+		Summary:   summary,
+	}
+	s.auditEvents = append([]hostsession.AuditEvent{ev}, s.auditEvents...)
+	if len(s.auditEvents) > 20 {
+		s.auditEvents = s.auditEvents[:20]
+	}
+}
+
 func (s *liveSession) inputAllowed(eventType string) bool {
+	if s.paused.Load() {
+		return false
+	}
+	perms := s.currentPermissions()
 	switch eventType {
 	case "mouse":
-		return s.permissions.Mouse
+		return perms.Mouse
 	case "key", "text":
-		return s.permissions.Keyboard
+		return perms.Keyboard
 	default:
 		return true
 	}
@@ -1369,7 +1409,7 @@ func (s *liveSession) sendPermissions() {
 	if control == nil {
 		return
 	}
-	permissions := s.permissions
+	permissions := s.currentPermissions()
 	_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPermissions, Permissions: &permissions})
 }
 

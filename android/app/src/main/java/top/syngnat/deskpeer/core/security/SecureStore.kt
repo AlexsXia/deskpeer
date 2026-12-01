@@ -8,6 +8,7 @@ import androidx.core.content.edit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.User
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -49,6 +50,49 @@ class SecureStore(context: Context) {
 
     fun setLastEmail(value: String) {
         plainPrefs.edit { putString(KEY_LAST_EMAIL, value.trim()) }
+    }
+
+    fun loadAccountPreferences(): AccountPreferences {
+        val raw = plainPrefs.getString(KEY_ACCOUNT_PREFS, null) ?: return AccountPreferences()
+        return runCatching { json.decodeFromString<AccountPreferences>(raw) }.getOrElse { AccountPreferences() }
+    }
+
+    fun saveAccountPreferences(value: AccountPreferences) {
+        plainPrefs.edit { putString(KEY_ACCOUNT_PREFS, json.encodeToString(value)) }
+    }
+
+    val trackpadSensitivity: Float
+        get() = plainPrefs.getFloat(KEY_TRACKPAD_SENSITIVITY, 1.0f).coerceIn(0.5f, 2.5f)
+
+    fun setTrackpadSensitivity(value: Float) {
+        plainPrefs.edit { putFloat(KEY_TRACKPAD_SENSITIVITY, value.coerceIn(0.5f, 2.5f)) }
+    }
+
+    val hapticFeedback: Boolean
+        get() = plainPrefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
+
+    fun setHapticFeedback(enabled: Boolean) {
+        plainPrefs.edit { putBoolean(KEY_HAPTIC_FEEDBACK, enabled) }
+    }
+
+    val biometricLock: Boolean
+        get() = plainPrefs.getBoolean(KEY_BIOMETRIC_LOCK, false)
+
+    fun setBiometricLock(enabled: Boolean) {
+        plainPrefs.edit { putBoolean(KEY_BIOMETRIC_LOCK, enabled) }
+    }
+
+    fun loadRecentGuestCodes(): List<String> {
+        val raw = plainPrefs.getString(KEY_RECENT_GUEST_CODES, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
+    }
+
+    fun addRecentGuestCode(code: String): List<String> {
+        val digits = code.filter(Char::isDigit).take(9)
+        if (digits.length != 9) return loadRecentGuestCodes()
+        val updated = (listOf(digits) + loadRecentGuestCodes().filter { it != digits }).take(8)
+        plainPrefs.edit { putString(KEY_RECENT_GUEST_CODES, json.encodeToString(updated)) }
+        return updated
     }
 
     fun loadSession(): StoredSession? {
@@ -156,5 +200,10 @@ class SecureStore(context: Context) {
         private const val KEY_IDENTITY = "identity"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_LAST_EMAIL = "last_email"
+        private const val KEY_ACCOUNT_PREFS = "account_prefs_v1"
+        private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
+        private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
+        private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
+        private const val KEY_RECENT_GUEST_CODES = "recent_guest_codes_v1"
     }
 }

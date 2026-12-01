@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -100,6 +101,48 @@ type app struct {
 	hostApprovalSubmitting   bool
 	hostApprovalError        string
 	hostApprovalPermissions  protocol.Permissions
+	hostApprovalTrust        bool
+
+	// 12T Theme, Account Sync & Workbench State
+	localPrefs             LocalUIPrefs
+	accountPrefs           client.AccountPreferences
+	availablePresets       []client.ThemePresetDescriptor
+	accountSyncMu          sync.Mutex
+	accountSyncCancel      context.CancelFunc
+	signalRTTMs            int
+	signalOnline           bool
+	serverURLInput         string
+	releaseChannel         string
+	fleetScroll            ui.ScrollState
+	hoveredDeviceID        string
+	fleetGroupFilter       string
+	fleetStatusFilter      int // 0=all, 1=online, 2=favorite
+	fleetInspectorGroup    string
+	fleetInspectorMAC      string
+	fleetInspectorPolicy   string
+	fleetInspectorCodec    string
+	fleetInspectorEditing  string
+	fleetInspectorSaving   bool
+	searchFocusRequested   bool
+	inlineDialInput        string
+	inlineDialSelection    textInputSelection
+	pinPopoverOpen         bool
+	preConnectChannels     DefaultDataChannels
+	selectedMonitorIdx     int
+	quickPermissionMode    int // 0=full, 1=view, 2=files
+	qrAuthStart            client.QRAuthStart
+	qrAuthBusy             bool
+	qrAuthErr              string
+	qrAuthPollingCancel    context.CancelFunc
+	showMacPermissions     bool
+	settingsCategory       int
+	settingsCodecIdx       int
+	settingsBitrateMbps    int
+	hostShieldExpanded     bool
+	privacyCurtainWin      *mygo.Window
+	toastText              string
+	toastTone              badgeTone
+	toastSeq               uint64
 
 	win                    *mygo.Window
 	startMu                sync.Mutex
@@ -129,7 +172,15 @@ func main() {
 	app := &app{
 		client: client.New(baseURL),
 		status: "Not signed in",
+		preConnectChannels: DefaultDataChannels{
+			Clipboard:    true,
+			FileTransfer: true,
+			Audio:        true,
+			Input:        true,
+		},
+		settingsBitrateMbps: 24,
 	}
+	app.initLocalUIPrefs(strings.TrimSpace(os.Getenv("DESKPEER_URL")))
 	if strings.Contains(filepath.ToSlash(os.Args[0]), "/DeskPeer Dev.app/") {
 		appIsDev = func() bool { return true }
 	}
@@ -158,6 +209,8 @@ func main() {
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting.Store(true) })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		app.stopAccountSync()
+		app.cancelQRPolling()
 		app.closeSession()
 		app.stopManagedAgent()
 		app.clearHostSessionUI()
@@ -178,13 +231,13 @@ func main() {
 			Title:                "DeskPeer",
 			StateKey:             "deskpeer-main",
 			TitleBarStyle:        mygo.TitleBarHidden,
-			TitleBarHeight:       46,
-			TrafficLightPosition: &mygo.Point{X: 16, Y: 16},
+			TitleBarHeight:       42,
+			TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
 			Vibrancy:             mygo.VibrancyNone,
-			BackgroundColor:      "light-dark(#F3F0E9, #1E1C19)",
-			Width:                1180,
-			Height:               760,
-			MinWidth:             960,
+			BackgroundColor:      "light-dark(#F6F2F9, #141117)",
+			Width:                1240,
+			Height:               780,
+			MinWidth:             980,
 			MinHeight:            640,
 			Content:              ui.View(app.view),
 		})
@@ -195,6 +248,7 @@ func main() {
 			}
 		})
 		app.startUpdateChecks()
+		app.startHealthMonitor()
 		go app.watchGuestShare()
 		go app.watchHostSession()
 		go app.watchHostApproval()
@@ -209,6 +263,16 @@ func main() {
 }
 
 func (a *app) view(c *ui.Context) {
+	primaryMod := ui.Ctrl
+	if runtime.GOOS == "darwin" {
+		primaryMod = ui.Super
+	}
+	c.OnWindowShortcut(primaryMod, ui.KeyK, func() {
+		a.searchFocusRequested = true
+		if a.activeNav != navWorkspace && a.activeNav != navFleet {
+			a.selectNav(navFleet)
+		}
+	})
 	useMica := c.Vibrancy() && !c.Preferences().ReduceTransparency
 	if useMica {
 		c.Root().Background(ui.Transparent)
@@ -226,6 +290,7 @@ func (a *app) view(c *ui.Context) {
 		}
 		a.hostApprovalModal(c, p)
 		a.updateDrawerView(c, p)
+		a.toastOverlay(c, p)
 	})
 }
 
@@ -350,6 +415,8 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		}
 		a.startManagedAgent()
 	})
+	go a.syncAccountPreferences(ctx)
+	a.startAccountSync()
 	a.preloadDevicePreviews(user.Email, visible)
 }
 
@@ -447,6 +514,8 @@ func (a *app) deleteDevice(id string) {
 }
 
 func (a *app) signOut() {
+	a.stopAccountSync()
+	a.cancelQRPolling()
 	a.closeSession()
 	a.stopManagedAgent()
 	a.clearSession()

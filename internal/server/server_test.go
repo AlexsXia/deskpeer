@@ -833,3 +833,175 @@ func TestReplacedTargetRejectsStaleSessionICE(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
+	env := newTestEnv(t)
+
+	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct horse battery staple",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", status, body)
+	}
+	var loginResp struct {
+		AccessToken string `json:"access_token"`
+		Preferences struct {
+			ThemePreset string `json:"theme_preset"`
+		} `json:"preferences"`
+	}
+	if err := json.Unmarshal(body, &loginResp); err != nil {
+		t.Fatal(err)
+	}
+	if loginResp.AccessToken == "" || loginResp.Preferences.ThemePreset != "12t" {
+		t.Fatalf("unexpected login response: %s", string(body))
+	}
+	tok := loginResp.AccessToken
+
+	status, devBody := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "Pixel-9", Platform: "android", Role: "controller",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create controller status = %d body=%s", status, devBody)
+	}
+	var ctrl deviceJSON
+	if err := json.Unmarshal(devBody, &ctrl); err != nil {
+		t.Fatal(err)
+	}
+
+	status, tgtBody := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "Office-WS", Platform: "windows", PublicKey: "pub-key-1", Role: "target",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create target status = %d body=%s", status, tgtBody)
+	}
+	var tgt deviceJSON
+	if err := json.Unmarshal(tgtBody, &tgt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default preferences check
+	status, prefBody := env.request(http.MethodGet, "/api/v1/account/preferences", tok, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get prefs status = %d body=%s", status, prefBody)
+	}
+	var prefOut struct {
+		Preferences      store.AccountPreferences `json:"preferences"`
+		AvailablePresets []map[string]any         `json:"available_presets"`
+	}
+	if err := json.Unmarshal(prefBody, &prefOut); err != nil {
+		t.Fatal(err)
+	}
+	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) != 1 {
+		t.Fatalf("unexpected default preferences: %+v", prefOut)
+	}
+
+	// Connect mobile controller via WS and verify live preferences.update push
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(env.http.URL, "http") + "/ws"
+	connMobile, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + tok}},
+		Subprotocols: []string{"deskpeer.v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connMobile.Close(websocket.StatusNormalClosure, "")
+	writeEnvelope(t, connMobile, protocol.TypeClientHello, "", ctrl.ID, "", protocol.ClientHelloPayload{
+		Platform: "android", DeviceName: "Pixel-9",
+	})
+
+	// Update preferences via PUT
+	nextColor := "light"
+	nextCodec := "vp9"
+	nextCap := 36
+	autoLock := true
+	status, putBody := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{
+		ColorMode:            &nextColor,
+		DefaultCodec:         &nextCodec,
+		BitrateCapMbps:       &nextCap,
+		AutoLockOnDisconnect: &autoLock,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("put prefs status = %d body=%s", status, putBody)
+	}
+
+	gotPush := false
+	for !gotPush {
+		mt, data, err := connMobile.Read(ctx)
+		if err != nil {
+			t.Fatalf("read ws push: %v", err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var msg protocol.Envelope
+		if err := json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.Type == protocol.TypePreferencesUpdate {
+			var p protocol.PreferencesUpdatePayload
+			if err := msg.DecodePayload(&p); err != nil {
+				t.Fatal(err)
+			}
+			if p.ThemePreset != "12t" || p.ColorMode != "light" || p.DefaultCodec != "vp9" || p.BitrateCapMbps != 36 || !p.AutoLockOnDisconnect {
+				t.Fatalf("unexpected pushed prefs payload: %+v", p)
+			}
+			gotPush = true
+		}
+	}
+
+	// Reject unknown theme preset with HTTP 400
+	badPreset := "unknown-preset"
+	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &badPreset}); st != http.StatusBadRequest {
+		t.Fatalf("unknown preset status = %d, want 400", st)
+	}
+
+	// PATCH device metadata
+	grp := "深圳机房"
+	fav := true
+	pol := "pin"
+	mac := "AA:BB:CC:DD:EE:FF"
+	ip := "10.0.0.12"
+	status, patchBody := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{
+		GroupName: &grp, Favorite: &fav, AuthPolicy: &pol, MACAddress: &mac, LastIP: &ip,
+	})
+	if status != http.StatusOK {
+		t.Fatalf("patch device status = %d body=%s", status, patchBody)
+	}
+	var patched deviceJSON
+	if err := json.Unmarshal(patchBody, &patched); err != nil {
+		t.Fatal(err)
+	}
+	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip {
+		t.Fatalf("patched device = %+v", patched)
+	}
+
+	// QR mobile approval flow
+	status, qrStartBody := env.request(http.MethodPost, "/api/v1/auth/qr/start", "", map[string]string{})
+	if status != http.StatusCreated {
+		t.Fatalf("qr start status = %d body=%s", status, qrStartBody)
+	}
+	var qrStart struct {
+		QRID   string `json:"qr_id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(qrStartBody, &qrStart); err != nil || qrStart.QRID == "" || qrStart.Status != "pending" {
+		t.Fatalf("unexpected qr start: %s err=%v", string(qrStartBody), err)
+	}
+
+	if st, body := env.request(http.MethodPost, "/api/v1/auth/qr/"+qrStart.QRID+"/approve", tok, map[string]string{}); st != http.StatusOK {
+		t.Fatalf("qr approve status = %d body=%s", st, body)
+	}
+	status, pollBody := env.request(http.MethodGet, "/api/v1/auth/qr/"+qrStart.QRID, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("qr poll status = %d body=%s", status, pollBody)
+	}
+	var pollResp struct {
+		Status      string `json:"status"`
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(pollBody, &pollResp); err != nil || pollResp.Status != "approved" || pollResp.AccessToken == "" {
+		t.Fatalf("unexpected qr poll response: %s err=%v", string(pollBody), err)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func TestSaveLoad(t *testing.T) {
@@ -40,5 +42,37 @@ func TestSaveLoad(t *testing.T) {
 func TestLoadMissing(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Load missing error = %v", err)
+	}
+}
+
+func TestSharePolicyAndRotateTrigger(t *testing.T) {
+	dir := t.TempDir()
+	polPath := filepath.Join(dir, "guest-share-policy.json")
+	rotPath := filepath.Join(dir, "guest-code-rotate.req")
+
+	pol := SharePolicy{
+		AutoRotateMinutes:  5,
+		LockOnJoin:         true,
+		SingleUse:          true,
+		DefaultPermissions: protocol.Permissions{Mouse: false, Keyboard: false, Files: true},
+	}
+	if err := SavePolicy(polPath, pol); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadPolicy(polPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.LockOnJoin || !got.SingleUse || !got.DefaultPermissions.Screen || !got.DefaultPermissions.Files {
+		t.Fatalf("unexpected policy: %+v", got)
+	}
+	if err := RequestRotate(rotPath); err != nil {
+		t.Fatal(err)
+	}
+	if !ConsumeRotateRequest(rotPath) {
+		t.Fatal("expected first ConsumeRotateRequest = true")
+	}
+	if ConsumeRotateRequest(rotPath) {
+		t.Fatal("expected second ConsumeRotateRequest = false")
 	}
 }

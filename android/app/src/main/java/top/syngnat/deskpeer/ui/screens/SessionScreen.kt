@@ -127,6 +127,7 @@ fun SessionScreen(
     onExit: () -> Unit,
 ) {
     val chromeState by viewModel.sessionChromeState.collectAsStateWithLifecycle()
+    val appUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val state = chromeState ?: return
 
     val context = LocalContext.current
@@ -211,6 +212,8 @@ fun SessionScreen(
                 trackpad = trackpad,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
+                sensitivity = appUiState.trackpadSensitivity,
+                hapticEnabled = appUiState.hapticFeedback,
                 zoomScale = zoomScale,
                 panOffset = panOffset,
                 onTransformChange = { nextScale, nextPan ->
@@ -236,7 +239,7 @@ fun SessionScreen(
                     val cy = stageSize.height / 2f
                     val screenX = cx + panOffset.x + (unzoomedX - cx) * zoomScale
                     val screenY = cy + panOffset.y + (unzoomedY - cy) * zoomScale
-                    val dotRadiusPx = with(LocalDensity.current) { 6.dp.toPx() }
+                    val dotRadiusPx = with(LocalDensity.current) { 8.dp.toPx() }
                     Box(
                         modifier = Modifier
                             .offset {
@@ -245,10 +248,10 @@ fun SessionScreen(
                                     (screenY - dotRadiusPx).roundToInt(),
                                 )
                             }
-                            .size(12.dp)
+                            .size(16.dp)
                             .clip(CircleShape)
-                            .background(StageAccent.copy(alpha = 0.85f))
-                            .border(1.5.dp, Color.White, CircleShape),
+                            .background(StageAccent.copy(alpha = 0.28f))
+                            .border(2.dp, StageAccent, CircleShape),
                     )
                 }
             }
@@ -349,19 +352,37 @@ fun SessionScreen(
                 exit = fadeOut() + slideOutVertically { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                SessionToolRail(
-                    state = state,
-                    trackpad = trackpad,
-                    onToggleTrackpad = { trackpad = !trackpad },
-                    onLeftClick = { engine?.clickLast("left") },
-                    onRightClick = { engine?.clickLast("right") },
-                    onScrollUp = { engine?.wheel(120) },
-                    onScrollDown = { engine?.wheel(-120) },
-                    onKeyboard = { showKeyboard = true },
-                    onMonitor = { showMonitors = true },
-                    onQuality = { showQuality = true },
-                    onDisconnect = onExit,
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (engine != null && state.permissions.keyboard) {
+                        Row(
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp, vertical = 2.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            ShortcutKeyPill("Esc") { engine.sendSpecialKey("Escape") }
+                            ShortcutKeyPill("Tab") { engine.sendSpecialKey("Tab") }
+                            ShortcutKeyPill("Ctrl+C") { engine.sendShortcut(listOf("ctrl"), "c") }
+                            ShortcutKeyPill("Ctrl+V") { engine.sendShortcut(listOf("ctrl"), "v") }
+                            ShortcutKeyPill("Alt+Tab") { engine.sendShortcut(listOf("alt"), "Tab") }
+                            ShortcutKeyPill("Win") { engine.sendSpecialKey("MetaLeft") }
+                            ShortcutKeyPill("Ctrl+Alt+Del") { engine.sendShortcut(listOf("ctrl", "alt"), "Delete") }
+                        }
+                    }
+                    SessionToolRail(
+                        state = state,
+                        trackpad = trackpad,
+                        onToggleTrackpad = { trackpad = !trackpad },
+                        onLeftClick = { engine?.clickLast("left") },
+                        onRightClick = { engine?.clickLast("right") },
+                        onScrollUp = { engine?.wheel(120) },
+                        onScrollDown = { engine?.wheel(-120) },
+                        onKeyboard = { showKeyboard = true },
+                        onMonitor = { showMonitors = true },
+                        onQuality = { showQuality = true },
+                        onDisconnect = onExit,
+                    )
+                }
             }
 
             if (waitingForVideo) {
@@ -609,6 +630,20 @@ private fun SessionToolRail(
         HudTool(Icons.Outlined.Monitor, stringResource(R.string.session_tool_monitor), enabled = state.monitors.size > 1, onClick = onMonitor)
         HudTool(Icons.Outlined.Tune, stringResource(R.string.session_tool_quality), onClick = onQuality)
         HudTool(Icons.Outlined.Close, stringResource(R.string.session_tool_disconnect), danger = true, onClick = onDisconnect)
+    }
+}
+
+@Composable
+private fun ShortcutKeyPill(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(StageSurface.copy(alpha = 0.94f))
+            .border(1.dp, StageBorder, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = StageText, style = MaterialTheme.typography.labelMedium)
     }
 }
 

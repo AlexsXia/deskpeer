@@ -254,4 +254,35 @@
     <string name="update_error_unknown">更新失败。</string>
     <string name="update_progress_format">%1$d%%</string>
     <string name="update_progress_accessibility">更新下载进度</string>
+
+    <string name="notice_preferences_synced">主题与布局偏好已与账号实时同步</string>
+    <string name="notice_qr_approved">已批准桌面端扫码登录</string>
+    <string name="filter_all">全部</string>
+    <string name="filter_online">在线</string>
+    <string name="filter_favorites">常用</string>
+    <string name="search_devices_hint">搜索设备名、分组或 ID…</string>
+    <string name="signal_rtt_format">%1$s · %2$d 毫秒</string>
+    <string name="signal_offline">信令未连接</string>
+    <string name="recent_codes_title">最近拨号记录</string>
+    <string name="perm_mode_full">完整控制</string>
+    <string name="perm_mode_view">仅观看</string>
+    <string name="perm_mode_files">仅文件传输</string>
+    <string name="keypad_clear">清空</string>
+    <string name="settings_theme_sync_title">主题与布局预设（跟随账号同步）</string>
+    <string name="settings_theme_sync_hint">在桌面端或此处切换并保存后，同账号各端自动同步生效。</string>
+    <string name="settings_preset_12t">12T 光学跳线台（当前默认）</string>
+    <string name="settings_color_dark">暗色 Obsidian</string>
+    <string name="settings_color_light">浅色 Pearl</string>
+    <string name="settings_color_system">跟随系统</string>
+    <string name="settings_qr_approve_title">桌面端扫码授权登录</string>
+    <string name="settings_qr_approve_body">输入或粘贴桌面端登录页生成的二维码链接或授权 ID，即可一键授权登录。</string>
+    <string name="settings_qr_approve_hint">deskpeer://qr-approve?id=…</string>
+    <string name="settings_qr_approve_cta">批准桌面端登录</string>
+    <string name="settings_touch_title">触控板与安全策略</string>
+    <string name="settings_trackpad_sensitivity">触控板灵敏度（%1$.1fx）</string>
+    <string name="settings_haptic_feedback">触感振动反馈</string>
+    <string name="settings_haptic_feedback_hint">拨号键盘与右键/缩放交互时提供轻柔震动反馈。</string>
+    <string name="settings_biometric_lock">切回应用时生物认证解锁</string>
+    <string name="settings_biometric_lock_hint">需要设备锁屏验证后才显示已保存的可信设备列表。</string>
+    <string name="settings_ping_test">测速</string>
 </resources>

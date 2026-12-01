@@ -1,0 +1,157 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/client"
+)
+
+const maxRecentDialCodes = 12
+
+// RecentDialEntry records a recently dialed 9-digit guest share code.
+type RecentDialEntry struct {
+	Code           string `json:"code"`
+	TargetName     string `json:"target_name,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	LastUsedUnix   int64  `json:"last_used_unix"`
+}
+
+// DefaultDataChannels stores pre-connection DataChannel toggles for outbound sessions.
+type DefaultDataChannels struct {
+	Clipboard    bool `json:"clipboard"`
+	FileTransfer bool `json:"file_transfer"`
+	Audio        bool `json:"audio"`
+	Input        bool `json:"input"`
+}
+
+// LocalUIPrefs persists non-secret client preferences alongside the cached account preset.
+type LocalUIPrefs struct {
+	ServerURL            string                    `json:"server_url"`
+	Language             string                    `json:"language"`
+	AccountPrefs         client.AccountPreferences `json:"account_prefs"`
+	RecentDialCodes      []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
+	ReleaseChannel       string                    `json:"release_channel"`
+	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
+	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
+}
+
+func defaultLocalUIPrefs() LocalUIPrefs {
+	return LocalUIPrefs{
+		ServerURL:      defaultServerURL,
+		Language:       "zh-Hans",
+		AccountPrefs:   client.DefaultAccountPreferences(),
+		ReleaseChannel: "stable",
+		DefaultChannels: DefaultDataChannels{
+			Clipboard:    true,
+			FileTransfer: true,
+			Audio:        true,
+			Input:        true,
+		},
+	}
+}
+
+func localPrefsPath() string {
+	if custom := strings.TrimSpace(os.Getenv("DESKPEER_UI_PREFS_PATH")); custom != "" {
+		return custom
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "DeskPeer", "ui-prefs.json")
+}
+
+func loadLocalPrefs() LocalUIPrefs {
+	return loadLocalPrefsFromPath(localPrefsPath())
+}
+
+func loadLocalPrefsFromPath(path string) LocalUIPrefs {
+	def := defaultLocalUIPrefs()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return def
+	}
+	var loaded LocalUIPrefs
+	if err := json.Unmarshal(data, &loaded); err != nil {
+		return def
+	}
+	return normalizeLocalPrefs(loaded)
+}
+
+func saveLocalPrefs(prefs LocalUIPrefs) error {
+	return saveLocalPrefsToPath(localPrefsPath(), prefs)
+}
+
+func saveLocalPrefsToPath(path string, prefs LocalUIPrefs) error {
+	prefs = normalizeLocalPrefs(prefs)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
+func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
+	if strings.TrimSpace(p.ServerURL) == "" {
+		p.ServerURL = defaultServerURL
+	}
+	if strings.TrimSpace(p.Language) == "" {
+		p.Language = "zh-Hans"
+	}
+	p.AccountPrefs.ThemePreset = ResolveThemePreset(p.AccountPrefs.ThemePreset).ID
+	if strings.TrimSpace(p.AccountPrefs.ColorMode) == "" {
+		p.AccountPrefs.ColorMode = "dark"
+	}
+	if strings.TrimSpace(p.AccountPrefs.DefaultCodec) == "" {
+		p.AccountPrefs.DefaultCodec = "auto"
+	}
+	if p.AccountPrefs.BitrateCapMbps < 4 || p.AccountPrefs.BitrateCapMbps > 50 {
+		if p.AccountPrefs.BitrateCapMbps == 0 {
+			p.AccountPrefs.BitrateCapMbps = 24
+		} else if p.AccountPrefs.BitrateCapMbps < 4 {
+			p.AccountPrefs.BitrateCapMbps = 4
+		} else {
+			p.AccountPrefs.BitrateCapMbps = 50
+		}
+	}
+	if strings.ToLower(strings.TrimSpace(p.ReleaseChannel)) != "canary" {
+		p.ReleaseChannel = "stable"
+	} else {
+		p.ReleaseChannel = "canary"
+	}
+	if len(p.RecentDialCodes) > maxRecentDialCodes {
+		p.RecentDialCodes = p.RecentDialCodes[:maxRecentDialCodes]
+	}
+	return p
+}
+
+func recordRecentDial(list []RecentDialEntry, code, targetName, permMode string) []RecentDialEntry {
+	digits := guestCodeDigits(code)
+	if len(digits) != 9 {
+		return list
+	}
+	out := make([]RecentDialEntry, 0, maxRecentDialCodes)
+	out = append(out, RecentDialEntry{
+		Code:           digits,
+		TargetName:     strings.TrimSpace(targetName),
+		PermissionMode: strings.TrimSpace(permMode),
+		LastUsedUnix:   time.Now().Unix(),
+	})
+	for _, entry := range list {
+		if entry.Code == digits {
+			continue
+		}
+		out = append(out, entry)
+		if len(out) >= maxRecentDialCodes {
+			break
+		}
+	}
+	return out
+}

@@ -16,8 +16,9 @@ const PromptTimeout = 30 * time.Second
 var ErrDialogUnavailable = errors.New("local approval dialog is unavailable")
 
 type Decision struct {
-	Allowed     bool
-	Permissions protocol.Permissions
+	Allowed         bool
+	Permissions     protocol.Permissions
+	TrustController bool
 }
 
 func (d Decision) Normalized() Decision {
@@ -30,10 +31,15 @@ func (d Decision) Normalized() Decision {
 }
 
 type Request struct {
-	SessionID    string
-	ControllerID string
-	TargetID     string
-	Permissions  protocol.Permissions
+	SessionID             string
+	ControllerID          string
+	ControllerName        string
+	ControllerOS          string
+	ControllerEmail       string
+	ControllerFingerprint string
+	TransportHint         string
+	TargetID              string
+	Permissions           protocol.Permissions
 }
 
 func (r Request) NormalizedPermissions() protocol.Permissions {

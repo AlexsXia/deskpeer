@@ -1,8 +1,10 @@
 package top.syngnat.deskpeer.ui.screens
 
 import android.text.format.Formatter
-
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,19 +15,24 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,15 +44,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.update.UpdateError
 import top.syngnat.deskpeer.core.update.UpdateUiState
-import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PaperBackground
@@ -55,15 +63,10 @@ import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
-import top.syngnat.deskpeer.ui.theme.Clay
-import top.syngnat.deskpeer.ui.theme.Ink
-import top.syngnat.deskpeer.ui.theme.InkMuted
-import top.syngnat.deskpeer.ui.theme.InkSecondary
-import top.syngnat.deskpeer.ui.theme.Moss
-import top.syngnat.deskpeer.ui.theme.MossSoft
-import top.syngnat.deskpeer.ui.theme.PaperSunken
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.roundToInt
 
+// SettingsScreen implements A05: 12T Account Theme Preset Sync, Desktop QR Login Approver, Touch/Security & Updater.
 @Composable
 fun SettingsScreen(
     uiState: AppUiState,
@@ -71,6 +74,10 @@ fun SettingsScreen(
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
     onSetForceSoftwareDecode: (Boolean) -> Unit,
+    onUpdatePreferences: (AccountPreferences) -> Unit = {},
+    onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onPingServer: () -> Unit = {},
     onSignOut: () -> Unit,
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
@@ -78,109 +85,227 @@ fun SettingsScreen(
     onInstallUpdate: () -> Unit = {},
     onOpenUpdateInstallSettings: () -> Unit = {},
 ) {
+    val p = LocalDeskPeerPalette.current
     var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(uiState.serverUrl) }
+    var qrInput by rememberSaveable { mutableStateOf("") }
+    val prefs = uiState.accountPreferences
 
     PaperBackground {
         Column(
-            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).imePadding(),
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).imePadding(),
         ) {
             Spacer(Modifier.height(8.dp))
             TopBackBar(stringResource(R.string.settings_title), onBack)
-            Text(stringResource(R.string.settings_subtitle), color = InkSecondary, style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(22.dp))
+            Text(stringResource(R.string.settings_subtitle), color = p.textSecondary, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(18.dp))
 
+            // 1. Account Identity Card
             SectionLabel(stringResource(R.string.settings_account), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 18.dp) {
+            PaperPanel(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(MossSoft),
+                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Outlined.Person, contentDescription = null, tint = Moss, modifier = Modifier.size(23.dp))
+                        Icon(Icons.Outlined.Person, contentDescription = null, tint = p.accent, modifier = Modifier.size(22.dp))
                     }
-                    Spacer(Modifier.size(14.dp))
+                    Spacer(Modifier.size(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(uiState.user?.email ?: stringResource(R.string.settings_not_signed_in), color = Ink, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(roleLabel(uiState.user?.role), color = InkMuted, style = MaterialTheme.typography.labelMedium)
+                        Text(uiState.user?.email ?: stringResource(R.string.settings_not_signed_in), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(3.dp))
+                        Text(roleLabel(uiState.user?.role), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                     }
                     StatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
-                        color = if (uiState.loggedIn) Moss else InkMuted,
+                        color = if (uiState.loggedIn) p.success else p.textMuted,
                     )
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
-            SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 18.dp) {
+            // 2. Account Theme & Layout Preset Sync Card
+            Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.settings_theme_sync_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            PaperPanel(padding = 16.dp, highlighted = true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Palette, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.size(9.dp))
-                    Text(stringResource(R.string.settings_server_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_preset_12t), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
-                DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
-                Spacer(Modifier.height(14.dp))
-                PrimaryActionButton(
-                    text = stringResource(R.string.action_save),
-                    onClick = { onSaveServer(server) },
-                    enabled = !uiState.busy && server.trim().trimEnd('/') != uiState.serverUrl,
-                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeOptionChip(stringResource(R.string.settings_color_dark), prefs.colorMode == "dark", Modifier.weight(1f)) {
+                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "dark"))
+                    }
+                    ThemeOptionChip(stringResource(R.string.settings_color_light), prefs.colorMode == "light", Modifier.weight(1f)) {
+                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "light"))
+                    }
+                    ThemeOptionChip(stringResource(R.string.settings_color_system), prefs.colorMode == "system", Modifier.weight(1f)) {
+                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "system"))
+                    }
+                }
             }
 
-            Spacer(Modifier.height(22.dp))
-            SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 18.dp) {
+            // 3. Desktop QR Login Approver (when signed in)
+            if (uiState.loggedIn) {
+                Spacer(Modifier.height(18.dp))
+                SectionLabel(stringResource(R.string.settings_qr_approve_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                PaperPanel(padding = 16.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.size(9.dp))
+                        Text(stringResource(R.string.settings_qr_approve_body), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    DeskPeerTextField(
+                        value = qrInput,
+                        onValueChange = { qrInput = it },
+                        label = stringResource(R.string.settings_qr_approve_hint),
+                        enabled = !uiState.busy,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryActionButton(
+                        text = stringResource(R.string.settings_qr_approve_cta),
+                        enabled = !uiState.busy && qrInput.isNotBlank(),
+                        onClick = {
+                            onApproveQrLogin(qrInput) { ok -> if (ok) qrInput = "" }
+                        },
+                    )
+                }
+            }
+
+            // 4. Touch Sensitivity, Haptics & Biometric Security
+            Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.settings_touch_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            PaperPanel(padding = 16.dp) {
+                Text(
+                    stringResource(R.string.settings_trackpad_sensitivity, uiState.trackpadSensitivity),
+                    color = p.textPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Slider(
+                    value = uiState.trackpadSensitivity,
+                    onValueChange = { next ->
+                        onUpdateTouchSettings(next, uiState.hapticFeedback, uiState.biometricLock)
+                    },
+                    valueRange = 0.5f..2.5f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = p.accent,
+                        activeTrackColor = p.accent,
+                        inactiveTrackColor = p.border,
+                    ),
+                )
+                Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_use_turn), color = Ink, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.settings_haptic_feedback), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.settings_haptic_feedback_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(
+                        checked = uiState.hapticFeedback,
+                        onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, it, uiState.biometricLock) },
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_biometric_lock), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.settings_biometric_lock_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(
+                        checked = uiState.biometricLock,
+                        onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, uiState.hapticFeedback, it) },
+                    )
+                }
+            }
+
+            // 5. Signaling Server & Latency Ping
+            Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            PaperPanel(padding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.size(9.dp))
+                    Text(stringResource(R.string.settings_server_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    uiState.signalRttMs?.let { rtt ->
+                        StatusPill(text = "${rtt}ms", color = p.success)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryActionButton(
+                        text = stringResource(R.string.settings_ping_test),
+                        onClick = onPingServer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PrimaryActionButton(
+                        text = stringResource(R.string.action_save),
+                        onClick = { onSaveServer(server) },
+                        enabled = !uiState.busy && server.trim().trimEnd('/') != uiState.serverUrl,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // 6. Media & P2P/TURN Transport Policy
+            Spacer(Modifier.height(18.dp))
+            SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            PaperPanel(padding = 16.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_use_turn), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_use_turn_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.settings_use_turn_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_software_decode), color = Ink, style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.settings_software_decode), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_software_decode_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.settings_software_decode_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceSoftwareDecode, onCheckedChange = onSetForceSoftwareDecode)
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            // 7. About & Updater
+            Spacer(Modifier.height(18.dp))
             SectionLabel(stringResource(R.string.settings_about), Modifier.padding(start = 4.dp, bottom = 8.dp))
-            PaperPanel(padding = 18.dp) {
+            PaperPanel(padding = 16.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    DeskPeerMark(46.dp)
-                    Spacer(Modifier.size(14.dp))
+                    DeskPeerMark(44.dp)
+                    Spacer(Modifier.size(12.dp))
                     Column {
                         Text(
                             stringResource(R.string.settings_version, BuildConfig.ANDROID_VERSION_NAME + if (BuildConfig.IS_DEV) " · dev" else ""),
-                            color = Ink,
+                            color = p.textPrimary,
                             style = MaterialTheme.typography.titleMedium,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_build), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(3.dp))
+                        Text(stringResource(R.string.settings_build), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Row(
-                    Modifier.fillMaxWidth().background(PaperSunken, RoundedCornerShape(14.dp)).padding(13.dp),
+                    Modifier.fillMaxWidth().background(p.surfaceAlt, RoundedCornerShape(14.dp)).padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = Moss, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.size(9.dp))
-                    Text(stringResource(R.string.security_note), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.security_note), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
                 }
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(18.dp))
             UpdateCard(
                 state = updateState,
                 onCheck = onCheckUpdate,
@@ -190,11 +315,31 @@ fun SettingsScreen(
             )
 
             if (uiState.loggedIn) {
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(18.dp))
                 SecondaryActionButton(stringResource(R.string.action_sign_out), onSignOut, icon = Icons.Outlined.Logout)
             }
             Spacer(Modifier.height(38.dp))
         }
+    }
+}
+
+@Composable
+private fun ThemeOptionChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (selected) p.accent else p.surface)
+            .border(1.dp, if (selected) p.accent else p.border, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) p.accentText else p.textSecondary,
+            style = MaterialTheme.typography.labelMedium,
+        )
     }
 }
 
@@ -214,25 +359,26 @@ private fun UpdateCard(
     onInstall: () -> Unit,
     onOpenInstallSettings: () -> Unit,
 ) {
-    PaperPanel(padding = 18.dp) {
+    val p = LocalDeskPeerPalette.current
+    PaperPanel(padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(MossSoft),
+                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Download, contentDescription = null, tint = Moss, modifier = Modifier.size(23.dp))
+                Icon(Icons.Outlined.Download, contentDescription = null, tint = p.accent, modifier = Modifier.size(22.dp))
             }
-            Spacer(Modifier.size(14.dp))
+            Spacer(Modifier.size(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.update_title), color = Ink, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.update_current_version, state.currentVersion), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.update_title), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(3.dp))
+                Text(stringResource(R.string.update_current_version, state.currentVersion), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
             }
             if (state.checking) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Moss, strokeWidth = 2.dp)
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = p.accent, strokeWidth = 2.dp)
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         val status = when {
             state.error != null -> updateErrorText(state.error)
             state.installing -> stringResource(R.string.update_installing)
@@ -244,14 +390,14 @@ private fun UpdateCard(
         }
         Text(
             status,
-            color = if (state.error != null) Clay else InkSecondary,
+            color = if (state.error != null) p.danger else p.textSecondary,
             style = MaterialTheme.typography.bodyMedium,
         )
         if (state.available != null && !state.downloading && !state.downloaded) {
             Spacer(Modifier.height(5.dp))
             Text(
                 Formatter.formatShortFileSize(LocalContext.current, state.available.size),
-                color = InkMuted,
+                color = p.textMuted,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
@@ -262,19 +408,19 @@ private fun UpdateCard(
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp).semantics { contentDescription = progressLabel },
-                color = Moss,
-                trackColor = PaperSunken,
+                color = p.accent,
+                trackColor = p.surfaceAlt,
             )
             Spacer(Modifier.height(5.dp))
             Text(
                 stringResource(R.string.update_progress_format, (progress * 100).roundToInt()),
-                color = InkMuted,
+                color = p.textMuted,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
         if (state.needsInstallPermission) {
             Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.update_permission), color = Clay, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.update_permission), color = p.danger, style = MaterialTheme.typography.bodyMedium)
         }
         Spacer(Modifier.height(14.dp))
         when {

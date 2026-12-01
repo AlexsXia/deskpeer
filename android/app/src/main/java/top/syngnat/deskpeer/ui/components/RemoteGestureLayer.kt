@@ -9,7 +9,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.core.session.NormalizedPoint
 import top.syngnat.deskpeer.core.session.RemoteViewport
@@ -23,13 +25,18 @@ fun RemoteGestureLayer(
     trackpad: Boolean,
     remoteWidth: Int,
     remoteHeight: Int,
+    sensitivity: Float = 1.0f,
+    hapticEnabled: Boolean = true,
     zoomScale: Float = 1f,
     panOffset: Offset = Offset.Zero,
     onTransformChange: (Float, Offset) -> Unit = { _, _ -> },
     onCursorChange: (Float, Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     val currentTrackpad by rememberUpdatedState(trackpad)
+    val currentSensitivity by rememberUpdatedState(sensitivity.coerceIn(0.5f, 2.5f))
+    val currentHaptic by rememberUpdatedState(hapticEnabled)
     val currentRemoteWidth by rememberUpdatedState(remoteWidth)
     val currentRemoteHeight by rememberUpdatedState(remoteHeight)
     val currentZoomScale by rememberUpdatedState(zoomScale)
@@ -98,6 +105,7 @@ fun RemoteGestureLayer(
                         }
                         if (event == null) {
                             longPressTriggered = true
+                            if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y, "right")
                                 currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
@@ -216,8 +224,8 @@ fun RemoteGestureLayer(
                                     trackpadDragging = true
                                 }
                                 engine.movePointerRelative(
-                                    dx = delta.x,
-                                    dy = delta.y,
+                                    dx = delta.x * currentSensitivity,
+                                    dy = delta.y * currentSensitivity,
                                     viewWidth = size.width.toFloat(),
                                     viewHeight = size.height.toFloat(),
                                 )

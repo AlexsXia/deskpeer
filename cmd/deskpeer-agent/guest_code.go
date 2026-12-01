@@ -9,10 +9,14 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 )
 
-const guestCodeRefreshInterval = 8 * time.Minute
+const (
+	guestCodeRefreshInterval = 8 * time.Minute
+	guestCodePollInterval    = 1 * time.Second
+)
 
 func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create func(context.Context) (client.GuestCode, error), triggers ...<-chan struct{}) {
-	refresh := func() {
+	var auditLog []guestcode.AuditEvent
+	refresh := func(reason string) {
 		codeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		result, err := create(codeCtx)
 		cancel()
@@ -36,7 +40,13 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 			TargetName:     deviceName(),
 			TargetPlatform: runtime.GOOS,
 			UpdatedAt:      time.Now().UTC().Unix(),
+			AuditEvents:    append([]guestcode.AuditEvent(nil), auditLog...),
 		}
+		if reason == "" {
+			reason = "轮转 9 位临时访客码"
+		}
+		guestcode.AppendAuditEvent(&state, "rotate", reason)
+		auditLog = state.AuditEvents
 		if err := guestcode.Save(guestcode.Path(), state); err != nil {
 			a.log.Warn("save guest code", "err", err)
 		}
@@ -45,17 +55,24 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 	if len(triggers) > 0 {
 		trigger = triggers[0]
 	}
-	refresh()
+	refresh("初始化 9 位访客共享码")
 	ticker := time.NewTicker(guestCodeRefreshInterval)
 	defer ticker.Stop()
+	poll := time.NewTicker(guestCodePollInterval)
+	defer poll.Stop()
+	rotatePath := guestcode.RotateRequestPath()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-trigger:
-			refresh()
+			refresh("信令重连刷新访客码")
 		case <-ticker.C:
-			refresh()
+			refresh("8 分钟自动轮转")
+		case <-poll.C:
+			if guestcode.ConsumeRotateRequest(rotatePath) {
+				refresh("手动立即轮转新码")
+			}
 		}
 	}
 }

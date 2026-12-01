@@ -688,6 +688,10 @@ func passwordInputField(c *ui.Context, p palette, value *string, opts passwordIn
 }
 
 func craftedSearchField(c *ui.Context, p palette, query *string, label, placeholder string) ui.Element {
+	return craftedSearchFieldFocus(c, p, query, label, placeholder, false)
+}
+
+func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, placeholder string, autoFocus bool) ui.Element {
 	box := ui.Row(c).
 		WidthPercent(100).
 		Height(34).
@@ -712,13 +716,16 @@ func craftedSearchField(c *ui.Context, p palette, query *string, label, placehol
 		}
 		ui.Icon(c, searchSVG).Size(15, 15).TextColor(iconColor)
 
-		ui.TextInputBase(c, query).
+		in := ui.TextInputBase(c, query).
 			Label(tr(label)).
 			Placeholder(tr(placeholder)).
 			Grow(1).
 			HeightPercent(100).
 			FocusRing(false).
 			PlaceholderColor(p.TextMuted)
+		if autoFocus {
+			in.AutoFocus()
+		}
 
 		if *query != "" {
 			clearBtn := ui.ButtonBase(c).
@@ -761,6 +768,133 @@ func errorBanner(c *ui.Context, p palette, title, message string) {
 					tText(c, title).FontSize(12).FontWeight(600).TextColor(p.Danger)
 				}
 				tText(c, message).FontSize(11.5).LineHeight(1.4).TextColor(p.Danger)
+			})
+		})
+}
+
+func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled bool, onClick func()) ui.Element {
+	translated := tr(label)
+	btn := ui.ButtonBase(c).
+		Label(translated).
+		Height(34).
+		PaddingX(14).
+		Radius(8).
+		Gap(6).
+		Center().
+		Disabled(disabled).
+		Background(p.DangerSoft).
+		Border(1, p.DangerBorder)
+	if !disabled && btn.Pressed() && !c.Preferences().ReduceMotion {
+		btn.Scale(0.985, 0.985)
+	}
+	btn.Children(func() {
+		if icon != nil {
+			ui.Icon(c, icon).Size(14, 14).TextColor(p.Danger)
+		}
+		ui.Text(c, translated).FontSize(12).FontWeight(600).TextColor(p.Danger)
+	})
+	if btn.Clicked() && !disabled && onClick != nil {
+		onClick()
+	}
+	return btn
+}
+
+func filterChip(c *ui.Context, p palette, label string, active bool, onClick func()) ui.Element {
+	translated := tr(label)
+	bg := p.FlatButtonBG
+	border := p.Border
+	fg := p.TextMuted
+	if active {
+		bg = p.AccentSoft
+		border = p.AccentSoftBorder
+		fg = p.AccentOnSurface
+	}
+	btn := ui.ButtonBase(c).Label(translated).Height(25).Padding(0, 10).Radius(999).AlignItems(ui.Center).Background(bg).Border(1, border).Shrink(0)
+	if btn.Hovered() && !active {
+		btn.Background(p.FlatButtonHoverBG)
+	}
+	btn.Children(func() {
+		ui.Text(c, translated).FontSize(11).FontWeight(600).TextColor(fg)
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+	return btn
+}
+
+func compactToggleRow(c *ui.Context, p palette, title, subtitle string, on *bool, onToggle func(bool)) {
+	btn := ui.ButtonBase(c).
+		Label(tr(title)).
+		WidthPercent(100).
+		Padding(9, 11).
+		Radius(9).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border)
+	if *on {
+		btn.Border(1, p.AccentSoftBorder)
+	}
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				tText(c, title).FontSize(12).FontWeight(600).TextColor(p.Text)
+				if subtitle != "" {
+					tText(c, subtitle).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+				}
+			})
+			pillBG := p.FlatTrackBG
+			pillBorder := p.Border
+			dotAlign := ui.Start
+			knob := p.TextMuted
+			if *on {
+				pillBG = p.Accent
+				pillBorder = p.AccentBorder
+				dotAlign = ui.End
+				knob = p.AccentText
+			}
+			ui.Row(c).Width(34).Height(20).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
+				ui.Box(c).Width(14).Height(14).Radius(7).Background(knob)
+			})
+		})
+	})
+	if btn.Clicked() {
+		*on = !*on
+		if onToggle != nil {
+			onToggle(*on)
+		}
+	}
+}
+
+func (a *app) toastOverlay(c *ui.Context, p palette) {
+	if a.toastText == "" {
+		return
+	}
+	bg := p.CardBG
+	border := p.AccentBorder
+	fg := p.AccentOnSurface
+	switch a.toastTone {
+	case badgeSuccess:
+		bg = p.SuccessSoft
+		border = p.SuccessBorder
+		fg = p.Success
+	case badgeDanger:
+		bg = p.DangerSoft
+		border = p.DangerBorder
+		fg = p.Danger
+	}
+	ui.Column(c).
+		Absolute().
+		Bottom(38).
+		Right(20).
+		MaxWidth(360).
+		Background(bg).
+		Border(1, border).
+		Radius(10).
+		Padding(9, 14).
+		Shadow(0, 6, 18, 0, p.CardShadow).
+		Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Width(7).Height(7).Radius(4).Background(fg)
+				ui.Text(c, a.toastText).FontSize(12).FontWeight(600).TextColor(p.Text)
 			})
 		})
 }

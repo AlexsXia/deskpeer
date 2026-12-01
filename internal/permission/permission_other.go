@@ -7,6 +7,8 @@ func Check() Snapshot {
 		ScreenRecording: StatusUnsupported,
 		Accessibility:   StatusUnsupported,
 		Microphone:      StatusUnsupported,
+		InputMonitoring: StatusUnsupported,
+		FullDiskAccess:  StatusUnsupported,
 	}
 }
 

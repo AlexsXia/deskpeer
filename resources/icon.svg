@@ -1,51 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
   <defs>
-    <linearGradient id="bg" x1="120" y1="40" x2="900" y2="980" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FCF9F3"/>
-      <stop offset="55%" stop-color="#F4F0E7"/>
-      <stop offset="100%" stop-color="#E9E2D4"/>
+    <radialGradient id="dpAppChassisBg" cx="44%" cy="30%" r="76%">
+      <stop offset="0%" stop-color="#1E1726" />
+      <stop offset="58%" stop-color="#141117" />
+      <stop offset="100%" stop-color="#0D0A11" />
+    </radialGradient>
+    <linearGradient id="dpAppChassisRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F0A66D" stop-opacity="0.34" />
+      <stop offset="52%" stop-color="#352B40" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#C06CFF" stop-opacity="0.30" />
     </linearGradient>
-    <linearGradient id="bevel" x1="512" y1="18" x2="512" y2="1006" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.85"/>
-      <stop offset="30%" stop-color="#FFFFFF" stop-opacity="0.15"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    <linearGradient id="dpAppCatBody" x1="36%" y1="12%" x2="70%" y2="92%">
+      <stop offset="0%" stop-color="#2D2338" />
+      <stop offset="100%" stop-color="#1D1625" />
     </linearGradient>
-    <linearGradient id="moss" x1="192" y1="210" x2="832" y2="700" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3E7963"/>
-      <stop offset="100%" stop-color="#285544"/>
+    <linearGradient id="dpAppCatRim" x1="22%" y1="14%" x2="88%" y2="85%">
+      <stop offset="0%" stop-color="#FFE8D3" />
+      <stop offset="52%" stop-color="#F6B885" />
+      <stop offset="100%" stop-color="#E39259" />
     </linearGradient>
-    <linearGradient id="cursor" x1="596" y1="482" x2="818" y2="730" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2D2925"/>
-      <stop offset="100%" stop-color="#1E1B18"/>
+    <linearGradient id="dpAppEarViolet" x1="20%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#D291FF" />
+      <stop offset="100%" stop-color="#8A48F5" />
     </linearGradient>
-    <filter id="sh" x="-15%" y="-15%" width="140%" height="145%">
-      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#25221E" flood-opacity="0.12"/>
-    </filter>
-    <filter id="sh-cur" x="-20%" y="-20%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#25221E" flood-opacity="0.22"/>
-    </filter>
-    <clipPath id="clip-base">
-      <rect x="18" y="18" width="988" height="988" rx="224"/>
-    </clipPath>
+    <linearGradient id="dpAppChestGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE9D4" />
+      <stop offset="100%" stop-color="#F3B47E" />
+    </linearGradient>
+    <linearGradient id="dpAppTailMetal" x1="25%" y1="10%" x2="80%" y2="95%">
+      <stop offset="0%" stop-color="#FFE6CE" />
+      <stop offset="50%" stop-color="#F0A66D" />
+      <stop offset="100%" stop-color="#C97744" />
+    </linearGradient>
+    <linearGradient id="dpAppRightArc" x1="15%" y1="5%" x2="75%" y2="95%">
+      <stop offset="0%" stop-color="#FFEBD7" />
+      <stop offset="65%" stop-color="#F5BA88" />
+      <stop offset="100%" stop-color="#E4965D" />
+    </linearGradient>
   </defs>
 
-  <rect x="18" y="18" width="988" height="988" rx="224" fill="url(#bg)"/>
-  <g clip-path="url(#clip-base)">
-    <rect x="22" y="22" width="980" height="980" rx="220" stroke="url(#bevel)" stroke-width="8"/>
-  </g>
-  <rect x="18" y="18" width="988" height="988" rx="224" stroke="#D6CEBF" stroke-width="6"/>
+  <rect x="18" y="18" width="988" height="988" rx="224" fill="url(#dpAppChassisBg)" stroke="url(#dpAppChassisRim)" stroke-width="4.5" />
+  <rect x="32.0" y="32.0" width="960.0" height="960.0" rx="210" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="2.0" />
 
-  <rect x="66" y="66" width="892" height="892" rx="182" stroke="#D7CEBF" stroke-opacity="0.72" stroke-width="4"/>
-  <rect x="218" y="246" width="588" height="412" rx="54" fill="#FFFDF9" fill-opacity="0.78"/>
-
-  <g filter="url(#sh)">
-    <path d="M 548 680 L 266 680 A 74 74 0 0 1 192 606 L 192 294 A 74 74 0 0 1 266 220 L 758 220 A 74 74 0 0 1 832 294 L 832 460" stroke="url(#moss)" stroke-width="70" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="386" y="768" width="252" height="52" rx="26" fill="#356D59"/>
-  </g>
-
-  <circle cx="304" cy="322" r="24" fill="#B55344"/>
-
-  <g filter="url(#sh-cur)">
-    <path d="M 596 482 L 818 594 L 731 615 L 796 694 L 762 722 L 697 643 L 656 708 Z" fill="url(#cursor)" stroke="url(#cursor)" stroke-width="20" stroke-linejoin="round"/>
+  <g transform="scale(1.000000)">
+    <path d="M 340,824 C 295,824 252,782 227,716 C 202,649 208,572 242,506 C 271,449 294,408 292,374 C 291,353 277,341 256,342 C 245,342 236,346 227,351 C 210,359 193,341 205,324 C 218,307 242,302 266,305 C 304,310 328,339 327,382 C 326,427 298,475 272,530 C 244,590 239,652 260,708 C 279,760 309,795 347,813 L 340,824 Z" fill="url(#dpAppTailMetal)" />
+    <path d="M 702,264 C 782,328 830,425 830,535 C 830,651 774,752 691,813 C 681,820 669,811 674,800 L 681,786 C 751,724 795,634 795,532 C 795,427 756,336 699,270 C 697,267 699,262 702,264 Z" fill="url(#dpAppRightArc)" />
+    <path d="M 340,824 C 316,796 293,738 292,660 C 291,568 334,486 418,430 C 476,391 504,354 519,296 L 568,192 L 589,232 L 610,211 C 622,240 638,259 668,278 C 689,292 706,312 714,332 C 716,339 712,349 701,361 C 686,377 659,392 646,412 C 643,418 647,429 655,445 C 668,472 670,508 656,554 C 642,602 602,658 598,722 C 596,754 598,778 609,792 C 618,803 632,808 638,824 L 340,824 Z" fill="url(#dpAppCatBody)" />
+    <path d="M 567,207 C 574,219 579,231 581,243 C 568,262 545,282 525,298 C 533,266 548,235 567,207 Z" fill="url(#dpAppEarViolet)" />
+    <path d="M 521,405 C 548,448 594,474 662,477 C 665,495 662,513 655,526 C 582,530 532,499 520,455 C 516,439 517,420 521,405 Z" fill="url(#dpAppChestGold)" />
+    <path d="M 340,824 C 316,796 293,738 292,660 C 291,568 334,486 418,430 C 476,391 504,354 519,296 L 568,192 L 589,232 L 610,211 C 622,240 638,259 668,278 C 689,292 706,312 714,332 C 716,339 712,349 701,361 C 686,377 659,392 646,412 C 643,418 647,429 655,445 C 668,472 670,508 656,554 C 642,602 602,658 598,722 C 596,754 598,778 609,792 C 618,803 632,808 638,824" stroke="url(#dpAppCatRim)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
   </g>
 </svg>

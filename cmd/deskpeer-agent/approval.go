@@ -3,23 +3,35 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
 type pendingApproval struct {
-	controllerID string
-	permissions  protocol.Permissions
-	approved     bool
-	expiresAt    time.Time
-	offer        *protocol.Envelope
-	ice          []protocol.Envelope
+	controllerID          string
+	controllerName        string
+	controllerOS          string
+	controllerEmail       string
+	controllerFingerprint string
+	transportHint         string
+	permissions           protocol.Permissions
+	approved              bool
+	expiresAt             time.Time
+	offer                 *protocol.Envelope
+	ice                   []protocol.Envelope
 }
 
 func (a *agent) startAttendedApproval(env protocol.Envelope) error {
+	return a.startAttendedApprovalWithPayload(env, protocol.SessionRequestPayload{})
+}
+
+func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req protocol.SessionRequestPayload) error {
 	if a.prompter == nil {
 		a.sendReject(env, "Local approval is unavailable on this device.")
 		return consent.ErrDialogUnavailable
@@ -57,19 +69,41 @@ func (a *agent) startAttendedApproval(env protocol.Envelope) error {
 		a.sendReject(env, "Another remote approval is already pending.")
 		return errors.New("remote approval is already pending")
 	}
+	fp := ""
+	if strings.TrimSpace(req.ControllerPublicKey) != "" {
+		fp = client.FormatPublicKeyFingerprint(req.ControllerPublicKey)
+	}
+	defaultPerms := protocol.DefaultAttendedPermissions()
+	if policy, err := guestcode.LoadPolicy(guestcode.PolicyPath()); err == nil {
+		defaultPerms = policy.DefaultPermissions
+	}
 	a.approvalBusy = true
 	a.approvalSession = env.SessionID
 	a.approvalCancel = cancel
-	a.pending[env.SessionID] = &pendingApproval{controllerID: env.DeviceID, expiresAt: time.Now().Add(consent.PromptTimeout + 5*time.Second)}
+	a.pending[env.SessionID] = &pendingApproval{
+		controllerID:          env.DeviceID,
+		controllerName:        strings.TrimSpace(req.ControllerName),
+		controllerOS:          strings.TrimSpace(req.ControllerOS),
+		controllerEmail:       strings.TrimSpace(req.ControllerEmail),
+		controllerFingerprint: fp,
+		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
+		permissions:           defaultPerms,
+		expiresAt:             time.Now().Add(consent.PromptTimeout + 5*time.Second),
+	}
 	a.approvalMu.Unlock()
 
 	a.log.Info("awaiting local approval", "session_id", env.SessionID, "controller_device_id", env.DeviceID)
 	go func() {
 		decision, askErr := a.prompter.Ask(ctx, consent.Request{
-			SessionID:    env.SessionID,
-			ControllerID: env.DeviceID,
-			TargetID:     a.localDeviceID(),
-			Permissions:  protocol.DefaultAttendedPermissions(),
+			SessionID:             env.SessionID,
+			ControllerID:          env.DeviceID,
+			ControllerName:        strings.TrimSpace(req.ControllerName),
+			ControllerOS:          strings.TrimSpace(req.ControllerOS),
+			ControllerEmail:       strings.TrimSpace(req.ControllerEmail),
+			ControllerFingerprint: fp,
+			TransportHint:         protocol.NormalizeSessionTransport(req.Transport),
+			TargetID:              a.localDeviceID(),
+			Permissions:           defaultPerms,
 		})
 		a.finishAttendedApproval(env, ctx, decision, askErr)
 		cancel()
@@ -143,21 +177,34 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 }
 
 func (a *agent) acceptTrustedRequest(env protocol.Envelope, mode string) error {
+	return a.acceptTrustedRequestWithPayload(env, mode, protocol.SessionRequestPayload{})
+}
+
+func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode string, req protocol.SessionRequestPayload) error {
 	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
 	if a.gate == nil {
 		a.gate = unattended.NewGate()
 	}
+	fp := ""
+	if strings.TrimSpace(req.ControllerPublicKey) != "" {
+		fp = client.FormatPublicKeyFingerprint(req.ControllerPublicKey)
+	}
 	a.approvalMu.Lock()
 	if a.pending == nil {
 		a.pending = make(map[string]*pendingApproval)
 	}
 	a.pending[env.SessionID] = &pendingApproval{
-		controllerID: env.DeviceID,
-		permissions:  protocol.DefaultAttendedPermissions(),
-		approved:     true,
-		expiresAt:    time.Now().Add(30 * time.Second),
+		controllerID:          env.DeviceID,
+		controllerName:        strings.TrimSpace(req.ControllerName),
+		controllerOS:          strings.TrimSpace(req.ControllerOS),
+		controllerEmail:       strings.TrimSpace(req.ControllerEmail),
+		controllerFingerprint: fp,
+		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
+		permissions:           protocol.DefaultAttendedPermissions(),
+		approved:              true,
+		expiresAt:             time.Now().Add(30 * time.Second),
 	}
 	a.approvalMu.Unlock()
 
@@ -168,6 +215,16 @@ func (a *agent) acceptTrustedRequest(env protocol.Envelope, mode string) error {
 		return err
 	}
 	return nil
+}
+
+func (a *agent) peekPendingMeta(sessionID, controllerID string) (name, osName, email, fingerprint string) {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return "", "", "", ""
+	}
+	return pending.controllerName, pending.controllerOS, pending.controllerEmail, pending.controllerFingerprint
 }
 
 func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error {

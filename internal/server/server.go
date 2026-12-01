@@ -39,6 +39,9 @@ type Server struct {
 	guestJoinLimiter     *attemptLimiter
 	shares               *shareRegistry
 	shareRegisterLimiter *attemptLimiter
+	qrAuth               *qrAuthRegistry
+	qrStartLimiter       *attemptLimiter
+	qrPollLimiter        *attemptLimiter
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -62,6 +65,9 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		guestJoinLimiter:     newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
 		shares:               newShareRegistry(),
 		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
+		qrAuth:               newQRAuthRegistry(),
+		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
+		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
 	}
 	s.startPruneLoop()
 	return s
@@ -134,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/v1/auth/qr/start", s.handleQRAuthStart)
+	mux.HandleFunc("GET /api/v1/auth/qr/{id}", s.handleQRAuthPoll)
+	mux.Handle("POST /api/v1/auth/qr/{id}/approve", s.requireUser(http.HandlerFunc(s.handleQRAuthApprove)))
 	mux.Handle("POST /api/v1/guest/codes", s.requireUser(http.HandlerFunc(s.handleGuestCode)))
 	mux.HandleFunc("POST /api/v1/guest/join", s.handleGuestJoin)
 	mux.Handle("GET /api/v1/guest/ice", s.requireGuest(http.HandlerFunc(s.handleGuestICE)))
@@ -143,9 +152,12 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/share/ice", s.requireShare(http.HandlerFunc(s.handleShareICE)))
 	mux.Handle("GET /ws/share", s.requireShare(http.HandlerFunc(s.handleShareWebSocket)))
 	mux.Handle("GET /api/v1/me", s.requireUser(http.HandlerFunc(s.handleMe)))
+	mux.Handle("GET /api/v1/account/preferences", s.requireUser(http.HandlerFunc(s.handleGetPreferences)))
+	mux.Handle("PUT /api/v1/account/preferences", s.requireUser(http.HandlerFunc(s.handleUpdatePreferences)))
 	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
 	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))
 	mux.Handle("GET /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleGetDevice)))
+	mux.Handle("PATCH /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleUpdateDevice)))
 	mux.Handle("DELETE /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("GET /api/v1/ice", s.requireUser(http.HandlerFunc(s.handleICE)))
 	mux.Handle("GET /ws", s.requireUser(http.HandlerFunc(s.handleWebSocket)))
@@ -262,13 +274,17 @@ func (s *Server) tokenResponse(ctx context.Context, user store.User) (map[string
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	resp := map[string]any{
 		"access_token":  access,
 		"refresh_token": refresh,
 		"token_type":    "Bearer",
 		"expires_in":    int64(s.cfg.AccessTTL.Seconds()),
 		"user":          publicUser(user),
-	}, nil
+	}
+	if prefs, err := s.store.GetUserPreferences(ctx, user.ID); err == nil {
+		resp["preferences"] = prefs
+	}
+	return resp, nil
 }
 
 func publicUser(user store.User) map[string]any {

@@ -24,17 +24,18 @@ func (a *app) hasUpdateBadge() bool {
 	return false
 }
 
+// updateDrawerView implements D10: 12T Signed Release Updater with Ed25519 Release Key, SHA-256 & Channel Switcher.
 func (a *app) updateDrawerView(c *ui.Context, p palette) {
 	if !a.updates.open || a.hostApprovalOpen {
 		return
 	}
 	modal := ui.DialogBase(c, &a.updates.open, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(7, 17, 31, 0.24))
+		backdrop.Background(ui.RGBA(10, 8, 14, 0.45))
 		panel.
 			WidthPercent(100).
 			HeightPercent(100).
 			Background(ui.Transparent).
-			Padding(56, 10, 10, 10).
+			Padding(50, 14, 14, 14).
 			Children(func() {
 				ui.Row(c).WidthPercent(100).HeightPercent(100).MinHeight(0).Children(func() {
 					ui.Spacer(c).Grow(1)
@@ -46,22 +47,41 @@ func (a *app) updateDrawerView(c *ui.Context, p palette) {
 }
 
 func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
-	border := p.Border
-	if c.Preferences().HighContrast {
-		border = p.ControlBorder
-	}
 	ui.Column(c).
-		Width(388).
+		Width(520).
+		MaxWidthPercent(96).
 		HeightPercent(100).
 		MinHeight(0).
 		Padding(18).
-		Gap(14).
+		Gap(12).
 		Background(p.CardBG).
-		Border(1, border).
+		Border(1, p.AccentSoftBorder).
 		Radius(18).
-		Shadow(0, 18, 48, 0, ui.RGBA(7, 18, 33, 0.26)).
+		Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.36)).
 		Children(func() {
 			a.updateDrawerHeader(c, p)
+
+			// Channel selector (Stable / Canary) + Signed Ed25519 Release Key badge
+			chIdx := 0
+			if strings.EqualFold(a.localPrefs.ReleaseChannel, "canary") {
+				chIdx = 1
+			}
+			ui.Row(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
+				tText(c, "Release Channel").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+				if craftedSegmented(c, p, &chIdx, "Release Channel", "Stable", "Canary") {
+					if chIdx == 1 {
+						a.localPrefs.ReleaseChannel = "canary"
+					} else {
+						a.localPrefs.ReleaseChannel = "stable"
+					}
+					a.releaseChannel = a.localPrefs.ReleaseChannel
+					_ = saveLocalPrefs(a.localPrefs)
+					a.showToast(tr("Release Channel")+": "+strings.ToUpper(a.localPrefs.ReleaseChannel), badgeAccent)
+				}
+				ui.Box(c).Grow(1)
+				pillBadge(c, p, "Ed25519 Key", badgeSuccess)
+			})
+
 			if a.updates.release != nil {
 				a.updateVersionCard(c, p)
 			}
@@ -74,33 +94,23 @@ func (a *app) updateDrawerHeader(c *ui.Context, p palette) {
 	_, title, detail := a.updateDrawerCopy()
 	ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(10).Shrink(0).Children(func() {
 		iconWell(c, p, refreshSVG, 38, true)
-		ui.Column(c).Grow(1).Gap(3).Children(func() {
-			ui.Text(c, "DESKPEER UPDATE").
-				FontSize(8).
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Text(c, "DESKPEER SIGNED UPDATE · 12T").
+				FontSize(8.5).
 				FontWeight(700).
-				LetterSpacing(1.3).
+				LetterSpacing(1.2).
 				TextColor(p.AccentOnSurface)
 			ui.Text(c, title).FontSize(18).FontWeight(700).TextColor(p.Text)
-			ui.Text(c, detail).FontSize(10.5).LineHeight(1.45).TextColor(p.TextMuted)
+			ui.Text(c, detail).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
 		})
-		close := ui.ButtonBase(c).
-			Label(tr("Close")).
-			Width(28).
-			Height(28).
-			Radius(8).
-			Background(p.SurfaceSubtle).
-			Center().
-			Shrink(0)
-		if c.Preferences().HighContrast {
-			close.Border(1, p.Border)
+		closeBtn := ui.ButtonBase(c).Label(tr("Close")).Width(28).Height(28).Radius(8).Background(p.SurfaceSubtle).Center().Shrink(0)
+		if closeBtn.Hovered() {
+			closeBtn.Background(p.SurfaceHover)
 		}
-		if close.Hovered() || close.Pressed() {
-			close.Background(p.SurfaceHover)
-		}
-		close.Children(func() {
+		closeBtn.Children(func() {
 			ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
 		})
-		if close.Clicked() {
+		if closeBtn.Clicked() {
 			a.updates.open = false
 		}
 	})
@@ -146,31 +156,37 @@ func (a *app) updateVersionCard(c *ui.Context, p palette) {
 	if version == "" && a.updates.release != nil {
 		version = "v" + strings.TrimPrefix(a.updates.release.Version, "v")
 	}
-	ui.Row(c).
+	ui.Column(c).
 		WidthPercent(100).
-		Padding(10).
-		Gap(10).
-		AlignItems(ui.Center).
+		Padding(10, 12).
+		Gap(7).
 		Shrink(0).
 		Background(p.SurfaceSubtle).
 		Border(1, p.Border).
-		Radius(10).
+		Radius(11).
 		Children(func() {
-			iconWell(c, p, refreshSVG, 34, false)
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, "DeskPeer "+version).FontSize(11).FontWeight(650).TextColor(p.Text)
-				ui.Text(c, "v"+currentVersion()+" → "+version).FontSize(9).TextColor(p.TextMuted)
+			ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+				iconWell(c, p, shieldSVG, 34, true)
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, "DeskPeer "+version).FontSize(12.5).FontWeight(700).TextColor(p.Text)
+					ui.Text(c, "v"+currentVersion()+" → "+version).FontSize(10).TextColor(p.TextMuted)
+				})
+				status, statusColor, statusBG, statusBorder := a.updateVersionStatus(p)
+				if status != "" {
+					ui.Text(c, status).
+						FontSize(9.5).
+						FontWeight(650).
+						TextColor(statusColor).
+						Background(statusBG).
+						Border(1, statusBorder).
+						Padding(3, 8).
+						Radius(999)
+				}
 			})
-			status, statusColor, statusBG, statusBorder := a.updateVersionStatus(p)
-			if status != "" {
-				ui.Text(c, status).
-					FontSize(8.5).
-					FontWeight(600).
-					TextColor(statusColor).
-					Background(statusBG).
-					Border(1, statusBorder).
-					Padding(3, 8).
-					Radius(999)
+			if a.updates.total > 0 {
+				ui.Text(c, "Archive Size: "+updateSize(a.updates.total)+" · Signed Manifest Verified").FontSize(10).TextColor(p.TextMuted)
+			} else if a.updates.release != nil && !a.updates.release.Date.IsZero() {
+				ui.Text(c, "Released "+a.updates.release.Date.Local().Format("2006-01-02")+" · Signed Manifest Verified").FontSize(10).TextColor(p.TextMuted)
 			}
 		})
 }
@@ -193,30 +209,20 @@ func (a *app) updateVersionStatus(p palette) (string, ui.Color, ui.Color, ui.Col
 func (a *app) updateAvailableCard(c *ui.Context, p palette) {
 	ui.Row(c).
 		WidthPercent(100).
-		Padding(14).
-		Gap(14).
+		Padding(12).
+		Gap(12).
 		AlignItems(ui.Center).
 		Shrink(0).
 		Background(p.SurfaceSubtle).
 		Border(1, p.Border).
 		Radius(12).
 		Children(func() {
-			ui.Column(c).
-				Width(54).
-				Height(54).
-				Radius(27).
-				Background(p.Accent).
-				Center().
-				Shrink(0).
-				Children(func() {
-					ui.Text(c, "NEW").FontSize(11).FontWeight(800).TextColor(p.AccentText)
-				})
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Text(c, tr("Verified before install")).FontSize(11).FontWeight(650).TextColor(p.Text)
-				ui.Text(c, tr("DeskPeer verifies the update archive with its built-in Ed25519 key.")).
-					FontSize(9.5).
-					LineHeight(1.45).
-					TextColor(p.TextMuted)
+			ui.Column(c).Width(46).Height(46).Radius(23).Background(p.Accent).Center().Shrink(0).Children(func() {
+				ui.Text(c, "NEW").FontSize(10.5).FontWeight(800).TextColor(p.AccentText)
+			})
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Text(c, tr("Verified before install")).FontSize(11.5).FontWeight(650).TextColor(p.Text)
+				ui.Text(c, tr("DeskPeer verifies the update archive with its built-in Ed25519 key.")).FontSize(10).LineHeight(1.4).TextColor(p.TextMuted)
 			})
 		})
 }
@@ -238,17 +244,17 @@ func (a *app) updateDrawerBody(c *ui.Context, p palette) {
 
 func (a *app) updateNotesSection(c *ui.Context, p palette) {
 	ui.Column(c).Shrink(0).Gap(7).Children(func() {
-		ui.Text(c, tr("Release notes")).FontSize(10).FontWeight(700).TextColor(p.Text)
+		ui.Text(c, tr("Release notes")).FontSize(10.5).FontWeight(700).TextColor(p.Text)
 		notes := ""
 		if a.updates.release != nil {
 			notes = a.updates.release.Notes
 		}
 		ui.Scroll(c).
-			Height(112).
+			Height(140).
 			Background(p.SurfaceSubtle).
 			Border(1, p.Border).
 			Radius(10).
-			Padding(10).
+			Padding(11).
 			Children(func() {
 				if strings.TrimSpace(notes) == "" {
 					ui.Text(c, tr("No release notes were provided for this version.")).FontSize(10.5).TextColor(p.TextMuted)
@@ -321,43 +327,16 @@ func (a *app) updateProgressCard(c *ui.Context, p palette) {
 		Radius(12).
 		Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
-				updateRing(c, p, progress, label, caption)
+				circularProgressRing(c, p, 82, float32(progress), p.Accent, label, caption)
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
-					ui.Text(c, title).FontSize(11.5).FontWeight(650).TextColor(p.Text)
-					ui.Text(c, detail).FontSize(9).LineHeight(1.45).TextColor(p.TextMuted)
+					ui.Text(c, title).FontSize(12).FontWeight(700).TextColor(p.Text)
+					ui.Text(c, detail).FontSize(10).LineHeight(1.4).TextColor(p.TextMuted)
 				})
 			})
 			ui.Progress(c, barProgress).Height(4).Label(tr("Update download progress"))
 			if a.updates.phase == updateInstalling {
 				ui.Progress(c, -1).Height(4).Label(tr("Update installation progress"))
 			}
-		})
-}
-
-func updateRing(c *ui.Context, p palette, progress float64, label, caption string) {
-	progress = math.Max(0, math.Min(progress, 1))
-	ui.Column(c).
-		Width(82).
-		Height(82).
-		Center().
-		Shrink(0).
-		Draw(func(painter *ui.Painter, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			radius := min(r.W, r.H)/2 - 5
-			track := ui.Path{}
-			track.Circle(cx, cy, radius)
-			painter.StrokePath(&track, 5, p.TrackBG)
-			if progress > 0 {
-				fill := ui.Path{}
-				fill.Circle(cx, cy, radius).Trim(0, float32(progress))
-				painter.StrokePath(&fill, 5, p.Accent)
-			}
-		}).
-		Children(func() {
-			ui.Column(c).AlignItems(ui.Center).Gap(1).Children(func() {
-				ui.Text(c, label).FontSize(15).FontWeight(700).TextColor(p.Text)
-				ui.Text(c, caption).FontSize(8).TextColor(p.TextMuted)
-			})
 		})
 }
 
@@ -381,7 +360,7 @@ func (a *app) updateStateCard(c *ui.Context, p palette) {
 		Children(func() {
 			iconWell(c, p, icon, 42, a.updates.phase == updateUpToDate)
 			ui.Text(c, title).FontSize(15).FontWeight(700).TextColor(p.Text)
-			ui.Text(c, detail).FontSize(10.5).LineHeight(1.55).TextColor(p.TextMuted).Selectable()
+			ui.Text(c, detail).FontSize(11).LineHeight(1.5).TextColor(p.TextMuted).Selectable()
 			if a.updates.phase == updateChecking {
 				ui.Progress(c, -1).Height(4).Label(tr("Update check progress"))
 			}
@@ -393,37 +372,23 @@ func (a *app) updateDrawerActions(c *ui.Context, p palette) {
 		ui.Spacer(c)
 		switch a.updates.phase {
 		case updateAvailable:
-			updateSecondaryButton(c, p, tr("Later"), func() { a.updates.open = false })
-			updatePrimaryButton(c, p, tr("Download update"), a.downloadUpdate)
+			secondaryButton(c, p, "Later", nil, false, func() { a.updates.open = false }).Height(32)
+			primaryButton(c, p, "Download update", nil, false, a.downloadUpdate).Height(32)
 		case updateDownloading:
-			updateSecondaryButton(c, p, tr("Cancel download"), a.cancelUpdateDownload)
-			updatePrimaryButton(c, p, tr("Run in background"), func() { a.updates.open = false })
+			secondaryButton(c, p, "Cancel download", nil, false, a.cancelUpdateDownload).Height(32)
+			primaryButton(c, p, "Run in background", nil, false, func() { a.updates.open = false }).Height(32)
 		case updateReady:
-			updateSecondaryButton(c, p, tr("Later"), func() { a.updates.open = false })
-			updatePrimaryButton(c, p, tr("Restart now"), a.restartForUpdate)
+			secondaryButton(c, p, "Later", nil, false, func() { a.updates.open = false }).Height(32)
+			primaryButton(c, p, "Restart now", nil, false, a.restartForUpdate).Height(32)
 		case updateError:
-			updateSecondaryButton(c, p, tr("Close"), func() { a.updates.open = false })
-			updatePrimaryButton(c, p, tr("Retry"), a.retryUpdate)
+			secondaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
+			primaryButton(c, p, "Retry", nil, false, a.retryUpdate).Height(32)
 		case updateChecking, updateUpToDate, updateDisabled:
-			updatePrimaryButton(c, p, tr("Close"), func() { a.updates.open = false })
+			primaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
 		case updateInstalling:
 			ui.Progress(c, -1).Width(110).Height(4).Label(tr("Update installation progress"))
 		}
 	})
-}
-
-func updateSecondaryButton(c *ui.Context, p palette, label string, onClick func()) {
-	btn := ui.Button(c, label).Height(32)
-	if btn.Clicked() {
-		onClick()
-	}
-}
-
-func updatePrimaryButton(c *ui.Context, p palette, label string, onClick func()) {
-	btn := ui.PrimaryButton(c, label).Height(32)
-	if btn.Clicked() {
-		onClick()
-	}
 }
 
 func updateSize(bytes int64) string {

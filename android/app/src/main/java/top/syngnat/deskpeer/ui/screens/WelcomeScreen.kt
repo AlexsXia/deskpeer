@@ -26,13 +26,13 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,15 +64,8 @@ import top.syngnat.deskpeer.ui.components.PaperBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
-import top.syngnat.deskpeer.ui.theme.Ink
-import top.syngnat.deskpeer.ui.theme.InkMuted
-import top.syngnat.deskpeer.ui.theme.InkSecondary
-import top.syngnat.deskpeer.ui.theme.Moss
-import top.syngnat.deskpeer.ui.theme.MossInk
-import top.syngnat.deskpeer.ui.theme.MossSoft
-import top.syngnat.deskpeer.ui.theme.PaperLine
-import top.syngnat.deskpeer.ui.theme.PaperRaised
-import top.syngnat.deskpeer.ui.theme.PaperSunken
+import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 private enum class AuthMode { LOGIN, REGISTER }
 
@@ -89,7 +82,9 @@ fun WelcomeScreen(
     onRegister: (String, String) -> Unit,
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit = {},
+    onPingServer: () -> Unit = {},
 ) {
+    val p = LocalDeskPeerPalette.current
     var mode by rememberSaveable { mutableStateOf(AuthMode.LOGIN) }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -125,22 +120,31 @@ fun WelcomeScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 14.dp)
+                .padding(horizontal = 20.dp, vertical = 14.dp)
                 .imePadding(),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 BrandLockup(Modifier.weight(1f))
-                ServerSelector(uiState.serverUrl) { showServerSheet = true }
+                ServerSelector(
+                    serverUrl = uiState.serverUrl,
+                    signalRttMs = uiState.signalRttMs,
+                    onClick = {
+                        onPingServer()
+                        showServerSheet = true
+                    },
+                )
             }
-            Spacer(Modifier.height(28.dp))
-            Text(stringResource(R.string.welcome_title), color = Ink, style = MaterialTheme.typography.displayMedium)
-            Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.welcome_subtitle), color = InkSecondary, style = MaterialTheme.typography.bodyLarge)
             Spacer(Modifier.height(22.dp))
+            StatusPill(text = stringResource(R.string.welcome_eyebrow), color = p.accent)
+            Spacer(Modifier.height(10.dp))
+            Text(stringResource(R.string.welcome_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(stringResource(R.string.welcome_subtitle), color = p.textSecondary, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(18.dp))
 
             PaperPanel(padding = 18.dp) {
                 AuthModeSwitch(mode, onChange = { mode = it; errors = FormErrors() })
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(18.dp))
                 DeskPeerTextField(
                     value = email,
                     onValueChange = { email = it; if (errors.email != null) errors = errors.copy(email = null) },
@@ -167,7 +171,7 @@ fun WelcomeScreen(
                             Icon(
                                 if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                 contentDescription = null,
-                                tint = InkMuted,
+                                tint = p.textMuted,
                             )
                         }
                     },
@@ -175,7 +179,7 @@ fun WelcomeScreen(
                 FieldError(errors.password?.let { authErrorText(it) })
                 if (mode == AuthMode.REGISTER) {
                     Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.helper_password), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.helper_password), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(12.dp))
                     DeskPeerTextField(
                         value = confirm,
@@ -188,7 +192,7 @@ fun WelcomeScreen(
                     )
                     FieldError(errors.confirm?.let { authErrorText(it) })
                 }
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(18.dp))
                 PrimaryActionButton(
                     text = stringResource(if (mode == AuthMode.LOGIN) R.string.button_sign_in else R.string.button_create_account),
                     onClick = ::submit,
@@ -205,19 +209,18 @@ fun WelcomeScreen(
                 padding = 0.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.guest_cta_title), color = Ink, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.guest_cta_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.guest_cta_title), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(3.dp))
+                        Text(stringResource(R.string.guest_cta_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = Moss, modifier = Modifier.size(19.dp))
+                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
                 }
             }
             Spacer(Modifier.height(24.dp))
-
         }
         if (showServerSheet) {
             ServerConnectionSheet(
@@ -234,24 +237,34 @@ fun WelcomeScreen(
 }
 
 @Composable
-private fun ServerSelector(serverUrl: String, onClick: () -> Unit) {
+private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     val changeDescription = stringResource(R.string.accessibility_change_server) + " · " + serverHost(serverUrl)
     Row(
         modifier = Modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 42.dp)
             .clip(CircleShape)
-            .background(PaperRaised)
-            .border(1.dp, PaperLine, CircleShape)
+            .background(p.surface)
+            .border(1.dp, p.border, CircleShape)
             .clickable(onClick = onClick)
             .semantics { contentDescription = changeDescription }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(16.dp))
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (signalRttMs != null) p.success else p.warning),
+        )
         Spacer(Modifier.size(6.dp))
-        Text(stringResource(R.string.settings_server), color = InkSecondary, style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = if (signalRttMs != null) "${serverHost(serverUrl)} · ${signalRttMs}ms" else stringResource(R.string.settings_server),
+            color = p.textSecondary,
+            style = MaterialTheme.typography.labelMedium,
+        )
         Spacer(Modifier.size(5.dp))
-        Icon(Icons.Outlined.Edit, contentDescription = null, tint = InkMuted, modifier = Modifier.size(14.dp))
+        Icon(Icons.Outlined.Edit, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(14.dp))
     }
 }
 
@@ -263,6 +276,7 @@ private fun ServerConnectionSheet(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     var server by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var error by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -284,26 +298,26 @@ private fun ServerConnectionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PaperRaised,
-        contentColor = Ink,
+        containerColor = p.surface,
+        contentColor = p.textPrimary,
         dragHandle = { SheetHandle() },
     ) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MossSoft),
+                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(p.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = Moss, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = p.accent, modifier = Modifier.size(21.dp))
                 }
                 Spacer(Modifier.size(12.dp))
                 Column {
-                    Text(stringResource(R.string.server_sheet_title), color = Ink, style = MaterialTheme.typography.headlineMedium)
-                    Text(stringResource(R.string.server_sheet_eyebrow), color = InkMuted, style = MaterialTheme.typography.labelMedium)
+                    Text(stringResource(R.string.server_sheet_title), color = p.textPrimary, style = MaterialTheme.typography.headlineMedium)
+                    Text(stringResource(R.string.server_sheet_eyebrow), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Text(stringResource(R.string.server_sheet_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.server_sheet_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(18.dp))
             DeskPeerTextField(
                 value = server,
@@ -319,10 +333,10 @@ private fun ServerConnectionSheet(
             )
             FieldError(error)
             Spacer(Modifier.height(8.dp))
-            Text(stringResource(R.string.server_sheet_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.server_sheet_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
             if (BuildConfig.IS_DEV) {
                 Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.server_sheet_dev_hint), color = Moss, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.server_sheet_dev_hint), color = p.accent, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(18.dp))
             PrimaryActionButton(
@@ -348,11 +362,13 @@ private fun serverHost(value: String): String {
 
 @Composable
 private fun AuthModeSwitch(mode: AuthMode, onChange: (AuthMode) -> Unit) {
+    val p = LocalDeskPeerPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(15.dp))
-            .background(PaperSunken)
+            .background(p.surfaceAlt)
+            .border(1.dp, p.border, RoundedCornerShape(15.dp))
             .padding(4.dp),
     ) {
         AuthModeItem(stringResource(R.string.login_tab), mode == AuthMode.LOGIN, Modifier.weight(1f)) { onChange(AuthMode.LOGIN) }
@@ -362,15 +378,21 @@ private fun AuthModeSwitch(mode: AuthMode, onChange: (AuthMode) -> Unit) {
 
 @Composable
 private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) PaperRaised else Color.Transparent)
+            .background(if (selected) p.accent else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 11.dp),
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) MossInk else InkSecondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        Text(
+            text = text,
+            color = if (selected) p.accentText else p.textSecondary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+        )
     }
 }
 

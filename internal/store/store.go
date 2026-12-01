@@ -43,14 +43,60 @@ type User struct {
 }
 
 type Device struct {
-	ID         string
-	UserID     string
-	Name       string
-	Platform   string
-	PublicKey  string
-	Role       string
-	CreatedAt  time.Time
-	LastSeenAt *time.Time
+	ID             string
+	UserID         string
+	Name           string
+	Platform       string
+	PublicKey      string
+	Role           string
+	GroupName      string
+	Favorite       bool
+	AuthPolicy     string
+	MACAddress     string
+	LastIP         string
+	PreferredCodec string
+	Tags           string
+	CreatedAt      time.Time
+	LastSeenAt     *time.Time
+}
+
+type AccountPreferences struct {
+	UserID                string    `json:"-"`
+	ThemePreset           string    `json:"theme_preset"`
+	ColorMode             string    `json:"color_mode"`
+	DefaultCodec          string    `json:"default_codec"`
+	BitrateCapMbps        int       `json:"bitrate_cap_mbps"`
+	DefaultTurn           bool      `json:"default_turn"`
+	AutoLockOnDisconnect  bool      `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard bool      `json:"default_allow_clipboard"`
+	DefaultAllowFiles     bool      `json:"default_allow_files"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+func DefaultAccountPreferences(userID string) AccountPreferences {
+	return AccountPreferences{
+		UserID:                userID,
+		ThemePreset:           "12t",
+		ColorMode:             "dark",
+		DefaultCodec:          "auto",
+		BitrateCapMbps:        24,
+		DefaultTurn:           false,
+		AutoLockOnDisconnect:  false,
+		DefaultAllowClipboard: true,
+		DefaultAllowFiles:     true,
+		UpdatedAt:             time.Now().UTC(),
+	}
+}
+
+type DevicePatch struct {
+	Name           *string
+	GroupName      *string
+	Favorite       *bool
+	AuthPolicy     *string
+	MACAddress     *string
+	LastIP         *string
+	PreferredCodec *string
+	Tags           *string
 }
 
 func Open(path string) (*Store, error) {
@@ -157,6 +203,18 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events(user_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at)`,
+		`CREATE TABLE IF NOT EXISTS user_preferences (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			theme_preset TEXT NOT NULL DEFAULT '12t',
+			color_mode TEXT NOT NULL DEFAULT 'dark',
+			default_codec TEXT NOT NULL DEFAULT 'auto',
+			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 24,
+			default_turn INTEGER NOT NULL DEFAULT 0,
+			auto_lock_on_disconnect INTEGER NOT NULL DEFAULT 0,
+			default_allow_clipboard INTEGER NOT NULL DEFAULT 1,
+			default_allow_files INTEGER NOT NULL DEFAULT 1,
+			updated_at INTEGER NOT NULL
+		)`,
 	)
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
@@ -164,6 +222,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		}
 	}
 	if err := s.ensureDeviceRoleColumn(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureDeviceMetadataColumns(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -207,6 +268,131 @@ func (s *Store) ensureDeviceRoleColumn(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) ensureDeviceMetadataColumns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(devices)`)
+	if err != nil {
+		return fmt.Errorf("inspect devices table: %w", err)
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			kind       string
+			notNull    int
+			defaultVal sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultVal, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read devices columns: %w", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close devices columns: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read devices columns: %w", err)
+	}
+	migrations := []struct {
+		col string
+		ddl string
+	}{
+		{"group_name", `ALTER TABLE devices ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`},
+		{"favorite", `ALTER TABLE devices ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0`},
+		{"auth_policy", `ALTER TABLE devices ADD COLUMN auth_policy TEXT NOT NULL DEFAULT 'trusted'`},
+		{"mac_address", `ALTER TABLE devices ADD COLUMN mac_address TEXT NOT NULL DEFAULT ''`},
+		{"last_ip", `ALTER TABLE devices ADD COLUMN last_ip TEXT NOT NULL DEFAULT ''`},
+		{"preferred_codec", `ALTER TABLE devices ADD COLUMN preferred_codec TEXT NOT NULL DEFAULT ''`},
+		{"tags", `ALTER TABLE devices ADD COLUMN tags TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, m := range migrations {
+		if !cols[m.col] {
+			if _, err := s.db.ExecContext(ctx, m.ddl); err != nil {
+				return fmt.Errorf("add device column %s: %w", m.col, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) GetUserPreferences(ctx context.Context, userID string) (AccountPreferences, error) {
+	if strings.TrimSpace(userID) == "" {
+		return AccountPreferences{}, errors.New("user id is required")
+	}
+	prefs := DefaultAccountPreferences(userID)
+	var (
+		defTurn, autoLock, allowClip, allowFiles int
+		updatedAt                                int64
+	)
+	row := s.db.QueryRowContext(ctx, `SELECT theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+		FROM user_preferences WHERE user_id = ?`, userID)
+	err := row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
+		&defTurn, &autoLock, &allowClip, &allowFiles, &updatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return prefs, nil
+		}
+		return AccountPreferences{}, fmt.Errorf("get user preferences: %w", err)
+	}
+	prefs.DefaultTurn = defTurn != 0
+	prefs.AutoLockOnDisconnect = autoLock != 0
+	prefs.DefaultAllowClipboard = allowClip != 0
+	prefs.DefaultAllowFiles = allowFiles != 0
+	prefs.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	return prefs, nil
+}
+
+func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferences) (AccountPreferences, error) {
+	if strings.TrimSpace(prefs.UserID) == "" {
+		return AccountPreferences{}, errors.New("user id is required")
+	}
+	if strings.TrimSpace(prefs.ThemePreset) == "" {
+		prefs.ThemePreset = "12t"
+	}
+	if strings.TrimSpace(prefs.ColorMode) == "" {
+		prefs.ColorMode = "dark"
+	}
+	if strings.TrimSpace(prefs.DefaultCodec) == "" {
+		prefs.DefaultCodec = "auto"
+	}
+	if prefs.BitrateCapMbps < 4 {
+		prefs.BitrateCapMbps = 4
+	} else if prefs.BitrateCapMbps > 50 {
+		prefs.BitrateCapMbps = 50
+	}
+	now := time.Now().UTC()
+	prefs.UpdatedAt = now
+	_, err := s.db.ExecContext(ctx, `INSERT INTO user_preferences(
+		user_id,theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(user_id) DO UPDATE SET
+		theme_preset = excluded.theme_preset,
+		color_mode = excluded.color_mode,
+		default_codec = excluded.default_codec,
+		bitrate_cap_mbps = excluded.bitrate_cap_mbps,
+		default_turn = excluded.default_turn,
+		auto_lock_on_disconnect = excluded.auto_lock_on_disconnect,
+		default_allow_clipboard = excluded.default_allow_clipboard,
+		default_allow_files = excluded.default_allow_files,
+		updated_at = excluded.updated_at`,
+		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.DefaultCodec, prefs.BitrateCapMbps,
+		boolToInt(prefs.DefaultTurn), boolToInt(prefs.AutoLockOnDisconnect),
+		boolToInt(prefs.DefaultAllowClipboard), boolToInt(prefs.DefaultAllowFiles), now.Unix())
+	if err != nil {
+		return AccountPreferences{}, fmt.Errorf("upsert user preferences: %w", err)
+	}
+	return prefs, nil
+}
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 func (s *Store) CreateUser(ctx context.Context, email, passwordHash, role string) (User, error) {
@@ -343,17 +529,19 @@ func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, public
 		role = DeviceRoleTarget
 	}
 	now := time.Now().UTC()
-	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, Role: role, CreatedAt: now}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,created_at) VALUES(?,?,?,?,?,?,?)`,
-		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, now.Unix())
+	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, Role: role, AuthPolicy: "trusted", CreatedAt: now}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,auth_policy,created_at) VALUES(?,?,?,?,?,?,?,?)`,
+		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, device.AuthPolicy, now.Unix())
 	if err != nil {
 		return Device{}, fmt.Errorf("create device: %w", err)
 	}
 	return device, nil
 }
 
+const deviceSelectColumns = `id,user_id,name,platform,public_key,role,group_name,favorite,auth_policy,mac_address,last_ip,preferred_codec,tags,created_at,last_seen_at`
+
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,name,platform,public_key,role,created_at,last_seen_at
+	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceSelectColumns+`
 		FROM devices WHERE user_id = ? ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -372,13 +560,61 @@ func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error
 }
 
 func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id,user_id,name,platform,public_key,role,created_at,last_seen_at FROM devices WHERE id = ?`, id)
+	row := s.db.QueryRowContext(ctx, `SELECT `+deviceSelectColumns+` FROM devices WHERE id = ?`, id)
 	device, err := scanDevice(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Device{}, ErrNotFound
 		}
 		return Device{}, err
+	}
+	return device, nil
+}
+
+func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID string, patch DevicePatch) (Device, error) {
+	device, err := s.GetDevice(ctx, deviceID)
+	if err != nil {
+		return Device{}, err
+	}
+	if device.UserID != userID {
+		return Device{}, ErrNotFound
+	}
+	if patch.Name != nil {
+		if trimmed := strings.TrimSpace(*patch.Name); trimmed != "" {
+			device.Name = trimmed
+		}
+	}
+	if patch.GroupName != nil {
+		device.GroupName = strings.TrimSpace(*patch.GroupName)
+	}
+	if patch.Favorite != nil {
+		device.Favorite = *patch.Favorite
+	}
+	if patch.AuthPolicy != nil {
+		p := strings.ToLower(strings.TrimSpace(*patch.AuthPolicy))
+		if p == "trusted" || p == "pin" || p == "attended" {
+			device.AuthPolicy = p
+		}
+	}
+	if patch.MACAddress != nil {
+		device.MACAddress = strings.TrimSpace(*patch.MACAddress)
+	}
+	if patch.LastIP != nil {
+		device.LastIP = strings.TrimSpace(*patch.LastIP)
+	}
+	if patch.PreferredCodec != nil {
+		c := strings.ToLower(strings.TrimSpace(*patch.PreferredCodec))
+		if c == "" || c == "auto" || c == "vp8" || c == "vp9" || c == "av1" {
+			device.PreferredCodec = c
+		}
+	}
+	if patch.Tags != nil {
+		device.Tags = strings.TrimSpace(*patch.Tags)
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE devices SET name=?, group_name=?, favorite=?, auth_policy=?, mac_address=?, last_ip=?, preferred_codec=?, tags=? WHERE id=? AND user_id=?`,
+		device.Name, device.GroupName, boolToInt(device.Favorite), device.AuthPolicy, device.MACAddress, device.LastIP, device.PreferredCodec, device.Tags, deviceID, userID)
+	if err != nil {
+		return Device{}, fmt.Errorf("update device metadata: %w", err)
 	}
 	return device, nil
 }
@@ -487,10 +723,19 @@ func scanUser(row scanner) (User, error) {
 
 func scanDevice(row scanner) (Device, error) {
 	var device Device
+	var fav int
 	var createdAt int64
 	var lastSeenAt sql.NullInt64
-	if err := row.Scan(&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role, &createdAt, &lastSeenAt); err != nil {
+	if err := row.Scan(
+		&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role,
+		&device.GroupName, &fav, &device.AuthPolicy, &device.MACAddress, &device.LastIP, &device.PreferredCodec, &device.Tags,
+		&createdAt, &lastSeenAt,
+	); err != nil {
 		return Device{}, err
+	}
+	device.Favorite = fav != 0
+	if device.AuthPolicy == "" {
+		device.AuthPolicy = "trusted"
 	}
 	device.CreatedAt = time.Unix(createdAt, 0).UTC()
 	if lastSeenAt.Valid {

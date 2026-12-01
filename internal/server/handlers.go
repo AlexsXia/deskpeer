@@ -226,13 +226,17 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, user.ID, "", "auth.refresh", "{}")
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"access_token":  access,
 		"refresh_token": refresh,
 		"token_type":    "Bearer",
 		"expires_in":    int64(s.cfg.AccessTTL.Seconds()),
 		"user":          publicUser(user),
-	})
+	}
+	if prefs, err := s.store.GetUserPreferences(r.Context(), user.ID); err == nil {
+		resp["preferences"] = prefs
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -267,33 +271,217 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing user")
 		return
 	}
-	writeJSON(w, http.StatusOK, publicUser(user))
+	out := publicUser(user)
+	if prefs, err := s.store.GetUserPreferences(r.Context(), user.ID); err == nil {
+		out["preferences"] = prefs
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+var registeredThemePresets = []map[string]any{
+	{
+		"id":      "12t",
+		"name":    "12T Obsidian Rose-Gold Workbench",
+		"layout":  "workbench_12t",
+		"default": true,
+	},
+}
+
+func isValidThemePreset(id string) bool {
+	return id == "12t"
+}
+
+func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing user")
+		return
+	}
+	prefs, err := s.store.GetUserPreferences(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load account preferences")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"preferences":       prefs,
+		"available_presets": registeredThemePresets,
+	})
+}
+
+type updatePreferencesRequest struct {
+	ThemePreset           *string `json:"theme_preset"`
+	ColorMode             *string `json:"color_mode"`
+	DefaultCodec          *string `json:"default_codec"`
+	BitrateCapMbps        *int    `json:"bitrate_cap_mbps"`
+	DefaultTurn           *bool   `json:"default_turn"`
+	AutoLockOnDisconnect  *bool   `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard *bool   `json:"default_allow_clipboard"`
+	DefaultAllowFiles     *bool   `json:"default_allow_files"`
+}
+
+func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing user")
+		return
+	}
+	var req updatePreferencesRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	current, err := s.store.GetUserPreferences(r.Context(), user.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not load account preferences")
+		return
+	}
+	if req.ThemePreset != nil {
+		preset := strings.ToLower(strings.TrimSpace(*req.ThemePreset))
+		if preset == "" {
+			preset = "12t"
+		}
+		if !isValidThemePreset(preset) {
+			writeError(w, http.StatusBadRequest, "invalid_theme_preset", "unsupported theme preset")
+			return
+		}
+		current.ThemePreset = preset
+	}
+	if req.ColorMode != nil {
+		cm := strings.ToLower(strings.TrimSpace(*req.ColorMode))
+		if cm == "dark" || cm == "light" || cm == "system" {
+			current.ColorMode = cm
+		}
+	}
+	if req.DefaultCodec != nil {
+		dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
+		if dc == "auto" || dc == "vp8" || dc == "vp9" || dc == "av1" {
+			current.DefaultCodec = dc
+		}
+	}
+	if req.BitrateCapMbps != nil {
+		capMbps := *req.BitrateCapMbps
+		if capMbps < 4 {
+			capMbps = 4
+		} else if capMbps > 50 {
+			capMbps = 50
+		}
+		current.BitrateCapMbps = capMbps
+	}
+	if req.DefaultTurn != nil {
+		current.DefaultTurn = *req.DefaultTurn
+	}
+	if req.AutoLockOnDisconnect != nil {
+		current.AutoLockOnDisconnect = *req.AutoLockOnDisconnect
+	}
+	if req.DefaultAllowClipboard != nil {
+		current.DefaultAllowClipboard = *req.DefaultAllowClipboard
+	}
+	if req.DefaultAllowFiles != nil {
+		current.DefaultAllowFiles = *req.DefaultAllowFiles
+	}
+	saved, err := s.store.UpsertUserPreferences(r.Context(), current)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not save account preferences")
+		return
+	}
+	s.broadcastPreferences(r.Context(), user.ID, saved)
+	s.audit(r, user.ID, "", "account.preferences.update", `{"theme_preset":"`+saved.ThemePreset+`"}`)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"preferences":       saved,
+		"available_presets": registeredThemePresets,
+	})
 }
 
 type deviceJSON struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Platform   string `json:"platform"`
-	PublicKey  string `json:"public_key,omitempty"`
-	Role       string `json:"role"`
-	Online     bool   `json:"online"`
-	CreatedAt  string `json:"created_at"`
-	LastSeenAt string `json:"last_seen_at,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Platform       string `json:"platform"`
+	PublicKey      string `json:"public_key,omitempty"`
+	Role           string `json:"role"`
+	GroupName      string `json:"group_name,omitempty"`
+	Favorite       bool   `json:"favorite,omitempty"`
+	AuthPolicy     string `json:"auth_policy,omitempty"`
+	MACAddress     string `json:"mac_address,omitempty"`
+	LastIP         string `json:"last_ip,omitempty"`
+	PreferredCodec string `json:"preferred_codec,omitempty"`
+	Tags           string `json:"tags,omitempty"`
+	Online         bool   `json:"online"`
+	CreatedAt      string `json:"created_at"`
+	LastSeenAt     string `json:"last_seen_at,omitempty"`
 }
 
 func toDeviceJSON(device store.Device) deviceJSON {
 	out := deviceJSON{
-		ID:        device.ID,
-		Name:      device.Name,
-		Platform:  device.Platform,
-		PublicKey: device.PublicKey,
-		Role:      device.Role,
-		CreatedAt: device.CreatedAt.UTC().Format(time.RFC3339),
+		ID:             device.ID,
+		Name:           device.Name,
+		Platform:       device.Platform,
+		PublicKey:      device.PublicKey,
+		Role:           device.Role,
+		GroupName:      device.GroupName,
+		Favorite:       device.Favorite,
+		AuthPolicy:     device.AuthPolicy,
+		MACAddress:     device.MACAddress,
+		LastIP:         device.LastIP,
+		PreferredCodec: device.PreferredCodec,
+		Tags:           device.Tags,
+		CreatedAt:      device.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if device.LastSeenAt != nil {
 		out.LastSeenAt = device.LastSeenAt.UTC().Format(time.RFC3339)
 	}
 	return out
+}
+
+type updateDeviceRequest struct {
+	Name           *string `json:"name"`
+	GroupName      *string `json:"group_name"`
+	Favorite       *bool   `json:"favorite"`
+	AuthPolicy     *string `json:"auth_policy"`
+	MACAddress     *string `json:"mac_address"`
+	LastIP         *string `json:"last_ip"`
+	PreferredCodec *string `json:"preferred_codec"`
+	Tags           *string `json:"tags"`
+}
+
+func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	deviceID := strings.TrimSpace(r.PathValue("id"))
+	if deviceID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device id is required")
+		return
+	}
+	var req updateDeviceRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if req.Name != nil && len(strings.TrimSpace(*req.Name)) > maxDeviceNameLength {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
+		return
+	}
+	updated, err := s.store.UpdateDeviceMetadata(r.Context(), user.ID, deviceID, store.DevicePatch{
+		Name:           req.Name,
+		GroupName:      req.GroupName,
+		Favorite:       req.Favorite,
+		AuthPolicy:     req.AuthPolicy,
+		MACAddress:     req.MACAddress,
+		LastIP:         req.LastIP,
+		PreferredCodec: req.PreferredCodec,
+		Tags:           req.Tags,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not update device")
+		return
+	}
+	item := toDeviceJSON(updated)
+	if _, online := s.hub.get(updated.ID); online {
+		item.Online = true
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (s *Server) handleListDevices(w http.ResponseWriter, r *http.Request) {

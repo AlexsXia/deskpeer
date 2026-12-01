@@ -40,6 +40,16 @@ func (a *app) finishGuestJoin(result client.GuestJoin, start func()) {
 	a.guestMode = true
 	a.guestLocalID = result.DeviceID
 	a.guestTarget = result.Target
+	if digits := guestCodeDigits(a.guestCodeInput); len(digits) == 9 {
+		mode := "full"
+		if a.quickPermissionMode == 1 {
+			mode = "view"
+		} else if a.quickPermissionMode == 2 {
+			mode = "files"
+		}
+		a.localPrefs.RecentDialCodes = recordRecentDial(a.localPrefs.RecentDialCodes, digits, result.Target.Name, mode)
+		_ = saveLocalPrefs(a.localPrefs)
+	}
 	a.guestCodeInput = ""
 	a.guestCodeSelection = textInputSelection{}
 	a.activeNav = navQuickConnect

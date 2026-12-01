@@ -24,12 +24,16 @@ const (
 	KindScreenRecording Kind = "screen_recording"
 	KindAccessibility   Kind = "accessibility"
 	KindMicrophone      Kind = "microphone"
+	KindInputMonitoring Kind = "input_monitoring"
+	KindFullDiskAccess  Kind = "full_disk_access"
 )
 
 type Snapshot struct {
 	ScreenRecording Status
 	Accessibility   Status
 	Microphone      Status
+	InputMonitoring Status
+	FullDiskAccess  Status
 }
 
 func (s Snapshot) Ready() bool {
@@ -44,6 +48,8 @@ type Report struct {
 	ScreenRecording Status    `json:"screen_recording"`
 	Accessibility   Status    `json:"accessibility"`
 	Microphone      Status    `json:"microphone"`
+	InputMonitoring Status    `json:"input_monitoring,omitempty"`
+	FullDiskAccess  Status    `json:"full_disk_access,omitempty"`
 	MonitorCount    int       `json:"monitor_count,omitempty"`
 	CaptureOK       bool      `json:"capture_ok"`
 	CaptureWidth    int       `json:"capture_width,omitempty"`
@@ -66,6 +72,8 @@ func NewReport(snapshot Snapshot) Report {
 		ScreenRecording: snapshot.ScreenRecording,
 		Accessibility:   snapshot.Accessibility,
 		Microphone:      snapshot.Microphone,
+		InputMonitoring: snapshot.InputMonitoring,
+		FullDiskAccess:  snapshot.FullDiskAccess,
 	}
 }
 

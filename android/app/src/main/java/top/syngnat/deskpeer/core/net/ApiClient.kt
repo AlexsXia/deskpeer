@@ -18,12 +18,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import top.syngnat.deskpeer.BuildConfig
+import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.AuthResponse
 import top.syngnat.deskpeer.core.model.CreateDeviceRequest
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DeviceListResponse
+import top.syngnat.deskpeer.core.model.DevicePatch
 import top.syngnat.deskpeer.core.model.GuestJoinResponse
 import top.syngnat.deskpeer.core.model.IceCredentials
+import top.syngnat.deskpeer.core.model.PreferencesResponse
+import top.syngnat.deskpeer.core.model.QrApproveResponse
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.security.SecureStore
@@ -240,6 +244,54 @@ class ApiClient(private val secureStore: SecureStore) {
         }.isSuccess
     }
 
+    suspend fun pingHealth(): Long {
+        val started = System.nanoTime()
+        request<Map<String, String>>("GET", "/healthz", authenticated = false)
+        return maxOf(1L, (System.nanoTime() - started) / 1_000_000L)
+    }
+
+    suspend fun getPreferences(): PreferencesResponse {
+        return request(
+            method = "GET",
+            path = "/api/v1/account/preferences",
+            authenticated = true,
+        )
+    }
+
+    suspend fun updatePreferences(prefs: AccountPreferences): PreferencesResponse {
+        return request(
+            method = "PUT",
+            path = "/api/v1/account/preferences",
+            body = prefs,
+            authenticated = true,
+        )
+    }
+
+    suspend fun updateDevice(id: String, patch: DevicePatch): Device {
+        return request(
+            method = "PATCH",
+            path = "/api/v1/devices/$id",
+            body = patch,
+            authenticated = true,
+        )
+    }
+
+    suspend fun approveQrAuth(qrIdOrUri: String): QrApproveResponse {
+        val raw = qrIdOrUri.trim()
+        val qrId = if (raw.contains("id=")) {
+            raw.substringAfter("id=").substringBefore("&").trim()
+        } else {
+            raw
+        }
+        require(qrId.isNotBlank()) { "QR ID is required" }
+        return request(
+            method = "POST",
+            path = "/api/v1/auth/qr/$qrId/approve",
+            body = emptyMap<String, String>(),
+            authenticated = true,
+        )
+    }
+
     private suspend fun applyAuth(response: AuthResponse) = withContext(Dispatchers.IO) {
         refreshMutex.withLock {
             authEpoch += 1
@@ -362,6 +414,8 @@ class ApiClient(private val secureStore: SecureStore) {
         when (method) {
             "GET" -> requestBuilder.get()
             "POST" -> requestBuilder.post((payload ?: "{}").toRequestBody(mediaType))
+            "PUT" -> requestBuilder.put((payload ?: "{}").toRequestBody(mediaType))
+            "PATCH" -> requestBuilder.patch((payload ?: "{}").toRequestBody(mediaType))
             "DELETE" -> requestBuilder.delete()
             else -> error("unsupported method $method")
         }
@@ -370,6 +424,8 @@ class ApiClient(private val secureStore: SecureStore) {
 
     private fun serializeBody(body: Any): String = when (body) {
         is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
+        is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
+        is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)
         is Map<*, *> -> buildJsonObject {
             body.forEach { (key, value) ->
                 if (key is String && value != null) {

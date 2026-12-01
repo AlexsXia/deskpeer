@@ -3,6 +3,7 @@ package top.syngnat.deskpeer.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,11 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -35,16 +37,20 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,15 +68,8 @@ import top.syngnat.deskpeer.ui.components.PaperBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.theme.Ink
-import top.syngnat.deskpeer.ui.theme.InkMuted
-import top.syngnat.deskpeer.ui.theme.InkSecondary
-import top.syngnat.deskpeer.ui.theme.Moss
-import top.syngnat.deskpeer.ui.theme.MossInk
-import top.syngnat.deskpeer.ui.theme.MossSoft
-import top.syngnat.deskpeer.ui.theme.PaperLine
-import top.syngnat.deskpeer.ui.theme.PaperRaised
-import top.syngnat.deskpeer.ui.theme.PaperSunken
+import top.syngnat.deskpeer.ui.components.StatusPill
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,11 +78,33 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onOpenGuest: () -> Unit,
     onOpenSettings: () -> Unit,
+    onToggleFavorite: (Device) -> Unit = {},
+    onSetForceTurn: (Boolean) -> Unit = {},
     onConnect: (Device, String?) -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     var selectedDevice by remember { mutableStateOf<Device?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterTab by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Favorites
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val onlineCount = uiState.devices.count { it.online }
+
+    val filteredDevices = remember(uiState.devices, searchQuery, filterTab) {
+        val q = searchQuery.trim().lowercase()
+        uiState.devices.filter { d ->
+            val matchesFilter = when (filterTab) {
+                1 -> d.online
+                2 -> d.favorite
+                else -> true
+            }
+            val matchesQuery = q.isEmpty() ||
+                d.name.lowercase().contains(q) ||
+                d.groupName.lowercase().contains(q) ||
+                d.platform.lowercase().contains(q) ||
+                d.id.lowercase().contains(q)
+            matchesFilter && matchesQuery
+        }.sortedWith(compareByDescending<Device> { it.favorite }.thenByDescending { it.online }.thenBy { it.name.lowercase() })
+    }
 
     PaperBackground {
         Row(
@@ -92,21 +113,30 @@ fun HomeScreen(
         ) {
             BrandLockup(compact = true)
             Spacer(Modifier.weight(1f))
+            uiState.signalRttMs?.let { rtt ->
+                StatusPill(text = "${rtt}ms · 12T", color = p.success)
+                Spacer(Modifier.size(6.dp))
+            }
             IconButton(onClick = onRefresh, enabled = !uiState.busy) {
                 Icon(
                     Icons.Outlined.Refresh,
                     contentDescription = stringResource(R.string.accessibility_refresh),
-                    tint = InkSecondary,
+                    tint = p.textSecondary,
                 )
             }
             Box(
-                modifier = Modifier.size(32.dp).clip(CircleShape).background(MossSoft),
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(p.accentSoft)
+                    .border(1.dp, p.accentBorder, CircleShape)
+                    .clickable(onClick = onOpenSettings),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     uiState.user?.email?.firstOrNull()?.uppercase() ?: "G",
-                    color = MossInk,
-                    fontWeight = FontWeight.SemiBold,
+                    color = p.accent,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                 )
             }
@@ -114,56 +144,75 @@ fun HomeScreen(
         if (uiState.busy) {
             LinearProgressIndicator(
                 Modifier.fillMaxWidth().height(2.dp),
-                color = Moss,
-                trackColor = PaperSunken,
+                color = p.accent,
+                trackColor = p.surfaceAlt,
             )
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             item {
                 Text(
                     stringResource(R.string.home_greeting),
-                    color = Ink,
+                    color = p.textPrimary,
                     style = MaterialTheme.typography.displayMedium,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     if (uiState.devices.isEmpty()) {
                         stringResource(R.string.home_subtitle)
                     } else {
                         stringResource(R.string.home_online_summary, onlineCount, uiState.devices.size)
                     },
-                    color = InkSecondary,
+                    color = p.textSecondary,
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(16.dp))
                 QuickCodePanel(onOpenGuest)
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(16.dp))
+                DeskPeerTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = stringResource(R.string.search_devices_hint),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChipItem(stringResource(R.string.filter_all), filterTab == 0) { filterTab = 0 }
+                    FilterChipItem(stringResource(R.string.filter_online), filterTab == 1) { filterTab = 1 }
+                    FilterChipItem(stringResource(R.string.filter_favorites), filterTab == 2) { filterTab = 2 }
+                }
+                Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel(stringResource(R.string.label_computers))
                     Spacer(Modifier.weight(1f))
-                    if (uiState.devices.isNotEmpty()) {
+                    if (filteredDevices.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.devices_count, uiState.devices.size),
-                            color = InkMuted,
+                            stringResource(R.string.devices_count, filteredDevices.size),
+                            color = p.textMuted,
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            if (uiState.devices.isEmpty()) {
+            if (filteredDevices.isEmpty()) {
                 item { EmptyComputersPanel() }
             } else {
                 item {
                     PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 0.dp) {
-                        uiState.devices.forEachIndexed { index, device ->
-                            DeviceRow(device) { selectedDevice = device }
-                            if (index != uiState.devices.lastIndex) {
-                                HorizontalDivider(color = PaperLine, thickness = 1.dp)
+                        filteredDevices.forEachIndexed { index, device ->
+                            DeviceRow(
+                                device = device,
+                                onToggleFavorite = { onToggleFavorite(device) },
+                                onClick = { selectedDevice = device },
+                            )
+                            if (index != filteredDevices.lastIndex) {
+                                HorizontalDivider(color = p.border, thickness = 1.dp)
                             }
                         }
                     }
@@ -177,6 +226,8 @@ fun HomeScreen(
     selectedDevice?.let { device ->
         ConnectionSheet(
             device = device,
+            forceTurn = uiState.forceTurn,
+            onSetForceTurn = onSetForceTurn,
             sheetState = sheetState,
             onDismiss = { selectedDevice = null },
             onConnect = { selected, pin ->
@@ -188,9 +239,26 @@ fun HomeScreen(
 }
 
 @Composable
+private fun FilterChipItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) p.accentSoft else p.surface)
+            .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(label, color = if (selected) p.accent else p.textSecondary, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
 private fun QuickCodePanel(onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     PaperPanel(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        highlighted = true,
         padding = 0.dp,
     ) {
         Row(
@@ -198,40 +266,42 @@ private fun QuickCodePanel(onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(MossSoft),
+                Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(p.accentSoft).border(1.dp, p.accentBorder, RoundedCornerShape(11.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = Moss, modifier = Modifier.size(20.dp))
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
             }
             Spacer(Modifier.size(11.dp))
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.quick_code_title), color = Ink, style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.quick_code_title), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(2.dp))
-                Text(stringResource(R.string.quick_code_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.quick_code_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             }
-            Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = InkMuted, modifier = Modifier.size(18.dp))
+            Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
 private fun EmptyComputersPanel() {
+    val p = LocalDeskPeerPalette.current
     PaperPanel(modifier = Modifier.fillMaxWidth(), padding = 22.dp) {
         Box(
-            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MossSoft),
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(p.accentSoft),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Computer, contentDescription = null, tint = Moss, modifier = Modifier.size(23.dp))
+            Icon(Icons.Outlined.Computer, contentDescription = null, tint = p.accent, modifier = Modifier.size(23.dp))
         }
         Spacer(Modifier.height(16.dp))
-        Text(stringResource(R.string.devices_empty_title), color = Ink, style = MaterialTheme.typography.headlineMedium)
+        Text(stringResource(R.string.devices_empty_title), color = p.textPrimary, style = MaterialTheme.typography.headlineMedium)
         Spacer(Modifier.height(7.dp))
-        Text(stringResource(R.string.devices_empty_body), color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.devices_empty_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
 @Composable
-private fun DeviceRow(device: Device, onClick: () -> Unit) {
+private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     val online = device.online
     val platform = when (device.platform.lowercase()) {
         "windows" -> stringResource(R.string.device_platform_windows)
@@ -244,46 +314,73 @@ private fun DeviceRow(device: Device, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 13.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(PaperSunken),
+            Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(if (online) p.accentSoft else p.surfaceAlt)
+                .border(1.dp, if (online) p.accentBorder else p.border, RoundedCornerShape(11.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Computer, contentDescription = null, tint = Moss, modifier = Modifier.size(20.dp))
+            Icon(Icons.Outlined.Computer, contentDescription = null, tint = if (online) p.accent else p.textMuted, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.size(11.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                device.name,
-                color = Ink,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    device.name,
+                    color = p.textPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (device.groupName.isNotBlank()) {
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        device.groupName,
+                        color = p.amethyst,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(p.amethystSoft)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(5.dp).clip(CircleShape).background(if (online) Moss else InkMuted),
+                    Modifier.size(6.dp).clip(CircleShape).background(if (online) p.success else p.textMuted),
                 )
                 Spacer(Modifier.size(6.dp))
                 Text(
                     stringResource(if (online) R.string.device_online else R.string.device_offline),
-                    color = if (online) Moss else InkMuted,
+                    color = if (online) p.success else p.textMuted,
                     style = MaterialTheme.typography.labelMedium,
                 )
-                Text(" · $platform", color = InkMuted, style = MaterialTheme.typography.labelMedium)
+                Text(" · $platform · ${device.fingerprintShort().take(9)}", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
             }
         }
-        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = InkMuted, modifier = Modifier.size(17.dp))
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+            Icon(
+                if (device.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                contentDescription = null,
+                tint = if (device.favorite) p.accent else p.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))
     }
 }
 
 @Composable
 private fun HomeBottomBar(onOpenGuest: () -> Unit, onOpenSettings: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(PaperRaised)) {
-        HorizontalDivider(color = PaperLine, thickness = 1.dp)
+    val p = LocalDeskPeerPalette.current
+    Column(Modifier.fillMaxWidth().background(p.surface)) {
+        HorizontalDivider(color = p.border, thickness = 1.dp)
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.SpaceAround,
@@ -297,6 +394,7 @@ private fun HomeBottomBar(onOpenGuest: () -> Unit, onOpenSettings: () -> Unit) {
 
 @Composable
 private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -307,19 +405,19 @@ private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, onCli
     ) {
         Box(
             Modifier
-                .size(width = 18.dp, height = 3.dp)
+                .size(width = 20.dp, height = 3.dp)
                 .clip(CircleShape)
-                .background(if (selected) Moss else androidx.compose.ui.graphics.Color.Transparent),
+                .background(if (selected) p.accent else Color.Transparent),
         )
         Icon(
             icon,
             contentDescription = text,
-            tint = if (selected) Moss else InkMuted,
+            tint = if (selected) p.accent else p.textMuted,
             modifier = Modifier.size(20.dp),
         )
         Text(
             text,
-            color = if (selected) MossInk else InkMuted,
+            color = if (selected) p.accent else p.textMuted,
             style = MaterialTheme.typography.labelMedium,
         )
     }
@@ -329,24 +427,27 @@ private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, onCli
 @Composable
 private fun ConnectionSheet(
     device: Device,
+    forceTurn: Boolean,
+    onSetForceTurn: (Boolean) -> Unit,
     sheetState: SheetState,
     onDismiss: () -> Unit,
     onConnect: (Device, String?) -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     var pinMode by remember(device.id) { mutableStateOf(false) }
     var pin by remember(device.id) { mutableStateOf("") }
     var pinError by remember(device.id) { mutableStateOf<String?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PaperRaised,
-        contentColor = Ink,
+        containerColor = p.surface,
+        contentColor = p.textPrimary,
         dragHandle = {
             Box(
                 Modifier.padding(top = 10.dp, bottom = 8.dp)
                     .size(width = 40.dp, height = 4.dp)
                     .clip(CircleShape)
-                    .background(PaperLine),
+                    .background(p.border),
             )
         },
     ) {
@@ -354,10 +455,26 @@ private fun ConnectionSheet(
             SectionLabel(stringResource(R.string.connection_sheet_eyebrow), Modifier.padding(bottom = 8.dp))
             Text(
                 stringResource(R.string.connection_sheet_title, device.name),
-                color = Ink,
+                color = p.textPrimary,
                 style = MaterialTheme.typography.headlineMedium,
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(p.surfaceAlt)
+                    .border(1.dp, p.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.settings_use_turn), color = p.textPrimary, style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.settings_use_turn_hint), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
+                }
+                Switch(checked = forceTurn, onCheckedChange = onSetForceTurn)
+            }
+            Spacer(Modifier.height(12.dp))
             ConnectionOption(
                 Icons.Outlined.Computer,
                 stringResource(R.string.direct_option_title),
@@ -383,7 +500,7 @@ private fun ConnectionSheet(
                 )
                 FieldError(pinError?.let { stringResource(R.string.error_pin_length) })
                 Spacer(Modifier.height(8.dp))
-                Text(stringResource(R.string.helper_unattended_pin), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
                 PrimaryActionButton(
                     stringResource(R.string.connect_unattended),
@@ -406,30 +523,31 @@ private fun ConnectionOption(
     selected: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) MossSoft else PaperSunken)
-            .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, RoundedCornerShape(16.dp))
+            .background(if (selected) p.accentSoft else p.surfaceAlt)
+            .border(1.dp, if (selected) p.accentBorder else p.border, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(PaperRaised),
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(p.surface),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = Moss, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = Ink, style = MaterialTheme.typography.titleMedium)
+            Text(title, color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(3.dp))
-            Text(body, color = InkSecondary, style = MaterialTheme.typography.bodyMedium)
+            Text(body, color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(7.dp))
-            Text(action, color = Moss, style = MaterialTheme.typography.labelLarge)
+            Text(action, color = p.accent, style = MaterialTheme.typography.labelLarge)
         }
-        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = InkMuted, modifier = Modifier.size(17.dp))
+        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(17.dp))
     }
 }

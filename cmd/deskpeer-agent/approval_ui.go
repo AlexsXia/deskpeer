@@ -38,12 +38,17 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 	_ = hostsession.ClearApprovalCommand(p.commandPath)
 	now := time.Now()
 	state := hostsession.ApprovalState{
-		SessionID:    strings.TrimSpace(request.SessionID),
-		ControllerID: strings.TrimSpace(request.ControllerID),
-		TargetID:     strings.TrimSpace(request.TargetID),
-		Permissions:  request.NormalizedPermissions(),
-		RequestedAt:  now.Unix(),
-		ExpiresAt:    now.Add(consent.PromptTimeout).Unix(),
+		SessionID:             strings.TrimSpace(request.SessionID),
+		ControllerID:          strings.TrimSpace(request.ControllerID),
+		ControllerName:        strings.TrimSpace(request.ControllerName),
+		ControllerOS:          strings.TrimSpace(request.ControllerOS),
+		ControllerEmail:       strings.TrimSpace(request.ControllerEmail),
+		ControllerFingerprint: strings.TrimSpace(request.ControllerFingerprint),
+		TransportHint:         strings.TrimSpace(request.TransportHint),
+		TargetID:              strings.TrimSpace(request.TargetID),
+		Permissions:           request.NormalizedPermissions(),
+		RequestedAt:           now.Unix(),
+		ExpiresAt:             now.Add(consent.PromptTimeout).Unix(),
 	}
 	if err := hostsession.SaveApproval(p.statePath, state); err != nil {
 		return consent.Decision{}, err
@@ -67,7 +72,11 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 			}
 			switch command.Action {
 			case hostsession.ActionAllow:
-				return consent.Decision{Allowed: true, Permissions: command.Permissions.OrAllWhenEmpty()}, nil
+				return consent.Decision{
+					Allowed:         true,
+					Permissions:     command.Permissions.OrAllWhenEmpty(),
+					TrustController: command.TrustController,
+				}, nil
 			case hostsession.ActionReject:
 				return consent.Decision{Allowed: false}, nil
 			default:

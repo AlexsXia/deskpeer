@@ -22,6 +22,20 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 			a.disconnectFromHost(command.SessionID)
 		case hostsession.ActionSendFile:
 			a.sendFileFromHost(command.SessionID, command.Path)
+		case hostsession.ActionPauseInput:
+			a.setHostInputPaused(command.SessionID, true)
+		case hostsession.ActionResumeInput:
+			a.setHostInputPaused(command.SessionID, false)
+		case hostsession.ActionUpdatePermissions:
+			if command.Permissions != nil {
+				a.updateHostPermissions(command.SessionID, *command.Permissions)
+			}
+		case hostsession.ActionSetPrivacyCurtain:
+			enabled := command.Enabled != nil && *command.Enabled
+			a.setHostPrivacyCurtain(command.SessionID, enabled)
+		case hostsession.ActionSetLocalPriority:
+			enabled := command.Enabled != nil && *command.Enabled
+			a.setHostLocalPriority(command.SessionID, enabled)
 		}
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -104,6 +118,74 @@ func (s *liveSession) startHostPresence() {
 	})
 }
 
+func (a *agent) setHostInputPaused(sessionID string, paused bool) {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	current.paused.Store(paused)
+	if paused {
+		current.addHostAudit("shield", "已暂停远端键鼠控制")
+	} else {
+		current.addHostAudit("shield", "已恢复远端键鼠控制")
+	}
+	current.publishHostPresence()
+}
+
+func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	current.privacyCurtain.Store(enabled)
+	if enabled {
+		current.addHostAudit("curtain", "已开启本机防窥隐私黑屏")
+	} else {
+		current.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
+	}
+	current.publishHostPresence()
+}
+
+func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	current.localPriority.Store(enabled)
+	if enabled {
+		current.addHostAudit("priority", "已启用本机物理键鼠抢占优先")
+	} else {
+		current.addHostAudit("priority", "已取消本机物理键鼠抢占")
+	}
+	current.publishHostPresence()
+}
+
+func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissions) {
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	normalized := perms.Normalized()
+	normalized.Screen = true
+	current.permsMu.Lock()
+	current.permissions = normalized
+	current.permsMu.Unlock()
+	current.clipboardEnabled.Store(normalized.Clipboard)
+	current.audioSystemEnabled.Store(normalized.AudioSystem)
+	current.audioMicEnabled.Store(normalized.AudioMic)
+	current.sendPermissions()
+	current.addHostAudit("permissions", "已实时更新远控通道权限")
+	current.publishHostPresence()
+}
+
 func (s *liveSession) publishHostPresence() {
 	if s.agent.hostStatePath == "" {
 		return
@@ -112,13 +194,25 @@ func (s *liveSession) publishHostPresence() {
 	if s.relayTransport.Load() {
 		transport = "relay"
 	}
+	s.auditMu.Lock()
+	audits := append([]hostsession.AuditEvent(nil), s.auditEvents...)
+	s.auditMu.Unlock()
 	state := hostsession.State{
-		Active:       true,
-		SessionID:    s.id,
-		ControllerID: s.controllerID,
-		Transport:    transport,
-		StartedAt:    s.hostStartedAt.Unix(),
-		UpdatedAt:    time.Now().UTC().Unix(),
+		Active:                true,
+		SessionID:             s.id,
+		ControllerID:          s.controllerID,
+		ControllerName:        s.controllerName,
+		ControllerEmail:       s.controllerEmail,
+		ControllerOS:          s.controllerOS,
+		ControllerFingerprint: s.controllerFingerprint,
+		Transport:             transport,
+		Paused:                s.paused.Load(),
+		PrivacyCurtain:        s.privacyCurtain.Load(),
+		LocalInputPriority:    s.localPriority.Load(),
+		Permissions:           s.currentPermissions(),
+		AuditEvents:           audits,
+		StartedAt:             s.hostStartedAt.Unix(),
+		UpdatedAt:             time.Now().UTC().Unix(),
 	}
 	if err := hostsession.SaveState(s.agent.hostStatePath, state); err != nil {
 		s.agent.log.Warn("save host session state", "err", err)

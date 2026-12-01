@@ -1,5 +1,10 @@
 package top.syngnat.deskpeer.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,18 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -39,7 +38,7 @@ import top.syngnat.deskpeer.ui.screens.HomeScreen
 import top.syngnat.deskpeer.ui.screens.SessionScreen
 import top.syngnat.deskpeer.ui.screens.SettingsScreen
 import top.syngnat.deskpeer.ui.screens.WelcomeScreen
-import top.syngnat.deskpeer.ui.theme.Paper
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 private const val ROUTE_WELCOME = "welcome"
 private const val ROUTE_HOME = "home"
@@ -51,11 +50,12 @@ private const val ROUTE_SESSION = "session"
 fun AppRoot(viewModel: AppViewModel) {
     val booting by viewModel.booting.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val p = LocalDeskPeerPalette.current
 
     SessionNotificationEffect(viewModel)
     AppAlertsEffect(viewModel, snackbar)
 
-    Box(Modifier.fillMaxSize().background(Paper)) {
+    Box(Modifier.fillMaxSize().background(p.bg)) {
         if (booting) {
             BootScreen(stringResource(R.string.boot_message))
         } else {
@@ -63,7 +63,10 @@ fun AppRoot(viewModel: AppViewModel) {
         }
         SnackbarHost(
             hostState = snackbar,
-            modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)).padding(16.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                .padding(16.dp),
         )
     }
 }
@@ -142,6 +145,7 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
                 onGuest = { navController.navigate(ROUTE_GUEST) { launchSingleTop = true } },
                 onSaveServer = { url -> viewModel.saveServerUrl(url) { goWelcome() } },
+                onPingServer = viewModel::pingSignaling,
             )
         }
         composable(ROUTE_HOME) {
@@ -151,6 +155,8 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onRefresh = viewModel::refreshDevices,
                 onOpenGuest = { navController.navigate(ROUTE_GUEST) { launchSingleTop = true } },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true } },
+                onToggleFavorite = viewModel::toggleFavoriteDevice,
+                onSetForceTurn = viewModel::setForceTurn,
                 onConnect = { device, pin ->
                     viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                 },
@@ -161,6 +167,7 @@ private fun AppNavigation(viewModel: AppViewModel) {
             GuestCodeScreen(
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
+                onSetForceTurn = viewModel::setForceTurn,
                 onConnect = { code ->
                     viewModel.joinGuest(code) {
                         viewModel.connectGuest {
@@ -179,6 +186,10 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onSaveServer = { url -> viewModel.saveServerUrl(url) { goWelcome() } },
                 onSetForceTurn = viewModel::setForceTurn,
                 onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
+                onUpdatePreferences = viewModel::updateAccountPreferences,
+                onUpdateTouchSettings = viewModel::updateTouchSettings,
+                onApproveQrLogin = viewModel::approveQrLogin,
+                onPingServer = viewModel::pingSignaling,
                 onSignOut = { viewModel.logout { goWelcome() } },
                 updateState = updateState,
                 onCheckUpdate = viewModel::checkForUpdates,

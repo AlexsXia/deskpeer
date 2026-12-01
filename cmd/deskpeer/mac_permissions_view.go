@@ -1,10 +1,101 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/permission"
 )
+
+// macPermissionsGuideView implements D09: Dedicated 2-column macOS TCC Permissions Guide.
+func (a *app) macPermissionsGuideView(c *ui.Context, p palette) {
+	grantedCount := 0
+	statuses := []permission.Status{
+		a.macScreenStatus(),
+		a.macInputStatus(),
+		a.macPermissions.InputMonitoring,
+		a.macPermissions.FullDiskAccess,
+	}
+	for _, s := range statuses {
+		if s == permission.StatusGranted {
+			grantedCount++
+		}
+	}
+	score := float32(grantedCount) / 4.0
+	scoreText := fmt.Sprintf("%d/4", grantedCount)
+
+	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
+		// LEFT COLUMN (300px): Score Ring + Hardware Telemetry + Troubleshooting
+		ui.Column(c).
+			Width(300).
+			HeightPercent(100).
+			Shrink(0).
+			Padding(18, 16).
+			Gap(12).
+			Background(p.SidebarBG).
+			Border(1, p.Border).
+			Children(func() {
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+					secondaryButton(c, p, "← Back", nil, false, func() {
+						a.showMacPermissions = false
+					}).Height(28)
+					tText(c, "macOS permissions").FontSize(14).FontWeight(700).TextColor(p.Text)
+				})
+
+				elevatedCard(c, p, 14, 14, 10, func() {
+					ui.Column(c).WidthPercent(100).Center().Gap(8).Children(func() {
+						circularProgressRing(c, p, 112, score, p.Accent, scoreText, "TCC")
+						tText(c, "Permission Readiness").FontSize(12.5).FontWeight(700).TextColor(p.Text)
+					})
+					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+					captureVal := "Probe pending"
+					if a.macPermissions.CaptureOK {
+						captureVal = fmt.Sprintf("OK (%dx%d)", a.macPermissions.CaptureWidth, a.macPermissions.CaptureHeight)
+					} else if a.macPermissions.CaptureError != "" {
+						captureVal = "Failed"
+					}
+					inputVal := "Probe pending"
+					if a.macPermissions.InputOK {
+						inputVal = "EventTap OK"
+					} else if a.macPermissions.InputError != "" {
+						inputVal = "Blocked"
+					}
+					inspectorMeta(c, p, "Screen Capture", captureVal)
+					inspectorMeta(c, p, "Input Injection", inputVal)
+					if a.macPermissions.VideoEncoders != "" {
+						inspectorMeta(c, p, "Encoders", a.macPermissions.VideoEncoders)
+					}
+				})
+
+				elevatedCard(c, p, 12, 14, 6, func() {
+					tText(c, "3-Step Troubleshooting").FontSize(11).FontWeight(700).TextColor(p.Accent)
+					tText(c, "1. Launch DeskPeer from Finder (not terminal).").FontSize(10.5).TextColor(p.TextMuted)
+					tText(c, "2. Enable Screen Recording, Accessibility & Input Monitoring.").FontSize(10.5).TextColor(p.TextMuted)
+					tText(c, "3. Use Request access to repair stale TCC entries.").FontSize(10.5).TextColor(p.TextMuted)
+				})
+
+				ui.Box(c).Grow(1)
+				disabled := a.macPermissionsBusy || a.macLaunchHost != ""
+				primaryButton(c, p, "Request access", shieldSVG, disabled, func() {
+					a.checkMacPermissions(true)
+				}).WidthPercent(100).Height(34)
+				secondaryButton(c, p, "Check again", refreshSVG, disabled, func() {
+					a.checkMacPermissions(false)
+				}).WidthPercent(100).Height(32)
+			})
+
+		// RIGHT COLUMN: 4 Core TCC Cards + Errors
+		ui.Scroll(c).Grow(1).HeightPercent(100).Children(func() {
+			ui.Column(c).WidthPercent(100).Padding(20, 22, 26, 22).Gap(12).Children(func() {
+				if a.macLaunchHost != "" {
+					macTerminalLaunchWarning(c, p, a.macLaunchHost)
+				}
+				a.macPermissionsCard(c, p)
+			})
+		})
+	})
+}
 
 func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 	ready := a.macPermissionsReady()
@@ -23,14 +114,14 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 		}
 	}
 
-	elevatedCard(c, p, 18, 20, 14, func() {
+	elevatedCard(c, p, 16, 18, 12, func() {
 		ui.Row(c).WidthPercent(100).Gap(12).AlignItems(ui.Center).Children(func() {
 			iconWell(c, p, shieldSVG, 34, ready)
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, header).FontSize(14).FontWeight(600).TextColor(p.Text)
-				tText(c, summary).FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
+				tText(c, header).FontSize(14).FontWeight(650).TextColor(p.Text)
+				tText(c, summary).FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 			})
-			ui.Row(c).Width(92).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Width(96).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 				ringStatusBadge(c, p, badge, ready)
 			})
 		})
@@ -44,6 +135,8 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 			macPermissionRow(c, a, p, "Screen Recording", "Required to share this Mac's screen.", a.macScreenStatus(), permission.KindScreenRecording)
 			macPermissionRow(c, a, p, "Accessibility", "Required for remote mouse and keyboard input.", a.macInputStatus(), permission.KindAccessibility)
+			macPermissionRow(c, a, p, "Input Monitoring", "Required on newer macOS versions for global keyboard & hotkey listening.", a.macPermissions.InputMonitoring, permission.KindInputMonitoring)
+			macPermissionRow(c, a, p, "Full Disk Access", "Optional. Required only for protected system folders during file transfers.", a.macPermissions.FullDiskAccess, permission.KindFullDiskAccess)
 			macPermissionRow(c, a, p, "Microphone", "Optional. Used only during sessions with microphone audio.", a.macPermissions.Microphone, permission.KindMicrophone)
 		})
 
@@ -54,9 +147,9 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 		disabled := a.macPermissionsBusy || a.macLaunchHost != ""
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 			if a.macPermissionsBusy {
-				tText(c, "Checking permission status…").FontSize(11.5).TextColor(p.TextMuted)
+				tText(c, "Checking permission status…").FontSize(11).TextColor(p.TextMuted)
 			} else if a.macPermissionsLoaded {
-				tText(c, trf("Checked %s", a.macPermissions.CheckedAt.Local().Format("2006-01-02 15:04"))).FontSize(11.5).TextColor(p.TextMuted)
+				tText(c, trf("Checked %s", a.macPermissions.CheckedAt.Local().Format("2006-01-02 15:04"))).FontSize(11).TextColor(p.TextMuted)
 			}
 			ui.Box(c).Grow(1)
 			primaryButton(c, p, "Request access", shieldSVG, disabled, func() {
@@ -75,12 +168,12 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 
 func macPermissionRow(c *ui.Context, a *app, p palette, title, description string, status permission.Status, kind permission.Kind) {
 	granted := status == permission.StatusGranted
-	ui.Row(c).WidthPercent(100).Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Padding(4, 6).Radius(8).Background(p.SurfaceSubtle).Children(func() {
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-			tText(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text)
-			tText(c, description).FontSize(11.5).LineHeight(1.35).TextColor(p.TextMuted)
+			tText(c, title).FontSize(12).FontWeight(650).TextColor(p.Text)
+			tText(c, description).FontSize(11).LineHeight(1.35).TextColor(p.TextMuted)
 		})
-		ui.Row(c).Width(92).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Width(96).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 			if a.macLaunchHost != "" {
 				ringStatusBadge(c, p, "Not verified", false)
 				return
@@ -89,12 +182,12 @@ func macPermissionRow(c *ui.Context, a *app, p palette, title, description strin
 		})
 		toolbarIconButton(c, p, settingsSVG, "Open settings", func() {
 			_ = permission.OpenSettings(kind)
-		}).Width(116).Justify(ui.Center).Height(30)
+		}).Width(110).Justify(ui.Center).Height(28)
 	})
 }
 
 func macPermissionStatusLabelFor(kind permission.Kind, status permission.Status) string {
-	if kind == permission.KindMicrophone && status == permission.StatusNotDetermined {
+	if (kind == permission.KindMicrophone || kind == permission.KindFullDiskAccess) && status == permission.StatusNotDetermined {
 		return "Optional"
 	}
 	return macPermissionStatusLabel(status)
@@ -117,15 +210,7 @@ func macPermissionErrors(c *ui.Context, a *app, p palette) {
 	if len(messages) == 0 {
 		return
 	}
-	callout := ui.Column(c).
-		WidthPercent(100).
-		Padding(10, 12).
-		Background(p.DangerSoft).
-		Radius(8).
-		Gap(4)
-	if c.Preferences().HighContrast {
-		callout.Border(1, p.DangerBorder)
-	}
+	callout := ui.Column(c).WidthPercent(100).Padding(10, 12).Background(p.DangerSoft).Border(1, p.DangerBorder).Radius(8).Gap(4)
 	callout.Children(func() {
 		for _, message := range messages {
 			tText(c, message).FontSize(11).LineHeight(1.4).TextColor(p.Danger)
@@ -134,35 +219,20 @@ func macPermissionErrors(c *ui.Context, a *app, p palette) {
 }
 
 func macPermissionHint(c *ui.Context, p palette) {
-	callout := ui.Row(c).
-		WidthPercent(100).
-		Padding(10, 12).
-		Background(p.SurfaceSubtle).
-		Radius(8).
-		Gap(8).
-		AlignItems(ui.Start)
+	callout := ui.Row(c).WidthPercent(100).Padding(9, 12).Background(p.SurfaceSubtle).Radius(8).Gap(8).AlignItems(ui.Start)
 	if c.Preferences().HighContrast {
 		callout.Border(1, p.Border)
 	}
 	callout.Children(func() {
 		ui.Icon(c, infoSVG).Size(14, 14).TextColor(p.TextMuted).Margin(1, 0, 0, 0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			tText(c, "macOS may list this as DeskPeer or DeskPeer Agent. If a switch is already on but the check fails, use Request access to reset the old entry; Check again reloads the local Agent.").FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+			tText(c, "macOS may list this as DeskPeer or DeskPeer Agent. If a switch is already on but the check fails, use Request access to reset the old entry; Check again reloads the local Agent.").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
 		})
 	})
 }
 
 func macTerminalLaunchWarning(c *ui.Context, p palette, host string) {
-	callout := ui.Row(c).
-		WidthPercent(100).
-		Padding(10, 12).
-		Background(p.WarningSoft).
-		Radius(8).
-		Gap(8).
-		AlignItems(ui.Start)
-	if c.Preferences().HighContrast {
-		callout.Border(1, p.WarningBorder)
-	}
+	callout := ui.Row(c).WidthPercent(100).Padding(10, 12).Background(p.WarningSoft).Border(1, p.WarningBorder).Radius(8).Gap(8).AlignItems(ui.Start)
 	callout.Children(func() {
 		ui.Icon(c, alertSVG).Size(14, 14).TextColor(p.Warning).Margin(1, 0, 0, 0)
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {

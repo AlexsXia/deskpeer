@@ -7,20 +7,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Keyboard
@@ -41,8 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,14 +55,7 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
-import top.syngnat.deskpeer.ui.theme.Ink
-import top.syngnat.deskpeer.ui.theme.InkMuted
-import top.syngnat.deskpeer.ui.theme.InkSecondary
-import top.syngnat.deskpeer.ui.theme.Moss
-import top.syngnat.deskpeer.ui.theme.MossSoft
-import top.syngnat.deskpeer.ui.theme.PaperLine
-import top.syngnat.deskpeer.ui.theme.PaperRaised
-import top.syngnat.deskpeer.ui.theme.PaperSunken
+import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -71,6 +63,7 @@ fun KeyboardSheet(
     engine: SessionEngine,
     onDismiss: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     var text by remember { mutableStateOf("") }
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -78,8 +71,8 @@ fun KeyboardSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PaperRaised,
-        contentColor = Ink,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
         Column(
@@ -108,7 +101,7 @@ fun KeyboardSheet(
                 enabled = text.isNotEmpty(),
             )
             Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.keyboard_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.keyboard_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(20.dp))
 
             SectionLabel(stringResource(R.string.keyboard_modifiers))
@@ -160,12 +153,13 @@ fun MonitorSheet(
     onSelected: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PaperRaised,
-        contentColor = Ink,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
         Column(
@@ -183,35 +177,39 @@ fun MonitorSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (selected) MossSoft else PaperSunken)
-                        .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (selected) p.accentSoft else p.stageRaised)
+                        .border(1.dp, if (selected) p.accentBorder else p.stageBorder, RoundedCornerShape(16.dp))
                         .clickable { onSelected(monitor.id) }
                         .padding(15.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(PaperRaised),
+                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(p.stageSurface),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("${monitor.id + 1}", color = Moss, fontWeight = FontWeight.SemiBold)
+                        Text("${monitor.id + 1}", color = p.stageAccent, fontWeight = FontWeight.SemiBold)
                     }
                     Spacer(Modifier.size(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) }, color = Ink, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) },
+                            color = p.stageText,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         Spacer(Modifier.height(3.dp))
                         Text(
                             "${monitor.width}×${monitor.height}" + if (monitor.refreshRate > 0) " · ${monitor.refreshRate} Hz" else "",
-                            color = InkMuted,
+                            color = p.stageMuted,
                             style = MaterialTheme.typography.labelMedium,
                         )
                         if (monitor.primary) {
                             Spacer(Modifier.height(4.dp))
-                            Text(stringResource(R.string.monitor_primary), color = Moss, style = MaterialTheme.typography.labelMedium)
+                            Text(stringResource(R.string.monitor_primary), color = p.stageAccent, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     if (selected) {
-                        Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = Moss)
+                        Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = p.stageAccent)
                     }
                 }
             }
@@ -220,7 +218,7 @@ fun MonitorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QualitySheet(
     quality: SessionQuality,
@@ -230,12 +228,13 @@ fun QualitySheet(
     onCodec: (VideoCodec) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val p = LocalDeskPeerPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = PaperRaised,
-        contentColor = Ink,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
         Column(
@@ -294,7 +293,7 @@ fun QualitySheet(
                 ) { onCodec(VideoCodec.AV1) }
             }
             Spacer(Modifier.height(18.dp))
-            Text(stringResource(R.string.quality_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.quality_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -302,34 +301,38 @@ fun QualitySheet(
 
 @Composable
 fun SheetHandle() {
+    val p = LocalDeskPeerPalette.current
     Box(
-        Modifier.padding(top = 10.dp, bottom = 8.dp).size(width = 40.dp, height = 4.dp).clip(CircleShape).background(PaperLine),
+        Modifier.padding(top = 10.dp, bottom = 8.dp).size(width = 40.dp, height = 4.dp).clip(CircleShape).background(p.stageBorder),
     )
 }
 
 @Composable
-private fun SheetTitle(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String) {
+private fun SheetTitle(icon: ImageVector, title: String) {
+    val p = LocalDeskPeerPalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(MossSoft), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = Moss, modifier = Modifier.size(21.dp))
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(p.accentSoft), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = p.stageAccent, modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.size(12.dp))
-        Text(title, color = Ink, style = MaterialTheme.typography.headlineMedium)
+        Text(title, color = p.stageText, style = MaterialTheme.typography.headlineMedium)
     }
 }
 
 @Composable
 private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
     Box(
         Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
-            .background(if (selected) MossSoft else PaperSunken)
-            .border(1.dp, if (selected) Moss.copy(alpha = 0.45f) else PaperLine, CircleShape)
+            .background(if (selected) p.accentSoft else p.stageRaised)
+            .border(1.dp, if (selected) p.accentBorder else p.stageBorder, CircleShape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) Moss else InkSecondary, style = MaterialTheme.typography.labelLarge)
+        Text(text, color = if (selected) p.stageAccent else p.stageMuted, style = MaterialTheme.typography.labelLarge)
     }
 }

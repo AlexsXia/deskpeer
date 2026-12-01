@@ -2,6 +2,14 @@ package main
 
 import "syngnat.top/deskpeer/internal/client"
 
+const (
+	navWorkspace    = 0
+	navLocalHost    = 1
+	navSettings     = 2
+	navQuickConnect = 3
+	navFleet        = 4
+)
+
 func (a *app) guestAPI() *client.Client {
 	if a.guestClient == nil {
 		a.guestClient = client.New(a.client.BaseURL())
@@ -23,7 +31,10 @@ func (a *app) selectNav(nav int) {
 		a.guestTarget = client.Device{}
 	}
 	a.activeNav = nav
-	if nav == navLocalHost {
+	if nav != navSettings {
+		a.showMacPermissions = false
+	}
+	if nav == navLocalHost || nav == navSettings {
 		a.loadMacPermissionReport()
 	}
 }

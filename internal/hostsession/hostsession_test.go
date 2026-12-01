@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func TestStateSaveLoadAndLiveness(t *testing.T) {
@@ -158,5 +160,39 @@ func TestQueuedCommandsPreserveConcurrentSendFileAndDisconnect(t *testing.T) {
 	remaining, err := LoadQueuedCommands(cmdDir)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("remaining = %#v err=%v", remaining, err)
+	}
+}
+
+func TestShieldCommandsAndTrustApproval(t *testing.T) {
+	dir := t.TempDir()
+	cmdDir := filepath.Join(dir, "host-session-commands")
+	approvalPath := filepath.Join(dir, "host-approval-command.json")
+
+	if err := EnqueuePauseInput(cmdDir, "s-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueSetPrivacyCurtain(cmdDir, "s-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueUpdatePermissions(cmdDir, "s-1", protocol.Permissions{Mouse: false, Clipboard: true}); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := LoadQueuedCommands(cmdDir)
+	if err != nil || len(cmds) != 3 {
+		t.Fatalf("cmds = %#v err=%v", cmds, err)
+	}
+	if cmds[0].Command.Action != ActionPauseInput || cmds[1].Command.Action != ActionSetPrivacyCurtain || cmds[2].Command.Action != ActionUpdatePermissions {
+		t.Fatalf("unexpected actions: %#v", cmds)
+	}
+	if cmds[2].Command.Permissions == nil || !cmds[2].Command.Permissions.Screen || !cmds[2].Command.Permissions.Clipboard {
+		t.Fatalf("unexpected permissions: %#v", cmds[2].Command.Permissions)
+	}
+
+	if err := RequestApprovalDecisionFull(approvalPath, "s-1", ActionAllow, protocol.Permissions{Mouse: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	gotApp, err := LoadApprovalCommand(approvalPath)
+	if err != nil || !gotApp.TrustController || !gotApp.Permissions.Mouse {
+		t.Fatalf("got approval = %#v err=%v", gotApp, err)
 	}
 }

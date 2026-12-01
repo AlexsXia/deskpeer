@@ -1,11 +1,15 @@
 package main
 
 import (
+	"fmt"
+	"reflect"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/guestcode"
 )
@@ -19,7 +23,7 @@ func (a *app) watchGuestShare() {
 			state = guestcode.State{}
 		}
 		active := !state.Expired(time.Now())
-		if state != last || active != lastActive {
+		if !reflect.DeepEqual(state, last) || active != lastActive {
 			last = state
 			lastActive = active
 			a.update(func() {
@@ -34,6 +38,198 @@ func (a *app) watchGuestShare() {
 	}
 }
 
+// guestShareConsoleView implements D04: Dedicated 3-column Guest Share Security Console.
+func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
+	state := a.guestShare
+	active := state.Code != "" && !state.Expired(time.Now())
+	policy, _ := guestcode.LoadPolicy(guestcode.PolicyPath())
+	savePolicy := func(next guestcode.SharePolicy) {
+		if err := guestcode.SavePolicy(guestcode.PolicyPath(), next); err != nil {
+			a.showToast(readableError(err), badgeDanger)
+		} else {
+			a.showToast(tr("Pre-connection guest policy updated"), badgeSuccess)
+		}
+	}
+
+	fp := "UNVERIFIED"
+	if a.identity != nil {
+		if pub, err := a.identity.PublicBundle(); err == nil && pub != "" {
+			fp = client.FormatPublicKeyFingerprint(pub)
+		}
+	}
+
+	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
+		// LEFT / MAIN CONSOLE
+		ui.Scroll(c).Grow(1).HeightPercent(100).Children(func() {
+			ui.Column(c).WidthPercent(100).Padding(18, 22, 26, 22).Gap(14).Children(func() {
+				elevatedCard(c, p, 18, 20, 14, func() {
+					remainingSec := int64(0)
+					progress := float32(0)
+					if active {
+						remainingSec = state.ExpiresAt - time.Now().Unix()
+						if remainingSec < 0 {
+							remainingSec = 0
+						}
+						progress = float32(remainingSec) / 480.0
+					}
+					mins := remainingSec / 60
+					secs := remainingSec % 60
+					ringLabel := fmt.Sprintf("%d:%02d", mins, secs)
+					if !active {
+						ringLabel = "0:00"
+					}
+
+					ui.Row(c).WidthPercent(100).Gap(16).AlignItems(ui.Center).Children(func() {
+						circularProgressRing(c, p, 84, progress, p.Accent, ringLabel, "TTL 8m")
+						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+							tText(c, "Share this PC").FontSize(18).FontWeight(700).TextColor(p.Text)
+							codeText := "••• ••• •••"
+							if active {
+								codeText = formatRemoteCode(state.Code)
+							}
+							ui.Text(c, codeText).FontSize(26).FontWeight(700).LetterSpacing(2).TextColor(p.Accent)
+							ui.Row(c).Gap(6).Children(func() {
+								pillBadge(c, p, "8m TTL", badgeAccent)
+								pillBadge(c, p, "One-time session", badgeNeutral)
+								if state.Locked {
+									pillBadge(c, p, "Locked", badgeDanger)
+								}
+							})
+						})
+					})
+
+					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+						copyLabel := "Copy code"
+						copyIcon := copySVG
+						if active && a.guestCodeCopied == state.Code {
+							copyLabel = "Copied"
+							copyIcon = checkSVG
+						}
+						primaryButton(c, p, copyLabel, copyIcon, !active, func() {
+							if !active {
+								return
+							}
+							if err := clipboard.New().Write(clipboard.KindText, []byte(state.Code)); err != nil {
+								a.showToast(tr("Copy failed"), badgeDanger)
+								return
+							}
+							a.guestCodeCopySeq++
+							seq := a.guestCodeCopySeq
+							a.guestCodeCopied = state.Code
+							a.showToast(tr("Remote code copied"), badgeSuccess)
+							go func() {
+								time.Sleep(2 * time.Second)
+								a.update(func() {
+									if a.guestCodeCopySeq == seq {
+										a.guestCodeCopied = ""
+									}
+								})
+							}()
+						})
+						secondaryButton(c, p, "Rotate Code Now", refreshSVG, false, func() {
+							if err := guestcode.RequestRotate(guestcode.RotateRequestPath()); err != nil {
+								a.showToast(readableError(err), badgeDanger)
+							} else {
+								a.showToast(tr("Rotation requested"), badgeAccent)
+							}
+						})
+						secondaryButton(c, p, "Copy Deep Link", linkSVG, !active, func() {
+							if !active {
+								return
+							}
+							deepLink := "deskpeer://connect?code=" + state.Code
+							if err := clipboard.New().Write(clipboard.KindText, []byte(deepLink)); err != nil {
+								a.showToast(tr("Copy failed"), badgeDanger)
+							} else {
+								a.showToast(tr("Share Link copied"), badgeSuccess)
+							}
+						})
+					})
+
+					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+					inspectorMeta(c, p, "Local PC", localHostName()+" ("+localPlatformLabel()+")")
+					inspectorMeta(c, p, "Fingerprint", "Ed25519 "+fp)
+					if runtime.GOOS == "darwin" {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+							tText(c, "macOS permissions").FontSize(11).TextColor(p.TextMuted)
+							ui.Box(c).Grow(1)
+							secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
+								a.showMacPermissions = true
+								a.selectNav(navSettings)
+							}).Height(28)
+						})
+					}
+				})
+
+				// Audit Feed Card
+				elevatedCard(c, p, 14, 16, 8, func() {
+					tText(c, "Audit Feed").FontSize(12).FontWeight(700).TextColor(p.Text)
+					if len(state.AuditEvents) == 0 {
+						tText(c, "No guest connection events recorded yet.").FontSize(11).TextColor(p.TextMuted)
+					} else {
+						for i := len(state.AuditEvents) - 1; i >= 0 && i >= len(state.AuditEvents)-6; i-- {
+							ev := state.AuditEvents[i]
+							ts := time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")
+							ui.Row(c).WidthPercent(100).Padding(6, 9).Radius(7).Background(p.SurfaceSubtle).Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, ts).FontSize(10).TextColor(p.Accent)
+								ui.Text(c, ev.Kind).FontSize(10.5).FontWeight(650).TextColor(p.Text)
+								ui.Text(c, ev.Summary).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
+							})
+						}
+					}
+				})
+			})
+		})
+
+		// CENTER STANDBY CONDUIT (80px)
+		ui.Column(c).Width(80).HeightPercent(100).Shrink(0).Center().Children(func() {
+			miniOpticalBridge(c, p, 44, "Standby guest optical conduit")
+		})
+
+		// RIGHT COLUMN (340px): Pre-Connection Guest Permission Policy
+		ui.Column(c).
+			Width(340).
+			HeightPercent(100).
+			Shrink(0).
+			Background(p.SidebarBG).
+			Border(1, p.Border).
+			Padding(16, 14).
+			Gap(10).
+			Children(func() {
+				tText(c, "Pre-connection Guest Permissions").FontSize(12).FontWeight(700).TextColor(p.Text)
+				tText(c, "Applied automatically as the default ceiling when a guest connects.").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
+
+				permInput := policy.DefaultPermissions.Mouse && policy.DefaultPermissions.Keyboard
+				permClip := policy.DefaultPermissions.Clipboard
+				permFiles := policy.DefaultPermissions.Files
+				permAudio := policy.DefaultPermissions.AudioSystem
+				lockOnJoin := policy.LockOnJoin
+
+				compactToggleRow(c, p, "Mouse & keyboard", "Allow remote mouse and keyboard control.", &permInput, func(v bool) {
+					policy.DefaultPermissions.Mouse = v
+					policy.DefaultPermissions.Keyboard = v
+					savePolicy(policy)
+				})
+				compactToggleRow(c, p, "Clipboard", "Allow bidirectional text/image clipboard.", &permClip, func(v bool) {
+					policy.DefaultPermissions.Clipboard = v
+					savePolicy(policy)
+				})
+				compactToggleRow(c, p, "File transfer", "Allow file transfers during guest session.", &permFiles, func(v bool) {
+					policy.DefaultPermissions.Files = v
+					savePolicy(policy)
+				})
+				compactToggleRow(c, p, "Audio", "Allow guest to hear system audio.", &permAudio, func(v bool) {
+					policy.DefaultPermissions.AudioSystem = v
+					savePolicy(policy)
+				})
+				compactToggleRow(c, p, "One-time lock on join", "Automatically lock guest share code once a session starts.", &lockOnJoin, func(v bool) {
+					policy.LockOnJoin = v
+					savePolicy(policy)
+				})
+			})
+	})
+}
+
 func (a *app) guestShareCard(c *ui.Context, p palette) {
 	state := a.guestShare
 	active := state.Code != "" && !state.Expired(time.Now())
@@ -44,47 +240,12 @@ func (a *app) guestShareCard(c *ui.Context, p palette) {
 				tText(c, "Share this PC").FontSize(13.5).FontWeight(600).TextColor(p.Text)
 				if active {
 					tText(c, "On another device, open Remote code and enter this temporary code.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
-				} else if state.Code != "" {
-					tText(c, "Remote code expired. DeskPeer will refresh a new code automatically.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				} else {
 					tText(c, "DeskPeer is preparing this PC for remote sharing...").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 				}
 			})
 			if active {
-				ui.Column(c).Gap(2).AlignItems(ui.End).Children(func() {
-					tText(c, formatRemoteCode(state.Code)).FontSize(20).FontWeight(700).TextColor(p.Text)
-					tText(c, trf("Expires at %s", time.Unix(state.ExpiresAt, 0).Local().Format("15:04"))).FontSize(10.5).TextColor(p.TextMuted)
-				})
-				label := "Copy code"
-				icon := copySVG
-				if a.guestCodeCopied == state.Code {
-					label = "Copied"
-					icon = checkSVG
-				}
-				secondaryButton(c, p, label, icon, false, func() {
-					if err := clipboard.New().Write(clipboard.KindText, []byte(state.Code)); err != nil {
-						a.update(func() {
-							a.guestCodeCopied = ""
-							a.guestCodeCopySeq++
-							a.status = tr("Copy failed")
-						})
-						return
-					}
-					a.guestCodeCopySeq++
-					seq := a.guestCodeCopySeq
-					a.update(func() {
-						a.guestCodeCopied = state.Code
-						a.status = tr("Remote code copied")
-					})
-					go func() {
-						time.Sleep(2 * time.Second)
-						a.update(func() {
-							if a.guestCodeCopySeq == seq {
-								a.guestCodeCopied = ""
-							}
-						})
-					}()
-				}).Height(30)
+				ui.Text(c, formatRemoteCode(state.Code)).FontSize(19).FontWeight(700).TextColor(p.Accent)
 			}
 		})
 	})

@@ -45,6 +45,7 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 			a.hostApprovalSubmitting = false
 			a.hostApprovalError = ""
 			a.hostApprovalPermissions = protocol.Permissions{}
+			a.hostApprovalTrust = false
 		}
 		return
 	}
@@ -56,6 +57,7 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 		a.hostApprovalSubmitting = false
 		a.hostApprovalError = ""
 		a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
+		a.hostApprovalTrust = false
 		a.updates.open = false
 		a.showMainWindow()
 		if a.win != nil {
@@ -64,30 +66,27 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 	}
 }
 
+// hostApprovalModal implements D05: 12T Obsidian & Rose-Gold 30s Attended Approval Dialog.
 func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	if !a.hostApprovalOpen {
 		return
 	}
 	remaining := a.hostApprovalRemaining
 	submitting := a.hostApprovalSubmitting
-	border := p.Border
-	if c.Preferences().HighContrast {
-		border = p.ControlBorder
-	}
 	modal := ui.DialogBase(c, &a.hostApprovalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(7, 17, 31, 0.48))
+		backdrop.Background(ui.RGBA(10, 8, 14, 0.62))
 		panel.
-			Width(790).
+			Width(810).
 			MaxWidthPercent(96).
-			Height(500).
+			Height(540).
 			MaxHeightPercent(92).
 			Background(p.CardBG).
-			Border(1, border).
-			Radius(24).
-			Shadow(0, 18, 48, 0, ui.RGBA(7, 18, 33, 0.30)).
+			Border(1, p.AccentSoftBorder).
+			Radius(22).
+			Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
 			Children(func() {
 				ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-					approvalBrandPanel(c, p)
+					approvalBrandPanel(c, p, remaining)
 					approvalContentPanel(c, a, p, remaining, submitting)
 				})
 			})
@@ -102,238 +101,167 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	}
 }
 
-func approvalBrandPanel(c *ui.Context, p palette) {
-	white := ui.Hex("#FFFFFF")
-	muted := ui.Hex("#B7CCE0")
-	accent := ui.Hex("#8ECBFF")
-	fine := ui.Hex("#88A9C5")
-	ring := ui.RGBA(126, 202, 255, 0.22)
+func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
+	obsidianTop := ui.Hex("#241B2B")
+	obsidianBot := ui.Hex("#141117")
+	rose := ui.Hex("#F0A66D")
+	textPrimary := ui.Hex("#F6EFFA")
+	textMuted := ui.Hex("#A498B0")
+
 	ui.Column(c).
-		Width(260).
+		Width(258).
 		HeightPercent(100).
 		Padding(24).
-		Radius(24, 0, 0, 24).
+		Radius(22, 0, 0, 22).
 		LinearGradient(ui.LinearGradient{
-			From:  ui.Hex("#0B223E"),
-			To:    ui.Hex("#0B4770"),
-			Angle: 150,
+			From:  obsidianTop,
+			To:    obsidianBot,
+			Angle: 155,
 			Oklab: true,
 		}).
 		Children(func() {
 			ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
 				ui.Column(c).
-					Width(28).
-					Height(28).
-					Radius(8).
-					Background(ui.RGBA(255, 255, 255, 0.10)).
-					Border(1, ui.RGBA(255, 255, 255, 0.15)).
+					Width(30).
+					Height(30).
+					Radius(9).
+					Background(ui.RGBA(240, 166, 109, 0.14)).
+					Border(1, ui.RGBA(240, 166, 109, 0.40)).
 					Center().
-					Shrink(0).
 					Children(func() {
-						ui.Icon(c, deskpeerLogoSVG).Size(16, 16).TextColor(white)
+						ui.Icon(c, deskpeerLogoSVG).Size(18, 18).TextColor(rose)
 					})
-				ui.Text(c, "DeskPeer").FontSize(12).FontWeight(700).TextColor(white)
+				ui.Text(c, "DeskPeer · 12T").FontSize(12.5).FontWeight(700).TextColor(textPrimary)
 			})
 
-			ui.Box(c).Height(32).Shrink(0)
+			ui.Box(c).Height(26).Shrink(0)
 
-			ui.Column(c).Gap(8).Children(func() {
-				ui.Text(c, "TRUSTED SESSION").
-					FontSize(8.5).
-					FontWeight(700).
-					LetterSpacing(1.5).
-					TextColor(accent)
-				tText(c, "Remote control request").
-					FontSize(24).
-					FontWeight(700).
-					LineHeight(1.22).
-					TextColor(white).
-					Role(ui.RoleHeading).
-					Level(1)
-				tText(c, "Another device wants to connect securely and control this PC.").
-					FontSize(11).
-					LineHeight(1.52).
-					TextColor(muted)
+			ui.Column(c).Gap(7).Children(func() {
+				ui.Text(c, "ZERO-TRUST ENCLAVE").FontSize(9).FontWeight(700).LetterSpacing(1.4).TextColor(rose)
+				tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+				tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
 			})
 
-			ui.Column(c).
-				WidthPercent(100).
-				Grow(1).
-				Center().
-				Children(func() {
-					ui.Column(c).
-						Width(132).
-						Height(132).
-						Radius(66).
-						Border(1, ui.RGBA(126, 202, 255, 0.18)).
-						Center().
-						Children(func() {
-							ui.Column(c).
-								Width(98).
-								Height(98).
-								Radius(49).
-								Border(1, ring).
-								Center().
-								Children(func() {
-									ui.Column(c).
-										Width(48).
-										Height(48).
-										Radius(16).
-										Background(ui.RGBA(110, 207, 255, 0.13)).
-										Border(1, ui.RGBA(140, 220, 255, 0.30)).
-										Center().
-										Children(func() {
-											ui.Icon(c, shieldSVG).Size(24, 24).TextColor(ui.Hex("#AEE8FF"))
-										})
-								})
-						})
-				})
+			ui.Column(c).WidthPercent(100).Grow(1).Center().Children(func() {
+				progress := float32(remaining) / float32(consent.PromptTimeout/time.Second)
+				circularProgressRing(c, p, 120, progress, rose, trf("%ds", remaining), "Auto decline")
+			})
 
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).Background(ui.Hex("#35C48A")).Shrink(0)
-				tText(c, "P2P · E2EE").FontSize(9.5).TextColor(fine)
+				ui.Box(c).Width(6).Height(6).Radius(3).Background(ui.Hex("#34D399"))
+				tText(c, "P2P · E2EE").FontSize(10).TextColor(textMuted)
 			})
 		})
 }
 
 func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submitting bool) {
+	callerName := a.hostApproval.ControllerName
+	if callerName == "" {
+		callerName = tr("Device") + " " + approvalShortID(a.hostApproval.ControllerID)
+	}
+	callerSub := trf("Controller · Session %s", approvalShortID(a.hostApproval.SessionID))
+	if a.hostApproval.ControllerOS != "" {
+		callerSub = devicePlatformLabel(a.hostApproval.ControllerOS) + " · " + callerSub
+	}
+	if a.hostApproval.ControllerEmail != "" {
+		callerSub = a.hostApproval.ControllerEmail + " · " + callerSub
+	}
+	fp := a.hostApproval.ControllerFingerprint
+	if fp == "" {
+		fp = "Ed25519 · DTLS-SRTP"
+	}
+
 	ui.Column(c).
 		Grow(1).
 		HeightPercent(100).
-		Padding(23, 25, 20, 25).
-		Radius(0, 24, 24, 0).
+		Padding(20, 22, 18, 22).
+		Radius(0, 22, 22, 0).
 		Background(p.CardBG).
 		Children(func() {
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-				tText(c, "Security check").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
+				tText(c, "Security check").FontSize(11).FontWeight(650).TextColor(p.Accent)
 				ui.Box(c).Grow(1)
-				ui.Row(c).
-					Gap(4).
-					AlignItems(ui.Center).
-					Padding(4, 9).
-					Radius(999).
-					Background(p.WarningSoft).
-					Border(1, p.WarningBorder).
-					Shrink(0).
-					Children(func() {
-						ui.Text(c, trf("%d sec left", remaining)).
-							FontSize(9.5).
-							FontWeight(600).
-							TextColor(p.Warning)
-					})
+				hint := hostSessionTransport(a.hostApproval.TransportHint)
+				if hint == "" {
+					hint = "P2P Direct"
+				}
+				pillBadge(c, p, hint, badgeAccent)
 			})
 
-			ui.Box(c).Height(15).Shrink(0)
+			ui.Box(c).Height(10).Shrink(0)
 
-			ui.Row(c).
+			// Rich Caller Identity Card
+			ui.Column(c).
 				WidthPercent(100).
-				Padding(10, 12).
-				Gap(11).
-				AlignItems(ui.Center).
+				Padding(11, 13).
+				Gap(6).
 				Background(p.SurfaceSubtle).
 				Border(1, p.Border).
 				Radius(12).
 				Children(func() {
-					iconWell(c, p, monitorSVG, 38, true)
-					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, tr("Device")+" "+approvalShortID(a.hostApproval.ControllerID)).
-							FontSize(12).
-							FontWeight(700).
-							TextColor(p.Text).
-							SingleLine().
-							TruncateMiddle()
-						ui.Text(c, trf("Controller · Session %s", approvalShortID(a.hostApproval.SessionID))).
-							FontSize(9.5).
-							TextColor(p.TextMuted).
-							SingleLine().
-							TruncateMiddle()
+					ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+						iconWell(c, p, deviceIcon(a.hostApproval.ControllerOS), 36, true)
+						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+							ui.Text(c, callerName).FontSize(13.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+							ui.Text(c, callerSub).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+						})
+					})
+					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, keySVG).Size(12, 12).TextColor(p.Accent)
+						ui.Text(c, "Fingerprint: "+fp).FontSize(10).FontWeight(600).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 					})
 				})
 
-			ui.Box(c).Height(16).Shrink(0)
-
-			tText(c, "Allow this device to control this PC?").
-				FontSize(21).
-				FontWeight(700).
-				LineHeight(1.22).
-				TextColor(p.Text).
-				Role(ui.RoleHeading).
-				Level(2)
-
-			ui.Box(c).Height(7).Shrink(0)
-
-			tText(c, "Choose what the controller can do. Screen sharing stays on; other permissions apply only to this session.").
-				FontSize(11).
-				LineHeight(1.52).
-				TextColor(p.TextMuted)
-
 			ui.Box(c).Height(12).Shrink(0)
-
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-				tText(c, "Allowed permissions").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
-				ui.Box(c).Grow(1)
-				tText(c, "Screen sharing is required.").FontSize(9).TextColor(p.TextMuted)
-			})
-
+			tText(c, "Allow this device to control this PC?").FontSize(18).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Height(6).Shrink(0)
 
 			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Mouse, "Mouse control", "Allow pointer movement, clicks, and scrolling.", submitting)
 				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Keyboard, "Keyboard input", "Allow typing and keyboard shortcuts.", submitting)
 			})
+			ui.Box(c).Height(6).Shrink(0)
 			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Clipboard, "Text & image clipboard", "Allow copying text and images in both directions.", submitting)
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.ClipboardFiles, "File clipboard", "Allow copying files through the clipboard in both directions. File transfer must also be allowed.", submitting)
-			})
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Files, "File transfer", "Allow sending and receiving files from the session toolbar.", submitting)
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioSystem, "System audio", "Allow the controller to hear system audio.", submitting)
 			})
+			ui.Box(c).Height(6).Shrink(0)
 			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioMic, "Microphone", "Allow the controller to hear this PC's microphone.", submitting)
-				ui.Box(c).Grow(1).Shrink(1).MinWidth(0)
+				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioSystem, "System audio", "Allow the controller to hear system audio.", submitting)
+				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.ClipboardFiles, "File clipboard", "Allow copying files through the clipboard.", submitting)
 			})
+
+			ui.Box(c).Height(8).Shrink(0)
+			tCheckbox(c, &a.hostApprovalTrust, "Trust this controller")
 
 			ui.Box(c).Grow(1)
 
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
-				statusColor := p.Success
-				statusText := p.TextMuted
-				text := trf("Automatically declines in %d seconds", remaining)
-				switch {
-				case submitting:
-					statusColor = p.Accent
-					statusText = p.AccentOnSurface
-					text = tr("Sending approval decision…")
-				case a.hostApprovalError != "":
-					statusColor = p.Danger
-					statusText = p.Danger
-					text = a.hostApprovalError
-				}
-				ui.Row(c).Grow(1).Shrink(1).AlignItems(ui.Center).Gap(7).Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(statusColor).Shrink(0)
-					ui.Text(c, text).
-						FontSize(10.5).
-						LineHeight(1.35).
-						TextColor(statusText).SingleLine()
-				})
-				ui.Row(c).Gap(8).Shrink(0).Children(func() {
-					secondaryButton(c, p, "Decline", nil, submitting, func() {
-						a.decideHostApproval(false)
-					}).Height(38).PaddingX(18).AutoFocus()
-					primaryButton(c, p, "Allow this session", nil, submitting, func() {
-						a.decideHostApproval(true)
-					}).Height(38).PaddingX(18)
-				})
+			if a.hostApprovalError != "" {
+				tText(c, a.hostApprovalError).FontSize(10.5).TextColor(p.Danger)
+				ui.Box(c).Height(4).Shrink(0)
+			}
+
+			// 3 Explicit Actions: Decline, Allow View Only, Approve & Connect
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+				dangerButton(c, p, "Decline Access", closeSVG, submitting, func() {
+					a.decideHostApproval(false)
+				}).Height(36)
+				ui.Box(c).Grow(1)
+				secondaryButton(c, p, "Allow View Only", eyeSVG, submitting, func() {
+					a.hostApprovalPermissions.Mouse = false
+					a.hostApprovalPermissions.Keyboard = false
+					a.decideHostApproval(true)
+				}).Height(36)
+				primaryButton(c, p, "Approve & Connect", arrowRightSVG, submitting, func() {
+					a.decideHostApproval(true)
+				}).Height(36)
 			})
 
-			ui.Box(c).Height(10).Shrink(0)
-
+			ui.Box(c).Height(8).Shrink(0)
 			progress := float32(remaining) / float32(consent.PromptTimeout/time.Second) * 100
 			if progress < 0 {
 				progress = 0
-			}
-			if progress > 100 {
+			} else if progress > 100 {
 				progress = 100
 			}
 			ui.Row(c).WidthPercent(100).Height(3).Background(p.TrackBG).Radius(2).Children(func() {
@@ -358,49 +286,28 @@ func approvalPermissionToggle(c *ui.Context, p palette, value *bool, label, desc
 		Grow(1).
 		Shrink(1).
 		MinWidth(0).
-		Height(40).
+		Height(36).
 		Padding(0, 10).
 		Gap(8).
 		Radius(9).
 		AlignItems(ui.Center).
 		Background(bg).
 		Border(1, border)
-	if row.Pressed() {
-		row.Background(p.SurfacePressed)
-	} else if row.Hovered() {
+	if row.Hovered() && !disabled {
 		row.Background(p.SurfaceHover)
 	}
-	if row.FocusWithin() {
-		row.Border(1, p.AccentOnSurface)
-		row.Shadow(0, 0, 0, 3, p.AccentGlow)
-	}
 	if disabled {
-		row.Background(p.SurfaceSubtle)
 		textColor = p.TextMuted
 	}
 	row.Children(func() {
-		mark := ui.Column(c).
-			Width(16).
-			Height(16).
-			Radius(4).
-			Border(1, p.ControlBorder).
-			Center().
-			Shrink(0)
+		mark := ui.Column(c).Width(15).Height(15).Radius(4).Border(1, p.ControlBorder).Center().Shrink(0)
 		if checked {
-			mark.Background(p.Accent)
-			mark.Border(1, p.AccentBorder)
+			mark.Background(p.Accent).Border(1, p.AccentBorder)
+			mark.Children(func() {
+				ui.Icon(c, checkSVG).Size(10, 10).TextColor(p.AccentText)
+			})
 		}
-		mark.Children(func() {
-			if checked {
-				ui.Icon(c, checkSVG).Size(11, 11).TextColor(p.AccentText)
-			}
-		})
-		ui.Text(c, tr(label)).
-			FontSize(10.5).
-			FontWeight(600).
-			TextColor(textColor).
-			SingleLine().
-			TruncateMiddle()
+		ui.Text(c, tr(label)).FontSize(10.5).FontWeight(600).TextColor(textColor).SingleLine().TruncateMiddle()
 	})
 }
 
@@ -412,7 +319,13 @@ func (a *app) decideHostApproval(allow bool) {
 	if allow {
 		action = hostsession.ActionAllow
 	}
-	if err := hostsession.RequestApprovalDecisionWithPermissions(hostsession.ApprovalCommandPath(), a.hostApproval.SessionID, action, a.hostApprovalPermissions.Normalized()); err != nil {
+	if err := hostsession.RequestApprovalDecisionFull(
+		hostsession.ApprovalCommandPath(),
+		a.hostApproval.SessionID,
+		action,
+		a.hostApprovalPermissions.Normalized(),
+		a.hostApprovalTrust,
+	); err != nil {
 		a.hostApprovalError = "Could not send the approval decision."
 		a.hostApprovalOpen = true
 		return

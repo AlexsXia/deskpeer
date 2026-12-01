@@ -14,6 +14,13 @@ package permission
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
 
+static int deskpeer_input_monitoring_status(void) {
+	if (__builtin_available(macOS 10.15, *)) {
+		return CGPreflightListenEventAccess() ? 1 : 2;
+	}
+	return 1;
+}
+
 @interface DeskPeerMicGrant : NSObject
 @property (atomic) int granted;
 @end
@@ -109,6 +116,7 @@ import "C"
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 	"unsafe"
@@ -119,7 +127,39 @@ func Check() Snapshot {
 		ScreenRecording: screenRecordingStatus(),
 		Accessibility:   accessibilityStatus(),
 		Microphone:      microphoneStatus(),
+		InputMonitoring: inputMonitoringStatus(),
+		FullDiskAccess:  fullDiskAccessStatus(),
 	}
+}
+
+func inputMonitoringStatus() Status {
+	switch C.deskpeer_input_monitoring_status() {
+	case 1:
+		return StatusGranted
+	case 2:
+		return StatusDenied
+	case 0:
+		return StatusNotDetermined
+	default:
+		return StatusUnknown
+	}
+}
+
+func fullDiskAccessStatus() Status {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return StatusUnknown
+	}
+	probe := filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db")
+	f, err := os.Open(probe)
+	if err == nil {
+		_ = f.Close()
+		return StatusGranted
+	}
+	if os.IsPermission(err) {
+		return StatusDenied
+	}
+	return StatusUnknown
 }
 
 func bundleIdentifier() string {
@@ -250,6 +290,10 @@ func openSettings(kind Kind) error {
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 	case KindMicrophone:
 		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+	case KindInputMonitoring:
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+	case KindFullDiskAccess:
+		url = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
 	default:
 		return ErrSettingsUnavailable
 	}

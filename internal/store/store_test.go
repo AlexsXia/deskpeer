@@ -302,3 +302,75 @@ func TestDeleteDeviceEvictOldestControllerAndPruneExpired(t *testing.T) {
 		t.Fatalf("active token should remain: %v", err)
 	}
 }
+
+func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
+	path := t.TempDir() + "/deskpeer.db"
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("correct horse battery staple")
+	u, err := s.CreateUser(ctx, "prefs@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defPrefs, err := s.GetUserPreferences(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "dark" || defPrefs.BitrateCapMbps != 24 || defPrefs.DefaultTurn {
+		t.Fatalf("unexpected default prefs: %+v", defPrefs)
+	}
+
+	updated, err := s.UpsertUserPreferences(ctx, AccountPreferences{
+		UserID:                u.ID,
+		ThemePreset:           "12t",
+		ColorMode:             "light",
+		DefaultCodec:          "vp9",
+		BitrateCapMbps:        40,
+		DefaultTurn:           true,
+		AutoLockOnDisconnect:  true,
+		DefaultAllowClipboard: false,
+		DefaultAllowFiles:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := s.GetUserPreferences(ctx, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ColorMode != updated.ColorMode || loaded.DefaultCodec != "vp9" || loaded.BitrateCapMbps != 40 || !loaded.AutoLockOnDisconnect || loaded.DefaultAllowClipboard {
+		t.Fatalf("loaded prefs mismatch: %+v", loaded)
+	}
+
+	dev, err := s.CreateDevice(ctx, u.ID, "Office-WS", "windows", "pub-1", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grp := "深圳机房"
+	fav := true
+	pol := "pin"
+	mac := "aa:bb:cc:dd:ee:ff"
+	ip := "192.168.1.108"
+	codec := "vp9"
+	tags := "gpu,studio"
+	patched, err := s.UpdateDeviceMetadata(ctx, u.ID, dev.ID, DevicePatch{
+		GroupName:      &grp,
+		Favorite:       &fav,
+		AuthPolicy:     &pol,
+		MACAddress:     &mac,
+		LastIP:         &ip,
+		PreferredCodec: &codec,
+		Tags:           &tags,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip || patched.PreferredCodec != "vp9" || patched.Tags != tags {
+		t.Fatalf("patched device = %+v", patched)
+	}
+}

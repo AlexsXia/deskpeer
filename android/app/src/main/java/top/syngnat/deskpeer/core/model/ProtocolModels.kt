@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 object Wire {
@@ -19,6 +20,8 @@ object Wire {
     const val TYPE_SIGNAL_ANSWER = "signal.answer"
     const val TYPE_SIGNAL_ICE = "signal.ice"
     const val TYPE_SESSION_END = "session.end"
+    const val TYPE_PRESENCE_UPDATE = "presence.update"
+    const val TYPE_PREFERENCES_UPDATE = "preferences.update"
     const val TYPE_PING = "ping"
     const val TYPE_PONG = "pong"
     const val TYPE_ERROR = "error"
@@ -82,6 +85,73 @@ data class Device(
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
     val online: Boolean = false,
+    @SerialName("group_name") val groupName: String = "",
+    val favorite: Boolean = false,
+    @SerialName("auth_policy") val authPolicy: String = "attended",
+    @SerialName("mac_address") val macAddress: String = "",
+    @SerialName("last_ip") val lastIp: String = "",
+    @SerialName("preferred_codec") val preferredCodec: String = "auto",
+    val tags: String = "",
+) {
+    fun fingerprintShort(): String {
+        val raw = publicKey?.trim().orEmpty()
+        if (raw.isEmpty()) return "UNVERIFIED"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        val hex = digest.take(8).joinToString("") { "%02X".format(it) }
+        return "${hex.substring(0, 4)}·${hex.substring(4, 8)}·${hex.substring(8, 12)}·${hex.substring(12, 16)}"
+    }
+}
+
+@Serializable
+data class AccountPreferences(
+    @SerialName("theme_preset") val themePreset: String = "12t",
+    @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("default_codec") val defaultCodec: String = "auto",
+    @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 24,
+    @SerialName("default_turn") val defaultTurn: Boolean = false,
+    @SerialName("auto_lock_on_disconnect") val autoLockOnDisconnect: Boolean = false,
+    @SerialName("default_allow_clipboard") val defaultAllowClipboard: Boolean = true,
+    @SerialName("default_allow_files") val defaultAllowFiles: Boolean = true,
+    @SerialName("updated_at") val updatedAt: String = "",
+)
+
+@Serializable
+data class ThemePresetDescriptor(
+    val id: String,
+    val name: String,
+    val layout: String = "",
+    val default: Boolean = false,
+)
+
+@Serializable
+data class PreferencesResponse(
+    val preferences: AccountPreferences = AccountPreferences(),
+    @SerialName("available_presets") val availablePresets: List<ThemePresetDescriptor> = emptyList(),
+)
+
+@Serializable
+data class PresencePayload(
+    @SerialName("device_id") val deviceId: String = "",
+    val online: Boolean = false,
+)
+
+@Serializable
+data class DevicePatch(
+    val name: String? = null,
+    @SerialName("group_name") val groupName: String? = null,
+    val favorite: Boolean? = null,
+    @SerialName("auth_policy") val authPolicy: String? = null,
+    @SerialName("mac_address") val macAddress: String? = null,
+    @SerialName("last_ip") val lastIp: String? = null,
+    @SerialName("preferred_codec") val preferredCodec: String? = null,
+    val tags: String? = null,
+)
+
+@Serializable
+data class QrApproveResponse(
+    val approved: Boolean = true,
+    @SerialName("qr_id") val qrId: String = "",
+    val status: String = "approved",
 )
 
 @Serializable

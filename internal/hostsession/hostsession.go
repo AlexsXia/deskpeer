@@ -17,24 +17,47 @@ import (
 var commandSeq atomic.Uint64
 
 const (
-	Version          = 1
-	ActionDisconnect = "disconnect"
-	ActionSendFile   = "send_file"
-	ActionAllow      = "allow"
-	ActionReject     = "reject"
-	staleAfter       = 10 * time.Second
+	Version                 = 1
+	ActionDisconnect        = "disconnect"
+	ActionSendFile          = "send_file"
+	ActionPauseInput        = "pause_input"
+	ActionResumeInput       = "resume_input"
+	ActionUpdatePermissions = "update_permissions"
+	ActionSetPrivacyCurtain = "set_privacy_curtain"
+	ActionSetLocalPriority  = "set_local_priority"
+	ActionAllow             = "allow"
+	ActionReject            = "reject"
+	staleAfter              = 10 * time.Second
 )
+
+type AuditEvent struct {
+	Timestamp int64  `json:"timestamp"`
+	Kind      string `json:"kind"`
+	Summary   string `json:"summary"`
+}
 
 // State is the local, user-owned view of an active incoming session. It never
 // contains screen, input, clipboard, or credential data.
 type State struct {
-	Version      int    `json:"version"`
-	Active       bool   `json:"active"`
-	SessionID    string `json:"session_id,omitempty"`
-	ControllerID string `json:"controller_id,omitempty"`
-	Transport    string `json:"transport,omitempty"`
-	StartedAt    int64  `json:"started_at,omitempty"`
-	UpdatedAt    int64  `json:"updated_at,omitempty"`
+	Version               int                  `json:"version"`
+	Active                bool                 `json:"active"`
+	SessionID             string               `json:"session_id,omitempty"`
+	ControllerID          string               `json:"controller_id,omitempty"`
+	ControllerName        string               `json:"controller_name,omitempty"`
+	ControllerEmail       string               `json:"controller_email,omitempty"`
+	ControllerOS          string               `json:"controller_os,omitempty"`
+	ControllerFingerprint string               `json:"controller_fingerprint,omitempty"`
+	RemoteAddr            string               `json:"remote_addr,omitempty"`
+	Transport             string               `json:"transport,omitempty"`
+	Paused                bool                 `json:"paused,omitempty"`
+	PrivacyCurtain        bool                 `json:"privacy_curtain,omitempty"`
+	LocalInputPriority    bool                 `json:"local_input_priority,omitempty"`
+	Permissions           protocol.Permissions `json:"permissions,omitempty"`
+	BitrateMbps           float64              `json:"bitrate_mbps,omitempty"`
+	RTTMs                 float64              `json:"rtt_ms,omitempty"`
+	AuditEvents           []AuditEvent         `json:"audit_events,omitempty"`
+	StartedAt             int64                `json:"started_at,omitempty"`
+	UpdatedAt             int64                `json:"updated_at,omitempty"`
 }
 
 func (s State) Live(now time.Time) bool {
@@ -47,13 +70,18 @@ func (s State) Live(now time.Time) bool {
 }
 
 type ApprovalState struct {
-	Version      int                  `json:"version"`
-	SessionID    string               `json:"session_id,omitempty"`
-	ControllerID string               `json:"controller_id,omitempty"`
-	TargetID     string               `json:"target_id,omitempty"`
-	Permissions  protocol.Permissions `json:"permissions,omitempty"`
-	RequestedAt  int64                `json:"requested_at,omitempty"`
-	ExpiresAt    int64                `json:"expires_at,omitempty"`
+	Version               int                  `json:"version"`
+	SessionID             string               `json:"session_id,omitempty"`
+	ControllerID          string               `json:"controller_id,omitempty"`
+	ControllerName        string               `json:"controller_name,omitempty"`
+	ControllerEmail       string               `json:"controller_email,omitempty"`
+	ControllerOS          string               `json:"controller_os,omitempty"`
+	ControllerFingerprint string               `json:"controller_fingerprint,omitempty"`
+	TransportHint         string               `json:"transport_hint,omitempty"`
+	TargetID              string               `json:"target_id,omitempty"`
+	Permissions           protocol.Permissions `json:"permissions,omitempty"`
+	RequestedAt           int64                `json:"requested_at,omitempty"`
+	ExpiresAt             int64                `json:"expires_at,omitempty"`
 }
 
 func (s ApprovalState) Live(now time.Time) bool {
@@ -75,20 +103,23 @@ func (s ApprovalState) Remaining(now time.Time) time.Duration {
 }
 
 type ApprovalCommand struct {
-	Version     int                  `json:"version"`
-	SessionID   string               `json:"session_id"`
-	Action      string               `json:"action"`
-	Permissions protocol.Permissions `json:"permissions,omitempty"`
-	RequestedAt int64                `json:"requested_at"`
+	Version         int                  `json:"version"`
+	SessionID       string               `json:"session_id"`
+	Action          string               `json:"action"`
+	Permissions     protocol.Permissions `json:"permissions,omitempty"`
+	TrustController bool                 `json:"trust_controller,omitempty"`
+	RequestedAt     int64                `json:"requested_at"`
 }
 
-// Command asks the local Agent to end one exact session.
+// Command asks the local Agent to update or end one exact session.
 type Command struct {
-	Version     int    `json:"version"`
-	SessionID   string `json:"session_id"`
-	Action      string `json:"action"`
-	Path        string `json:"path,omitempty"`
-	RequestedAt int64  `json:"requested_at"`
+	Version     int                   `json:"version"`
+	SessionID   string                `json:"session_id"`
+	Action      string                `json:"action"`
+	Path        string                `json:"path,omitempty"`
+	Permissions *protocol.Permissions `json:"permissions,omitempty"`
+	Enabled     *bool                 `json:"enabled,omitempty"`
+	RequestedAt int64                 `json:"requested_at"`
 }
 
 func StatePath() string {
@@ -289,6 +320,59 @@ func EnqueueSendFile(commandDir, sessionID, filePath string) error {
 	})
 }
 
+func EnqueuePauseInput(commandDir, sessionID string, paused bool) error {
+	action := ActionResumeInput
+	if paused {
+		action = ActionPauseInput
+	}
+	return EnqueueSessionToggle(commandDir, sessionID, action, paused)
+}
+
+func EnqueueSetPrivacyCurtain(commandDir, sessionID string, enabled bool) error {
+	return EnqueueSessionToggle(commandDir, sessionID, ActionSetPrivacyCurtain, enabled)
+}
+
+func EnqueueSetLocalPriority(commandDir, sessionID string, enabled bool) error {
+	return EnqueueSessionToggle(commandDir, sessionID, ActionSetLocalPriority, enabled)
+}
+
+func EnqueueSessionToggle(commandDir, sessionID, action string, enabled bool) error {
+	if strings.TrimSpace(commandDir) == "" {
+		return errors.New("host session command directory is required")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return errors.New("host session id is required")
+	}
+	val := enabled
+	return enqueueCommand(commandDir, Command{
+		Version:     Version,
+		SessionID:   sessionID,
+		Action:      action,
+		Enabled:     &val,
+		RequestedAt: time.Now().UTC().Unix(),
+	})
+}
+
+func EnqueueUpdatePermissions(commandDir, sessionID string, perms protocol.Permissions) error {
+	if strings.TrimSpace(commandDir) == "" {
+		return errors.New("host session command directory is required")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return errors.New("host session id is required")
+	}
+	normalized := perms.Normalized()
+	normalized.Screen = true
+	return enqueueCommand(commandDir, Command{
+		Version:     Version,
+		SessionID:   sessionID,
+		Action:      ActionUpdatePermissions,
+		Permissions: &normalized,
+		RequestedAt: time.Now().UTC().Unix(),
+	})
+}
+
 func enqueueCommand(commandDir string, command Command) error {
 	command.Version = Version
 	name := fmt.Sprintf("%020d-%06d.json", time.Now().UTC().UnixNano(), commandSeq.Add(1))
@@ -389,6 +473,10 @@ func RequestApprovalDecision(path, sessionID, action string) error {
 }
 
 func RequestApprovalDecisionWithPermissions(path, sessionID, action string, permissions protocol.Permissions) error {
+	return RequestApprovalDecisionFull(path, sessionID, action, permissions, false)
+}
+
+func RequestApprovalDecisionFull(path, sessionID, action string, permissions protocol.Permissions, trustController bool) error {
 	if path == "" {
 		return errors.New("host approval command path is required")
 	}
@@ -401,11 +489,12 @@ func RequestApprovalDecisionWithPermissions(path, sessionID, action string, perm
 		return errors.New("host approval action must be allow or reject")
 	}
 	command := ApprovalCommand{
-		Version:     Version,
-		SessionID:   sessionID,
-		Action:      action,
-		Permissions: permissions.Normalized(),
-		RequestedAt: time.Now().UTC().Unix(),
+		Version:         Version,
+		SessionID:       sessionID,
+		Action:          action,
+		Permissions:     permissions.Normalized(),
+		TrustController: trustController,
+		RequestedAt:     time.Now().UTC().Unix(),
 	}
 	return writeJSON(path, ".host-approval-command-*.tmp", command)
 }

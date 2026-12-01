@@ -254,4 +254,35 @@
     <string name="update_error_unknown">The update failed.</string>
     <string name="update_progress_format">%1$d%%</string>
     <string name="update_progress_accessibility">Update download progress</string>
+
+    <string name="notice_preferences_synced">Theme &amp; layout synced with account</string>
+    <string name="notice_qr_approved">Desktop login approved</string>
+    <string name="filter_all">All</string>
+    <string name="filter_online">Online</string>
+    <string name="filter_favorites">Favorites</string>
+    <string name="search_devices_hint">Search devices, groups or ID…</string>
+    <string name="signal_rtt_format">%1$s · %2$d ms</string>
+    <string name="signal_offline">Signaling offline</string>
+    <string name="recent_codes_title">Recent dials</string>
+    <string name="perm_mode_full">Full control</string>
+    <string name="perm_mode_view">View only</string>
+    <string name="perm_mode_files">Files only</string>
+    <string name="keypad_clear">Clear</string>
+    <string name="settings_theme_sync_title">Theme &amp; layout preset</string>
+    <string name="settings_theme_sync_hint">Synced across Desktop and Android automatically.</string>
+    <string name="settings_preset_12t">12T Optical Workbench (Default)</string>
+    <string name="settings_color_dark">Obsidian Dark</string>
+    <string name="settings_color_light">Daylight Pearl</string>
+    <string name="settings_color_system">Follow System</string>
+    <string name="settings_qr_approve_title">Desktop QR sign-in</string>
+    <string name="settings_qr_approve_body">Paste the QR session link or ID shown on Desktop to authorize sign-in.</string>
+    <string name="settings_qr_approve_hint">deskpeer://qr-approve?id=…</string>
+    <string name="settings_qr_approve_cta">Approve desktop login</string>
+    <string name="settings_touch_title">Trackpad &amp; security</string>
+    <string name="settings_trackpad_sensitivity">Trackpad sensitivity (%1$.1fx)</string>
+    <string name="settings_haptic_feedback">Haptic feedback</string>
+    <string name="settings_haptic_feedback_hint">Gentle vibration feedback on keypad &amp; gestures.</string>
+    <string name="settings_biometric_lock">Biometric unlock on resume</string>
+    <string name="settings_biometric_lock_hint">Require device lock confirmation before opening saved computers.</string>
+    <string name="settings_ping_test">Test RTT</string>
 </resources>

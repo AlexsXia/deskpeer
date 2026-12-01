@@ -1,121 +1,281 @@
 package main
 
 import (
+	"context"
+	"fmt"
+	"runtime"
+	"strings"
+	"time"
+
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/clipboard"
 )
 
 const (
 	authModeSignIn = iota
 	authModeRegister
+	authModeQR
 )
 
+// signInWorkspace implements D07: 12T 2-column Zero-Trust Enclave Login (Account / Register / Mobile QR).
 func (a *app) signInWorkspace(c *ui.Context, p palette) {
 	registering := a.authMode == authModeRegister
-	title := "Sign in to DeskPeer"
-	subtitle := "Connect to your registered computers, or share this PC with your other devices."
-	errorTitle := "Unable to sign in"
-	note := "Sign in with the email and password you registered."
-	if registering {
-		title = "Create your DeskPeer account"
-		subtitle = "Create an account to connect your computers and share this PC."
-		errorTitle = "Unable to create account"
-		note = "No invitation required. Create an account directly on this server."
-	}
+	qrMode := a.authMode == authModeQR
 
-	ui.Scroll(c).Grow(1).WidthPercent(100).Background(p.WindowBG).Children(func() {
-		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(28, 32, 24, 32).Children(func() {
-			ui.Column(c).WidthPercent(100).MaxWidth(428).Gap(14).Children(func() {
-				elevatedCard(c, p, 24, 26, 14, func() {
-					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-						deskpeerMark(c, p, 36)
-						ui.Column(c).Grow(1).Gap(2).Children(func() {
-							tText(c, title).FontSize(18).FontWeight(700).TextColor(p.Text)
-							tText(c, subtitle).FontSize(12).LineHeight(1.4).TextColor(p.TextMuted)
+	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
+		// LEFT HERO ENCLAVE
+		if w, _ := c.Size(); w == 0 || w >= 920 {
+			obsidianFrom := ui.Hex("#1E1724")
+			obsidianTo := ui.Hex("#141117")
+			if !p.Dark {
+				obsidianFrom = ui.Hex("#EFE9F4")
+				obsidianTo = ui.Hex("#E3D9ED")
+			}
+			ui.Column(c).
+				Width(380).
+				HeightPercent(100).
+				Shrink(0).
+				Padding(28, 28).
+				Gap(16).
+				LinearGradient(ui.LinearGradient{From: obsidianFrom, To: obsidianTo, Angle: 145, Oklab: true}).
+				Border(1, p.Border).
+				Children(func() {
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+						deskpeerMark(c, p, 34)
+						ui.Column(c).Gap(1).Children(func() {
+							ui.Text(c, "DeskPeer").FontSize(16).FontWeight(700).TextColor(p.Text)
+							ui.Text(c, "ZERO-TRUST ENCLAVE · 12T").FontSize(9.5).FontWeight(700).LetterSpacing(1.1).TextColor(p.Accent)
 						})
 					})
 
-					if craftedSegmentedFull(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account") {
-						a.err = ""
-						a.password = ""
-						a.confirmPassword = ""
-					}
+					ui.Box(c).Height(6)
+					tText(c, "Your desktop.").FontSize(26).FontWeight(700).TextColor(p.Text)
+					tText(c, "Direct, encrypted access to the computers you trust.").FontSize(12.5).LineHeight(1.5).TextColor(p.TextMuted)
 
-					if a.err != "" {
-						errorBanner(c, p, errorTitle, a.err)
-					}
+					miniOpticalBridge(c, p, 54, "End-to-end encrypted optical peer corridor")
 
-					tField(c, "Email", func() {
-						textInputField(c, p, &a.email, textInputOptions{
-							Label:       "Email",
-							Placeholder: "you@example.com",
-							Icon:        mailSVG,
-							Height:      40,
-							Autofill:    ui.AutofillUsername,
-							AutoFocus:   true,
-							HasError:    a.err != "",
-							OnSubmit:    a.submitAuth,
-						})
+					elevatedCard(c, p, 12, 14, 7, func() {
+						tText(c, "P2P when the network allows it").FontSize(11.5).FontWeight(650).TextColor(p.Text)
+						tText(c, "TURN relay as a private fallback").FontSize(11).TextColor(p.TextMuted)
+						tText(c, "Your session stays end-to-end encrypted").FontSize(11).TextColor(p.Success)
 					})
 
-					tField(c, "Password", func() {
-						passwordInputField(c, p, &a.password, passwordInputOptions{
-							Label:       "Password",
-							Placeholder: "Enter your password",
-							Show:        &a.showPassword,
-							Height:      40,
-							Autofill:    ui.AutofillPassword,
-							HasError:    a.err != "",
-							OnSubmit:    a.submitAuth,
-						})
-					})
-
-					if registering {
-						tField(c, "Confirm password", func() {
-							passwordInputField(c, p, &a.confirmPassword, passwordInputOptions{
-								Label:       "Confirm password",
-								Placeholder: "Repeat your password",
-								Show:        &a.showPassword,
-								Height:      40,
-								Autofill:    ui.AutofillPassword,
-								HasError:    a.err != "",
-								OnSubmit:    a.signUp,
-							})
-						})
-						tText(c, "Use at least 10 characters.").FontSize(10.5).TextColor(p.TextMuted)
-					}
-
-					submitLabel := "Sign in"
-					if registering {
-						submitLabel = "Create account"
-					}
-					if a.busy {
-						if registering {
-							submitLabel = "Creating account…"
-						} else {
-							submitLabel = "Signing in…"
+					ui.Box(c).Grow(1)
+					ui.Row(c).Gap(8).Children(func() {
+						secondaryButton(c, p, "Remote code", linkSVG, false, func() {
+							a.selectNav(navQuickConnect)
+						}).Height(32)
+						if runtime.GOOS == "darwin" {
+							secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
+								a.showMacPermissions = true
+								a.selectNav(navSettings)
+							}).Height(32)
 						}
-					}
-					primaryButton(c, p, submitLabel, arrowRightSVG, a.busy, a.submitAuth).WidthPercent(100).Height(40)
+					})
 				})
+		}
 
-				ui.Row(c).
-					WidthPercent(100).
-					Padding(10, 14).
-					Gap(10).
-					AlignItems(ui.Center).
-					Background(p.CardBG).
-					Border(1, p.Border).
-					Radius(10).
-					Children(func() {
-						iconWell(c, p, shieldSVG, 28, true)
-						ui.Column(c).Grow(1).Gap(1).Children(func() {
-							tText(c, "P2P direct · TURN on demand · End-to-end encrypted").FontSize(12).FontWeight(600).TextColor(p.Text)
-							tText(c, note).FontSize(11).TextColor(p.TextMuted)
+		// RIGHT AUTH CARD
+		ui.Scroll(c).Grow(1).HeightPercent(100).Children(func() {
+			ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(26, 28).Children(func() {
+				ui.Column(c).WidthPercent(100).MaxWidth(448).Gap(12).Children(func() {
+					elevatedCard(c, p, 22, 24, 13, func() {
+						if craftedSegmentedFull(c, p, &a.authMode, tr("Account access"), "Sign in", "Create account", "Mobile QR Login") {
+							a.err = ""
+							a.qrAuthErr = ""
+							if a.authMode != authModeQR {
+								a.cancelQRPolling()
+							} else if a.qrAuthStart.QRID == "" && !a.qrAuthBusy {
+								a.startQRAuthFlow()
+							}
+						}
+
+						if a.err != "" && !qrMode {
+							errTitle := "Unable to sign in"
+							if registering {
+								errTitle = "Unable to create account"
+							}
+							errorBanner(c, p, errTitle, a.err)
+						}
+
+						if qrMode {
+							a.qrLoginTabContent(c, p)
+						} else {
+							tField(c, "Email", func() {
+								textInputField(c, p, &a.email, textInputOptions{
+									Label:       "Email",
+									Placeholder: "you@example.com",
+									Icon:        mailSVG,
+									Height:      39,
+									Autofill:    ui.AutofillUsername,
+									AutoFocus:   true,
+									HasError:    a.err != "",
+									OnSubmit:    a.submitAuth,
+								})
+							})
+
+							tField(c, "Password", func() {
+								passwordInputField(c, p, &a.password, passwordInputOptions{
+									Label:       "Password",
+									Placeholder: "Enter your password",
+									Show:        &a.showPassword,
+									Height:      39,
+									Autofill:    ui.AutofillPassword,
+									HasError:    a.err != "",
+									OnSubmit:    a.submitAuth,
+								})
+							})
+
+							if registering {
+								tField(c, "Confirm password", func() {
+									passwordInputField(c, p, &a.confirmPassword, passwordInputOptions{
+										Label:       "Confirm password",
+										Placeholder: "Repeat your password",
+										Show:        &a.showPassword,
+										Height:      39,
+										Autofill:    ui.AutofillPassword,
+										HasError:    a.err != "",
+										OnSubmit:    a.signUp,
+									})
+								})
+								tText(c, "Use at least 10 characters.").FontSize(10.5).TextColor(p.TextMuted)
+							}
+
+							submitLabel := "Sign in"
+							if registering {
+								submitLabel = "Create account"
+							}
+							if a.busy {
+								if registering {
+									submitLabel = "Creating account…"
+								} else {
+									submitLabel = "Signing in…"
+								}
+							}
+							primaryButton(c, p, submitLabel, arrowRightSVG, a.busy, a.submitAuth).WidthPercent(100).Height(40)
+						}
+					})
+
+					// Editable Signaling Endpoint URL & Live Ping
+					elevatedCard(c, p, 12, 16, 8, func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+							tText(c, "Signaling Server").FontSize(11.5).FontWeight(650).TextColor(p.Text)
+							ui.Box(c).Grow(1)
+							if a.signalOnline && a.signalRTTMs > 0 {
+								pillBadge(c, p, fmt.Sprintf("%d ms", a.signalRTTMs), badgeSuccess)
+							} else {
+								pillBadge(c, p, "Offline", badgeNeutral)
+							}
+						})
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							textInputField(c, p, &a.serverURLInput, textInputOptions{
+								Label:       "Signaling Server",
+								Placeholder: defaultServerURL,
+								Icon:        serverSVG,
+								Height:      32,
+								OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
+							}).Grow(1)
+							secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
+								a.applyServerURL(a.serverURLInput)
+							}).Height(32)
 						})
 					})
+				})
 			})
 		})
 	})
+}
+
+func (a *app) qrLoginTabContent(c *ui.Context, p palette) {
+	if a.qrAuthErr != "" {
+		errorBanner(c, p, "", a.qrAuthErr)
+	}
+	ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Padding(6, 0).Children(func() {
+		tText(c, "Scan on DeskPeer Mobile").FontSize(12).FontWeight(600).TextColor(p.Text)
+		if a.qrAuthStart.QRID != "" {
+			payload := "deskpeer://qr-approve?id=" + a.qrAuthStart.QRID
+			qrCodeWidget(c, p, payload, 176)
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				pillBadge(c, p, "ID: "+shortID(a.qrAuthStart.QRID), badgeAccent)
+				secondaryButton(c, p, "Copy", copySVG, false, func() {
+					_ = clipboard.New().Write(clipboard.KindText, []byte(a.qrAuthStart.QRID))
+					a.showToast(tr("Copied"), badgeSuccess)
+				}).Height(26)
+			})
+		} else {
+			ui.Column(c).Width(176).Height(176).Radius(12).Background(p.SurfaceSubtle).Border(1, p.Border).Center().Children(func() {
+				tText(c, "Waiting for QR session…").FontSize(11).TextColor(p.TextMuted)
+			})
+		}
+		secondaryButton(c, p, "Generate QR Session", refreshSVG, a.qrAuthBusy, a.startQRAuthFlow).Height(32)
+	})
+}
+
+func (a *app) cancelQRPolling() {
+	if a.qrAuthPollingCancel != nil {
+		a.qrAuthPollingCancel()
+		a.qrAuthPollingCancel = nil
+	}
+}
+
+func (a *app) startQRAuthFlow() {
+	a.cancelQRPolling()
+	a.qrAuthBusy = true
+	a.qrAuthErr = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	a.qrAuthPollingCancel = cancel
+	go func() {
+		reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
+		started, err := a.client.StartQRAuth(reqCtx)
+		reqCancel()
+		if err != nil {
+			a.update(func() {
+				a.qrAuthBusy = false
+				a.qrAuthErr = readableError(err)
+			})
+			return
+		}
+		a.update(func() {
+			a.qrAuthBusy = false
+			a.qrAuthStart = started
+		})
+
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pollCtx, pollCancel := context.WithTimeout(ctx, 8*time.Second)
+				res, err := a.client.PollQRAuth(pollCtx, started.QRID)
+				pollCancel()
+				if err != nil {
+					continue
+				}
+				switch strings.ToLower(res.Status) {
+				case "approved":
+					if res.AccessToken != "" {
+						exp := time.Now().Add(time.Duration(max(res.ExpiresIn, 900)) * time.Second)
+						a.client.SetSession(res.AccessToken, res.RefreshToken, exp)
+						a.update(func() {
+							a.qrAuthStart.QRID = ""
+							a.cancelQRPolling()
+						})
+						a.finishAuth(context.Background(), res.User)
+					}
+					return
+				case "expired":
+					a.update(func() {
+						a.qrAuthStart.QRID = ""
+						a.qrAuthErr = tr("QR login session expired. Generate a new one.")
+					})
+					return
+				}
+			}
+		}
+	}()
 }
 
 func (a *app) submitAuth() {
@@ -123,5 +283,7 @@ func (a *app) submitAuth() {
 		a.signUp()
 		return
 	}
-	a.signIn()
+	if a.authMode == authModeSignIn {
+		a.signIn()
+	}
 }

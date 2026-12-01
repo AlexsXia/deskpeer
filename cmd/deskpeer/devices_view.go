@@ -1,211 +1,61 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/wol"
 )
-
-func (a *app) devicesView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
-		windowTitleBar(c, a, p, workspaceLabel(a.activeNav), func() {
-			if a.hasUpdateBadge() {
-				a.updateBadge(c, p)
-			}
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
-				tText(c, "Synced").FontSize(10.5).TextColor(p.TextMuted)
-			})
-			accountHeaderChip(c, p, a.user.Email)
-		})
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-		a.hostSessionBanner(c, p)
-
-		ui.Row(c).Grow(1).WidthPercent(100).MinHeight(0).Children(func() {
-			a.desktopSidebar(c, p, false)
-			a.workspaceContent(c, p)
-			if a.activeNav == navWorkspace {
-				a.deviceInspector(c, p)
-			}
-		})
-
-		if a.status != "" {
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			ui.Row(c).Height(25).Padding(0, 20).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
-				tText(c, a.status).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-			})
-		}
-	})
-}
-
-func (a *app) workspaceContent(c *ui.Context, p palette) {
-	ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Background(p.WindowBG).Children(func() {
-		switch a.activeNav {
-		case navQuickConnect:
-			a.quickConnectView(c, p)
-		case navLocalHost:
-			a.localHostView(c, p)
-		case navSettings:
-			a.settingsView(c, p)
-		default:
-			a.devicesWorkspace(c, p)
-		}
-	})
-}
 
 func workspaceLabel(nav int) string {
 	switch nav {
+	case navFleet:
+		return "My devices"
 	case navQuickConnect:
 		return "Remote code"
 	case navLocalHost:
-		return "Local PC"
+		return "Guest share"
 	case navSettings:
 		return "Settings"
 	default:
-		return "My devices"
+		return "Workbench"
 	}
-}
-
-func (a *app) desktopSidebar(c *ui.Context, p palette, guest bool) {
-	width := float32(204)
-	if w, _ := c.Size(); w < 1100 {
-		width = 192
-	}
-	remote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
-
-	ui.Column(c).
-		Width(width).
-		HeightPercent(100).
-		Shrink(0).
-		Padding(12, 10, 10, 10).
-		Gap(3).
-		Background(p.SidebarBG).
-		Border(1, p.Border).
-		Children(func() {
-			tText(c, "Workspace").FontSize(9.5).FontWeight(650).LetterSpacing(0.5).TextColor(p.TextMuted).Padding(0, 8, 3, 8)
-			deviceCount := ""
-			if !guest {
-				deviceCount = fmt.Sprintf("%d", len(remote))
-			}
-			sidebarNavItem(c, p, monitorSVG, workspaceNavLabel(guest, navWorkspace), deviceCount, a.activeNav == navWorkspace, func() {
-				a.selectNav(navWorkspace)
-			})
-			sidebarNavItem(c, p, linkSVG, "Remote code", "", a.activeNav == navQuickConnect, func() {
-				a.selectNav(navQuickConnect)
-			})
-			sidebarNavItem(c, p, laptopSVG, "Local PC", "", a.activeNav == navLocalHost, func() {
-				a.selectNav(navLocalHost)
-			})
-			sidebarNavItem(c, p, settingsSVG, "Settings", "", a.activeNav == navSettings, func() {
-				a.selectNav(navSettings)
-			})
-
-			ui.Box(c).Grow(1)
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Margin(0, 6, 8, 6)
-			if guest {
-				ui.Row(c).Padding(5, 7).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).Width(7).Height(7).Radius(4).Background(p.Warning).Shrink(0)
-					ui.Column(c).Grow(1).Gap(1).Children(func() {
-						tText(c, "Guest mode").FontSize(10.5).FontWeight(600).TextColor(p.Text).SingleLine()
-						tText(c, "Temporary access").FontSize(9.5).TextColor(p.TextMuted).SingleLine()
-					})
-				})
-			} else {
-				_, body, ok := localAgentStatus(a)
-				ui.Row(c).Padding(5, 7).Gap(8).AlignItems(ui.Center).Children(func() {
-					iconWell(c, p, shieldSVG, 28, ok)
-					ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-						title := "This PC"
-						if ok {
-							title = "This PC is ready"
-						}
-						tText(c, title).FontSize(10.5).FontWeight(600).TextColor(p.Text).SingleLine()
-						detail := tr(body)
-						if ok {
-							detail = tr("Available for remote control.")
-						}
-						ui.Text(c, detail).FontSize(9).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Tooltip(detail)
-					})
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(localAgentDot(p, ok)).Shrink(0)
-				})
-			}
-		})
 }
 
 func workspaceNavLabel(guest bool, nav int) string {
 	if guest && nav == navWorkspace {
-		return "Sign in"
+		return "Sign in & workspace"
 	}
-	switch nav {
-	case navQuickConnect:
-		return "Remote code"
-	case navLocalHost:
-		return "Local PC"
-	case navSettings:
-		return "Settings"
-	default:
-		return "Devices"
-	}
-}
-
-func sidebarNavItem(c *ui.Context, p palette, icon *ui.SVG, label, count string, active bool, onClick func()) {
-	item := ui.ButtonBase(c).
-		WidthPercent(100).
-		Height(34).
-		Padding(0, 9).
-		Radius(7).
-		Gap(8).
-		AlignItems(ui.Center).
-		Shrink(0)
-	item.Label(tr(label))
-	if active {
-		item.Background(p.CardBG)
-		item.Border(1, p.Border)
-	} else if item.Pressed() {
-		item.Background(p.SurfacePressed)
-	} else if item.Hovered() {
-		item.Background(p.FlatNavHoverBG)
-	}
-	item.Justify(ui.Start)
-	item.Children(func() {
-		iconColor := p.TextMuted
-		textColor := p.Text
-		weight := 500
-		if active {
-			iconColor = p.AccentOnSurface
-			weight = 600
-		}
-		ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
-		ui.Text(c, tr(label)).FontSize(11.5).FontWeight(weight).TextColor(textColor).SingleLine().TruncateMiddle()
-		if count != "" && count != "0" {
-			ui.Box(c).Grow(1)
-			ui.Text(c, count).FontSize(9.5).TextColor(p.TextMuted)
-		}
-	})
-	if item.Clicked() && onClick != nil {
-		onClick()
-	}
+	return workspaceLabel(nav)
 }
 
 func accountHeaderChip(c *ui.Context, p palette, email string) {
-	ui.Column(c).
-		Width(26).
-		Height(26).
-		Radius(13).
+	ui.Row(c).
+		Height(24).
+		Padding(0, 9, 0, 5).
+		Radius(999).
 		Background(p.AccentSoft).
-		Border(1, p.Border).
-		Center().
+		Border(1, p.AccentSoftBorder).
+		Gap(5).
+		AlignItems(ui.Center).
 		Shrink(0).
 		Tooltip(email).
 		Children(func() {
-			ui.Text(c, deviceInitial(email)).FontSize(9.5).FontWeight(700).TextColor(p.AccentOnSurface)
+			ui.Column(c).Width(16).Height(16).Radius(8).Background(p.Accent).Center().Children(func() {
+				ui.Text(c, deviceInitial(email)).FontSize(9).FontWeight(700).TextColor(p.AccentText)
+			})
+			ui.Text(c, email).FontSize(10.5).FontWeight(600).TextColor(p.Text).MaxWidth(135).SingleLine().TruncateMiddle()
 		})
 }
 
@@ -232,155 +82,508 @@ func headerIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onCl
 	}
 }
 
-func (a *app) devicesWorkspace(c *ui.Context, p palette) {
-	a.connectMode = 0
-	if a.unattendedConnect {
-		a.connectMode = 1
-	}
+// fleetMatrixView implements D02: Scalable 36+ Device Fleet Matrix with Batch WoL, Export & Device Patch.
+func (a *app) fleetMatrixView(c *ui.Context, p palette) {
+	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
+	groups := collectDeviceGroups(allRemote)
 
-	allVisible := a.visibleDevices()
-	allRemote, _ := splitRemoteAndLocal(allVisible, a.isLocalDevice)
-	filtered := filterDevices(allVisible, a.deviceQuery)
-	remote, _ := splitRemoteAndLocal(filtered, a.isLocalDevice)
-	sort.SliceStable(remote, func(i, j int) bool {
+	// Filter by group & query
+	filtered := filterDevices(allRemote, a.deviceQuery)
+	gridDevices := make([]client.Device, 0, len(filtered))
+	for _, d := range filtered {
+		if a.fleetGroupFilter == "__fav" && !d.Favorite {
+			continue
+		} else if a.fleetGroupFilter == "__ungrouped" && strings.TrimSpace(d.GroupName) != "" {
+			continue
+		} else if a.fleetGroupFilter != "" && a.fleetGroupFilter != "__fav" && a.fleetGroupFilter != "__ungrouped" && d.GroupName != a.fleetGroupFilter {
+			continue
+		}
+		gridDevices = append(gridDevices, d)
+	}
+	sort.SliceStable(gridDevices, func(i, j int) bool {
 		if a.deviceSortByName {
-			return strings.ToLower(remote[i].Name) < strings.ToLower(remote[j].Name)
+			return strings.ToLower(gridDevices[i].Name) < strings.ToLower(gridDevices[j].Name)
 		}
-		if remote[i].Online != remote[j].Online {
-			return remote[i].Online
+		if gridDevices[i].Favorite != gridDevices[j].Favorite {
+			return gridDevices[i].Favorite
 		}
-		return remote[i].LastSeenAt > remote[j].LastSeenAt
+		if gridDevices[i].Online != gridDevices[j].Online {
+			return gridDevices[i].Online
+		}
+		return gridDevices[i].LastSeenAt > gridDevices[j].LastSeenAt
 	})
 
-	ui.Column(c).Fill().Background(p.WindowBG).Children(func() {
-		ui.Row(c).WidthPercent(100).Padding(19, 20, 13, 20).Gap(12).AlignItems(ui.End).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-				tText(c, "My devices").FontSize(21).FontWeight(650).LetterSpacing(-0.3).TextColor(p.Text)
-				subtitle := trf("%d remote devices", len(allRemote))
-				if label, _, ok := localAgentStatus(a); ok {
-					subtitle += " · " + tr(label)
-				}
-				tText(c, subtitle).FontSize(11.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-			})
-			craftedSearchField(c, p, &a.deviceQuery, "Search devices", "Search devices…").Width(210).Shrink(0)
-			headerIconButton(c, p, refreshSVG, "Refresh", a.refreshDevices)
-			toolbarIconButton(c, p, plusSVG, "Add", func() {
-				a.status = tr("Install DeskPeer and sign in on another computer to add it to this list.")
-			})
-		})
-		ui.Row(c).WidthPercent(100).Padding(0, 20, 11, 20).Gap(10).AlignItems(ui.Center).Children(func() {
-			if craftedSegmented(c, p, &a.connectMode, tr("Connection mode"), "Direct", "Unattended") {
-				a.unattendedConnect = a.connectMode == 1
-				if !a.unattendedConnect {
-					a.unattendedPassword = ""
-					a.sessionAuthErr = ""
-				}
-			}
-			if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN relay") {
-				if a.transportMode == 1 {
-					a.status = tr("TURN relay selected manually")
-				} else {
-					a.status = tr("P2P only; TURN is disabled")
-				}
-			}
-			ui.Box(c).Grow(1)
-			sortLabel := "Recent first"
-			if a.deviceSortByName {
-				sortLabel = "Name"
-			}
-			toolbarIconButton(c, p, sortSVG, sortLabel, func() {
-				a.deviceSortByName = !a.deviceSortByName
-			})
-		})
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+	selectedDev, hasSelected := selectedRemoteDevice(gridDevices, a.selected)
+	if !hasSelected {
+		selectedDev, hasSelected = selectedRemoteDevice(allRemote, a.selected)
+	}
+	if hasSelected && a.fleetInspectorEditing != selectedDev.ID {
+		a.fleetInspectorEditing = selectedDev.ID
+		a.fleetInspectorGroup = selectedDev.GroupName
+		a.fleetInspectorMAC = selectedDev.MACAddress
+		a.fleetInspectorPolicy = selectedDev.AuthPolicy
+		if a.fleetInspectorPolicy == "" {
+			a.fleetInspectorPolicy = "attended"
+		}
+		a.fleetInspectorCodec = selectedDev.PreferredCodec
+		if a.fleetInspectorCodec == "" {
+			a.fleetInspectorCodec = "auto"
+		}
+	}
 
-		ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
-			ui.Column(c).WidthPercent(100).Padding(14, 20, 18, 20).Gap(12).Children(func() {
-				if a.unattendedConnect {
-					unattendedConnectCard(c, a, p)
-				}
-				if a.err != "" && a.err != a.sessionAuthErr {
-					errorBanner(c, p, "", a.err)
-				}
-
-				ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-					tText(c, "Remote devices").FontSize(12.5).FontWeight(650).TextColor(p.Text)
-					pillBadge(c, p, fmt.Sprintf("%d", len(remote)), badgeNeutral)
-					ui.Box(c).Grow(1)
-					if a.deviceQuery != "" {
-						secondaryButton(c, p, "Clear search", closeSVG, false, func() {
-							a.deviceQuery = ""
-						}).Height(28)
+	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
+		// LEFT RAIL (218px): Groups + Stats + Batch Actions
+		ui.Column(c).
+			Width(218).
+			HeightPercent(100).
+			Shrink(0).
+			Padding(12, 10).
+			Gap(5).
+			Background(p.SidebarBG).
+			Border(1, p.Border).
+			Children(func() {
+				tText(c, "Group").FontSize(10).FontWeight(700).LetterSpacing(0.5).TextColor(p.TextMuted).Padding(2, 8)
+				fleetGroupRow(c, p, "All", fmt.Sprintf("%d", len(allRemote)), a.fleetGroupFilter == "", func() { a.fleetGroupFilter = "" })
+				favCount := 0
+				onlineCount := 0
+				for _, d := range allRemote {
+					if d.Favorite {
+						favCount++
 					}
+					if d.Online {
+						onlineCount++
+					}
+				}
+				fleetGroupRow(c, p, "Favorites", fmt.Sprintf("%d", favCount), a.fleetGroupFilter == "__fav", func() { a.fleetGroupFilter = "__fav" })
+				for _, g := range groups {
+					gName := g.Name
+					fleetGroupRow(c, p, gName, fmt.Sprintf("%d", g.Count), a.fleetGroupFilter == gName, func() { a.fleetGroupFilter = gName })
+				}
+				fleetGroupRow(c, p, "Ungrouped", "", a.fleetGroupFilter == "__ungrouped", func() { a.fleetGroupFilter = "__ungrouped" })
+
+				ui.Box(c).Grow(1)
+				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Margin(6, 4)
+
+				// Trust Posture Stats
+				ui.Column(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.CardBG).Border(1, p.Border).Gap(4).Children(func() {
+					ui.Row(c).WidthPercent(100).Children(func() {
+						tText(c, "Online").FontSize(10.5).TextColor(p.TextMuted)
+						ui.Box(c).Grow(1)
+						ui.Text(c, fmt.Sprintf("%d / %d", onlineCount, len(allRemote))).FontSize(10.5).FontWeight(700).TextColor(p.Success)
+					})
+					ui.Row(c).WidthPercent(100).Children(func() {
+						tText(c, "Security").FontSize(10.5).TextColor(p.TextMuted)
+						ui.Box(c).Grow(1)
+						ui.Text(c, "Ed25519").FontSize(10.5).FontWeight(650).TextColor(p.Accent)
+					})
 				})
 
-				switch {
-				case len(allRemote) == 0:
-					deviceEmptyCard(c, a, p)
-				case len(remote) == 0:
-					filteredEmptyCard(c, a, p)
-				default:
-					ui.Column(c).
-						WidthPercent(100).
-						Background(p.CardBG).
-						Border(1, p.Border).
-						Radius(10).
-						Children(func() {
-							for index, device := range remote {
-								if index > 0 {
-									ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+				secondaryButton(c, p, "Batch Wake-on-LAN", playSVG, false, func() {
+					a.batchWakeOnLAN(gridDevices)
+				}).WidthPercent(100).Height(31)
+
+				secondaryButton(c, p, "Export Ed25519 Fingerprints", copySVG, false, func() {
+					a.exportFingerprintsJSON(gridDevices)
+				}).WidthPercent(100).Height(31)
+			})
+
+		// CENTER MATRIX GRID
+		ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Background(p.WindowBG).Children(func() {
+			ui.Row(c).WidthPercent(100).Padding(12, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+				autoFocus := a.searchFocusRequested
+				a.searchFocusRequested = false
+				craftedSearchFieldFocus(c, p, &a.deviceQuery, "Search devices", "Search devices…", autoFocus).Width(260)
+				sortLabel := "Recent first"
+				if a.deviceSortByName {
+					sortLabel = "Name"
+				}
+				toolbarIconButton(c, p, sortSVG, sortLabel, func() {
+					a.deviceSortByName = !a.deviceSortByName
+				})
+				headerIconButton(c, p, refreshSVG, "Refresh", a.refreshDevices)
+				ui.Box(c).Grow(1)
+				pillBadge(c, p, fmt.Sprintf("%d", len(gridDevices)), badgeNeutral)
+			})
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+				ui.Column(c).WidthPercent(100).Padding(14, 16, 20, 16).Gap(10).Children(func() {
+					if len(gridDevices) == 0 {
+						if len(allRemote) == 0 {
+							deviceEmptyCard(c, a, p)
+						} else {
+							filteredEmptyCard(c, a, p)
+						}
+						return
+					}
+					cols := 2
+					if w, _ := c.Size(); w >= 1220 {
+						cols = 3
+					}
+					for idx := 0; idx < len(gridDevices); idx += cols {
+						ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
+							for col := range cols {
+								pos := idx + col
+								if pos < len(gridDevices) {
+									d := gridDevices[pos]
+									fleetMatrixCard(c, a, p, d, d.ID == selectedDev.ID)
+								} else {
+									ui.Box(c).Grow(1)
 								}
-								remoteDeviceRow(c, a, p, device)
 							}
 						})
-				}
-
-				remoteCodeStrip(c, a, p)
+					}
+				})
 			})
 		})
+
+		// RIGHT INSPECTOR (336px)
+		a.fleetInspectorPanel(c, p, selectedDev, hasSelected)
 	})
 }
 
-func remoteCodeStrip(c *ui.Context, a *app, p palette) {
-	ui.Row(c).
-		WidthPercent(100).
-		Padding(9, 12).
-		Gap(11).
-		AlignItems(ui.Center).
-		Background(p.CardBG).
-		Border(1, p.Border).
-		Radius(8).
-		Children(func() {
-			iconWell(c, p, linkSVG, 31, true)
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-				tText(c, "Connect with a remote code").FontSize(11.5).FontWeight(620).TextColor(p.Text)
-				tText(c, "No DeskPeer account is required. The shared PC must approve the connection.").FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+func fleetGroupRow(c *ui.Context, p palette, label, count string, active bool, onClick func()) {
+	btn := ui.ButtonBase(c).Label(tr(label)).WidthPercent(100).Height(31).Padding(0, 10).Radius(8).AlignItems(ui.Center)
+	fg := p.TextMuted
+	if active {
+		btn.Background(p.FlatNavActiveBG)
+		fg = p.Text
+	} else if btn.Hovered() {
+		btn.Background(p.FlatNavHoverBG)
+		fg = p.Text
+	}
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			tText(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+			if count != "" {
+				ui.Text(c, count).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
+			}
+		})
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, selected bool) {
+	bg := p.CardBG
+	border := p.Border
+	if selected {
+		bg = p.AccentSoft
+		border = p.AccentBorder
+	}
+	card := ui.ButtonBase(c).
+		Label(device.Name).
+		Grow(1).
+		MinWidth(0).
+		Padding(12, 13).
+		Radius(11).
+		Background(bg).
+		Border(1, border)
+	if !selected && card.Hovered() {
+		card.Background(p.SurfaceHover)
+		card.Border(1, p.AmethystBorder)
+	}
+	card.Children(func() {
+		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+				iconWell(c, p, deviceIcon(device.Platform), 30, selected)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, device.Name).FontSize(12.5).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle()
+						if device.Favorite {
+							ui.Text(c, "★").FontSize(11).TextColor(p.Accent)
+						}
+					})
+					ui.Text(c, devicePlatformLabel(device.Platform)).FontSize(10).TextColor(p.TextMuted).SingleLine()
+				})
+				deviceOnlineStatus(c, p, device.Online)
 			})
-			ui.Row(c).Gap(4).Shrink(0).Children(func() {
-				for range 3 {
-					ui.Column(c).
-						Width(28).
-						Height(25).
-						Center().
-						Background(p.InputBG).
-						Border(1, p.Border).
-						Radius(5).
-						Children(func() {
-							ui.Text(c, "•••").FontSize(8).FontWeight(600).TextColor(p.TextMuted)
-						})
+			ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
+				if strings.TrimSpace(device.GroupName) != "" {
+					pillBadge(c, p, device.GroupName, badgeAccent)
+				}
+				policy := device.AuthPolicy
+				if policy == "" {
+					policy = "attended"
+				}
+				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
+				ui.Box(c).Grow(1)
+				ui.Text(c, shortID(device.ID)).FontSize(9.5).TextColor(p.TextMuted)
+			})
+		})
+	})
+	if card.Clicked() {
+		a.selected = device.ID
+		a.fleetInspectorEditing = ""
+	}
+}
+
+func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device, hasSelected bool) {
+	ui.Column(c).
+		Width(336).
+		HeightPercent(100).
+		Shrink(0).
+		Background(p.SidebarBG).
+		Border(1, p.Border).
+		Children(func() {
+			if !hasSelected {
+				ui.Column(c).Fill().Padding(16).Gap(10).Center().Children(func() {
+					iconWell(c, p, monitorSVG, 40, false)
+					tText(c, "Select a device").FontSize(13).FontWeight(600).TextColor(p.Text)
+				})
+				return
+			}
+			ui.Row(c).WidthPercent(100).Padding(13, 14).Gap(9).AlignItems(ui.Center).Children(func() {
+				iconWell(c, p, deviceIcon(device.Platform), 32, true)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, device.Name).FontSize(13).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle()
+					ui.Text(c, "Ed25519 "+device.Fingerprint()).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+				})
+				favLabel := "☆"
+				if device.Favorite {
+					favLabel = "★"
+				}
+				favBtn := ui.ButtonBase(c).Label(tr("Favorite")).Width(28).Height(28).Radius(7).Center().Background(p.FlatButtonBG)
+				favBtn.Children(func() {
+					ui.Text(c, favLabel).FontSize(14).TextColor(p.Accent)
+				})
+				if favBtn.Clicked() {
+					a.toggleDeviceFavorite(device)
 				}
 			})
-			secondaryButton(c, p, "Enter code", arrowRightSVG, false, func() {
-				a.selectNav(navQuickConnect)
-			}).Height(29)
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+				ui.Column(c).WidthPercent(100).Padding(12, 14).Gap(10).Children(func() {
+					miniOpticalBridge(c, p, 34, "Optical fiber peer bridge")
+					devicePreviewPanel(c, a, p, device)
+
+					tText(c, "Device Metadata").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
+					textInputField(c, p, &a.fleetInspectorGroup, textInputOptions{
+						Label:       "Group",
+						Placeholder: "e.g. Lab / Home / Office",
+						Height:      33,
+					})
+					textInputField(c, p, &a.fleetInspectorMAC, textInputOptions{
+						Label:       "MAC Address",
+						Placeholder: "AA:BB:CC:DD:EE:FF",
+						Height:      33,
+					})
+
+					tText(c, "Auth Policy").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+					ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
+						filterChip(c, p, "Trusted", a.fleetInspectorPolicy == "trusted", func() { a.fleetInspectorPolicy = "trusted" })
+						filterChip(c, p, "PIN Required", a.fleetInspectorPolicy == "pin", func() { a.fleetInspectorPolicy = "pin" })
+						filterChip(c, p, "Attended Approval", a.fleetInspectorPolicy == "attended", func() { a.fleetInspectorPolicy = "attended" })
+					})
+
+					ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+						secondaryButton(c, p, "Save Device Metadata", checkSVG, a.fleetInspectorSaving, func() {
+							a.saveDeviceMetadata(device.ID)
+						}).Grow(1).Height(31)
+						if strings.TrimSpace(device.MACAddress) != "" && !device.Online {
+							secondaryButton(c, p, "Wake", playSVG, false, func() {
+								a.wakeSingleDevice(device)
+							}).Height(31)
+						}
+					})
+
+					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+					inspectorMeta(c, p, "Device ID", shortID(device.ID))
+					inspectorMeta(c, p, "Last seen", formatTimestamp(device.LastSeenAt))
+					if device.LastIP != "" {
+						inspectorMeta(c, p, "Last IP", device.LastIP)
+					}
+				})
+			})
+
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			ui.Row(c).WidthPercent(100).Padding(11, 14).Gap(8).Children(func() {
+				primaryButton(c, p, "Connect Desktop", playSVG, a.busy || a.session != nil || !device.Online, func() {
+					a.selected = device.ID
+					a.startSession()
+				}).Grow(1).Height(34)
+				headerIconButton(c, p, copySVG, "Copy Device ID", func() {
+					a.copyDeviceID(device.ID)
+				})
+				deviceMoreButton(c, a, p, device)
+			})
 		})
+}
+
+type groupSummary struct {
+	Name  string
+	Count int
+}
+
+func collectDeviceGroups(devices []client.Device) []groupSummary {
+	counts := make(map[string]int)
+	for _, d := range devices {
+		g := strings.TrimSpace(d.GroupName)
+		if g != "" {
+			counts[g]++
+		}
+	}
+	out := make([]groupSummary, 0, len(counts))
+	for name, cnt := range counts {
+		out = append(out, groupSummary{Name: name, Count: cnt})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (a *app) toggleDeviceFavorite(device client.Device) {
+	if a.user.ID == "" {
+		return
+	}
+	next := !device.Favorite
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		updated, err := a.client.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
+		if err != nil && sessionInvalid(err) {
+			if refErr := a.refreshAccessToken(ctx); refErr == nil {
+				updated, err = a.client.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
+			}
+		}
+		a.update(func() {
+			if err != nil {
+				a.showToast(readableError(err), badgeDanger)
+				return
+			}
+			for i := range a.devices {
+				if a.devices[i].ID == updated.ID {
+					a.devices[i] = updated
+					break
+				}
+			}
+		})
+	}()
+}
+
+func (a *app) saveDeviceMetadata(deviceID string) {
+	if a.fleetInspectorSaving || a.user.ID == "" {
+		return
+	}
+	group := strings.TrimSpace(a.fleetInspectorGroup)
+	mac := strings.TrimSpace(a.fleetInspectorMAC)
+	policy := strings.TrimSpace(a.fleetInspectorPolicy)
+	codec := strings.TrimSpace(a.fleetInspectorCodec)
+	a.fleetInspectorSaving = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		updated, err := a.client.UpdateDevice(ctx, deviceID, client.DevicePatch{
+			GroupName:      &group,
+			MACAddress:     &mac,
+			AuthPolicy:     &policy,
+			PreferredCodec: &codec,
+		})
+		a.update(func() {
+			a.fleetInspectorSaving = false
+			if err != nil {
+				a.showToast(readableError(err), badgeDanger)
+				return
+			}
+			for i := range a.devices {
+				if a.devices[i].ID == updated.ID {
+					a.devices[i] = updated
+					break
+				}
+			}
+			a.showToast(tr("Device metadata saved"), badgeSuccess)
+		})
+	}()
+}
+
+func (a *app) wakeSingleDevice(d client.Device) {
+	go func() {
+		if err := wol.Wake(d.MACAddress, ""); err != nil {
+			a.update(func() { a.showToast(readableError(err), badgeDanger) })
+			return
+		}
+		a.update(func() { a.showToast(tr("Wake-on-LAN sent")+" ("+d.Name+")", badgeSuccess) })
+	}()
+}
+
+func (a *app) batchWakeOnLAN(devices []client.Device) {
+	targets := make([]client.Device, 0)
+	for _, d := range devices {
+		if !d.Online && strings.TrimSpace(d.MACAddress) != "" {
+			targets = append(targets, d)
+		}
+	}
+	if len(targets) == 0 {
+		a.showToast(tr("No offline devices with configured MAC address"), badgeNeutral)
+		return
+	}
+	go func() {
+		sent := 0
+		for _, d := range targets {
+			if err := wol.Wake(d.MACAddress, ""); err == nil {
+				sent++
+			}
+		}
+		a.update(func() {
+			a.showToast(fmt.Sprintf("%s (%d)", tr("Wake-on-LAN sent"), sent), badgeSuccess)
+		})
+	}()
+}
+
+func (a *app) exportFingerprintsJSON(devices []client.Device) {
+	type fpItem struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Platform    string `json:"platform"`
+		Fingerprint string `json:"ed25519_fingerprint"`
+		PublicKey   string `json:"public_key,omitempty"`
+	}
+	items := make([]fpItem, 0, len(devices))
+	for _, d := range devices {
+		items = append(items, fpItem{
+			ID:          d.ID,
+			Name:        d.Name,
+			Platform:    d.Platform,
+			Fingerprint: d.Fingerprint(),
+			PublicKey:   d.PublicKey,
+		})
+	}
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	if err := clipboard.New().Write(clipboard.KindText, data); err != nil {
+		a.showToast(tr("Copy failed"), badgeDanger)
+		return
+	}
+	a.showToast(tr("Fingerprints JSON copied"), badgeSuccess)
+}
+
+func (a *app) deviceInspector(c *ui.Context, p palette) {
+	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
+	selectedDev, ok := selectedRemoteDevice(allRemote, a.selected)
+	a.fleetInspectorPanel(c, p, selectedDev, ok)
+}
+
+func remoteCodeStrip(c *ui.Context, a *app, p palette) {
+	ui.Row(c).WidthPercent(100).Padding(9, 12).Gap(11).AlignItems(ui.Center).Background(p.CardBG).Border(1, p.Border).Radius(8).Children(func() {
+		iconWell(c, p, linkSVG, 31, true)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			tText(c, "Connect with a remote code").FontSize(11.5).FontWeight(620).TextColor(p.Text)
+		})
+		secondaryButton(c, p, "Enter code", arrowRightSVG, false, func() {
+			a.selectNav(navQuickConnect)
+		}).Height(29)
+	})
 }
 
 func unattendedConnectCard(c *ui.Context, a *app, p palette) {
 	elevatedCard(c, p, 10, 12, 8, func() {
 		ui.Row(c).WidthPercent(100).Gap(11).AlignItems(ui.Center).Children(func() {
 			iconWell(c, p, keySVG, 32, true)
-			ui.Column(c).Width(250).Shrink(0).Children(func() {
+			ui.Column(c).Width(240).Shrink(0).Children(func() {
 				passwordInputField(c, p, &a.unattendedPassword, passwordInputOptions{
 					Label:       "Unattended PIN",
 					Placeholder: "Enter the 6-digit unattended PIN",
@@ -401,7 +604,7 @@ func unattendedConnectCard(c *ui.Context, a *app, p palette) {
 					},
 				})
 			})
-			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				tText(c, "Encrypts the unattended PIN to the target device's X25519 key with no local prompt.").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
 				if a.sessionAuthErr != "" {
 					tText(c, a.sessionAuthErr).FontSize(10.5).TextColor(p.Danger)
@@ -412,61 +615,28 @@ func unattendedConnectCard(c *ui.Context, a *app, p palette) {
 }
 
 func deviceEmptyCard(c *ui.Context, a *app, p palette) {
-	elevatedCard(c, p, 28, 24, 10, func() {
+	elevatedCard(c, p, 24, 20, 10, func() {
 		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			iconWell(c, p, monitorSVG, 42, true)
-			tText(c, "No remote devices yet").FontSize(14.5).FontWeight(650).TextColor(p.Text)
-			ui.Box(c).MaxWidth(460).Children(func() {
-				tText(c, "Install DeskPeer and sign in with the same account on another computer to control it from here in one click.").FontSize(11.5).LineHeight(1.45).TextColor(p.TextMuted)
-			})
+			iconWell(c, p, monitorSVG, 40, true)
+			tText(c, "No remote devices yet").FontSize(14).FontWeight(650).TextColor(p.Text)
+			tText(c, "Install DeskPeer and sign in with the same account on another computer to control it from here in one click.").FontSize(11).LineHeight(1.45).TextColor(p.TextMuted)
 			secondaryButton(c, p, "Refresh devices", refreshSVG, a.busy, a.refreshDevices)
 		})
 	})
 }
 
 func filteredEmptyCard(c *ui.Context, a *app, p palette) {
-	elevatedCard(c, p, 24, 22, 8, func() {
+	elevatedCard(c, p, 22, 18, 8, func() {
 		ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Gap(7).Children(func() {
-			tText(c, "No matching devices").FontSize(14).FontWeight(600).TextColor(p.Text)
+			tText(c, "No matching devices").FontSize(13.5).FontWeight(600).TextColor(p.Text)
 			tText(c, "Try another keyword or clear the search filter.").FontSize(11).TextColor(p.TextMuted)
 			secondaryButton(c, p, "Clear search", closeSVG, false, func() {
 				a.deviceQuery = ""
+				a.fleetStatusFilter = 0
+				a.fleetGroupFilter = ""
 			})
 		})
 	})
-}
-
-func remoteDeviceRow(c *ui.Context, a *app, p palette, device client.Device) {
-	selected := device.ID == a.selected
-	row := ui.ButtonBase(c).
-		Label(device.Name).
-		WidthPercent(100).
-		Height(59).
-		Padding(0, 10).
-		Gap(10).
-		AlignItems(ui.Center)
-	if selected {
-		row.Background(p.AccentSoft)
-	} else if row.Pressed() {
-		row.Background(p.SurfacePressed)
-	} else if row.Hovered() {
-		row.Background(p.SurfaceSubtle)
-	}
-	row.Children(func() {
-		iconWell(c, p, deviceIcon(device.Platform), 31, selected)
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, device.Name).FontSize(12.5).FontWeight(620).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(device.Name)
-			meta := devicePlatformLabel(device.Platform) + " · " + tr("Last seen") + " " + formatTimestamp(device.LastSeenAt)
-			ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-		})
-		ui.Text(c, "P2P · E2EE").Width(68).Shrink(0).FontSize(10).TextColor(p.TextMuted).SingleLine()
-		deviceOnlineStatus(c, p, device.Online)
-		ui.Icon(c, chevronRightSVG).Size(14, 14).TextColor(p.TextMuted)
-	})
-	if row.Clicked() {
-		a.selected = device.ID
-		a.expandedDeviceID = ""
-	}
 }
 
 func deviceOnlineStatus(c *ui.Context, p palette, online bool) {
@@ -484,91 +654,15 @@ func deviceOnlineStatus(c *ui.Context, p palette, online bool) {
 	})
 }
 
-func (a *app) deviceInspector(c *ui.Context, p palette) {
-	width := float32(276)
-	if w, _ := c.Size(); w < 1100 {
-		width = 264
-	}
-	remote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
-
-	ui.Column(c).
-		Width(width).
-		HeightPercent(100).
-		Shrink(0).
-		Background(p.SidebarBG).
-		Border(1, p.Border).
-		Children(func() {
-			device, ok := selectedRemoteDevice(remote, a.selected)
-			if !ok {
-				ui.Column(c).Fill().Padding(16).Gap(10).Center().Children(func() {
-					iconWell(c, p, monitorSVG, 40, false)
-					tText(c, "Select a device").FontSize(13).FontWeight(600).TextColor(p.Text)
-					tText(c, "Choose a remote computer to see its details.").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
-				})
-				return
-			}
-
-			ui.Row(c).WidthPercent(100).Padding(15, 13, 11, 13).Gap(9).AlignItems(ui.Center).Children(func() {
-				iconWell(c, p, deviceIcon(device.Platform), 32, true)
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, device.Name).FontSize(12.5).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(device.Name)
-					ui.Text(c, devicePlatformLabel(device.Platform)).FontSize(10).TextColor(p.TextMuted).SingleLine()
-				})
-				deviceOnlineStatus(c, p, device.Online)
-			})
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
-				ui.Column(c).WidthPercent(100).Padding(12, 13, 12, 13).Gap(11).Children(func() {
-					devicePreviewPanel(c, a, p, device)
-					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-						inspectorMeta(c, p, "Device ID", shortID(device.ID))
-						inspectorMeta(c, p, "Last seen", formatTimestamp(device.LastSeenAt))
-						inspectorMeta(c, p, "Connection", tr("P2P direct · TURN manual"))
-						inspectorMeta(c, p, "Security", "DTLS-SRTP · Ed25519")
-					})
-					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-					ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-						tText(c, "Recent activity").FontSize(9.5).FontWeight(650).LetterSpacing(0.45).TextColor(p.TextMuted)
-						inspectorActivity(c, p, clockSVG, "Last seen", formatTimestamp(device.LastSeenAt))
-						inspectorActivity(c, p, checkSVG, "Registered", formatTimestamp(device.CreatedAt))
-						inspectorActivity(c, p, shieldSVG, "Device key", "Ed25519 · DTLS-SRTP")
-					})
-				})
-			})
-
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-			if !device.Online {
-				ui.Row(c).WidthPercent(100).Padding(8, 13, 0, 13).Children(func() {
-					tText(c, "Device is offline").FontSize(10.5).TextColor(p.TextMuted)
-				})
-			}
-			ui.Row(c).WidthPercent(100).Padding(11, 13, 11, 13).Gap(7).AlignItems(ui.Center).Children(func() {
-				label := "Connect now"
-				if a.unattendedConnect {
-					label = "Connect unattended"
-				}
-				primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
-					a.selected = device.ID
-					a.startSession()
-				}).Grow(1).Height(33)
-				headerIconButton(c, p, copySVG, "Copy Device ID", func() {
-					a.copyDeviceID(device.ID)
-				})
-				deviceMoreButton(c, a, p, device)
-			})
-		})
-}
-
 func devicePreviewPanel(c *ui.Context, a *app, p palette, device client.Device) {
 	preview, hasPreview := a.devicePreview(device.ID)
 	live := a.session != nil && a.session.targetID == device.ID
 	panel := ui.Column(c).
 		WidthPercent(100).
-		Height(146).
+		Height(156).
 		Background(p.StageBG).
 		Border(1, p.BorderStrong).
-		Radius(8).
+		Radius(10).
 		Clip().
 		Children(func() {
 			if hasPreview {
@@ -581,60 +675,37 @@ func devicePreviewPanel(c *ui.Context, a *app, p palette, device client.Device) 
 				})
 			} else {
 				ui.Column(c).Grow(1).WidthPercent(100).Center().Gap(6).Children(func() {
-					ui.Icon(c, monitorSVG).Size(38, 38).TextColor(p.OverlayText)
-					tText(c, "No recent screen yet").FontSize(9).TextColor(ui.RGBA(248, 245, 237, 0.62)).SingleLine()
-					tText(c, "Connect once to capture the last screen.").FontSize(8.5).TextColor(ui.RGBA(248, 245, 237, 0.50)).SingleLine()
+					ui.Icon(c, monitorSVG).Size(36, 36).TextColor(p.OverlayText)
+					tText(c, "No recent screen yet").FontSize(9.5).TextColor(ui.RGBA(246, 239, 250, 0.68)).SingleLine()
+					tText(c, "Connect once to capture the last screen.").FontSize(8.5).TextColor(ui.RGBA(246, 239, 250, 0.50)).SingleLine()
 				})
 			}
-			ui.Row(c).
-				WidthPercent(100).
-				Height(25).
-				Padding(0, 7).
-				Gap(6).
-				AlignItems(ui.Center).
-				Background(ui.RGBA(0, 0, 0, 0.64)).
-				Children(func() {
-					if hasPreview {
-						dot := ui.RGBA(248, 245, 237, 0.55)
-						if live {
-							dot = p.Accent
-						}
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
-						if live {
-							tText(c, "Live screen").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
-						} else {
-							tText(c, "Last screen").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
-						}
-						ui.Text(c, "· "+preview.CapturedAt.Local().Format("15:04")).FontSize(8.5).TextColor(ui.RGBA(248, 245, 237, 0.62))
-					} else {
-						tText(c, "P2P").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
-						ui.Text(c, "E2EE").FontSize(8.5).TextColor(ui.RGBA(248, 245, 237, 0.62))
+			ui.Row(c).WidthPercent(100).Height(25).Padding(0, 9).Gap(6).AlignItems(ui.Center).Background(ui.RGBA(12, 10, 15, 0.72)).Children(func() {
+				if hasPreview {
+					dot := ui.RGBA(246, 239, 250, 0.55)
+					if live {
+						dot = p.Accent
 					}
-					ui.Box(c).Grow(1)
-					tText(c, "Up to 60 fps").FontSize(8.5).TextColor(p.OverlayText)
-				})
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
+					if live {
+						tText(c, "Live screen").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
+					} else {
+						tText(c, "Last screen").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
+					}
+					ui.Text(c, "· "+preview.CapturedAt.Local().Format("15:04")).FontSize(8.5).TextColor(ui.RGBA(246, 239, 250, 0.65))
+				} else {
+					tText(c, "P2P").FontSize(8.5).FontWeight(600).TextColor(p.Accent)
+					ui.Text(c, "DTLS-SRTP · E2EE").FontSize(8.5).TextColor(ui.RGBA(246, 239, 250, 0.65))
+				}
+				ui.Box(c).Grow(1)
+				tText(c, "Up to 60 fps").FontSize(8.5).TextColor(p.OverlayText)
+			})
 		})
 	panel.Tooltip(tr("Last remote screen captured on this controller."))
 }
 
-func inspectorActivity(c *ui.Context, p palette, icon *ui.SVG, label, value string) {
-	ui.Row(c).WidthPercent(100).Gap(7).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, icon).Size(13, 13).TextColor(p.TextMuted)
-		ui.Text(c, tr(label)).FontSize(10).TextColor(p.TextMuted)
-		ui.Box(c).Grow(1)
-		ui.Text(c, value).FontSize(9.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Tooltip(value)
-	})
-}
-
 func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
-	btn := ui.ButtonBase(c).
-		Label(tr("More")).
-		Tooltip(tr("More")).
-		Width(28).
-		Height(28).
-		Radius(7).
-		Center().
-		Shrink(0)
+	btn := ui.ButtonBase(c).Label(tr("More")).Tooltip(tr("More")).Width(28).Height(28).Radius(7).Center().Shrink(0)
 	if btn.Pressed() {
 		btn.Background(p.SurfacePressed)
 	} else if btn.Hovered() {
@@ -661,7 +732,7 @@ func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
 
 func inspectorMeta(c *ui.Context, p palette, label, value string) {
 	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, tr(label)).Width(67).Shrink(0).FontSize(9.5).TextColor(p.TextMuted)
+		ui.Text(c, tr(label)).Width(74).Shrink(0).FontSize(10).TextColor(p.TextMuted)
 		ui.Text(c, value).Grow(1).Shrink(1).MinWidth(0).FontSize(10.5).FontWeight(550).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(value)
 	})
 }
@@ -719,6 +790,7 @@ func filterDevices(devices []client.Device, query string) []client.Device {
 	for _, d := range devices {
 		if strings.Contains(strings.ToLower(d.Name), q) ||
 			strings.Contains(strings.ToLower(d.Platform), q) ||
+			strings.Contains(strings.ToLower(d.GroupName), q) ||
 			strings.Contains(strings.ToLower(d.ID), q) {
 			out = append(out, d)
 		}

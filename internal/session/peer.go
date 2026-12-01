@@ -362,3 +362,71 @@ func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
 func (p *Peer) Close() error {
 	return p.pc.Close()
 }
+
+// TelemetrySnapshot holds live WebRTC transport and inbound video statistics for diagnostics.
+type TelemetrySnapshot struct {
+	RTTMs           float64
+	JitterMs        float64
+	PacketsLost     uint32
+	PacketsReceived uint32
+	BytesReceived   uint64
+	TURNRelayBytes  uint64
+	LocalCandidate  string
+	RemoteCandidate string
+	RelayActive     bool
+	State           string
+}
+
+// CollectTelemetry reads a point-in-time WebRTC StatsReport plus the active ICE candidate pair.
+func (p *Peer) CollectTelemetry() TelemetrySnapshot {
+	var out TelemetrySnapshot
+	if p == nil || p.pc == nil {
+		return out
+	}
+	out.State = p.pc.ConnectionState().String()
+	stats := p.pc.GetStats()
+	for _, stat := range stats {
+		switch s := stat.(type) {
+		case webrtc.ICECandidatePairStats:
+			if s.Nominated || s.State == webrtc.StatsICECandidatePairStateSucceeded {
+				if s.CurrentRoundTripTime > 0 && (out.RTTMs == 0 || s.Nominated) {
+					out.RTTMs = s.CurrentRoundTripTime * 1000.0
+				}
+			}
+		case webrtc.InboundRTPStreamStats:
+			if strings.EqualFold(s.Kind, "video") || s.BytesReceived > out.BytesReceived {
+				if s.Jitter > 0 {
+					out.JitterMs = s.Jitter * 1000.0
+				}
+				if s.PacketsLost > 0 {
+					out.PacketsLost = uint32(s.PacketsLost)
+				}
+				out.PacketsReceived = s.PacketsReceived
+				out.BytesReceived = s.BytesReceived
+			}
+		}
+	}
+	if pair, err := p.SelectedCandidatePair(); err == nil && pair != nil {
+		if pair.Local != nil {
+			out.LocalCandidate = fmt.Sprintf("%s %s:%d", pair.Local.Typ.String(), pair.Local.Address, pair.Local.Port)
+			if pair.Local.Typ == webrtc.ICECandidateTypeRelay {
+				out.RelayActive = true
+			}
+		}
+		if pair.Remote != nil {
+			out.RemoteCandidate = fmt.Sprintf("%s %s:%d", pair.Remote.Typ.String(), pair.Remote.Address, pair.Remote.Port)
+			if pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
+				out.RelayActive = true
+			}
+		}
+		if out.RelayActive {
+			for _, stat := range stats {
+				if cp, ok := stat.(webrtc.ICECandidatePairStats); ok && cp.Nominated {
+					out.TURNRelayBytes = cp.BytesReceived + cp.BytesSent
+					break
+				}
+			}
+		}
+	}
+	return out
+}

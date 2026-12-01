@@ -16,10 +16,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.decodeFromJsonElement
+import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.PresencePayload
 import top.syngnat.deskpeer.core.model.User
+import top.syngnat.deskpeer.core.model.Wire
+import top.syngnat.deskpeer.core.model.payloadOf
+import top.syngnat.deskpeer.core.model.protocolEnvelope
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.ApiException
+import top.syngnat.deskpeer.core.net.SignalEvent
+import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
@@ -44,20 +54,37 @@ data class AppUiState(
     val serverUrl: String = "",
     val forceTurn: Boolean = false,
     val forceSoftwareDecode: Boolean = false,
+    val accountPreferences: AccountPreferences = AccountPreferences(),
+    val signalRttMs: Long? = null,
+    val recentGuestCodes: List<String> = emptyList(),
+    val trackpadSensitivity: Float = 1.0f,
+    val hapticFeedback: Boolean = true,
+    val biometricLock: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as DeskPeerApp
     private val container = app.container
+    private val secureStore = container.secureStore
     private val api = container.api
     private val identity = container.identity
     private val preferences = app.getSharedPreferences("deskpeer_preferences_v1", Context.MODE_PRIVATE)
 
+    private val initialAccountPrefs = secureStore.loadAccountPreferences()
+
+    private val _accountPreferences = MutableStateFlow(initialAccountPrefs)
+    val accountPreferences: StateFlow<AccountPreferences> = _accountPreferences
+
     private val _uiState = MutableStateFlow(
         AppUiState(
             serverUrl = api.currentBaseUrl(),
-            forceTurn = preferences.getBoolean("force_turn", false),
+            forceTurn = preferences.getBoolean("force_turn", initialAccountPrefs.defaultTurn),
             forceSoftwareDecode = preferences.getBoolean("force_software_decode", false),
+            accountPreferences = initialAccountPrefs,
+            recentGuestCodes = secureStore.loadRecentGuestCodes(),
+            trackpadSensitivity = secureStore.trackpadSensitivity,
+            hapticFeedback = secureStore.hapticFeedback,
+            biometricLock = secureStore.biometricLock,
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -104,6 +131,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionEngine: SessionEngine? = null
     private var sessionJob: Job? = null
     private var deviceRefreshJob: Job? = null
+    private var accountSyncJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -112,6 +140,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 SessionForegroundService.stop(app)
             }
         }
+        pingSignaling()
         restoreSession()
     }
 
@@ -237,10 +266,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             updateUi { it.copy(busy = true, error = null, notice = null) }
             try {
                 api.joinGuest(code)
+                val updatedCodes = secureStore.addRecentGuestCode(code)
                 updateUi {
                     it.copy(
                         guestMode = true,
                         serverUrl = api.currentBaseUrl(),
+                        recentGuestCodes = updatedCodes,
                     )
                 }
                 onSuccess()
@@ -307,10 +338,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(guestMode = false)
             }
         }
+        if (_uiState.value.loggedIn) {
+            startAccountSyncLoop()
+        }
         onDone()
     }
 
     fun logout(onDone: () -> Unit) {
+        accountSyncJob?.cancel()
+        accountSyncJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
         sessionJob?.cancel()
@@ -402,9 +438,93 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun pingSignaling() {
+        viewModelScope.launch {
+            val rtt = runCatching { api.pingHealth() }.getOrNull()
+            updateUi { it.copy(signalRttMs = rtt) }
+        }
+    }
+
+    fun updateAccountPreferences(prefs: AccountPreferences) {
+        val normalized = prefs.copy(
+            themePreset = prefs.themePreset.trim().lowercase().ifBlank { "12t" },
+            colorMode = prefs.colorMode.trim().lowercase().ifBlank { "dark" },
+            defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
+            bitrateCapMbps = prefs.bitrateCapMbps.coerceIn(4, 50),
+        )
+        applyAccountPreferences(normalized)
+        if (!_uiState.value.loggedIn) return
+        viewModelScope.launch {
+            runCatching { api.updatePreferences(normalized) }
+                .onSuccess { res ->
+                    applyAccountPreferences(res.preferences)
+                    updateUi { it.copy(notice = app.getString(R.string.notice_preferences_synced)) }
+                }
+                .onFailure { err ->
+                    updateUi { it.copy(error = humanError(err)) }
+                }
+        }
+    }
+
+    fun toggleFavoriteDevice(device: Device) {
+        if (!_uiState.value.loggedIn) return
+        viewModelScope.launch {
+            runCatching { api.updateDevice(device.id, DevicePatch(favorite = !device.favorite)) }
+                .onSuccess { updated ->
+                    updateUi { st ->
+                        st.copy(devices = st.devices.map { if (it.id == updated.id) updated else it })
+                    }
+                }
+                .onFailure { err ->
+                    updateUi { it.copy(error = humanError(err)) }
+                }
+        }
+    }
+
+    fun approveQrLogin(qrIdOrUri: String, onDone: (Boolean) -> Unit = {}) {
+        if (!_uiState.value.loggedIn || qrIdOrUri.isBlank()) {
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            updateUi { it.copy(busy = true, error = null) }
+            try {
+                api.approveQrAuth(qrIdOrUri)
+                updateUi { it.copy(busy = false, notice = app.getString(R.string.notice_qr_approved)) }
+                onDone(true)
+            } catch (error: Throwable) {
+                updateUi { it.copy(busy = false, error = humanError(error)) }
+                onDone(false)
+            }
+        }
+    }
+
+    fun updateTouchSettings(sensitivity: Float, haptic: Boolean, biometric: Boolean) {
+        secureStore.setTrackpadSensitivity(sensitivity)
+        secureStore.setHapticFeedback(haptic)
+        secureStore.setBiometricLock(biometric)
+        updateUi {
+            it.copy(
+                trackpadSensitivity = secureStore.trackpadSensitivity,
+                hapticFeedback = haptic,
+                biometricLock = biometric,
+            )
+        }
+    }
+
+    private fun applyAccountPreferences(prefs: AccountPreferences) {
+        secureStore.saveAccountPreferences(prefs)
+        _accountPreferences.value = prefs
+        updateUi { it.copy(accountPreferences = prefs) }
+    }
+
     private suspend fun completeAccountLogin(user: User) {
         ensureControllerDevice()
         val devices = loadTargetDevices()
+        val syncedPrefs = runCatching { api.getPreferences().preferences }.getOrNull()
+        if (syncedPrefs != null) {
+            applyAccountPreferences(syncedPrefs)
+        }
         updateUi {
             it.copy(
                 booting = false,
@@ -417,7 +537,88 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 serverUrl = api.currentBaseUrl(),
             )
         }
+        pingSignaling()
         startDeviceRefreshLoop()
+        startAccountSyncLoop()
+    }
+
+    private fun startAccountSyncLoop() {
+        accountSyncJob?.cancel()
+        accountSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            var backoffMs = 2_000L
+            while (isActive) {
+                val state = _uiState.value
+                if (!state.loggedIn || state.guestMode || sessionEngine != null) {
+                    delay(1_500)
+                    continue
+                }
+                val deviceId = api.currentControllerId()
+                if (deviceId.isNullOrBlank()) {
+                    delay(2_000)
+                    continue
+                }
+                var socket: SignalSocket? = null
+                try {
+                    val token = api.signalToken()
+                    socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+                    val hello = protocolEnvelope(
+                        type = Wire.TYPE_CLIENT_HELLO,
+                        deviceId = deviceId,
+                        payload = payloadOf(
+                            ClientHelloPayload(
+                                platform = "android",
+                                deviceName = controllerName(),
+                                capabilities = listOf("preferences-sync", "presence"),
+                            ),
+                        ),
+                    )
+                    if (!socket.send(hello)) {
+                        socket.close()
+                        delay(backoffMs)
+                        continue
+                    }
+                    backoffMs = 2_000L
+                    for (ev in socket.events) {
+                        when (ev) {
+                            is SignalEvent.Message -> handleAccountSyncMessage(ev.envelope)
+                            is SignalEvent.Closed, is SignalEvent.Failed -> break
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { socket?.close() }
+                }
+                delay(backoffMs)
+                backoffMs = minOf(backoffMs * 2L, 30_000L)
+            }
+        }
+    }
+
+    private fun handleAccountSyncMessage(envelope: top.syngnat.deskpeer.core.model.Envelope) {
+        when (envelope.type) {
+            Wire.TYPE_PREFERENCES_UPDATE -> {
+                val elem = envelope.payload ?: return
+                val updated = runCatching {
+                    Wire.json.decodeFromJsonElement<AccountPreferences>(elem)
+                }.getOrNull() ?: return
+                applyAccountPreferences(updated)
+            }
+            Wire.TYPE_PRESENCE_UPDATE -> {
+                val elem = envelope.payload ?: return
+                val presence = runCatching {
+                    Wire.json.decodeFromJsonElement<PresencePayload>(elem)
+                }.getOrNull() ?: return
+                if (presence.deviceId.isNotBlank()) {
+                    updateUi { st ->
+                        st.copy(
+                            devices = st.devices.map { d ->
+                                if (d.id == presence.deviceId) d.copy(online = presence.online) else d
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun startDeviceRefreshLoop() {
@@ -461,6 +662,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun launchEngine(target: Device, pin: String?, guest: Boolean) {
+        accountSyncJob?.cancel()
+        accountSyncJob = null
         sessionEngine?.close()
         SessionForegroundService.start(app, target.name)
         val engine = SessionEngine(
@@ -524,6 +727,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        accountSyncJob?.cancel()
         deviceRefreshJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)

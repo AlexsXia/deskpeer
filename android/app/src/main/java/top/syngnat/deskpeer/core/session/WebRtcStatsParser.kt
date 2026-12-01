@@ -10,6 +10,7 @@ data class ConnectionStats(
     val keyFramesDecoded: Long? = null,
     val framesDropped: Long? = null,
     val rttMs: Int? = null,
+    val jitterMs: Double? = null,
     val relay: Boolean = false,
     val selectedCandidatePair: String? = null,
 ) {
@@ -63,6 +64,7 @@ object WebRtcStatsParser {
             keyFramesDecoded = (inbound?.get("keyFramesDecoded") ?: inbound?.get("key_frames_decoded"))?.asNumber()?.toLong(),
             framesDropped = (inbound?.get("framesDropped") ?: inbound?.get("frames_dropped"))?.asNumber()?.toLong(),
             rttMs = rttSeconds?.let { (it.toDouble() * 1000.0).toInt() },
+            jitterMs = ((inbound?.get("jitter"))?.asNumber()?.toDouble())?.let { it * 1000.0 },
             relay = relay,
             selectedCandidatePair = selectedId,
         )

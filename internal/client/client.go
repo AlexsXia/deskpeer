@@ -3,6 +3,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,14 +38,101 @@ type User struct {
 }
 
 type Device struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Platform   string `json:"platform"`
-	PublicKey  string `json:"public_key,omitempty"`
-	Role       string `json:"role"`
-	Online     bool   `json:"online"`
-	CreatedAt  string `json:"created_at"`
-	LastSeenAt string `json:"last_seen_at,omitempty"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Platform       string `json:"platform"`
+	PublicKey      string `json:"public_key,omitempty"`
+	Role           string `json:"role"`
+	GroupName      string `json:"group_name,omitempty"`
+	Favorite       bool   `json:"favorite,omitempty"`
+	AuthPolicy     string `json:"auth_policy,omitempty"`
+	MACAddress     string `json:"mac_address,omitempty"`
+	LastIP         string `json:"last_ip,omitempty"`
+	PreferredCodec string `json:"preferred_codec,omitempty"`
+	Tags           string `json:"tags,omitempty"`
+	Online         bool   `json:"online"`
+	CreatedAt      string `json:"created_at"`
+	LastSeenAt     string `json:"last_seen_at,omitempty"`
+}
+
+// Fingerprint returns an abbreviated SHA-256 hex digest of PublicKey formatted in 4-hex blocks.
+func (d Device) Fingerprint() string {
+	return FormatPublicKeyFingerprint(d.PublicKey)
+}
+
+// FormatPublicKeyFingerprint formats a public key's SHA-256 digest as XXXX·XXXX·XXXX·XXXX.
+func FormatPublicKeyFingerprint(pubKey string) string {
+	trimmed := strings.TrimSpace(pubKey)
+	if trimmed == "" {
+		return "UNVERIFIED"
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	h := strings.ToUpper(hex.EncodeToString(sum[:8]))
+	return h[0:4] + "·" + h[4:8] + "·" + h[8:12] + "·" + h[12:16]
+}
+
+type AccountPreferences struct {
+	ThemePreset           string `json:"theme_preset"`
+	ColorMode             string `json:"color_mode"`
+	DefaultCodec          string `json:"default_codec"`
+	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
+	DefaultTurn           bool   `json:"default_turn"`
+	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
+	DefaultAllowFiles     bool   `json:"default_allow_files"`
+	UpdatedAt             string `json:"updated_at,omitempty"`
+}
+
+func DefaultAccountPreferences() AccountPreferences {
+	return AccountPreferences{
+		ThemePreset:           "12t",
+		ColorMode:             "dark",
+		DefaultCodec:          "auto",
+		BitrateCapMbps:        24,
+		DefaultTurn:           false,
+		AutoLockOnDisconnect:  false,
+		DefaultAllowClipboard: true,
+		DefaultAllowFiles:     true,
+	}
+}
+
+type ThemePresetDescriptor struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Layout  string `json:"layout"`
+	Default bool   `json:"default"`
+}
+
+type PreferencesResponse struct {
+	Preferences      AccountPreferences      `json:"preferences"`
+	AvailablePresets []ThemePresetDescriptor `json:"available_presets"`
+}
+
+type DevicePatch struct {
+	Name           *string `json:"name,omitempty"`
+	GroupName      *string `json:"group_name,omitempty"`
+	Favorite       *bool   `json:"favorite,omitempty"`
+	AuthPolicy     *string `json:"auth_policy,omitempty"`
+	MACAddress     *string `json:"mac_address,omitempty"`
+	LastIP         *string `json:"last_ip,omitempty"`
+	PreferredCodec *string `json:"preferred_codec,omitempty"`
+	Tags           *string `json:"tags,omitempty"`
+}
+
+type QRAuthStart struct {
+	QRID      string `json:"qr_id"`
+	Challenge string `json:"challenge"`
+	Status    string `json:"status"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+type QRAuthPoll struct {
+	Status       string `json:"status"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	AccessToken  string `json:"access_token,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	ExpiresIn    int64  `json:"expires_in,omitempty"`
+	User         User   `json:"user,omitempty"`
 }
 
 type ICECredentials struct {
@@ -294,6 +383,67 @@ func (c *Client) DeleteDevice(ctx context.Context, id string) error {
 		return errors.New("device id is required")
 	}
 	return c.doJSON(ctx, http.MethodDelete, "/api/v1/devices/"+url.PathEscape(id), c.AccessToken(), nil, nil)
+}
+
+func (c *Client) UpdateDevice(ctx context.Context, id string, patch DevicePatch) (Device, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Device{}, errors.New("device id is required")
+	}
+	var dev Device
+	err := c.doJSON(ctx, http.MethodPatch, "/api/v1/devices/"+url.PathEscape(id), c.AccessToken(), patch, &dev)
+	return dev, err
+}
+
+func (c *Client) GetPreferences(ctx context.Context) (PreferencesResponse, error) {
+	var resp PreferencesResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/account/preferences", c.AccessToken(), nil, &resp)
+	return resp, err
+}
+
+func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences) (PreferencesResponse, error) {
+	var resp PreferencesResponse
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), prefs, &resp)
+	return resp, err
+}
+
+func (c *Client) PingHealth(ctx context.Context) (time.Duration, error) {
+	start := time.Now()
+	var out struct {
+		Status string `json:"status"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/healthz", "", nil, &out); err != nil {
+		return 0, err
+	}
+	return time.Since(start), nil
+}
+
+func (c *Client) StartQRAuth(ctx context.Context) (QRAuthStart, error) {
+	var out QRAuthStart
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/qr/start", "", map[string]string{}, &out)
+	return out, err
+}
+
+func (c *Client) PollQRAuth(ctx context.Context, qrID string) (QRAuthPoll, error) {
+	qrID = strings.TrimSpace(qrID)
+	if qrID == "" {
+		return QRAuthPoll{}, errors.New("qr id is required")
+	}
+	var out QRAuthPoll
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/qr/"+url.PathEscape(qrID), "", nil, &out)
+	if err == nil && out.Status == "approved" && out.AccessToken != "" {
+		c.clearSignalMode()
+		c.setAuthTokens(out.AccessToken, out.RefreshToken, out.ExpiresIn)
+	}
+	return out, err
+}
+
+func (c *Client) ApproveQRAuth(ctx context.Context, qrID string) error {
+	qrID = strings.TrimSpace(qrID)
+	if qrID == "" {
+		return errors.New("qr id is required")
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/auth/qr/"+url.PathEscape(qrID)+"/approve", c.AccessToken(), map[string]string{}, nil)
 }
 
 func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {

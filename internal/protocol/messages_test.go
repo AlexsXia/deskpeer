@@ -61,3 +61,43 @@ func TestEnvelopeValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestPreferencesUpdateEnvelopeAndCallerMetadata(t *testing.T) {
+	env, err := NewEnvelope(TypePreferencesUpdate, "", "", "", PreferencesUpdatePayload{
+		ThemePreset:    "12t",
+		ColorMode:      "dark",
+		DefaultCodec:   "vp8",
+		BitrateCapMbps: 24,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	var got PreferencesUpdatePayload
+	if err := env.DecodePayload(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ThemePreset != "12t" || got.BitrateCapMbps != 24 {
+		t.Fatalf("decoded prefs = %+v", got)
+	}
+
+	reqEnv, err := NewEnvelope(TypeSessionRequest, "sess-1", "ctrl-1", "tgt-1", SessionRequestPayload{
+		Mode:                SessionModeAttended,
+		ControllerName:      "MacBook-Pro-14",
+		ControllerOS:        "darwin",
+		ControllerEmail:     "linus@example.com",
+		ControllerPublicKey: "pk-123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req SessionRequestPayload
+	if err := reqEnv.DecodePayload(&req); err != nil {
+		t.Fatal(err)
+	}
+	if req.ControllerName != "MacBook-Pro-14" || req.ControllerPublicKey != "pk-123" {
+		t.Fatalf("decoded session request = %+v", req)
+	}
+}
