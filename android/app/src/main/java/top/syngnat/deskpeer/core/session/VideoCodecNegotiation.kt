@@ -106,10 +106,24 @@ private fun stunUrlFromTurn(urls: List<String>): String? {
         }
         val hostPort = rest.substringBefore('?')
         val host = extractIceHost(hostPort)?.takeIf { it.isNotEmpty() } ?: continue
-        val stunHost = "stun." + host.lowercase().removePrefix("turn.")
+        val stunHost = if (isIpLiteral(host)) {
+            host
+        } else {
+            "stun." + host.lowercase().removePrefix("turn.")
+        }
         return "stun:$stunHost:3478"
     }
     return null
+}
+
+private fun isIpLiteral(host: String): Boolean {
+    if (host.startsWith("[") && host.endsWith("]")) return true
+    if (':' in host) return true
+    val parts = host.split('.')
+    if (parts.size != 4) return false
+    return parts.all { part ->
+        part.isNotEmpty() && part.all { it.isDigit() } && (part.toIntOrNull() ?: -1) in 0..255
+    }
 }
 
 private fun extractIceHost(hostPort: String): String? {

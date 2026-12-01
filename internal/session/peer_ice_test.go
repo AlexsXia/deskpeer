@@ -1,6 +1,7 @@
 package session
 
 import (
+	"net"
 	"reflect"
 	"testing"
 )
@@ -22,6 +23,26 @@ func TestFilterICEURLs(t *testing.T) {
 	}
 	if got := filterICEURLs(urls[1:], Options{P2POnly: true}); !reflect.DeepEqual(got, []string{"stun:stun.syngnat.top:3478"}) {
 		t.Fatalf("derived STUN URLs = %v", got)
+	}
+	ipTurnURLs := []string{
+		"turn:23.132.252.108:3478?transport=udp",
+		"turns:turn.syngnat.top:5349?transport=tcp",
+	}
+	if got := filterICEURLs(ipTurnURLs, Options{P2POnly: true}); !reflect.DeepEqual(got, []string{"stun:23.132.252.108:3478"}) {
+		t.Fatalf("derived IP STUN URLs = %v", got)
+	}
+}
+
+func TestAllowICEIPRejectsFakeIPRange(t *testing.T) {
+	for _, raw := range []string{"198.18.0.1", "198.19.255.254"} {
+		if allowICEIP(net.ParseIP(raw)) {
+			t.Fatalf("allowICEIP(%s) = true, want false", raw)
+		}
+	}
+	for _, raw := range []string{"192.168.1.142", "14.216.58.66", "198.20.0.1"} {
+		if !allowICEIP(net.ParseIP(raw)) {
+			t.Fatalf("allowICEIP(%s) = false, want true", raw)
+		}
 	}
 }
 

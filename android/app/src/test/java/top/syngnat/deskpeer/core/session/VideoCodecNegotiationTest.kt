@@ -103,5 +103,14 @@ class VideoCodecNegotiationTest {
 
         val mixed = listOf("stun:stun.example.com:3478") + turnOnly
         assertEquals(listOf("stun:stun.example.com:3478"), selectIceUrls(mixed, forceTurn = false))
+
+        val ipTurnOnly = listOf(
+            "turn:23.132.252.108:3478?transport=udp",
+            "turns:turn.syngnat.top:5349?transport=tcp",
+        )
+        assertEquals(listOf("stun:23.132.252.108:3478"), selectIceUrls(ipTurnOnly, forceTurn = false))
+
+        val ipv6TurnOnly = listOf("turn:[2001:db8::1]:3478?transport=udp")
+        assertEquals(listOf("stun:[2001:db8::1]:3478"), selectIceUrls(ipv6TurnOnly, forceTurn = false))
     }
 }

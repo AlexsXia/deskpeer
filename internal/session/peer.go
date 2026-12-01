@@ -44,6 +44,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
+	settingEngine.SetIPFilter(allowICEIP)
 	mediaEngine, err := newVideoMediaEngine()
 	if err != nil {
 		return nil, err
@@ -102,10 +103,22 @@ func stunURLFromTURN(urls []string) string {
 		if err != nil || host == "" {
 			continue
 		}
-		host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+		if net.ParseIP(host) == nil {
+			host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+		}
 		return "stun:" + net.JoinHostPort(host, "3478")
 	}
 	return ""
+}
+
+func allowICEIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+		return false
+	}
+	return true
 }
 
 func relayAcceptanceMinWait() time.Duration {
