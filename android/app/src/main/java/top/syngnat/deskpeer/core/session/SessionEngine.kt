@@ -89,6 +89,7 @@ data class SessionUiState(
     val statusDetail: String = "",
     val warning: String? = null,
     val error: String? = null,
+    val canRetryWithTurn: Boolean = false,
     val permissions: Permissions = Permissions(screen = true, mouse = true, keyboard = true),
     val monitors: List<MonitorInfo> = emptyList(),
     val selectedMonitor: Int? = null,
@@ -115,6 +116,7 @@ data class SessionChromeState(
     val statusDetail: String,
     val warning: String?,
     val error: String?,
+    val canRetryWithTurn: Boolean,
     val permissions: Permissions,
     val monitors: List<MonitorInfo>,
     val selectedMonitor: Int?,
@@ -131,6 +133,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     statusDetail = statusDetail,
     warning = warning,
     error = error,
+    canRetryWithTurn = canRetryWithTurn,
     permissions = permissions,
     monitors = monitors,
     selectedMonitor = selectedMonitor,
@@ -651,6 +654,12 @@ class SessionEngine(
                 }
                 postWebRtc {
                     val connection = peer ?: return@postWebRtc
+                    stateFlow.update {
+                        it.copy(
+                            phase = SessionPhase.NEGOTIATING,
+                            statusDetail = appContext.getString(R.string.session_status_remote_answer),
+                        )
+                    }
                     connection.setRemoteDescription(
                         simpleSdpObserver(
                             onSetSuccess = {
@@ -666,7 +675,18 @@ class SessionEngine(
                                         pending.forEach { activePeer.addIceCandidate(it) }
                                     }
                                 }
-                                stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_remote_answer)) }
+                                stateFlow.update {
+                                    it.copy(
+                                        phase = SessionPhase.NEGOTIATING,
+                                        statusDetail = appContext.getString(
+                                            if (forceTurn) {
+                                                R.string.session_status_connecting_turn
+                                            } else {
+                                                R.string.session_status_connecting_p2p
+                                            },
+                                        ),
+                                    )
+                                }
                             },
                             onSetFailure = { failMessage(appContext.getString(R.string.session_error_apply_answer, it)) },
                         ),
@@ -777,7 +797,7 @@ class SessionEngine(
             }
             val message = appContext.getString(reasonRes)
             Log.w("DeskPeerSession", "media negotiation timed out (hasAnswer=$hasAnswer)")
-            failMessage(message)
+            failMessage(message, canRetryWithTurn = hasAnswer && !forceTurn)
         }
         synchronized(lock) {
             negotiationTimeoutJob?.cancel()
@@ -815,6 +835,8 @@ class SessionEngine(
         }
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             iceTransportsType = if (forceTurn) {
                 PeerConnection.IceTransportsType.RELAY
             } else {
@@ -1705,6 +1727,7 @@ class SessionEngine(
                     appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
                     ),
+                    canRetryWithTurn = !forceTurn,
                 )
             }
         }
@@ -1734,6 +1757,7 @@ class SessionEngine(
         override fun onRenegotiationNeeded() = Unit
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+            Log.i("DeskPeerSession", "PeerConnection state=$newState")
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
                     synchronized(lock) {
@@ -1752,6 +1776,7 @@ class SessionEngine(
                     appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
                     ),
+                    canRetryWithTurn = !forceTurn,
                 )
                 PeerConnection.PeerConnectionState.CLOSED -> {
                     if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
@@ -1788,13 +1813,14 @@ class SessionEngine(
         failMessage(message)
     }
 
-    private fun failMessage(message: String) {
+    private fun failMessage(message: String, canRetryWithTurn: Boolean = false) {
         if (closed.get() || !fatalHandled.compareAndSet(false, true)) return
         stateFlow.update {
             it.copy(
                 phase = SessionPhase.ERROR,
                 error = message,
                 statusDetail = message,
+                canRetryWithTurn = canRetryWithTurn,
             )
         }
         close(userInitiated = false)

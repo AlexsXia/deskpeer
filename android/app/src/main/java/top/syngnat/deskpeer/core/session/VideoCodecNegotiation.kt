@@ -154,8 +154,22 @@ fun isFakeIpIceCandidate(candidate: String): Boolean {
     return octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
 }
 
+fun isLoopbackOrUnspecifiedIceCandidate(candidate: String): Boolean {
+    val tokens = candidate.trim().split(Regex("\\s+"))
+    if (tokens.size <= 4) return false
+    val host = tokens[4].removePrefix("[").removeSuffix("]").lowercase()
+    if (host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0") {
+        return true
+    }
+    val parts = host.split('.')
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 127 || octets.all { it == 0 }
+}
+
 fun isIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
-    if (isFakeIpIceCandidate(candidate)) return false
+    if (isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate)) return false
     val isRelay = candidate.lowercase().contains(" typ relay")
     return if (forceTurn) isRelay else !isRelay
 }

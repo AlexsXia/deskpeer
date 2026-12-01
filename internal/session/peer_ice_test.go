@@ -69,6 +69,22 @@ func TestCandidateAllowedFollowsTransportMode(t *testing.T) {
 	}
 }
 
+func TestCandidateAllowedRejectsLoopbackUnspecifiedAndFakeIP(t *testing.T) {
+	bad := []string{
+		"candidate:1 1 udp 2122260223 127.0.0.1 60095 typ host",
+		"candidate:2 1 tcp 2122260223 ::1 35914 typ host tcptype active",
+		"candidate:3 1 udp 2122260223 0.0.0.0 60096 typ host",
+		"candidate:4 1 udp 2122260223 :: 60097 typ host",
+		"candidate:5 1 udp 2122260223 198.18.0.1 60098 typ host",
+		"candidate:6 1 udp 41885439 198.19.255.254 50002 typ relay",
+	}
+	for _, raw := range bad {
+		if candidateAllowed(raw, true, false) || candidateAllowed(raw, false, true) || candidateAllowed(raw, false, false) {
+			t.Fatalf("candidateAllowed unexpectedly accepted invalid candidate %q", raw)
+		}
+	}
+}
+
 func TestBuildICEServersSeparatesStunAndTurnCredentials(t *testing.T) {
 	creds := client.ICECredentials{
 		URLs: []string{

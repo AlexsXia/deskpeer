@@ -142,5 +142,19 @@ class VideoCodecNegotiationTest {
         assertTrue(isTurnIceUrl("turns:turn.syngnat.top:5349?transport=tcp"))
         assertFalse(isTurnIceUrl("stun:stun.syngnat.top:3478"))
         assertFalse(isTurnIceUrl("stuns:stun.syngnat.top:5349"))
+
+        val loopbackV4 = "candidate:4 1 udp 2122260223 127.0.0.1 60095 typ host"
+        val loopbackV4Other = "candidate:4 1 udp 2122260223 127.0.1.1 60096 typ host"
+        val unspecifiedV4 = "candidate:5 1 udp 2122260223 0.0.0.0 60097 typ host"
+        val loopbackV6 = "candidate:6 1 tcp 2122260223 ::1 35914 typ host tcptype active"
+        val unspecifiedV6 = "candidate:7 1 udp 2122260223 :: 35915 typ host"
+        for (c in listOf(loopbackV4, loopbackV4Other, unspecifiedV4, loopbackV6, unspecifiedV6)) {
+            assertTrue(isLoopbackOrUnspecifiedIceCandidate(c))
+            assertFalse(isIceCandidateAllowed(c, forceTurn = false))
+            assertFalse(isIceCandidateAllowed(c, forceTurn = true))
+        }
+        assertFalse(isLoopbackOrUnspecifiedIceCandidate(realHost))
+        assertFalse(isLoopbackOrUnspecifiedIceCandidate(realSrflx))
+        assertFalse(isLoopbackOrUnspecifiedIceCandidate(relay))
     }
 }

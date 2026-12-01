@@ -132,6 +132,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionJob: Job? = null
     private var deviceRefreshJob: Job? = null
     private var accountSyncJob: Job? = null
+    private var lastSessionTarget: Device? = null
+    private var lastSessionPin: String? = null
+    private var lastSessionGuest: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -328,6 +331,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun leaveSession(onDone: () -> Unit) {
         sessionEngine?.close()
         sessionEngine = null
+        lastSessionTarget = null
+        lastSessionPin = null
+        lastSessionGuest = false
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
@@ -356,6 +362,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.logout() }
             sessionEngine?.close()
             sessionEngine = null
+            lastSessionTarget = null
+            lastSessionPin = null
+            lastSessionGuest = false
             publishSessionState(null)
             SessionForegroundService.stop(app)
             updateUi {
@@ -385,6 +394,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         deviceRefreshJob = null
         sessionEngine?.close()
         sessionEngine = null
+        lastSessionTarget = null
+        lastSessionPin = null
+        lastSessionGuest = false
         publishSessionState(null)
         sessionJob?.cancel()
         sessionJob = null
@@ -661,10 +673,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return api.listDevices().filter { it.role != "controller" }
     }
 
-    private fun launchEngine(target: Device, pin: String?, guest: Boolean) {
+    fun retrySessionWithTurn() {
+        val target = lastSessionTarget ?: return
+        launchEngine(target, lastSessionPin, lastSessionGuest, forceTurnOverride = true)
+    }
+
+    private fun launchEngine(
+        target: Device,
+        pin: String?,
+        guest: Boolean,
+        forceTurnOverride: Boolean? = null,
+    ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
         sessionEngine?.close()
+        lastSessionTarget = target
+        lastSessionPin = pin
+        lastSessionGuest = guest
         SessionForegroundService.start(app, target.name)
         val engine = SessionEngine(
             context = app,
@@ -674,7 +699,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             controllerName = controllerName(),
             pin = pin?.takeIf { it.isNotBlank() },
             guest = guest,
-            forceTurn = _uiState.value.forceTurn,
+            forceTurn = forceTurnOverride ?: _uiState.value.forceTurn,
             forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
         )
         sessionEngine = engine

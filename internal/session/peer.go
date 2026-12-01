@@ -56,7 +56,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		webrtc.WithSettingEngine(settingEngine),
 		webrtc.WithInterceptorRegistry(interceptorRegistry),
 	)
-	configuration := webrtc.Configuration{ICEServers: iceServers}
+	configuration := webrtc.Configuration{
+		ICEServers:   iceServers,
+		BundlePolicy: webrtc.BundlePolicyMaxBundle,
+	}
 	if options.ForceRelay {
 		configuration.ICETransportPolicy = webrtc.ICETransportPolicyRelay
 	}
@@ -321,6 +324,14 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 }
 
 func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {
+	fields := strings.Fields(raw)
+	if len(fields) >= 5 {
+		if ip := net.ParseIP(strings.Trim(fields[4], "[]")); ip != nil {
+			if !allowICEIP(ip) || ip.IsLoopback() || ip.IsUnspecified() {
+				return false
+			}
+		}
+	}
 	isRelay := strings.Contains(strings.ToLower(raw), " typ relay")
 	if p2pOnly && isRelay {
 		return false

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -111,6 +112,7 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
+import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.theme.StageBlack
 import top.syngnat.deskpeer.ui.theme.StageAccent
@@ -402,7 +404,11 @@ fun SessionScreen(
         } else {
             SessionConnectionStage(state = state)
             if (state.phase == SessionPhase.ERROR || state.phase == SessionPhase.ENDED) {
-                SessionTerminalOverlay(state = state, onExit = onExit)
+                SessionTerminalOverlay(
+                    state = state,
+                    onRetryWithTurn = { viewModel.retrySessionWithTurn() },
+                    onExit = onExit,
+                )
             }
         }
     }
@@ -728,7 +734,11 @@ private fun SessionConnectionStage(state: SessionChromeState) {
 }
 
 @Composable
-private fun SessionTerminalOverlay(state: SessionChromeState, onExit: () -> Unit) {
+private fun SessionTerminalOverlay(
+    state: SessionChromeState,
+    onRetryWithTurn: () -> Unit,
+    onExit: () -> Unit,
+) {
     Box(
         Modifier.fillMaxSize().background(StageBlack.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center,
@@ -778,11 +788,25 @@ private fun SessionTerminalOverlay(state: SessionChromeState, onExit: () -> Unit
                 },
             )
             Spacer(Modifier.height(22.dp))
-            PrimaryActionButton(
-                text = stringResource(R.string.session_return),
-                onClick = onExit,
-                icon = Icons.Outlined.ArrowBack,
-            )
+            if (state.phase == SessionPhase.ERROR && state.canRetryWithTurn) {
+                PrimaryActionButton(
+                    text = stringResource(R.string.session_retry_turn),
+                    onClick = onRetryWithTurn,
+                    icon = Icons.Outlined.Refresh,
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryActionButton(
+                    text = stringResource(R.string.session_return),
+                    onClick = onExit,
+                    icon = Icons.Outlined.ArrowBack,
+                )
+            } else {
+                PrimaryActionButton(
+                    text = stringResource(R.string.session_return),
+                    onClick = onExit,
+                    icon = Icons.Outlined.ArrowBack,
+                )
+            }
             }
         }
     }
