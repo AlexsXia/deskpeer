@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.0.21
+## 0.0.22
 
 - Fix the Android first-frame black screen by releasing every `VideoFrame` delivered to the surface renderer, preventing decoder buffer exhaustion.
+- Fix an Android native crash when leaving a session by releasing the surface renderer before the shared `EglBase`.
 - Prefer VP8 in automatic mode on desktop and Android; expose AV1 only when the controller has a hardware AV1 decoder, and keep AV1 explicit.
-- Enforce `fps` filtering for FFmpeg capture on macOS and Windows, removing the macOS high-frame-rate flood.
+- Enforce capture frame rate with output `-r` on macOS and Windows; this removes the macOS high-frame-rate flood and avoids the `fps` filter that the minimal Windows FFmpeg runtime does not include.
 - Make P2P the default and require an explicit P2P/TURN choice; TURN is never selected automatically.
 - Add STUN URLs to the ICE response, derive STUN from TURN for older servers, and repair TURN hostnames polluted by `198.18.0.0/15` fake-IP DNS.
 - Hide the local pointer over the video surface, show the selected ICE candidate pair, and expose the actual TURN cap/status in the session UI.
