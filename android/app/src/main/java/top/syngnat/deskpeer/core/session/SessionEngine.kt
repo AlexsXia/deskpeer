@@ -222,6 +222,16 @@ class SessionEngine(
             detachActiveRendererSink()
             renderer = null
             stateFlow.update { it.copy(videoFrameSeen = false) }
+        }
+    }
+
+    fun releaseRenderer(view: SurfaceViewRenderer) {
+        runOnMain {
+            if (renderer === view) {
+                detachActiveRendererSink()
+                renderer = null
+            }
+            runCatching { view.release() }
             releaseEglBaseIfUnused()
         }
     }

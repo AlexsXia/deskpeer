@@ -302,8 +302,7 @@ private fun VideoStage(engine: SessionEngine) {
     DisposableEffect(engine) {
         engine.attachRenderer(renderer)
         onDispose {
-            engine.detachRenderer(renderer)
-            renderer.release()
+            engine.releaseRenderer(renderer)
         }
     }
     AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
