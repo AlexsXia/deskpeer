@@ -106,3 +106,34 @@ func TestDevicePreviewPathStaysUnderRoot(t *testing.T) {
 		t.Fatalf("preview path escaped root: %s", path)
 	}
 }
+
+func TestYUVImageToThumbnailSubsamplesNV12Directly(t *testing.T) {
+	const w, h = 2560, 1440
+	y := make([]byte, w*h)
+	uv := make([]byte, w*(h/2))
+	for i := range y {
+		y[i] = 180
+	}
+	for i := 0; i+1 < len(uv); i += 2 {
+		uv[i] = 64
+		uv[i+1] = 200
+	}
+	src := &ui.YUVImage{
+		Format:  ui.NV12,
+		Width:   w,
+		Height:  h,
+		Planes:  [3][]byte{y, uv, nil},
+		Strides: [3]int{w, w, 0},
+		Matrix:  ui.BT709,
+	}
+	thumb := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
+	if thumb == nil {
+		t.Fatal("yuvImageToThumbnail returned nil")
+	}
+	if thumb.Rect.Dx() > devicePreviewMaxWidth || thumb.Rect.Dy() > devicePreviewMaxHeight || thumb.Rect.Dx() <= 0 || thumb.Rect.Dy() <= 0 {
+		t.Fatalf("thumbnail bounds = %v, out of range", thumb.Rect)
+	}
+	if thumb.Y[0] != 180 || thumb.Cb[0] != 64 || thumb.Cr[0] != 200 {
+		t.Fatalf("thumbnail sample = (Y=%d, Cb=%d, Cr=%d), want (180, 64, 200)", thumb.Y[0], thumb.Cb[0], thumb.Cr[0])
+	}
+}

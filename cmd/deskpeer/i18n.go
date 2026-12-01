@@ -525,6 +525,8 @@ var zhHansMessages = map[string]string{
 	"The remote device reported an error.":                                                                                    "远端设备报告了错误。",
 	"Show bar":                  "显示浮窗",
 	"Disconnect remote session": "断开远程控制",
+	"Local cursor":              "本地光标",
+	"Show the local pointer over the remote screen when the remote cursor is hidden.": "当远端隐藏系统光标时，在远程画面上显示本地鼠标指针。",
 }
 
 var (

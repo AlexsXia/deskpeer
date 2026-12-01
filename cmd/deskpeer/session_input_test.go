@@ -117,6 +117,33 @@ func TestSessionViewKeepsVisibleCursorAndMapsPointerInput(t *testing.T) {
 
 	// Ensure pointer click dispatch through HandleInput executes without panic.
 	tt.ClickAt(640, 450)
+
+	// Once the first video frame is active with mouse permission, single-cursor mode hides the local cursor.
+	cs.firstFrameReady.Store(true)
+	tt.Frame()
+	tt.Move(641, 450)
+	if got := tt.Cursor(); got != ui.CursorNone {
+		t.Fatalf("after first frame cursor = %v, want ui.CursorNone", got)
+	}
+
+	// Toggling local cursor restores local pointer visibility.
+	cs.toggleLocalCursor()
+	tt.Frame()
+	tt.Move(642, 450)
+	if got := tt.Cursor(); got == ui.CursorNone {
+		t.Fatalf("after toggleLocalCursor cursor = %v, want visible cursor", got)
+	}
+
+	// Moving does not claim UI input events (avoids full UI repaints), while presses/releases still do.
+	if cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerMove, X: localX, Y: localY}) {
+		t.Fatal("handleInput(InputPointerMove) = true, want false to avoid 240 Hz full repaints")
+	}
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerDown, X: localX, Y: localY, Button: 0}) {
+		t.Fatal("handleInput(InputPointerDown) = false, want true")
+	}
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerUp, X: localX, Y: localY, Button: 0}) {
+		t.Fatal("handleInput(InputPointerUp) = false, want true")
+	}
 }
 
 func TestSessionInputChannelOpenChecksReadyState(t *testing.T) {

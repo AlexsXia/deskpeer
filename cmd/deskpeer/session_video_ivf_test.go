@@ -219,3 +219,14 @@ func TestVideoDecoderDoesNotDuplicateFramesWith90kIVFTimebase(t *testing.T) {
 		t.Fatalf("decoded frame count = %d, want 5 (stderr=%s)", decoded, strings.TrimSpace(stderr.String()))
 	}
 }
+
+func TestInterleaveChromaNV12HandlesAlignedAndTailBytes(t *testing.T) {
+	u := []byte{1, 2, 3, 4, 5, 6}
+	v := []byte{10, 20, 30, 40, 50, 60}
+	dst := make([]byte, len(u)*2)
+	interleaveChromaNV12(dst, u, v)
+	want := []byte{1, 10, 2, 20, 3, 30, 4, 40, 5, 50, 6, 60}
+	if !bytes.Equal(dst, want) {
+		t.Fatalf("interleaveChromaNV12 = %v, want %v", dst, want)
+	}
+}

@@ -198,7 +198,7 @@ func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	if src == nil || !cs.reservePreviewCapture() {
 		return
 	}
-	img := yuvImageToImage(src)
+	img := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
 	if img == nil {
 		return
 	}
@@ -251,6 +251,74 @@ func yuvImageToImage(src *ui.YUVImage) image.Image {
 		}
 	default:
 		return nil
+	}
+	return dst
+}
+
+func yuvImageToThumbnail(src *ui.YUVImage, maxWidth, maxHeight int) *image.YCbCr {
+	if src == nil || src.Width <= 0 || src.Height <= 0 || maxWidth <= 0 || maxHeight <= 0 {
+		return nil
+	}
+	sw, sh := src.Width, src.Height
+	chromaW, chromaH := (sw+1)/2, (sh+1)/2
+	if len(src.Planes[0]) < src.Strides[0]*(sh-1)+sw {
+		return nil
+	}
+	switch src.Format {
+	case ui.I420:
+		if len(src.Planes[1]) < src.Strides[1]*(chromaH-1)+chromaW ||
+			len(src.Planes[2]) < src.Strides[2]*(chromaH-1)+chromaW {
+			return nil
+		}
+	case ui.NV12:
+		if len(src.Planes[1]) < src.Strides[1]*(chromaH-1)+2*chromaW {
+			return nil
+		}
+	default:
+		return nil
+	}
+
+	scale := min(float64(maxWidth)/float64(sw), float64(maxHeight)/float64(sh), 1)
+	dw := max(2, int(float64(sw)*scale))
+	dh := max(2, int(float64(sh)*scale))
+	if dw > 2 {
+		dw &^= 1
+	}
+	if dh > 2 {
+		dh &^= 1
+	}
+
+	dst := image.NewYCbCr(image.Rect(0, 0, dw, dh), image.YCbCrSubsampleRatio420)
+	for dy := 0; dy < dh; dy++ {
+		sy := dy * sh / dh
+		srcRow := src.Planes[0][sy*src.Strides[0]:]
+		dstRow := dst.Y[dy*dst.YStride:]
+		for dx := 0; dx < dw; dx++ {
+			sx := dx * sw / dw
+			dstRow[dx] = srcRow[sx]
+		}
+	}
+	dcw, dch := (dw+1)/2, (dh+1)/2
+	for cy := 0; cy < dch; cy++ {
+		sy := min(chromaH-1, cy*chromaH/dch)
+		cbDst := dst.Cb[cy*dst.CStride:]
+		crDst := dst.Cr[cy*dst.CStride:]
+		if src.Format == ui.I420 {
+			uSrc := src.Planes[1][sy*src.Strides[1]:]
+			vSrc := src.Planes[2][sy*src.Strides[2]:]
+			for cx := 0; cx < dcw; cx++ {
+				sx := min(chromaW-1, cx*chromaW/dcw)
+				cbDst[cx] = uSrc[sx]
+				crDst[cx] = vSrc[sx]
+			}
+		} else {
+			uvSrc := src.Planes[1][sy*src.Strides[1]:]
+			for cx := 0; cx < dcw; cx++ {
+				sx := min(chromaW-1, cx*chromaW/dcw)
+				cbDst[cx] = uvSrc[2*sx]
+				crDst[cx] = uvSrc[2*sx+1]
+			}
+		}
 	}
 	return dst
 }

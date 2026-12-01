@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -181,7 +182,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		return
 	}
 	defer func() { _ = writer.Close() }()
-	packets := make(chan *rtp.Packet, 256)
+	packets := make(chan *rtp.Packet, 1024)
 	readerDone := make(chan struct{})
 	readerCtx, readerCancel := context.WithCancel(ctx)
 	go func() {
@@ -208,6 +209,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	dropUntilMarker := false
 	dropUntilKeyframe := false
 	var framePackets []*rtp.Packet
+	var lastGapLog time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	stopTimer := func() {
@@ -219,7 +221,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}
 	armTimer := func() {
 		if timer == nil {
-			timer = time.NewTimer(30 * time.Millisecond)
+			timer = time.NewTimer(75 * time.Millisecond)
 			timerC = timer.C
 		}
 	}
@@ -229,6 +231,10 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 			dropUntilKeyframe = true
 			framePackets = nil
 			cs.requestVideoKeyframe(track)
+			if now := time.Now(); now.Sub(lastGapLog) >= 5*time.Second {
+				lastGapLog = now
+				log.Printf("session %s RTP packet gap detected; waiting for next keyframe", cs.id)
+			}
 		}
 		for _, packet := range batch {
 			if len(packet.Payload) == 0 {
@@ -380,6 +386,7 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 	}
 	chromaWidth, chromaHeight := (width+1)/2, (height+1)/2
 	frameSize := width*height + 2*chromaWidth*chromaHeight
+	var uvScratch []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
@@ -413,24 +420,53 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 		if len(frame) != frameSize {
 			frame = make([]byte, frameSize)
 		}
-		if _, err := io.ReadFull(reader, frame); err != nil {
-			return err
-		}
 		ySize := width * height
 		cSize := chromaWidth * chromaHeight
+		if _, err := io.ReadFull(reader, frame[:ySize]); err != nil {
+			return err
+		}
+		if cap(uvScratch) < 2*cSize {
+			uvScratch = make([]byte, 2*cSize)
+		}
+		uv := uvScratch[:2*cSize]
+		if _, err := io.ReadFull(reader, uv); err != nil {
+			return err
+		}
+		// Convert I420 (planar U/V) to NV12 (interleaved Cb/Cr) here in the background
+		// decoder goroutine so UI main thread UpdateYUV uploads without CPU conversion.
+		interleaveChromaNV12(frame[ySize:], uv[:cSize], uv[cSize:])
 		img := &ui.YUVImage{
-			Format: ui.I420,
+			Format: ui.NV12,
 			Width:  width,
 			Height: height,
 			Planes: [3][]byte{
 				frame[:ySize],
-				frame[ySize : ySize+cSize],
-				frame[ySize+cSize:],
+				frame[ySize:],
+				nil,
 			},
-			Strides: [3]int{width, chromaWidth, chromaWidth},
+			Strides: [3]int{width, 2 * chromaWidth, 0},
 			Matrix:  ui.BT709,
 		}
 		cs.queueVideoFrame(&decodedVideoFrame{image: img, buffer: frame})
+	}
+}
+
+func interleaveChromaNV12(dst, u, v []byte) {
+	n := min(len(u), len(v))
+	if len(dst) < 2*n {
+		n = len(dst) / 2
+	}
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		binary.LittleEndian.PutUint64(dst[2*i:],
+			uint64(u[i])|uint64(v[i])<<8|
+				uint64(u[i+1])<<16|uint64(v[i+1])<<24|
+				uint64(u[i+2])<<32|uint64(v[i+2])<<40|
+				uint64(u[i+3])<<48|uint64(v[i+3])<<56)
+	}
+	for ; i < n; i++ {
+		dst[2*i] = u[i]
+		dst[2*i+1] = v[i]
 	}
 }
 
@@ -517,6 +553,8 @@ func (cs *controllerSession) videoDisplayLoop() {
 				cs.captureYUVPreview(frame.image)
 				decodedFrames++
 				cs.firstFrameOnce.Do(func() {
+					cs.firstFrameReady.Store(true)
+					cs.updateSessionUI(func() {})
 					log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
 				})
 				if time.Since(lastReport) >= time.Second {
@@ -527,7 +565,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 					cs.mu.Lock()
 					codec := cs.activeVideoCodec
 					cs.mu.Unlock()
-					cs.app.update(func() {
+					cs.updateSessionUI(func() {
 						if cs.app.session == cs {
 							cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), fps, width, height)
 						}
@@ -541,7 +579,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 }
 
 func (cs *controllerSession) setVideoStatus(message string) {
-	cs.app.update(func() {
+	cs.updateSessionUI(func() {
 		if cs.app.session == cs {
 			cs.status = message
 		}

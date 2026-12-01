@@ -84,7 +84,9 @@ type controllerSession struct {
 	pendingLocalICE        []webrtc.ICECandidateInit
 	localICEReady          bool
 	mediaConnected         atomic.Bool
+	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
+	showLocalCursor        bool
 	negotiationTimer       *time.Timer
 	textKeys               map[uint32]bool
 	heldKeys               map[uint32]bool
@@ -239,7 +241,7 @@ func (a *app) startSession() {
 			log.Printf("session %s peer state: %s", cs.id, state)
 			switch state {
 			case webrtc.PeerConnectionStateConnecting:
-				cs.app.update(func() {
+				cs.updateSessionUI(func() {
 					if cs.app.session == cs && !cs.mediaConnected.Load() {
 						cs.status = "Connecting media…"
 					}
@@ -262,7 +264,7 @@ func (a *app) startSession() {
 						time.Sleep(200 * time.Millisecond)
 					}
 				}()
-				cs.app.update(func() {
+				cs.updateSessionUI(func() {
 					if cs.app.session == cs && !strings.Contains(cs.status, "fps") {
 						cs.status = "Connected; waiting for screen…"
 					}
@@ -362,12 +364,14 @@ func (cs *controllerSession) bindChannels() {
 		cs.inputReady = true
 		cs.mu.Unlock()
 		log.Printf("session %s input channel open", cs.id)
+		cs.updateSessionUI(func() {})
 	})
 	cs.channels.Input.OnClose(func() {
 		cs.mu.Lock()
 		cs.inputReady = false
 		cs.mu.Unlock()
 		log.Printf("session %s input channel closed", cs.id)
+		cs.updateSessionUI(func() {})
 	})
 	cs.channels.Clipboard.OnOpen(func() {
 		cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
@@ -379,7 +383,7 @@ func (cs *controllerSession) bindChannels() {
 		cs.mu.Lock()
 		cs.filesReady = true
 		cs.mu.Unlock()
-		cs.app.update(func() {})
+		cs.updateSessionUI(func() {})
 	})
 	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleFile(msg.Data)
@@ -419,7 +423,7 @@ func (cs *controllerSession) toggleAudio(source audio.Source) {
 		}
 		cs.sendAudioState()
 	}
-	cs.app.update(func() {
+	cs.updateSessionUI(func() {
 		cs.status = cs.audioLabel(source)
 	})
 }
@@ -449,7 +453,7 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 		return
 	}
 	if err := player.Write(pcm); err != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Audio playback: ") + err.Error()
 		})
 	}
@@ -461,7 +465,7 @@ func (cs *controllerSession) chooseAndSendFile() {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin, Title: tr("Send a file to the remote device")})
 		if err != nil {
-			cs.app.update(func() { cs.status = tr("File picker: ") + err.Error() })
+			cs.updateSessionUI(func() { cs.status = tr("File picker: ") + err.Error() })
 			return
 		}
 		if len(paths) == 0 {
@@ -470,11 +474,11 @@ func (cs *controllerSession) chooseAndSendFile() {
 		cs.sendFilesMu.Lock()
 		defer cs.sendFilesMu.Unlock()
 		manifest, err := filetransfer.SendFile(cs.done, paths[0], cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 			})
 		})
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			if err != nil {
 				cs.status = tr("File send failed: ") + err.Error()
 				return
@@ -539,19 +543,19 @@ func (cs *controllerSession) sendClipboardFiles(ctx context.Context, paths []str
 		return
 	}
 	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = fmt.Sprintf(tr("Sending clipboard file %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 		})
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				cs.status = tr("Clipboard file transfer failed: ") + err.Error()
 			})
 		}
 		return
 	}
-	cs.app.update(func() {
+	cs.updateSessionUI(func() {
 		cs.status = fmt.Sprintf(tr("Clipboard files sent: %d"), len(paths))
 	})
 }
@@ -567,14 +571,14 @@ func (cs *controllerSession) handleFile(data []byte) {
 	event, err := receiver.Handle(data)
 	if err != nil {
 		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: "File receive failed: " + err.Error()})
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("File receive failed: ") + err.Error()
 		})
 		return
 	}
 	switch event.Type {
 	case "start", "progress":
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 		})
 	case "complete":
@@ -590,7 +594,7 @@ func (cs *controllerSession) handleFile(data []byte) {
 			}
 			return
 		}
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("File received: ") + event.Path
 		})
 	}
@@ -600,7 +604,7 @@ func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
 	cs.fileOnce.Do(func() {
 		cs.fileRx, cs.fileRxErr = filetransfer.NewReceiver(sessionDownloadDir())
 		if cs.fileRxErr != nil {
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				cs.status = tr("File receive failed: ") + cs.fileRxErr.Error()
 			})
 		}
@@ -611,14 +615,14 @@ func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
 func (cs *controllerSession) setClipboardFiles(paths []string) {
 	data, err := clipboard.EncodeFiles(paths)
 	if err != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Clipboard update failed")
 		})
 		return
 	}
 	sum, err := clipboard.FilesHash(paths)
 	if err != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Clipboard update failed")
 		})
 		return
@@ -627,12 +631,12 @@ func (cs *controllerSession) setClipboardFiles(paths []string) {
 	cs.clipboardHash = sum
 	cs.clipboardMu.Unlock()
 	if err := clipboard.New().Write(clipboard.KindFiles, data); err != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Clipboard update failed")
 		})
 		return
 	}
-	cs.app.update(func() {
+	cs.updateSessionUI(func() {
 		cs.status = fmt.Sprintf(tr("Clipboard files ready to paste: %d"), len(paths))
 	})
 }
@@ -657,9 +661,17 @@ func (cs *controllerSession) closeDone() {
 }
 func (cs *controllerSession) clipboardLoop() {
 	backend := clipboard.New()
+	counter, hasCounter := backend.(clipboard.ChangeCounter)
+	var lastChange uint64
+	var hasLastChange bool
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-cs.done:
+			return
+		case <-ticker.C:
+		}
 		cs.mu.Lock()
 		closed := cs.closed
 		cs.mu.Unlock()
@@ -669,7 +681,18 @@ func (cs *controllerSession) clipboardLoop() {
 			}
 			continue
 		}
+		var seq uint64
+		var validSeq bool
+		if hasCounter {
+			seq, validSeq = counter.ChangeCount()
+			if validSeq && hasLastChange && seq == lastChange {
+				continue
+			}
+		}
 		kind, data, err := backend.Read()
+		if validSeq {
+			lastChange, hasLastChange = seq, true
+		}
 		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
 			continue
 		}
@@ -731,7 +754,7 @@ func (cs *controllerSession) handleClipboard(data []byte) {
 	cs.clipboardHash = clipboardHash(kind, payload)
 	cs.clipboardMu.Unlock()
 	if err := clipboard.New().Write(kind, payload); err != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Clipboard update failed")
 		})
 	}
@@ -756,7 +779,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.setPermissions(*message.Permissions)
 		}
 	case protocol.ControlMonitors:
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.monitors = message.Monitors
 			found := false
 			for _, monitor := range cs.monitors {
@@ -818,7 +841,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.setVideoStatus(tr("Remote RTP video is unavailable."))
 		}
 		if message.Video != nil {
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != activeCodec {
 					cs.adoptActiveVideoCodec(activeCodec)
 				}
@@ -835,11 +858,11 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.videoFallbackPending.Store(true)
 			cs.stopVideoDecoder()
 		}
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.status = tr("Remote error: ") + message.Message
 		})
 	case protocol.ControlFileProgress:
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			if message.Total > 0 {
 				cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
 			}
@@ -957,6 +980,7 @@ func (a *app) sessionView(c *ui.Context) {
 					cs.mu.Unlock()
 					sysOn = cs.audioSystemOn.Load()
 					micOn = cs.audioMicOn.Load()
+					sessionToolButton(c, p, "Local cursor", cs.showLocalCursor, false, false, cs.toggleLocalCursor).Tooltip(tr("Show the local pointer over the remote screen when the remote cursor is hidden."))
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, !access.AudioSystem, func() { cs.toggleAudio(audio.SourceSystem) })
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
 					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
@@ -1018,6 +1042,9 @@ func (a *app) sessionView(c *ui.Context) {
 			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				if cs != nil && cs.bitmap != nil {
 					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
+					if cs.shouldHideLocalCursor() {
+						imageView = imageView.Cursor(ui.CursorNone)
+					}
 					imageView.HandleInput(func(ev ui.InputEvent) bool {
 						return cs.handleInput(c, ev)
 					})
@@ -1194,6 +1221,37 @@ func (cs *controllerSession) inputChannelOpen() bool {
 	return ready || ch.ReadyState() == webrtc.DataChannelStateOpen
 }
 
+func (cs *controllerSession) updateSessionUI(fn func()) {
+	if cs == nil {
+		fn()
+		return
+	}
+	if cs.app != nil && cs.app.sessionWin != nil {
+		cs.app.sessionWin.Update(fn)
+		return
+	}
+	if cs.app != nil {
+		cs.app.update(fn)
+		return
+	}
+	fn()
+}
+
+func (cs *controllerSession) shouldHideLocalCursor() bool {
+	if cs == nil || cs.showLocalCursor {
+		return false
+	}
+	return cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse
+}
+
+func (cs *controllerSession) toggleLocalCursor() {
+	if cs == nil {
+		return
+	}
+	cs.showLocalCursor = !cs.showLocalCursor
+	cs.updateSessionUI(func() {})
+}
+
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
@@ -1202,11 +1260,14 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	case ui.InputPointerMove, ui.InputPointerDown, ui.InputPointerUp:
 		x, y, ok := cs.normalized(c, ev.X, ev.Y)
 		if !ok {
-			return ev.Kind == ui.InputPointerMove
+			return false
 		}
 		if ev.Kind == ui.InputPointerMove {
 			cs.queuePointerMove(x, y)
-			return true
+			// Returning false avoids asking MyGo to rebuild and repaint the whole
+			// session view on every 120-240 Hz pointer move; InputPointerDown
+			// still returns true so drags remain captured until release.
+			return false
 		}
 		cs.cancelPendingPointerMove()
 		action := "down"
@@ -1448,7 +1509,7 @@ func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 		_ = cs.peer.AddICECandidate(candidate)
 	}
 	if cs.app != nil {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			if cs.app.session == cs && !cs.mediaConnected.Load() {
 				cs.status = "Exchanging ICE candidates…"
 			}
@@ -1504,7 +1565,7 @@ func (cs *controllerSession) receiveLoop() {
 			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
 			cs.beginOffer(payload.VideoCodecs)
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				if cs.app.session == cs && !cs.mediaConnected.Load() {
 					cs.status = "Accepted"
 				}
@@ -1547,7 +1608,7 @@ func (cs *controllerSession) receiveLoop() {
 				cs.failActiveSession(msg, "Session failed")
 				return
 			}
-			cs.app.update(func() {
+			cs.updateSessionUI(func() {
 				cs.status = tr("Error: ") + msg
 			})
 		}
@@ -1587,7 +1648,7 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 		cs.failActiveSession(tr("No common RTP video codec. Update DeskPeer on both devices."), "Session failed")
 		return
 	} else {
-		cs.app.update(func() {
+		cs.updateSessionUI(func() {
 			cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
 			cs.videoCodecIndex = 0
 		})

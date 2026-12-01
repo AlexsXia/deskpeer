@@ -18,20 +18,26 @@ func TestParseY4MHeader(t *testing.T) {
 	}
 }
 
-func TestReadY4MFramesQueuesI420Frame(t *testing.T) {
+func TestReadY4MFramesQueuesNV12Frame(t *testing.T) {
 	cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3)}
 	var data bytes.Buffer
 	data.WriteString("YUV4MPEG2 W2 H2 F30:1 Ip A1:1 C420mpeg2\nFRAME\n")
-	data.Write([]byte{16, 32, 64, 128, 128, 128})
+	data.Write([]byte{16, 32, 64, 128, 90, 210})
 	if err := cs.readY4MFrames(context.Background(), &data); err != nil {
 		t.Fatal(err)
 	}
 	frame := <-cs.videoFrames
-	if frame.image.Width != 2 || frame.image.Height != 2 || frame.image.Format != ui.I420 {
+	if frame.image.Width != 2 || frame.image.Height != 2 || frame.image.Format != ui.NV12 {
 		t.Fatalf("frame = %#v", frame)
 	}
-	if len(frame.image.Planes[0]) != 4 || len(frame.image.Planes[1]) != 1 || len(frame.image.Planes[2]) != 1 {
+	if len(frame.image.Planes[0]) != 4 || len(frame.image.Planes[1]) != 2 || len(frame.image.Planes[2]) != 0 {
 		t.Fatalf("planes = %d/%d/%d", len(frame.image.Planes[0]), len(frame.image.Planes[1]), len(frame.image.Planes[2]))
+	}
+	if frame.image.Planes[1][0] != 90 || frame.image.Planes[1][1] != 210 {
+		t.Fatalf("NV12 chroma = %v, want [90 210]", frame.image.Planes[1])
+	}
+	if frame.image.Strides != [3]int{2, 2, 0} {
+		t.Fatalf("strides = %v, want [2 2 0]", frame.image.Strides)
 	}
 }
 
