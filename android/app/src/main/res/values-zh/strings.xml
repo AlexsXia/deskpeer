@@ -138,13 +138,14 @@
     <string name="session_tool_monitor">显示器</string>
     <string name="session_tool_quality">画质</string>
     <string name="session_tool_disconnect">结束</string>
-    <string name="session_video_fallback">JPEG 兼容模式</string>
     <string name="session_codec_stalled">%1$s 未产生画面，正在切换到 %2$s。</string>
+    <string name="session_error_video_codec_stopped">%1$s 未产生画面，屏幕视频已停止。</string>
+    <string name="session_error_no_rtp_codec">没有可用的 RTP 视频编码（VP9/VP8/AV1）。</string>
+    <string name="session_error_unsupported_video_transport">远程电脑报告了不受支持的屏幕传输方式，屏幕视频已停止。</string>
     <string name="session_stat_format">%1$d 帧 · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d 帧</string>
     <string name="session_path_format">%1$s · %2$d 毫秒</string>
     <string name="session_no_video_hint">正在等待第一帧画面…</string>
-    <string name="session_jpeg_waiting_hint">正在等待兼容画面…</string>
     <string name="session_control_hidden">控制栏已隐藏</string>
     <string name="error_mouse_permission">电脑没有授予鼠标控制权限。</string>
     <string name="error_keyboard_permission">电脑没有授予键盘控制权限。</string>

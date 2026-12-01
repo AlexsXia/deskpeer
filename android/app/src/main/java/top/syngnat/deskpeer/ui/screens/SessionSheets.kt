@@ -212,7 +212,6 @@ fun MonitorSheet(
 fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
-    codecEnabled: Boolean,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
@@ -264,22 +263,21 @@ fun QualitySheet(
                 SheetChip(
                     stringResource(R.string.quality_codec_auto),
                     quality.codec == VideoCodec.AUTO,
-                    enabled = codecEnabled,
                 ) { onCodec(VideoCodec.AUTO) }
                 SheetChip(
                     stringResource(R.string.quality_codec_vp9),
                     quality.codec == VideoCodec.VP9,
-                    enabled = codecEnabled && VideoCodec.VP9 in availableCodecs,
+                    enabled = VideoCodec.VP9 in availableCodecs,
                 ) { onCodec(VideoCodec.VP9) }
                 SheetChip(
                     stringResource(R.string.quality_codec_vp8),
                     quality.codec == VideoCodec.VP8,
-                    enabled = codecEnabled && VideoCodec.VP8 in availableCodecs,
+                    enabled = VideoCodec.VP8 in availableCodecs,
                 ) { onCodec(VideoCodec.VP8) }
                 SheetChip(
                     stringResource(R.string.quality_codec_av1),
                     quality.codec == VideoCodec.AV1,
-                    enabled = codecEnabled && VideoCodec.AV1 in availableCodecs,
+                    enabled = VideoCodec.AV1 in availableCodecs,
                 ) { onCodec(VideoCodec.AV1) }
             }
             Spacer(Modifier.height(18.dp))

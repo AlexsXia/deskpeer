@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
-import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -13,7 +12,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,12 +69,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -112,7 +110,6 @@ import top.syngnat.deskpeer.ui.theme.StageText
 fun SessionScreen(
     viewModel: AppViewModel,
     state: SessionUiState,
-    jpeg: ImageBitmap?,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -157,18 +154,14 @@ fun SessionScreen(
     val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
     val remoteWidth = state.frameWidth ?: monitor?.width ?: 1920
     val remoteHeight = state.frameHeight ?: monitor?.height ?: 1080
-    val waitingForVideo = (state.videoCodec == VideoCodec.AUTO || state.videoCodec == VideoCodec.JPEG) && jpeg == null
-    val waitingText = if (state.videoCodec == VideoCodec.JPEG) {
-        stringResource(R.string.session_jpeg_waiting_hint)
-    } else {
-        stringResource(R.string.session_no_video_hint)
-    }
+    val waitingForVideo = !state.videoFrameSeen
+    val waitingText = stringResource(R.string.session_no_video_hint)
 
     Box(
         modifier = Modifier.fillMaxSize().background(StageBlack),
     ) {
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
-            VideoStage(engine = engine, state = state, jpeg = jpeg)
+            VideoStage(engine = engine)
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = trackpad,
@@ -279,7 +272,6 @@ fun SessionScreen(
         QualitySheet(
             quality = state.quality,
             availableCodecs = state.negotiatedVideoCodecs,
-            codecEnabled = state.videoCodec != VideoCodec.JPEG,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
             onCodec = { engine.setQuality(codec = it) },
@@ -289,7 +281,7 @@ fun SessionScreen(
 }
 
 @Composable
-private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: ImageBitmap?) {
+private fun VideoStage(engine: SessionEngine) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
@@ -314,21 +306,7 @@ private fun VideoStage(engine: SessionEngine, state: SessionUiState, jpeg: Image
             renderer.release()
         }
     }
-    AndroidView(
-        factory = { renderer },
-        modifier = Modifier.fillMaxSize(),
-        update = { view ->
-            view.visibility = if (state.videoCodec == VideoCodec.JPEG) View.INVISIBLE else View.VISIBLE
-        },
-    )
-    if (jpeg != null && state.videoCodec == VideoCodec.JPEG) {
-        Image(
-            bitmap = jpeg,
-            contentDescription = stringResource(R.string.accessibility_video),
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Fit,
-        )
-    }
+    AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
 }
 @Composable
 private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
@@ -598,6 +576,11 @@ private fun SessionTerminalOverlay(state: SessionUiState, onExit: () -> Unit) {
                 state.error ?: state.statusDetail,
                 color = StageMuted,
                 style = MaterialTheme.typography.bodyLarge,
+                modifier = if (state.phase == SessionPhase.ERROR) {
+                    Modifier.semantics { liveRegion = LiveRegionMode.Assertive }
+                } else {
+                    Modifier
+                },
             )
             Spacer(Modifier.height(22.dp))
             PrimaryActionButton(

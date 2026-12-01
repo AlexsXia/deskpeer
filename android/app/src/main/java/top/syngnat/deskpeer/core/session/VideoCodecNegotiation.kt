@@ -6,8 +6,7 @@ enum class VideoCodec(val wireValue: String, val transport: String) {
     AUTO("auto", ""),
     VP9("vp9", "vp9-rtp"),
     VP8("vp8", "vp8-rtp"),
-    AV1("av1", "av1-rtp"),
-    JPEG("jpeg", "jpeg-datachannel");
+    AV1("av1", "av1-rtp");
 
     val isRtp: Boolean
         get() = this == VP9 || this == VP8 || this == AV1
@@ -50,19 +49,21 @@ fun videoCodecNegotiationOrder(
 }
 
 fun automaticVideoCodec(negotiated: Collection<VideoCodec>): VideoCodec? {
+    // VP8 has the broadest hardware/software decoder coverage on Android.
+    // Keep VP9 available for explicit selection and automatic fallback.
     return when {
-        VideoCodec.VP9 in negotiated -> VideoCodec.VP9
         VideoCodec.VP8 in negotiated -> VideoCodec.VP8
+        VideoCodec.VP9 in negotiated -> VideoCodec.VP9
         else -> null
     }
 }
 
-fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec {
+fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec>): VideoCodec? {
     return when (active) {
         VideoCodec.VP9, VideoCodec.AV1 -> {
-            if (VideoCodec.VP8 in negotiated) VideoCodec.VP8 else VideoCodec.JPEG
+            if (VideoCodec.VP8 in negotiated) VideoCodec.VP8 else null
         }
-        else -> VideoCodec.JPEG
+        else -> null
     }
 }
 

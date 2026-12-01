@@ -24,12 +24,20 @@ class WebRtcStatsParserTest {
                 "framesPerSecond" to 59.8,
                 "frameWidth" to 1920,
                 "frameHeight" to 1080,
+                "packetsReceived" to 1200,
+                "framesReceived" to 120,
+                "framesDecoded" to 118,
+                "keyFramesDecoded" to 2,
+                "framesDropped" to 1,
             ),
         )
         val parsed = WebRtcStatsParser.parse(stats)
         assertEquals(59, parsed.fps)
         assertEquals(1920, parsed.width)
         assertEquals(1080, parsed.height)
+        assertEquals(1200L, parsed.packetsReceived)
+        assertEquals(118L, parsed.framesDecoded)
+        assertEquals(1L, parsed.framesDropped)
         assertEquals(42, parsed.rttMs)
         assertFalse(parsed.relay)
         assertEquals("P2P", parsed.pathLabel)

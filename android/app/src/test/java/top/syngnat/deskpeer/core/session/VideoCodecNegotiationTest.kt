@@ -35,24 +35,30 @@ class VideoCodecNegotiationTest {
     }
 
     @Test fun automaticCodecNeverSelectsAv1() {
-        assertEquals(VideoCodec.VP9, automaticVideoCodec(listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)))
+        assertEquals(VideoCodec.VP8, automaticVideoCodec(listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)))
+        assertEquals(VideoCodec.VP9, automaticVideoCodec(listOf(VideoCodec.VP9)))
         assertEquals(VideoCodec.VP8, automaticVideoCodec(listOf(VideoCodec.VP8, VideoCodec.AV1)))
         assertNull(automaticVideoCodec(listOf(VideoCodec.AV1)))
         assertNull(automaticVideoCodec(emptyList()))
     }
 
-    @Test fun fallbackMovesVp9OrAv1ToVp8ThenJpeg() {
+    @Test fun fallbackMovesVp9OrAv1ToVp8ThenStops() {
         val negotiated = listOf(VideoCodec.VP9, VideoCodec.VP8)
         assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.VP9, negotiated))
         assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.AV1, negotiated))
-        assertEquals(VideoCodec.JPEG, nextVideoCodecFallback(VideoCodec.AV1, listOf(VideoCodec.VP9, VideoCodec.AV1)))
-        assertEquals(VideoCodec.JPEG, nextVideoCodecFallback(VideoCodec.VP8, negotiated))
+        assertNull(nextVideoCodecFallback(VideoCodec.AV1, listOf(VideoCodec.VP9, VideoCodec.AV1)))
+        assertNull(nextVideoCodecFallback(VideoCodec.VP8, negotiated))
     }
 
     @Test fun av1IsNeverAnAutomaticFallbackTarget() {
         val all = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)
         assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.VP9, all))
-        assertEquals(VideoCodec.JPEG, nextVideoCodecFallback(VideoCodec.VP8, all))
+        assertNull(nextVideoCodecFallback(VideoCodec.VP8, all))
+    }
+
+    @Test fun legacyJpegWireValuesAreNotVideoCodecs() {
+        assertNull(VideoCodec.fromWire("jpeg"))
+        assertNull(VideoCodec.fromTransport("jpeg-datachannel"))
     }
 
     @Test fun rtpCapabilityNamesAreFilteredStrictly() {

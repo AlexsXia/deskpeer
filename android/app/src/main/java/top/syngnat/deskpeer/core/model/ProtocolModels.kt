@@ -28,7 +28,6 @@ object Wire {
     const val MODE_TRUSTED = "trusted"
 
     const val CHANNEL_CONTROL = "control"
-    const val CHANNEL_SCREEN = "screen"
     const val CHANNEL_INPUT = "input"
     const val CHANNEL_CLIPBOARD = "clipboard"
     const val CHANNEL_FILES = "files"

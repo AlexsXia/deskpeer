@@ -2,7 +2,6 @@ package top.syngnat.deskpeer
 
 import android.app.Application
 import android.os.Build
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -50,14 +49,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _sessionState = MutableStateFlow<SessionUiState?>(null)
     val sessionState: StateFlow<SessionUiState?> = _sessionState
 
-    private val _jpegFrame = MutableStateFlow<ImageBitmap?>(null)
-    val jpegFrame: StateFlow<ImageBitmap?> = _jpegFrame
-
     val updateState: StateFlow<UpdateUiState> = container.update.state
 
     private var sessionEngine: SessionEngine? = null
     private var sessionJob: Job? = null
-    private var frameJob: Job? = null
     private var deviceRefreshJob: Job? = null
 
     init {
@@ -232,12 +227,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine?.close()
         sessionEngine = null
         sessionJob?.cancel()
-        frameJob?.cancel()
         sessionJob = null
-        frameJob = null
         SessionForegroundService.stop(app)
         _sessionState.value = null
-        _jpegFrame.value = null
         if (_uiState.value.guestMode) {
             api.clearGuest()
             _uiState.update {
@@ -261,7 +253,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sessionEngine?.close()
             sessionEngine = null
             _sessionState.value = null
-            _jpegFrame.value = null
             SessionForegroundService.stop(app)
             _uiState.update {
                 it.copy(
@@ -296,7 +287,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine = null
         _sessionState.value = null
         sessionJob?.cancel()
-        frameJob?.cancel()
         SessionForegroundService.stop(app)
         _uiState.update { it.copy(busy = true, error = null, notice = null) }
         viewModelScope.launch {
@@ -413,9 +403,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         sessionEngine = engine
         sessionJob?.cancel()
-        frameJob?.cancel()
         _sessionState.value = engine.state.value
-        _jpegFrame.value = null
         sessionJob = viewModelScope.launch {
             engine.state.collect { state ->
                 _sessionState.value = state
@@ -423,9 +411,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     SessionForegroundService.stop(app)
                 }
             }
-        }
-        frameJob = viewModelScope.launch {
-            engine.jpegFrame.collect { _jpegFrame.value = it }
         }
         viewModelScope.launch { engine.start() }
     }

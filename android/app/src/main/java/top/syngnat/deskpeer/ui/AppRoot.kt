@@ -53,7 +53,6 @@ private const val ROUTE_SESSION = "session"
 fun AppRoot(viewModel: AppViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
-    val jpegFrame by viewModel.jpegFrame.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -91,7 +90,7 @@ fun AppRoot(viewModel: AppViewModel) {
         if (uiState.booting) {
             BootScreen(stringResource(R.string.boot_message))
         } else {
-            AppNavigation(viewModel, uiState, sessionState, jpegFrame, updateState)
+            AppNavigation(viewModel, uiState, sessionState, updateState)
         }
         SnackbarHost(
             hostState = snackbar,
@@ -105,7 +104,6 @@ private fun AppNavigation(
     viewModel: AppViewModel,
     uiState: AppUiState,
     sessionState: top.syngnat.deskpeer.core.session.SessionUiState?,
-    jpegFrame: androidx.compose.ui.graphics.ImageBitmap?,
     updateState: top.syngnat.deskpeer.core.update.UpdateUiState,
 ) {
     val navController = rememberNavController()
@@ -178,7 +176,6 @@ private fun AppNavigation(
                 SessionScreen(
                     viewModel = viewModel,
                     state = sessionState,
-                    jpeg = jpegFrame,
                     onExit = {
                         val destination = if (uiState.loggedIn) ROUTE_HOME else ROUTE_WELCOME
                         viewModel.leaveSession { navigateToRoot(destination) }
