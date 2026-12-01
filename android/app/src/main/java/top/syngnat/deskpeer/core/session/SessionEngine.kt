@@ -376,23 +376,24 @@ class SessionEngine(
             }
         }
 
-        mainHandler.post {
+        runOnMain {
             videoWatchdog?.let { mainHandler.removeCallbacks(it) }
             videoWatchdog = null
             detachActiveRendererSink()
             remoteVideoTracks.clear()
             activeVideoTrack = null
             activeVideoCodec = VideoCodec.AUTO
+            channels.values.forEach { runCatching { it.close() } }
+            channels.clear()
+            controlChannel = null
+            inputChannel = null
+            runCatching { peer?.close() }
+            runCatching { peer?.dispose() }
+            peer = null
+            runCatching { factory?.dispose() }
+            factory = null
             releaseEglBaseIfUnused()
         }
-        channels.values.forEach { runCatching { it.close() } }
-        channels.clear()
-        controlChannel = null
-        inputChannel = null
-        runCatching { peer?.close() }
-        peer = null
-        runCatching { factory?.dispose() }
-        factory = null
         negotiationTimeoutJob?.cancel()
         negotiationTimeoutJob = null
         scope.cancel()
@@ -541,14 +542,7 @@ class SessionEngine(
             .createPeerConnectionFactory()
         factory = connectionFactory
 
-        val urls = creds.urls.filter { url ->
-            val value = url.trim().lowercase()
-            if (forceTurn) {
-                value.startsWith("turn:") || value.startsWith("turns:")
-            } else {
-                value.startsWith("stun:") || value.startsWith("stuns:")
-            }
-        }
+        val urls = selectIceUrls(creds.urls, forceTurn)
         val iceServers = urls.map { url ->
             PeerConnection.IceServer(url, creds.username, creds.credential)
         }
@@ -1113,6 +1107,7 @@ class SessionEngine(
         val sink = RendererFrameSink(
             track = track,
             codec = activeVideoCodec,
+            generation = activeVideoGeneration,
             target = target,
         )
         activeRendererSink = sink
@@ -1122,7 +1117,7 @@ class SessionEngine(
     private fun detachActiveRendererSink() {
         val sink = activeRendererSink ?: return
         activeRendererSink = null
-        sink.track.removeSink(sink)
+        runCatching { sink.track.removeSink(sink) }
     }
 
     private fun restartActiveRendererGeneration() {
@@ -1237,19 +1232,22 @@ class SessionEngine(
     private inner class RendererFrameSink(
         val track: VideoTrack,
         private val codec: VideoCodec,
+        private val generation: Long,
         private val target: SurfaceViewRenderer,
     ) : VideoSink {
+        private val frameReported = AtomicBoolean(false)
+
         override fun onFrame(frame: VideoFrame) {
             if (closed.get() || activeRendererSink !== this) {
-                frame.release()
                 return
             }
             try {
                 target.onFrame(frame)
+                if (frameReported.compareAndSet(false, true)) {
+                    mainHandler.post { onVideoFrameSeen(codec, generation) }
+                }
             } catch (error: Throwable) {
                 Log.w("DeskPeerSession", "renderer rejected ${codec.wireValue} frame", error)
-            } finally {
-                frame.release()
             }
         }
     }

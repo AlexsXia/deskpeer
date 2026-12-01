@@ -92,4 +92,16 @@ class VideoCodecNegotiationTest {
             videoCodecPreferences(listOf(vp8), all).map { it.preferredPayloadType },
         )
     }
+
+    @Test fun selectIceUrlsPrefersStunOrDerivesFromTurnForP2P() {
+        val turnOnly = listOf(
+            "turn:turn.syngnat.top:3478?transport=udp",
+            "turns:turn.syngnat.top:5349?transport=tcp",
+        )
+        assertEquals(listOf("stun:stun.syngnat.top:3478"), selectIceUrls(turnOnly, forceTurn = false))
+        assertEquals(turnOnly, selectIceUrls(turnOnly, forceTurn = true))
+
+        val mixed = listOf("stun:stun.example.com:3478") + turnOnly
+        assertEquals(listOf("stun:stun.example.com:3478"), selectIceUrls(mixed, forceTurn = false))
+    }
 }

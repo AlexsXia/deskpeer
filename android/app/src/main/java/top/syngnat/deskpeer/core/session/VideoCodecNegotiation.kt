@@ -79,3 +79,48 @@ fun videoCodecPreferences(
     }
     return primary + rtx
 }
+
+fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {
+    val selected = urls.filter { url ->
+        val value = url.trim().lowercase()
+        if (forceTurn) {
+            value.startsWith("turn:") || value.startsWith("turns:")
+        } else {
+            value.startsWith("stun:") || value.startsWith("stuns:")
+        }
+    }
+    if (!forceTurn && selected.isEmpty()) {
+        stunUrlFromTurn(urls)?.let { return listOf(it) }
+    }
+    return selected
+}
+
+private fun stunUrlFromTurn(urls: List<String>): String? {
+    for (raw in urls) {
+        val value = raw.trim()
+        val lower = value.lowercase()
+        val rest = when {
+            lower.startsWith("turns:") -> value.substring("turns:".length)
+            lower.startsWith("turn:") -> value.substring("turn:".length)
+            else -> continue
+        }
+        val hostPort = rest.substringBefore('?')
+        val host = extractIceHost(hostPort)?.takeIf { it.isNotEmpty() } ?: continue
+        val stunHost = "stun." + host.lowercase().removePrefix("turn.")
+        return "stun:$stunHost:3478"
+    }
+    return null
+}
+
+private fun extractIceHost(hostPort: String): String? {
+    val trimmed = hostPort.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("[")) {
+        val end = trimmed.indexOf(']')
+        if (end <= 1) return null
+        return trimmed.substring(0, end + 1)
+    }
+    val colon = trimmed.lastIndexOf(':')
+    if (colon <= 0) return null
+    return trimmed.substring(0, colon)
+}

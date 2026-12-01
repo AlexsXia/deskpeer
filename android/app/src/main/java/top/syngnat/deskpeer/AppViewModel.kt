@@ -5,13 +5,17 @@ import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.net.ApiClient
@@ -66,7 +70,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var deviceRefreshJob: Job? = null
 
     init {
-        api.restoreRefreshToken()
         viewModelScope.launch {
             SessionServiceBus.disconnectRequests.collect {
                 sessionEngine?.close()
@@ -80,21 +83,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(booting = true, error = null) }
             try {
-                api.restoreRefreshToken()
-                val user = api.restoreAccount()
-                if (user == null) {
-                    _uiState.update {
-                        it.copy(
-                            booting = false,
-                            loggedIn = false,
-                            user = null,
-                            devices = emptyList(),
-                            serverUrl = api.currentBaseUrl(),
-                        )
+                withTimeout(15_000) {
+                    withContext(Dispatchers.IO) {
+                        api.restoreRefreshToken()
                     }
-                    return@launch
+                    val user = api.restoreAccount()
+                    if (user == null) {
+                        _uiState.update {
+                            it.copy(
+                                booting = false,
+                                loggedIn = false,
+                                user = null,
+                                devices = emptyList(),
+                                serverUrl = api.currentBaseUrl(),
+                            )
+                        }
+                        return@withTimeout
+                    }
+                    completeAccountLogin(user)
                 }
-                completeAccountLogin(user)
+            } catch (_: TimeoutCancellationException) {
+                _uiState.update {
+                    it.copy(
+                        booting = false,
+                        loggedIn = false,
+                        user = null,
+                        devices = emptyList(),
+                        error = app.getString(R.string.error_timeout),
+                        serverUrl = api.currentBaseUrl(),
+                    )
+                }
             } catch (error: Throwable) {
                 _uiState.update {
                     it.copy(
