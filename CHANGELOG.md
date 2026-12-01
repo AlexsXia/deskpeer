@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.25
+
+- Keep the local mouse cursor visible over the desktop session canvas so remote control never loses pointer visibility when the target host hides the system cursor or blocks input.
+- Harden desktop input channel readiness checks and surface clearer input diagnostics, including Windows UIPI (`ERROR_ACCESS_DENIED`) hints when an elevated window is focused.
+- Filter Clash/TUN Fake-IP (`198.18.0.0/15`) local ICE interfaces in Pion WebRTC and avoid prepending `stun.` to IP-literal TURN hosts on both Go and Android.
+
 ## 0.0.24
 
 - Fix the Android first-frame black screen and native crash by removing the erroneous `VideoFrame.release()` in `RendererFrameSink`, serializing WebRTC teardown on the main thread, deriving STUN from TURN for P2P, and bounding cold-start session restoration timeout.
