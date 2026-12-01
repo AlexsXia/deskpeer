@@ -137,6 +137,8 @@ type liveSession struct {
 	videoPolicyMu       sync.Mutex
 	ffmpegPath          string
 	lastInputError      atomic.Int64
+	inputQueueOnce      sync.Once
+	inputQueue          *inputQueue
 }
 
 func main() {
@@ -1012,6 +1014,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
 		}
+		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			var event input.Event
 			if err := json.Unmarshal(msg.Data, &event); err != nil {
@@ -1020,14 +1023,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			if !s.inputAllowed(event.Type) {
 				return
 			}
-			event, mapErr := s.mapInput(event)
-			if mapErr != nil {
-				s.reportInputError(mapErr)
-				return
-			}
-			if err := s.agent.injector.Inject(event); err != nil {
-				s.reportInputError(err)
-			}
+			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelClipboard:
 		s.channels.Clipboard = dc
@@ -1700,6 +1696,24 @@ func (s *liveSession) monitorList() []capture.Monitor {
 		s.monitors = capture.New().Monitors()
 	}
 	return append([]capture.Monitor(nil), s.monitors...)
+}
+
+func (s *liveSession) ensureInputQueue() *inputQueue {
+	s.inputQueueOnce.Do(func() {
+		q := newInputQueue(s.done)
+		s.inputQueue = q
+		go q.run(func(event input.Event) {
+			mapped, mapErr := s.mapInput(event)
+			if mapErr != nil {
+				s.reportInputError(mapErr)
+				return
+			}
+			if err := s.agent.injector.Inject(mapped); err != nil {
+				s.reportInputError(err)
+			}
+		})
+	})
+	return s.inputQueue
 }
 
 func (s *liveSession) mapInput(event input.Event) (input.Event, error) {

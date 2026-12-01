@@ -165,6 +165,20 @@ class SessionEngine(
     private var lastPointerY = 0.5
     private var lastPointerSentAt = 0L
     private var pointerMoveScheduled = false
+    private val pointerMoveRunnable = object : Runnable {
+        override fun run() {
+            pointerMoveScheduled = false
+            if (closed.get()) return
+            val buffered = inputChannel?.bufferedAmount() ?: 0L
+            if (buffered > POINTER_BACKPRESSURE_BYTES) {
+                pointerMoveScheduled = true
+                mainHandler.postDelayed(this, POINTER_MOVE_INTERVAL_MS)
+                return
+            }
+            lastPointerSentAt = SystemClock.uptimeMillis()
+            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
+        }
+    }
 
     suspend fun start() {
         try {
@@ -377,6 +391,7 @@ class SessionEngine(
         }
 
         runOnMain {
+            cancelPendingPointerMove()
             videoWatchdog?.let { mainHandler.removeCallbacks(it) }
             videoWatchdog = null
             detachActiveRendererSink()
@@ -889,24 +904,28 @@ class SessionEngine(
         return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
     }
 
+    private fun cancelPendingPointerMove() {
+        pointerMoveScheduled = false
+        mainHandler.removeCallbacks(pointerMoveRunnable)
+    }
+
     private fun queuePointerMove() {
         val now = SystemClock.uptimeMillis()
+        val buffered = inputChannel?.bufferedAmount() ?: 0L
         val waitMs = max(0L, POINTER_MOVE_INTERVAL_MS - (now - lastPointerSentAt))
-        if (waitMs == 0L) {
+        if (waitMs == 0L && buffered <= POINTER_BACKPRESSURE_BYTES) {
+            cancelPendingPointerMove()
             lastPointerSentAt = now
             sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
             return
         }
         if (pointerMoveScheduled) return
         pointerMoveScheduled = true
-        mainHandler.postDelayed({
-            pointerMoveScheduled = false
-            if (closed.get()) return@postDelayed
-            lastPointerSentAt = SystemClock.uptimeMillis()
-            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
-        }, waitMs)
+        val delayMs = if (buffered > POINTER_BACKPRESSURE_BYTES) POINTER_MOVE_INTERVAL_MS else waitMs
+        mainHandler.postDelayed(pointerMoveRunnable, delayMs)
     }
     private fun sendMouseButton(button: String, down: Boolean) {
+        cancelPendingPointerMove()
         sendInput(
             InputEvent(
                 type = "mouse",
@@ -1378,7 +1397,8 @@ class SessionEngine(
     }
 
     private companion object {
-        const val POINTER_MOVE_INTERVAL_MS = 16L
+        const val POINTER_MOVE_INTERVAL_MS = 8L
+        const val POINTER_BACKPRESSURE_BYTES = 16L * 1024L
     }
     private object WebRtcRuntime {
         @Volatile

@@ -13,8 +13,20 @@ static int deskpeer_accessibility_trusted(void) {
 	return AXIsProcessTrusted() ? 1 : 0;
 }
 
-static void deskpeer_post_mouse_move(double x, double y) {
-	CGEventRef event = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointMake(x, y), kCGMouseButtonLeft);
+static void deskpeer_post_mouse_move(double x, double y, int heldButton) {
+	CGEventType type = kCGEventMouseMoved;
+	CGMouseButton button = kCGMouseButtonLeft;
+	if (heldButton == 0) {
+		type = kCGEventLeftMouseDragged;
+		button = kCGMouseButtonLeft;
+	} else if (heldButton == 1) {
+		type = kCGEventRightMouseDragged;
+		button = kCGMouseButtonRight;
+	} else if (heldButton == 2) {
+		type = kCGEventOtherMouseDragged;
+		button = kCGMouseButtonCenter;
+	}
+	CGEventRef event = CGEventCreateMouseEvent(NULL, type, CGPointMake(x, y), button);
 	if (event) {
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
@@ -78,27 +90,38 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"image"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
 	"syngnat.top/deskpeer/internal/capture"
 )
 
-type darwinInjector struct{}
+const darwinInputCacheTTL = 2 * time.Second
 
-func newPlatformInjector() Injector { return darwinInjector{} }
+type darwinInjector struct {
+	mu           sync.Mutex
+	heldButton   int
+	cachedBounds image.Rectangle
+	boundsAt     time.Time
+	trustedUntil time.Time
+}
 
-func (darwinInjector) Inject(event Event) error {
+func newPlatformInjector() Injector { return &darwinInjector{heldButton: -1} }
+
+func (d *darwinInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
-	if C.deskpeer_accessibility_trusted() == 0 {
-		return errors.New("macOS Accessibility permission is required for DeskPeer input")
+	if err := d.checkAccessibility(); err != nil {
+		return err
 	}
 	switch event.Type {
 	case "mouse":
-		return injectDarwinMouse(event)
+		return d.injectMouse(event)
 	case "key":
 		return injectDarwinKey(event)
 	case "text":
@@ -113,36 +136,98 @@ func (darwinInjector) Inject(event Event) error {
 	}
 }
 
-func injectDarwinMouse(event Event) error {
+func (d *darwinInjector) checkAccessibility() error {
+	now := time.Now()
+	d.mu.Lock()
+	trusted := now.Before(d.trustedUntil)
+	d.mu.Unlock()
+	if trusted {
+		return nil
+	}
+	if C.deskpeer_accessibility_trusted() == 0 {
+		return errors.New("macOS Accessibility permission is required for DeskPeer input")
+	}
+	d.mu.Lock()
+	d.trustedUntil = now.Add(darwinInputCacheTTL)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *darwinInjector) virtualBounds() (image.Rectangle, error) {
+	now := time.Now()
+	d.mu.Lock()
+	if !d.boundsAt.IsZero() && now.Sub(d.boundsAt) < darwinInputCacheTTL && d.cachedBounds.Dx() > 0 && d.cachedBounds.Dy() > 0 {
+		bounds := d.cachedBounds
+		d.mu.Unlock()
+		return bounds, nil
+	}
+	d.mu.Unlock()
+
 	virtual := capture.VirtualBounds(capture.New().Monitors())
 	if virtual.Dx() <= 0 || virtual.Dy() <= 0 {
-		return errors.New("macOS virtual screen bounds are unavailable")
+		return image.Rectangle{}, errors.New("macOS virtual screen bounds are unavailable")
+	}
+	d.mu.Lock()
+	d.cachedBounds = virtual
+	d.boundsAt = now
+	d.mu.Unlock()
+	return virtual, nil
+}
+
+func (d *darwinInjector) injectMouse(event Event) error {
+	if event.Action == "wheel" {
+		if lines := darwinScrollLines(event.Delta); lines != 0 {
+			C.deskpeer_post_scroll(C.int32_t(lines))
+		}
+		return nil
+	}
+	virtual, err := d.virtualBounds()
+	if err != nil {
+		return err
 	}
 	x := float64(virtual.Min.X) + event.X*float64(virtual.Dx())
 	y := float64(virtual.Min.Y) + event.Y*float64(virtual.Dy())
-	if event.Action == "wheel" {
-		lines := int(event.Delta / 120)
-		if lines == 0 {
-			lines = 1
-		}
-		if lines > 20 {
-			lines = 20
-		} else if lines < -20 {
-			lines = -20
-		}
-		C.deskpeer_post_scroll(C.int32_t(lines))
-		return nil
-	}
 	if event.Action == "move" {
-		C.deskpeer_post_mouse_move(C.double(x), C.double(y))
+		d.mu.Lock()
+		held := d.heldButton
+		d.mu.Unlock()
+		C.deskpeer_post_mouse_move(C.double(x), C.double(y), C.int(held))
 		return nil
 	}
 	button, err := darwinButton(event.Button)
 	if err != nil {
 		return err
 	}
-	C.deskpeer_post_mouse_button(C.int(button), C.int(boolInt(event.Action == "down")), C.double(x), C.double(y))
+	down := event.Action == "down"
+	d.mu.Lock()
+	if down {
+		d.heldButton = button
+	} else if d.heldButton == button {
+		d.heldButton = -1
+	}
+	d.mu.Unlock()
+	C.deskpeer_post_mouse_button(C.int(button), C.int(boolInt(down)), C.double(x), C.double(y))
 	return nil
+}
+
+func darwinScrollLines(delta int32) int32 {
+	if delta == 0 {
+		return 0
+	}
+	lines := delta / 120
+	if lines == 0 {
+		if delta < 0 {
+			return -1
+		}
+		return 1
+	}
+	if lines > 20 {
+		return 20
+	}
+	if lines < -20 {
+		return -20
+	}
+	return lines
 }
 
 func injectDarwinKey(event Event) error {
