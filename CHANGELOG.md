@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.33
+
+- Adopt the new C01 origami cat brand icon system across desktop and Android
+- Add account-synced UI theme/layout preferences (`12T Optical` default and `Classic` fallback) with `GET/PUT /api/v1/account/preferences` and real-time WebSocket `preferences.update` cross-device sync
+- Redesign all desktop views (`D01`–`D11`) and Android screens (`A01`–`A05`) around the 12T Optical workbench & segmented optical guest keypad architecture
+- Implement Wake-on-LAN (`internal/wol`), QR login authorization (`internal/server/qr_auth.go`), local preference persistence, agent host system diagnostics, and PIN/ICE session diagnostics
+
 ## 0.0.32
 
 - Prevent duplicate Windows agent reconnect storms: update the Windows NSIS installer to terminate `DeskPeer.exe` before `deskpeer-agent.exe`, add per-identity OS file locking with exit code `3` on `deskpeer-agent` (recognized by the managed app to skip respawn loops), and require 30 seconds of stable signaling uptime before resetting reconnect backoff while applying 10s–60s backoff on `StatusPolicyViolation` replacements.
