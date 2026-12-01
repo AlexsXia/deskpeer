@@ -59,11 +59,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 
 每次发布前同时更新以下位置：
 
-1. `mygo.json` 的 `version`，例如从 `0.0.28` 改为 `0.0.29`。
+1. `mygo.json` 的 `version`，例如从 `0.0.29` 改为 `0.0.30`。
 2. `android/app/build.gradle.kts` 的 `versionName`，必须与 `mygo.json` 完全相同。
-3. Android 的 `versionCode`，必须严格递增。当前 `0.0.29` 对应 `29`；不要为了对齐版本号而降低 versionCode。
+3. Android 的 `versionCode`，必须严格递增。当前 `0.0.30` 对应 `30`；不要为了对齐版本号而降低 versionCode。
 4. `internal/server/server.go` 的 `Version`，健康检查和 `deskpeer-server version` 必须与统一版本一致。
-5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.29`；该段会显示在 DeskPeer 右侧更新抽屉。
+5. `CHANGELOG.md` 增加完全匹配版本的二级标题，例如 `## 0.0.30`；该段会显示在 DeskPeer 右侧更新抽屉。
 6. `README.md`、`README.zh-CN.md`、Android 文档和发布说明里的下载链接、APK 名称与 SHA-256。
 
 平台不各自维护版本线。Android 不再使用 `0.1.x`，Server 不再使用独立的 `server-v*` 版本标签。

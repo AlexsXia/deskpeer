@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.30
+
+- Replace Android `SurfaceViewRenderer` (which painted an opaque black background over the video hole and suffered Compose `NavHost` occlusion) with a hardware-accelerated `TextureViewRenderer` backed by `EglRenderer` + `GlRectDrawer`, and report `onFirstFrameRendered` only after a real EGL buffer swap.
+- Add silent and explicit Windows UIPI detection (`input_privilege_required` / `ErrPrivilegeBlocked`) when an elevated administrator window holds foreground focus, keep the local cursor visible while input is blocked, show a persistent non-overwritten warning banner with dismiss controls on desktop, and localize the UIPI guidance on Windows/macOS/Android.
+- Stabilize remote FPS across Windows and macOS by adding RTCP loss-streak hysteresis and cooldowns to stop frequent FFmpeg restarts, tuning GOP to 1 second (`-g 60` at 60 fps) with `-max-intra-rate 200`, larger VBV buffer, and `-thread_queue_size 64`, tightening the receiver RTP reorder window to 35 ms, and normalizing reported FPS over actual elapsed time.
+
 ## 0.0.29
 
 - Add end-to-end Ed25519 signing and verification for WebRTC SDP DTLS fingerprints across Go desktop controller, Go agent, and Android client.
