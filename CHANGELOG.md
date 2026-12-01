@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.26
+
+- Fix desktop RTP video decoding by passing `-fps_mode passthrough` to FFmpeg so 90 kHz IVF streams with large high-resolution keyframes decode 1:1 instead of duplicating frames into 700+ FPS CPU saturation and frozen input feedback.
+
 ## 0.0.25
 
 - Keep the local mouse cursor visible over the desktop session canvas so remote control never loses pointer visibility when the target host hides the system cursor or blocks input.
