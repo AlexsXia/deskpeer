@@ -139,7 +139,7 @@ cp "$ffmpeg_build/ffmpeg" "$dest/ffmpeg"
 chmod 755 "$dest/ffmpeg"
 cp "$ffmpeg_build/COPYING.LGPLv2.1" "$dest/LICENSE.txt"
 cp "$ffmpeg_build/LICENSE.md" "$dest/FFMPEG-LICENSE.md"
-cp "$libvpx_build/COPYING" "$dest/LIBVPX-LICENSE.txt"
+cp "$libvpx_build/LICENSE" "$dest/LIBVPX-LICENSE.txt"
 cat >"$dest/BUILD.txt" <<EOF
 DeskPeer minimal macOS FFmpeg runtime
 Architecture: $platform_arch
