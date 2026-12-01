@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,47 @@ func TestSendFileCancelOnErrorAndClipboardBatchMismatch(t *testing.T) {
 		Manifest: Manifest{Purpose: PurposeClipboard, BatchID: batchID, BatchIndex: 1, BatchCount: 3},
 	}); ok {
 		t.Fatal("accepted inconsistent BatchCount")
+	}
+}
+
+func TestLinkOrRenameUniqueAndCloseCleanup(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "doc.txt")
+	if err := os.WriteFile(existing, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(dir, ".deskpeer-tmp.part")
+	if err := os.WriteFile(tmp, []byte("new-copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := linkOrRenameUnique(tmp, dir, "doc.txt")
+	if err != nil {
+		t.Fatalf("linkOrRenameUnique: %v", err)
+	}
+	if filepath.Base(dest) != "doc (1).txt" {
+		t.Fatalf("dest = %q, want doc (1).txt", dest)
+	}
+	if data, err := os.ReadFile(existing); err != nil || string(data) != "original" {
+		t.Fatalf("existing overwritten or unreadable: %q err=%v", data, err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected temp file removed, stat err = %v", err)
+	}
+
+	rx, err := NewReceiver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid := strings.Repeat("a", 32)
+	mf, _ := EncodeManifest(Manifest{ID: tid, Name: "partial.bin", Size: 100, SHA256: strings.Repeat("0", 64)})
+	if _, err := rx.Handle(mf); err != nil {
+		t.Fatal(err)
+	}
+	if err := rx.Close(); err != nil {
+		t.Fatalf("Receiver.Close: %v", err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, ".deskpeer-*.part"))
+	if len(matches) != 0 {
+		t.Fatalf("leftover temp files after Close: %v", matches)
 	}
 }

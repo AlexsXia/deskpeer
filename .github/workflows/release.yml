@@ -169,8 +169,8 @@ jobs:
       - run: go mod download
       - name: Test and vet
         run: |
-          go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
-          go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go test ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go vet ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - name: Prepare Windows Agent resources
         run: go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64
       - name: Build signed Windows assets and upload the update feed
@@ -257,7 +257,7 @@ jobs:
     needs: verify
     timeout-minutes: 60
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - runner: macos-15
@@ -304,10 +304,10 @@ jobs:
         with:
           go-version: '1.27.3'
       - run: go mod download
-      - name: Test and vet non-UI packages
+      - name: Test and vet
         run: |
-          go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
-          go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go test ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go vet ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - uses: actions/download-artifact@v4
         with:
           name: deskpeer-ffmpeg-darwin-arm64

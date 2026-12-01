@@ -232,3 +232,73 @@ func TestRotateRefreshTokenIsAtomic(t *testing.T) {
 		t.Fatalf("second rotate error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestDeleteDeviceEvictOldestControllerAndPruneExpired(t *testing.T) {
+	path := t.TempDir() + "/deskpeer.db"
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("correct horse battery staple")
+	u, err := s.CreateUser(ctx, "prune@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, err := s.CreateDevice(ctx, u.ID, "ctrl-1", "android", "", DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.CreateDevice(ctx, u.ID, "ctrl-2", "darwin", "", DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.CreateDevice(ctx, u.ID, "target-1", "windows", "", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE devices SET created_at = 100 WHERE id = ?`, c1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE devices SET created_at = 200 WHERE id = ?`, c2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	evicted, err := s.DeleteOldestControllerDevice(ctx, u.ID, func(id string) bool { return id == c1.ID })
+	if err != nil || evicted != c2.ID {
+		t.Fatalf("DeleteOldestControllerDevice = (%q, %v), want %q", evicted, err, c2.ID)
+	}
+	if err := s.DeleteDevice(ctx, u.ID, target.ID); err != nil {
+		t.Fatalf("DeleteDevice(target) = %v", err)
+	}
+	if err := s.DeleteDevice(ctx, u.ID, target.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second DeleteDevice = %v, want ErrNotFound", err)
+	}
+
+	activeTok, _, err := s.CreateAuthToken(ctx, u.ID, TokenAccess, time.Hour)
+	if err != nil || activeTok == "" {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_tokens(id,user_id,kind,token_hash,created_at,expires_at) VALUES('exp1',?,?,?,?,?)`,
+		u.ID, TokenAccess, "expired-hash-1", now.Add(-2*time.Hour).Unix(), now.Add(-time.Minute).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_events(id,user_id,device_id,kind,ip,metadata,created_at) VALUES('aud-old',?,?, 'login', '', '', ?)`,
+		u.ID, c1.ID, now.Add(-91*24*time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_events(id,user_id,device_id,kind,ip,metadata,created_at) VALUES('aud-new',?,?, 'login', '', '', ?)`,
+		u.ID, c1.ID, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned, err := s.PruneExpired(ctx, now)
+	if err != nil || pruned != 2 {
+		t.Fatalf("PruneExpired = (%d, %v), want 2", pruned, err)
+	}
+	if _, err := s.LookupAuthToken(ctx, activeTok, TokenAccess); err != nil {
+		t.Fatalf("active token should remain: %v", err)
+	}
+}

@@ -13,7 +13,36 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const wsHelloTimeout = 10 * time.Second
+const (
+	wsHelloTimeout = 10 * time.Second
+	wsReadLimit    = 256 << 10
+	wsPingInterval = 25 * time.Second
+	wsPingTimeout  = 10 * time.Second
+)
+
+func startWSKeepalive(parent context.Context, conn *websocket.Conn) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, pingCancel := context.WithTimeout(ctx, wsPingTimeout)
+				err := conn.Ping(pingCtx)
+				pingCancel()
+				if err != nil {
+					cancel()
+					_ = conn.Close(websocket.StatusGoingAway, "keepalive timeout")
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
+}
 
 func readWSFrame(wsCtx context.Context, conn *websocket.Conn, c *client, helloDeadline time.Time) (websocket.MessageType, []byte, error) {
 	if c.deviceID == "" && !helloDeadline.IsZero() {
@@ -42,7 +71,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
 
-	wsCtx := s.lifecycleCtx
+	conn.SetReadLimit(wsReadLimit)
+	wsCtx, stopKeepalive := startWSKeepalive(s.lifecycleCtx, conn)
+	defer stopKeepalive()
 	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, user: user}
 	defer func() {

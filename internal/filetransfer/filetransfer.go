@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	ChunkSize                  = 256 << 10
+	ChunkSize                  = 64 << 10
+	maxBufferedBytes           = 512 << 10
 	MaxFileSize                = int64(2 << 30)
 	MaxClipboardFiles          = 32
 	MaxClipboardBatchBytes     = int64(2 << 30)
@@ -229,7 +230,7 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 			if err != nil {
 				return manifest, err
 			}
-			for buffered != nil && buffered() > 4<<20 {
+			for buffered != nil && buffered() > maxBufferedBytes {
 				select {
 				case <-ctxDone:
 					return manifest, errors.New("file transfer canceled")
@@ -536,8 +537,8 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		_ = os.Remove(state.tempPath)
 		return Event{}, err
 	}
-	dest := uniqueDestination(r.baseDir, name)
-	if err := os.Rename(state.tempPath, dest); err != nil {
+	dest, err := linkOrRenameUnique(state.tempPath, r.baseDir, name)
+	if err != nil {
 		_ = os.Remove(state.tempPath)
 		return Event{}, err
 	}
@@ -620,6 +621,34 @@ func SafeName(name string) (string, error) {
 		return "", errors.New("reserved file name")
 	}
 	return name, nil
+}
+
+func linkOrRenameUnique(tempPath, baseDir, name string) (string, error) {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	candidate := filepath.Join(baseDir, name)
+	for i := 0; i < 10000; i++ {
+		if i > 0 {
+			candidate = filepath.Join(baseDir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		}
+		err := os.Link(tempPath, candidate)
+		if err == nil {
+			_ = os.Remove(tempPath)
+			return candidate, nil
+		}
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, os.ErrPermission) {
+			break
+		}
+		break
+	}
+	dest := uniqueDestination(baseDir, name)
+	if err := os.Rename(tempPath, dest); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 func uniqueDestination(baseDir, name string) string {

@@ -16,8 +16,19 @@ done_${ID}:
   Pop $0
 !macroend
 
+!macro StopDeskPeerProcesses
+  nsExec::ExecToStack 'sc.exe stop DeskPeerService'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'taskkill /F /T /IM deskpeer-agent.exe'
+  Pop $0
+  Pop $0
+  Sleep 500
+!macroend
+
 !macro customInit
   !insertmacro NormalizeDeskPeerInstallDir init
+  !insertmacro StopDeskPeerProcesses
 !macroend
 
 Function .onVerifyInstDir
@@ -29,5 +40,6 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  !insertmacro StopDeskPeerProcesses
   Delete "$SMPROGRAMS\Uninstall DeskPeer.lnk"
 !macroend

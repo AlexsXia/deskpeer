@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
@@ -74,5 +76,28 @@ func TestAgentRejectsUnsignedOrTamperedOfferFingerprint(t *testing.T) {
 	}
 	if err := a.handleOfferLocked(tamperedEnv); err == nil || !strings.Contains(err.Error(), "DTLS fingerprint") {
 		t.Fatalf("expected DTLS fingerprint error for tampered offer, got %v", err)
+	}
+
+	failClosedGate := unattended.NewGate()
+	failClosedGate.Approve("sess-offer-3", "ctrl-missing")
+	failClosedAgent := &agent{
+		client:     client.New("https://127.0.0.1"),
+		identity:   agentID,
+		log:        slog.Default(),
+		gate:       failClosedGate,
+		ensureAuth: func(context.Context) error { return nil },
+	}
+	missingKeyEnv, err := protocol.NewEnvelope(
+		protocol.TypeSignalOffer,
+		"sess-offer-3",
+		"ctrl-missing",
+		"agent-1",
+		protocol.SignalPayload{Type: "offer", SDP: offerSDP},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := failClosedAgent.handleOfferLocked(missingKeyEnv); err == nil || !strings.Contains(err.Error(), "missing signing key") {
+		t.Fatalf("expected missing signing key error, got %v", err)
 	}
 }

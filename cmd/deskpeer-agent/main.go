@@ -70,6 +70,7 @@ type agent struct {
 	transports      map[string]string
 	peerKeysMu      sync.RWMutex
 	peerKeys        map[string]string
+	unattendedSem   chan struct{}
 
 	mu      sync.Mutex
 	current *liveSession
@@ -195,6 +196,7 @@ type liveSession struct {
 	monitorID  atomic.Int32
 	monitorsMu sync.RWMutex
 	monitors   []capture.Monitor
+	monitorsAt time.Time
 
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
@@ -227,6 +229,7 @@ type liveSession struct {
 	lastKeyframeRequest atomic.Int64
 	videoRTP            atomic.Bool
 	videoFrameSent      atomic.Bool
+	videoFramesSent     atomic.Uint64
 	videoFrameAt        atomic.Int64
 	videoTracks         map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
 	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
@@ -236,6 +239,7 @@ type liveSession struct {
 	videoPolicyMu       sync.Mutex
 	ffmpegPath          string
 	lastInputError      atomic.Int64
+	lastPointerSeq      atomic.Uint64
 	inputQueueOnce      sync.Once
 	inputQueue          *inputQueue
 }
@@ -388,6 +392,7 @@ func run() error {
 		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 		ensureAuth: ensureAuth, refreshAuth: refreshAuth,
+		unattendedSem: make(chan struct{}, 2),
 	}
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
 	deviceID, err := a.ensureDevice(context.Background())
@@ -480,6 +485,30 @@ func (a *agent) keepSignalAlive(ctx context.Context, ws *client.SignalConn) {
 		}
 	}
 }
+func (a *agent) dispatchRequest(env protocol.Envelope) {
+	if a.unattendedSem == nil {
+		if err := a.handleRequest(env); err != nil && a.log != nil {
+			a.log.Warn("session request rejected", "session_id", env.SessionID, "err", err)
+		}
+		return
+	}
+	select {
+	case a.unattendedSem <- struct{}{}:
+	default:
+		a.sendReject(env, "Too many attempts. Try again later.")
+		if a.log != nil {
+			a.log.Warn("session request rejected: verifier busy", "session_id", env.SessionID)
+		}
+		return
+	}
+	go func() {
+		defer func() { <-a.unattendedSem }()
+		if err := a.handleRequest(env); err != nil && a.log != nil {
+			a.log.Warn("session request rejected", "session_id", env.SessionID, "err", err)
+		}
+	}()
+}
+
 func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 	for {
 		env, err := ws.Receive(ctx)
@@ -488,9 +517,7 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 		}
 		switch env.Type {
 		case protocol.TypeSessionRequest:
-			if err := a.handleRequest(env); err != nil {
-				a.log.Warn("session request rejected", "session_id", env.SessionID, "err", err)
-			}
+			a.dispatchRequest(env)
 		case protocol.TypeSignalOffer:
 			if err := a.handleOffer(env); err != nil {
 				a.log.Error("handle offer", "err", err)
@@ -890,6 +917,15 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	pubKey, hasPubKey := a.controllerPublicKey(verifyCtx, env.DeviceID, false)
 	verifyCancel()
+	requireSignedOffer := a.client != nil && a.ensureAuth != nil && !strings.HasPrefix(env.DeviceID, "guest-")
+	if requireSignedOffer && (!hasPubKey || !securemsg.HasEd25519PublicKey(pubKey)) {
+		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pubKey, hasPubKey = a.controllerPublicKey(refreshCtx, env.DeviceID, true)
+		refreshCancel()
+		if !hasPubKey || !securemsg.HasEd25519PublicKey(pubKey) {
+			return failOffer(nil, errors.New("verify controller DTLS fingerprint: missing signing key"))
+		}
+	}
 	if hasPubKey && securemsg.HasEd25519PublicKey(pubKey) {
 		if err := securemsg.VerifySDPFingerprint(pubKey, env.SessionID, env.DeviceID, a.localDeviceID(), "offer", payload.SDP, payload.FingerprintSignature); err != nil {
 			refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1193,6 +1229,28 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 			s.ensureInputQueue().push(event)
 		})
+	case protocol.DataChannelPointer:
+		s.channelsMu.Lock()
+		s.channels.Pointer = dc
+		s.channelsMu.Unlock()
+		if !s.permissions.Mouse {
+			dc.OnOpen(func() { _ = dc.Close() })
+			return
+		}
+		s.ensureInputQueue()
+		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+			var event input.Event
+			if err := json.Unmarshal(msg.Data, &event); err != nil {
+				return
+			}
+			if event.Type != "mouse" || event.Action != "move" || !s.inputAllowed(event.Type) {
+				return
+			}
+			if event.Seq > 0 && !s.acceptPointerSeq(event.Seq) {
+				return
+			}
+			s.ensureInputQueue().push(event)
+		})
 	case protocol.DataChannelClipboard:
 		s.channelsMu.Lock()
 		s.channels.Clipboard = dc
@@ -1257,6 +1315,18 @@ func (s *liveSession) sendMonitors() {
 	}
 }
 
+func (s *liveSession) acceptPointerSeq(seq uint64) bool {
+	for {
+		prev := s.lastPointerSeq.Load()
+		if seq <= prev {
+			return false
+		}
+		if s.lastPointerSeq.CompareAndSwap(prev, seq) {
+			return true
+		}
+	}
+}
+
 func (s *liveSession) inputAllowed(eventType string) bool {
 	switch eventType {
 	case "mouse":
@@ -1310,10 +1380,20 @@ func (s *liveSession) handleControl(data []byte) {
 	}
 	switch message.Type {
 	case protocol.ControlSelectMonitor:
-		monitors := s.monitorList()
+		monitors := s.refreshMonitorList()
 		if _, err := capture.SelectMonitor(monitors, message.MonitorID); err == nil {
 			s.monitorID.Store(int32(message.MonitorID))
-			s.applyVideoSettings(nil)
+			var preserved *protocol.VideoSettings
+			if prev := s.videoSettings.Load(); prev != nil {
+				preserved = &protocol.VideoSettings{
+					FPS:   prev.FPS,
+					Codec: prev.Codec,
+				}
+			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
+				preserved = &protocol.VideoSettings{Codec: codec}
+			}
+			s.applyVideoSettings(preserved)
+			s.sendMonitors()
 		}
 	case protocol.ControlVideo:
 		if message.Video != nil {
@@ -1384,7 +1464,7 @@ func (s *liveSession) startAudio(source audio.Source) {
 				enabled = s.audioMicEnabled.Load()
 			}
 			channel := s.audioChannel(source)
-			if !enabled || channel == nil || channel.BufferedAmount() > 2<<20 {
+			if !enabled || channel == nil || channel.BufferedAmount() > 64<<10 {
 				return nil
 			}
 			return channel.Send(audio.EncodePacket(pcm))
@@ -1776,9 +1856,15 @@ const (
 
 func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 	width, height := settings.Width, settings.Height
-	if relay {
-		width = min(width, relayMaxFrameWidth)
-		height = min(height, relayMaxFrameHeight)
+	if relay && width > 0 && height > 0 {
+		if width > relayMaxFrameWidth {
+			height = max(2, height*relayMaxFrameWidth/width)
+			width = relayMaxFrameWidth
+		}
+		if height > relayMaxFrameHeight {
+			width = max(2, width*relayMaxFrameHeight/height)
+			height = relayMaxFrameHeight
+		}
 	}
 	// YUV 4:2:0 needs whole chroma pairs.
 	if width > 1 {
@@ -1934,12 +2020,23 @@ func unattendedPath() string {
 	return filepath.Join(dir, "DeskPeer", "unattended.json")
 }
 
+const monitorCacheTTL = 5 * time.Second
+
 func (s *liveSession) monitorList() []capture.Monitor {
 	s.monitorsMu.Lock()
 	defer s.monitorsMu.Unlock()
-	if len(s.monitors) == 0 {
+	if len(s.monitors) == 0 || time.Since(s.monitorsAt) >= monitorCacheTTL {
 		s.monitors = capture.New().Monitors()
+		s.monitorsAt = time.Now()
 	}
+	return append([]capture.Monitor(nil), s.monitors...)
+}
+
+func (s *liveSession) refreshMonitorList() []capture.Monitor {
+	s.monitorsMu.Lock()
+	defer s.monitorsMu.Unlock()
+	s.monitors = capture.New().Monitors()
+	s.monitorsAt = time.Now()
 	return append([]capture.Monitor(nil), s.monitors...)
 }
 

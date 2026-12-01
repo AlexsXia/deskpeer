@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"syngnat.top/deskpeer/internal/auth"
 	"syngnat.top/deskpeer/internal/store"
 )
@@ -330,13 +332,26 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "device field exceeds maximum length")
 		return
 	}
-	if existing, err := s.store.ListDevices(r.Context(), user.ID); err == nil && len(existing) >= maxDevicesPerUser {
-		writeError(w, http.StatusTooManyRequests, "device_limit_reached", "maximum device limit reached")
-		return
-	}
 	role := strings.ToLower(strings.TrimSpace(req.Role))
 	if role != store.DeviceRoleController {
 		role = store.DeviceRoleTarget
+	}
+	if existing, err := s.store.ListDevices(r.Context(), user.ID); err == nil && len(existing) >= maxDevicesPerUser {
+		if role == store.DeviceRoleController {
+			evictedID, evictErr := s.store.DeleteOldestControllerDevice(r.Context(), user.ID, func(id string) bool {
+				_, online := s.hub.get(id)
+				return online
+			})
+			if evictErr == nil {
+				s.audit(r, user.ID, evictedID, "device.evicted", "{}")
+			} else {
+				writeError(w, http.StatusTooManyRequests, "device_limit_reached", "maximum device limit reached")
+				return
+			}
+		} else {
+			writeError(w, http.StatusTooManyRequests, "device_limit_reached", "maximum device limit reached")
+			return
+		}
 	}
 	device, err := s.store.CreateDevice(r.Context(), user.ID, name, platform, publicKey, role)
 	if err != nil {
@@ -367,6 +382,28 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		item.Online = true
 	}
 	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromContext(r.Context())
+	deviceID := strings.TrimSpace(r.PathValue("id"))
+	if deviceID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device id is required")
+		return
+	}
+	if err := s.store.DeleteDevice(r.Context(), user.ID, deviceID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "device not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "could not delete device")
+		return
+	}
+	if live, online := s.hub.get(deviceID); online {
+		live.close(websocket.StatusPolicyViolation, "device removed")
+	}
+	s.audit(r, user.ID, deviceID, "device.deleted", "{}")
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
 type iceResponse struct {

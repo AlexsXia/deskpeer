@@ -64,9 +64,16 @@ func readDarwinPNG() ([]byte, error) {
 	pathLiteral := appleScriptString(path)
 	script := "set pngData to the clipboard as «class PNGf»\n" +
 		"set outFile to open for access POSIX file " + pathLiteral + " with write permission\n" +
+		"try\n" +
 		"set eof outFile to 0\n" +
 		"write pngData to outFile\n" +
-		"close access outFile"
+		"close access outFile\n" +
+		"on error errMsg\n" +
+		"try\n" +
+		"close access outFile\n" +
+		"end try\n" +
+		"error errMsg\n" +
+		"end try"
 	if _, err := runDarwinOutput("osascript", "-e", script); err != nil {
 		return nil, err
 	}

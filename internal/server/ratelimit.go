@@ -73,9 +73,24 @@ func (l *attemptLimiter) Allow(key string) bool {
 			}
 		}
 		if len(l.entries) >= maxLimiterEntries {
-			for k := range l.entries {
-				delete(l.entries, k)
-				break
+			var oldestKey string
+			var oldestTime time.Time
+			hasOldest := false
+			for k, existing := range l.entries {
+				if len(existing) == 0 {
+					oldestKey = k
+					hasOldest = true
+					break
+				}
+				last := existing[len(existing)-1]
+				if !hasOldest || last.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = last
+					hasOldest = true
+				}
+			}
+			if hasOldest {
+				delete(l.entries, oldestKey)
 			}
 		}
 	}

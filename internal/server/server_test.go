@@ -673,3 +673,50 @@ func TestRateLimitNormalizesIPv6Slash64(t *testing.T) {
 		t.Fatalf("expected same /64 rate limit key, got %q vs %q", k1, k2)
 	}
 }
+
+func TestDeleteDeviceAndControllerEvictionAndHubSessionCleanup(t *testing.T) {
+	env := newTestEnv(t)
+	tok, _, err := env.store.CreateAuthToken(context.Background(), env.user.ID, store.TokenAccess, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxDevicesPerUser; i++ {
+		role := store.DeviceRoleTarget
+		if i < 2 {
+			role = store.DeviceRoleController
+		}
+		if _, err := env.store.CreateDevice(context.Background(), env.user.ID, "dev", "linux", "", role); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	status, body := env.request(http.MethodPost, "/api/v1/devices", tok, createDeviceRequest{
+		Name: "new-controller", Platform: "android", Role: store.DeviceRoleController,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create controller when at cap = %d body=%s, want 201", status, body)
+	}
+	var created deviceJSON
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatal(err)
+	}
+
+	delStatus, _ := env.request(http.MethodDelete, "/api/v1/devices/"+created.ID, tok, nil)
+	if delStatus != http.StatusOK {
+		t.Fatalf("DELETE device status = %d, want 200", delStatus)
+	}
+	if getStatus, _ := env.request(http.MethodGet, "/api/v1/devices/"+created.ID, tok, nil); getStatus != http.StatusNotFound {
+		t.Fatalf("GET after delete status = %d, want 404", getStatus)
+	}
+
+	h := newHub()
+	first := &client{hub: h, deviceID: "ctrl-1"}
+	h.add(first)
+	if err := h.addSession("sess-stale", "ctrl-1", "target-1"); err != nil {
+		t.Fatal(err)
+	}
+	h.add(&client{hub: h, deviceID: "ctrl-1"})
+	if h.hasSessionFor("ctrl-1") {
+		t.Fatal("expected hub.add replacing client to remove stale sessions")
+	}
+}

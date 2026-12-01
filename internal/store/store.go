@@ -388,6 +388,75 @@ func (s *Store) TouchDevice(ctx context.Context, id string) error {
 	return err
 }
 
+func (s *Store) DeleteDevice(ctx context.Context, userID, deviceID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE id = ? AND user_id = ?`, deviceID, userID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) DeleteOldestControllerDevice(ctx context.Context, userID string, excludeOnline func(string) bool) (string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM devices WHERE user_id = ? AND role = ? ORDER BY COALESCE(last_seen_at, created_at) ASC, created_at ASC`, userID, DeviceRoleController)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return "", err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return "", err
+	}
+	_ = rows.Close()
+
+	for _, id := range ids {
+		if excludeOnline != nil && excludeOnline(id) {
+			continue
+		}
+		if err := s.DeleteDevice(ctx, userID, id); err == nil {
+			return id, nil
+		}
+	}
+	return "", ErrNotFound
+}
+
+const auditRetention = 90 * 24 * time.Hour
+
+func (s *Store) PruneExpired(ctx context.Context, now time.Time) (int64, error) {
+	now = now.UTC()
+	var total int64
+	res, err := s.db.ExecContext(ctx, `DELETE FROM auth_tokens WHERE expires_at <= ?`, now.Unix())
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	auditCutoff := now.Add(-auditRetention).Unix()
+	res, err = s.db.ExecContext(ctx, `DELETE FROM audit_events WHERE created_at <= ?`, auditCutoff)
+	if err != nil {
+		return total, err
+	}
+	if n, err := res.RowsAffected(); err == nil {
+		total += n
+	}
+	return total, nil
+}
+
 func (s *Store) AddAudit(ctx context.Context, userID, deviceID, kind, ip, metadata string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO audit_events(id,user_id,device_id,kind,ip,metadata,created_at) VALUES(?,?,?,?,?,?,?)`,
 		newID(), userID, deviceID, kind, ip, metadata, time.Now().UTC().Unix())

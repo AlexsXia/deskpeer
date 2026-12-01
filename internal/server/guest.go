@@ -354,8 +354,11 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 	s.wsWG.Add(1)
 	defer s.wsWG.Done()
 
-	wsCtx, cancel := context.WithDeadline(s.lifecycleCtx, member.expiresAt)
+	conn.SetReadLimit(wsReadLimit)
+	baseCtx, cancel := context.WithDeadline(s.lifecycleCtx, member.expiresAt)
 	defer cancel()
+	wsCtx, stopKeepalive := startWSKeepalive(baseCtx, conn)
+	defer stopKeepalive()
 	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, guest: member}
 	defer func() {

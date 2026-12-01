@@ -283,6 +283,8 @@ func (a *app) restartForUpdate() {
 	if a.updates.phase != updateReady {
 		return
 	}
+	a.closeSession()
+	a.stopManagedAgentAndWait()
 	mygo.App.Relaunch()
 }
 

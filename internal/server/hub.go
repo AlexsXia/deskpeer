@@ -47,6 +47,13 @@ func (h *hub) add(c *client) *client {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	old := h.clients[c.deviceID]
+	if old != nil {
+		for sessionID, peers := range h.sessions {
+			if peers.controller == c.deviceID || peers.target == c.deviceID {
+				delete(h.sessions, sessionID)
+			}
+		}
+	}
 	h.clients[c.deviceID] = c
 	return old
 }
