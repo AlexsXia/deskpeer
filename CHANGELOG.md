@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.23
+
+- Add an Android “Force software decoding” setting for devices whose hardware VP8/VP9 decoder causes a black screen or native crash. Hardware decoding remains the default.
+
 ## 0.0.22
 
 - Fix the Android first-frame black screen by releasing every `VideoFrame` delivered to the surface renderer, preventing decoder buffer exhaustion.
