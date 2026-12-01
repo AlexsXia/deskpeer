@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.27
+
+- Enable WebRTC default interceptors (NACK packet retransmission and RTCP reports) in Pion, widen the RTP reorder window and wait timer, preserve buffered future packets across gaps, and smooth burst pacing so mouse motion and window dragging no longer drop to 1 FPS.
+- Restore automatic single-cursor mode once remote video and mouse input are active, with a toolbar “Local cursor” toggle for hosts with hidden system cursors, and stop pointer movement from triggering 120–240 Hz full UI repaints.
+- Eliminate 500 ms macOS `osascript`/`pbpaste` and Windows `OpenClipboard` polling overhead via native clipboard change counters, offload I420-to-NV12 chroma interleaving off the UI main thread, route session UI updates directly to the session window, subsample preview thumbnails directly, and optimize capture scaling and input mapping.
+
 ## 0.0.26
 
 - Fix desktop RTP video decoding by passing `-fps_mode passthrough` to FFmpeg so 90 kHz IVF streams with large high-resolution keyframes decode 1:1 instead of duplicating frames into 700+ FPS CPU saturation and frozen input feedback.
