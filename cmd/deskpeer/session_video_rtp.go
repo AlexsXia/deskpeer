@@ -116,7 +116,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
-		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-probesize", "32768", "-analyzeduration", "0", "-flags", "low_delay",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
 		"-f", "ivf", "-i", "pipe:0",
 		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",

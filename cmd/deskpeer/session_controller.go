@@ -104,6 +104,13 @@ type controllerSession struct {
 	done                chan struct{}
 	doneOnce            sync.Once
 
+	pointerMu       sync.Mutex
+	pendingPointer  bool
+	pendingPointerX float64
+	pendingPointerY float64
+	lastPointerSent time.Time
+	pointerTimer    *time.Timer
+
 	audioSystemOn atomic.Bool
 	audioMicOn    atomic.Bool
 	systemPlayer  audio.Player
@@ -948,9 +955,9 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
 			})
-			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
 			if cs != nil && len(cs.resolutionPresets) > 0 {
-				ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
+				ui.Row(c).WidthPercent(100).Shrink(0).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
 					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60").Label(tr("Frame rate")).Tooltip(tr("VP9 / VP8 RTP supports up to 60 fps. High resolution or TURN relay is capped at 30 fps to keep latency stable."))
 					if fps.Changed() {
@@ -980,7 +987,7 @@ func (a *app) sessionView(c *ui.Context) {
 				showCodec := len(cs.videoCodecChoices) > 1
 				cs.mu.Unlock()
 				if showCodec {
-					ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
+					ui.Row(c).WidthPercent(100).Shrink(0).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 						tText(c, "Codec").FontSize(11).TextColor(p.TextMuted)
 						labels := make([]string, len(cs.videoCodecChoices))
 						for index, codec := range cs.videoCodecChoices {
@@ -998,18 +1005,20 @@ func (a *app) sessionView(c *ui.Context) {
 						}
 					})
 				}
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
 			}
-			if cs != nil && cs.bitmap != nil {
-				imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus().Cursor(ui.CursorNone)
-				imageView.HandleInput(func(ev ui.InputEvent) bool {
-					return cs.handleInput(c, ev)
-				})
-			} else {
-				ui.Column(c).Fill().Center().Gap(6).Children(func() {
-					tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
-				})
-			}
+			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
+				if cs != nil && cs.bitmap != nil {
+					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus().Cursor(ui.CursorNone)
+					imageView.HandleInput(func(ev ui.InputEvent) bool {
+						return cs.handleInput(c, ev)
+					})
+				} else {
+					ui.Column(c).Fill().Center().Gap(6).Children(func() {
+						tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
+					})
+				}
+			})
 		})
 	})
 }
@@ -1094,6 +1103,77 @@ func (cs *controllerSession) sendVideoSettings() {
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
 }
 
+const (
+	pointerMoveInterval      = 8 * time.Millisecond
+	pointerBackpressureBytes = 16 << 10
+)
+
+func (cs *controllerSession) queuePointerMove(x, y float64) {
+	cs.pointerMu.Lock()
+	if cs.closed {
+		cs.pointerMu.Unlock()
+		return
+	}
+	now := time.Now()
+	buffered := uint64(0)
+	if cs.channels.Input != nil {
+		buffered = cs.channels.Input.BufferedAmount()
+	}
+	if now.Sub(cs.lastPointerSent) >= pointerMoveInterval && buffered <= pointerBackpressureBytes {
+		cs.lastPointerSent = now
+		cs.pendingPointer = false
+		if cs.pointerTimer != nil {
+			cs.pointerTimer.Stop()
+			cs.pointerTimer = nil
+		}
+		cs.pointerMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+		return
+	}
+	cs.pendingPointer = true
+	cs.pendingPointerX = x
+	cs.pendingPointerY = y
+	if cs.pointerTimer == nil {
+		wait := pointerMoveInterval
+		if buffered <= pointerBackpressureBytes {
+			if rem := pointerMoveInterval - now.Sub(cs.lastPointerSent); rem > 0 && rem < pointerMoveInterval {
+				wait = rem
+			}
+		}
+		cs.pointerTimer = time.AfterFunc(wait, cs.flushPointerMove)
+	}
+	cs.pointerMu.Unlock()
+}
+
+func (cs *controllerSession) flushPointerMove() {
+	cs.pointerMu.Lock()
+	cs.pointerTimer = nil
+	if cs.closed || !cs.pendingPointer {
+		cs.pointerMu.Unlock()
+		return
+	}
+	if cs.channels.Input != nil && cs.channels.Input.BufferedAmount() > pointerBackpressureBytes {
+		cs.pointerTimer = time.AfterFunc(pointerMoveInterval, cs.flushPointerMove)
+		cs.pointerMu.Unlock()
+		return
+	}
+	x, y := cs.pendingPointerX, cs.pendingPointerY
+	cs.pendingPointer = false
+	cs.lastPointerSent = time.Now()
+	cs.pointerMu.Unlock()
+	cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
+}
+
+func (cs *controllerSession) cancelPendingPointerMove() {
+	cs.pointerMu.Lock()
+	cs.pendingPointer = false
+	if cs.pointerTimer != nil {
+		cs.pointerTimer.Stop()
+		cs.pointerTimer = nil
+	}
+	cs.pointerMu.Unlock()
+}
+
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	cs.mu.Lock()
 	ready := cs.inputReady && !cs.closed
@@ -1107,17 +1187,16 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if !ok {
 			return ev.Kind == ui.InputPointerMove
 		}
-		action := "move"
-		button := ""
-		switch ev.Kind {
-		case ui.InputPointerDown:
-			action = "down"
-			button = mouseButton(ev.Button)
-		case ui.InputPointerUp:
-			action = "up"
-			button = mouseButton(ev.Button)
+		if ev.Kind == ui.InputPointerMove {
+			cs.queuePointerMove(x, y)
+			return true
 		}
-		cs.sendInput(input.Event{Type: "mouse", Action: action, X: x, Y: y, Button: button})
+		cs.cancelPendingPointerMove()
+		action := "down"
+		if ev.Kind == ui.InputPointerUp {
+			action = "up"
+		}
+		cs.sendInput(input.Event{Type: "mouse", Action: action, X: x, Y: y, Button: mouseButton(ev.Button)})
 		return true
 	case ui.InputScroll:
 		x, y, ok := cs.normalized(c, ev.X, ev.Y)
@@ -1134,6 +1213,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if delta < -1200 {
 			delta = -1200
 		}
+		cs.cancelPendingPointerMove()
 		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: delta})
 		return true
 	case ui.InputKeyDown, ui.InputKeyUp:
@@ -1517,6 +1597,7 @@ func (cs *controllerSession) close() {
 	cs.closed = true
 	cs.inputReady = false
 	cs.mu.Unlock()
+	cs.cancelPendingPointerMove()
 	cs.stopNegotiationTimeout()
 	cs.stopVideoDecoder()
 	cs.releaseAll()

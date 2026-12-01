@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	devicePreviewInterval  = 2 * time.Second
+	devicePreviewInterval  = 10 * time.Second
 	devicePreviewMaxWidth  = 640
 	devicePreviewMaxHeight = 400
 )
