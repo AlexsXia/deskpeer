@@ -2,14 +2,11 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,8 +18,6 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-
-	xdraw "golang.org/x/image/draw"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
 	"syngnat.top/deskpeer/internal/audio"
@@ -45,6 +40,8 @@ import (
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
 
+const videoSettingsStartFallback = 3 * time.Second
+
 type agent struct {
 	client          *client.Client
 	identity        *identity.Identity
@@ -65,9 +62,17 @@ type agent struct {
 	approvalSession string
 	approvalCancel  context.CancelFunc
 	pending         map[string]*pendingApproval
+	icePrefetchMu   sync.Mutex
+	icePrefetch     map[string]*icePrefetch
 
 	mu      sync.Mutex
 	current *liveSession
+}
+
+type icePrefetch struct {
+	ready chan struct{}
+	creds client.ICECredentials
+	err   error
 }
 
 type liveSession struct {
@@ -85,6 +90,7 @@ type liveSession struct {
 	cancelOnce       sync.Once
 	doneOnce         sync.Once
 	startOnce        sync.Once
+	videoErrorOnce   sync.Once
 	hostPresenceOnce sync.Once
 	done             chan struct{}
 	hostStartedAt    time.Time
@@ -92,7 +98,6 @@ type liveSession struct {
 	monitorID  atomic.Int32
 	monitorsMu sync.RWMutex
 	monitors   []capture.Monitor
-	sequence   atomic.Uint32
 
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
@@ -116,12 +121,12 @@ type liveSession struct {
 	relayTransport      atomic.Bool
 	videoSettings       atomic.Pointer[protocol.VideoSettings]
 	videoChanged        chan struct{}
-	videoFallback       chan struct{}
-	videoFallbackOnce   sync.Once
 	videoBitrateScale   atomic.Uint32
 	lastBitrateChange   atomic.Int64
 	lastKeyframeRequest atomic.Int64
 	videoRTP            atomic.Bool
+	videoFrameSent      atomic.Bool
+	videoFrameAt        atomic.Int64
 	videoTracks         map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
 	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
@@ -129,7 +134,6 @@ type liveSession struct {
 	videoCodecs         []protocol.VideoCodec
 	videoPolicyMu       sync.Mutex
 	ffmpegPath          string
-	lastCaptureError    atomic.Int64
 	lastInputError      atomic.Int64
 }
 
@@ -515,6 +519,7 @@ func (a *agent) sendReject(env protocol.Envelope, reason string) {
 	if a.ws == nil {
 		return
 	}
+	a.discardICEPrefetch(env.SessionID)
 	reply, err := protocol.NewEnvelope(protocol.TypeSessionReject, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SessionAcceptPayload{Accepted: false, Reason: reason})
 	if err != nil {
 		return
@@ -656,6 +661,72 @@ func (a *agent) iceCredentials(ctx context.Context) (client.ICECredentials, erro
 	return a.client.ICE(ctx)
 }
 
+func (a *agent) startICEPrefetch(sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if a.client == nil {
+		return
+	}
+	prefetch := &icePrefetch{ready: make(chan struct{})}
+	a.icePrefetchMu.Lock()
+	if a.icePrefetch == nil {
+		a.icePrefetch = make(map[string]*icePrefetch)
+	}
+	if _, exists := a.icePrefetch[sessionID]; exists {
+		a.icePrefetchMu.Unlock()
+		return
+	}
+	a.icePrefetch[sessionID] = prefetch
+	a.icePrefetchMu.Unlock()
+
+	go func() {
+		started := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		prefetch.creds, prefetch.err = a.iceCredentials(ctx)
+		if prefetch.err == nil {
+			prefetch.creds = client.OverrideTurnIP(prefetch.creds, os.Getenv("DESKPEER_TURN_IP"))
+			if a.log != nil {
+				a.log.Info("ice credentials prefetched", "session_id", sessionID, "duration", time.Since(started), "urls", len(prefetch.creds.URLs))
+			}
+		} else if a.log != nil {
+			a.log.Warn("ice credentials prefetch failed", "session_id", sessionID, "err", prefetch.err)
+		}
+		close(prefetch.ready)
+	}()
+
+	time.AfterFunc(45*time.Second, func() {
+		a.icePrefetchMu.Lock()
+		if a.icePrefetch[sessionID] == prefetch {
+			delete(a.icePrefetch, sessionID)
+		}
+		a.icePrefetchMu.Unlock()
+	})
+}
+
+func (a *agent) takeICEPrefetch(ctx context.Context, sessionID string) (client.ICECredentials, error, bool) {
+	a.icePrefetchMu.Lock()
+	prefetch := a.icePrefetch[sessionID]
+	delete(a.icePrefetch, sessionID)
+	a.icePrefetchMu.Unlock()
+	if prefetch == nil {
+		return client.ICECredentials{}, nil, false
+	}
+	select {
+	case <-prefetch.ready:
+		return prefetch.creds, prefetch.err, true
+	case <-ctx.Done():
+		return client.ICECredentials{}, ctx.Err(), true
+	}
+}
+
+func (a *agent) discardICEPrefetch(sessionID string) {
+	a.icePrefetchMu.Lock()
+	delete(a.icePrefetch, sessionID)
+	a.icePrefetchMu.Unlock()
+}
+
 func agentAuthInvalid(err error) bool {
 	var httpErr *client.HTTPError
 	return errors.As(err, &httpErr) && httpErr.Status == http.StatusUnauthorized
@@ -708,10 +779,13 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		return failOffer(nil, errors.New("empty offer SDP"))
 	}
 	iceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	creds, err := a.iceCredentials(iceCtx)
+	creds, err, prefetched := a.takeICEPrefetch(iceCtx, env.SessionID)
+	if !prefetched || err != nil {
+		creds, err = a.iceCredentials(iceCtx)
+	}
 	if err == nil {
 		creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
-		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", a.forceRelay)
+		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", a.forceRelay, "prefetched", prefetched)
 		a.log.Info("ice urls", "urls", creds.URLs)
 	}
 	cancel()
@@ -722,7 +796,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(nil, err)
 	}
-	ls := &liveSession{agent: a, id: env.SessionID, controllerID: env.DeviceID, peer: peer, done: make(chan struct{}), videoChanged: make(chan struct{}, 1), videoFallback: make(chan struct{}), audioCancels: make(map[audio.Source]context.CancelFunc)}
+	ls := &liveSession{agent: a, id: env.SessionID, controllerID: env.DeviceID, peer: peer, done: make(chan struct{}), videoChanged: make(chan struct{}, 1), audioCancels: make(map[audio.Source]context.CancelFunc)}
 	ls.monitorID.Store(-1)
 	ls.videoBitrateScale.Store(100)
 	a.mu.Lock()
@@ -781,45 +855,27 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 			ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
 			ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
 			ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
-			var setupErr error
 			for _, codec := range offered {
 				if !protocol.VideoCodecSupported(codec, supported) {
-					setupErr = fmt.Errorf("unsupported offered codec %s", codec)
-					break
+					a.log.Warn("video codec offered by controller is not supported; skipping", "codec", codec, "supported", supported)
+					continue
 				}
-			}
-			if setupErr == nil {
-				for _, codec := range offered {
-					track, sender, trackErr := peer.AddVideoTrack(codec)
-					if trackErr != nil {
-						setupErr = fmt.Errorf("add %s track: %w", codec, trackErr)
-						break
-					}
-					ls.videoTracks[codec] = track
-					ls.videoSenders[codec] = sender
-					ls.videoCodecs = append(ls.videoCodecs, codec)
-					go ls.readVideoRTCP(sender)
+				track, sender, trackErr := peer.AddVideoTrack(codec)
+				if trackErr != nil {
+					a.log.Warn("add RTP video track failed; keeping other codecs", "codec", codec, "err", trackErr)
+					continue
 				}
+				ls.videoTracks[codec] = track
+				ls.videoSenders[codec] = sender
+				ls.videoCodecs = append(ls.videoCodecs, codec)
+				go ls.readVideoRTCP(sender)
 			}
-			if setupErr != nil {
-				for _, sender := range ls.videoSenders {
-					if err := peer.RemoveTrack(sender); err != nil {
-						a.log.Warn("rollback video track", "err", err)
-					}
-				}
-				ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
-				ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
-				ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
-				ls.videoCodecs = nil
-				ls.videoRTP.Store(false)
-				a.log.Warn("video disabled: could not bind every offered codec", "err", setupErr, "offered", offered)
-			}
-			if setupErr == nil && len(ls.videoCodecs) > 0 {
+			if len(ls.videoCodecs) > 0 {
 				ls.setVideoCodec(ls.videoCodecs[0])
 				ls.ffmpegPath = ffmpeg
 				ls.videoRTP.Store(true)
 				a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg)
-			} else if setupErr == nil {
+			} else {
 				a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported)
 			}
 		} else {
@@ -904,6 +960,7 @@ func (a *agent) handleICE(env protocol.Envelope) error {
 
 func (a *agent) endSession(sessionID string) {
 	a.cancelApproval(sessionID)
+	a.discardICEPrefetch(sessionID)
 	if sessionID != "" {
 		a.gate.Revoke(sessionID)
 	}
@@ -926,15 +983,17 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		dc.OnOpen(func() {
 			s.sendPermissions()
 			s.sendMonitors()
-			s.sendVideoPolicy()
+			time.AfterFunc(videoSettingsStartFallback, func() {
+				select {
+				case <-s.done:
+					return
+				default:
+					s.startOnce.Do(s.startVideo)
+				}
+			})
 		})
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleControl(msg.Data)
-		})
-	case protocol.DataChannelScreen:
-		s.channels.Screen = dc
-		dc.OnOpen(func() {
-			s.startOnce.Do(s.startCapture)
 		})
 	case protocol.DataChannelInput:
 		s.channels.Input = dc
@@ -1036,24 +1095,18 @@ func (s *liveSession) sendVideoPolicy() {
 	}
 	s.videoPolicyMu.Lock()
 	defer s.videoPolicyMu.Unlock()
+	if !s.videoRTP.Load() {
+		s.reportVideoFailure(errors.New("no RTP video track is available"))
+		return
+	}
 	settings := s.currentVideoSettings()
 	relay := s.relayTransport.Load()
 	codec := s.currentVideoCodec()
-	width, height := videoFrameSize(settings, relay)
-	transport := protocol.VideoTransport(protocol.VideoCodecJPEG)
-	fps := effectiveScreenFPS(settings.FPS, width, height, relay)
-	if s.videoRTP.Load() {
-		width, height = videoFrameSizeForCodec(settings, relay, codec)
-		transport = protocol.VideoTransport(codec)
-		fps = effectiveVideoFPS(codec, settings.FPS, width, height, relay)
-		if s.fileTransferActive() {
-			fps = min(fps, 15)
-		}
-	} else {
-		codec = protocol.VideoCodecJPEG
-		if s.fileTransferActive() {
-			fps = 1
-		}
+	width, height := videoFrameSizeForCodec(settings, relay, codec)
+	transport := protocol.VideoTransport(codec)
+	fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay)
+	if s.fileTransferActive() {
+		fps = min(fps, 15)
 	}
 	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Codec: codec, Codecs: s.videoCodecs,
@@ -1076,6 +1129,7 @@ func (s *liveSession) handleControl(data []byte) {
 	case protocol.ControlVideo:
 		if message.Video != nil {
 			s.applyVideoSettings(message.Video)
+			s.startOnce.Do(s.startVideo)
 		}
 	case protocol.ControlClipboardState:
 		if message.Enabled != nil && s.permissions.Clipboard {
@@ -1392,20 +1446,14 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	copy(out[:], hash.Sum(nil))
 	return out
 }
-func (s *liveSession) startCapture() {
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	if runtime.GOOS == "darwin" {
-		snapshot := permission.Check()
-		if snapshot.ScreenRecording != permission.StatusGranted {
-			s.agent.log.Warn("macOS Screen Recording preflight is not granted; verifying with the actual capture path")
-		}
-	}
-	if len(s.videoTracks) > 0 && s.videoRTP.Load() {
-		go s.videoLoop(ctx)
+func (s *liveSession) startVideo() {
+	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
+		s.reportVideoFailure(errors.New("no RTP video track is available"))
 		return
 	}
-	go s.captureLoop(ctx)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	go s.videoLoop(ctx)
 }
 
 func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
@@ -1428,13 +1476,6 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		return protocol.VideoSettings{}
 	}
 	normalized := protocol.NormalizeVideoSettings(settings, monitor.Bounds.Dx(), monitor.Bounds.Dy(), monitor.RefreshRate)
-	if normalized.Codec == protocol.VideoCodecJPEG {
-		s.videoSettings.Store(&normalized)
-		if s.videoRTP.Load() {
-			s.switchToJPEG()
-		}
-		return normalized
-	}
 	if len(s.videoCodecs) > 0 {
 		active := s.currentVideoCodec()
 		requested := normalized.Codec
@@ -1469,25 +1510,6 @@ func (s *liveSession) currentVideoSettings() protocol.VideoSettings {
 	return s.applyVideoSettings(nil)
 }
 
-func scaleFrameToFit(src image.Image, targetWidth, targetHeight int) image.Image {
-	if targetWidth <= 0 || targetHeight <= 0 {
-		return src
-	}
-	bounds := src.Bounds()
-	width, height := bounds.Dx(), bounds.Dy()
-	if width <= targetWidth && height <= targetHeight {
-		return src
-	}
-	if width*targetHeight > height*targetWidth {
-		targetHeight = max(1, height*targetWidth/width)
-	} else {
-		targetWidth = max(1, width*targetHeight/height)
-	}
-	dst := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
-	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, xdraw.Src, nil)
-	return dst
-}
-
 const (
 	relayMaxFrameWidth  = 1280
 	relayMaxFrameHeight = 720
@@ -1511,7 +1533,7 @@ func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
 
 func videoFrameSizeForCodec(settings protocol.VideoSettings, relay bool, codec protocol.VideoCodec) (int, int) {
 	width, height := videoFrameSize(settings, relay)
-	if codec == protocol.VideoCodecJPEG || codec == protocol.VideoCodecAuto {
+	if codec == protocol.VideoCodecAuto {
 		return width, height
 	}
 	const maxWidth, maxHeight = 2560, 1440
@@ -1539,20 +1561,19 @@ func (s *liveSession) sendControlError(code protocol.ErrorCode, message string) 
 	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Code: code, Message: message})
 }
 
-func (s *liveSession) reportCaptureError(err error) {
-	now := time.Now().Unix()
-	if now-s.lastCaptureError.Load() < 5 {
-		return
-	}
-	s.lastCaptureError.Store(now)
-	code := protocol.ErrorCodeScreenCapture
-	message := "Screen capture failed: " + err.Error()
+func (s *liveSession) reportVideoFailure(err error) {
+	code := protocol.ErrorCodeVideo
+	message := "RTP screen video failed: " + err.Error()
 	if runtime.GOOS == "darwin" && permission.Check().ScreenRecording != permission.StatusGranted {
 		code = protocol.ErrorCodeScreenPermission
 		message = "Screen Recording access for DeskPeer is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
 	}
-	s.agent.log.Warn("screen capture failed", "err", err)
-	s.sendControlError(code, message)
+	s.videoErrorOnce.Do(func() {
+		if s.agent != nil {
+			s.agent.log.Warn("RTP screen video failed", "err", err)
+		}
+		s.sendControlError(code, message)
+	})
 }
 
 func (s *liveSession) reportInputError(err error) {
@@ -1571,100 +1592,6 @@ func (s *liveSession) reportInputError(err error) {
 	s.sendControlError(code, message)
 }
 
-func (s *liveSession) captureLoop(ctx context.Context) {
-	backend := capture.New()
-	monitors := s.monitorList()
-	s.agent.log.Info("screen capture started", "monitors", len(monitors))
-	if len(monitors) == 0 {
-		s.agent.log.Error("no monitors available")
-		return
-	}
-	if s.monitorID.Load() < 0 {
-		s.monitorID.Store(int32(monitors[0].ID))
-	}
-	lastFrameSize := ""
-	lastPolicy := ""
-	adaptiveQuality := defaultJPEGQuality
-	for {
-		if err := ctx.Err(); err != nil {
-			return
-		}
-		settings := s.currentVideoSettings()
-		relay := s.relayTransport.Load()
-		frameWidth, frameHeight := videoFrameSize(settings, relay)
-		fps := effectiveScreenFPS(settings.FPS, frameWidth, frameHeight, relay)
-		if s.fileTransferActive() {
-			fps = 1
-		}
-		frameInterval := time.Second / time.Duration(fps)
-		if frameInterval <= 0 {
-			frameInterval = time.Second
-		}
-		policy := fmt.Sprintf("%dx%d@%d relay=%t", frameWidth, frameHeight, fps, relay)
-		if policy != lastPolicy {
-			lastPolicy = policy
-			s.agent.log.Info("screen delivery policy", "width", frameWidth, "height", frameHeight, "fps", fps, "relay", relay, "jpeg_quality", adaptiveQuality)
-			s.sendVideoPolicy()
-		}
-
-		frameKey := fmt.Sprintf("%dx%d", frameWidth, frameHeight)
-		if frameKey != lastFrameSize {
-			lastFrameSize = frameKey
-			if relay && (frameWidth != settings.Width || frameHeight != settings.Height) {
-				s.agent.log.Info("relay frame size capped", "width", frameWidth, "height", frameHeight, "requested_width", settings.Width, "requested_height", settings.Height)
-			}
-		}
-
-		started := time.Now()
-		screen := s.channels.Screen
-		bufferLimit := screenQueueLimit(relay)
-		if screen != nil && screen.BufferedAmount() <= bufferLimit/2 {
-			monitorID := int(s.monitorID.Load())
-			frame, err := backend.Capture(ctx, monitorID)
-			if err == nil {
-				img := scaleFrameToFit(frame.Image, frameWidth, frameHeight)
-				quality := adaptiveQuality
-				if s.fileTransferActive() {
-					quality = 40
-				}
-				var buf bytes.Buffer
-				if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err == nil {
-					bounds := img.Bounds()
-					if !s.fileTransferActive() {
-						adaptiveQuality = nextJPEGQuality(adaptiveQuality, buf.Len(), targetJPEGBytes(bounds.Dx(), bounds.Dy(), relay))
-					}
-					if screen.BufferedAmount() <= bufferLimit {
-						packet := session.EncodeScreenFrame(s.sequence.Add(1), frame.CapturedAt, frame.MonitorID, bounds.Dx(), bounds.Dy(), buf.Bytes())
-						if err := screen.Send(packet); err != nil {
-							s.agent.log.Warn("screen send failed", "err", err)
-							return
-						}
-					}
-				}
-			} else {
-				s.reportCaptureError(err)
-			}
-		}
-		wait := frameInterval - time.Since(started)
-		if wait < 10*time.Millisecond {
-			wait = 10 * time.Millisecond
-		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-s.videoChanged:
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-		case <-timer.C:
-		}
-	}
-}
 func (s *liveSession) close() {
 	s.cancelClipboardFiles()
 	if s.fileRx != nil {

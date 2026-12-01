@@ -181,6 +181,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		return err
 	}
 	a.log.Info("session request approved", "session_id", env.SessionID, "mode", mode, "controller_device_id", env.DeviceID)
+	a.startICEPrefetch(env.SessionID)
 	return nil
 }
 

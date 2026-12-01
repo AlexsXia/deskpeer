@@ -82,8 +82,8 @@ func TestVideoFallbackNeverUsesAV1(t *testing.T) {
 	if got := NextVideoFallback(VideoCodecAV1, available); got != VideoCodecVP8 {
 		t.Fatalf("AV1 fallback = %q, want vp8", got)
 	}
-	if got := NextVideoFallback(VideoCodecVP8, available); got != VideoCodecJPEG {
-		t.Fatalf("VP8 fallback = %q, want jpeg", got)
+	if got := NextVideoFallback(VideoCodecVP8, available); got != VideoCodecAuto {
+		t.Fatalf("VP8 fallback = %q, want no fallback", got)
 	}
 }
 

@@ -9,7 +9,7 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 	for {
 		codec := s.currentVideoCodec()
 		if !s.videoRTP.Load() || codec == "" {
-			s.captureLoop(ctx)
+			s.reportVideoFailure(errors.New("RTP video is not configured"))
 			return
 		}
 		err := s.rtpVideoLoop(ctx, codec)
@@ -19,18 +19,10 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 		if errors.Is(err, errVideoReconfigure) {
 			continue
 		}
-		if errors.Is(err, errVideoFallbackRequested) {
-			if s.videoRTP.Load() {
-				continue
-			}
-			s.captureLoop(ctx)
-			return
-		}
 		if err != nil {
 			s.agent.log.Warn("RTP video stopped", "codec", codec, "err", err)
 		}
 		if !s.fallbackVideo(errorText(err), "") {
-			s.captureLoop(ctx)
 			return
 		}
 	}

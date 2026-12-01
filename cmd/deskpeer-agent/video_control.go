@@ -45,34 +45,23 @@ func (s *liveSession) fallbackVideo(reason string, requested protocol.VideoCodec
 	if next == protocol.VideoCodecAuto {
 		next = protocol.NextVideoFallback(current, s.videoCodecs)
 	}
-	if next != protocol.VideoCodecJPEG && !protocol.VideoCodecSupported(next, s.videoCodecs) {
-		next = protocol.NextVideoFallback(current, s.videoCodecs)
+	if next == protocol.VideoCodecAuto || !protocol.VideoCodecSupported(next, s.videoCodecs) {
+		s.reportVideoFailure(errors.New(reason))
+		return false
 	}
 	if next == current {
 		s.sendVideoPolicy()
 		return true
 	}
-	if next == protocol.VideoCodecJPEG {
-		s.switchToJPEG()
-		return false
-	}
 	s.setVideoCodec(next)
+	s.videoFrameSent.Store(false)
+	s.videoFrameAt.Store(0)
 	if s.agent != nil {
 		s.agent.log.Warn("video codec fallback", "from", current, "to", next, "reason", reason)
 	}
 	s.sendVideoPolicy()
 	s.requestVideoReconfigure()
 	return true
-}
-
-func (s *liveSession) switchToJPEG() {
-	s.videoRTP.Store(false)
-	s.sendVideoPolicy()
-	s.videoFallbackOnce.Do(func() {
-		if s.videoFallback != nil {
-			close(s.videoFallback)
-		}
-	})
 }
 
 func (s *liveSession) fileTransferActive() bool {

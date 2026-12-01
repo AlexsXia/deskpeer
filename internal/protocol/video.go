@@ -14,7 +14,6 @@ const (
 	VideoCodecVP9  VideoCodec = "vp9"
 	VideoCodecVP8  VideoCodec = "vp8"
 	VideoCodecAV1  VideoCodec = "av1"
-	VideoCodecJPEG VideoCodec = "jpeg"
 )
 
 type VideoSettings struct {
@@ -30,13 +29,13 @@ type ResolutionPreset struct {
 	Height int
 }
 
-// DefaultFPS keeps RTP video and its JPEG fallback responsive. Higher
-// frame rates remain explicit opt-ins instead of following monitor refresh.
+// DefaultFPS keeps RTP video responsive. Higher frame rates remain explicit
+// opt-ins instead of following monitor refresh.
 func DefaultFPS(int) int { return 60 }
 
 func NormalizeVideoCodec(codec VideoCodec) VideoCodec {
 	switch codec {
-	case VideoCodecVP9, VideoCodecVP8, VideoCodecAV1, VideoCodecJPEG:
+	case VideoCodecVP9, VideoCodecVP8, VideoCodecAV1:
 		return codec
 	default:
 		return VideoCodecAuto
@@ -51,8 +50,6 @@ func VideoTransport(codec VideoCodec) string {
 		return "vp8-rtp"
 	case VideoCodecAV1:
 		return "av1-rtp"
-	case VideoCodecJPEG:
-		return "jpeg-datachannel"
 	default:
 		return ""
 	}
@@ -66,8 +63,6 @@ func VideoCodecFromTransport(transport string) VideoCodec {
 		return VideoCodecVP8
 	case "av1-rtp":
 		return VideoCodecAV1
-	case "jpeg-datachannel":
-		return VideoCodecJPEG
 	default:
 		return VideoCodecAuto
 	}
@@ -132,9 +127,9 @@ func NextVideoFallback(codec VideoCodec, available []VideoCodec) VideoCodec {
 		if VideoCodecSupported(VideoCodecVP8, available) {
 			return VideoCodecVP8
 		}
-		return VideoCodecJPEG
+		return VideoCodecAuto
 	default:
-		return VideoCodecJPEG
+		return VideoCodecAuto
 	}
 }
 

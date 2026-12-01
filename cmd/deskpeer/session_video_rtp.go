@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"strings"
 	"time"
@@ -51,7 +52,7 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 	cs.mu.Lock()
 	codec := cs.activeVideoCodec
 	track := cs.videoTracks[codec]
-	if cs.closed || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || codec == protocol.VideoCodecJPEG || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
@@ -508,6 +509,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 				previous = frame
 				cs.captureYUVPreview(frame.image)
 				decodedFrames++
+				cs.firstFrameOnce.Do(func() {
+					log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
+				})
 				if time.Since(lastReport) >= time.Second {
 					fps := decodedFrames
 					decodedFrames = 0
@@ -556,7 +560,7 @@ func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail
 		return
 	}
 	cs.mu.Lock()
-	active := !cs.closed && cs.activeVideoCodec != protocol.VideoCodecJPEG && cs.activeVideoCodec != protocol.VideoCodecAuto && cs.videoDecoderGeneration == generation
+	active := !cs.closed && cs.activeVideoCodec != protocol.VideoCodecAuto && cs.videoDecoderGeneration == generation
 	codec := cs.activeVideoCodec
 	cs.mu.Unlock()
 	if active {
@@ -566,7 +570,7 @@ func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail
 
 func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail string) bool {
 	cs.mu.Lock()
-	if cs.closed || cs.videoDecoderGeneration != generation || cs.activeVideoCodec == protocol.VideoCodecJPEG || cs.activeVideoCodec == protocol.VideoCodecAuto {
+	if cs.closed || cs.videoDecoderGeneration != generation || cs.activeVideoCodec == protocol.VideoCodecAuto {
 		cs.mu.Unlock()
 		return false
 	}
@@ -585,11 +589,11 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 	if failures >= 3 {
 		if cs.videoFallbackPending.CompareAndSwap(false, true) {
 			target := protocol.NextVideoFallback(codec, cs.availableVideoCodecs())
-			if target == protocol.VideoCodecJPEG {
-				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to JPEG fallback"), strings.ToUpper(string(codec))))
-			} else {
-				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to %s"), strings.ToUpper(string(codec)), strings.ToUpper(string(target))))
+			if target == protocol.VideoCodecAuto {
+				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; video stopped"), strings.ToUpper(string(codec))))
+				return true
 			}
+			cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to %s"), strings.ToUpper(string(codec)), strings.ToUpper(string(target))))
 			go cs.requestAgentVideoFallback(detail, codec, target)
 		}
 		return true

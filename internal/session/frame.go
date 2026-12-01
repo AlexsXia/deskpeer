@@ -6,8 +6,7 @@ import (
 )
 
 const (
-	FrameScreen byte = 1
-	FrameInput  byte = 2
+	FrameInput byte = 2
 )
 
 func EncodeFrame(kind byte, payload []byte) []byte {

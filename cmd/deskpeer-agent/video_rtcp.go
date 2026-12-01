@@ -48,17 +48,26 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	if next == current {
 		return
 	}
+	if !s.videoFrameSent.Load() {
+		return
+	}
+	firstFrameAt := s.videoFrameAt.Load()
+	if firstFrameAt == 0 || time.Since(time.Unix(0, firstFrameAt)) < 5*time.Second {
+		return
+	}
 	loss := int(fractionLost) * 100 / 256
 	now := time.Now().UnixNano()
 	last := s.lastBitrateChange.Load()
-	if last != 0 && now-last < int64(2*time.Second) {
+	if last != 0 && now-last < int64(10*time.Second) {
 		return
 	}
 	if !s.lastBitrateChange.CompareAndSwap(last, now) {
 		return
 	}
 	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
-		s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next)
+		if s.agent != nil {
+			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next)
+		}
 		s.requestVideoReconfigure()
 	}
 }
@@ -84,6 +93,11 @@ func (s *liveSession) requestKeyframe() {
 	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
 		return
 	}
-	s.agent.log.Info("remote requested video keyframe", "codec", s.currentVideoCodec())
-	s.requestVideoReconfigure()
+	if s.agent != nil {
+		s.agent.log.Debug(
+			"remote requested video keyframe; waiting for the 1-second keyframe interval",
+			"codec", s.currentVideoCodec(),
+			"first_frame_sent", s.videoFrameSent.Load(),
+		)
+	}
 }

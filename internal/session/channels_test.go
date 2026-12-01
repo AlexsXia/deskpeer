@@ -19,20 +19,6 @@ func TestOpenChannelsUsesBoundedReliabilityForMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if channels.Screen == nil {
-		t.Fatal("screen channel is nil")
-	}
-	if channels.Screen.Ordered() {
-		t.Fatal("screen channel must allow out-of-order delivery")
-	}
-	if channels.Screen.MaxRetransmits() != nil {
-		t.Fatal("screen channel should use a retransmit deadline, not a count")
-	}
-	lifetime := channels.Screen.MaxPacketLifeTime()
-	if lifetime == nil || *lifetime == 0 {
-		t.Fatal("screen channel should allow bounded retransmits")
-	}
-
 	for name, channel := range map[string]*webrtc.DataChannel{
 		"audio-system": channels.AudioSystem,
 		"audio-mic":    channels.AudioMic,

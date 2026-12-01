@@ -2,7 +2,6 @@ package protocol
 
 const (
 	DataChannelControl     = "control"
-	DataChannelScreen      = "screen"
 	DataChannelInput       = "input"
 	DataChannelClipboard   = "clipboard"
 	DataChannelFiles       = "files"
@@ -32,6 +31,7 @@ const (
 	ErrorCodeScreenPermission        ErrorCode = "screen_permission_required"
 	ErrorCodeAccessibilityPermission ErrorCode = "accessibility_permission_required"
 	ErrorCodeScreenCapture           ErrorCode = "screen_capture_failed"
+	ErrorCodeVideo                   ErrorCode = "video_failed"
 	ErrorCodeInput                   ErrorCode = "input_failed"
 	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"

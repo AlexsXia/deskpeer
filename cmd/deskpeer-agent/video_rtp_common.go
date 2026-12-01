@@ -42,8 +42,6 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			return nil
 		}
 		select {
-		case <-s.videoFallback:
-			return errVideoFallbackRequested
 		case <-s.videoChanged:
 			return errVideoReconfigure
 		default:
@@ -133,6 +131,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						return
 					}
 				}
+				if s.videoFrameAt.Load() == 0 {
+					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
+				}
+				s.videoFrameSent.Store(true)
 			}
 		}()
 
@@ -149,12 +151,6 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			<-readerDone
 			_ = cmd.Wait()
 			return errVideoReconfigure
-		case <-s.videoFallback:
-			firstFrameTimer.Stop()
-			cancel()
-			<-readerDone
-			_ = cmd.Wait()
-			return errVideoFallbackRequested
 		case err := <-done:
 			firstFrameTimer.Stop()
 			cancel()
