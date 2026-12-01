@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.24
+
+- Fix the Android first-frame black screen and native crash by removing the erroneous `VideoFrame.release()` in `RendererFrameSink`, serializing WebRTC teardown on the main thread, deriving STUN from TURN for P2P, and bounding cold-start session restoration timeout.
+- Fix desktop session window resizing so the remote screen stays within the remaining stage height and no longer clips the bottom taskbar.
+- Make the host active-session floating overlay draggable and hideable per session, while keeping restore and disconnect controls in the main window banner and system tray menu.
+- Improve desktop remote control responsiveness by coalescing high-frequency pointer moves with channel backpressure protection, removing `-fflags nobuffer` from the IVF decoder to stop dropping the initial keyframe, tuning software VP8/VP9 bitrates and multithreading, adding light RTP burst pacing, and deduplicating redundant video settings updates.
+
 ## 0.0.23
 
 - Add an Android “Force software decoding” setting for devices whose hardware VP8/VP9 decoder causes a black screen or native crash. Hardware decoding remains the default.
