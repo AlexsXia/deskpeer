@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.34
+
+- Enable `MAXBUNDLE` and `RtcpMuxPolicy.REQUIRE` on Android WebRTC (and `BundlePolicyMaxBundle` in Pion) to eliminate redundant multi-socket STUN/TURN allocations across m-lines.
+- Filter loopback (`127.0.0.0/8`, `::1`) and unspecified (`0.0.0.0`, `::`) ICE candidates on both Android and Go clients/agents to keep ICE connectivity checks clean.
+- Clarify Android WebRTC connection stage status (`Applying remote answer` vs `Negotiating direct P2P connection…` / `Connecting via TURN relay…`) and log `PeerConnection` state transitions.
+- Add a one-tap `"Retry with TURN relay"` (`"使用 TURN 中继重试"`) action on Android P2P failure/timeout overlays to manually retry the session over TURN without altering global default P2P-only settings.
+
 ## 0.0.33
 
 - Adopt the new C01 origami cat brand icon system across desktop and Android
