@@ -255,7 +255,7 @@ func (s *Server) handleGuestICE(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, member.deviceID, s.cfg.TURNTTL, now)
 	writeJSON(w, http.StatusOK, iceResponse{
-		URLs:       s.cfg.TURNURLs,
+		URLs:       s.iceURLs(),
 		Username:   username,
 		Credential: credential,
 		ExpiresAt:  now.Add(s.cfg.TURNTTL).Unix(),

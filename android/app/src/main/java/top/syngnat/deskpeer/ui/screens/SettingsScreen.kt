@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ fun SettingsScreen(
     uiState: AppUiState,
     onBack: () -> Unit,
     onSaveServer: (String) -> Unit,
+    onSetForceTurn: (Boolean) -> Unit,
     onSignOut: () -> Unit,
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
@@ -124,6 +126,20 @@ fun SettingsScreen(
                     onClick = { onSaveServer(server) },
                     enabled = !uiState.busy && server.trim().trimEnd('/') != uiState.serverUrl,
                 )
+            }
+
+            Spacer(Modifier.height(22.dp))
+            SectionLabel(stringResource(R.string.settings_connection), Modifier.padding(start = 4.dp, bottom = 8.dp))
+            PaperPanel(padding = 18.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_use_turn), color = Ink, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.settings_use_turn_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.size(14.dp))
+                    Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
+                }
             }
 
             Spacer(Modifier.height(22.dp))

@@ -245,7 +245,7 @@ deskpeer-agent.exe (controlled target)
         ├── Signed in: persistent target under the account
         └── Signed out: anonymous temporary target + remote code
 
-Media: VP9/VP8/AV1 RTP + DataChannel; P2P preferred, encrypted traffic relayed through coturn when direct fails
+Media: VP9/VP8/AV1 RTP + DataChannel; direct P2P by default, with coturn TURN relay only when selected manually
 ```
 
 See [Architecture](docs/architecture.md) for the complete trust boundaries, session flow, message formats, and deployment design. Read it before changing protocol, security, deployment, or media behavior.
@@ -303,7 +303,7 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 - The `0.0.20` release publishes Windows x64/ARM64 installers, macOS arm64/amd64 zips with bundled static FFmpeg, and Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and reports an RTP video error if it cannot start; JPEG is not used as a fallback.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
-- The screen path now defaults to VP9 RTP, falls back to VP8, and keeps AV1 as an experimental option only when both ends advertise it. VP9/AV1 failures stop at VP8; a VP8 failure stops video with an explicit error instead of switching to JPEG. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
+- The screen path defaults to VP8 RTP in Auto mode, keeps VP9 as an explicit higher-compression option, and keeps AV1 as experimental only when both ends advertise it. VP9/AV1 failures stop at VP8; a VP8 failure stops video with an explicit error instead of switching to JPEG. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.
 - The installer is not yet signed with Windows Authenticode. Capture of the lock screen, sign-in screen, and UAC secure desktop is not yet supported.
 - The Android controller has completed the Compose UI, account/remote-code, PIN, VP9/VP8/AV1 RTP display paths, localized macOS permission errors, and input handling. Codec capability discovery, multi-track pre-negotiation, and VP9/AV1→VP8 fallback are implemented; a VP8 failure reports a video error. Physical-phone 1080p temperature, Wi-Fi/TURN, and long-duration stability acceptance is still required.
 - See [Current implementation and acceptance](docs/implementation-status.md) for detailed acceptance records. It is not a user installation guide.

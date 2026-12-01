@@ -56,6 +56,7 @@ type app struct {
 	deviceSortByName bool
 	expandedDeviceID string
 	connectMode      int
+	transportMode    int
 	closeBehavior    int
 	closeToTray      bool
 	quitting         bool

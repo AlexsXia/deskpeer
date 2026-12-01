@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -16,10 +17,13 @@ import (
 
 type Options struct {
 	ForceRelay bool
+	P2POnly    bool
 }
 
 type Peer struct {
-	pc *webrtc.PeerConnection
+	pc        *webrtc.PeerConnection
+	p2pOnly   bool
+	relayOnly bool
 }
 
 func New(creds client.ICECredentials) (*Peer, error) {
@@ -27,9 +31,10 @@ func New(creds client.ICECredentials) (*Peer, error) {
 }
 
 func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error) {
+	urls := filterICEURLs(creds.URLs, options)
 	iceServers := make([]webrtc.ICEServer, 0, 1)
-	if len(creds.URLs) > 0 {
-		server := webrtc.ICEServer{URLs: creds.URLs}
+	if len(urls) > 0 {
+		server := webrtc.ICEServer{URLs: urls}
 		if creds.Username != "" {
 			server.Username = creds.Username
 			server.Credential = creds.Credential
@@ -52,7 +57,55 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	if err != nil {
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	return &Peer{pc: pc}, nil
+	return &Peer{pc: pc, p2pOnly: options.P2POnly && !options.ForceRelay, relayOnly: options.ForceRelay}, nil
+}
+
+func filterICEURLs(urls []string, options Options) []string {
+	if !options.ForceRelay && !options.P2POnly {
+		return append([]string(nil), urls...)
+	}
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		isTURN := strings.HasPrefix(value, "turn:") || strings.HasPrefix(value, "turns:")
+		isSTUN := strings.HasPrefix(value, "stun:") || strings.HasPrefix(value, "stuns:")
+		if options.ForceRelay && isTURN {
+			out = append(out, raw)
+		}
+		if options.P2POnly && isSTUN {
+			out = append(out, raw)
+		}
+	}
+	if options.P2POnly && len(out) == 0 {
+		if derived := stunURLFromTURN(urls); derived != "" {
+			out = append(out, derived)
+		}
+	}
+	return out
+}
+
+func stunURLFromTURN(urls []string) string {
+	for _, raw := range urls {
+		value := strings.TrimSpace(raw)
+		lower := strings.ToLower(value)
+		var rest string
+		switch {
+		case strings.HasPrefix(lower, "turns:"):
+			rest = value[len("turns:"):]
+		case strings.HasPrefix(lower, "turn:"):
+			rest = value[len("turn:"):]
+		default:
+			continue
+		}
+		hostPort, _, _ := strings.Cut(rest, "?")
+		host, _, err := net.SplitHostPort(hostPort)
+		if err != nil || host == "" {
+			continue
+		}
+		host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+		return "stun:" + net.JoinHostPort(host, "3478")
+	}
+	return ""
 }
 
 func relayAcceptanceMinWait() time.Duration {
@@ -183,10 +236,24 @@ func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
 }
 
 func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
+	if !candidateAllowed(candidate.Candidate, p.p2pOnly, p.relayOnly) {
+		return nil
+	}
 	if err := p.pc.AddICECandidate(candidate); err != nil {
 		return fmt.Errorf("add ICE candidate: %w", err)
 	}
 	return nil
+}
+
+func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {
+	isRelay := strings.Contains(strings.ToLower(raw), " typ relay")
+	if p2pOnly && isRelay {
+		return false
+	}
+	if relayOnly && !isRelay {
+		return false
+	}
+	return true
 }
 
 func (p *Peer) CreateDataChannel(label string, options *webrtc.DataChannelInit) (*webrtc.DataChannel, error) {

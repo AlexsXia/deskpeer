@@ -11,7 +11,7 @@ DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
 - Android 手机只作为控制端，通过账号设备列表或免登录远控码控制桌面 Agent。
 - Windows 10 22H2 / Windows 11 是首个发布平台；Android 8.0+ 手机控制端已实现 v1；macOS 13+ 与 Ubuntu 24.04 先完成 Agent 实现和 CI 构建，真机验收后再宣布支持。
 
-ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和 TURN 兜底，不适合让所有会话长期绕行越南。P2P 成功率是本项目最重要的运行指标之一。
+ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和手动 TURN 中继，不适合让所有会话长期绕行越南。P2P 成功率是本项目最重要的运行指标之一。
 
 > 当前 Windows 实现、P2P/TURN 实测证据和未完成项见 [实现状态](implementation-status.md)。本节其余部分同时描述当前实现与后续设计目标。
 
@@ -22,7 +22,7 @@ ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和
 - 个人或小团队自托管，默认不超过 10 个并发会话。
 - 账号登录、设备列表、设备授权、一次性密码和无人值守 PIN。
 - 屏幕、系统声音、麦克风、键鼠、剪贴板、文件传输、多显示器。
-- P2P 优先，TURN 兜底，支持从直连自动切换到中继。
+- 默认只使用 P2P 直连；TURN 中继必须由用户手动选择，不做自动切换。
 - Windows 首版可安装、可卸载、可开机自启、可无人值守。
 - 媒体端到端加密；服务端只保存账号、设备和会话元数据。
 - Windows/macOS/Linux Agent 与 Windows/Android 控制端共用协议和核心接口，平台差异封装在 UI、采集、编码和输入后端。
@@ -159,7 +159,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 2. 服务端检查账号、设备归属、并发额度和设备在线状态。
 3. 同账号的已登录 `controller`/`target` 使用 `trusted` 会话由 Agent 直接接受；访客/远控码仍选择人工同意，无人值守 PIN 单独验证。
 4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate；SDP 不再等待完整 ICE gathering，候选采用 trickle 方式增量发送，早到的候选在远端描述就绪前缓存。
-5. ICE 先尝试 host/srflx 直连；失败后使用服务端下发的临时 TURN 凭证。
+5. 默认只尝试 host/srflx 直连；TURN 不会被自动启用。用户显式选择 TURN 后，才使用服务端下发的临时 TURN 凭证。
 6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
 7. 连接建立后，被控端 Agent 把本地受控状态（仅会话 ID、控制器 ID、传输类型和时间）写入用户配置目录并定期心跳。桌面端显示常驻置顶提示条和系统通知；机主可在提示条或主窗口点击断开，命令只由本机 Agent 消费，Agent 向控制端发送 `session.end` 后关闭 PeerConnection。媒体、输入和凭据不会写入该状态文件。
 
@@ -256,7 +256,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-屏幕主链路默认使用 VP9 RTP，兼容回退为 VP8，AV1 仅作为双方能力都支持时的实验选项。VP9/AV1 失败最多降到 VP8；VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libvpx-vp9` / `libvpx`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 只有平台 FFmpeg 暴露 `libsvtav1`、`libaom-av1`、`av1_mf` 等编码器时才广告和启用，绝不进入自动回退链。
+屏幕主链路在自动模式下默认使用 VP8 RTP，VP9 作为手动选择的高压缩率选项，AV1 仅作为双方能力都支持时的实验选项。VP9/AV1 失败最多降到 VP8；VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libvpx` / `libvpx-vp9`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 只有平台 FFmpeg 暴露 `libsvtav1`、`libaom-av1`、`av1_mf` 等编码器时才广告和启用，绝不进入自动回退链。
 
 控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 VP9、VP8、AV1），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 VP9 运行中失败可以切到已经预协商的 VP8，AV1 只在用户显式选择时激活。P2P 路径目标最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
@@ -270,8 +270,8 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 
 | 通道 | 类型 | 用途 |
 |---|---|---|
-| `video-vp9` | RTP VP9 | 屏幕默认主链路；libvpx 软件编码，profile 0 |
-| `video-vp8` | RTP VP8 | VP9 编码失败时的兼容回退 |
+| `video-vp9` | RTP VP9 | 手动选择的高压缩率主链路；libvpx 软件编码，profile 0 |
+| `video-vp8` | RTP VP8 | 自动模式默认主链路和 VP9 的兼容回退 |
 | `video-av1` | RTP AV1 | 双方能力都支持且用户显式选择时的实验链路 |
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
@@ -617,6 +617,6 @@ ONIE 实测资源：
 - 控制面：ONIE 单机。
 - 数据库：SQLite WAL。
 - 信令：JSON over WebSocket。
-- 媒体：Pion WebRTC + FFmpeg，P2P 优先，TURN 兜底。
+- 媒体：Pion WebRTC + FFmpeg，默认 P2P 直连，TURN 仅手动选择。
 - UI：Go + MyGo 原生 UI，不使用 WebView。
 - Windows 先发布；macOS 13+ 和 Ubuntu 24.04 随后验收。

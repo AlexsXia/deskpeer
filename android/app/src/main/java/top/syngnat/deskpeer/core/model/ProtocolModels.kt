@@ -133,6 +133,7 @@ data class SessionRequestPayload(
     val capabilities: List<String>,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
+    val transport: String? = null,
 )
 
 @Serializable

@@ -53,6 +53,7 @@ type ControlMessage struct {
 	Enabled     *bool          `json:"enabled,omitempty"`
 	Video       *VideoSettings `json:"video,omitempty"`
 	Transport   string         `json:"transport,omitempty"`
+	Relay       bool           `json:"relay,omitempty"`
 	Codec       VideoCodec     `json:"codec,omitempty"`
 	Codecs      []VideoCodec   `json:"codecs,omitempty"`
 	Message     string         `json:"message,omitempty"`

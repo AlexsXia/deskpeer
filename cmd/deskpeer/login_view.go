@@ -109,7 +109,7 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 					Children(func() {
 						iconWell(c, p, shieldSVG, 28, true)
 						ui.Column(c).Grow(1).Gap(1).Children(func() {
-							tText(c, "P2P first · TURN fallback · End-to-end encrypted").FontSize(12).FontWeight(600).TextColor(p.Text)
+							tText(c, "P2P direct · TURN on demand · End-to-end encrypted").FontSize(12).FontWeight(600).TextColor(p.Text)
 							tText(c, note).FontSize(11).TextColor(p.TextMuted)
 						})
 					})

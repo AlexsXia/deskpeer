@@ -91,6 +91,7 @@ class ScreenVisualTest {
                     uiState = AppUiState(booting = false, loggedIn = true, user = User(id = "u1", email = "hello@example.com"), serverUrl = "https://signal.syngnat.top:8443"),
                     onBack = {},
                     onSaveServer = {},
+                    onSetForceTurn = {},
                     onSignOut = {},
                 )
             }

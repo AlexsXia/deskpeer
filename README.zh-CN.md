@@ -240,7 +240,7 @@ deskpeer-agent.exe（被控端）
         ├── 登录模式：账号下持久化 target
         └── 无登录模式：匿名临时 target + 远控码
 
-媒体：VP9/VP8/AV1 RTP + DataChannel；P2P 优先，失败时经 coturn 中继加密流量
+媒体：VP9/VP8/AV1 RTP + DataChannel；默认只走 P2P 直连，TURN 中继需要手动选择
 ```
 
 更完整的信任边界、会话流程、消息格式和部署设计见 [整体架构](docs/architecture.md)。修改协议、安全、部署或媒体行为前，先读这份文档。
@@ -298,7 +298,7 @@ cd android
 - `0.0.20` 发布 Windows x64/ARM64 安装器、内含静态 FFmpeg 的 macOS arm64/amd64 zip 和 Android APK。Windows ARM64 通过 Windows 11 x64 模拟使用随包 FFmpeg；启动失败时报告 RTP 视频错误，不再回退 JPEG。
 - Windows 11 x64 已完成核心会话、屏幕、输入、系统音频和无人值守验收；双向文本/PNG/文件剪贴板与双向文件传输已实现，其中文件剪贴板仍需双机人工验收；免登录分享已完成码生成和匿名加入验证，跨机真实画面/输入验收仍待补。
 - Windows 10 22H2、macOS 13+、Ubuntu 24.04 仍需对应真机验收。
-- 屏幕主链路现默认 VP9 RTP，VP9/AV1 失败最多自动降 VP8，VP8 再失败就停止并明确报错，不再回退 JPEG。AV1 仅在双方都声明支持且用户显式选择时作为实验选项。本机 VP9/VP8 编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 1080p30/60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。H.264 已不再协商、编码或解码。Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
+- 屏幕主链路在自动模式下默认 VP8 RTP，VP9 作为手动选择的高压缩率选项，VP9/AV1 失败最多自动降 VP8，VP8 再失败就停止并明确报错，不再回退 JPEG。AV1 仅在双方都声明支持且用户显式选择时作为实验选项。本机 VP9/VP8 编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 1080p30/60 的帧率、清晰度、输入延迟和丢包恢复仍待验收。H.264 已不再协商、编码或解码。Opus RTP、AEC/NS/AGC 和高帧率游戏串流仍是后续工作。
 - 安装器尚未做 Windows Authenticode 签名；锁屏、登录界面和 UAC 安全桌面采集仍未支持。
 - Android 控制端已完成 Compose UI、账号/远控码、PIN、VP9/VP8/AV1 RTP 显示、macOS 权限错误中文化和输入链路；codec 能力探测、多轨预协商和 VP9/AV1→VP8 回退已实现，VP8 再失败会报告视频错误。实体手机的 1080p 温度、Wi-Fi/TURN 和长时间稳定性仍需最终验收。
 - 详细验收记录见 [当前实现与验收](docs/implementation-status.md)，不要把它当作用户安装说明。

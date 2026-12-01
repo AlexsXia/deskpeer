@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -16,6 +17,18 @@ const (
 	SessionModeUnattended = "unattended"
 	SessionModeTrusted    = "trusted"
 )
+
+const (
+	SessionTransportP2P  = "p2p"
+	SessionTransportTURN = "turn"
+)
+
+func NormalizeSessionTransport(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), SessionTransportTURN) {
+		return SessionTransportTURN
+	}
+	return SessionTransportP2P
+}
 
 const (
 	TypeClientHello    Type = "client.hello"
@@ -141,6 +154,7 @@ type SessionRequestPayload struct {
 	Capabilities []string     `json:"capabilities,omitempty"`
 	VideoCodecs  []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec   VideoCodec   `json:"video_codec,omitempty"`
+	Transport    string       `json:"transport,omitempty"`
 }
 
 type SessionAcceptPayload struct {

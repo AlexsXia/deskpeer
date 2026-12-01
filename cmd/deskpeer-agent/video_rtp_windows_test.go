@@ -26,7 +26,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-video_size 1920x1080",
 		"-framerate 60",
 		"-b:v 16000000",
-		"scale=1920:1080",
+		"fps=60,scale=1920:1080",
 		"-f ivf",
 		"pipe:1",
 	} {

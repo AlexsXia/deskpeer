@@ -64,6 +64,8 @@ type agent struct {
 	pending         map[string]*pendingApproval
 	icePrefetchMu   sync.Mutex
 	icePrefetch     map[string]*icePrefetch
+	transportMu     sync.Mutex
+	transports      map[string]string
 
 	mu      sync.Mutex
 	current *liveSession
@@ -485,6 +487,9 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		a.sendReject(env, "invalid session request")
 		return err
 	}
+	transport := protocol.NormalizeSessionTransport(payload.Transport)
+	a.setSessionTransport(env.SessionID, transport)
+	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport)
 	mode := payload.Mode
 	if mode == "" {
 		mode = protocol.SessionModeAttended
@@ -687,6 +692,7 @@ func (a *agent) startICEPrefetch(sessionID string) {
 		prefetch.creds, prefetch.err = a.iceCredentials(ctx)
 		if prefetch.err == nil {
 			prefetch.creds = client.OverrideTurnIP(prefetch.creds, os.Getenv("DESKPEER_TURN_IP"))
+			prefetch.creds = client.RepairFakeTurnDNS(prefetch.creds)
 			if a.log != nil {
 				a.log.Info("ice credentials prefetched", "session_id", sessionID, "duration", time.Since(started), "urls", len(prefetch.creds.URLs))
 			}
@@ -778,6 +784,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if payload.SDP == "" {
 		return failOffer(nil, errors.New("empty offer SDP"))
 	}
+	transport := a.takeSessionTransport(env.SessionID)
+	forceRelay := a.forceRelay || transport == protocol.SessionTransportTURN
+	p2pOnly := !forceRelay
 	iceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	creds, err, prefetched := a.takeICEPrefetch(iceCtx, env.SessionID)
 	if !prefetched || err != nil {
@@ -785,14 +794,15 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	if err == nil {
 		creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
-		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", a.forceRelay, "prefetched", prefetched)
+		creds = client.RepairFakeTurnDNS(creds)
+		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", forceRelay, "transport", transport, "prefetched", prefetched)
 		a.log.Info("ice urls", "urls", creds.URLs)
 	}
 	cancel()
 	if err != nil {
 		return failOffer(nil, fmt.Errorf("get ICE credentials: %w", err))
 	}
-	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: a.forceRelay})
+	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly})
 	if err != nil {
 		return failOffer(nil, err)
 	}
@@ -871,7 +881,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 				go ls.readVideoRTCP(sender)
 			}
 			if len(ls.videoCodecs) > 0 {
-				ls.setVideoCodec(ls.videoCodecs[0])
+				ls.setVideoCodec(protocol.AutoVideoCodec(ls.videoCodecs))
 				ls.ffmpegPath = ffmpeg
 				ls.videoRTP.Store(true)
 				a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg)
@@ -1109,7 +1119,7 @@ func (s *liveSession) sendVideoPolicy() {
 		fps = min(fps, 15)
 	}
 	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
-		Type: protocol.ControlVideoStatus, Transport: transport, Codec: codec, Codecs: s.videoCodecs,
+		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: s.videoCodecs,
 		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height, Codec: codec},
 	})
 }
@@ -1481,11 +1491,11 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		requested := normalized.Codec
 		switch {
 		case requested == protocol.VideoCodecAuto:
-			active = s.videoCodecs[0]
+			active = protocol.AutoVideoCodec(s.videoCodecs)
 		case protocol.VideoCodecSupported(requested, s.videoCodecs):
 			active = requested
 		case !protocol.VideoCodecSupported(active, s.videoCodecs):
-			active = s.videoCodecs[0]
+			active = protocol.AutoVideoCodec(s.videoCodecs)
 		}
 		if active != s.currentVideoCodec() {
 			s.setVideoCodec(active)

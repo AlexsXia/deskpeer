@@ -273,6 +273,13 @@ func (a *app) devicesWorkspace(c *ui.Context, p palette) {
 					a.sessionAuthErr = ""
 				}
 			}
+			if craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN relay") {
+				if a.transportMode == 1 {
+					a.status = tr("TURN relay selected manually")
+				} else {
+					a.status = tr("P2P only; TURN is disabled")
+				}
+			}
 			ui.Box(c).Grow(1)
 			sortLabel := "Recent first"
 			if a.deviceSortByName {
@@ -506,7 +513,7 @@ func (a *app) deviceInspector(c *ui.Context, p palette) {
 					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 						inspectorMeta(c, p, "Device ID", shortID(device.ID))
 						inspectorMeta(c, p, "Last seen", formatTimestamp(device.LastSeenAt))
-						inspectorMeta(c, p, "Connection", tr("P2P first · E2EE"))
+						inspectorMeta(c, p, "Connection", tr("P2P direct · TURN manual"))
 						inspectorMeta(c, p, "Security", "DTLS-SRTP · Ed25519")
 					})
 					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
@@ -584,7 +591,7 @@ func devicePreviewPanel(c *ui.Context, a *app, p palette, device client.Device) 
 						}
 						ui.Text(c, "· "+preview.CapturedAt.Local().Format("15:04")).FontSize(8.5).TextColor(ui.RGBA(248, 245, 237, 0.62))
 					} else {
-						tText(c, "P2P first").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
+						tText(c, "P2P").FontSize(8.5).FontWeight(600).TextColor(p.OverlayText)
 						ui.Text(c, "E2EE").FontSize(8.5).TextColor(ui.RGBA(248, 245, 237, 0.62))
 					}
 					ui.Box(c).Grow(1)

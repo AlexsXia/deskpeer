@@ -191,7 +191,7 @@ func approvalBrandPanel(c *ui.Context, p palette) {
 
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Width(6).Height(6).Radius(3).Background(ui.Hex("#35C48A")).Shrink(0)
-				tText(c, "P2P first · E2EE").FontSize(9.5).TextColor(fine)
+				tText(c, "P2P · E2EE").FontSize(9.5).TextColor(fine)
 			})
 		})
 }

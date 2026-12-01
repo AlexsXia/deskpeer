@@ -46,6 +46,8 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 					})
 					tText(c, "9 digits. Input or paste is grouped automatically as 123 456 789.").FontSize(11.5).LineHeight(1.4).TextColor(p.TextMuted)
 
+					craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN relay")
+
 					connectLabel := "Connect"
 					if a.busy {
 						connectLabel = "Connecting…"

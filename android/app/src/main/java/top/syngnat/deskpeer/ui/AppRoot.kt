@@ -163,6 +163,7 @@ private fun AppNavigation(
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
                 onSaveServer = { url -> viewModel.saveServerUrl(url) { goWelcome() } },
+                onSetForceTurn = viewModel::setForceTurn,
                 onSignOut = { viewModel.logout { goWelcome() } },
                 updateState = updateState,
                 onCheckUpdate = viewModel::checkForUpdates,

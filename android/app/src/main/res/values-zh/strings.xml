@@ -99,6 +99,9 @@
     <string name="settings_signed_in">已登录</string>
     <string name="settings_server">服务器</string>
     <string name="settings_server_hint">使用 HTTPS 地址，修改后会退出当前账号。</string>
+    <string name="settings_connection">连接</string>
+    <string name="settings_use_turn">使用 TURN 中继</string>
+    <string name="settings_use_turn_hint">默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。</string>
     <string name="label_server_url">服务器地址</string>
     <string name="settings_about">关于</string>
     <string name="settings_version">DeskPeer Android %1$s</string>
@@ -207,6 +210,7 @@
     <string name="session_error_local_sdp">无法创建本地 SDP：%1$s</string>
     <string name="session_error_create_offer">无法创建 WebRTC Offer：%1$s</string>
     <string name="session_error_webrtc_failed">WebRTC 连接失败</string>
+    <string name="session_error_p2p_failed">P2P 直连失败，TURN 未被自动启用；请在设置中打开“使用 TURN 中继”后重试。</string>
     <string name="session_error_answer_timeout">远端电脑已同意连接，但未返回 WebRTC 应答，请检查目标电脑的 DeskPeer Agent 日志。</string>
     <string name="session_error_ice_timeout">媒体链路协商在交换 ICE 候选时超时，请检查双方的网络或防火墙设置。</string>
     <string name="session_error_pin_invalid">无人值守 PIN 必须正好 6 位数字。</string>

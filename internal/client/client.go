@@ -421,6 +421,85 @@ func OverrideTurnIP(creds ICECredentials, ip string) ICECredentials {
 	}
 	return out
 }
+
+// RepairFakeTurnDNS replaces TURN hostnames that resolve into the common
+// 198.18.0.0/15 fake-IP range with the real address of the matching STUN
+// host. This keeps TURN traffic from being routed through a local proxy TUN.
+func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
+	return repairFakeTurnDNS(creds, net.LookupIP)
+}
+
+func repairFakeTurnDNS(creds ICECredentials, lookup func(string) ([]net.IP, error)) ICECredentials {
+	replacements := make(map[string]string)
+	for _, raw := range creds.URLs {
+		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
+			continue
+		}
+		rest := strings.TrimPrefix(raw, "turn:")
+		hostPort, _, _ := strings.Cut(rest, "?")
+		host, _, err := net.SplitHostPort(hostPort)
+		if err != nil || net.ParseIP(host) != nil {
+			continue
+		}
+		addresses, err := lookup(host)
+		if err != nil || !containsFakeIP(addresses) {
+			continue
+		}
+		stunHost := "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+		if stunHost == "stun." {
+			continue
+		}
+		stunAddresses, err := lookup(stunHost)
+		if err != nil {
+			continue
+		}
+		for _, address := range stunAddresses {
+			if address != nil && !isFakeIP(address) {
+				replacements[host] = address.String()
+				break
+			}
+		}
+	}
+	if len(replacements) == 0 {
+		return creds
+	}
+	out := creds
+	out.URLs = make([]string, 0, len(creds.URLs))
+	for _, raw := range creds.URLs {
+		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
+			out.URLs = append(out.URLs, raw)
+			continue
+		}
+		rest := strings.TrimPrefix(raw, "turn:")
+		hostPort, query, _ := strings.Cut(rest, "?")
+		host, port, err := net.SplitHostPort(hostPort)
+		replacement := replacements[host]
+		if err != nil || replacement == "" {
+			out.URLs = append(out.URLs, raw)
+			continue
+		}
+		url := "turn:" + net.JoinHostPort(replacement, port)
+		if query != "" {
+			url += "?" + query
+		}
+		out.URLs = append(out.URLs, url)
+	}
+	return out
+}
+
+func containsFakeIP(addresses []net.IP) bool {
+	for _, address := range addresses {
+		if isFakeIP(address) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFakeIP(address net.IP) bool {
+	ip4 := address.To4()
+	return ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
+}
 func (c *Client) signalURL() (string, error) {
 	u, err := url.Parse(c.baseURL)
 	if err != nil {

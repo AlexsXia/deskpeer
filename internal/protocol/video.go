@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-var VideoFPSOptions = []int{30, 60, 120, 240}
+var VideoFPSOptions = []int{30, 60}
 
 type VideoCodec string
 
@@ -88,6 +88,18 @@ func VideoCodecSupported(codec VideoCodec, available []VideoCodec) bool {
 		}
 	}
 	return false
+}
+
+// AutoVideoCodec keeps automatic mode on the cheaper, more widely decodable
+// VP8 path. VP9 remains available when the controller explicitly selects it.
+func AutoVideoCodec(available []VideoCodec) VideoCodec {
+	if VideoCodecSupported(VideoCodecVP8, available) {
+		return VideoCodecVP8
+	}
+	if VideoCodecSupported(VideoCodecVP9, available) {
+		return VideoCodecVP9
+	}
+	return VideoCodecAuto
 }
 
 func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) []VideoCodec {

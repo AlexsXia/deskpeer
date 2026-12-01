@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -35,6 +36,7 @@ data class AppUiState(
     val error: String? = null,
     val notice: String? = null,
     val serverUrl: String = "",
+    val forceTurn: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,8 +44,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val container = app.container
     private val api = container.api
     private val identity = container.identity
+    private val preferences = app.getSharedPreferences("deskpeer_preferences_v1", Context.MODE_PRIVATE)
 
-    private val _uiState = MutableStateFlow(AppUiState(serverUrl = api.currentBaseUrl()))
+    private val _uiState = MutableStateFlow(
+        AppUiState(
+            serverUrl = api.currentBaseUrl(),
+            forceTurn = preferences.getBoolean("force_turn", false),
+        ),
+    )
     val uiState: StateFlow<AppUiState> = _uiState
 
     private val _sessionState = MutableStateFlow<SessionUiState?>(null)
@@ -217,6 +225,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun sessionController(): SessionEngine? = sessionEngine
+
+    fun setForceTurn(enabled: Boolean) {
+        preferences.edit().putBoolean("force_turn", enabled).apply()
+        _uiState.update { it.copy(forceTurn = enabled) }
+    }
 
     fun disconnectSession() {
         sessionEngine?.close()
@@ -400,6 +413,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             controllerName = controllerName(),
             pin = pin?.takeIf { it.isNotBlank() },
             guest = guest,
+            forceTurn = _uiState.value.forceTurn,
         )
         sessionEngine = engine
         sessionJob?.cancel()

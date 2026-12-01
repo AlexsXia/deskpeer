@@ -27,7 +27,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-capture_cursor 1",
 		"-framerate 60",
 		"-b:v 16000000",
-		"scale=1920:1080",
+		"fps=60,scale=1920:1080",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -44,7 +44,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
 	args := videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, false, false, 100)
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "fps=30,scale=1280:720") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }

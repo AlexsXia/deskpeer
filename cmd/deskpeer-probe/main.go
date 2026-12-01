@@ -112,6 +112,7 @@ func run(opts options) error {
 		return fmt.Errorf("ice credentials: %w", err)
 	}
 	creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
+	creds = client.RepairFakeTurnDNS(creds)
 
 	ws, err := c.DialSignal(loginCtx)
 	if err != nil {

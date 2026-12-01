@@ -111,6 +111,7 @@ class SessionEngine(
     private val controllerName: String,
     private val pin: String?,
     private val guest: Boolean,
+    private val forceTurn: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -523,11 +524,24 @@ class SessionEngine(
             .createPeerConnectionFactory()
         factory = connectionFactory
 
-        val iceServers = creds.urls.map { url ->
+        val urls = creds.urls.filter { url ->
+            val value = url.trim().lowercase()
+            if (forceTurn) {
+                value.startsWith("turn:") || value.startsWith("turns:")
+            } else {
+                value.startsWith("stun:") || value.startsWith("stuns:")
+            }
+        }
+        val iceServers = urls.map { url ->
             PeerConnection.IceServer(url, creds.username, creds.credential)
         }
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            iceTransportsType = if (forceTurn) {
+                PeerConnection.IceTransportsType.RELAY
+            } else {
+                PeerConnection.IceTransportsType.ALL
+            }
         }
         val connection = connectionFactory.createPeerConnection(config, peerObserver)
             ?: throw IllegalStateException("WebRTC peer connection could not be created")
@@ -762,6 +776,7 @@ class SessionEngine(
                 capabilities = capabilities,
                 videoCodecs = videoCodecs,
                 videoCodec = requestedCodec.wireValue,
+                transport = if (forceTurn) "turn" else "p2p",
             )
         }
         if (normalizedPin.isNullOrBlank()) {
@@ -770,6 +785,7 @@ class SessionEngine(
                 capabilities = capabilities,
                 videoCodecs = videoCodecs,
                 videoCodec = requestedCodec.wireValue,
+                transport = if (forceTurn) "turn" else "p2p",
             )
         }
         if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
@@ -783,6 +799,7 @@ class SessionEngine(
             capabilities = capabilities,
             videoCodecs = videoCodecs,
             videoCodec = requestedCodec.wireValue,
+            transport = if (forceTurn) "turn" else "p2p",
         )
     }
 
@@ -1019,14 +1036,16 @@ class SessionEngine(
             )
         }
         if (reported != null) {
-            if (reported == VideoCodec.AV1 && autoCodecRequested) {
+            if (autoCodecRequested) {
                 val autoCodec = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
                 if (autoCodec != null) {
                     activateVideoCodec(
                         autoCodec,
                         forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
                     )
-                    sendVideoSettings(codecOverride = VideoCodec.AUTO)
+                    if (reported != autoCodec) {
+                        sendVideoSettings(codecOverride = autoCodec)
+                    }
                 } else {
                     failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
                 }
@@ -1204,11 +1223,16 @@ class SessionEngine(
         private val target: SurfaceViewRenderer,
     ) : VideoSink {
         override fun onFrame(frame: VideoFrame) {
-            if (closed.get() || activeRendererSink !== this) return
+            if (closed.get() || activeRendererSink !== this) {
+                frame.release()
+                return
+            }
             try {
                 target.onFrame(frame)
             } catch (error: Throwable) {
                 Log.w("DeskPeerSession", "renderer rejected ${codec.wireValue} frame", error)
+            } finally {
+                frame.release()
             }
         }
     }
@@ -1260,7 +1284,11 @@ class SessionEngine(
                         )
                     }
                 }
-                PeerConnection.PeerConnectionState.FAILED -> failMessage(appContext.getString(R.string.session_error_webrtc_failed))
+                PeerConnection.PeerConnectionState.FAILED -> failMessage(
+                    appContext.getString(
+                        if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
+                    ),
+                )
                 PeerConnection.PeerConnectionState.CLOSED -> {
                     if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
                         stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_closed)) }

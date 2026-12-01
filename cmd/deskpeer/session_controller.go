@@ -41,6 +41,7 @@ type controllerSession struct {
 	bitmap    *ui.Bitmap
 	screen    ui.Handle
 	status    string
+	pathLabel string
 	startedAt time.Time
 	mu        sync.Mutex
 	closed    bool
@@ -62,6 +63,7 @@ type controllerSession struct {
 	videoReceiver          *webrtc.RTPReceiver
 	lastPLI                atomic.Int64
 	videoTransport         string
+	videoRelay             bool
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
 	videoDecoderCancel     context.CancelFunc
@@ -145,7 +147,8 @@ func (a *app) startSession() {
 	a.busy = true
 	a.err = ""
 	a.status = "Preparing session…"
-	forceRelay := envFlag("DESKPEER_FORCE_TURN")
+	forceRelay := envFlag("DESKPEER_FORCE_TURN") || a.transportMode == 1
+	p2pOnly := !forceRelay
 	previewOwner := a.user.Email
 	go func() {
 		started := time.Now()
@@ -173,6 +176,7 @@ func (a *app) startSession() {
 		}
 		if err == nil {
 			creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
+			creds = client.RepairFakeTurnDNS(creds)
 		}
 		if err != nil {
 			a.failSession(err)
@@ -199,7 +203,7 @@ func (a *app) startSession() {
 			return
 		}
 
-		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay})
+		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly})
 		if err != nil {
 			_ = ws.Close()
 			a.failSession(err)
@@ -236,13 +240,33 @@ func (a *app) startSession() {
 				cs.mediaConnected.Store(true)
 				cs.stopNegotiationTimeout()
 				log.Printf("session %s media connected after %s", cs.id, time.Since(cs.startedAt))
+				go func() {
+					for attempt := 0; attempt < 10; attempt++ {
+						pair, pairErr := peer.SelectedCandidatePair()
+						if pairErr == nil && pair != nil {
+							label := pair.Local.Typ.String() + " ↔ " + pair.Remote.Typ.String()
+							cs.mu.Lock()
+							cs.pathLabel = label
+							cs.mu.Unlock()
+							log.Printf("session %s selected candidate pair: %s", cs.id, label)
+							return
+						}
+						time.Sleep(200 * time.Millisecond)
+					}
+				}()
 				cs.app.update(func() {
 					if cs.app.session == cs && !strings.Contains(cs.status, "fps") {
 						cs.status = "Connected; waiting for screen…"
 					}
 				})
 			case webrtc.PeerConnectionStateFailed:
-				cs.failActiveSession(tr("WebRTC media connection failed. Check network or firewall settings on both devices."), "Session failed")
+				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
+				if p2pOnly {
+					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.")
+				} else if forceRelay {
+					message = tr("TURN relay connection failed. Check the relay or switch to P2P.")
+				}
+				cs.failActiveSession(message, "Session failed")
 			case webrtc.PeerConnectionStateClosed:
 				cs.app.update(func() {
 					if cs.app.session == cs {
@@ -262,6 +286,10 @@ func (a *app) startSession() {
 		}
 		requestPayload.VideoCodecs = desktopVideoCodecs()
 		requestPayload.VideoCodec = protocol.VideoCodecAuto
+		requestPayload.Transport = protocol.SessionTransportP2P
+		if forceRelay {
+			requestPayload.Transport = protocol.SessionTransportTURN
+		}
 		switch requestPayload.Mode {
 		case protocol.SessionModeUnattended:
 			cs.status = "Negotiating unattended access…"
@@ -739,6 +767,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		oldCodec := cs.activeVideoCodec
 		oldWidth, oldHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		cs.videoTransport = message.Transport
+		cs.videoRelay = message.Relay
 		cs.activeVideoCodec = message.Codec
 		if cs.activeVideoCodec == protocol.VideoCodecAuto {
 			if message.Video != nil {
@@ -780,6 +809,9 @@ func (cs *controllerSession) handleControl(data []byte) {
 				}
 				if activeCodec != protocol.VideoCodecAuto {
 					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
+					if message.Relay && message.Video.Width <= 1280 && message.Video.Height <= 720 {
+						cs.status += " · " + tr("TURN relay cap 720p")
+					}
 				}
 			})
 		}
@@ -892,7 +924,14 @@ func (a *app) sessionView(c *ui.Context) {
 						pillBadge(c, p, "View only", badgeNeutral)
 					}
 					if cs.status != "" {
-						tText(c, cs.status).FontSize(11).TextColor(p.TextMuted)
+						statusLine := cs.status
+						cs.mu.Lock()
+						pathLabel := cs.pathLabel
+						cs.mu.Unlock()
+						if pathLabel != "" {
+							statusLine += " · " + pathLabel
+						}
+						tText(c, statusLine).FontSize(11).TextColor(p.TextMuted)
 					}
 				}
 				var filesReady, sysOn, micOn bool
@@ -913,7 +952,7 @@ func (a *app) sessionView(c *ui.Context) {
 			if cs != nil && len(cs.resolutionPresets) > 0 {
 				ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
-					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "120", "240").Label(tr("Frame rate")).Tooltip(tr("VP9 / VP8 RTP targets 60 fps. 120/240 fps requests are capped to keep latency low."))
+					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60").Label(tr("Frame rate")).Tooltip(tr("VP9 / VP8 RTP supports up to 60 fps. High resolution or TURN relay is capped at 30 fps to keep latency stable."))
 					if fps.Changed() {
 						cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 						cs.sendVideoSettings()
@@ -925,6 +964,12 @@ func (a *app) sessionView(c *ui.Context) {
 						labels[index] = preset.Name
 					}
 					resolution := ui.Segmented(c, &cs.videoResolutionIndex, labels...).Label(tr("Resolution"))
+					cs.mu.Lock()
+					relay := cs.videoRelay
+					cs.mu.Unlock()
+					if relay {
+						resolution.Tooltip(tr("TURN relay cap 720p"))
+					}
 					if resolution.Changed() {
 						preset := cs.resolutionPresets[cs.videoResolutionIndex]
 						cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
@@ -945,7 +990,7 @@ func (a *app) sessionView(c *ui.Context) {
 							}
 							labels[index] = strings.ToUpper(string(codec))
 						}
-						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP9, then VP8. AV1 is experimental and never an automatic fallback."))
+						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP8 for lower latency. Select VP9 explicitly for higher compression. AV1 is experimental."))
 						if codec.Changed() {
 							cs.preferredVideoCodec = cs.currentVideoCodecPreference()
 							cs.status = tr("Codec: ") + labels[cs.videoCodecIndex]
@@ -956,7 +1001,7 @@ func (a *app) sessionView(c *ui.Context) {
 				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			}
 			if cs != nil && cs.bitmap != nil {
-				imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
+				imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus().Cursor(ui.CursorNone)
 				imageView.HandleInput(func(ev ui.InputEvent) bool {
 					return cs.handleInput(c, ev)
 				})

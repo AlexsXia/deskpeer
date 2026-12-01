@@ -39,9 +39,26 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 		if strings.Contains(text, " vp8 ") {
 			desktopVideoCodecsList = append(desktopVideoCodecsList, protocol.VideoCodecVP8)
 		}
-		if strings.Contains(text, " av1 ") {
+		if hasHardwareAV1Decoder(text) {
 			desktopVideoCodecsList = append(desktopVideoCodecsList, protocol.VideoCodecAV1)
 		}
 	})
 	return append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
+}
+
+func hasHardwareAV1Decoder(decoderList string) bool {
+	for _, name := range []string{
+		" av1_videotoolbox ",
+		" av1_d3d11va ",
+		" av1_dxva2 ",
+		" av1_cuda ",
+		" av1_qsv ",
+		" av1_vaapi ",
+		" av1_vulkan ",
+	} {
+		if strings.Contains(decoderList, name) {
+			return true
+		}
+	}
+	return false
 }

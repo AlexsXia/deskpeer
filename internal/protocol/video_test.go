@@ -87,6 +87,18 @@ func TestVideoFallbackNeverUsesAV1(t *testing.T) {
 	}
 }
 
+func TestAutoVideoCodecPrefersVP8(t *testing.T) {
+	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}); got != VideoCodecVP8 {
+		t.Fatalf("auto codec = %q, want vp8", got)
+	}
+	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9}); got != VideoCodecVP9 {
+		t.Fatalf("auto codec without vp8 = %q, want vp9", got)
+	}
+	if got := AutoVideoCodec(nil); got != VideoCodecAuto {
+		t.Fatalf("auto codec without video = %q, want auto", got)
+	}
+}
+
 func TestVideoCodecNegotiationAdvertisesAV1WithoutAutoFallback(t *testing.T) {
 	controller := []VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}
 	agent := []VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}
