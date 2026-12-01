@@ -102,6 +102,8 @@
     <string name="settings_connection">连接</string>
     <string name="settings_use_turn">使用 TURN 中继</string>
     <string name="settings_use_turn_hint">默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。</string>
+    <string name="settings_software_decode">强制软件解码</string>
+    <string name="settings_software_decode_hint">新会话使用 CPU 解码视频。如果硬件 VP8/VP9 解码导致黑屏或闪退，请打开。</string>
     <string name="label_server_url">服务器地址</string>
     <string name="settings_about">关于</string>
     <string name="settings_version">DeskPeer Android %1$s</string>

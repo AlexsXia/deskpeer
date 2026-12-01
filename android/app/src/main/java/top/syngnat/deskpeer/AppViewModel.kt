@@ -37,6 +37,7 @@ data class AppUiState(
     val notice: String? = null,
     val serverUrl: String = "",
     val forceTurn: Boolean = false,
+    val forceSoftwareDecode: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -50,6 +51,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AppUiState(
             serverUrl = api.currentBaseUrl(),
             forceTurn = preferences.getBoolean("force_turn", false),
+            forceSoftwareDecode = preferences.getBoolean("force_software_decode", false),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -229,6 +231,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setForceTurn(enabled: Boolean) {
         preferences.edit().putBoolean("force_turn", enabled).apply()
         _uiState.update { it.copy(forceTurn = enabled) }
+    }
+
+    fun setForceSoftwareDecode(enabled: Boolean) {
+        preferences.edit().putBoolean("force_software_decode", enabled).apply()
+        _uiState.update { it.copy(forceSoftwareDecode = enabled) }
     }
 
     fun disconnectSession() {
@@ -414,6 +421,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pin = pin?.takeIf { it.isNotBlank() },
             guest = guest,
             forceTurn = _uiState.value.forceTurn,
+            forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
         )
         sessionEngine = engine
         sessionJob?.cancel()

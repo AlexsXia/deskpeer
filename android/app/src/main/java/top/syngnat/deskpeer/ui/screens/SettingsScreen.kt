@@ -70,6 +70,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
+    onSetForceSoftwareDecode: (Boolean) -> Unit,
     onSignOut: () -> Unit,
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
@@ -139,6 +140,16 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_software_decode), color = Ink, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.settings_software_decode_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Spacer(Modifier.size(14.dp))
+                    Switch(checked = uiState.forceSoftwareDecode, onCheckedChange = onSetForceSoftwareDecode)
                 }
             }
 

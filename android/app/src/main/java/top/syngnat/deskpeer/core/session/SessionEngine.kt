@@ -36,6 +36,7 @@ import org.webrtc.RtpCapabilities
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoDecoderFactory
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
@@ -112,6 +113,7 @@ class SessionEngine(
     private val pin: String?,
     private val guest: Boolean,
     private val forceTurn: Boolean = false,
+    private val forceSoftwareDecode: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -527,10 +529,15 @@ class SessionEngine(
     private fun createPeer(creds: IceCredentials) {
         WebRtcRuntime.initialize(appContext)
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
+        val decoderFactory = if (forceSoftwareDecode) {
+            SoftwareVideoDecoderFactory()
+        } else {
+            DefaultVideoDecoderFactory(egl.eglBaseContext)
+        }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+            .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
         factory = connectionFactory
 
