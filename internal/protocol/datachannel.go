@@ -34,6 +34,7 @@ const (
 	ErrorCodeScreenCapture           ErrorCode = "screen_capture_failed"
 	ErrorCodeVideo                   ErrorCode = "video_failed"
 	ErrorCodeInput                   ErrorCode = "input_failed"
+	ErrorCodeInputPrivilege          ErrorCode = "input_privilege_required"
 	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
 )

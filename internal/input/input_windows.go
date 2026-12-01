@@ -5,12 +5,17 @@ package input
 import (
 	"errors"
 	"fmt"
+	"math"
+	"os"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 	"unicode"
 	"unsafe"
 
 	"github.com/lxn/win"
+	"golang.org/x/sys/windows"
 )
 
 type windowsInjector struct{}
@@ -34,8 +39,10 @@ func (windowsInjector) Inject(event Event) error {
 }
 
 func injectMouse(event Event) error {
-	dx := int32(event.X * 65535)
-	dy := int32(event.Y * 65535)
+	nx := clamp01(event.X)
+	ny := clamp01(event.Y)
+	dx := int32(math.Round(nx * 65535))
+	dy := int32(math.Round(ny * 65535))
 	var mi win.MOUSE_INPUT
 	mi.Type = win.INPUT_MOUSE
 	mi.Mi.Dx = dx
@@ -43,7 +50,10 @@ func injectMouse(event Event) error {
 	if event.Action == "wheel" {
 		mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | win.MOUSEEVENTF_WHEEL
 		mi.Mi.MouseData = uint32(event.Delta)
-		return sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi))
+		if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
+			return err
+		}
+		return checkMouseUIPI(nx, ny)
 	}
 	switch event.Action {
 	case "move":
@@ -61,7 +71,10 @@ func injectMouse(event Event) error {
 		}
 		mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | flag
 	}
-	return sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi))
+	if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
+		return err
+	}
+	return checkMouseUIPI(nx, ny)
 }
 
 func mouseButtonFlag(button string, down bool) (uint32, error) {
@@ -88,7 +101,10 @@ func mouseButtonFlag(button string, down bool) (uint32, error) {
 
 func injectKey(event Event) error {
 	if event.Code != 0 {
-		return injectScanCode(event.Code, event.Action == "up")
+		if err := injectScanCode(event.Code, event.Action == "up"); err != nil {
+			return err
+		}
+		return checkNonMouseUIPI()
 	}
 	vk, ok := virtualKey(event.Key)
 	if !ok {
@@ -100,7 +116,10 @@ func injectKey(event Event) error {
 	if event.Action == "up" {
 		ki.Ki.DwFlags = win.KEYEVENTF_KEYUP
 	}
-	return sendInput(unsafe.Pointer(&ki), unsafe.Sizeof(ki))
+	if err := sendInput(unsafe.Pointer(&ki), unsafe.Sizeof(ki)); err != nil {
+		return err
+	}
+	return checkNonMouseUIPI()
 }
 
 func injectText(text string) error {
@@ -119,22 +138,149 @@ func injectText(text string) error {
 			}
 		}
 	}
+	return checkNonMouseUIPI()
+}
+
+const (
+	winErrorAccessDenied uint32  = 5
+	smXVirtualScreen     uintptr = 76
+	smYVirtualScreen     uintptr = 77
+	smCXVirtualScreen    uintptr = 78
+	smCYVirtualScreen    uintptr = 79
+)
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winPoint struct {
+	X, Y int32
+}
+
+var (
+	user32Input                  = syscall.NewLazyDLL("user32.dll")
+	procSendInput                = user32Input.NewProc("SendInput")
+	procGetForegroundWindow      = user32Input.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId = user32Input.NewProc("GetWindowThreadProcessId")
+	procGetWindowRect            = user32Input.NewProc("GetWindowRect")
+	procGetCursorPos             = user32Input.NewProc("GetCursorPos")
+	procGetSystemMetrics         = user32Input.NewProc("GetSystemMetrics")
+
+	selfElevatedOnce sync.Once
+	selfElevated     bool
+	selfPID          = uint32(os.Getpid())
+
+	uipiCacheMu sync.Mutex
+	uipiByPID   = make(map[uint32]pidElevationEntry)
+)
+
+type pidElevationEntry struct {
+	elevated  bool
+	checkedAt time.Time
+}
+
+func currentProcessElevated() bool {
+	selfElevatedOnce.Do(func() {
+		selfElevated = windows.GetCurrentProcessToken().IsElevated()
+	})
+	return selfElevated
+}
+
+func isProcessElevated(pid uint32) bool {
+	if pid == 0 || pid == selfPID {
+		return false
+	}
+	now := time.Now()
+	uipiCacheMu.Lock()
+	if entry, ok := uipiByPID[pid]; ok && now.Sub(entry.checkedAt) < 2*time.Second {
+		uipiCacheMu.Unlock()
+		return entry.elevated
+	}
+	uipiCacheMu.Unlock()
+
+	elevated := queryProcessElevated(pid)
+
+	uipiCacheMu.Lock()
+	if len(uipiByPID) > 64 {
+		clear(uipiByPID)
+	}
+	uipiByPID[pid] = pidElevationEntry{elevated: elevated, checkedAt: now}
+	uipiCacheMu.Unlock()
+	return elevated
+}
+
+func queryProcessElevated(pid uint32) bool {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(handle)
+
+	var token windows.Token
+	if err := windows.OpenProcessToken(handle, windows.TOKEN_QUERY, &token); err != nil {
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer token.Close()
+	return token.IsElevated()
+}
+
+func foregroundElevatedRect() (bool, winRect) {
+	if currentProcessElevated() {
+		return false, winRect{}
+	}
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return false, winRect{}
+	}
+	var pid uint32
+	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if !isProcessElevated(pid) {
+		return false, winRect{}
+	}
+	var rect winRect
+	ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
+	if ok == 0 {
+		return true, winRect{}
+	}
+	return true, rect
+}
+
+func checkNonMouseUIPI() error {
+	elevated, _ := foregroundElevatedRect()
+	if elevated {
+		return ErrPrivilegeBlocked
+	}
 	return nil
 }
 
-const winErrorAccessDenied uint32 = 5
-
-var (
-	user32Input   = syscall.NewLazyDLL("user32.dll")
-	procSendInput = user32Input.NewProc("SendInput")
-)
+func checkMouseUIPI(nx, ny float64) error {
+	elevated, rect := foregroundElevatedRect()
+	if !elevated {
+		return nil
+	}
+	vxR, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vyR, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vwR, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+	vhR, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	tx, ty := virtualPoint(nx, ny, int32(vxR), int32(vyR), int32(vwR), int32(vhR))
+	if pointInRect(tx, ty, rect.Left, rect.Top, rect.Right, rect.Bottom) {
+		return ErrPrivilegeBlocked
+	}
+	var pt winPoint
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok != 0 {
+		if pointInRect(pt.X, pt.Y, rect.Left, rect.Top, rect.Right, rect.Bottom) {
+			return ErrPrivilegeBlocked
+		}
+	}
+	return nil
+}
 
 func sendInput(ptr unsafe.Pointer, size uintptr) error {
 	sent, _, callErr := procSendInput.Call(1, uintptr(ptr), size)
 	if sent == 0 {
 		if errno, ok := callErr.(syscall.Errno); ok && errno != 0 {
 			if uint32(errno) == winErrorAccessDenied {
-				return errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+				return ErrPrivilegeBlocked
 			}
 			return fmt.Errorf("SendInput failed (win32 error %d)", errno)
 		}

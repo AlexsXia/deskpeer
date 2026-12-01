@@ -53,3 +53,21 @@ func TestChunkUTF16PreservesSurrogatePairs(t *testing.T) {
 		t.Fatalf("decoded = %q, want %q", got, text)
 	}
 }
+
+func TestPointInRectAndVirtualPointHelpers(t *testing.T) {
+	if ErrPrivilegeBlocked == nil {
+		t.Fatal("ErrPrivilegeBlocked must be non-nil")
+	}
+	if x, y := virtualPoint(0.5, 0.5, -1920, 0, 3840, 1080); x != 0 || y != 540 {
+		t.Fatalf("virtualPoint center = (%d, %d), want (0, 540)", x, y)
+	}
+	if !pointInRect(100, 100, 10, 20, 500, 400) {
+		t.Fatal("pointInRect interior returned false")
+	}
+	if pointInRect(500, 400, 10, 20, 500, 400) {
+		t.Fatal("pointInRect right/bottom exclusive edge returned true")
+	}
+	if pointInRect(5, 100, 10, 20, 500, 400) {
+		t.Fatal("pointInRect outside point returned true")
+	}
+}

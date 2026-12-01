@@ -16,6 +16,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 	args := videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
+		"-thread_queue_size 64",
 		"-f avfoundation",
 		"-pixel_format nv12",
 		"-i 1:none",
@@ -28,7 +29,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-framerate 60",
 		"-b:v 9000000",
 		"-threads",
-		"-max-intra-rate 300",
+		"-max-intra-rate 200",
+		"-g 60",
 		"scale=1920:1080:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p",
 		"-r 60",
 		"-f ivf",
@@ -50,7 +52,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
 	args := videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, false, false, 100)
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "scale=1280:720:flags=fast_bilinear:out_color_matrix=bt709") || !strings.Contains(joined, "-r 30") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-thread_queue_size 64") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=fast_bilinear:out_color_matrix=bt709") || !strings.Contains(joined, "-r 30") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }

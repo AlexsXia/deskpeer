@@ -47,11 +47,14 @@ type controllerSession struct {
 	peer            *session.Peer
 	channels  session.Channels
 	ws        *client.SignalConn
-	bitmap    *ui.Bitmap
-	screen    ui.Handle
-	status    string
-	pathLabel string
-	startedAt time.Time
+	bitmap             *ui.Bitmap
+	screen             ui.Handle
+	status             string
+	remoteWarningCode  protocol.ErrorCode
+	remoteWarning      string
+	remoteWarningUntil time.Time
+	pathLabel          string
+	startedAt          time.Time
 	mu        sync.Mutex
 	closed    atomic.Bool
 
@@ -889,8 +892,15 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.videoFallbackPending.Store(true)
 			cs.stopVideoDecoder()
 		}
+		localized := localizeRemoteError(message.Code, message.Message)
+		if localized == "" {
+			localized = tr("The remote device reported an error.")
+		}
+		cs.setRemoteWarning(message.Code, localized, 15*time.Second)
 		cs.updateSessionUI(func() {
-			cs.status = tr("Remote error: ") + message.Message
+			if !cs.firstFrameReady.Load() {
+				cs.status = tr("Remote error: ") + localized
+			}
 		})
 	case protocol.ControlFileProgress:
 		cs.updateSessionUI(func() {
@@ -1123,6 +1133,18 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
 			}
+			if cs != nil {
+				if _, warning := cs.activeRemoteWarning(); warning != "" {
+					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
+						ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
+						ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+							ui.Text(c, warning).FontSize(11.5).LineHeight(1.35).TextColor(p.Warning)
+						})
+						sessionToolButton(c, p, "Dismiss", false, false, false, cs.dismissRemoteWarning).Height(24)
+					})
+					ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.WarningBorder)
+				}
+			}
 			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				if cs != nil && cs.bitmap != nil {
 					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
@@ -1334,7 +1356,84 @@ func (cs *controllerSession) shouldHideLocalCursor() bool {
 	if cs == nil || cs.showLocalCursor {
 		return false
 	}
+	if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeAccessibilityPermission) {
+		return false
+	}
 	return cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse
+}
+
+func localizeRemoteError(code protocol.ErrorCode, message string) string {
+	switch code {
+	case protocol.ErrorCodeInputPrivilege:
+		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
+	default:
+		return strings.TrimSpace(message)
+	}
+}
+
+func (cs *controllerSession) setRemoteWarning(code protocol.ErrorCode, message string, ttl time.Duration) {
+	if cs == nil || strings.TrimSpace(message) == "" {
+		return
+	}
+	cs.mu.Lock()
+	cs.remoteWarningCode = code
+	cs.remoteWarning = message
+	if ttl > 0 {
+		cs.remoteWarningUntil = time.Now().Add(ttl)
+	} else {
+		cs.remoteWarningUntil = time.Time{}
+	}
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) clearRemoteWarningLocked() {
+	cs.remoteWarningCode = ""
+	cs.remoteWarning = ""
+	cs.remoteWarningUntil = time.Time{}
+}
+
+func (cs *controllerSession) clearRemoteWarning() {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	cs.clearRemoteWarningLocked()
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) dismissRemoteWarning() {
+	if cs == nil {
+		return
+	}
+	cs.clearRemoteWarning()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) expireRemoteWarningIfNeeded() {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	if cs.remoteWarning != "" && !cs.remoteWarningUntil.IsZero() && time.Now().After(cs.remoteWarningUntil) {
+		cs.clearRemoteWarningLocked()
+	}
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) activeRemoteWarning() (protocol.ErrorCode, string) {
+	if cs == nil {
+		return "", ""
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.remoteWarning == "" {
+		return "", ""
+	}
+	if !cs.remoteWarningUntil.IsZero() && time.Now().After(cs.remoteWarningUntil) {
+		cs.clearRemoteWarningLocked()
+		return "", ""
+	}
+	return cs.remoteWarningCode, cs.remoteWarning
 }
 
 func (cs *controllerSession) toggleLocalCursor() {

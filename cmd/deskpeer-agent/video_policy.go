@@ -82,7 +82,7 @@ func encoderThreads() int {
 
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
-	keyframe := min(max(fps, 1), 30)
+	keyframe := min(max(fps, 30), 60)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	switch encoder {
@@ -97,7 +97,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-lag-in-frames", "0",
 			"-tune-content", "screen",
 			"-error-resilient", "1",
-			"-max-intra-rate", "300",
+			"-max-intra-rate", "200",
 		)
 	case "libvpx":
 		args = append(args,
@@ -106,9 +106,10 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-cpu-used", "10",
 			"-threads", threads,
 			"-lag-in-frames", "0",
+			"-auto-alt-ref", "0",
 			"-static-thresh", "0",
 			"-error-resilient", "1",
-			"-max-intra-rate", "300",
+			"-max-intra-rate", "200",
 		)
 	case "libsvtav1":
 		args = append(args,
@@ -146,7 +147,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 	args = append(args,
 		"-b:v", strconv.Itoa(bitrate),
 		"-maxrate", strconv.Itoa(maxRate),
-		"-bufsize", strconv.Itoa(bitrate/2),
+		"-bufsize", strconv.Itoa(bitrate),
 		"-g", strconv.Itoa(keyframe),
 		"-keyint_min", strconv.Itoa(keyframe),
 		"-bf", "0",

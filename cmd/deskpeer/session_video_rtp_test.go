@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/rtp"
@@ -155,5 +156,20 @@ func TestRTPFrameAssemblerDropsInitialPartialAndDeltaFrames(t *testing.T) {
 	}
 	if len(emitted) != 1 || emitted[0][0].SequenceNumber != 3 {
 		t.Fatalf("expected first keyframe emitted, got %+v", emitted)
+	}
+}
+
+func TestComputeStreamFPSNormalizesElapsedWindow(t *testing.T) {
+	if got := computeStreamFPS(60, time.Second); got != 60 {
+		t.Fatalf("computeStreamFPS(60, 1s) = %d, want 60", got)
+	}
+	if got := computeStreamFPS(81, 1350*time.Millisecond); got != 60 {
+		t.Fatalf("computeStreamFPS(81, 1.35s) = %d, want 60", got)
+	}
+	if got := computeStreamFPS(0, time.Second); got != 0 {
+		t.Fatalf("computeStreamFPS(0, 1s) = %d, want 0", got)
+	}
+	if got := computeStreamFPS(10, 0); got != 0 {
+		t.Fatalf("computeStreamFPS(10, 0s) = %d, want 0", got)
 	}
 }

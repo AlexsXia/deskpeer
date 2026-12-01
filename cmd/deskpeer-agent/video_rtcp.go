@@ -39,15 +39,14 @@ func (s *liveSession) readVideoRTCP(sender *webrtc.RTPSender) {
 	}
 }
 
+const (
+	rtcpHighLossReportsRequired = 3
+	rtcpLowLossReportsRequired  = 6
+	rtcpBitrateDownCooldown     = 15 * time.Second
+	rtcpBitrateUpCooldown       = 30 * time.Second
+)
+
 func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
-	current := int(s.videoBitrateScale.Load())
-	if current <= 0 {
-		current = 100
-	}
-	next := nextVideoBitrateScale(current, fractionLost)
-	if next == current {
-		return
-	}
 	if !s.videoFrameSent.Load() {
 		return
 	}
@@ -56,14 +55,48 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		return
 	}
 	loss := int(fractionLost) * 100 / 256
+
+	s.bitrateMu.Lock()
+	defer s.bitrateMu.Unlock()
+
+	current := int(s.videoBitrateScale.Load())
+	if current <= 0 {
+		current = 100
+	}
+	next := nextVideoBitrateScale(current, fractionLost)
+	if next == current {
+		s.highLossStreak = 0
+		s.lowLossStreak = 0
+		return
+	}
+
+	var cooldown time.Duration
+	if next < current {
+		s.highLossStreak++
+		s.lowLossStreak = 0
+		if s.highLossStreak < rtcpHighLossReportsRequired {
+			return
+		}
+		cooldown = rtcpBitrateDownCooldown
+	} else {
+		s.lowLossStreak++
+		s.highLossStreak = 0
+		if s.lowLossStreak < rtcpLowLossReportsRequired {
+			return
+		}
+		cooldown = rtcpBitrateUpCooldown
+	}
+
 	now := time.Now().UnixNano()
 	last := s.lastBitrateChange.Load()
-	if last != 0 && now-last < int64(10*time.Second) {
+	if last != 0 && now-last < int64(cooldown) {
 		return
 	}
 	if !s.lastBitrateChange.CompareAndSwap(last, now) {
 		return
 	}
+	s.highLossStreak = 0
+	s.lowLossStreak = 0
 	if s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
 		if s.agent != nil {
 			s.agent.log.Info("adaptive video bitrate", "fraction_lost", fractionLost, "loss_percent", loss, "scale", next)
@@ -78,9 +111,9 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	}
 	loss := int(fractionLost) * 100 / 256
 	switch {
-	case loss >= 8:
+	case loss >= 10:
 		return max(40, current-20)
-	case loss <= 2:
+	case loss <= 1:
 		return min(100, current+20)
 	default:
 		return current

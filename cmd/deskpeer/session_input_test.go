@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,5 +177,88 @@ func TestSessionInputChannelOpenChecksReadyState(t *testing.T) {
 	cs.closed.Store(true)
 	if cs.inputChannelOpen() {
 		t.Fatal("inputChannelOpen() = true after session closed")
+	}
+}
+
+func TestRemoteWarningPersistsAndShowsLocalCursor(t *testing.T) {
+	origLocale, origChosen, origSet := appLocale, appChosenLocale, appSetLocale
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appChosenLocale = origChosen
+		appSetLocale = origSet
+	})
+	appLocale = func() string { return "en" }
+	appChosenLocale = func() string { return "en" }
+	appSetLocale = func(string) {}
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	dc, err := pc.CreateDataChannel(protocol.DataChannelInput, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+
+	cs := &controllerSession{
+		bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
+		monitors: []protocol.MonitorInfo{
+			{ID: 0, Name: "Display 1", Width: 1920, Height: 1080, RefreshRate: 60, Primary: true},
+		},
+		selectedMonitor:   0,
+		videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP8},
+		permissions:       protocol.AllPermissions(),
+		channels:          session.Channels{Input: dc},
+		inputReady:        true,
+	}
+	cs.firstFrameReady.Store(true)
+	cs.applyMonitorDefaults(cs.monitors[0])
+	a := &app{session: cs}
+	cs.app = a
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		a.sessionView(c)
+	}, 1280, 800)
+
+	if !cs.shouldHideLocalCursor() {
+		t.Fatal("expected local cursor hidden before UIPI warning")
+	}
+
+	raw, err := json.Marshal(protocol.ControlMessage{
+		Type:    protocol.ControlError,
+		Code:    protocol.ErrorCodeInputPrivilege,
+		Message: "SendInput blocked by UIPI",
+	})
+	if err != nil {
+		t.Fatalf("marshal control error: %v", err)
+	}
+	cs.handleControl(raw)
+
+	code, warning := cs.activeRemoteWarning()
+	if code != protocol.ErrorCodeInputPrivilege || !strings.Contains(warning, "UIPI") {
+		t.Fatalf("activeRemoteWarning = (%q, %q), want UIPI warning", code, warning)
+	}
+	if cs.shouldHideLocalCursor() {
+		t.Fatal("shouldHideLocalCursor() = true during active UIPI warning, want false")
+	}
+
+	// Simulate subsequent 1s video status FPS overwrite; persistent warning must remain visible.
+	cs.status = "VP8 stream: 60 fps · 1920x1080"
+	tt.Frame()
+	tt.Move(640, 450)
+	if got := tt.Cursor(); got == ui.CursorNone {
+		t.Fatalf("cursor = %v while UIPI warning active, want visible cursor", got)
+	}
+	if _, persisted := cs.activeRemoteWarning(); persisted == "" {
+		t.Fatal("remote warning vanished after status FPS update")
+	}
+
+	cs.dismissRemoteWarning()
+	if c, w := cs.activeRemoteWarning(); c != "" || w != "" {
+		t.Fatalf("after dismiss activeRemoteWarning = (%q, %q), want empty", c, w)
+	}
+	if !cs.shouldHideLocalCursor() {
+		t.Fatal("expected local cursor hidden again after dismissing warning")
 	}
 }

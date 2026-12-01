@@ -16,6 +16,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	args := videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
+		"-thread_queue_size 64",
 		"libvpx-vp9",
 		"-deadline realtime",
 		"-cpu-used 8",
@@ -27,7 +28,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-framerate 60",
 		"-b:v 9000000",
 		"-threads",
-		"-max-intra-rate 300",
+		"-max-intra-rate 200",
+		"-g 60",
 		"scale=1920:1080:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p",
 		"-r 60",
 		"-f ivf",

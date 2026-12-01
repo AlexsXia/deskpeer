@@ -221,7 +221,8 @@
     <string name="session_error_screen_permission">Screen Recording access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Screen Recording, allow DeskPeer (or DeskPeer Agent if macOS lists it). Then click Check again in DeskPeer and reconnect.</string>
     <string name="session_error_accessibility_permission">Accessibility access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Accessibility, allow DeskPeer (or DeskPeer Agent if macOS lists it). Then click Check again in DeskPeer and reconnect.</string>
     <string name="session_error_screen_capture_failed">The Mac could not capture its screen. Check Screen Recording access for DeskPeer and try again.</string>
-    <string name="session_error_input_failed">The Mac could not inject remote input. Check Accessibility access for DeskPeer (or DeskPeer Agent if macOS lists it) and try again.</string>
+    <string name="session_error_input_failed">The remote computer could not inject input. Check input or Accessibility permissions for DeskPeer (or elevate DeskPeer as administrator on Windows) and try again.</string>
+    <string name="session_error_input_privilege">Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.</string>
     <string name="session_error_audio_capture_failed">Audio capture failed on the target computer.</string>
     <string name="session_error_file_transfer_failed">File transfer failed on the target computer.</string>
     <string name="direct_option_title">Direct control</string>

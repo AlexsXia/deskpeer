@@ -12,13 +12,16 @@ func TestNextVideoBitrateScale(t *testing.T) {
 		want     int
 	}{
 		{100, 0, 100},
-		{100, 21, 80},
-		{80, 21, 60},
-		{40, 21, 40},
+		{100, 26, 80},
+		{80, 26, 60},
+		{40, 26, 40},
+		{100, 25, 100},
+		{80, 10, 80},
+		{80, 6, 80},
+		{80, 3, 100},
 		{40, 0, 60},
 		{98, 0, 100},
-		{0, 21, 80},
-		{100, 10, 100},
+		{0, 26, 80},
 	}
 	for _, tc := range cases {
 		if got := nextVideoBitrateScale(tc.current, tc.fraction); got != tc.want {
@@ -27,7 +30,7 @@ func TestNextVideoBitrateScale(t *testing.T) {
 	}
 }
 
-func TestBitrateAdaptationWaitsForFirstFrame(t *testing.T) {
+func TestBitrateAdaptationWaitsForFirstFrameAndSustainedLoss(t *testing.T) {
 	session := &liveSession{videoChanged: make(chan struct{}, 1)}
 	session.videoBitrateScale.Store(100)
 
@@ -38,14 +41,72 @@ func TestBitrateAdaptationWaitsForFirstFrame(t *testing.T) {
 
 	session.videoFrameSent.Store(true)
 	session.videoFrameAt.Store(time.Now().Add(-6 * time.Second).UnixNano())
+
+	// Single and double spikes must not trigger an FFmpeg restart.
+	session.adjustVideoBitrate(200)
+	session.adjustVideoBitrate(200)
+	if got := int(session.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("bitrate scale changed before 3 sustained loss reports: %d", got)
+	}
+	select {
+	case <-session.videoChanged:
+		t.Fatal("transient loss spike triggered encoder reconfigure")
+	default:
+	}
+
+	// Third consecutive high-loss report reduces scale to 80 and reconfigures.
 	session.adjustVideoBitrate(200)
 	if got := int(session.videoBitrateScale.Load()); got != 80 {
-		t.Fatalf("bitrate scale after loss = %d, want 80", got)
+		t.Fatalf("bitrate scale after sustained loss = %d, want 80", got)
 	}
 	select {
 	case <-session.videoChanged:
 	default:
 		t.Fatal("bitrate adaptation did not request encoder reconfigure")
+	}
+}
+
+func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
+	session := &liveSession{videoChanged: make(chan struct{}, 1)}
+	session.videoBitrateScale.Store(100)
+	session.videoFrameSent.Store(true)
+	session.videoFrameAt.Store(time.Now().Add(-60 * time.Second).UnixNano())
+
+	// Deadband report resets high-loss streak.
+	session.adjustVideoBitrate(200)
+	session.adjustVideoBitrate(10)
+	session.adjustVideoBitrate(200)
+	session.adjustVideoBitrate(200)
+	if got := int(session.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("deadband failed to reset streak: scale=%d", got)
+	}
+
+	// 3rd consecutive report drops scale to 80.
+	session.adjustVideoBitrate(200)
+	if got := int(session.videoBitrateScale.Load()); got != 80 {
+		t.Fatalf("scale = %d, want 80", got)
+	}
+	<-session.videoChanged
+
+	// Immediate further loss reports are suppressed during the 15s downscale cooldown.
+	for i := 0; i < 4; i++ {
+		session.adjustVideoBitrate(200)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 80 {
+		t.Fatalf("downscale bypassed cooldown: scale=%d", got)
+	}
+
+	// After the 30s upscale cooldown, recovery requires 6 low-loss reports.
+	session.lastBitrateChange.Store(time.Now().Add(-31 * time.Second).UnixNano())
+	for i := 0; i < 5; i++ {
+		session.adjustVideoBitrate(0)
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 80 {
+		t.Fatalf("upscale happened before 6 low-loss reports: scale=%d", got)
+	}
+	session.adjustVideoBitrate(0)
+	if got := int(session.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("scale after 6 low-loss reports = %d, want 100", got)
 	}
 }
 

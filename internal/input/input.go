@@ -2,6 +2,7 @@ package input
 
 import (
 	"errors"
+	"math"
 	"unicode/utf8"
 )
 
@@ -51,7 +52,36 @@ type Injector interface {
 	Inject(event Event) error
 }
 
-var ErrUnsupported = errors.New("input injection is unsupported on this platform")
+var (
+	ErrUnsupported      = errors.New("input injection is unsupported on this platform")
+	ErrPrivilegeBlocked = errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+)
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) || v <= 0 {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	return v
+}
+
+func pointInRect(x, y, left, top, right, bottom int32) bool {
+	return right > left && bottom > top && x >= left && x < right && y >= top && y < bottom
+}
+
+func virtualPoint(nx, ny float64, vx, vy, vw, vh int32) (int32, int32) {
+	if vw <= 1 {
+		vw = 1
+	}
+	if vh <= 1 {
+		vh = 1
+	}
+	x := vx + int32(math.Round(clamp01(nx)*float64(vw-1)))
+	y := vy + int32(math.Round(clamp01(ny)*float64(vh-1)))
+	return x, y
+}
 
 func New() Injector {
 	return newPlatformInjector()

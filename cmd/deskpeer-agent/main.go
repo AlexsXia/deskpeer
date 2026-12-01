@@ -221,6 +221,9 @@ type liveSession struct {
 	videoChanged        chan struct{}
 	videoBitrateScale   atomic.Uint32
 	lastBitrateChange   atomic.Int64
+	bitrateMu           sync.Mutex
+	highLossStreak      int
+	lowLossStreak       int
 	lastKeyframeRequest atomic.Int64
 	videoRTP            atomic.Bool
 	videoFrameSent      atomic.Bool
@@ -1841,11 +1844,14 @@ func (s *liveSession) reportInputError(err error) {
 	s.lastInputError.Store(now)
 	code := protocol.ErrorCodeInput
 	message := "Input injection failed: " + err.Error()
-	if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
+	if errors.Is(err, input.ErrPrivilegeBlocked) {
+		code = protocol.ErrorCodeInputPrivilege
+		message = "Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window."
+	} else if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
 		code = protocol.ErrorCodeAccessibilityPermission
 		message = "Accessibility access for DeskPeer is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
 	}
-	s.agent.log.Warn("input rejected", "err", err)
+	s.agent.log.Warn("input rejected", "code", code, "err", err)
 	s.sendControlError(code, message)
 }
 

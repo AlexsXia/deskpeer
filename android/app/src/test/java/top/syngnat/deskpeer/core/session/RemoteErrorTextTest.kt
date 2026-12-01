@@ -16,6 +16,10 @@ class RemoteErrorTextTest {
             R.string.session_error_accessibility_permission,
             remoteErrorStringRes("accessibility_permission_required"),
         )
+        assertEquals(
+            R.string.session_error_input_privilege,
+            remoteErrorStringRes("input_privilege_required"),
+        )
     }
 
     @Test

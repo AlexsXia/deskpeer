@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os/exec"
 	"strings"
 	"time"
@@ -220,7 +221,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}
 	armTimer := func() {
 		if timer == nil {
-			timer = time.NewTimer(75 * time.Millisecond)
+			timer = time.NewTimer(35 * time.Millisecond)
 			timerC = timer.C
 		}
 	}
@@ -612,10 +613,11 @@ func (cs *controllerSession) videoDisplayLoop() {
 					cs.updateSessionUI(func() {})
 					log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
 				})
-				if time.Since(lastReport) >= time.Second {
-					fps := decodedFrames
+				if elapsed := time.Since(lastReport); elapsed >= time.Second {
+					fps := computeStreamFPS(decodedFrames, elapsed)
 					decodedFrames = 0
 					lastReport = time.Now()
+					cs.expireRemoteWarningIfNeeded()
 					width, height := frame.image.Width, frame.image.Height
 					cs.mu.Lock()
 					codec := cs.activeVideoCodec
@@ -631,6 +633,13 @@ func (cs *controllerSession) videoDisplayLoop() {
 			}
 		}
 	}
+}
+
+func computeStreamFPS(frames int, elapsed time.Duration) int {
+	if frames <= 0 || elapsed <= 0 {
+		return 0
+	}
+	return int(math.Round(float64(frames) / elapsed.Seconds()))
 }
 
 func (cs *controllerSession) setVideoStatus(message string) {

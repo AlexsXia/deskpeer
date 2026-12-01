@@ -15,6 +15,7 @@ func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
+		"-thread_queue_size", "64",
 		"-f", "avfoundation",
 		"-pixel_format", "nv12",
 		"-framerate", strconv.Itoa(fps),
