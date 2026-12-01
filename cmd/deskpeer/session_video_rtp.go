@@ -114,13 +114,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
-	args := []string{
-		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
-		"-probesize", "32768", "-analyzeduration", "0", "-flags", "low_delay",
-		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
-		"-f", "ivf", "-i", "pipe:0",
-		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
-	}
+	args := videoDecoderArgs()
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -307,6 +301,19 @@ func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height i
 		ivfwriter.WithFrameRate(1, 90000),
 		ivfwriter.WithDirectPTS(),
 	)
+}
+
+func videoDecoderArgs() []string {
+	return []string{
+		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
+		"-probesize", "32768", "-analyzeduration", "0", "-flags", "low_delay",
+		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
+		"-f", "ivf", "-i", "pipe:0",
+		// Keep 1:1 input-to-output frames; otherwise a 90 kHz IVF timebase with a
+		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
+		"-fps_mode", "passthrough",
+		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
+	}
 }
 
 func isKeyframeFrame(codec protocol.VideoCodec, packets []*rtp.Packet) bool {

@@ -1,10 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
+	"io"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
 
+	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/videostream"
 )
@@ -64,5 +71,151 @@ func TestVideoIVFWriterPreservesRTPPTS(t *testing.T) {
 	}
 	if len(pts) != 2 || pts[0] != 0 || pts[1] != 3000 {
 		t.Fatalf("IVF PTS = %v, want [0 3000]", pts)
+	}
+}
+
+func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
+	joined := strings.Join(videoDecoderArgs(), " ")
+	for _, want := range []string{"-probesize 32768", "-analyzeduration 0", "-fps_mode passthrough"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("videoDecoderArgs() = %s, missing %q", joined, want)
+		}
+	}
+	for _, unwanted := range []string{"-fflags", "nobuffer", "-vsync"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("videoDecoderArgs() = %s, unexpectedly contains %q", joined, unwanted)
+		}
+	}
+}
+
+func TestVideoDecoderDoesNotDuplicateFramesWith90kIVFTimebase(t *testing.T) {
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		t.Skipf("ffmpeg not available: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	encCmd := exec.CommandContext(ctx, ffmpeg,
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
+		"-frames:v", "5", "-c:v", "libvpx", "-b:v", "8000000", "-f", "ivf", "pipe:1",
+	)
+	encoded, err := encCmd.Output()
+	if err != nil {
+		t.Fatalf("encode 1080p IVF: %v", err)
+	}
+
+	var frames [][]byte
+	for offset := 32; offset+12 <= len(encoded); {
+		size := int(binary.LittleEndian.Uint32(encoded[offset : offset+4]))
+		offset += 12
+		if offset+size > len(encoded) {
+			t.Fatalf("truncated encoded IVF frame")
+		}
+		frames = append(frames, encoded[offset:offset+size])
+		offset += size
+	}
+	if len(frames) != 5 {
+		t.Fatalf("encoded frame count = %d, want 5", len(frames))
+	}
+
+	header := make([]byte, 32)
+	copy(header[0:4], "DKIF")
+	binary.LittleEndian.PutUint16(header[6:8], 32)
+	copy(header[8:12], "VP80")
+	binary.LittleEndian.PutUint16(header[12:14], 1920)
+	binary.LittleEndian.PutUint16(header[14:16], 1080)
+	binary.LittleEndian.PutUint32(header[16:20], 90000)
+	binary.LittleEndian.PutUint32(header[20:24], 1)
+	binary.LittleEndian.PutUint32(header[24:28], 900)
+
+	decCmd := exec.CommandContext(ctx, ffmpeg, videoDecoderArgs()...)
+	stdin, err := decCmd.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	stdout, err := decCmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	var stderr bytes.Buffer
+	decCmd.Stderr = &stderr
+	if err := decCmd.Start(); err != nil {
+		t.Fatalf("start ffmpeg decoder: %v", err)
+	}
+
+	ptsValues := []uint64{1000000, 1003000, 1183000, 1186000, 1189000}
+	writeErrCh := make(chan error, 1)
+	go func() {
+		defer stdin.Close()
+		if _, err := stdin.Write(header); err != nil {
+			writeErrCh <- err
+			return
+		}
+		var frameHdr [12]byte
+		for i, frame := range frames {
+			binary.LittleEndian.PutUint32(frameHdr[0:4], uint32(len(frame)))
+			binary.LittleEndian.PutUint64(frameHdr[4:12], ptsValues[i])
+			if _, err := stdin.Write(frameHdr[:]); err != nil {
+				writeErrCh <- err
+				return
+			}
+			if _, err := stdin.Write(frame); err != nil {
+				writeErrCh <- err
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		writeErrCh <- nil
+	}()
+
+	reader := bufio.NewReaderSize(stdout, 1<<20)
+	y4mHeader, err := reader.ReadString('\n')
+	if err != nil {
+		_ = decCmd.Process.Kill()
+		t.Fatalf("read Y4M header: %v (stderr=%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	width, height, err := parseY4MHeader(y4mHeader)
+	if err != nil {
+		_ = decCmd.Process.Kill()
+		t.Fatalf("parseY4MHeader: %v", err)
+	}
+	frameSize := width*height + 2*((width+1)/2)*((height+1)/2)
+	buf := make([]byte, frameSize)
+	decoded := 0
+	for {
+		line, err := reader.ReadString('\n')
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			_ = decCmd.Process.Kill()
+			t.Fatalf("read Y4M frame header: %v", err)
+		}
+		if strings.TrimSpace(line) != "FRAME" {
+			_ = decCmd.Process.Kill()
+			t.Fatalf("unexpected Y4M marker %q", line)
+		}
+		if _, err := io.ReadFull(reader, buf); err != nil {
+			_ = decCmd.Process.Kill()
+			t.Fatalf("read Y4M frame payload: %v", err)
+		}
+		decoded++
+		if decoded >= 20 {
+			_ = decCmd.Process.Kill()
+			t.Fatalf("FFmpeg duplicated frames under 90kHz IVF timebase: decoded >= %d frames, want 5", decoded)
+		}
+	}
+
+	if err := <-writeErrCh; err != nil {
+		t.Fatalf("stdin write failed: %v", err)
+	}
+	if err := decCmd.Wait(); err != nil {
+		t.Fatalf("ffmpeg Wait: %v (stderr=%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	if decoded != 5 {
+		t.Fatalf("decoded frame count = %d, want 5 (stderr=%s)", decoded, strings.TrimSpace(stderr.String()))
 	}
 }
