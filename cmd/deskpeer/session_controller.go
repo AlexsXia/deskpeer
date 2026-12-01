@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"log"
 	"os"
 	"path/filepath"
@@ -32,24 +30,20 @@ import (
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
-type pendingScreenFrame struct {
-	sequence uint32
-	jpeg     []byte
-}
-
 type controllerSession struct {
-	app      *app
-	id       string
-	localID  string
-	targetID string
-	peer     *session.Peer
-	channels session.Channels
-	ws       *client.SignalConn
-	bitmap   *ui.Bitmap
-	screen   ui.Handle
-	status   string
-	mu       sync.Mutex
-	closed   bool
+	app       *app
+	id        string
+	localID   string
+	targetID  string
+	peer      *session.Peer
+	channels  session.Channels
+	ws        *client.SignalConn
+	bitmap    *ui.Bitmap
+	screen    ui.Handle
+	status    string
+	startedAt time.Time
+	mu        sync.Mutex
+	closed    bool
 
 	monitors               []protocol.MonitorInfo
 	selectedMonitor        int
@@ -64,10 +58,6 @@ type controllerSession struct {
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackRemote
 	videoReceivers         map[protocol.VideoCodec]*webrtc.RTPReceiver
 	inputReady             bool
-	lastSequence           uint32
-	screenMu               sync.Mutex
-	screenPending          *pendingScreenFrame
-	screenReady            chan struct{}
 	remoteVideoTrack       *webrtc.TrackRemote
 	videoReceiver          *webrtc.RTPReceiver
 	lastPLI                atomic.Int64
@@ -92,6 +82,7 @@ type controllerSession struct {
 	pendingLocalICE        []webrtc.ICECandidateInit
 	localICEReady          bool
 	mediaConnected         atomic.Bool
+	firstFrameOnce         sync.Once
 	negotiationTimer       *time.Timer
 	textKeys               map[uint32]bool
 	heldKeys               map[uint32]bool
@@ -157,6 +148,8 @@ func (a *app) startSession() {
 	forceRelay := envFlag("DESKPEER_FORCE_TURN")
 	previewOwner := a.user.Email
 	go func() {
+		started := time.Now()
+		sessionID := protocol.NewID()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 
@@ -170,6 +163,7 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
+		log.Printf("session %s local device ready after %s", sessionID, time.Since(started))
 		sessionClient := a.sessionClient()
 		creds, err := sessionClient.ICE(ctx)
 		if err != nil && !a.guestMode && sessionInvalid(err) {
@@ -184,11 +178,13 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
+		log.Printf("session %s ICE credentials ready after %s", sessionID, time.Since(started))
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
 			a.failSession(err)
 			return
 		}
+		log.Printf("session %s signaling connected after %s", sessionID, time.Since(started))
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", localID, "", protocol.ClientHelloPayload{
 			Platform: runtime.GOOS, DeviceName: "DeskPeer Controller", Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
 		})
@@ -217,9 +213,9 @@ func (a *app) startSession() {
 			return
 		}
 		cs := &controllerSession{
-			app: a, id: protocol.NewID(), localID: localID, targetID: device.ID,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), screenReady: make(chan struct{}, 1), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(true)
@@ -239,6 +235,7 @@ func (a *app) startSession() {
 			case webrtc.PeerConnectionStateConnected:
 				cs.mediaConnected.Store(true)
 				cs.stopNegotiationTimeout()
+				log.Printf("session %s media connected after %s", cs.id, time.Since(cs.startedAt))
 				cs.app.update(func() {
 					if cs.app.session == cs && !strings.Contains(cs.status, "fps") {
 						cs.status = "Connected; waiting for screen…"
@@ -281,6 +278,7 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
+		log.Printf("session %s request sent after %s", sessionID, time.Since(started))
 
 		a.update(func() {
 			a.unattendedPassword = ""
@@ -306,15 +304,11 @@ func (a *app) startSession() {
 			})
 		})
 		go cs.videoDisplayLoop()
-		go cs.screenLoop()
 		go cs.receiveLoop()
 	}()
 }
 
 func (cs *controllerSession) bindChannels() {
-	cs.channels.Screen.OnMessage(func(msg webrtc.DataChannelMessage) {
-		cs.handleScreen(msg.Data)
-	})
 	cs.channels.Control.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleControl(msg.Data)
 	})
@@ -708,70 +702,6 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	copy(out[:], hash.Sum(nil))
 	return out
 }
-func (cs *controllerSession) handleScreen(data []byte) {
-	header, payload, err := session.DecodeScreenFrame(data)
-	if err != nil {
-		return
-	}
-	cs.screenMu.Lock()
-	if header.Sequence <= cs.lastSequence {
-		cs.screenMu.Unlock()
-		return
-	}
-	cs.lastSequence = header.Sequence
-	// Pion reuses receive buffers after this callback. Keep only the latest
-	// encoded frame and decode it off the DataChannel callback goroutine.
-	cs.screenPending = &pendingScreenFrame{sequence: header.Sequence, jpeg: append([]byte(nil), payload...)}
-	cs.screenMu.Unlock()
-	select {
-	case cs.screenReady <- struct{}{}:
-	default:
-	}
-}
-
-func (cs *controllerSession) screenLoop() {
-	lastReport := time.Now()
-	decodedFrames := 0
-	for {
-		select {
-		case <-cs.done:
-			return
-		case <-cs.screenReady:
-		}
-		for {
-			cs.screenMu.Lock()
-			frame := cs.screenPending
-			cs.screenPending = nil
-			cs.screenMu.Unlock()
-			if frame == nil {
-				break
-			}
-			img, err := jpeg.Decode(bytes.NewReader(frame.jpeg))
-			if err != nil {
-				continue
-			}
-			if cs.bitmap != nil && cs.app.sessionWin != nil {
-				cs.app.sessionWin.Update(func() {
-					cs.bitmap.Update(img)
-				})
-			}
-			cs.captureImagePreview(img)
-			decodedFrames++
-			if time.Since(lastReport) >= time.Second {
-				fps := decodedFrames
-				decodedFrames = 0
-				lastReport = time.Now()
-				bounds := img.Bounds()
-				width, height := bounds.Dx(), bounds.Dy()
-				cs.app.update(func() {
-					if cs.app.session == cs {
-						cs.status = fmt.Sprintf(tr("JPEG fallback: %d fps · %dx%d"), fps, width, height)
-					}
-				})
-			}
-		}
-	}
-}
 func (cs *controllerSession) handleControl(data []byte) {
 	message, err := session.DecodeControl(data)
 	if err != nil {
@@ -824,7 +754,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		newWidth, newHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		activeCodec := cs.activeVideoCodec
 		cs.mu.Unlock()
-		if activeCodec != protocol.VideoCodecJPEG && activeCodec != protocol.VideoCodecAuto {
+		if activeCodec != protocol.VideoCodecAuto {
 			cs.videoFallbackPending.Store(false)
 			if oldTransport != message.Transport || oldCodec != activeCodec {
 				cs.stopVideoDecoder()
@@ -841,20 +771,23 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.videoFallbackPending.Store(false)
 			cs.videoDecoderFailures.Store(0)
 			cs.stopVideoDecoder()
+			cs.setVideoStatus(tr("Remote RTP video is unavailable."))
 		}
 		if message.Video != nil {
 			cs.app.update(func() {
-				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != protocol.VideoCodecJPEG && oldCodec != activeCodec {
+				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != activeCodec {
 					cs.adoptActiveVideoCodec(activeCodec)
 				}
-				if activeCodec == protocol.VideoCodecJPEG {
-					cs.status = fmt.Sprintf(tr("JPEG fallback: %d fps · %dx%d"), message.Video.FPS, message.Video.Width, message.Video.Height)
-				} else {
+				if activeCodec != protocol.VideoCodecAuto {
 					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
 				}
 			})
 		}
 	case protocol.ControlError:
+		if message.Code == protocol.ErrorCodeVideo || message.Code == protocol.ErrorCodeScreenCapture || message.Code == protocol.ErrorCodeScreenPermission {
+			cs.videoFallbackPending.Store(true)
+			cs.stopVideoDecoder()
+		}
 		cs.app.update(func() {
 			cs.status = tr("Remote error: ") + message.Message
 		})
@@ -889,6 +822,9 @@ func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
 			return "", err
 		}
 		a.identity = id
+	}
+	if a.identity.DeviceID != "" {
+		return a.identity.DeviceID, nil
 	}
 	publicKey, err := a.identity.PublicBundle()
 	if err != nil {
@@ -996,7 +932,7 @@ func (a *app) sessionView(c *ui.Context) {
 					}
 				})
 				cs.mu.Lock()
-				showCodec := len(cs.videoCodecChoices) > 1 && cs.activeVideoCodec != protocol.VideoCodecJPEG
+				showCodec := len(cs.videoCodecChoices) > 1
 				cs.mu.Unlock()
 				if showCodec {
 					ui.Row(c).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
@@ -1009,7 +945,7 @@ func (a *app) sessionView(c *ui.Context) {
 							}
 							labels[index] = strings.ToUpper(string(codec))
 						}
-						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP9, then VP8, then JPEG. AV1 is experimental and never an automatic fallback."))
+						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP9, then VP8. AV1 is experimental and never an automatic fallback."))
 						if codec.Changed() {
 							cs.preferredVideoCodec = cs.currentVideoCodecPreference()
 							cs.status = tr("Codec: ") + labels[cs.videoCodecIndex]
@@ -1087,7 +1023,7 @@ func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
 }
 
 func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
-	if codec == protocol.VideoCodecJPEG || codec == protocol.VideoCodecAuto {
+	if codec == protocol.VideoCodecAuto {
 		cs.preferredVideoCodec = protocol.VideoCodecAuto
 		cs.videoCodecIndex = 0
 		return
@@ -1417,6 +1353,7 @@ func (cs *controllerSession) receiveLoop() {
 		case protocol.TypeSessionAccept:
 			var payload protocol.SessionAcceptPayload
 			_ = env.DecodePayload(&payload)
+			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
 			cs.beginOffer(payload.VideoCodecs)
 			cs.app.update(func() {
@@ -1499,7 +1436,8 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 		negotiated = added
 	}
 	if len(negotiated) == 0 {
-		cs.app.update(func() { cs.status = tr("No common RTP video codec; using JPEG fallback") })
+		cs.failActiveSession(tr("No common RTP video codec. Update DeskPeer on both devices."), "Session failed")
+		return
 	} else {
 		cs.app.update(func() {
 			cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
@@ -1517,6 +1455,7 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 		cs.failActiveSession(tr("Could not send the video offer: ")+err.Error(), "Session failed")
 		return
 	}
+	log.Printf("session %s offer sent after %s", cs.id, time.Since(cs.startedAt))
 	cs.markLocalICEReady()
 }
 

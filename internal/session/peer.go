@@ -3,6 +3,10 @@ package session
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 
@@ -34,6 +38,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	}
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
+	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
 	mediaEngine, err := newVideoMediaEngine()
 	if err != nil {
 		return nil, err
@@ -48,6 +53,19 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
 	return &Peer{pc: pc}, nil
+}
+
+func relayAcceptanceMinWait() time.Duration {
+	const defaultWait = time.Second
+	raw := strings.TrimSpace(os.Getenv("DESKPEER_RELAY_ACCEPTANCE_MS"))
+	if raw == "" {
+		return defaultWait
+	}
+	milliseconds, err := strconv.Atoi(raw)
+	if err != nil || milliseconds < 0 || milliseconds > 10_000 {
+		return defaultWait
+	}
+	return time.Duration(milliseconds) * time.Millisecond
 }
 
 func (p *Peer) OnICECandidate(fn func(*webrtc.ICECandidate)) {
