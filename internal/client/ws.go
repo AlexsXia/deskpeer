@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -25,11 +26,24 @@ func (c *Client) DialSignal(ctx context.Context) (*SignalConn, error) {
 	if token == "" {
 		return nil, &HTTPError{Status: http.StatusUnauthorized, Code: "unauthorized", Message: "missing access token"}
 	}
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + token}},
 		Subprotocols: []string{"deskpeer.v1"},
 	})
 	if err != nil {
+		if resp != nil {
+			if resp.Body != nil {
+				defer resp.Body.Close()
+			}
+			if resp.StatusCode >= 400 {
+				return nil, decodeHTTPError(resp)
+			}
+		}
 		return nil, err
 	}
 	return &SignalConn{conn: conn}, nil
@@ -39,6 +53,11 @@ func (s *SignalConn) Send(ctx context.Context, env protocol.Envelope) error {
 	data, err := json.Marshal(env)
 	if err != nil {
 		return err
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

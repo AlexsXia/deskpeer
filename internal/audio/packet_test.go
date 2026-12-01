@@ -21,4 +21,7 @@ func TestValidatePCMRejectsMisalignedData(t *testing.T) {
 	if err := ValidatePCM(PCM{SampleRate: 48000, Channels: 2, Data: []byte{1, 2, 3}}); err == nil {
 		t.Fatal("misaligned audio was accepted")
 	}
+	if err := ValidatePCM(PCM{SampleRate: 48000, Channels: 2, Data: make([]byte, MaxPCMBytes+4)}); err == nil {
+		t.Fatal("oversized audio frame was accepted")
+	}
 }

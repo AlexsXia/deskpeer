@@ -67,4 +67,7 @@ func TestParseWaylandMonitorSpec(t *testing.T) {
 	if got := parseWaylandMonitorSpec("bad;0,0,0,10"); len(got) != 0 {
 		t.Fatalf("invalid spec = %#v", got)
 	}
+	if got := parseWaylandMonitorSpec("foo,0,1920,1080;-1280,0,1280,720"); len(got) != 1 || got[0].Bounds != image.Rect(-1280, 0, 0, 720) {
+		t.Fatalf("negative/non-numeric spec = %#v", got)
+	}
 }

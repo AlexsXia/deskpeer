@@ -227,3 +227,98 @@ func TestSignalURL(t *testing.T) {
 		}
 	}
 }
+
+func TestLogoutClearsSignalModesAndTokens(t *testing.T) {
+	var seenAuth, seenRefresh string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenRefresh = body["refresh_token"]
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	c.SetTokens("access-share", "")
+	c.SetShareSignal(true)
+	if err := c.Logout(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if access, refresh := c.Tokens(); access != "" || refresh != "" {
+		t.Fatalf("tokens not cleared: %q %q", access, refresh)
+	}
+	if c.ShareSignal() || c.GuestSignal() {
+		t.Fatalf("signal flags not cleared: share=%v guest=%v", c.ShareSignal(), c.GuestSignal())
+	}
+	if seenAuth != "Bearer access-share" {
+		t.Fatalf("auth = %q, want Bearer access-share", seenAuth)
+	}
+
+	c.SetTokens("access-2", "refresh-2")
+	c.SetGuestSignal(true)
+	_, refresh := c.Tokens()
+	c.SetTokens("", "")
+	if err := c.LogoutWithToken(context.Background(), refresh); err != nil {
+		t.Fatal(err)
+	}
+	if seenRefresh != "refresh-2" {
+		t.Fatalf("refresh = %q, want refresh-2", seenRefresh)
+	}
+	if c.GuestSignal() || c.ShareSignal() {
+		t.Fatalf("signal flags not cleared after LogoutWithToken")
+	}
+}
+
+func TestLoginClearsShareSignal(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "a1", "refresh_token": "r1",
+			"user": map[string]string{"id": "u1", "email": "u@example.com", "role": "user"},
+		})
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	c.SetShareSignal(true)
+	if _, err := c.Login(context.Background(), "u@example.com", "pw"); err != nil {
+		t.Fatal(err)
+	}
+	if c.ShareSignal() || c.GuestSignal() {
+		t.Fatalf("signal modes not cleared on Login: share=%v guest=%v", c.ShareSignal(), c.GuestSignal())
+	}
+}
+
+func TestCrossOriginRedirectBlocked(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("should not follow cross-origin redirect")
+	}))
+	defer other.Close()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/api/v1/me", http.StatusFound)
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	c.SetTokens("secret-token", "")
+	if _, err := c.Me(context.Background()); err == nil || !strings.Contains(err.Error(), "cross-origin redirect blocked") {
+		t.Fatalf("expected cross-origin redirect blocked, got %v", err)
+	}
+}
+
+func TestDialSignalReturnsHTTPErrorOnUnauthorized(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"expired"}}`))
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	c.SetTokens("bad-token", "")
+	_, err := c.DialSignal(context.Background())
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnauthorized || httpErr.Code != "unauthorized" {
+		t.Fatalf("err = %#v, want 401 HTTPError", err)
+	}
+}

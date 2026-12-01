@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -48,6 +49,8 @@ func (windowsBackend) ChangeCount() (uint64, bool) {
 }
 
 func (windowsBackend) Read() (Kind, []byte, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	clipboardMu.Lock()
 	defer clipboardMu.Unlock()
 	if err := openClipboard(); err != nil {
@@ -68,7 +71,7 @@ func (windowsBackend) Read() (Kind, []byte, error) {
 	pngFormat := registerFormat("PNG")
 	if pngFormat != 0 && win.IsClipboardFormatAvailable(pngFormat) {
 		if data, err := readClipboardBytes(pngFormat); err == nil && len(data) > 0 {
-			return KindPNG, data, nil
+			return KindPNG, trimPNGIEND(data), nil
 		}
 	}
 	if win.IsClipboardFormatAvailable(cfUnicodeText) {
@@ -87,10 +90,7 @@ func (windowsBackend) Read() (Kind, []byte, error) {
 			return 0, nil, errors.New("clipboard text has invalid size")
 		}
 		units := unsafe.Slice((*uint16)(ptr), size/2)
-		if n := len(units); n > 0 && units[n-1] == 0 {
-			units = units[:n-1]
-		}
-		text := string(utf16.Decode(units))
+		text := syscall.UTF16ToString(units)
 		if len(text) > MaxBytes {
 			return 0, nil, errors.New("clipboard text exceeds 8 MiB")
 		}
@@ -116,6 +116,8 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 			}
 		}
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	clipboardMu.Lock()
 	defer clipboardMu.Unlock()
 	if err := openClipboard(); err != nil {
@@ -139,7 +141,7 @@ func (windowsBackend) Write(kind Kind, data []byte) error {
 
 func writeClipboardText(data []byte) error {
 	buffer := append(utf16.Encode([]rune(string(data))), 0)
-	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(buffer))*2)
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE|win.GMEM_ZEROINIT, uintptr(len(buffer))*2)
 	if handle == 0 {
 		return errors.New("could not allocate clipboard text")
 	}
@@ -162,7 +164,7 @@ func writeClipboardPNG(data []byte) error {
 	if format == 0 {
 		return errors.New("could not register PNG clipboard format")
 	}
-	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(data)))
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE|win.GMEM_ZEROINIT, uintptr(len(data)))
 	if handle == 0 {
 		return errors.New("could not allocate clipboard image")
 	}
@@ -182,7 +184,7 @@ func writeClipboardPNG(data []byte) error {
 
 func writeClipboardFiles(paths []string) error {
 	buffer := encodeDropFiles(paths)
-	handle := win.GlobalAlloc(win.GMEM_MOVEABLE, uintptr(len(buffer)))
+	handle := win.GlobalAlloc(win.GMEM_MOVEABLE|win.GMEM_ZEROINIT, uintptr(len(buffer)))
 	if handle == 0 {
 		return errors.New("could not allocate clipboard files")
 	}

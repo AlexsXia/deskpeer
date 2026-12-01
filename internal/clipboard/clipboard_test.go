@@ -1,6 +1,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,17 @@ func TestValidate(t *testing.T) {
 	}
 	if err := Validate(KindPNG, make([]byte, MaxBytes+1)); err == nil {
 		t.Fatal("oversized clipboard accepted")
+	}
+	if err := ValidateWire(KindText, []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateWire(KindPNG, []byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	if filePayload, err := EncodeFiles([]string{filepath.Join(t.TempDir(), "secret.txt")}); err != nil {
+		t.Fatal(err)
+	} else if err := ValidateWire(KindFiles, filePayload); err == nil {
+		t.Fatal("ValidateWire accepted KindFiles on remote clipboard channel")
 	}
 }
 
@@ -88,5 +100,22 @@ func TestClipboardChangeCounter(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" && (!valid1 || seq1 != seq2) {
 		t.Fatalf("darwin ChangeCount = (%d, %t) then (%d, %t), want stable valid count", seq1, valid1, seq2, valid2)
+	}
+}
+
+func TestTrimPNGIEND(t *testing.T) {
+	png := append([]byte(nil), pngHeader...)
+	// Minimal IHDR chunk (length 13) + IEND chunk (length 0)
+	png = append(png, 0, 0, 0, 13, 'I', 'H', 'D', 'R')
+	png = append(png, make([]byte, 13+4)...)
+	png = append(png, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82)
+
+	padded := append(append([]byte(nil), png...), 0xde, 0xad, 0xbe, 0xef, 0x00)
+	if got := trimPNGIEND(padded); !bytes.Equal(got, png) {
+		t.Fatalf("trimPNGIEND length = %d, want %d", len(got), len(png))
+	}
+	nonPNG := []byte("not-a-png-payload")
+	if got := trimPNGIEND(nonPNG); !bytes.Equal(got, nonPNG) {
+		t.Fatalf("trimPNGIEND modified non-PNG data")
 	}
 }

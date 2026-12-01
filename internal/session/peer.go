@@ -153,13 +153,13 @@ func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
 }
 
 func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {
-	transceiver, err := p.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
-	if err != nil {
-		return fmt.Errorf("add video receiver: %w", err)
-	}
 	parameters, err := VideoCodecParameters(codec)
 	if err != nil {
 		return err
+	}
+	transceiver, err := p.pc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+	if err != nil {
+		return fmt.Errorf("add video receiver: %w", err)
 	}
 	if err := transceiver.SetCodecPreferences(parameters); err != nil {
 		_ = transceiver.Stop()

@@ -49,17 +49,27 @@ func (b *backend) Monitors() []Monitor {
 	if count <= 0 {
 		return fallbackWaylandMonitors()
 	}
-	refreshRates := displayRefreshRates(count)
 	monitors := make([]Monitor, 0, count)
+	hasPrimary := false
 	for i := 0; i < count; i++ {
 		bounds := screenshot.GetDisplayBounds(i)
+		primary := bounds.Min == (image.Point{})
+		if primary {
+			hasPrimary = true
+		}
 		monitors = append(monitors, Monitor{
-			ID:          i,
-			Name:        "Display " + itoa(i+1),
-			Bounds:      bounds,
-			RefreshRate: refreshRateAt(refreshRates, i),
-			Primary:     i == 0,
+			ID:      i,
+			Name:    "Display " + itoa(i+1),
+			Bounds:  bounds,
+			Primary: primary,
 		})
+	}
+	if !hasPrimary && len(monitors) > 0 {
+		monitors[0].Primary = true
+	}
+	refreshRates := displayRefreshRatesForMonitors(monitors)
+	for i := range monitors {
+		monitors[i].RefreshRate = refreshRateAt(refreshRates, i)
 	}
 	return monitors
 }
@@ -168,10 +178,12 @@ func parseWaylandMonitorSpec(spec string) []Monitor {
 		values := make([]int, 4)
 		valid := true
 		for index, part := range parts {
-			values[index], _ = strconv.Atoi(strings.TrimSpace(part))
-			if values[index] < 0 {
+			parsed, err := strconv.Atoi(strings.TrimSpace(part))
+			if err != nil {
 				valid = false
+				break
 			}
+			values[index] = parsed
 		}
 		if !valid || values[2] <= 0 || values[3] <= 0 {
 			continue

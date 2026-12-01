@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"syscall"
 	"unicode"
 	"unsafe"
 
@@ -123,14 +124,19 @@ func injectText(text string) error {
 
 const winErrorAccessDenied uint32 = 5
 
+var (
+	user32Input   = syscall.NewLazyDLL("user32.dll")
+	procSendInput = user32Input.NewProc("SendInput")
+)
+
 func sendInput(ptr unsafe.Pointer, size uintptr) error {
-	if sent := win.SendInput(1, ptr, int32(size)); sent == 0 {
-		code := win.GetLastError()
-		if code == winErrorAccessDenied {
-			return errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
-		}
-		if code != 0 {
-			return fmt.Errorf("SendInput failed (win32 error %d)", code)
+	sent, _, callErr := procSendInput.Call(1, uintptr(ptr), size)
+	if sent == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && errno != 0 {
+			if uint32(errno) == winErrorAccessDenied {
+				return errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+			}
+			return fmt.Errorf("SendInput failed (win32 error %d)", errno)
 		}
 		return errors.New("SendInput failed")
 	}

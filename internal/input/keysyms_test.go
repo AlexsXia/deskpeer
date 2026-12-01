@@ -6,6 +6,9 @@ func TestX11KeyMappings(t *testing.T) {
 	if keysym, ok := hidToX11Keysym(0x04); !ok || keysym != 'a' {
 		t.Fatalf("HID A = %#x, %v", keysym, ok)
 	}
+	if keysym, ok := hidToX11Keysym(0x27); !ok || keysym != '0' {
+		t.Fatalf("HID 0 = %#x, %v (want '0')", keysym, ok)
+	}
 	if keysym, ok := hidToX11Keysym(0x28); !ok || keysym != xkReturn {
 		t.Fatalf("HID Enter = %#x, %v", keysym, ok)
 	}

@@ -29,6 +29,7 @@ func TestFindFFmpegFindsBundledRuntime(t *testing.T) {
 	if err := os.Chdir(root); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DESKPEER_DEV_CWD", "1")
 	t.Setenv("DESKPEER_FFMPEG_PATH", "")
 	t.Setenv("PATH", "")
 	got, err := FindFFmpeg()
@@ -70,6 +71,7 @@ func TestFindFFmpegFindsNestedAgentRuntime(t *testing.T) {
 	if err := os.Chdir(root); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DESKPEER_DEV_CWD", "1")
 	t.Setenv("DESKPEER_FFMPEG_PATH", "")
 	t.Setenv("PATH", "")
 	got, err := FindFFmpeg()
@@ -86,5 +88,32 @@ func TestFindFFmpegFindsNestedAgentRuntime(t *testing.T) {
 	}
 	if filepath.Clean(gotResolved) != filepath.Clean(wantResolved) {
 		t.Fatalf("FindFFmpeg() = %s, want %s", got, executable)
+	}
+}
+
+func TestFindFFmpegIgnoresUntrustedCWDWithoutDevFlag(t *testing.T) {
+	root := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	cwdBin := filepath.Join(root, name)
+	if err := os.WriteFile(cwdBin, []byte("planted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DESKPEER_DEV_CWD", "")
+	t.Setenv("DESKPEER_FFMPEG_PATH", "")
+	t.Setenv("PATH", "")
+	got, err := FindFFmpeg()
+	if err == nil && filepath.Clean(got) == filepath.Clean(cwdBin) {
+		t.Fatalf("FindFFmpeg() picked planted CWD binary %s", got)
 	}
 }

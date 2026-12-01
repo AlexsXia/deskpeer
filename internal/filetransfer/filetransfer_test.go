@@ -11,7 +11,7 @@ import (
 )
 
 func TestSafeNameRejectsTraversalAndReservedNames(t *testing.T) {
-	bad := []string{"", ".", "..", "../secret.txt", `..\\secret.txt`, `C:\\Windows\\win.ini`, "CON", "nul.txt", "a/b.txt"}
+	bad := []string{"", ".", "..", "../secret.txt", `..\\secret.txt`, `C:\\Windows\\win.ini`, "CON", "nul.txt", "CON.tar.gz", "CON .txt", "a/b.txt"}
 	for _, name := range bad {
 		if _, err := SafeName(name); err == nil {
 			t.Fatalf("SafeName(%q) was accepted", name)
@@ -176,5 +176,111 @@ func TestReceiverCloseRemovesPartialFiles(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("partial files remain: %d", len(entries))
+	}
+}
+
+func TestReceiverCapsAndCleanupAndUppercaseSHA256(t *testing.T) {
+	dir := t.TempDir()
+	receiver, err := NewReceiver(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("hello-upper")
+	sum := sha256.Sum256(content)
+	upperHex := strings.ToUpper(hex.EncodeToString(sum[:]))
+	id := strings.Repeat("b", 32)
+	mFrame, _ := EncodeManifest(Manifest{ID: id, Name: "upper.txt", Size: int64(len(content)), SHA256: upperHex})
+	if _, err := receiver.Handle(mFrame); err != nil {
+		t.Fatal(err)
+	}
+	cFrame, _ := EncodeChunk(id, 0, content)
+	if _, err := receiver.Handle(cFrame); err != nil {
+		t.Fatal(err)
+	}
+	doneFrame, _ := EncodeComplete(Complete{ID: id})
+	ev, err := receiver.Handle(doneFrame)
+	if err != nil || ev.Type != "complete" {
+		t.Fatalf("uppercase sha256 complete = %#v, err=%v", ev, err)
+	}
+
+	// Out-of-order chunk cleans up incoming file entry and temp file immediately.
+	badID := strings.Repeat("c", 32)
+	mBad, _ := EncodeManifest(Manifest{ID: badID, Name: "badchunk.txt", Size: 10, SHA256: strings.Repeat("0", 64)})
+	if _, err := receiver.Handle(mBad); err != nil {
+		t.Fatal(err)
+	}
+	cBad, _ := EncodeChunk(badID, 5, []byte("xx"))
+	if _, err := receiver.Handle(cBad); err == nil {
+		t.Fatal("expected out-of-order chunk error")
+	}
+	if _, err := receiver.Handle(cBad); err == nil || !strings.Contains(err.Error(), "unknown file id") {
+		t.Fatalf("expected cleaned state after chunk error, got %v", err)
+	}
+
+	// Enforce maxActiveTransfers.
+	for i := 0; i < maxActiveTransfers; i++ {
+		tid := strings.Repeat(string(rune('a'+i%16)), 30) + "00"
+		if i >= 16 {
+			break
+		}
+		tid = hex.EncodeToString([]byte{byte(i), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+		mf, _ := EncodeManifest(Manifest{ID: tid, Name: "m.txt", Size: 10, SHA256: strings.Repeat("0", 64)})
+		if _, err := receiver.Handle(mf); err != nil {
+			t.Fatalf("start transfer %d failed: %v", i, err)
+		}
+	}
+	overID := strings.Repeat("f", 32)
+	mfOver, _ := EncodeManifest(Manifest{ID: overID, Name: "over.txt", Size: 10, SHA256: strings.Repeat("0", 64)})
+	if _, err := receiver.Handle(mfOver); err == nil {
+		t.Fatal("expected concurrent transfer cap error")
+	}
+	_ = receiver.Close()
+}
+
+func TestSendFileCancelOnErrorAndClipboardBatchMismatch(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(source, bytes.Repeat([]byte("a"), ChunkSize+10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var cancelSeen bool
+	sentCount := 0
+	_, err := SendFile(done, source, func(data []byte) error {
+		kind, _, _, _, _, _, _, decErr := Decode(data)
+		if decErr != nil {
+			t.Fatal(decErr)
+		}
+		if kind == "cancel" {
+			cancelSeen = true
+			return nil
+		}
+		sentCount++
+		if sentCount == 2 {
+			close(done)
+		}
+		return nil
+	}, func() uint64 { return 0 }, nil)
+	if err == nil {
+		t.Fatal("expected cancel error")
+	}
+	if !cancelSeen {
+		t.Fatal("expected EncodeCancel frame after SendFile cancellation")
+	}
+
+	var batch ClipboardBatch
+	batchID := strings.Repeat("1", 32)
+	if _, ok := batch.Add(Event{
+		Type:     "complete",
+		Path:     "/tmp/a",
+		Manifest: Manifest{Purpose: PurposeClipboard, BatchID: batchID, BatchIndex: 0, BatchCount: 2},
+	}); ok {
+		t.Fatal("completed prematurely")
+	}
+	if _, ok := batch.Add(Event{
+		Type:     "complete",
+		Path:     "/tmp/b",
+		Manifest: Manifest{Purpose: PurposeClipboard, BatchID: batchID, BatchIndex: 1, BatchCount: 3},
+	}); ok {
+		t.Fatal("accepted inconsistent BatchCount")
 	}
 }

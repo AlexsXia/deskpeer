@@ -1,8 +1,11 @@
 package audio
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -10,6 +13,7 @@ const (
 	packetMagic      = "DPA1"
 	PacketHeaderSize = 24
 	FormatPCM16      = 1
+	MaxPCMBytes      = 256 << 10
 )
 
 type PCM struct {
@@ -64,8 +68,34 @@ func ValidatePCM(pcm PCM) error {
 	if pcm.SampleRate < 8000 || pcm.SampleRate > 192000 {
 		return errors.New("audio sample rate is outside 8 kHz to 192 kHz")
 	}
-	if len(pcm.Data) == 0 || len(pcm.Data)%(2*int(pcm.Channels)) != 0 {
+	if len(pcm.Data) == 0 || len(pcm.Data) > MaxPCMBytes || len(pcm.Data)%(2*int(pcm.Channels)) != 0 {
 		return errors.New("audio data is not aligned PCM16 frames")
 	}
 	return nil
+}
+
+type boundedStderr struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *boundedStderr) Write(p []byte) (int, error) {
+	const maxStderrBytes = 16 << 10
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remain := maxStderrBytes - b.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			_, _ = b.buf.Write(p[:remain])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *boundedStderr) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(b.buf.String())
 }

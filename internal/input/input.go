@@ -1,6 +1,39 @@
 package input
 
-import "errors"
+import (
+	"errors"
+	"unicode/utf8"
+)
+
+const (
+	MaxTextBytes = 4096
+	MaxTextRunes = 1024
+)
+
+type Resetter interface {
+	Reset()
+}
+
+func chunkUTF16(units []uint16, maxUnits int) [][]uint16 {
+	if len(units) == 0 || maxUnits <= 0 {
+		return nil
+	}
+	var chunks [][]uint16
+	for start := 0; start < len(units); {
+		end := start + maxUnits
+		if end >= len(units) {
+			chunks = append(chunks, units[start:])
+			break
+		}
+		// Never split a UTF-16 surrogate pair across two CGEvent calls.
+		if end > start+1 && units[end-1] >= 0xD800 && units[end-1] <= 0xDBFF && units[end] >= 0xDC00 && units[end] <= 0xDFFF {
+			end--
+		}
+		chunks = append(chunks, units[start:end])
+		start = end
+	}
+	return chunks
+}
 
 type Event struct {
 	Type   string  `json:"type"`
@@ -49,6 +82,9 @@ func Validate(event Event) error {
 	case "text":
 		if event.Text == "" {
 			return errors.New("text is required")
+		}
+		if len(event.Text) > MaxTextBytes || utf8.RuneCountInString(event.Text) > MaxTextRunes {
+			return errors.New("text exceeds maximum length")
 		}
 	default:
 		return errors.New("unknown input event type")

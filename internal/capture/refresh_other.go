@@ -9,3 +9,7 @@ func displayRefreshRates(count int) []int {
 	}
 	return rates
 }
+
+func displayRefreshRatesForMonitors(monitors []Monitor) []int {
+	return displayRefreshRates(len(monitors))
+}

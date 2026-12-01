@@ -72,7 +72,20 @@ func New(baseURL string) *Client {
 	transport.MaxIdleConnsPerHost = 4
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: 20 * time.Second, Transport: transport},
+		http: &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: transport,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("stopped after 5 redirects")
+				}
+				origin := via[0].URL
+				if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+					return errors.New("cross-origin redirect blocked")
+				}
+				return nil
+			},
+		},
 	}
 }
 
@@ -151,6 +164,13 @@ func (c *Client) GuestSignal() bool {
 	return c.guestSignal
 }
 
+func (c *Client) clearSignalMode() {
+	c.mu.Lock()
+	c.guestSignal = false
+	c.shareSignal = false
+	c.mu.Unlock()
+}
+
 func (c *Client) Login(ctx context.Context, email, password string) (User, error) {
 	var response struct {
 		AccessToken  string `json:"access_token"`
@@ -164,7 +184,7 @@ func (c *Client) Login(ctx context.Context, email, password string) (User, error
 	if err != nil {
 		return User{}, err
 	}
-	c.SetGuestSignal(false)
+	c.clearSignalMode()
 	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return response.User, nil
 }
@@ -182,7 +202,7 @@ func (c *Client) Register(ctx context.Context, email, password string) (User, er
 	if err != nil {
 		return User{}, err
 	}
-	c.SetGuestSignal(false)
+	c.clearSignalMode()
 	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return response.User, nil
 }
@@ -213,22 +233,36 @@ func (c *Client) Refresh(ctx context.Context) error {
 	}, &response); err != nil {
 		return err
 	}
-	c.SetGuestSignal(false)
+	c.clearSignalMode()
 	c.setAuthTokens(response.AccessToken, response.RefreshToken, response.ExpiresIn)
 	return nil
 }
 
 func (c *Client) Logout(ctx context.Context) error {
-	_, refresh := c.Tokens()
-	if refresh == "" {
+	access, refresh := c.Tokens()
+	c.SetTokens("", "")
+	c.clearSignalMode()
+	return c.logoutRequest(ctx, access, refresh)
+}
+
+func (c *Client) LogoutWithToken(ctx context.Context, refresh string) error {
+	access := c.AccessToken()
+	c.SetTokens("", "")
+	c.clearSignalMode()
+	return c.logoutRequest(ctx, access, refresh)
+}
+
+func (c *Client) logoutRequest(ctx context.Context, access, refresh string) error {
+	if refresh == "" && access == "" {
 		return nil
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/logout", "", map[string]string{
-		"refresh_token": refresh,
-	}, nil)
-	c.SetTokens("", "")
-	c.SetGuestSignal(false)
-	return err
+	var body map[string]string
+	if refresh != "" {
+		body = map[string]string{"refresh_token": refresh}
+	} else {
+		body = map[string]string{}
+	}
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/auth/logout", access, body, nil)
 }
 
 func (c *Client) Me(ctx context.Context) (User, error) {
@@ -372,7 +406,7 @@ func (c *Client) doJSON(ctx context.Context, method, path, token string, body an
 		if out == nil || resp.StatusCode == http.StatusNoContent {
 			return nil
 		}
-		return json.NewDecoder(resp.Body).Decode(out)
+		return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 	}
 	return lastErr
 }
@@ -426,7 +460,19 @@ func OverrideTurnIP(creds ICECredentials, ip string) ICECredentials {
 // 198.18.0.0/15 fake-IP range with the real address of the matching STUN
 // host. This keeps TURN traffic from being routed through a local proxy TUN.
 func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
-	return repairFakeTurnDNS(creds, net.LookupIP)
+	return repairFakeTurnDNS(creds, func(host string) ([]net.IP, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		addrs, err := (&net.Resolver{}).LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		ips := make([]net.IP, 0, len(addrs))
+		for _, addr := range addrs {
+			ips = append(ips, addr.IP)
+		}
+		return ips, nil
+	})
 }
 
 func repairFakeTurnDNS(creds ICECredentials, lookup func(string) ([]net.IP, error)) ICECredentials {

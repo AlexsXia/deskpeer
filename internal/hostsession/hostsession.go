@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+var commandSeq atomic.Uint64
 
 const (
 	Version          = 1
@@ -232,6 +236,127 @@ func ClearCommand(path string) error {
 	return removeIfPresent(path)
 }
 
+type QueuedCommand struct {
+	Path    string
+	Command Command
+}
+
+func CommandQueueDir(commandPath string) string {
+	if strings.TrimSpace(commandPath) == "" {
+		commandPath = CommandPath()
+	}
+	return filepath.Join(filepath.Dir(commandPath), "host-session-commands")
+}
+
+func EnqueueDisconnect(commandDir, sessionID string) error {
+	if strings.TrimSpace(commandDir) == "" {
+		return errors.New("host session command directory is required")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return errors.New("host session id is required")
+	}
+	return enqueueCommand(commandDir, Command{
+		Version:     Version,
+		SessionID:   sessionID,
+		Action:      ActionDisconnect,
+		RequestedAt: time.Now().UTC().Unix(),
+	})
+}
+
+func EnqueueSendFile(commandDir, sessionID, filePath string) error {
+	if strings.TrimSpace(commandDir) == "" {
+		return errors.New("host session command directory is required")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	filePath = strings.TrimSpace(filePath)
+	if sessionID == "" {
+		return errors.New("host session id is required")
+	}
+	if filePath == "" {
+		return errors.New("file path is required")
+	}
+	absolute, err := filepath.Abs(filePath)
+	if err != nil {
+		return err
+	}
+	return enqueueCommand(commandDir, Command{
+		Version:     Version,
+		SessionID:   sessionID,
+		Action:      ActionSendFile,
+		Path:        absolute,
+		RequestedAt: time.Now().UTC().Unix(),
+	})
+}
+
+func enqueueCommand(commandDir string, command Command) error {
+	command.Version = Version
+	name := fmt.Sprintf("%020d-%06d.json", time.Now().UTC().UnixNano(), commandSeq.Add(1))
+	return writeJSON(filepath.Join(commandDir, name), ".host-cmd-*.tmp", command)
+}
+
+func LoadQueuedCommands(commandDir string) ([]QueuedCommand, error) {
+	if strings.TrimSpace(commandDir) == "" {
+		return nil, errors.New("host session command directory is required")
+	}
+	entries, err := os.ReadDir(commandDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read host command directory: %w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	commands := make([]QueuedCommand, 0, len(names))
+	for _, name := range names {
+		fullPath := filepath.Join(commandDir, name)
+		cmd, err := LoadCommand(fullPath)
+		if err != nil {
+			continue
+		}
+		commands = append(commands, QueuedCommand{Path: fullPath, Command: cmd})
+	}
+	return commands, nil
+}
+
+func RemoveQueuedCommand(path string) error {
+	return removeIfPresent(path)
+}
+
+func ClearQueuedCommands(commandDir string) error {
+	if strings.TrimSpace(commandDir) == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(commandDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		if err := removeIfPresent(filepath.Join(commandDir, entry.Name())); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func SaveApproval(path string, state ApprovalState) error {
 	if path == "" {
 		return errors.New("host approval state path is required")
@@ -343,8 +468,15 @@ func writeJSON(path, pattern string, value any) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close host session file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("replace host session file: %w", err)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmpName, path)
+		if renameErr == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
-	return nil
+	return fmt.Errorf("replace host session file: %w", renameErr)
 }

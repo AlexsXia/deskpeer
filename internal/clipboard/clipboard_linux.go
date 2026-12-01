@@ -170,10 +170,10 @@ func runClipboardCommand(name string, args []string, data []byte) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = bytes.NewReader(data)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	// Leave Stdout/Stderr nil so forked selection owners (xclip -i / wl-copy)
+	// cannot keep a pipe FD open and block cmd.Wait() after the parent exits.
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s failed: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("%s failed: %w", name, err)
 	}
 	return nil
 }

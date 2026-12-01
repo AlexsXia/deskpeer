@@ -20,7 +20,7 @@ func protectToken(token []byte) ([]byte, error) {
 	}
 	in := windows.DataBlob{Size: uint32(len(token)), Data: &token[0]}
 	var out windows.DataBlob
-	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, 0, &out); err != nil {
+	if err := windows.CryptProtectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("CryptProtectData: %w", err)
 	}
 	defer func() { _, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data))) }()
@@ -36,7 +36,7 @@ func unprotectToken(token []byte) ([]byte, error) {
 	}
 	in := windows.DataBlob{Size: uint32(len(token)), Data: &token[0]}
 	var out windows.DataBlob
-	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, 0, &out); err != nil {
+	if err := windows.CryptUnprotectData(&in, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {
 		return nil, fmt.Errorf("CryptUnprotectData: %w", err)
 	}
 	defer func() { _, _ = windows.LocalFree(windows.Handle(unsafe.Pointer(out.Data))) }()

@@ -23,6 +23,7 @@ const (
 	ControlVideo          ControlType = "video.settings"
 	ControlVideoStatus    ControlType = "video.status"
 	ControlVideoFallback  ControlType = "video.fallback"
+	ControlVideoStop      ControlType = "video.stop"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlError          ControlType = "error"
 )

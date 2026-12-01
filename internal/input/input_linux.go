@@ -3,12 +3,14 @@
 package input
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -21,12 +23,14 @@ type x11Binding struct {
 }
 
 type linuxInjector struct {
-	mu       sync.Mutex
-	conn     *xgb.Conn
-	root     xproto.Window
-	width    uint16
-	height   uint16
-	bindings map[xproto.Keysym]x11Binding
+	mu        sync.Mutex
+	conn      *xgb.Conn
+	root      xproto.Window
+	width     uint16
+	height    uint16
+	geomAt    time.Time
+	bindings  map[xproto.Keysym]x11Binding
+	shiftHeld bool
 }
 
 func newPlatformInjector() Injector {
@@ -79,8 +83,13 @@ func (i *linuxInjector) ensureLocked() error {
 		return fmt.Errorf("read X11 keyboard mapping: %w", err)
 	}
 	bindings := make(map[xproto.Keysym]x11Binding, len(mapping.Keysyms))
+	colLimit := int(mapping.KeysymsPerKeycode)
+	if colLimit > 2 {
+		// Restrict to Group 1 (columns 0..1) so AltGr/Group 2 columns do not overwrite Shift bindings.
+		colLimit = 2
+	}
 	for row := 0; row < int(count); row++ {
-		for column := 0; column < int(mapping.KeysymsPerKeycode); column++ {
+		for column := 0; column < colLimit; column++ {
 			index := row*int(mapping.KeysymsPerKeycode) + column
 			if index >= len(mapping.Keysyms) {
 				break
@@ -99,11 +108,44 @@ func (i *linuxInjector) ensureLocked() error {
 	i.root = screen.Root
 	i.width = screen.WidthInPixels
 	i.height = screen.HeightInPixels
+	i.geomAt = time.Now()
 	i.bindings = bindings
 	return nil
 }
 
+func (i *linuxInjector) resetConnLocked() {
+	if i.conn != nil {
+		i.conn.Close()
+		i.conn = nil
+	}
+	i.bindings = nil
+	i.geomAt = time.Time{}
+}
+
+func (i *linuxInjector) refreshGeometryLocked() error {
+	if !i.geomAt.IsZero() && time.Since(i.geomAt) < 2*time.Second {
+		return nil
+	}
+	geom, err := xproto.GetGeometry(i.conn, xproto.Drawable(i.root)).Reply()
+	if err != nil {
+		i.resetConnLocked()
+		if reconnErr := i.ensureLocked(); reconnErr != nil {
+			return reconnErr
+		}
+		return nil
+	}
+	if geom.Width > 0 && geom.Height > 0 {
+		i.width = geom.Width
+		i.height = geom.Height
+	}
+	i.geomAt = time.Now()
+	return nil
+}
+
 func (i *linuxInjector) injectMouseLocked(event Event) error {
+	if err := i.refreshGeometryLocked(); err != nil {
+		return err
+	}
 	x, y := i.pointer(event.X, event.Y)
 	if err := i.fakeLocked(xproto.MotionNotify, 0, x, y); err != nil {
 		return err
@@ -145,7 +187,11 @@ func (i *linuxInjector) injectKeyLocked(event Event) error {
 	if !ok {
 		return fmt.Errorf("unsupported X11 key %q or HID code 0x%x", event.Key, event.Code)
 	}
-	return i.pressKeysymLocked(keysym, event.Action == "up")
+	up := event.Action == "up"
+	if keysym == xkShiftL || keysym == xkShiftR {
+		i.shiftHeld = !up
+	}
+	return i.pressKeysymLocked(keysym, up, !up && !i.shiftHeld)
 }
 
 func (i *linuxInjector) injectTextLocked(text string) error {
@@ -159,10 +205,10 @@ func (i *linuxInjector) injectTextLocked(text string) error {
 	}
 	for _, r := range text {
 		keysym, _ := asciiToX11Keysym(r)
-		if err := i.pressKeysymLocked(keysym, false); err != nil {
+		if err := i.pressKeysymLocked(keysym, false, !i.shiftHeld); err != nil {
 			return err
 		}
-		if err := i.pressKeysymLocked(keysym, true); err != nil {
+		if err := i.pressKeysymLocked(keysym, true, false); err != nil {
 			return err
 		}
 	}
@@ -177,7 +223,9 @@ func (i *linuxInjector) typeWithXdotool(text string) error {
 	if strings.ContainsRune(text, 0) {
 		return errors.New("text contains NUL")
 	}
-	cmd := exec.Command(path, "type", "--clearmodifiers", "--delay", "0", "--", text)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "type", "--clearmodifiers", "--delay", "0", "--", text)
 	cmd.Env = os.Environ()
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("xdotool type: %w", err)
@@ -185,7 +233,7 @@ func (i *linuxInjector) typeWithXdotool(text string) error {
 	return nil
 }
 
-func (i *linuxInjector) pressKeysymLocked(keysym uint32, up bool) error {
+func (i *linuxInjector) pressKeysymLocked(keysym uint32, up, wrapShift bool) error {
 	binding, ok := i.bindings[xproto.Keysym(keysym)]
 	if !ok {
 		return fmt.Errorf("X11 keysym 0x%x is not mapped", keysym)
@@ -194,7 +242,7 @@ func (i *linuxInjector) pressKeysymLocked(keysym uint32, up bool) error {
 	if up {
 		eventType = xproto.KeyRelease
 	}
-	if binding.shift {
+	if binding.shift && wrapShift {
 		shift, ok := i.bindings[xkShiftL]
 		if !ok {
 			shift, ok = i.bindings[xkShiftR]
@@ -214,8 +262,10 @@ func (i *linuxInjector) pressKeysymLocked(keysym uint32, up bool) error {
 }
 
 func (i *linuxInjector) fakeLocked(eventType, detail byte, x, y int16) error {
-	xtest.FakeInput(i.conn, eventType, detail, 0, i.root, x, y, 0)
-	i.conn.Sync()
+	if err := xtest.FakeInputChecked(i.conn, eventType, detail, 0, i.root, x, y, 0).Check(); err != nil {
+		i.resetConnLocked()
+		return fmt.Errorf("X11 FakeInput: %w", err)
+	}
 	return nil
 }
 

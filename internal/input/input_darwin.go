@@ -100,17 +100,20 @@ import (
 	"syngnat.top/deskpeer/internal/capture"
 )
 
-const darwinInputCacheTTL = 2 * time.Second
+const (
+	darwinInputCacheTTL  = 2 * time.Second
+	darwinMaxUnicodeUnit = 20
+)
 
 type darwinInjector struct {
 	mu           sync.Mutex
-	heldButton   int
+	heldMask     uint32
 	cachedBounds image.Rectangle
 	boundsAt     time.Time
 	trustedUntil time.Time
 }
 
-func newPlatformInjector() Injector { return &darwinInjector{heldButton: -1} }
+func newPlatformInjector() Injector { return &darwinInjector{} }
 
 func (d *darwinInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
@@ -129,7 +132,9 @@ func (d *darwinInjector) Inject(event Event) error {
 		if len(units) == 0 {
 			return errors.New("text is empty")
 		}
-		C.deskpeer_post_unicode((*C.uint16_t)(unsafe.Pointer(&units[0])), C.int(len(units)))
+		for _, chunk := range chunkUTF16(units, darwinMaxUnicodeUnit) {
+			C.deskpeer_post_unicode((*C.uint16_t)(unsafe.Pointer(&chunk[0])), C.int(len(chunk)))
+		}
 		return nil
 	default:
 		return ErrUnsupported
@@ -185,11 +190,21 @@ func (d *darwinInjector) injectMouse(event Event) error {
 	if err != nil {
 		return err
 	}
-	x := float64(virtual.Min.X) + event.X*float64(virtual.Dx())
-	y := float64(virtual.Min.Y) + event.Y*float64(virtual.Dy())
+	x := float64(virtual.Min.X) + event.X*float64(virtual.Dx()-1)
+	y := float64(virtual.Min.Y) + event.Y*float64(virtual.Dy()-1)
+	if maxX := float64(virtual.Max.X - 1); x > maxX {
+		x = maxX
+	} else if minX := float64(virtual.Min.X); x < minX {
+		x = minX
+	}
+	if maxY := float64(virtual.Max.Y - 1); y > maxY {
+		y = maxY
+	} else if minY := float64(virtual.Min.Y); y < minY {
+		y = minY
+	}
 	if event.Action == "move" {
 		d.mu.Lock()
-		held := d.heldButton
+		held := activeHeldButton(d.heldMask)
 		d.mu.Unlock()
 		C.deskpeer_post_mouse_move(C.double(x), C.double(y), C.int(held))
 		return nil
@@ -201,13 +216,45 @@ func (d *darwinInjector) injectMouse(event Event) error {
 	down := event.Action == "down"
 	d.mu.Lock()
 	if down {
-		d.heldButton = button
-	} else if d.heldButton == button {
-		d.heldButton = -1
+		d.heldMask |= 1 << uint(button)
+	} else {
+		d.heldMask &^= 1 << uint(button)
 	}
 	d.mu.Unlock()
 	C.deskpeer_post_mouse_button(C.int(button), C.int(boolInt(down)), C.double(x), C.double(y))
 	return nil
+}
+
+func activeHeldButton(mask uint32) int {
+	for button := 0; button < 3; button++ {
+		if mask&(1<<uint(button)) != 0 {
+			return button
+		}
+	}
+	return -1
+}
+
+func (d *darwinInjector) Reset() {
+	d.mu.Lock()
+	mask := d.heldMask
+	d.heldMask = 0
+	bounds := d.cachedBounds
+	d.mu.Unlock()
+	if mask == 0 || d.checkAccessibility() != nil {
+		return
+	}
+	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
+		if vb, err := d.virtualBounds(); err == nil {
+			bounds = vb
+		}
+	}
+	x := float64(bounds.Min.X + bounds.Dx()/2)
+	y := float64(bounds.Min.Y + bounds.Dy()/2)
+	for button := 0; button < 3; button++ {
+		if mask&(1<<uint(button)) != 0 {
+			C.deskpeer_post_mouse_button(C.int(button), 0, C.double(x), C.double(y))
+		}
+	}
 }
 
 func darwinScrollLines(delta int32) int32 {

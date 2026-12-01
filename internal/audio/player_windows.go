@@ -133,11 +133,17 @@ func (p *pcmPlayer) run() {
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		var queueCh <-chan PCM
+		p.mu.Lock()
+		if p.err == nil && len(p.outstanding) < 4 {
+			queueCh = p.queue
+		}
+		p.mu.Unlock()
 		select {
 		case <-p.done:
 			p.shutdown()
 			return
-		case pcm := <-p.queue:
+		case pcm := <-queueCh:
 			p.prepareDevice(pcm)
 		case <-ticker.C:
 			p.reap()
@@ -149,6 +155,10 @@ func (p *pcmPlayer) run() {
 func (p *pcmPlayer) prepareDevice(pcm PCM) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.enqueueLocked(pcm)
+}
+
+func (p *pcmPlayer) enqueueLocked(pcm PCM) {
 	if p.err != nil {
 		return
 	}
@@ -210,7 +220,7 @@ func (p *pcmPlayer) pump() {
 	for len(p.outstanding) < 4 {
 		select {
 		case pcm := <-p.queue:
-			p.pendingLocked(pcm)
+			p.enqueueLocked(pcm)
 		default:
 			return
 		}

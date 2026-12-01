@@ -127,8 +127,9 @@ func VideoCodecsFromSDP(raw string) ([]protocol.VideoCodec, error) {
 		return nil, fmt.Errorf("parse SDP: %w", err)
 	}
 	var codecs []protocol.VideoCodec
+	seen := make(map[protocol.VideoCodec]bool)
 	for _, media := range parsed.MediaDescriptions {
-		if !strings.EqualFold(media.MediaName.Media, "video") {
+		if !strings.EqualFold(media.MediaName.Media, "video") || media.MediaName.Port.Value == 0 {
 			continue
 		}
 		for _, attribute := range media.Attributes {
@@ -145,7 +146,10 @@ func VideoCodecsFromSDP(raw string) ([]protocol.VideoCodec, error) {
 			if codec == protocol.VideoCodecAuto {
 				continue
 			}
-			codecs = append(codecs, codec)
+			if !seen[codec] {
+				seen[codec] = true
+				codecs = append(codecs, codec)
+			}
 			break
 		}
 	}

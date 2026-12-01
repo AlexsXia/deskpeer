@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -69,7 +70,26 @@ func readDarwinPNG() ([]byte, error) {
 	if _, err := runDarwinOutput("osascript", "-e", script); err != nil {
 		return nil, err
 	}
-	return os.ReadFile(path)
+	opened, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+	info, err := opened.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > MaxBytes {
+		return nil, errors.New("clipboard content exceeds 8 MiB")
+	}
+	data, err := io.ReadAll(io.LimitReader(opened, MaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxBytes {
+		return nil, errors.New("clipboard content exceeds 8 MiB")
+	}
+	return data, nil
 }
 
 func writeDarwinPNG(data []byte) error {

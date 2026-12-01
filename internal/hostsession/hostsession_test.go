@@ -133,3 +133,30 @@ func TestApprovalDecisionValidation(t *testing.T) {
 		t.Fatal("accepted invalid approval action")
 	}
 }
+
+func TestQueuedCommandsPreserveConcurrentSendFileAndDisconnect(t *testing.T) {
+	cmdDir := filepath.Join(t.TempDir(), "host-session-commands")
+	filePath := filepath.Join(t.TempDir(), "notes.txt")
+	if err := EnqueueSendFile(cmdDir, "sess-1", filePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueDisconnect(cmdDir, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err := LoadQueuedCommands(cmdDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0].Command.Action != ActionSendFile || cmds[1].Command.Action != ActionDisconnect {
+		t.Fatalf("queued commands = %#v", cmds)
+	}
+	for _, item := range cmds {
+		if err := RemoveQueuedCommand(item.Path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remaining, err := LoadQueuedCommands(cmdDir)
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("remaining = %#v err=%v", remaining, err)
+	}
+}

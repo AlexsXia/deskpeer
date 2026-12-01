@@ -37,23 +37,25 @@ func FindFFmpeg() (string, error) {
 			}
 		}
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		for _, name := range names {
-			candidates = append(candidates,
-				filepath.Join(cwd, "resources", platformDir, name),
-				filepath.Join(cwd, "resources", platformDir, "ffmpeg", name),
-				filepath.Join(cwd, "resources", platformDir, "DeskPeerAgent.app", "Contents", "Resources", "ffmpeg", name),
-				filepath.Join(cwd, "build", platformDir, name),
-				filepath.Join(cwd, "build", platformDir, "ffmpeg", name),
-				filepath.Join(cwd, name),
-			)
-			if runtime.GOOS == "windows" {
+	if strings.TrimSpace(os.Getenv("DESKPEER_DEV_CWD")) == "1" {
+		if cwd, err := os.Getwd(); err == nil {
+			for _, name := range names {
 				candidates = append(candidates,
-					filepath.Join(cwd, "resources", "windows-amd64", name),
-					filepath.Join(cwd, "resources", "windows-amd64", "ffmpeg", name),
-					filepath.Join(cwd, "build", "windows-amd64", name),
-					filepath.Join(cwd, "build", "windows-amd64", "ffmpeg", name),
+					filepath.Join(cwd, "resources", platformDir, name),
+					filepath.Join(cwd, "resources", platformDir, "ffmpeg", name),
+					filepath.Join(cwd, "resources", platformDir, "DeskPeerAgent.app", "Contents", "Resources", "ffmpeg", name),
+					filepath.Join(cwd, "build", platformDir, name),
+					filepath.Join(cwd, "build", platformDir, "ffmpeg", name),
+					filepath.Join(cwd, name),
 				)
+				if runtime.GOOS == "windows" {
+					candidates = append(candidates,
+						filepath.Join(cwd, "resources", "windows-amd64", name),
+						filepath.Join(cwd, "resources", "windows-amd64", "ffmpeg", name),
+						filepath.Join(cwd, "build", "windows-amd64", name),
+						filepath.Join(cwd, "build", "windows-amd64", "ffmpeg", name),
+					)
+				}
 			}
 		}
 	}
@@ -72,6 +74,9 @@ func FindFFmpeg() (string, error) {
 		}
 		seen[candidate] = true
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
+				continue
+			}
 			return candidate, nil
 		}
 	}

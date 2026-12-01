@@ -16,11 +16,13 @@ import (
 	"syngnat.top/deskpeer/internal/capture"
 )
 
+const waylandScreenCacheTTL = 5 * time.Second
+
 type waylandInjector struct {
-	once   sync.Once
-	width  int
-	height int
-	err    error
+	mu       sync.Mutex
+	width    int
+	height   int
+	cachedAt time.Time
 }
 
 func (i *waylandInjector) Inject(event Event) error {
@@ -43,20 +45,23 @@ func (i *waylandInjector) Inject(event Event) error {
 	}
 }
 func (i *waylandInjector) screen() (int, int, error) {
-	i.once.Do(func() {
-		i.width, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_WIDTH")))
-		i.height, _ = strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_HEIGHT")))
-		if i.width > 0 && i.height > 0 {
-			return
-		}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.width > 0 && i.height > 0 && time.Since(i.cachedAt) < waylandScreenCacheTTL {
+		return i.width, i.height, nil
+	}
+	w, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_WIDTH")))
+	h, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("DESKPEER_WAYLAND_SCREEN_HEIGHT")))
+	if w <= 0 || h <= 0 {
 		bounds := capture.VirtualBounds(capture.New().Monitors())
 		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
-			i.err = errors.New("Wayland screen size is unavailable; set DESKPEER_WAYLAND_SCREEN_WIDTH and DESKPEER_WAYLAND_SCREEN_HEIGHT")
-			return
+			return 0, 0, errors.New("Wayland screen size is unavailable; set DESKPEER_WAYLAND_SCREEN_WIDTH and DESKPEER_WAYLAND_SCREEN_HEIGHT")
 		}
-		i.width, i.height = bounds.Dx(), bounds.Dy()
-	})
-	return i.width, i.height, i.err
+		w, h = bounds.Dx(), bounds.Dy()
+	}
+	i.width, i.height = w, h
+	i.cachedAt = time.Now()
+	return i.width, i.height, nil
 }
 
 func injectWaylandMouse(event Event, width, height int) error {
@@ -75,7 +80,11 @@ func injectWaylandMouse(event Event, width, height int) error {
 	if event.Action == "wheel" {
 		lines := int(event.Delta / 120)
 		if lines == 0 {
-			lines = 1
+			if event.Delta < 0 {
+				lines = -1
+			} else {
+				lines = 1
+			}
 		}
 		if lines > 20 {
 			lines = 20

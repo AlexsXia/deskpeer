@@ -44,8 +44,11 @@ func hidToX11Keysym(code uint32) (uint32, bool) {
 	if code >= 0x04 && code <= 0x1d {
 		return uint32('a') + code - 0x04, true
 	}
-	if code >= 0x1e && code <= 0x27 {
-		return uint32('1') + (code-0x1e)%10, true
+	if code == 0x27 {
+		return uint32('0'), true
+	}
+	if code >= 0x1e && code <= 0x26 {
+		return uint32('1') + (code - 0x1e), true
 	}
 	keysym, ok := hidX11Keysyms[code]
 	return keysym, ok

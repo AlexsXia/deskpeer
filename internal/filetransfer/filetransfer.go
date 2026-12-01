@@ -19,11 +19,13 @@ import (
 )
 
 const (
-	ChunkSize              = 256 << 10
-	MaxFileSize            = int64(2 << 30)
-	MaxClipboardFiles      = 32
-	MaxClipboardBatchBytes = int64(2 << 30)
-	PurposeClipboard       = "clipboard"
+	ChunkSize                  = 256 << 10
+	MaxFileSize                = int64(2 << 30)
+	MaxClipboardFiles          = 32
+	MaxClipboardBatchBytes     = int64(2 << 30)
+	maxActiveTransfers         = 16
+	maxPendingClipboardBatches = 16
+	PurposeClipboard           = "clipboard"
 
 	frameManifest byte = 1
 	frameChunk    byte = 2
@@ -148,7 +150,7 @@ func SendFile(ctxDone <-chan struct{}, path string, send SendFunc, buffered Buff
 	return SendFileWithOptions(ctxDone, path, send, buffered, progress, SendOptions{})
 }
 
-func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, buffered BufferedFunc, progress ProgressFunc, options SendOptions) (Manifest, error) {
+func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, buffered BufferedFunc, progress ProgressFunc, options SendOptions) (manifest Manifest, err error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return Manifest{}, err
@@ -165,10 +167,31 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 		return Manifest{}, errors.New("file exceeds 2 GiB")
 	}
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return Manifest{}, err
+	hashBuf := make([]byte, ChunkSize)
+	hashReader := io.LimitReader(file, info.Size())
+	var hashed int64
+	for {
+		select {
+		case <-ctxDone:
+			return Manifest{}, errors.New("file transfer canceled")
+		default:
+		}
+		n, readErr := hashReader.Read(hashBuf)
+		if n > 0 {
+			_, _ = hash.Write(hashBuf[:n])
+			hashed += int64(n)
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return Manifest{}, readErr
+		}
 	}
-	manifest := Manifest{
+	if hashed != info.Size() {
+		return Manifest{}, errors.New("file size changed during hashing")
+	}
+	manifest = Manifest{
 		ID: randomID(), Name: filepath.Base(path), Size: info.Size(),
 		SHA256: hex.EncodeToString(hash.Sum(nil)), Modified: info.ModTime().UTC(),
 		Purpose: options.Purpose, BatchID: options.BatchID, BatchIndex: options.BatchIndex, BatchCount: options.BatchCount,
@@ -180,10 +203,19 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 	if err := send(frame); err != nil {
 		return manifest, err
 	}
+	manifestSent := true
+	defer func() {
+		if err != nil && manifestSent {
+			if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: err.Error()}); cancelErr == nil {
+				_ = send(cancelFrame)
+			}
+		}
+	}()
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return manifest, err
 	}
 	buf := make([]byte, ChunkSize)
+	chunkReader := io.LimitReader(file, manifest.Size)
 	var offset int64
 	for {
 		select {
@@ -191,7 +223,7 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 			return manifest, errors.New("file transfer canceled")
 		default:
 		}
-		n, readErr := file.Read(buf)
+		n, readErr := chunkReader.Read(buf)
 		if n > 0 {
 			frame, err := EncodeChunk(manifest.ID, offset, buf[:n])
 			if err != nil {
@@ -219,6 +251,9 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 			return manifest, readErr
 		}
 	}
+	if offset != manifest.Size {
+		return manifest, errors.New("file size changed during transfer")
+	}
 	complete, err := EncodeComplete(Complete{ID: manifest.ID})
 	if err != nil {
 		return manifest, err
@@ -226,43 +261,61 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 	if err := send(complete); err != nil {
 		return manifest, err
 	}
+	manifestSent = false
 	return manifest, nil
 }
 
+type clipboardBatchEntry struct {
+	count int
+	files map[int]string
+}
+
 type ClipboardBatch struct {
-	mu    sync.Mutex
-	files map[string]map[int]string
+	mu      sync.Mutex
+	batches map[string]*clipboardBatchEntry
+	order   []string
 }
 
 func (b *ClipboardBatch) Add(event Event) ([]string, bool) {
 	manifest := event.Manifest
-	if event.Type != "complete" || manifest.Purpose != PurposeClipboard || manifest.BatchID == "" || manifest.BatchCount <= 0 || event.Path == "" {
+	if event.Type != "complete" || manifest.Purpose != PurposeClipboard || manifest.BatchID == "" || manifest.BatchCount <= 0 || manifest.BatchIndex < 0 || manifest.BatchIndex >= manifest.BatchCount || event.Path == "" {
 		return nil, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.files == nil {
-		b.files = make(map[string]map[int]string)
+	if b.batches == nil {
+		b.batches = make(map[string]*clipboardBatchEntry)
 	}
-	batch := b.files[manifest.BatchID]
-	if batch == nil {
-		batch = make(map[int]string)
-		b.files[manifest.BatchID] = batch
-	}
-	batch[manifest.BatchIndex] = event.Path
-	if len(batch) != manifest.BatchCount {
+	entry := b.batches[manifest.BatchID]
+	if entry == nil {
+		for len(b.batches) >= maxPendingClipboardBatches && len(b.order) > 0 {
+			oldest := b.order[0]
+			b.order = b.order[1:]
+			delete(b.batches, oldest)
+		}
+		entry = &clipboardBatchEntry{
+			count: manifest.BatchCount,
+			files: make(map[int]string),
+		}
+		b.batches[manifest.BatchID] = entry
+		b.order = append(b.order, manifest.BatchID)
+	} else if entry.count != manifest.BatchCount {
 		return nil, false
 	}
-	indexes := make([]int, 0, len(batch))
-	for index := range batch {
+	entry.files[manifest.BatchIndex] = event.Path
+	if len(entry.files) != entry.count {
+		return nil, false
+	}
+	indexes := make([]int, 0, len(entry.files))
+	for index := range entry.files {
 		indexes = append(indexes, index)
 	}
 	sort.Ints(indexes)
 	paths := make([]string, 0, len(indexes))
 	for _, index := range indexes {
-		paths = append(paths, batch[index])
+		paths = append(paths, entry.files[index])
 	}
-	delete(b.files, manifest.BatchID)
+	delete(b.batches, manifest.BatchID)
 	return paths, true
 }
 
@@ -309,10 +362,17 @@ type incoming struct {
 	hasher   hash.Hash
 }
 
+type receiverBatch struct {
+	count int
+	bytes int64
+}
+
 type Receiver struct {
-	mu      sync.Mutex
-	baseDir string
-	files   map[string]*incoming
+	mu         sync.Mutex
+	baseDir    string
+	files      map[string]*incoming
+	batches    map[string]*receiverBatch
+	batchOrder []string
 }
 
 func NewReceiver(baseDir string) (*Receiver, error) {
@@ -322,7 +382,11 @@ func NewReceiver(baseDir string) (*Receiver, error) {
 	if err := os.MkdirAll(baseDir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Receiver{baseDir: baseDir, files: make(map[string]*incoming)}, nil
+	return &Receiver{
+		baseDir: baseDir,
+		files:   make(map[string]*incoming),
+		batches: make(map[string]*receiverBatch),
+	}, nil
 }
 
 func (r *Receiver) Close() error {
@@ -370,6 +434,38 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	if _, exists := r.files[manifest.ID]; exists {
 		return Event{}, errors.New("file id is already active")
 	}
+	if len(r.files) >= maxActiveTransfers {
+		return Event{}, errors.New("too many concurrent file transfers")
+	}
+	var activeBytes int64
+	for _, state := range r.files {
+		activeBytes += state.manifest.Size
+	}
+	if activeBytes+manifest.Size > MaxClipboardBatchBytes {
+		return Event{}, errors.New("active incoming file transfers exceed 2 GiB")
+	}
+	if manifest.Purpose == PurposeClipboard {
+		if r.batches == nil {
+			r.batches = make(map[string]*receiverBatch)
+		}
+		batch := r.batches[manifest.BatchID]
+		if batch == nil {
+			for len(r.batches) >= maxPendingClipboardBatches && len(r.batchOrder) > 0 {
+				oldest := r.batchOrder[0]
+				r.batchOrder = r.batchOrder[1:]
+				delete(r.batches, oldest)
+			}
+			batch = &receiverBatch{count: manifest.BatchCount}
+			r.batches[manifest.BatchID] = batch
+			r.batchOrder = append(r.batchOrder, manifest.BatchID)
+		} else if batch.count != manifest.BatchCount {
+			return Event{}, errors.New("clipboard batch metadata mismatch")
+		}
+		if batch.bytes+manifest.Size > MaxClipboardBatchBytes {
+			return Event{}, errors.New("clipboard batch exceeds 2 GiB")
+		}
+		batch.bytes += manifest.Size
+	}
 	name, err := SafeName(manifest.Name)
 	if err != nil {
 		return Event{}, err
@@ -383,18 +479,32 @@ func (r *Receiver) start(manifest Manifest) (Event, error) {
 	return Event{Type: "start", Manifest: manifest, Path: filepath.Join(r.baseDir, name), Total: manifest.Size}, nil
 }
 
+func (r *Receiver) cleanupIncoming(id string, state *incoming) {
+	delete(r.files, id)
+	if state == nil {
+		return
+	}
+	if state.file != nil {
+		_ = state.file.Close()
+	}
+	_ = os.Remove(state.tempPath)
+}
+
 func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error) {
 	state, ok := r.files[id]
 	if !ok {
 		return Event{}, errors.New("unknown file id")
 	}
 	if offset != state.received || int64(len(payload)) == 0 || state.received+int64(len(payload)) > state.manifest.Size {
+		r.cleanupIncoming(id, state)
 		return Event{}, errors.New("file chunk is out of order")
 	}
 	if _, err := state.file.WriteAt(payload, offset); err != nil {
+		r.cleanupIncoming(id, state)
 		return Event{}, err
 	}
 	if _, err := state.hasher.Write(payload); err != nil {
+		r.cleanupIncoming(id, state)
 		return Event{}, err
 	}
 	state.received += int64(len(payload))
@@ -417,7 +527,7 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 		return Event{}, err
 	}
 	sum := fmt.Sprintf("%x", state.hasher.Sum(nil))
-	if sum != state.manifest.SHA256 {
+	if !strings.EqualFold(sum, state.manifest.SHA256) {
 		_ = os.Remove(state.tempPath)
 		return Event{}, errors.New("file checksum mismatch")
 	}
@@ -440,6 +550,14 @@ func (r *Receiver) cancel(cancel Cancel) (Event, error) {
 		return Event{}, nil
 	}
 	delete(r.files, cancel.ID)
+	if state.manifest.Purpose == PurposeClipboard {
+		if batch := r.batches[state.manifest.BatchID]; batch != nil {
+			batch.bytes -= state.manifest.Size
+			if batch.bytes < 0 {
+				batch.bytes = 0
+			}
+		}
+	}
 	if state.file != nil {
 		_ = state.file.Close()
 	}
@@ -495,8 +613,9 @@ func SafeName(name string) (string, error) {
 		return "", errors.New("file name is too long")
 	}
 	upper := strings.ToUpper(name)
-	base := strings.TrimSuffix(upper, filepath.Ext(upper))
-	switch base {
+	stem, _, _ := strings.Cut(upper, ".")
+	stem = strings.TrimRight(stem, " ")
+	switch stem {
 	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
 		return "", errors.New("reserved file name")
 	}

@@ -1,6 +1,7 @@
 package clipboard
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -111,6 +112,20 @@ func Validate(kind Kind, data []byte) error {
 	}
 }
 
+// ValidateWire validates remote frames arriving over the clipboard DataChannel.
+// File lists are never accepted on the clipboard channel (clipboard file batches
+// must arrive over DataChannelFiles with explicit manifest validation).
+func ValidateWire(kind Kind, data []byte) error {
+	switch kind {
+	case KindText, KindPNG:
+		return Validate(kind, data)
+	case KindFiles:
+		return errors.New("file clipboard lists are not accepted on clipboard channel")
+	default:
+		return errors.New("unknown clipboard content kind")
+	}
+}
+
 func normalizeFilePaths(paths []string) ([]string, error) {
 	if len(paths) == 0 {
 		return nil, errors.New("clipboard file list is empty")
@@ -136,4 +151,26 @@ func normalizeFilePaths(paths []string) ([]string, error) {
 		return nil, errors.New("clipboard file list is empty")
 	}
 	return out, nil
+}
+
+var pngHeader = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
+// trimPNGIEND discards trailing allocator slack after the PNG IEND chunk.
+func trimPNGIEND(data []byte) []byte {
+	if len(data) < len(pngHeader)+12 || !bytes.Equal(data[:len(pngHeader)], pngHeader) {
+		return data
+	}
+	pos := len(pngHeader)
+	for pos+12 <= len(data) {
+		chunkLen := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		if chunkLen < 0 || chunkLen > len(data)-pos-12 {
+			return data
+		}
+		end := pos + 12 + chunkLen
+		if string(data[pos+4:pos+8]) == "IEND" && chunkLen == 0 {
+			return data[:end]
+		}
+		pos = end
+	}
+	return data
 }

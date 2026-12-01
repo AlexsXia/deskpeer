@@ -3,16 +3,18 @@
 package audio
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
-	"strings"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"syngnat.top/deskpeer/internal/mediaexec"
 )
 
 const darwinCaptureFrameBytes = 48000 * 2 * 2 / 50
@@ -22,7 +24,8 @@ type darwinCapture struct{}
 func newPlatformCapture() Capture { return darwinCapture{} }
 
 func (darwinCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM) error) error {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	ffmpegPath, err := mediaexec.FindFFmpeg()
+	if err != nil {
 		return errors.New("macOS audio capture requires ffmpeg with AVFoundation support")
 	}
 	inputSpec, err := darwinAudioInputSpec(source)
@@ -38,28 +41,24 @@ func (darwinCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM)
 		case <-ctx.Done():
 		}
 	}()
-	cmd := exec.CommandContext(ctx, "ffmpeg", darwinFFmpegCaptureArgs(inputSpec)...)
+	cmd := exec.CommandContext(ctx, ffmpegPath, darwinFFmpegCaptureArgs(inputSpec)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	var stderr bytes.Buffer
+	var stderr boundedStderr
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start ffmpeg: %w", err)
 	}
-	waitErr := make(chan error, 1)
-	go func() { waitErr <- cmd.Wait() }()
-	defer func() {
-		cancel()
-		_ = cmd.Process.Kill()
-	}()
 
 	sequence := uint32(0)
 	buffer := make([]byte, darwinCaptureFrameBytes)
 	for {
 		select {
 		case <-ctxDone:
+			cancel()
+			_ = cmd.Wait()
 			return nil
 		default:
 		}
@@ -73,19 +72,21 @@ func (darwinCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM)
 				CapturedAt: time.Now(),
 				Data:       append([]byte(nil), buffer[:n]...),
 			}); err != nil {
+				cancel()
+				_ = cmd.Wait()
 				return err
 			}
 		}
 		if readErr != nil {
 			if ctx.Err() != nil {
+				_ = cmd.Wait()
 				return nil
 			}
-			select {
-			case err := <-waitErr:
-				if err != nil {
-					return fmt.Errorf("ffmpeg: %w: %s", err, strings.TrimSpace(stderr.String()))
+			if err := cmd.Wait(); err != nil {
+				if msg := stderr.String(); msg != "" {
+					return fmt.Errorf("ffmpeg: %w: %s", err, msg)
 				}
-			default:
+				return fmt.Errorf("ffmpeg: %w", err)
 			}
 			if readErr == io.EOF || readErr == io.ErrUnexpectedEOF {
 				return nil
@@ -98,18 +99,29 @@ func (darwinCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM)
 type darwinPlayer struct {
 	mu      sync.Mutex
 	queue   chan PCM
+	ctx     context.Context
+	cancel  context.CancelFunc
 	done    chan struct{}
 	stopped chan struct{}
 	closed  atomic.Bool
 	muted   atomic.Bool
 	err     error
 
-	cmd   *exec.Cmd
-	stdin io.WriteCloser
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	sampleRate uint32
+	channels   uint8
 }
 
 func newPlatformPlayer() Player {
-	p := &darwinPlayer{queue: make(chan PCM, 16), done: make(chan struct{}), stopped: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &darwinPlayer{
+		queue:   make(chan PCM, 16),
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+		stopped: make(chan struct{}),
+	}
 	go p.run()
 	return p
 }
@@ -165,10 +177,29 @@ func (p *darwinPlayer) Close() error {
 	}
 	<-p.stopped
 	p.mu.Lock()
+	stdin = p.stdin
 	cmd := p.cmd
+	p.stdin = nil
+	p.cmd = nil
 	p.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
 	if cmd != nil {
-		_ = cmd.Wait()
+		doneWait := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(doneWait)
+		}()
+		select {
+		case <-doneWait:
+			p.cancel()
+		case <-time.After(200 * time.Millisecond):
+			p.cancel()
+			<-doneWait
+		}
+	} else {
+		p.cancel()
 	}
 	return p.Err()
 }
@@ -193,18 +224,47 @@ func (p *darwinPlayer) run() {
 
 func (p *darwinPlayer) writePCM(pcm PCM) error {
 	p.mu.Lock()
+	if p.closed.Load() {
+		p.mu.Unlock()
+		return nil
+	}
 	if p.err != nil {
 		err := p.err
 		p.mu.Unlock()
 		return err
 	}
+	if p.stdin != nil && (p.sampleRate != pcm.SampleRate || p.channels != pcm.Channels) {
+		oldStdin := p.stdin
+		oldCmd := p.cmd
+		p.stdin = nil
+		p.cmd = nil
+		p.mu.Unlock()
+		_ = oldStdin.Close()
+		if oldCmd != nil {
+			if oldCmd.Process != nil {
+				_ = oldCmd.Process.Kill()
+			}
+			_ = oldCmd.Wait()
+		}
+		p.mu.Lock()
+		if p.closed.Load() {
+			p.mu.Unlock()
+			return nil
+		}
+		if p.err != nil {
+			err := p.err
+			p.mu.Unlock()
+			return err
+		}
+	}
 	stdin := p.stdin
 	if stdin == nil {
-		if _, err := exec.LookPath("ffplay"); err != nil {
+		ffplayPath, err := findDarwinFFplay()
+		if err != nil {
 			p.mu.Unlock()
-			return errors.New("macOS audio playback requires ffplay")
+			return err
 		}
-		cmd := exec.Command("ffplay", darwinFFplayArgs(pcm.SampleRate, pcm.Channels)...)
+		cmd := exec.CommandContext(p.ctx, ffplayPath, darwinFFplayArgs(pcm.SampleRate, pcm.Channels)...)
 		pipe, err := cmd.StdinPipe()
 		if err != nil {
 			p.mu.Unlock()
@@ -216,6 +276,8 @@ func (p *darwinPlayer) writePCM(pcm PCM) error {
 		}
 		p.cmd = cmd
 		p.stdin = pipe
+		p.sampleRate = pcm.SampleRate
+		p.channels = pcm.Channels
 		stdin = pipe
 	}
 	p.mu.Unlock()
@@ -223,4 +285,25 @@ func (p *darwinPlayer) writePCM(pcm PCM) error {
 		return fmt.Errorf("ffplay write: %w", err)
 	}
 	return nil
+}
+
+func findDarwinFFplay() (string, error) {
+	var candidates []string
+	if ffmpegPath, err := mediaexec.FindFFmpeg(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(ffmpegPath), "ffplay"))
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/bin/ffplay",
+		"/usr/local/bin/ffplay",
+		"/opt/local/bin/ffplay",
+	)
+	for _, candidate := range candidates {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return candidate, nil
+		}
+	}
+	if path, err := exec.LookPath("ffplay"); err == nil {
+		return path, nil
+	}
+	return "", errors.New("macOS audio playback requires ffplay")
 }
