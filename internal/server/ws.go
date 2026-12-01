@@ -98,17 +98,22 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			c.sendError(wsCtx, env, "invalid_json", "message must be valid JSON")
+			s.reportWSError(wsCtx, c, env, "invalid_json", "message must be valid JSON", err)
 			continue
 		}
 		if err := env.Validate(); err != nil {
-			c.sendError(wsCtx, env, "invalid_message", err.Error())
+			s.reportWSError(wsCtx, c, env, "invalid_message", err.Error(), err)
 			continue
 		}
 		if err := s.handleWSMessage(wsCtx, c, env); err != nil {
-			c.sendError(wsCtx, env, "message_failed", err.Error())
+			s.reportWSError(wsCtx, c, env, "message_failed", err.Error(), err)
 		}
 	}
+}
+
+func (s *Server) reportWSError(ctx context.Context, c *client, env protocol.Envelope, code, message string, err error) {
+	s.log.Warn("ws message failed", "type", env.Type, "session_id", env.SessionID, "device_id", c.deviceID, "target_device_id", env.TargetDeviceID, "err", err)
+	c.sendError(ctx, env, code, message)
 }
 
 func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.Envelope) error {
@@ -166,6 +171,7 @@ func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelo
 	}
 	c.deviceID = device.ID
 	if old := s.hub.add(c); old != nil && old != c {
+		s.log.Warn("device connection replaced", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")
 	}
 	if err := s.store.TouchDevice(ctx, device.ID); err != nil {
@@ -221,6 +227,14 @@ func (s *Server) forwardToTarget(ctx context.Context, c *client, env protocol.En
 	if registerSession {
 		if err := s.hub.addSession(env.SessionID, c.deviceID, targetID); err != nil {
 			return err
+		}
+	} else {
+		peer, ok := s.hub.peer(env.SessionID, c.deviceID)
+		if !ok || peer != targetID {
+			if env.Type == protocol.TypeSessionEnd || env.Type == protocol.TypeSessionReject {
+				return nil
+			}
+			return errors.New("session is no longer active; remote signaling connection was reset")
 		}
 	}
 

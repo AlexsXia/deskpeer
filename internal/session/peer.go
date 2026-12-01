@@ -33,16 +33,7 @@ func New(creds client.ICECredentials) (*Peer, error) {
 }
 
 func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error) {
-	urls := filterICEURLs(creds.URLs, options)
-	iceServers := make([]webrtc.ICEServer, 0, 1)
-	if len(urls) > 0 {
-		server := webrtc.ICEServer{URLs: urls}
-		if creds.Username != "" {
-			server.Username = creds.Username
-			server.Credential = creds.Credential
-		}
-		iceServers = append(iceServers, server)
-	}
+	iceServers := buildICEServers(creds, options)
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
@@ -74,6 +65,32 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
 	return &Peer{pc: pc, p2pOnly: options.P2POnly && !options.ForceRelay, relayOnly: options.ForceRelay}, nil
+}
+
+func buildICEServers(creds client.ICECredentials, options Options) []webrtc.ICEServer {
+	urls := filterICEURLs(creds.URLs, options)
+	var stunURLs, turnURLs []string
+	for _, raw := range urls {
+		value := strings.ToLower(strings.TrimSpace(raw))
+		if strings.HasPrefix(value, "turn:") || strings.HasPrefix(value, "turns:") {
+			turnURLs = append(turnURLs, raw)
+		} else if strings.HasPrefix(value, "stun:") || strings.HasPrefix(value, "stuns:") {
+			stunURLs = append(stunURLs, raw)
+		}
+	}
+	servers := make([]webrtc.ICEServer, 0, 2)
+	if len(stunURLs) > 0 {
+		servers = append(servers, webrtc.ICEServer{URLs: stunURLs})
+	}
+	if len(turnURLs) > 0 {
+		server := webrtc.ICEServer{URLs: turnURLs}
+		if creds.Username != "" {
+			server.Username = creds.Username
+			server.Credential = creds.Credential
+		}
+		servers = append(servers, server)
+	}
+	return servers
 }
 
 func filterICEURLs(urls []string, options Options) []string {
@@ -155,6 +172,36 @@ func (p *Peer) OnICECandidate(fn func(*webrtc.ICECandidate)) {
 
 func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
 	p.pc.OnConnectionStateChange(fn)
+}
+
+func (p *Peer) OnICEConnectionStateChange(fn func(webrtc.ICEConnectionState)) {
+	p.pc.OnICEConnectionStateChange(fn)
+}
+
+// SummarizeICECandidate extracts non-sensitive transport metadata (type, protocol,
+// address:port) from an SDP ICE candidate attribute value for diagnostic logging.
+func SummarizeICECandidate(raw string) (typ, proto, addr string) {
+	fields := strings.Fields(raw)
+	if len(fields) >= 6 {
+		proto = strings.ToLower(fields[2])
+		addr = net.JoinHostPort(fields[4], fields[5])
+	}
+	for i := 0; i+1 < len(fields); i++ {
+		if strings.EqualFold(fields[i], "typ") {
+			typ = strings.ToLower(fields[i+1])
+			break
+		}
+	}
+	if typ == "" {
+		typ = "unknown"
+	}
+	if proto == "" {
+		proto = "unknown"
+	}
+	if addr == "" {
+		addr = "unknown"
+	}
+	return typ, proto, addr
 }
 
 func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {

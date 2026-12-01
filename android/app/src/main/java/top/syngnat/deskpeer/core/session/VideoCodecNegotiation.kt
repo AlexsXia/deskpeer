@@ -138,3 +138,24 @@ private fun extractIceHost(hostPort: String): String? {
     if (colon <= 0) return null
     return trimmed.substring(0, colon)
 }
+
+fun isTurnIceUrl(url: String): Boolean {
+    val value = url.trim().lowercase()
+    return value.startsWith("turn:") || value.startsWith("turns:")
+}
+
+fun isFakeIpIceCandidate(candidate: String): Boolean {
+    val tokens = candidate.trim().split(Regex("\\s+"))
+    if (tokens.size <= 4) return false
+    val parts = tokens[4].split('.')
+    if (parts.size != 4) return false
+    val octets = parts.map { it.toIntOrNull() ?: return false }
+    if (octets.any { it !in 0..255 }) return false
+    return octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+}
+
+fun isIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
+    if (isFakeIpIceCandidate(candidate)) return false
+    val isRelay = candidate.lowercase().contains(" typ relay")
+    return if (forceTurn) isRelay else !isRelay
+}

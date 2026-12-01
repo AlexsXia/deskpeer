@@ -433,41 +433,20 @@ func decodeHTTPError(resp *http.Response) error {
 	return &HTTPError{Status: resp.StatusCode, Message: strings.TrimSpace(string(data))}
 }
 
-// OverrideTurnIP replaces the hostname of TURN UDP/TCP URLs with an explicit
-// IP for diagnostics on networks where DNS is intercepted. TURN-over-TLS
+// OverrideTurnIP replaces the hostname of non-TLS TURN and STUN URLs with an explicit
+// IP for diagnostics on networks where DNS is intercepted. TLS-secured turns:/stuns:
 // URLs are left unchanged because their certificate is bound to the hostname.
 func OverrideTurnIP(creds ICECredentials, ip string) ICECredentials {
 	ip = strings.TrimSpace(ip)
 	if ip == "" {
 		return creds
 	}
-	out := creds
-	out.URLs = make([]string, 0, len(creds.URLs))
-	for _, raw := range creds.URLs {
-		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
-			out.URLs = append(out.URLs, raw)
-			continue
-		}
-		rest := strings.TrimPrefix(raw, "turn:")
-		hostPort := rest
-		query := ""
-		if index := strings.IndexByte(rest, '?'); index >= 0 {
-			hostPort = rest[:index]
-			query = rest[index:]
-		}
-		_, port, err := net.SplitHostPort(hostPort)
-		if err != nil {
-			out.URLs = append(out.URLs, raw)
-			continue
-		}
-		out.URLs = append(out.URLs, "turn:"+net.JoinHostPort(ip, port)+query)
-	}
-	return out
+	return rewritePlainICEHosts(creds, func(string) string { return ip })
 }
 
-// RepairFakeTurnDNS replaces TURN hostnames that resolve into the common
-// 198.18.0.0/15 fake-IP range with the real address of the matching STUN
-// host. This keeps TURN traffic from being routed through a local proxy TUN.
+// RepairFakeTurnDNS replaces TURN and STUN hostnames that resolve into the common
+// 198.18.0.0/15 fake-IP range with a non-fake sibling host address. This keeps
+// ICE media and STUN traffic from being routed through a local proxy TUN.
 func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
 	return repairFakeTurnDNS(creds, func(host string) ([]net.IP, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -486,58 +465,95 @@ func RepairFakeTurnDNS(creds ICECredentials) ICECredentials {
 
 func repairFakeTurnDNS(creds ICECredentials, lookup func(string) ([]net.IP, error)) ICECredentials {
 	replacements := make(map[string]string)
+	checked := make(map[string]bool)
 	for _, raw := range creds.URLs {
-		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
+		_, host, _, _, ok := parsePlainICEURL(raw)
+		if !ok || net.ParseIP(host) != nil || checked[host] {
 			continue
 		}
-		rest := strings.TrimPrefix(raw, "turn:")
-		hostPort, _, _ := strings.Cut(rest, "?")
-		host, _, err := net.SplitHostPort(hostPort)
-		if err != nil || net.ParseIP(host) != nil {
-			continue
-		}
+		checked[host] = true
 		addresses, err := lookup(host)
 		if err != nil || !containsFakeIP(addresses) {
 			continue
 		}
-		stunHost := "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
-		if stunHost == "stun." {
-			continue
-		}
-		stunAddresses, err := lookup(stunHost)
-		if err != nil {
-			continue
-		}
-		for _, address := range stunAddresses {
-			if address != nil && !isFakeIP(address) {
-				replacements[host] = address.String()
-				break
-			}
+		if resolved := resolveSiblingRealIP(host, lookup); resolved != "" {
+			replacements[host] = resolved
 		}
 	}
 	if len(replacements) == 0 {
 		return creds
 	}
+	return rewritePlainICEHosts(creds, func(host string) string { return replacements[host] })
+}
+
+func resolveSiblingRealIP(host string, lookup func(string) ([]net.IP, error)) string {
+	domain := strings.ToLower(strings.TrimSpace(host))
+	for _, prefix := range []string{"turn.", "stun.", "signal."} {
+		if strings.HasPrefix(domain, prefix) {
+			domain = strings.TrimPrefix(domain, prefix)
+			break
+		}
+	}
+	if domain == "" {
+		return ""
+	}
+	for _, sibling := range []string{"stun." + domain, "turn." + domain, "signal." + domain} {
+		if strings.EqualFold(sibling, host) {
+			continue
+		}
+		addresses, err := lookup(sibling)
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			if address != nil && !isFakeIP(address) {
+				return address.String()
+			}
+		}
+	}
+	return ""
+}
+
+func parsePlainICEURL(raw string) (scheme, host, port, query string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "turn:") && !strings.HasPrefix(lower, "turns:"):
+		scheme = "turn:"
+		rest = trimmed[len("turn:"):]
+	case strings.HasPrefix(lower, "stun:") && !strings.HasPrefix(lower, "stuns:"):
+		scheme = "stun:"
+		rest = trimmed[len("stun:"):]
+	default:
+		return "", "", "", "", false
+	}
+	hostPort, rawQuery, hasQuery := strings.Cut(rest, "?")
+	host, port, err := net.SplitHostPort(hostPort)
+	if err != nil || host == "" || port == "" {
+		return "", "", "", "", false
+	}
+	if hasQuery {
+		query = "?" + rawQuery
+	}
+	return scheme, host, port, query, true
+}
+
+func rewritePlainICEHosts(creds ICECredentials, mapHost func(string) string) ICECredentials {
 	out := creds
 	out.URLs = make([]string, 0, len(creds.URLs))
 	for _, raw := range creds.URLs {
-		if !strings.HasPrefix(raw, "turn:") || strings.HasPrefix(raw, "turns:") {
+		scheme, host, port, query, ok := parsePlainICEURL(raw)
+		if !ok {
 			out.URLs = append(out.URLs, raw)
 			continue
 		}
-		rest := strings.TrimPrefix(raw, "turn:")
-		hostPort, query, _ := strings.Cut(rest, "?")
-		host, port, err := net.SplitHostPort(hostPort)
-		replacement := replacements[host]
-		if err != nil || replacement == "" {
+		replacement := strings.TrimSpace(mapHost(host))
+		if replacement == "" {
 			out.URLs = append(out.URLs, raw)
 			continue
 		}
-		url := "turn:" + net.JoinHostPort(replacement, port)
-		if query != "" {
-			url += "?" + query
-		}
-		out.URLs = append(out.URLs, url)
+		out.URLs = append(out.URLs, scheme+net.JoinHostPort(replacement, port)+query)
 	}
 	return out
 }

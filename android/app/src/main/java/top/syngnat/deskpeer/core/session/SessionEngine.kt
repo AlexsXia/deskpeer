@@ -676,6 +676,11 @@ class SessionEngine(
             }
             Wire.TYPE_SIGNAL_ICE -> {
                 val payload = decode<IcePayload>(envelope) ?: return
+                if (!isIceCandidateAllowed(payload.candidate, forceTurn)) {
+                    Log.d("DeskPeerSession", "ignoring remote ICE candidate: ${payload.candidate}")
+                    return
+                }
+                Log.i("DeskPeerSession", "remote ICE candidate: ${payload.candidate}")
                 val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, payload.candidate)
                 val queued = synchronized(lock) {
                     if (!remoteDescriptionReady) {
@@ -765,9 +770,12 @@ class SessionEngine(
             delay(30_000)
             if (closed.get() || stateFlow.value.phase != SessionPhase.NEGOTIATING) return@launch
             val hasAnswer = synchronized(lock) { remoteDescriptionReady }
-            val message = appContext.getString(
-                if (hasAnswer) R.string.session_error_ice_timeout else R.string.session_error_answer_timeout,
-            )
+            val reasonRes = when {
+                !hasAnswer -> R.string.session_error_answer_timeout
+                !forceTurn -> R.string.session_error_p2p_ice_timeout
+                else -> R.string.session_error_ice_timeout
+            }
+            val message = appContext.getString(reasonRes)
             Log.w("DeskPeerSession", "media negotiation timed out (hasAnswer=$hasAnswer)")
             failMessage(message)
         }
@@ -799,7 +807,11 @@ class SessionEngine(
 
         val urls = selectIceUrls(creds.urls, forceTurn)
         val iceServers = urls.map { url ->
-            PeerConnection.IceServer(url, creds.username, creds.credential)
+            val builder = PeerConnection.IceServer.builder(url)
+            if (isTurnIceUrl(url) && creds.username.isNotBlank()) {
+                builder.setUsername(creds.username).setPassword(creds.credential)
+            }
+            builder.createIceServer()
         }
         val config = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -1687,6 +1699,7 @@ class SessionEngine(
         override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+            Log.i("DeskPeerSession", "ICE connection state=$state")
             if (state == PeerConnection.IceConnectionState.FAILED) {
                 failMessage(
                     appContext.getString(
@@ -1700,6 +1713,11 @@ class SessionEngine(
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
 
         override fun onIceCandidate(candidate: IceCandidate) {
+            if (!isIceCandidateAllowed(candidate.sdp, forceTurn)) {
+                Log.d("DeskPeerSession", "ignoring local ICE candidate: ${candidate.sdp}")
+                return
+            }
+            Log.i("DeskPeerSession", "local ICE candidate: ${candidate.sdp}")
             val shouldSend = synchronized(lock) {
                 if (offerSent) true else {
                     localIceQueue += candidate

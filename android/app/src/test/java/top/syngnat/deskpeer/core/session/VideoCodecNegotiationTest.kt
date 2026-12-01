@@ -2,7 +2,9 @@ package top.syngnat.deskpeer.core.session
 
 import org.webrtc.RtpCapabilities
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoCodecNegotiationTest {
@@ -112,5 +114,33 @@ class VideoCodecNegotiationTest {
 
         val ipv6TurnOnly = listOf("turn:[2001:db8::1]:3478?transport=udp")
         assertEquals(listOf("stun:[2001:db8::1]:3478"), selectIceUrls(ipv6TurnOnly, forceTurn = false))
+    }
+
+    @Test fun iceCandidateFilteringRejectsFakeIpAndRespectsTransportMode() {
+        val fakeHost = "candidate:1 1 udp 2122260223 198.18.0.1 50000 typ host"
+        val fakeHigh = "candidate:1 1 udp 2122260223 198.19.255.254 50000 typ host"
+        val realHost = "candidate:1 1 udp 2122260223 192.168.1.142 50000 typ host"
+        val realSrflx = "candidate:2 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50000"
+        val relay = "candidate:3 1 udp 41885439 23.132.252.108 50002 typ relay raddr 14.216.58.66 rport 12452"
+
+        assertTrue(isFakeIpIceCandidate(fakeHost))
+        assertTrue(isFakeIpIceCandidate(fakeHigh))
+        assertFalse(isFakeIpIceCandidate(realHost))
+        assertFalse(isFakeIpIceCandidate("candidate:1 1 udp 2122260223 198.20.0.1 50000 typ host"))
+
+        assertFalse(isIceCandidateAllowed(fakeHost, forceTurn = false))
+        assertFalse(isIceCandidateAllowed(fakeHost, forceTurn = true))
+        assertTrue(isIceCandidateAllowed(realHost, forceTurn = false))
+        assertTrue(isIceCandidateAllowed(realSrflx, forceTurn = false))
+        assertFalse(isIceCandidateAllowed(relay, forceTurn = false))
+
+        assertFalse(isIceCandidateAllowed(realHost, forceTurn = true))
+        assertFalse(isIceCandidateAllowed(realSrflx, forceTurn = true))
+        assertTrue(isIceCandidateAllowed(relay, forceTurn = true))
+
+        assertTrue(isTurnIceUrl("turn:turn.syngnat.top:3478?transport=udp"))
+        assertTrue(isTurnIceUrl("turns:turn.syngnat.top:5349?transport=tcp"))
+        assertFalse(isTurnIceUrl("stun:stun.syngnat.top:3478"))
+        assertFalse(isTurnIceUrl("stuns:stun.syngnat.top:5349"))
     }
 }

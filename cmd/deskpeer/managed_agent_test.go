@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -124,6 +126,31 @@ func TestDevAgentStaleDetectsMissingOlderAndUpToDateBinary(t *testing.T) {
 	}
 	if stale, err := devAgentStale(root, binary); err != nil || stale {
 		t.Fatalf("up-to-date binary stale=(%v, %v), want (false, nil)", stale, err)
+	}
+}
+
+func TestHelperManagedAgentExitProcess(t *testing.T) {
+	if os.Getenv("DESKPEER_TEST_EXIT_HELPER") != "1" {
+		return
+	}
+	os.Exit(managedAgentExitAlreadyRunning)
+}
+
+func TestShouldRespawnManagedAgentSkipsAlreadyRunningExitCode(t *testing.T) {
+	if !shouldRespawnManagedAgent(nil) {
+		t.Fatal("nil error should allow respawn")
+	}
+	if !shouldRespawnManagedAgent(errors.New("generic failure")) {
+		t.Fatal("generic error should allow respawn")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperManagedAgentExitProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_EXIT_HELPER=1")
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected helper process to exit non-zero")
+	}
+	if shouldRespawnManagedAgent(err) {
+		t.Fatalf("shouldRespawnManagedAgent(%v) = true, want false for exit code %d", err, managedAgentExitAlreadyRunning)
 	}
 }
 

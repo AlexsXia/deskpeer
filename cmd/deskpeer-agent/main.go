@@ -286,6 +286,9 @@ func main() {
 	}
 	if err := run(); err != nil {
 		writeAgentExitError(err)
+		if errors.Is(err, errAgentAlreadyRunning) {
+			os.Exit(agentExitAlreadyRunning)
+		}
 		os.Exit(1)
 	}
 }
@@ -328,6 +331,15 @@ func run() error {
 	}
 	defer closeLog()
 	startParentWatch(logger)
+	releaseLock, err := acquireInstanceLock(identityPath())
+	if err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			logger.Warn("agent already running for identity; exiting", "identity_path", identityPath())
+			return errAgentAlreadyRunning
+		}
+		return err
+	}
+	defer releaseLock()
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
 	writeStartupPermissionReport(logger)
 	c := client.New(baseURL)
@@ -451,16 +463,19 @@ func run() error {
 			}
 			continue
 		}
-		backoff = time.Second
+		connectedAt := time.Now()
 		logger.Info("agent online", "device_id", deviceID)
 		connCtx, connCancel := context.WithCancel(wsCtx)
 		go a.keepSignalAlive(connCtx, ws)
 		err = a.listen(connCtx, ws)
 		connCancel()
 		_ = ws.Close()
-		logger.Warn("signal disconnected; reconnecting", "err", err)
-		if backoff < 30*time.Second {
-			backoff *= 2
+		var conflict bool
+		backoff, conflict = nextSignalBackoff(backoff, time.Since(connectedAt), err)
+		if conflict {
+			logger.Warn("signal connection rejected/replaced by server; backing off", "backoff", backoff, "err", err)
+		} else {
+			logger.Warn("signal disconnected; reconnecting", "backoff", backoff, "err", err)
 		}
 		time.Sleep(backoff)
 	}
@@ -998,11 +1013,14 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 			go ls.close()
 		}
 	})
+	peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		a.log.Info("ice state", "state", state.String())
+	})
 	peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		if candidate == nil {
 			return
 		}
-		a.log.Info("ice candidate", "type", candidate.Typ.String(), "protocol", candidate.Protocol.String())
+		a.log.Info("ice candidate", "type", candidate.Typ.String(), "protocol", candidate.Protocol.String(), "addr", candidate.Address, "port", candidate.Port)
 		init := candidate.ToJSON()
 		payload := protocol.ICEPayload{Candidate: init.Candidate}
 		if init.SDPMid != nil {
@@ -1095,6 +1113,10 @@ func decodeICECandidate(payload protocol.ICEPayload) webrtc.ICECandidateInit {
 }
 
 func (s *liveSession) addRemoteICE(init webrtc.ICECandidateInit) error {
+	typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
+	if s.agent != nil && s.agent.log != nil {
+		s.agent.log.Info("remote ice candidate", "type", typ, "protocol", proto, "addr", addr)
+	}
 	s.iceMu.Lock()
 	if !s.remoteOfferReady {
 		s.pendingRemoteICE = append(s.pendingRemoteICE, init)
@@ -1110,6 +1132,10 @@ func (s *liveSession) markRemoteOfferReady(queued []protocol.Envelope) {
 		var payload protocol.ICEPayload
 		if err := env.DecodePayload(&payload); err != nil {
 			continue
+		}
+		typ, proto, addr := session.SummarizeICECandidate(payload.Candidate)
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Info("remote ice candidate", "type", typ, "protocol", proto, "addr", addr)
 		}
 		if err := s.peer.AddICECandidate(decodeICECandidate(payload)); err != nil {
 			s.agent.log.Debug("replay pending ICE", "session_id", env.SessionID, "err", err)

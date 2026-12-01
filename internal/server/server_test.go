@@ -720,3 +720,116 @@ func TestDeleteDeviceAndControllerEvictionAndHubSessionCleanup(t *testing.T) {
 		t.Fatal("expected hub.add replacing client to remove stale sessions")
 	}
 }
+
+func TestReplacedTargetRejectsStaleSessionICE(t *testing.T) {
+	env := newTestEnv(t)
+	token, _, err := env.store.CreateAuthToken(context.Background(), env.user.ID, store.TokenAccess, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, err := env.store.CreateDevice(context.Background(), env.user.ID, "Controller", "darwin", "", store.DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := env.store.CreateDevice(context.Background(), env.user.ID, "Target", "windows", "", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connA := dialWS(t, env.http.URL, token)
+	defer connA.Close(websocket.StatusNormalClosure, "bye")
+	connB1 := dialWS(t, env.http.URL, token)
+	defer connB1.Close(websocket.StatusNormalClosure, "bye")
+
+	writeEnvelope(t, connA, protocol.TypeClientHello, "", controller.ID, "", protocol.ClientHelloPayload{Platform: "darwin", DeviceName: "Controller"})
+	readUntilType(t, connA, protocol.TypePresenceUpdate, 5*time.Second)
+	writeEnvelope(t, connB1, protocol.TypeClientHello, "", target.ID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Target"})
+	readUntilType(t, connB1, protocol.TypePresenceUpdate, 5*time.Second)
+	readUntilType(t, connA, protocol.TypePresenceUpdate, 5*time.Second)
+
+	sessionID := protocol.NewID()
+	writeEnvelope(t, connA, protocol.TypeSessionRequest, sessionID, controller.ID, target.ID, protocol.SessionRequestPayload{Mode: protocol.SessionModeTrusted})
+	_ = readUntilType(t, connB1, protocol.TypeSessionRequest, 5*time.Second)
+
+	// Connect a second WS for the same target device ID, replacing connB1 and clearing h.sessions.
+	b1Closed := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for {
+			if _, _, readErr := connB1.Read(ctx); readErr != nil {
+				b1Closed <- readErr
+				return
+			}
+		}
+	}()
+	connB2 := dialWS(t, env.http.URL, token)
+	defer connB2.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, connB2, protocol.TypeClientHello, "", target.ID, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Target"})
+	_ = readUntilType(t, connB2, protocol.TypePresenceUpdate, 5*time.Second)
+	_ = readUntilType(t, connA, protocol.TypePresenceUpdate, 5*time.Second)
+	if closeErr := <-b1Closed; websocket.CloseStatus(closeErr) != websocket.StatusPolicyViolation {
+		t.Fatalf("replaced target close err = %v, want StatusPolicyViolation", closeErr)
+	}
+
+	// Sending signal.ice with explicit TargetDeviceID must be rejected instead of forwarded to connB2.
+	writeEnvelope(t, connA, protocol.TypeSignalICE, sessionID, controller.ID, target.ID, protocol.ICEPayload{
+		Candidate: "candidate:1 1 udp 1 127.0.0.1 9 typ host",
+	})
+	errEnv := readUntilType(t, connA, protocol.TypeError, 5*time.Second)
+	var errPayload protocol.ErrorPayload
+	if err := errEnv.DecodePayload(&errPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errPayload.Message, "no longer active") {
+		t.Fatalf("unexpected error payload: %#v", errPayload)
+	}
+
+	// Sending session.end for a cleared session should succeed silently without reaching connB2.
+	writeEnvelope(t, connA, protocol.TypeSessionEnd, sessionID, controller.ID, target.ID, protocol.SessionEndPayload{Reason: "cleanup"})
+	writeEnvelope(t, connA, protocol.TypePing, "", controller.ID, "", nil)
+	ctxA, cancelA := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelA()
+	for {
+		mt, data, err := connA.Read(ctxA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var envMsg protocol.Envelope
+		if err := json.Unmarshal(data, &envMsg); err != nil {
+			t.Fatal(err)
+		}
+		if envMsg.Type == protocol.TypeError {
+			t.Fatalf("unexpected error after session.end: %s", string(data))
+		}
+		if envMsg.Type == protocol.TypePong {
+			break
+		}
+	}
+
+	writeEnvelope(t, connB2, protocol.TypePing, "", target.ID, "", nil)
+	ctxB, cancelB := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelB()
+	for {
+		mt, data, err := connB2.Read(ctxB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var envMsg protocol.Envelope
+		if err := json.Unmarshal(data, &envMsg); err != nil {
+			t.Fatal(err)
+		}
+		if envMsg.Type == protocol.TypeSignalICE || envMsg.Type == protocol.TypeSessionEnd {
+			t.Fatalf("replacement target unexpectedly received stale session message %s", envMsg.Type)
+		}
+		if envMsg.Type == protocol.TypePong {
+			break
+		}
+	}
+}

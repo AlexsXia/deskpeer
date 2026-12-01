@@ -4,6 +4,8 @@ import (
 	"net"
 	"reflect"
 	"testing"
+
+	"syngnat.top/deskpeer/internal/client"
 )
 
 func TestFilterICEURLs(t *testing.T) {
@@ -64,5 +66,47 @@ func TestCandidateAllowedFollowsTransportMode(t *testing.T) {
 	}
 	if !candidateAllowed(host, false, false) || !candidateAllowed(relay, false, false) {
 		t.Fatal("auto mode rejected a candidate")
+	}
+}
+
+func TestBuildICEServersSeparatesStunAndTurnCredentials(t *testing.T) {
+	creds := client.ICECredentials{
+		URLs: []string{
+			"stun:stun.syngnat.top:3478",
+			"turn:turn.syngnat.top:3478?transport=udp",
+			"turns:turn.syngnat.top:5349?transport=tcp",
+		},
+		Username:   "user-1",
+		Credential: "secret-1",
+	}
+
+	autoServers := buildICEServers(creds, Options{})
+	if len(autoServers) != 2 {
+		t.Fatalf("auto servers len = %d, want 2", len(autoServers))
+	}
+	if autoServers[0].Username != "" || autoServers[0].Credential != nil {
+		t.Fatalf("STUN server unexpectedly carries credentials: %#v", autoServers[0])
+	}
+	if !reflect.DeepEqual(autoServers[0].URLs, []string{"stun:stun.syngnat.top:3478"}) {
+		t.Fatalf("STUN server URLs = %v", autoServers[0].URLs)
+	}
+	if autoServers[1].Username != "user-1" || autoServers[1].Credential != "secret-1" {
+		t.Fatalf("TURN server missing credentials: %#v", autoServers[1])
+	}
+
+	p2pServers := buildICEServers(creds, Options{P2POnly: true})
+	if len(p2pServers) != 1 || p2pServers[0].Username != "" || p2pServers[0].Credential != nil {
+		t.Fatalf("P2P servers unexpected: %#v", p2pServers)
+	}
+}
+
+func TestSummarizeICECandidate(t *testing.T) {
+	typ, proto, addr := SummarizeICECandidate("candidate:1 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50000")
+	if typ != "srflx" || proto != "udp" || addr != "14.216.58.66:12452" {
+		t.Fatalf("SummarizeICECandidate = (%q, %q, %q)", typ, proto, addr)
+	}
+	typ2, proto2, addr2 := SummarizeICECandidate("malformed")
+	if typ2 != "unknown" || proto2 != "unknown" || addr2 != "unknown" {
+		t.Fatalf("SummarizeICECandidate(malformed) = (%q, %q, %q)", typ2, proto2, addr2)
 	}
 }

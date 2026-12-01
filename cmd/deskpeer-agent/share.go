@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"runtime"
@@ -23,6 +24,15 @@ func runShareOnly(baseURL string) error {
 	}
 	defer closeLog()
 	startParentWatch(logger)
+	releaseLock, err := acquireInstanceLock(identityPath())
+	if err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			logger.Warn("share agent already running for identity; exiting", "identity_path", identityPath())
+			return errAgentAlreadyRunning
+		}
+		return err
+	}
+	defer releaseLock()
 	logger.Info("starting share agent", "url", baseURL)
 	writeStartupPermissionReport(logger)
 
@@ -138,7 +148,7 @@ func runShareOnly(baseURL string) error {
 			}
 			continue
 		}
-		backoff = time.Second
+		connectedAt := time.Now()
 		logger.Info("share target online", "device_id", devID)
 		connCtx, connCancel := context.WithCancel(wsCtx)
 		go a.keepSignalAlive(connCtx, ws)
@@ -149,9 +159,12 @@ func runShareOnly(baseURL string) error {
 		if agentAuthInvalid(err) || (err != nil && (err.Error() == "unauthorized" || (httpErr != nil && httpErr.Status == http.StatusUnauthorized))) {
 			_, _ = registerShare(tokenAtDial)
 		}
-		logger.Warn("share signal disconnected; reconnecting", "err", err)
-		if backoff < 30*time.Second {
-			backoff *= 2
+		var conflict bool
+		backoff, conflict = nextSignalBackoff(backoff, time.Since(connectedAt), err)
+		if conflict {
+			logger.Warn("signal connection rejected/replaced by server; backing off", "backoff", backoff, "err", err)
+		} else {
+			logger.Warn("share signal disconnected; reconnecting", "backoff", backoff, "err", err)
 		}
 		time.Sleep(backoff)
 	}

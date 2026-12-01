@@ -16,20 +16,29 @@ func TestNegotiationTimeoutDistinguishesAnswerVsICE(t *testing.T) {
 	t.Cleanup(func() { appLocale = originalLocale })
 
 	for _, tc := range []struct {
-		name      string
-		hasAnswer bool
+		name       string
+		hasAnswer  bool
+		p2pOnly    bool
+		forceRelay bool
 	}{
-		{name: "no_answer", hasAnswer: false},
-		{name: "ice_timeout", hasAnswer: true},
+		{name: "no_answer", hasAnswer: false, p2pOnly: true},
+		{name: "ice_timeout_p2p", hasAnswer: true, p2pOnly: true},
+		{name: "ice_timeout_turn", hasAnswer: true, forceRelay: true},
+		{name: "ice_timeout_auto", hasAnswer: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			a := &app{}
-			cs := &controllerSession{app: a, id: "sess-" + tc.name, remoteDescriptionReady: tc.hasAnswer, done: make(chan struct{})}
+			cs := &controllerSession{
+				app:                    a,
+				id:                     "sess-" + tc.name,
+				remoteDescriptionReady: tc.hasAnswer,
+				p2pOnly:                tc.p2pOnly,
+				forceRelay:             tc.forceRelay,
+				done:                   make(chan struct{}),
+			}
 			a.session = cs
 			done := make(chan struct{})
-			origTimer := time.AfterFunc
-			_ = origTimer
 
 			cs.mu.Lock()
 			cs.negotiationTimer = time.AfterFunc(15*time.Millisecond, func() {
@@ -50,7 +59,7 @@ func TestNegotiationTimeoutDistinguishesAnswerVsICE(t *testing.T) {
 			gotErr := a.err
 			gotSession := a.session
 			mu.Unlock()
-			want := negotiationTimeoutReason(tc.hasAnswer)
+			want := negotiationTimeoutReason(tc.hasAnswer, tc.p2pOnly, tc.forceRelay)
 			if gotErr != want {
 				t.Fatalf("timeout err = %q, want %q", gotErr, want)
 			}

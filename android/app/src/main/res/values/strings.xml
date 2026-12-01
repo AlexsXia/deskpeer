@@ -218,6 +218,7 @@
     <string name="session_error_answer_timeout">The remote device accepted the session, but did not return a WebRTC answer. Check the target PC\'s DeskPeer Agent log.</string>
     <string name="session_error_request_timeout">Timed out waiting for the remote PC to accept the session.</string>
     <string name="session_error_ice_timeout">Media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.</string>
+    <string name="session_error_p2p_ice_timeout">P2P direct connection timed out (NAT or firewall may be blocking UDP). TURN is disabled; enable “Use TURN relay” in Settings and retry.</string>
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
     <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>
     <string name="session_error_start_generic">Could not start the remote session.</string>

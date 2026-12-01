@@ -46,6 +46,8 @@ type controllerSession struct {
 	targetPlatform  string
 	targetPublicKey string
 	guestMode       bool
+	forceRelay      bool
+	p2pOnly         bool
 	peer            *session.Peer
 	channels  session.Channels
 	ws        *client.SignalConn
@@ -330,7 +332,7 @@ func (a *app) startSession() {
 			return
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
@@ -388,6 +390,9 @@ func (a *app) startSession() {
 					}
 				})
 			}
+		})
+		peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+			log.Printf("session %s ICE state: %s", cs.id, state)
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
 
@@ -2031,9 +2036,15 @@ func (cs *controllerSession) wsKeepaliveLoop() {
 	}
 }
 
-func negotiationTimeoutReason(hasAnswer bool) string {
+func negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool) string {
 	if !hasAnswer {
 		return tr("The remote device accepted the session, but did not return a WebRTC answer. Check the target PC's DeskPeer Agent log.")
+	}
+	if p2pOnly {
+		return tr("P2P direct connection timed out (NAT or firewall may be blocking UDP). TURN relay is disabled by default; switch Transport to TURN relay and retry.")
+	}
+	if forceRelay {
+		return tr("TURN relay media negotiation timed out. Check network connectivity to the TURN server or switch to P2P.")
 	}
 	return tr("WebRTC media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.")
 }
@@ -2073,7 +2084,7 @@ func (cs *controllerSession) handleNegotiationTimeout() {
 	hasAnswer := cs.remoteDescriptionReady
 	cs.mu.Unlock()
 
-	reason := negotiationTimeoutReason(hasAnswer)
+	reason := negotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay)
 	log.Printf("session %s negotiation timed out (has_answer=%t): %s", cs.id, hasAnswer, reason)
 	cs.failActiveSession(reason, "Session failed")
 }
@@ -2174,6 +2185,8 @@ func (cs *controllerSession) receiveLoop() {
 			if err := env.DecodePayload(&payload); err != nil {
 				continue
 			}
+			typ, proto, addr := session.SummarizeICECandidate(payload.Candidate)
+			log.Printf("session %s remote ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
 			mid := payload.SDPMid
 			index := payload.SDPMLineIndex
 			init := webrtc.ICECandidateInit{Candidate: payload.Candidate}

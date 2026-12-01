@@ -20,6 +20,9 @@ done_${ID}:
   nsExec::ExecToStack 'sc.exe stop DeskPeerService'
   Pop $0
   Pop $0
+  nsExec::ExecToStack 'taskkill /F /T /IM DeskPeer.exe'
+  Pop $0
+  Pop $0
   nsExec::ExecToStack 'taskkill /F /T /IM deskpeer-agent.exe'
   Pop $0
   Pop $0

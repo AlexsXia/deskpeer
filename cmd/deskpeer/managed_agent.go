@@ -305,10 +305,21 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool) {
 	}
 }
 
+const managedAgentExitAlreadyRunning = 3
+
+func shouldRespawnManagedAgent(err error) bool {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == managedAgentExitAlreadyRunning {
+		return false
+	}
+	return true
+}
+
 func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 	err := cmd.Wait()
 	close(done)
 	cleanupStagedAgentCommand(cmd)
+	respawn := shouldRespawnManagedAgent(err)
 	a.managed.mu.Lock()
 	current := a.managed.cmd == cmd
 	if current {
@@ -318,8 +329,15 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 	if a.managed.prevDone == done {
 		a.managed.prevDone = nil
 	}
+	if !respawn {
+		a.managed.wanted = false
+	}
 	wanted := a.managed.wanted
 	a.managed.mu.Unlock()
+	if !respawn {
+		log.Printf("managed agent already running in another DeskPeer instance; skipping respawn")
+		return
+	}
 	if err != nil {
 		log.Printf("managed agent exited: %v", err)
 	}

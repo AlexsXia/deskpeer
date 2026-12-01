@@ -376,15 +376,15 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			c.sendError(wsCtx, env, "invalid_json", "message must be valid JSON")
+			s.reportWSError(wsCtx, c, env, "invalid_json", "message must be valid JSON", err)
 			continue
 		}
 		if err := env.Validate(); err != nil {
-			c.sendError(wsCtx, env, "invalid_message", err.Error())
+			s.reportWSError(wsCtx, c, env, "invalid_message", err.Error(), err)
 			continue
 		}
 		if err := s.handleGuestWSMessage(wsCtx, c, env); err != nil {
-			c.sendError(wsCtx, env, "message_failed", err.Error())
+			s.reportWSError(wsCtx, c, env, "message_failed", err.Error(), err)
 		}
 	}
 }
