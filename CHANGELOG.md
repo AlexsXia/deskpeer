@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.21
+
+- Fix the Android first-frame black screen by releasing every `VideoFrame` delivered to the surface renderer, preventing decoder buffer exhaustion.
+- Prefer VP8 in automatic mode on desktop and Android; expose AV1 only when the controller has a hardware AV1 decoder, and keep AV1 explicit.
+- Enforce `fps` filtering for FFmpeg capture on macOS and Windows, removing the macOS high-frame-rate flood.
+- Make P2P the default and require an explicit P2P/TURN choice; TURN is never selected automatically.
+- Add STUN URLs to the ICE response, derive STUN from TURN for older servers, and repair TURN hostnames polluted by `198.18.0.0/15` fake-IP DNS.
+- Hide the local pointer over the video surface, show the selected ICE candidate pair, and expose the actual TURN cap/status in the session UI.
+- Stop advertising AV1 on desktop when only a software AV1 decoder is available.
+
 ## 0.0.20
 
 - Remove the JPEG screen fallback on desktop and Android. VP9/AV1 failures now retry VP8; a VP8 failure stops video with an explicit error instead of silently degrading.

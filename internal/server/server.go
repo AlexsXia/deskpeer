@@ -14,7 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.0.20"
+const Version = "0.0.21"
 
 type userContextKey struct{}
 
@@ -47,6 +47,13 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		shares:               newShareRegistry(),
 		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 	}
+}
+
+func (s *Server) iceURLs() []string {
+	out := make([]string, 0, len(s.cfg.STUNURLs)+len(s.cfg.TURNURLs))
+	out = append(out, s.cfg.STUNURLs...)
+	out = append(out, s.cfg.TURNURLs...)
+	return out
 }
 
 func (s *Server) Handler() http.Handler {
