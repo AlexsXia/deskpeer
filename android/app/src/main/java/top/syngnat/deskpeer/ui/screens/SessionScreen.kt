@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.graphics.Color as AndroidColor
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -91,7 +90,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.SessionChromeState
@@ -100,6 +98,7 @@ import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
+import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.theme.StageBlack
 import top.syngnat.deskpeer.ui.theme.StageAccent
 import top.syngnat.deskpeer.ui.theme.StageBorder
@@ -330,7 +329,7 @@ private fun VideoStage(
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
-        SurfaceViewRenderer(context).apply {
+        TextureViewRenderer(context).apply {
             init(
                 eglBaseContext,
                 object : RendererCommon.RendererEvents {
@@ -339,13 +338,9 @@ private fun VideoStage(
                         engine.onRendererResolutionChanged(width, height, rotation)
                 },
             )
-            setEnableHardwareScaler(true)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-            setMirror(false)
-            setBackgroundColor(AndroidColor.BLACK)
         }
     }
-    DisposableEffect(engine) {
+    DisposableEffect(engine, renderer) {
         engine.attachRenderer(renderer)
         onDispose {
             engine.releaseRenderer(renderer)

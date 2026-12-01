@@ -39,10 +39,10 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SoftwareVideoDecoderFactory
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
+import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.ControlMessage
 import top.syngnat.deskpeer.core.model.Device
@@ -175,11 +175,11 @@ class SessionEngine(
     private var allVideoCapabilities: List<RtpCapabilities.CodecCapability> = emptyList()
     @Volatile
     private var eglBase: EglBase? = null
-    // Decoder OES textures and SurfaceViewRenderer must stay in one EGL share group.
+    // Decoder OES textures and TextureViewRenderer must stay in one EGL share group.
     val eglBaseContext: EglBase.Context?
         get() = eglBase?.eglBaseContext
     @Volatile
-    private var renderer: SurfaceViewRenderer? = null
+    private var renderer: TextureViewRenderer? = null
     private val remoteVideoTracks = mutableMapOf<VideoCodec, VideoTrack>()
     private var activeVideoTrack: VideoTrack? = null
     @Volatile
@@ -290,7 +290,7 @@ class SessionEngine(
         stateFlow.update { it.copy(warning = null) }
     }
 
-    fun attachRenderer(view: SurfaceViewRenderer) {
+    fun attachRenderer(view: TextureViewRenderer) {
         runOnMain {
             if (closed.get()) return@runOnMain
             renderer = view
@@ -304,7 +304,7 @@ class SessionEngine(
             val codec = activeVideoCodec
             val generation = activeVideoGeneration
             if (!codec.isRtp) return@post
-            Log.i("DeskPeerSession", "renderer reported a frame for ${codec.wireValue}")
+            Log.i("DeskPeerSession", "renderer swapped first frame for ${codec.wireValue}")
             onVideoFrameSeen(codec, generation)
         }
     }
@@ -323,7 +323,7 @@ class SessionEngine(
         }
     }
 
-    fun detachRenderer(view: SurfaceViewRenderer) {
+    fun detachRenderer(view: TextureViewRenderer) {
         runOnMain {
             if (renderer !== view) return@runOnMain
             detachActiveRendererSink()
@@ -332,7 +332,7 @@ class SessionEngine(
         }
     }
 
-    fun releaseRenderer(view: SurfaceViewRenderer) {
+    fun releaseRenderer(view: TextureViewRenderer) {
         runOnMain {
             if (renderer === view) {
                 detachActiveRendererSink()
@@ -1374,6 +1374,7 @@ class SessionEngine(
 
         val track = remoteVideoTracks[codec]
         activeVideoTrack = track
+        renderer?.resetFirstFrame()
         attachActiveRendererSink()
         scheduleVideoWatchdog(codec, activeVideoGeneration)
     }
@@ -1406,6 +1407,7 @@ class SessionEngine(
         activeVideoGeneration += 1
         fallbackRequestedGeneration = -1L
         stateFlow.update { it.copy(videoFrameSeen = false) }
+        renderer?.resetFirstFrame()
         attachActiveRendererSink()
         scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
     }
@@ -1531,19 +1533,14 @@ class SessionEngine(
         val track: VideoTrack,
         private val codec: VideoCodec,
         private val generation: Long,
-        private val target: SurfaceViewRenderer,
+        private val target: TextureViewRenderer,
     ) : VideoSink {
-        private val frameReported = AtomicBoolean(false)
-
         override fun onFrame(frame: VideoFrame) {
             if (closed.get() || activeRendererSink !== this) {
                 return
             }
             try {
                 target.onFrame(frame)
-                if (frameReported.compareAndSet(false, true)) {
-                    mainHandler.post { onVideoFrameSeen(codec, generation) }
-                }
             } catch (error: Throwable) {
                 Log.w("DeskPeerSession", "renderer rejected ${codec.wireValue} frame", error)
             }
