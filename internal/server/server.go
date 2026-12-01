@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"syngnat.top/deskpeer/internal/config"
@@ -23,8 +25,16 @@ type Server struct {
 	store                *store.Store
 	log                  *slog.Logger
 	hub                  *hub
+	lifecycleCtx         context.Context
+	lifecycleCancel      context.CancelFunc
+	wsWG                 sync.WaitGroup
+	argonSem             chan struct{}
+	dummyHashOnce        sync.Once
+	dummyPasswordHash    string
 	loginLimiter         *attemptLimiter
 	registerLimiter      *attemptLimiter
+	iceLimiter           *attemptLimiter
+	codeLimiter          *attemptLimiter
 	guests               *guestRegistry
 	guestJoinLimiter     *attemptLimiter
 	shares               *shareRegistry
@@ -35,18 +45,50 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
 		cfg:                  cfg,
 		store:                st,
 		log:                  logger,
 		hub:                  newHub(),
+		lifecycleCtx:         ctx,
+		lifecycleCancel:      cancel,
+		argonSem:             make(chan struct{}, 4),
 		loginLimiter:         newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
 		registerLimiter:      newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
+		iceLimiter:           newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
+		codeLimiter:          newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
 		guests:               newGuestRegistry(),
 		guestJoinLimiter:     newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
 		shares:               newShareRegistry(),
 		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 	}
+}
+
+func (s *Server) Close() {
+	if s == nil {
+		return
+	}
+	s.lifecycleCancel()
+	s.hub.closeAll()
+	s.wsWG.Wait()
+}
+
+func (s *Server) stunOnlyURLs() []string {
+	out := make([]string, len(s.cfg.STUNURLs))
+	copy(out, s.cfg.STUNURLs)
+	return out
+}
+
+func clampTTL(ttl time.Duration, expiresAt time.Time, now time.Time) time.Duration {
+	remaining := expiresAt.Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	if ttl > remaining {
+		return remaining
+	}
+	return ttl
 }
 
 func (s *Server) iceURLs() []string {
@@ -158,6 +200,21 @@ func clientIP(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func rateLimitIP(r *http.Request) string {
+	host := clientIP(r)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	if addr.Is6() && !addr.Is4In6() {
+		prefix, err := addr.Prefix(64)
+		if err == nil {
+			return prefix.Masked().String()
+		}
+	}
+	return addr.Unmap().String()
 }
 
 func (s *Server) audit(r *http.Request, userID, deviceID, kind, metadata string) {

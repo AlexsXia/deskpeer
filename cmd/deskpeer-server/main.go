@@ -75,9 +75,12 @@ func serve() error {
 	}
 	defer st.Close()
 
+	srv := server.New(cfg, st, logger)
+	defer srv.Close()
+
 	app := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           server.New(cfg, st, logger).Handler(),
+		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
@@ -106,7 +109,9 @@ func serve() error {
 		logger.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return app.Shutdown(shutdownCtx)
+		err := app.Shutdown(shutdownCtx)
+		srv.Close()
+		return err
 	}
 }
 

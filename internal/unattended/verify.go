@@ -16,6 +16,13 @@ func VerifyEncrypted(statePath string, target *identity.Identity, encrypted, ses
 	if target == nil {
 		return ErrInvalidCredential
 	}
+	state, err := Load(statePath)
+	if err != nil {
+		return err
+	}
+	if !state.Enabled || state.PasswordHash == "" {
+		return ErrInvalidCredential
+	}
 	context := securemsg.SessionContext(sessionID, controllerID, targetID)
 	plaintext, err := securemsg.Decrypt(target, encrypted, context)
 	if err != nil {

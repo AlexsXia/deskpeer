@@ -113,6 +113,9 @@ func (e Envelope) Validate() error {
 	if e.ID == "" {
 		return errors.New("message id is required")
 	}
+	if len(e.ID) > 128 || len(e.SessionID) > 128 || len(e.DeviceID) > 128 || len(e.TargetDeviceID) > 128 {
+		return errors.New("message identifier exceeds maximum length")
+	}
 	if !e.Type.Valid() {
 		return fmt.Errorf("unknown message type %q", e.Type)
 	}
@@ -165,8 +168,9 @@ type SessionAcceptPayload struct {
 }
 
 type SignalPayload struct {
-	Type string `json:"type"`
-	SDP  string `json:"sdp"`
+	Type                 string `json:"type"`
+	SDP                  string `json:"sdp"`
+	FingerprintSignature string `json:"fingerprint_signature,omitempty"`
 }
 
 type ICEPayload struct {

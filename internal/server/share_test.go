@@ -53,6 +53,14 @@ func TestAnonymousShareRegistrationCodeAndRouting(t *testing.T) {
 
 	if status, body := env.request(http.MethodGet, "/api/v1/share/ice", share.Token, nil); status != http.StatusOK {
 		t.Fatalf("share ice status = %d body=%s", status, body)
+	} else {
+		var iceBefore iceResponse
+		if err := json.Unmarshal(body, &iceBefore); err != nil {
+			t.Fatal(err)
+		}
+		if iceBefore.Username != "" || iceBefore.Credential != "" {
+			t.Fatalf("expected empty TURN credentials before share session starts, got %#v", iceBefore)
+		}
 	}
 
 	status, body = env.request(http.MethodPost, "/api/v1/guest/join", "", map[string]string{"code": issued.Code})
@@ -100,6 +108,64 @@ func TestAnonymousShareRegistrationCodeAndRouting(t *testing.T) {
 	accepted := readUntilType(t, guestConn, protocol.TypeSessionAccept, 5*time.Second)
 	if accepted.SessionID != sessionID || accepted.DeviceID != share.DeviceID {
 		t.Fatalf("bad share accept: %#v", accepted)
+	}
+
+	if status, body := env.request(http.MethodGet, "/api/v1/share/ice", share.Token, nil); status != http.StatusOK {
+		t.Fatalf("share ice during session status = %d body=%s", status, body)
+	} else {
+		var iceActive iceResponse
+		if err := json.Unmarshal(body, &iceActive); err != nil {
+			t.Fatal(err)
+		}
+		if iceActive.Username == "" || iceActive.Credential == "" || len(iceActive.URLs) == 0 {
+			t.Fatalf("expected TURN credentials while share session active, got %#v", iceActive)
+		}
+	}
+}
+
+func TestShareClientCannotSignalUnrelatedShareClient(t *testing.T) {
+	env := newTestEnv(t)
+	register := func(name string) (string, string) {
+		st, body := env.request(http.MethodPost, "/api/v1/share/register", "", map[string]string{
+			"name": name, "platform": "windows", "public_key": "x25519-public",
+		})
+		if st != http.StatusCreated {
+			t.Fatalf("register %s status = %d body=%s", name, st, body)
+		}
+		var res struct {
+			DeviceID string `json:"device_id"`
+			Token    string `json:"token"`
+		}
+		if err := json.Unmarshal(body, &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.DeviceID, res.Token
+	}
+
+	idA, tokA := register("Share A")
+	idB, tokB := register("Share B")
+
+	connA := dialShareWS(t, env.http.URL, tokA)
+	defer connA.Close(websocket.StatusNormalClosure, "bye")
+	connB := dialShareWS(t, env.http.URL, tokB)
+	defer connB.Close(websocket.StatusNormalClosure, "bye")
+
+	writeEnvelope(t, connA, protocol.TypeClientHello, "", idA, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Share A"})
+	writeEnvelope(t, connA, protocol.TypePing, "", idA, "", nil)
+	readUntilType(t, connA, protocol.TypePong, 5*time.Second)
+
+	writeEnvelope(t, connB, protocol.TypeClientHello, "", idB, "", protocol.ClientHelloPayload{Platform: "windows", DeviceName: "Share B"})
+	writeEnvelope(t, connB, protocol.TypePing, "", idB, "", nil)
+	readUntilType(t, connB, protocol.TypePong, 5*time.Second)
+
+	writeEnvelope(t, connA, protocol.TypeSignalAnswer, protocol.NewID(), idA, idB, protocol.SignalPayload{Type: "answer", SDP: "v=0"})
+	errEnv := readUntilType(t, connA, protocol.TypeError, 5*time.Second)
+	var errPayload protocol.ErrorPayload
+	if err := errEnv.DecodePayload(&errPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errPayload.Message, "share") {
+		t.Fatalf("unexpected error payload: %#v", errPayload)
 	}
 }
 

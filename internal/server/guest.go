@@ -22,10 +22,13 @@ import (
 )
 
 const (
-	guestCodeTTL     = 10 * time.Minute
-	guestSessionTTL  = 12 * time.Hour
-	guestJoinWindow  = 5 * time.Minute
-	guestJoinAttempt = 20
+	guestCodeTTL      = 10 * time.Minute
+	guestSessionTTL   = 12 * time.Hour
+	guestJoinWindow   = 5 * time.Minute
+	guestJoinAttempt  = 20
+	maxCodesPerTarget = 2
+	maxGuestCodes     = 4096
+	maxGuestTokens    = 4096
 )
 
 var errGuestCode = errors.New("guest code is invalid or expired")
@@ -43,10 +46,11 @@ type guestMember struct {
 }
 
 type guestRegistry struct {
-	mu      sync.Mutex
-	byCode  map[string]*guestPair
-	byToken map[string]*guestMember
-	codeKey [32]byte
+	mu        sync.Mutex
+	byCode    map[string]*guestPair
+	byToken   map[string]*guestMember
+	codeKey   [32]byte
+	lastPrune time.Time
 }
 
 type guestCodeResult struct {
@@ -83,7 +87,13 @@ func (g *guestRegistry) create(device store.Device, targetUserID string) (guestC
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().UTC()
-	g.pruneLocked(now)
+	if now.Sub(g.lastPrune) >= registryPruneEvery || len(g.byCode) >= maxGuestCodes {
+		g.pruneLocked(now)
+	}
+	g.evictTargetCodesLocked(device.ID)
+	if len(g.byCode) >= maxGuestCodes {
+		return guestCodeResult{}, errors.New("too many active guest codes")
+	}
 
 	for attempt := 0; attempt < 32; attempt++ {
 		n, err := rand.Int(rand.Reader, big.NewInt(1_000_000_000))
@@ -110,19 +120,54 @@ func (g *guestRegistry) create(device store.Device, targetUserID string) (guestC
 	return guestCodeResult{}, errors.New("could not allocate a guest code")
 }
 
+func (g *guestRegistry) evictTargetCodesLocked(targetID string) {
+	if targetID == "" {
+		return
+	}
+	for {
+		count := 0
+		oldestKey := ""
+		var oldestExpiry time.Time
+		for key, pair := range g.byCode {
+			if pair.target.ID != targetID {
+				continue
+			}
+			count++
+			if oldestKey == "" || pair.expiresAt.Before(oldestExpiry) {
+				oldestKey = key
+				oldestExpiry = pair.expiresAt
+			}
+		}
+		if count < maxCodesPerTarget || oldestKey == "" {
+			return
+		}
+		delete(g.byCode, oldestKey)
+	}
+}
+
 func (g *guestRegistry) join(rawCode string) (guestJoinResult, error) {
 	code := normalizeGuestCode(rawCode)
 	if len(code) != 9 {
 		return guestJoinResult{}, errGuestCode
 	}
+	hash := g.codeHash(code)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().UTC()
-	g.pruneLocked(now)
+	if now.Sub(g.lastPrune) >= registryPruneEvery || len(g.byToken) >= maxGuestTokens {
+		g.pruneLocked(now)
+	}
 
-	pair, ok := g.byCode[g.codeHash(code)]
-	if !ok || !now.Before(pair.expiresAt) {
+	pair, ok := g.byCode[hash]
+	if !ok {
 		return guestJoinResult{}, errGuestCode
+	}
+	if !now.Before(pair.expiresAt) {
+		delete(g.byCode, hash)
+		return guestJoinResult{}, errGuestCode
+	}
+	if len(g.byToken) >= maxGuestTokens {
+		return guestJoinResult{}, errors.New("too many active guest sessions")
 	}
 	token, err := auth.NewOpaqueToken()
 	if err != nil {
@@ -147,18 +192,26 @@ func (g *guestRegistry) join(rawCode string) (guestJoinResult, error) {
 }
 
 func (g *guestRegistry) lookupToken(token string) (*guestMember, bool) {
+	key := auth.HashToken(token)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now().UTC()
-	g.pruneLocked(now)
-	member, ok := g.byToken[auth.HashToken(token)]
-	if !ok || !now.Before(member.expiresAt) {
+	if now.Sub(g.lastPrune) >= registryPruneEvery {
+		g.pruneLocked(now)
+	}
+	member, ok := g.byToken[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(member.expiresAt) {
+		delete(g.byToken, key)
 		return nil, false
 	}
 	return member, true
 }
 
 func (g *guestRegistry) pruneLocked(now time.Time) {
+	g.lastPrune = now
 	for key, pair := range g.byCode {
 		if !now.Before(pair.expiresAt) {
 			delete(g.byCode, key)
@@ -210,6 +263,10 @@ func guestFromContext(ctx context.Context) (*guestMember, bool) {
 }
 
 func (s *Server) handleGuestCode(w http.ResponseWriter, r *http.Request) {
+	if !s.codeLimiter.Allow(rateLimitIP(r)) {
+		writeRateLimited(w, codeAttemptWindow, "too many remote code requests; try again later")
+		return
+	}
 	user, _ := userFromContext(r.Context())
 	var req struct {
 		DeviceID string `json:"device_id"`
@@ -233,7 +290,7 @@ func (s *Server) handleGuestCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
-	if !s.guestJoinLimiter.Allow(clientIP(r)) {
+	if !s.guestJoinLimiter.Allow(rateLimitIP(r)) {
 		writeRateLimited(w, guestJoinWindow, "too many remote code attempts; try again later")
 		return
 	}
@@ -251,14 +308,32 @@ func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGuestICE(w http.ResponseWriter, r *http.Request) {
+	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
+		return
+	}
 	member, _ := guestFromContext(r.Context())
 	now := time.Now().UTC()
-	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, member.deviceID, s.cfg.TURNTTL, now)
+	ttl := clampTTL(s.cfg.TURNTTL, member.expiresAt, now)
+	if ttl <= 0 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "guest token expired")
+		return
+	}
+	if member.pair.targetUserID == "" {
+		if _, online := s.hub.get(member.pair.target.ID); !online {
+			writeJSON(w, http.StatusOK, iceResponse{
+				URLs:      s.stunOnlyURLs(),
+				ExpiresAt: now.Add(ttl).Unix(),
+			})
+			return
+		}
+	}
+	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, member.deviceID, ttl, now)
 	writeJSON(w, http.StatusOK, iceResponse{
 		URLs:       s.iceURLs(),
 		Username:   username,
 		Credential: credential,
-		ExpiresAt:  now.Add(s.cfg.TURNTTL).Unix(),
+		ExpiresAt:  now.Add(ttl).Unix(),
 	})
 }
 
@@ -275,6 +350,13 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("guest websocket accept failed", "err", err)
 		return
 	}
+
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+
+	wsCtx, cancel := context.WithDeadline(s.lifecycleCtx, member.expiresAt)
+	defer cancel()
+	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, guest: member}
 	defer func() {
 		s.hub.remove(c)
@@ -282,7 +364,7 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		messageType, data, err := conn.Read(r.Context())
+		messageType, data, err := readWSFrame(wsCtx, conn, c, helloDeadline)
 		if err != nil {
 			return
 		}
@@ -291,20 +373,23 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			c.sendError(r.Context(), env, "invalid_json", "message must be valid JSON")
+			c.sendError(wsCtx, env, "invalid_json", "message must be valid JSON")
 			continue
 		}
 		if err := env.Validate(); err != nil {
-			c.sendError(r.Context(), env, "invalid_message", err.Error())
+			c.sendError(wsCtx, env, "invalid_message", err.Error())
 			continue
 		}
-		if err := s.handleGuestWSMessage(r, c, env); err != nil {
-			c.sendError(r.Context(), env, "message_failed", err.Error())
+		if err := s.handleGuestWSMessage(wsCtx, c, env); err != nil {
+			c.sendError(wsCtx, env, "message_failed", err.Error())
 		}
 	}
 }
 
-func (s *Server) handleGuestWSMessage(r *http.Request, c *client, env protocol.Envelope) error {
+func (s *Server) handleGuestWSMessage(ctx context.Context, c *client, env protocol.Envelope) error {
+	if c.guest == nil || !time.Now().UTC().Before(c.guest.expiresAt) {
+		return errors.New("guest token expired")
+	}
 	switch env.Type {
 	case protocol.TypeClientHello:
 		return s.handleGuestHello(c, env)
@@ -313,7 +398,7 @@ func (s *Server) handleGuestWSMessage(r *http.Request, c *client, env protocol.E
 		if err != nil {
 			return err
 		}
-		return c.send(r.Context(), pong)
+		return c.send(ctx, pong)
 	case protocol.TypeSessionRequest:
 		var payload protocol.SessionRequestPayload
 		if err := env.DecodePayload(&payload); err != nil {
@@ -322,12 +407,14 @@ func (s *Server) handleGuestWSMessage(r *http.Request, c *client, env protocol.E
 		if payload.Mode == protocol.SessionModeUnattended || payload.Mode == protocol.SessionModeTrusted {
 			return errors.New("guest sessions require local approval")
 		}
-		return s.forwardToTarget(r, c, env, true)
-	case protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSignalOffer, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
-		return s.forwardToTarget(r, c, env, false)
-	case protocol.TypeSessionEnd:
-		err := s.forwardToTarget(r, c, env, false)
-		s.hub.removeSession(env.SessionID)
+		return s.forwardToTarget(ctx, c, env, true)
+	case protocol.TypeSessionAccept, protocol.TypeSignalOffer, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
+		return s.forwardToTarget(ctx, c, env, false)
+	case protocol.TypeSessionReject, protocol.TypeSessionEnd:
+		err := s.forwardToTarget(ctx, c, env, false)
+		if err == nil {
+			s.hub.removeSession(env.SessionID, c.deviceID)
+		}
 		return err
 	default:
 		return errors.New("unsupported guest message type")

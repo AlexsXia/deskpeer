@@ -63,7 +63,7 @@ func Open(path string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
@@ -71,19 +71,39 @@ func Open(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 
 	store := &Store{db: db}
-	if err := store.initialize(context.Background()); err != nil {
+	if err := store.initialize(context.Background(), path); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		_ = os.Chmod(path, 0o600)
 	}
 	return store, nil
 }
 
+func sqliteDSN(path string) string {
+	pragmas := "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	if path != ":memory:" {
+		pragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&" + pragmas
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + pragmas
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) initialize(ctx context.Context) error {
+func (s *Store) initialize(ctx context.Context, path string) error {
 	statements := []string{
 		`PRAGMA foreign_keys = ON`,
 		`PRAGMA busy_timeout = 5000`,
+	}
+	if path != ":memory:" {
+		statements = append(statements, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`)
+	}
+	statements = append(statements,
 		`CREATE TABLE IF NOT EXISTS users (
 			id TEXT PRIMARY KEY,
 			email TEXT NOT NULL UNIQUE,
@@ -102,6 +122,7 @@ func (s *Store) initialize(ctx context.Context) error {
 			revoked_at INTEGER
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_auth_tokens_lookup ON auth_tokens(kind, token_hash, expires_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_auth_tokens_expires ON auth_tokens(expires_at)`,
 		`CREATE TABLE IF NOT EXISTS devices (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -135,7 +156,8 @@ func (s *Store) initialize(ctx context.Context) error {
 			created_at INTEGER NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_events(user_id, created_at)`,
-	}
+		`CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at)`,
+	)
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("initialize database: %w", err)
@@ -180,9 +202,9 @@ func (s *Store) ensureDeviceRoleColumn(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'target'`); err != nil {
 			return fmt.Errorf("add device role: %w", err)
 		}
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE devices SET role = ? WHERE role = ? AND name LIKE '% (controller)'`, DeviceRoleController, DeviceRoleTarget); err != nil {
-		return fmt.Errorf("migrate controller devices: %w", err)
+		if _, err := s.db.ExecContext(ctx, `UPDATE devices SET role = ? WHERE role = ? AND name LIKE '% (controller)'`, DeviceRoleController, DeviceRoleTarget); err != nil {
+			return fmt.Errorf("migrate controller devices: %w", err)
+		}
 	}
 	return nil
 }
@@ -254,6 +276,61 @@ func (s *Store) RevokeAuthToken(ctx context.Context, token string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE auth_tokens SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL`,
 		time.Now().UTC().Unix(), auth.HashToken(token))
 	return err
+}
+
+func (s *Store) RotateRefreshToken(ctx context.Context, refreshToken string, accessTTL, refreshTTL time.Duration) (string, string, User, error) {
+	if refreshToken == "" {
+		return "", "", User{}, ErrNotFound
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	nowUnix := now.Unix()
+	hash := auth.HashToken(refreshToken)
+	row := tx.QueryRowContext(ctx, `SELECT u.id,u.email,u.password_hash,u.role,u.created_at,u.disabled_at
+		FROM auth_tokens t JOIN users u ON u.id = t.user_id
+		WHERE t.kind = ? AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > ? AND u.disabled_at IS NULL`,
+		TokenRefresh, hash, nowUnix)
+	user, err := scanUser(row)
+	if err != nil {
+		return "", "", User{}, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE auth_tokens SET revoked_at = ? WHERE kind = ? AND token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
+		nowUnix, TokenRefresh, hash, nowUnix)
+	if err != nil {
+		return "", "", User{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return "", "", User{}, err
+	}
+	if affected != 1 {
+		return "", "", User{}, ErrNotFound
+	}
+	access, err := auth.NewOpaqueToken()
+	if err != nil {
+		return "", "", User{}, err
+	}
+	refresh, err := auth.NewOpaqueToken()
+	if err != nil {
+		return "", "", User{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO auth_tokens(id,user_id,kind,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		newID(), user.ID, TokenAccess, auth.HashToken(access), nowUnix, now.Add(accessTTL).Unix()); err != nil {
+		return "", "", User{}, fmt.Errorf("create access token: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO auth_tokens(id,user_id,kind,token_hash,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
+		newID(), user.ID, TokenRefresh, auth.HashToken(refresh), nowUnix, now.Add(refreshTTL).Unix()); err != nil {
+		return "", "", User{}, fmt.Errorf("create refresh token: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", User{}, err
+	}
+	return access, refresh, user, nil
 }
 
 func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, publicKey, role string) (Device, error) {

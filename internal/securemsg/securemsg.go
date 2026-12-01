@@ -130,6 +130,9 @@ func Decrypt(id *identity.Identity, encoded, context string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(nonce) != gcm.NonceSize() || len(ciphertext) < gcm.Overhead() {
+		return nil, errors.New("encrypted message is invalid")
+	}
 	plaintext, err := gcm.Open(nil, nonce, ciphertext, []byte(context))
 	if err != nil {
 		return nil, errors.New("encrypted message authentication failed")

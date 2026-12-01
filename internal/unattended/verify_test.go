@@ -48,4 +48,7 @@ func TestVerifyEncrypted(t *testing.T) {
 	if err := VerifyEncrypted(path, target, encrypted, "session-1", "controller-1", "target-1"); !errors.Is(err, ErrInvalidCredential) {
 		t.Fatalf("disabled error = %v", err)
 	}
+	if err := VerifyEncrypted(path, target, "not-even-valid", "session-1", "controller-1", "target-1"); !errors.Is(err, ErrInvalidCredential) {
+		t.Fatalf("disabled malformed error = %v", err)
+	}
 }

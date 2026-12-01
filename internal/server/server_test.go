@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,6 +66,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	ts := httptest.NewServer(srv.Handler())
 	env := &testEnv{t: t, store: st, server: srv, http: ts, user: user}
 	t.Cleanup(func() {
+		srv.Close()
 		ts.Close()
 		_ = st.Close()
 	})
@@ -494,6 +497,17 @@ func TestWebSocketSessionRouting(t *testing.T) {
 	if !online[deviceA.ID] || !online[deviceB.ID] {
 		t.Fatalf("online devices = %#v", online)
 	}
+	if st, singleBody := env.request(http.MethodGet, "/api/v1/devices/"+deviceB.ID, token, nil); st != http.StatusOK {
+		t.Fatalf("get device status = %d body=%s", st, singleBody)
+	} else {
+		var single deviceJSON
+		if err := json.Unmarshal(singleBody, &single); err != nil {
+			t.Fatal(err)
+		}
+		if !single.Online {
+			t.Fatalf("expected get device Online=true when connected, got %#v", single)
+		}
+	}
 
 	sessionID := protocol.NewID()
 	writeEnvelope(t, connA, protocol.TypeSessionRequest, sessionID, deviceA.ID, deviceB.ID, protocol.SessionRequestPayload{Mode: protocol.SessionModeTrusted})
@@ -582,5 +596,80 @@ func readUntilType(t *testing.T, conn *websocket.Conn, wanted protocol.Type, tim
 		if env.Type == wanted {
 			return env
 		}
+	}
+}
+
+func TestConcurrentRefreshRotationOnlySucceedsOnce(t *testing.T) {
+	env := newTestEnv(t)
+	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct horse battery staple",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", status, body)
+	}
+	var tokens struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &tokens); err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, _ := env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: tokens.RefreshToken})
+			if st == http.StatusOK {
+				okCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := okCount.Load(); got != 1 {
+		t.Fatalf("concurrent refresh succeeded %d times, want 1", got)
+	}
+}
+
+func TestLogoutRevokesAccessAndRefreshTokens(t *testing.T) {
+	env := newTestEnv(t)
+	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "test@example.com", Password: "correct horse battery staple",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", status, body)
+	}
+	var tokens struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(body, &tokens); err != nil {
+		t.Fatal(err)
+	}
+
+	status, _ = env.request(http.MethodPost, "/api/v1/auth/logout", tokens.AccessToken, refreshRequest{
+		RefreshToken: tokens.RefreshToken,
+	})
+	if status != http.StatusNoContent {
+		t.Fatalf("logout status = %d", status)
+	}
+	if status, _ := env.request(http.MethodGet, "/api/v1/me", tokens.AccessToken, nil); status != http.StatusUnauthorized {
+		t.Fatalf("revoked access token status = %d, want 401", status)
+	}
+	if status, _ := env.request(http.MethodPost, "/api/v1/auth/refresh", "", refreshRequest{RefreshToken: tokens.RefreshToken}); status != http.StatusUnauthorized {
+		t.Fatalf("revoked refresh token status = %d, want 401", status)
+	}
+}
+
+func TestRateLimitNormalizesIPv6Slash64(t *testing.T) {
+	r1 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r1.RemoteAddr = "[2001:db8:abcd:0001::1]:1234"
+	r2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	r2.RemoteAddr = "[2001:db8:abcd:0001:ffff:ffff:ffff:ffff]:5678"
+	if k1, k2 := rateLimitIP(r1), rateLimitIP(r2); k1 != k2 {
+		t.Fatalf("expected same /64 rate limit key, got %q vs %q", k1, k2)
 	}
 }

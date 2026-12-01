@@ -5,12 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/coder/websocket"
 
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/store"
 )
+
+const wsHelloTimeout = 10 * time.Second
+
+func readWSFrame(wsCtx context.Context, conn *websocket.Conn, c *client, helloDeadline time.Time) (websocket.MessageType, []byte, error) {
+	if c.deviceID == "" && !helloDeadline.IsZero() {
+		readCtx, cancel := context.WithDeadline(wsCtx, helloDeadline)
+		defer cancel()
+		return conn.Read(readCtx)
+	}
+	return conn.Read(wsCtx)
+}
 
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
@@ -27,16 +39,21 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+
+	wsCtx := s.lifecycleCtx
+	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, user: user}
 	defer func() {
 		if c.deviceID != "" && s.hub.remove(c) {
-			s.broadcastPresence(r.Context(), c.user.ID, c.deviceID, false)
+			s.broadcastPresence(wsCtx, c.user.ID, c.deviceID, false)
 		}
 		_ = conn.Close(websocket.StatusNormalClosure, "bye")
 	}()
 
 	for {
-		messageType, data, err := conn.Read(r.Context())
+		messageType, data, err := readWSFrame(wsCtx, conn, c, helloDeadline)
 		if err != nil {
 			if websocket.CloseStatus(err) != -1 {
 				return
@@ -50,39 +67,41 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			c.sendError(r.Context(), env, "invalid_json", "message must be valid JSON")
+			c.sendError(wsCtx, env, "invalid_json", "message must be valid JSON")
 			continue
 		}
 		if err := env.Validate(); err != nil {
-			c.sendError(r.Context(), env, "invalid_message", err.Error())
+			c.sendError(wsCtx, env, "invalid_message", err.Error())
 			continue
 		}
-		if err := s.handleWSMessage(r, c, env); err != nil {
-			c.sendError(r.Context(), env, "message_failed", err.Error())
+		if err := s.handleWSMessage(wsCtx, c, env); err != nil {
+			c.sendError(wsCtx, env, "message_failed", err.Error())
 		}
 	}
 }
 
-func (s *Server) handleWSMessage(r *http.Request, c *client, env protocol.Envelope) error {
+func (s *Server) handleWSMessage(ctx context.Context, c *client, env protocol.Envelope) error {
 	switch env.Type {
 	case protocol.TypeClientHello:
-		return s.handleHello(r, c, env)
+		return s.handleHello(ctx, c, env)
 	case protocol.TypePing:
 		pong, err := protocol.NewEnvelope(protocol.TypePong, env.SessionID, c.deviceID, env.DeviceID, nil)
 		if err != nil {
 			return err
 		}
-		return c.send(r.Context(), pong)
+		return c.send(ctx, pong)
 	case protocol.TypeSessionRequest:
-		return s.forwardToTarget(r, c, env, true)
-	case protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSignalOffer, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
-		return s.forwardToTarget(r, c, env, false)
-	case protocol.TypeSessionEnd:
-		err := s.forwardToTarget(r, c, env, false)
-		s.hub.removeSession(env.SessionID)
+		return s.forwardToTarget(ctx, c, env, true)
+	case protocol.TypeSessionAccept, protocol.TypeSignalOffer, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
+		return s.forwardToTarget(ctx, c, env, false)
+	case protocol.TypeSessionReject, protocol.TypeSessionEnd:
+		err := s.forwardToTarget(ctx, c, env, false)
+		if err == nil {
+			s.hub.removeSession(env.SessionID, c.deviceID)
+		}
 		return err
 	case protocol.TypePresenceUpdate:
-		return s.forwardPresence(r, c, env)
+		return s.forwardPresence(ctx, c, env)
 	case protocol.TypeAuthResume:
 		return nil
 	default:
@@ -90,14 +109,14 @@ func (s *Server) handleWSMessage(r *http.Request, c *client, env protocol.Envelo
 	}
 }
 
-func (s *Server) handleHello(r *http.Request, c *client, env protocol.Envelope) error {
+func (s *Server) handleHello(ctx context.Context, c *client, env protocol.Envelope) error {
 	if c.deviceID != "" {
 		return errors.New("client already registered")
 	}
 	if env.DeviceID == "" {
 		return errors.New("device_id is required for client.hello")
 	}
-	device, err := s.store.GetDevice(r.Context(), env.DeviceID)
+	device, err := s.store.GetDevice(ctx, env.DeviceID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errors.New("device is not registered")
@@ -118,15 +137,15 @@ func (s *Server) handleHello(r *http.Request, c *client, env protocol.Envelope) 
 	if old := s.hub.add(c); old != nil && old != c {
 		old.close(websocket.StatusPolicyViolation, "device connected elsewhere")
 	}
-	if err := s.store.TouchDevice(r.Context(), device.ID); err != nil {
+	if err := s.store.TouchDevice(ctx, device.ID); err != nil {
 		s.log.Warn("touch device", "device_id", device.ID, "err", err)
 	}
-	s.broadcastPresence(r.Context(), c.user.ID, device.ID, true)
+	s.broadcastPresence(ctx, c.user.ID, device.ID, true)
 	s.log.Info("device online", "device_id", device.ID, "platform", payload.Platform, "user_id", c.user.ID)
 	return nil
 }
 
-func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelope, registerSession bool) error {
+func (s *Server) forwardToTarget(ctx context.Context, c *client, env protocol.Envelope, registerSession bool) error {
 	if c.deviceID == "" {
 		return errors.New("send client.hello first")
 	}
@@ -141,6 +160,9 @@ func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelo
 			return errors.New("session peer is not known")
 		}
 		targetID = peer
+	}
+	if targetID == c.deviceID {
+		return errors.New("cannot target self")
 	}
 	target, ok := s.hub.get(targetID)
 	if !ok {
@@ -158,18 +180,22 @@ func (s *Server) forwardToTarget(r *http.Request, c *client, env protocol.Envelo
 		if target.guest.pair.target.ID != c.deviceID {
 			return errors.New("guest device is not paired with this target")
 		}
+	case c.share != nil || target.share != nil:
+		return errors.New("share devices may only communicate with paired guests")
 	default:
-		if target.user.ID != c.user.ID {
+		if c.user.ID == "" || target.user.ID != c.user.ID {
 			return errors.New("target device is not available to this user")
 		}
 	}
 	if registerSession {
-		s.hub.addSession(env.SessionID, c.deviceID, targetID)
+		if err := s.hub.addSession(env.SessionID, c.deviceID, targetID); err != nil {
+			return err
+		}
 	}
 
 	env.DeviceID = c.deviceID
 	env.TargetDeviceID = targetID
-	if err := target.send(r.Context(), env); err != nil {
+	if err := target.send(ctx, env); err != nil {
 		return err
 	}
 	return nil
@@ -195,7 +221,7 @@ func validateTrustedTarget(controller, target *client, env protocol.Envelope) er
 	return nil
 }
 
-func (s *Server) forwardPresence(r *http.Request, c *client, env protocol.Envelope) error {
+func (s *Server) forwardPresence(ctx context.Context, c *client, env protocol.Envelope) error {
 	if c.deviceID == "" {
 		return errors.New("send client.hello first")
 	}
@@ -209,11 +235,14 @@ func (s *Server) forwardPresence(r *http.Request, c *client, env protocol.Envelo
 	if payload.DeviceID != c.deviceID {
 		return errors.New("cannot update presence for another device")
 	}
-	s.broadcastPresence(r.Context(), c.user.ID, payload.DeviceID, payload.Online)
+	s.broadcastPresence(ctx, c.user.ID, payload.DeviceID, payload.Online)
 	return nil
 }
 
 func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string, online bool) {
+	if userID == "" {
+		return
+	}
 	env, err := protocol.NewEnvelope(protocol.TypePresenceUpdate, "", deviceID, "", protocol.PresencePayload{
 		DeviceID: deviceID,
 		Online:   online,
@@ -221,7 +250,15 @@ func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string,
 	if err != nil {
 		return
 	}
-	for _, peer := range s.hub.userClients(userID) {
-		_ = peer.send(ctx, env)
+	peers := s.hub.userClients(userID)
+	if len(peers) == 0 {
+		return
 	}
+	s.wsWG.Add(1)
+	go func() {
+		defer s.wsWG.Done()
+		for _, peer := range peers {
+			_ = peer.send(s.lifecycleCtx, env)
+		}
+	}()
 }

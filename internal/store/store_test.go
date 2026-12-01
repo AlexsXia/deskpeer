@@ -164,3 +164,71 @@ func TestOpenMigratesDeviceRole(t *testing.T) {
 		t.Fatalf("target role = %q, want %q", target.Role, DeviceRoleTarget)
 	}
 }
+
+func TestOpenEnablesWALAndDoesNotReclassifyTargetNames(t *testing.T) {
+	path := t.TempDir() + "/deskpeer.db"
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	var mode string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" {
+		t.Fatalf("journal_mode = %q, want wal", mode)
+	}
+	hash, _ := auth.HashPassword("correct horse battery staple")
+	u, err := s.CreateUser(ctx, "wal@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := s.CreateDevice(ctx, u.ID, "My PC (controller)", "windows", "", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	got, err := reopened.GetDevice(ctx, dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Role != DeviceRoleTarget {
+		t.Fatalf("reopened device role = %q, want %q", got.Role, DeviceRoleTarget)
+	}
+}
+
+func TestRotateRefreshTokenIsAtomic(t *testing.T) {
+	path := t.TempDir() + "/deskpeer.db"
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("correct horse battery staple")
+	u, err := s.CreateUser(ctx, "rotate@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh, _, err := s.CreateAuthToken(ctx, u.ID, TokenRefresh, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc, nextRef, _, err := s.RotateRefreshToken(ctx, refresh, time.Minute, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acc == "" || nextRef == "" || nextRef == refresh {
+		t.Fatal("invalid rotated tokens")
+	}
+	if _, _, _, err := s.RotateRefreshToken(ctx, refresh, time.Minute, time.Hour); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second rotate error = %v, want ErrNotFound", err)
+	}
+}

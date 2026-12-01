@@ -20,6 +20,8 @@ const (
 	shareSessionTTL      = 7 * 24 * time.Hour
 	shareRegisterWindow  = 5 * time.Minute
 	shareRegisterAttempt = 12
+	maxShareTargets      = 4096
+	registryPruneEvery   = 30 * time.Second
 )
 
 type shareTarget struct {
@@ -28,8 +30,9 @@ type shareTarget struct {
 }
 
 type shareRegistry struct {
-	mu      sync.Mutex
-	byToken map[string]*shareTarget
+	mu        sync.Mutex
+	byToken   map[string]*shareTarget
+	lastPrune time.Time
 }
 
 type shareRegisterRequest struct {
@@ -71,7 +74,13 @@ func (r *shareRegistry) create(name, platform, publicKey string) (shareRegistrat
 	}
 	expiresAt := now.Add(shareSessionTTL)
 	r.mu.Lock()
-	r.pruneLocked(now)
+	if now.Sub(r.lastPrune) >= registryPruneEvery || len(r.byToken) >= maxShareTargets {
+		r.pruneLocked(now)
+	}
+	if len(r.byToken) >= maxShareTargets {
+		r.mu.Unlock()
+		return shareRegistration{}, errors.New("too many active share targets")
+	}
 	r.byToken[auth.HashToken(token)] = &shareTarget{target: device, expiresAt: expiresAt}
 	r.mu.Unlock()
 	return shareRegistration{
@@ -83,18 +92,26 @@ func (r *shareRegistry) create(name, platform, publicKey string) (shareRegistrat
 }
 
 func (r *shareRegistry) lookup(token string) (*shareTarget, bool) {
+	key := auth.HashToken(token)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now().UTC()
-	r.pruneLocked(now)
-	target, ok := r.byToken[auth.HashToken(token)]
-	if !ok || !now.Before(target.expiresAt) {
+	if now.Sub(r.lastPrune) >= registryPruneEvery {
+		r.pruneLocked(now)
+	}
+	target, ok := r.byToken[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(target.expiresAt) {
+		delete(r.byToken, key)
 		return nil, false
 	}
 	return target, true
 }
 
 func (r *shareRegistry) pruneLocked(now time.Time) {
+	r.lastPrune = now
 	for key, target := range r.byToken {
 		if !now.Before(target.expiresAt) {
 			delete(r.byToken, key)
@@ -125,7 +142,7 @@ func shareFromContext(ctx context.Context) (*shareTarget, bool) {
 }
 
 func (s *Server) handleShareRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.shareRegisterLimiter.Allow(clientIP(r)) {
+	if !s.shareRegisterLimiter.Allow(rateLimitIP(r)) {
 		writeRateLimited(w, shareRegisterWindow, "too many share registrations; try again later")
 		return
 	}
@@ -165,6 +182,10 @@ func (s *Server) handleShareRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareCode(w http.ResponseWriter, r *http.Request) {
+	if !s.codeLimiter.Allow(rateLimitIP(r)) {
+		writeRateLimited(w, codeAttemptWindow, "too many remote code requests; try again later")
+		return
+	}
 	target, ok := shareFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing share target")
@@ -180,18 +201,35 @@ func (s *Server) handleShareCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareICE(w http.ResponseWriter, r *http.Request) {
+	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
+		return
+	}
 	target, ok := shareFromContext(r.Context())
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing share target")
 		return
 	}
 	now := time.Now().UTC()
-	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, target.target.ID, s.cfg.TURNTTL, now)
+	ttl := clampTTL(s.cfg.TURNTTL, target.expiresAt, now)
+	if ttl <= 0 {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "share token expired")
+		return
+	}
+	_, online := s.hub.get(target.target.ID)
+	if !online || !s.hub.hasSessionFor(target.target.ID) {
+		writeJSON(w, http.StatusOK, iceResponse{
+			URLs:      s.stunOnlyURLs(),
+			ExpiresAt: now.Add(ttl).Unix(),
+		})
+		return
+	}
+	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, target.target.ID, ttl, now)
 	writeJSON(w, http.StatusOK, iceResponse{
 		URLs:       s.iceURLs(),
 		Username:   username,
 		Credential: credential,
-		ExpiresAt:  now.Add(s.cfg.TURNTTL).Unix(),
+		ExpiresAt:  now.Add(ttl).Unix(),
 	})
 }
 
@@ -208,6 +246,13 @@ func (s *Server) handleShareWebSocket(w http.ResponseWriter, r *http.Request) {
 		s.log.Warn("share websocket accept failed", "err", err)
 		return
 	}
+
+	s.wsWG.Add(1)
+	defer s.wsWG.Done()
+
+	wsCtx, cancel := context.WithDeadline(s.lifecycleCtx, target.expiresAt)
+	defer cancel()
+	helloDeadline := time.Now().Add(wsHelloTimeout)
 	c := &client{hub: s.hub, conn: conn, share: target}
 	defer func() {
 		s.hub.remove(c)
@@ -215,7 +260,7 @@ func (s *Server) handleShareWebSocket(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		messageType, data, err := conn.Read(r.Context())
+		messageType, data, err := readWSFrame(wsCtx, conn, c, helloDeadline)
 		if err != nil {
 			return
 		}
@@ -224,20 +269,23 @@ func (s *Server) handleShareWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		var env protocol.Envelope
 		if err := json.Unmarshal(data, &env); err != nil {
-			c.sendError(r.Context(), env, "invalid_json", "message must be valid JSON")
+			c.sendError(wsCtx, env, "invalid_json", "message must be valid JSON")
 			continue
 		}
 		if err := env.Validate(); err != nil {
-			c.sendError(r.Context(), env, "invalid_message", err.Error())
+			c.sendError(wsCtx, env, "invalid_message", err.Error())
 			continue
 		}
-		if err := s.handleShareWSMessage(r, c, env); err != nil {
-			c.sendError(r.Context(), env, "message_failed", err.Error())
+		if err := s.handleShareWSMessage(wsCtx, c, env); err != nil {
+			c.sendError(wsCtx, env, "message_failed", err.Error())
 		}
 	}
 }
 
-func (s *Server) handleShareWSMessage(r *http.Request, c *client, env protocol.Envelope) error {
+func (s *Server) handleShareWSMessage(ctx context.Context, c *client, env protocol.Envelope) error {
+	if c.share == nil || !time.Now().UTC().Before(c.share.expiresAt) {
+		return errors.New("share token expired")
+	}
 	switch env.Type {
 	case protocol.TypeClientHello:
 		return s.handleShareHello(c, env)
@@ -246,12 +294,14 @@ func (s *Server) handleShareWSMessage(r *http.Request, c *client, env protocol.E
 		if err != nil {
 			return err
 		}
-		return c.send(r.Context(), pong)
-	case protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
-		return s.forwardToTarget(r, c, env, false)
-	case protocol.TypeSessionEnd:
-		err := s.forwardToTarget(r, c, env, false)
-		s.hub.removeSession(env.SessionID)
+		return c.send(ctx, pong)
+	case protocol.TypeSessionAccept, protocol.TypeSignalAnswer, protocol.TypeSignalICE:
+		return s.forwardToTarget(ctx, c, env, false)
+	case protocol.TypeSessionReject, protocol.TypeSessionEnd:
+		err := s.forwardToTarget(ctx, c, env, false)
+		if err == nil {
+			s.hub.removeSession(env.SessionID, c.deviceID)
+		}
 		return err
 	default:
 		return errors.New("unsupported share message type")

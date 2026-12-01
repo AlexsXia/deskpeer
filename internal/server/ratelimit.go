@@ -12,6 +12,11 @@ const (
 	loginAttemptWindow    = 5 * time.Minute
 	registerAttemptLimit  = 10
 	registerAttemptWindow = 30 * time.Minute
+	iceAttemptLimit       = 60
+	iceAttemptWindow      = time.Minute
+	codeAttemptLimit      = 30
+	codeAttemptWindow     = time.Minute
+	maxLimiterEntries     = 10_000
 )
 
 type attemptLimiter struct {
@@ -58,6 +63,22 @@ func (l *attemptLimiter) Allow(key string) bool {
 	}
 
 	times := pruneTimes(l.entries[key], cutoff)
+	if _, exists := l.entries[key]; !exists && len(l.entries) >= maxLimiterEntries {
+		for k, existing := range l.entries {
+			kept := pruneTimes(existing, cutoff)
+			if len(kept) == 0 {
+				delete(l.entries, k)
+			} else {
+				l.entries[k] = kept
+			}
+		}
+		if len(l.entries) >= maxLimiterEntries {
+			for k := range l.entries {
+				delete(l.entries, k)
+				break
+			}
+		}
+	}
 	if len(times) >= l.limit {
 		l.entries[key] = times
 		return false

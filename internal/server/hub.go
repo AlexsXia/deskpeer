@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/store"
 )
+
+const maxSessionsPerClient = 64
 
 type sessionPeers struct {
 	controller string
@@ -53,6 +56,11 @@ func (h *hub) remove(c *client) bool {
 	defer h.mu.Unlock()
 	if current, ok := h.clients[c.deviceID]; ok && current == c {
 		delete(h.clients, c.deviceID)
+		for sessionID, peers := range h.sessions {
+			if peers.controller == c.deviceID || peers.target == c.deviceID {
+				delete(h.sessions, sessionID)
+			}
+		}
 		return true
 	}
 	return false
@@ -65,13 +73,29 @@ func (h *hub) get(deviceID string) (*client, bool) {
 	return c, ok
 }
 
-func (h *hub) addSession(sessionID, controller, target string) {
+func (h *hub) addSession(sessionID, controller, target string) error {
 	if sessionID == "" {
-		return
+		return errors.New("session_id is required")
 	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if existing, ok := h.sessions[sessionID]; ok {
+		if existing.controller != controller || existing.target != target {
+			return errors.New("session_id is already active for other devices")
+		}
+		return nil
+	}
+	activeForController := 0
+	for _, peers := range h.sessions {
+		if peers.controller == controller || peers.target == controller {
+			activeForController++
+		}
+	}
+	if activeForController >= maxSessionsPerClient {
+		return errors.New("too many active sessions for device")
+	}
 	h.sessions[sessionID] = sessionPeers{controller: controller, target: target}
-	h.mu.Unlock()
+	return nil
 }
 
 func (h *hub) peer(sessionID, deviceID string) (string, bool) {
@@ -91,10 +115,43 @@ func (h *hub) peer(sessionID, deviceID string) (string, bool) {
 	}
 }
 
-func (h *hub) removeSession(sessionID string) {
+func (h *hub) hasSessionFor(deviceID string) bool {
+	if deviceID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, peers := range h.sessions {
+		if peers.controller == deviceID || peers.target == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *hub) removeSession(sessionID, requesterDeviceID string) {
+	if sessionID == "" || requesterDeviceID == "" {
+		return
+	}
 	h.mu.Lock()
-	delete(h.sessions, sessionID)
+	if peers, ok := h.sessions[sessionID]; ok && (peers.controller == requesterDeviceID || peers.target == requesterDeviceID) {
+		delete(h.sessions, sessionID)
+	}
 	h.mu.Unlock()
+}
+
+func (h *hub) closeAll() {
+	h.mu.Lock()
+	clients := make([]*client, 0, len(h.clients))
+	for _, c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.clients = make(map[string]*client)
+	h.sessions = make(map[string]sessionPeers)
+	h.mu.Unlock()
+	for _, c := range clients {
+		c.close(websocket.StatusGoingAway, "server shutting down")
+	}
 }
 
 func (h *hub) userClients(userID string) []*client {
@@ -114,10 +171,10 @@ func (c *client) send(ctx context.Context, env protocol.Envelope) error {
 	if err != nil {
 		return err
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	writeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	return c.conn.Write(writeCtx, websocket.MessageText, data)
 }
 

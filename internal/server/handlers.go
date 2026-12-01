@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -36,10 +37,46 @@ type createDeviceRequest struct {
 const (
 	maxAuthEmailLength    = 254
 	maxAuthPasswordLength = 1024
+	maxDeviceNameLength   = 128
+	maxDevicePlatformLen  = 64
+	maxDevicePublicKeyLen = 4096
+	maxDevicesPerUser     = 128
 )
 
+func (s *Server) acquireArgon(ctx context.Context) bool {
+	if s.argonSem == nil {
+		return true
+	}
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case s.argonSem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
+	}
+}
+
+func (s *Server) releaseArgon() {
+	if s.argonSem != nil {
+		<-s.argonSem
+	}
+}
+
+func (s *Server) dummyPassword() string {
+	s.dummyHashOnce.Do(func() {
+		hash, err := auth.HashPassword("deskpeer-dummy-constant-password")
+		if err == nil {
+			s.dummyPasswordHash = hash
+		}
+	})
+	return s.dummyPasswordHash
+}
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimiter.Allow(clientIP(r)) {
+	if !s.loginLimiter.Allow(rateLimitIP(r)) {
 		writeRateLimited(w, loginAttemptWindow, "too many sign-in attempts; try again later")
 		return
 	}
@@ -65,13 +102,24 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUserByEmail(r.Context(), email)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if s.acquireArgon(r.Context()) {
+				if dummy := s.dummyPassword(); dummy != "" {
+					_, _ = auth.VerifyPassword(dummy, req.Password)
+				}
+				s.releaseArgon()
+			}
 			writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "login failed")
 		return
 	}
+	if !s.acquireArgon(r.Context()) {
+		writeError(w, http.StatusServiceUnavailable, "server_busy", "authentication service is busy; try again")
+		return
+	}
 	valid, err := auth.VerifyPassword(user.PasswordHash, req.Password)
+	s.releaseArgon()
 	if err != nil || !valid || user.DisabledAt != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")
 		return
@@ -92,7 +140,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "registration_disabled", "registration is disabled")
 		return
 	}
-	if !s.registerLimiter.Allow(clientIP(r)) {
+	if !s.registerLimiter.Allow(rateLimitIP(r)) {
 		writeRateLimited(w, registerAttemptWindow, "too many registration attempts; try again later")
 		return
 	}
@@ -118,7 +166,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "password is too long")
 		return
 	}
+	if !s.acquireArgon(r.Context()) {
+		writeError(w, http.StatusServiceUnavailable, "server_busy", "authentication service is busy; try again")
+		return
+	}
 	hash, err := auth.HashPassword(req.Password)
+	s.releaseArgon()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "weak_password", err.Error())
 		return
@@ -161,22 +214,23 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	user, err := s.store.LookupAuthToken(r.Context(), req.RefreshToken, store.TokenRefresh)
+	access, refresh, user, err := s.store.RotateRefreshToken(r.Context(), req.RefreshToken, s.cfg.AccessTTL, s.cfg.RefreshTTL)
 	if err != nil {
-		writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "refresh token is invalid or expired")
-		return
-	}
-	if err := s.store.RevokeAuthToken(r.Context(), req.RefreshToken); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid_refresh_token", "refresh token is invalid or expired")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not rotate refresh token")
 		return
 	}
-	body, err := s.tokenResponse(r.Context(), user)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not issue tokens")
-		return
-	}
 	s.audit(r, user.ID, "", "auth.refresh", "{}")
-	writeJSON(w, http.StatusOK, body)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_token":  access,
+		"refresh_token": refresh,
+		"token_type":    "Bearer",
+		"expires_in":    int64(s.cfg.AccessTTL.Seconds()),
+		"user":          publicUser(user),
+	})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -185,9 +239,22 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	var auditUserID string
+	if access := bearerToken(r.Header.Get("Authorization")); access != "" {
+		if user, err := s.store.LookupAuthToken(r.Context(), access, store.TokenAccess); err == nil {
+			auditUserID = user.ID
+		}
+		if err := s.store.RevokeAuthToken(r.Context(), access); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "could not revoke access token")
+			return
+		}
+	}
 	if err := s.store.RevokeAuthToken(r.Context(), req.RefreshToken); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not revoke refresh token")
 		return
+	}
+	if auditUserID != "" {
+		s.audit(r, auditUserID, "", "auth.logout", "{}")
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -252,15 +319,26 @@ func (s *Server) handleCreateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Platform) == "" {
+	name := strings.TrimSpace(req.Name)
+	platform := strings.TrimSpace(req.Platform)
+	publicKey := strings.TrimSpace(req.PublicKey)
+	if name == "" || platform == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "name and platform are required")
+		return
+	}
+	if len(name) > maxDeviceNameLength || len(platform) > maxDevicePlatformLen || len(publicKey) > maxDevicePublicKeyLen {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device field exceeds maximum length")
+		return
+	}
+	if existing, err := s.store.ListDevices(r.Context(), user.ID); err == nil && len(existing) >= maxDevicesPerUser {
+		writeError(w, http.StatusTooManyRequests, "device_limit_reached", "maximum device limit reached")
 		return
 	}
 	role := strings.ToLower(strings.TrimSpace(req.Role))
 	if role != store.DeviceRoleController {
 		role = store.DeviceRoleTarget
 	}
-	device, err := s.store.CreateDevice(r.Context(), user.ID, req.Name, req.Platform, req.PublicKey, role)
+	device, err := s.store.CreateDevice(r.Context(), user.ID, name, platform, publicKey, role)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create device")
 		return
@@ -284,7 +362,11 @@ func (s *Server) handleGetDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "device not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, toDeviceJSON(device))
+	item := toDeviceJSON(device)
+	if _, online := s.hub.get(device.ID); online {
+		item.Online = true
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 type iceResponse struct {
@@ -295,6 +377,10 @@ type iceResponse struct {
 }
 
 func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
+	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
+		return
+	}
 	user, _ := userFromContext(r.Context())
 	now := time.Now().UTC()
 	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, user.ID, s.cfg.TURNTTL, now)
@@ -307,6 +393,9 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
