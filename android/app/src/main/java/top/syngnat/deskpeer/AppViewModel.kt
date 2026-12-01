@@ -88,7 +88,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun isLoggedInSnapshot(): Boolean = _uiState.value.loggedIn
 
     private inline fun updateUi(transform: (AppUiState) -> AppUiState) {
-        val updated = updateUiAndGet(transform)
+        val updated = _uiState.updateAndGet(transform)
         _booting.value = updated.booting
         _errorMessage.value = updated.error
         _noticeMessage.value = updated.notice
