@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"strconv"
 
 	"syngnat.top/deskpeer/internal/protocol"
@@ -33,17 +34,17 @@ func scaledVideoBitrate(base, scale int) int {
 func videoBitrate(width, height int, relay, fileActive bool) int {
 	bitrate := 0
 	if relay {
-		bitrate = 5_000_000
+		bitrate = 4_000_000
 	} else {
 		switch {
 		case width*height > 2560*1440:
-			bitrate = 36_000_000
-		case width*height > 1920*1080:
-			bitrate = 24_000_000
-		case width*height > 1280*720:
 			bitrate = 16_000_000
+		case width*height > 1920*1080:
+			bitrate = 12_000_000
+		case width*height > 1280*720:
+			bitrate = 9_000_000
 		default:
-			bitrate = 8_000_000
+			bitrate = 5_000_000
 		}
 	}
 	if fileActive {
@@ -57,9 +58,21 @@ func videoBitrate(width, height int, relay, fileActive bool) int {
 	return bitrate
 }
 
+func encoderThreads() int {
+	threads := runtime.NumCPU() / 2
+	if threads < 2 {
+		return 2
+	}
+	if threads > 8 {
+		return 8
+	}
+	return threads
+}
+
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
-	keyframe := max(fps, 1)
+	keyframe := min(max(fps, 1), 30)
+	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	switch encoder {
 	case "libvpx-vp9":
@@ -68,18 +81,23 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
 			"-cpu-used", "8",
+			"-threads", threads,
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
 			"-tune-content", "screen",
 			"-error-resilient", "1",
+			"-max-intra-rate", "300",
 		)
 	case "libvpx":
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
 			"-cpu-used", "8",
+			"-threads", threads,
 			"-lag-in-frames", "0",
+			"-static-thresh", "0",
 			"-error-resilient", "1",
+			"-max-intra-rate", "300",
 		)
 	case "libsvtav1":
 		args = append(args,

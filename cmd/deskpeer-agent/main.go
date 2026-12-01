@@ -1485,9 +1485,11 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	if !ok {
 		return protocol.VideoSettings{}
 	}
+	previous := s.videoSettings.Load()
+	prevCodec := s.currentVideoCodec()
 	normalized := protocol.NormalizeVideoSettings(settings, monitor.Bounds.Dx(), monitor.Bounds.Dy(), monitor.RefreshRate)
 	if len(s.videoCodecs) > 0 {
-		active := s.currentVideoCodec()
+		active := prevCodec
 		requested := normalized.Codec
 		switch {
 		case requested == protocol.VideoCodecAuto:
@@ -1497,10 +1499,13 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		case !protocol.VideoCodecSupported(active, s.videoCodecs):
 			active = protocol.AutoVideoCodec(s.videoCodecs)
 		}
-		if active != s.currentVideoCodec() {
+		if active != prevCodec {
 			s.setVideoCodec(active)
 		}
 		normalized.Codec = active
+	}
+	if previous != nil && *previous == normalized && prevCodec == s.currentVideoCodec() {
+		return normalized
 	}
 	s.videoSettings.Store(&normalized)
 	if s.videoChanged != nil {

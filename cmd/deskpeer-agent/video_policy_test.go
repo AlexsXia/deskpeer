@@ -72,8 +72,12 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 
 func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	vp9 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 60), " ")
-	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || strings.Contains(vp9, "h264") {
+	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-threads ") || !strings.Contains(vp9, "-max-intra-rate 300") || !strings.Contains(vp9, "-g 30") || strings.Contains(vp9, "h264") {
 		t.Fatalf("VP9 encoder args = %s", vp9)
+	}
+	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 9_000_000, 60), " ")
+	if !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || !strings.Contains(vp8, "-max-intra-rate 300") || !strings.Contains(vp8, "-g 30") {
+		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
 	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-svtav1-params rc=1") || strings.Contains(av1, "-maxrate") {
