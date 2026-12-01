@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.28
+
+- Replace sub-millisecond Windows RTP burst sleeps with a bounded coarse pacing plan (`rtpPacingPlan`) so high-resolution frames no longer stall on Windows 1–15.6 ms timer quantums.
+- Fix RTP packet-gap recovery (`rtpFrameAssembler`) so an immediately following VP8/VP9/AV1 keyframe starting at a frame boundary is decoded right away instead of being skipped until the next frame marker.
+- Tag FFmpeg desktop capture scaling with `out_color_matrix=bt709` to match the BT.709 receiver pipeline for sharper text and accurate colors, and speed up VP8 encoding with `-cpu-used 10`.
+- Add a bounded non-blocking agent input queue that coalesces consecutive pointer moves without reordering clicks or keys, tighten Pion SCTP `RTO.Max` to 400 ms, and add low-latency flags for macOS `ffplay` system/mic audio playback.
+- Fix macOS host input injection: cache Accessibility trust and virtual screen bounds for 2 s, emit proper `Dragged` events while mouse buttons are held, preserve negative sign on small scroll deltas, and align Android pointer throttling (8 ms + 16 KB backpressure + click ordering).
+
 ## 0.0.27
 
 - Enable WebRTC default interceptors (NACK packet retransmission and RTCP reports) in Pion, widen the RTP reorder window and wait timer, preserve buffered future packets across gaps, and smooth burst pacing so mouse motion and window dragging no longer drop to 1 FPS.
