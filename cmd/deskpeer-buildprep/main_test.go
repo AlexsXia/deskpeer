@@ -142,3 +142,36 @@ func TestCopyFFmpegRuntime(t *testing.T) {
 		t.Fatalf("platform notice = %q, err=%v", notice, err)
 	}
 }
+
+func TestInstallDarwinFFmpeg(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+
+	source := filepath.Join(root, "ffmpeg-runtime", "arm64")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "ffmpeg"), []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "LICENSE.txt"), []byte("license"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installDarwinFFmpeg("arm64", filepath.Join(root, "ffmpeg-runtime")); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join("resources", "darwin-arm64", "DeskPeerAgent.app", "Contents", "Resources", "ffmpeg")
+	if data, err := os.ReadFile(filepath.Join(target, "ffmpeg")); err != nil || string(data) != "binary" {
+		t.Fatalf("bundled binary = %q, err=%v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "LICENSE.txt")); err != nil || string(data) != "license" {
+		t.Fatalf("bundled license = %q, err=%v", data, err)
+	}
+}

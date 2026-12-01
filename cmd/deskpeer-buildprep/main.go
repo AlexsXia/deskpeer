@@ -16,12 +16,13 @@ import (
 
 func main() {
 	rawTargets := flag.String("targets", "native", "native, all architectures of the host OS, or comma-separated GOOS/GOARCH targets")
+	macOSFFmpegRoot := flag.String("macos-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_MACOS_FFMPEG_ROOT")), "directory containing per-architecture macOS FFmpeg runtimes to embed in DeskPeerAgent.app")
 	flag.Parse()
 	targets, err := buildTargets(runtime.GOOS, runtime.GOARCH, *rawTargets)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := prepareTargets(targets); err != nil {
+	if err := prepareTargets(targets, *macOSFFmpegRoot); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -59,7 +60,7 @@ func buildTargets(hostOS, hostArch, raw string) ([]buildTarget, error) {
 	return targets, nil
 }
 
-func prepareTargets(targets []buildTarget) error {
+func prepareTargets(targets []buildTarget, macOSFFmpegRoot string) error {
 	windowsMedia := false
 	for _, target := range targets {
 		if target.goos == "windows" && !windowsMedia {
@@ -71,12 +72,35 @@ func prepareTargets(targets []buildTarget) error {
 		if err := buildAgent(target.goos, target.goarch); err != nil {
 			return err
 		}
+		if target.goos == "darwin" && strings.TrimSpace(macOSFFmpegRoot) != "" {
+			if err := installDarwinFFmpeg(target.goarch, macOSFFmpegRoot); err != nil {
+				return err
+			}
+		}
 		if target.goos == "windows" && target.goarch == "arm64" {
 			if err := copyFFmpegRuntime("amd64", "arm64"); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+func installDarwinFFmpeg(goarch, root string) error {
+	source := filepath.Join(root, goarch)
+	bundle := agentBundlePath(goarch)
+	target := filepath.Join(bundle, "Contents", "Resources", "ffmpeg")
+	executable := filepath.Join(source, "ffmpeg")
+	if info, err := os.Stat(executable); err != nil || info.IsDir() {
+		return fmt.Errorf("macOS %s FFmpeg runtime is missing: %s", goarch, executable)
+	}
+	if err := os.RemoveAll(target); err != nil {
+		return fmt.Errorf("replace macOS %s FFmpeg runtime: %w", goarch, err)
+	}
+	if err := copyDirectory(source, target); err != nil {
+		return err
+	}
+	fmt.Println("macOS FFmpeg runtime ready:", target)
 	return nil
 }
 

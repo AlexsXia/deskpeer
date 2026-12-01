@@ -179,6 +179,8 @@ jobs:
         run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command -upload
       - name: Verify Windows architecture payloads
         shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           for arch in amd64 arm64; do
@@ -194,6 +196,19 @@ jobs:
             "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
             "$ffmpeg" -hide_banner -decoders | grep -E " (vp8|vp9|av1) "
             "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
+          done
+          for arch in amd64 arm64; do
+            archive="build/windows-$arch/deskpeer-${VERSION}-windows-$arch.tar.gz"
+            test -f "$archive"
+            contents="$(mktemp)"
+            tar -tzf "$archive" >"$contents"
+            grep -Fx "DeskPeer.exe" "$contents"
+            grep -Fx "deskpeer-agent.exe" "$contents"
+            grep -Fx "ffmpeg/ffmpeg.exe" "$contents"
+            unpacked="$(mktemp -d)"
+            tar -xzf "$archive" -C "$unpacked" ffmpeg/
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx-vp9"
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx VP8"
           done
       - name: Upload Windows installers and migration manifests to the main release
         shell: bash
@@ -238,8 +253,38 @@ jobs:
           zip -j "out/deskpeer-server-${VERSION}-linux-amd64.zip" dist/deskpeer-server-linux-amd64
           gh release upload "v${VERSION}" "out/deskpeer-server-${VERSION}-linux-amd64.zip" --clobber
 
+  macos-media:
+    needs: verify
+    timeout-minutes: 60
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - name: Install FFmpeg build dependencies
+        run: brew install pkg-config nasm
+      - name: Build minimal static FFmpeg with libvpx
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}"
+          bash tools/build-ffmpeg-minimal-macos.sh "${{ matrix.arch }}" "$out"
+          tar -czf "$RUNNER_TEMP/deskpeer-ffmpeg-darwin-${{ matrix.arch }}.tar.gz" -C "$out" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-darwin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/deskpeer-ffmpeg-darwin-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
   macos:
-    needs: [verify, windows]
+    needs: [verify, windows, macos-media]
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -263,8 +308,25 @@ jobs:
         run: |
           go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
           go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+      - uses: actions/download-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-darwin-arm64
+          path: ${{ runner.temp }}/ffmpeg-artifacts/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-darwin-amd64
+          path: ${{ runner.temp }}/ffmpeg-artifacts/amd64
+      - name: Extract macOS FFmpeg runtimes
+        run: |
+          set -euo pipefail
+          for arch in arm64 amd64; do
+            mkdir -p "$RUNNER_TEMP/macos-ffmpeg/$arch"
+            tar -xzf "$RUNNER_TEMP/ffmpeg-artifacts/$arch/deskpeer-ffmpeg-darwin-$arch.tar.gz" \
+              -C "$RUNNER_TEMP/macos-ffmpeg/$arch"
+            test -x "$RUNNER_TEMP/macos-ffmpeg/$arch/ffmpeg"
+          done
       - name: Prepare macOS Agent resources
-        run: go run ./cmd/deskpeer-buildprep -targets darwin/arm64,darwin/amd64
+        run: go run ./cmd/deskpeer-buildprep -targets darwin/arm64,darwin/amd64 -macos-ffmpeg-root "$RUNNER_TEMP/macos-ffmpeg"
       - name: Import macOS self-signed signing identity
         run: |
           set -euo pipefail
@@ -297,6 +359,15 @@ jobs:
             exit 1
           fi
           echo "MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Sign bundled FFmpeg runtimes
+        run: |
+          set -euo pipefail
+          for arch in arm64 amd64; do
+            ffmpeg="resources/darwin-$arch/DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg"
+            test -x "$ffmpeg"
+            codesign --force --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "$ffmpeg"
+            codesign --verify --strict "$ffmpeg"
+          done
       - name: Build signed macOS packages and upload updates
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -314,6 +385,9 @@ jobs:
             agent="$app/Contents/Resources/DeskPeerAgent.app"
             test -d "$app"
             test -d "$agent"
+            ffmpeg="$agent/Contents/Resources/ffmpeg/ffmpeg"
+            test -x "$ffmpeg"
+            codesign --verify --strict "$ffmpeg"
             codesign --verify --deep --strict --verbose=2 "$app"
             signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
             printf '%s\n' "$signature" | grep -q '^Authority='
@@ -324,8 +398,12 @@ jobs:
             fi
             test "$(lipo -archs "$app/Contents/MacOS/DeskPeer")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
             test "$(lipo -archs "$agent/Contents/MacOS/deskpeer-agent")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
+            test "$(lipo -archs "$ffmpeg")" = "$([ "$arch" = amd64 ] && echo x86_64 || echo arm64)"
             vtool -show-build "$app/Contents/MacOS/DeskPeer" | grep -F 'minos 13.0'
             vtool -show-build "$agent/Contents/MacOS/deskpeer-agent" | grep -F 'minos 13.0'
+            if [ "$arch" = arm64 ]; then
+              "$ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
+            fi
             plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist" | grep -Fx "$VERSION"
             archive="build/deskpeer-${VERSION}-macos-${arch}.zip"
             ditto -c -k --keepParent "$app" "$archive"

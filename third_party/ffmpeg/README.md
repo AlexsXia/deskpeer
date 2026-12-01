@@ -1,8 +1,9 @@
 # Minimal FFmpeg runtime with libvpx
 
-DeskPeer ships a purpose-built Windows FFmpeg runtime instead of the full
-FFmpeg-Builds runtime. The full shared build was about 160 MiB uncompressed;
-the checked-in archive is about 3.5 MiB and extracts to about 9.5 MiB.
+DeskPeer ships purpose-built FFmpeg runtimes instead of the full
+FFmpeg-Builds runtime. Windows uses the checked-in shared archive; macOS
+Release CI builds an architecture-specific static binary and embeds it in
+`DeskPeerAgent.app`.
 
 ## Source and license
 
@@ -17,7 +18,7 @@ the checked-in archive is about 3.5 MiB and extracts to about 9.5 MiB.
 
 The runtime contains only the components used by DeskPeer:
 
-- `gdigrab` for Windows desktop capture
+- `gdigrab` for Windows desktop capture and `avfoundation` for macOS capture
 - libvpx VP9/VP8 software encoders
 - Native VP9/VP8/AV1 decoders
 - `scale` and `format` filters
@@ -25,8 +26,7 @@ The runtime contains only the components used by DeskPeer:
 - `yuv4mpegpipe` muxer and `wrapped_avframe` encoder
 - Pipe and file protocols
 
-JPEG fallback is implemented with Go's standard `image/jpeg` package and does
-not require an FFmpeg MJPEG codec.
+Screen video has no JPEG fallback; both runtimes must provide the RTP codecs.
 
 ## Toolchains
 
@@ -70,10 +70,30 @@ go test ./...
 go vet ./...
 ```
 
+## macOS runtime
+
+macOS does not use a checked-in zip. Release CI runs:
+
+```sh
+bash tools/build-ffmpeg-minimal-macos.sh arm64 /path/to/ffmpeg-arm64
+bash tools/build-ffmpeg-minimal-macos.sh amd64 /path/to/ffmpeg-amd64
+```
+
+Each output directory contains a static `ffmpeg`, its licenses, and build
+metadata. Pass the parent directory to buildprep:
+
+```sh
+go run ./cmd/deskpeer-buildprep \
+  -targets darwin/arm64,darwin/amd64 \
+  -macos-ffmpeg-root /path/to/ffmpeg-runtime-root
+```
+
+The runtime is copied to
+`DeskPeerAgent.app/Contents/Resources/ffmpeg/` and signed with the app.
+
 ## Verification
 
-The runtime must retain the exact VP9/VP8 path. A JPEG fallback can make the
-app look healthy even when FFmpeg is incomplete, so verify the log or
+The runtime must retain the exact VP9/VP8 path. Verify the log or
 `video.status.transport` says `vp9-rtp`/`vp8-rtp`, not only that a picture
 appears.
 

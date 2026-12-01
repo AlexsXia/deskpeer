@@ -47,3 +47,36 @@ func TestFindFFmpegFindsBundledRuntime(t *testing.T) {
 		t.Fatalf("FindFFmpeg() = %s, want %s", got, executable)
 	}
 }
+
+func TestFindFFmpegFindsNestedAgentRuntime(t *testing.T) {
+	root := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bundled := filepath.Join(root, "resources", runtime.GOOS+"-"+runtime.GOARCH, "DeskPeerAgent.app", "Contents", "Resources", "ffmpeg")
+	if err := os.MkdirAll(bundled, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(bundled, name)
+	if err := os.WriteFile(executable, []byte("test"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DESKPEER_FFMPEG_PATH", "")
+	t.Setenv("PATH", "")
+	got, err := FindFFmpeg()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(got) != filepath.Clean(executable) {
+		t.Fatalf("FindFFmpeg() = %s, want %s", got, executable)
+	}
+}
