@@ -59,10 +59,17 @@ class SecureStore(context: Context) {
     }
 
     fun saveSession(refreshToken: String, user: User, controllerDeviceId: String? = null) {
-        put(KEY_REFRESH_TOKEN, refreshToken)
-        put(KEY_USER, json.encodeToString(user))
-        if (controllerDeviceId != null) {
-            put(KEY_CONTROLLER_ID, controllerDeviceId)
+        val encRefresh = encrypt(refreshToken)
+        val encUser = encrypt(json.encodeToString(user))
+        val encController = controllerDeviceId?.let(::encrypt)
+        prefs.edit {
+            putString(KEY_REFRESH_TOKEN, encRefresh)
+            putString(KEY_USER, encUser)
+            if (encController != null) {
+                putString(KEY_CONTROLLER_ID, encController)
+            } else {
+                remove(KEY_CONTROLLER_ID)
+            }
         }
     }
 
@@ -71,9 +78,11 @@ class SecureStore(context: Context) {
     }
 
     fun clearAuth() {
-        remove(KEY_REFRESH_TOKEN)
-        remove(KEY_USER)
-        remove(KEY_CONTROLLER_ID)
+        prefs.edit {
+            remove(KEY_REFRESH_TOKEN)
+            remove(KEY_USER)
+            remove(KEY_CONTROLLER_ID)
+        }
     }
 
     fun loadIdentity(): IdentityMaterial? {

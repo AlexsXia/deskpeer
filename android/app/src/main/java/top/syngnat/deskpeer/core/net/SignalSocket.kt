@@ -23,7 +23,8 @@ sealed interface SignalEvent {
 class SignalSocket private constructor(
     private val socket: WebSocket,
     private val client: OkHttpClient,
-    eventsChannel: Channel<SignalEvent>,
+    private val ownsClient: Boolean,
+    private val eventsChannel: Channel<SignalEvent>,
 ) {
     val events: ReceiveChannel<SignalEvent> = eventsChannel
 
@@ -33,20 +34,33 @@ class SignalSocket private constructor(
 
     fun close(code: Int = 1000, reason: String = "bye") {
         socket.close(code, reason)
-        client.connectionPool.evictAll()
+        eventsChannel.close()
+        if (ownsClient) {
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
     }
 
     fun cancel() {
         socket.cancel()
-        client.connectionPool.evictAll()
-        client.dispatcher.executorService.shutdown()
+        eventsChannel.close()
+        if (ownsClient) {
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
     }
 
     companion object {
-        suspend fun connect(url: String, token: String): SignalSocket {
-            val client = OkHttpClient.Builder()
+        suspend fun connect(
+            url: String,
+            token: String,
+            baseClient: OkHttpClient? = null,
+        ): SignalSocket {
+            val ownsClient = baseClient == null
+            val client = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
+                .callTimeout(0, TimeUnit.MILLISECONDS)
                 .pingInterval(20, TimeUnit.SECONDS)
                 .build()
             val request = Request.Builder()
@@ -74,6 +88,7 @@ class SignalSocket private constructor(
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, reason)
                     events.trySend(SignalEvent.Closed(code, reason))
                 }
 
@@ -92,10 +107,14 @@ class SignalSocket private constructor(
             val webSocket = client.newWebSocket(request, listener)
             return try {
                 withTimeout(15_000) { opened.await() }
-                SignalSocket(webSocket, client, events)
+                SignalSocket(webSocket, client, ownsClient, events)
             } catch (error: Throwable) {
                 webSocket.cancel()
-                client.dispatcher.executorService.shutdown()
+                events.close()
+                if (ownsClient) {
+                    client.connectionPool.evictAll()
+                    client.dispatcher.executorService.shutdown()
+                }
                 throw error
             }
         }

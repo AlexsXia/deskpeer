@@ -6,6 +6,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import top.syngnat.deskpeer.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +66,8 @@ import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.security.IdentityManager
 import java.nio.ByteBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
@@ -118,14 +122,21 @@ class SessionEngine(
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val webrtcExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "deskpeer-webrtc").apply { isDaemon = true }
+    }
     private val closed = AtomicBoolean(false)
     private val fatalHandled = AtomicBoolean(false)
+    private val factoryDisposed = AtomicBoolean(false)
     private val sessionId = Wire.newId()
     private val stateFlow = MutableStateFlow(SessionUiState(targetName = target.name))
     val state: StateFlow<SessionUiState> = stateFlow
 
+    @Volatile
     private var signal: SignalSocket? = null
+    @Volatile
     private var peer: PeerConnection? = null
+    @Volatile
     private var factory: PeerConnectionFactory? = null
     private var localVideoCodecs: List<VideoCodec> = emptyList()
     private var localVideoCapabilities: Map<VideoCodec, List<RtpCapabilities.CodecCapability>> = emptyMap()
@@ -153,6 +164,9 @@ class SessionEngine(
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
+    @Volatile
+    private var inputBufferedAmount = 0L
+    @Volatile
     private var localDeviceId: String = ""
 
     private val lock = Any()
@@ -169,7 +183,7 @@ class SessionEngine(
         override fun run() {
             pointerMoveScheduled = false
             if (closed.get()) return
-            val buffered = inputChannel?.bufferedAmount() ?: 0L
+            val buffered = inputBufferedAmount
             if (buffered > POINTER_BACKPRESSURE_BYTES) {
                 pointerMoveScheduled = true
                 mainHandler.postDelayed(this, POINTER_MOVE_INTERVAL_MS)
@@ -180,15 +194,34 @@ class SessionEngine(
         }
     }
 
+    fun startAsync() {
+        scope.launch { start() }
+    }
+
     suspend fun start() {
         try {
+            if (closed.get()) return
             stateFlow.update { it.copy(phase = SessionPhase.CONNECTING, statusDetail = appContext.getString(R.string.session_status_preparing)) }
             localDeviceId = api.signalDeviceId()
+            if (closed.get()) return
             val creds = api.ice()
+            if (closed.get()) return
             val token = api.signalToken()
+            if (closed.get()) return
 
-            val socket = SignalSocket.connect(api.signalUrl(), token)
-            signal = socket
+            val socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+            val accepted = synchronized(lock) {
+                if (closed.get()) {
+                    false
+                } else {
+                    signal = socket
+                    true
+                }
+            }
+            if (!accepted) {
+                runCatching { socket.close() }
+                return
+            }
             socket.send(
                 protocolEnvelope(
                     Wire.TYPE_CLIENT_HELLO,
@@ -202,15 +235,27 @@ class SessionEngine(
                     ),
                 ),
             )
+            if (closed.get()) return
 
-            createPeer(creds)
-            probeVideoCapabilities()
+            runWebRtc {
+                createPeer(creds)
+                probeVideoCapabilities()
+            }
+            if (closed.get()) return
             scope.launch { receiveSignals(socket) }
             scope.launch { collectStats() }
+            if (closed.get()) return
             sendSessionRequest(buildRequestPayload())
+        } catch (error: CancellationException) {
+            if (closed.get()) return
+            throw error
         } catch (error: Throwable) {
             fail(error)
         }
+    }
+
+    fun clearWarning() {
+        stateFlow.update { it.copy(warning = null) }
     }
 
     fun attachRenderer(view: SurfaceViewRenderer) {
@@ -229,6 +274,20 @@ class SessionEngine(
             if (!codec.isRtp) return@post
             Log.i("DeskPeerSession", "renderer reported a frame for ${codec.wireValue}")
             onVideoFrameSeen(codec, generation)
+        }
+    }
+
+    fun onRendererResolutionChanged(width: Int, height: Int, rotation: Int) {
+        if (width <= 0 || height <= 0 || closed.get()) return
+        val swapped = ((rotation % 180) + 180) % 180 == 90
+        val targetWidth = if (swapped) height else width
+        val targetHeight = if (swapped) width else height
+        stateFlow.update {
+            if (it.frameWidth == targetWidth && it.frameHeight == targetHeight) {
+                it
+            } else {
+                it.copy(frameWidth = targetWidth, frameHeight = targetHeight)
+            }
         }
     }
 
@@ -258,6 +317,39 @@ class SessionEngine(
         } else {
             mainHandler.post(block)
         }
+    }
+
+    private fun postWebRtc(block: () -> Unit) {
+        if (closed.get()) return
+        try {
+            webrtcExecutor.execute {
+                if (closed.get()) return@execute
+                block()
+            }
+        } catch (_: RejectedExecutionException) {
+        }
+    }
+
+    private suspend fun runWebRtc(block: () -> Unit) {
+        if (closed.get()) return
+        val deferred = CompletableDeferred<Unit>()
+        try {
+            webrtcExecutor.execute {
+                if (closed.get()) {
+                    deferred.complete(Unit)
+                    return@execute
+                }
+                try {
+                    block()
+                    deferred.complete(Unit)
+                } catch (error: Throwable) {
+                    deferred.completeExceptionally(error)
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            return
+        }
+        deferred.await()
     }
 
     fun selectMonitor(monitorId: Int) {
@@ -372,24 +464,34 @@ class SessionEngine(
         if (userInitiated && current.phase != SessionPhase.ERROR) {
             stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_disconnected)) }
         }
-        val socket = signal
+        val socket = synchronized(lock) {
+            negotiationTimeoutJob?.cancel()
+            negotiationTimeoutJob = null
+            val currentSignal = signal
+            signal = null
+            currentSignal
+        }
         if (socket != null) {
+            val deviceId = localDeviceId
             CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-                runCatching {
-                    socket.send(
-                        protocolEnvelope(
-                            Wire.TYPE_SESSION_END,
-                            sessionId = sessionId,
-                            deviceId = localDeviceId,
-                            targetDeviceId = target.id,
-                            payload = payloadOf(SessionEndPayload("controller closed")),
-                        ),
-                    )
+                if (deviceId.isNotBlank()) {
+                    runCatching {
+                        socket.send(
+                            protocolEnvelope(
+                                Wire.TYPE_SESSION_END,
+                                sessionId = sessionId,
+                                deviceId = deviceId,
+                                targetDeviceId = target.id,
+                                payload = payloadOf(SessionEndPayload("controller closed")),
+                            ),
+                        )
+                    }
                 }
                 socket.close()
             }
         }
 
+        scope.cancel()
         runOnMain {
             cancelPendingPointerMove()
             videoWatchdog?.let { mainHandler.removeCallbacks(it) }
@@ -398,20 +500,35 @@ class SessionEngine(
             remoteVideoTracks.clear()
             activeVideoTrack = null
             activeVideoCodec = VideoCodec.AUTO
-            channels.values.forEach { runCatching { it.close() } }
-            channels.clear()
-            controlChannel = null
-            inputChannel = null
-            runCatching { peer?.close() }
-            runCatching { peer?.dispose() }
-            peer = null
-            runCatching { factory?.dispose() }
-            factory = null
-            releaseEglBaseIfUnused()
+            disposeWebRtcResources()
         }
-        negotiationTimeoutJob?.cancel()
-        negotiationTimeoutJob = null
-        scope.cancel()
+    }
+
+    private fun disposeWebRtcResources() {
+        try {
+            webrtcExecutor.execute {
+                channels.values.forEach { channel ->
+                    runCatching { channel.unregisterObserver() }
+                    runCatching { channel.close() }
+                    runCatching { channel.dispose() }
+                }
+                channels.clear()
+                controlChannel = null
+                inputChannel = null
+                inputBufferedAmount = 0L
+                runCatching { peer?.close() }
+                runCatching { peer?.dispose() }
+                peer = null
+                runCatching { factory?.dispose() }
+                factory = null
+                factoryDisposed.set(true)
+                webrtcExecutor.shutdown()
+                mainHandler.post { releaseEglBaseIfUnused() }
+            }
+        } catch (_: RejectedExecutionException) {
+            factoryDisposed.set(true)
+            mainHandler.post { releaseEglBaseIfUnused() }
+        }
     }
     private suspend fun receiveSignals(socket: SignalSocket) {
         for (event in socket.events) {
@@ -444,30 +561,66 @@ class SessionEngine(
     }
 
     private fun handleEnvelope(envelope: Envelope) {
+        if (closed.get()) return
+        when (envelope.type) {
+            Wire.TYPE_SIGNAL_ANSWER,
+            Wire.TYPE_SIGNAL_ICE,
+            Wire.TYPE_SESSION_ACCEPT,
+            Wire.TYPE_SESSION_REJECT,
+            Wire.TYPE_SESSION_END -> {
+                if (envelope.sessionId != sessionId) return
+            }
+            Wire.TYPE_ERROR -> {
+                if (!envelope.sessionId.isNullOrBlank() && envelope.sessionId != sessionId) return
+            }
+        }
         when (envelope.type) {
             Wire.TYPE_SIGNAL_ANSWER -> {
                 val payload = decode<SignalPayload>(envelope) ?: return
-                val connection = peer ?: return
-                connection.setRemoteDescription(
-                    simpleSdpObserver(
-                        onSetSuccess = {
-                            synchronized(lock) {
-                                remoteDescriptionReady = true
-                                val pending = remoteIceQueue.toList()
-                                remoteIceQueue.clear()
-                                pending.forEach { connection.addIceCandidate(it) }
-                            }
-                            stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_remote_answer)) }
-                        },
-                        onSetFailure = { failMessage(appContext.getString(R.string.session_error_apply_answer, it)) },
-                    ),
-                    SessionDescription(SessionDescription.Type.ANSWER, payload.sdp),
-                )
+                val targetKey = target.publicKey
+                if (!targetKey.isNullOrBlank() && identityManager.hasEd25519PublicKey(targetKey)) {
+                    val verified = identityManager.verifySdpFingerprint(
+                        publicBundle = targetKey,
+                        sessionId = sessionId,
+                        fromDeviceId = target.id,
+                        toDeviceId = localDeviceId,
+                        role = "answer",
+                        sdp = payload.sdp,
+                        signature = payload.fingerprintSignature.orEmpty(),
+                    )
+                    if (!verified) {
+                        failMessage(appContext.getString(R.string.session_error_apply_answer, "DTLS fingerprint verification failed"))
+                        return
+                    }
+                }
+                postWebRtc {
+                    val connection = peer ?: return@postWebRtc
+                    connection.setRemoteDescription(
+                        simpleSdpObserver(
+                            onSetSuccess = {
+                                val pending = synchronized(lock) {
+                                    remoteDescriptionReady = true
+                                    val copy = remoteIceQueue.toList()
+                                    remoteIceQueue.clear()
+                                    copy
+                                }
+                                if (pending.isNotEmpty()) {
+                                    postWebRtc {
+                                        val activePeer = peer ?: return@postWebRtc
+                                        pending.forEach { activePeer.addIceCandidate(it) }
+                                    }
+                                }
+                                stateFlow.update { it.copy(phase = SessionPhase.NEGOTIATING, statusDetail = appContext.getString(R.string.session_status_remote_answer)) }
+                            },
+                            onSetFailure = { failMessage(appContext.getString(R.string.session_error_apply_answer, it)) },
+                        ),
+                        SessionDescription(SessionDescription.Type.ANSWER, payload.sdp),
+                    )
+                }
             }
             Wire.TYPE_SIGNAL_ICE -> {
                 val payload = decode<IcePayload>(envelope) ?: return
                 val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, payload.candidate)
-                val connection = peer ?: return
                 val queued = synchronized(lock) {
                     if (!remoteDescriptionReady) {
                         remoteIceQueue += candidate
@@ -476,7 +629,9 @@ class SessionEngine(
                         false
                     }
                 }
-                if (!queued) connection.addIceCandidate(candidate)
+                if (!queued) {
+                    postWebRtc { peer?.addIceCandidate(candidate) }
+                }
             }
             Wire.TYPE_SESSION_ACCEPT -> {
                 val payload = decode<SessionAcceptPayload>(envelope) ?: run {
@@ -505,7 +660,7 @@ class SessionEngine(
                 failMessage(payload?.reason?.takeIf { it.isNotBlank() } ?: "The remote device declined the session")
             }
             Wire.TYPE_SESSION_END -> {
-                val payload = decode<SessionEndPayload>(envelope)
+                decode<SessionEndPayload>(envelope)
                 if (!closed.get()) {
                     stateFlow.update {
                         it.copy(
@@ -529,8 +684,7 @@ class SessionEngine(
     }
 
     private fun startNegotiationTimeout() {
-        negotiationTimeoutJob?.cancel()
-        negotiationTimeoutJob = scope.launch {
+        val job = scope.launch {
             delay(30_000)
             if (closed.get() || stateFlow.value.phase != SessionPhase.NEGOTIATING) return@launch
             val hasAnswer = synchronized(lock) { remoteDescriptionReady }
@@ -539,6 +693,15 @@ class SessionEngine(
             )
             Log.w("DeskPeerSession", "media negotiation timed out (hasAnswer=$hasAnswer)")
             failMessage(message)
+        }
+        synchronized(lock) {
+            negotiationTimeoutJob?.cancel()
+            if (closed.get()) {
+                job.cancel()
+                negotiationTimeoutJob = null
+            } else {
+                negotiationTimeoutJob = job
+            }
         }
     }
 
@@ -606,21 +769,31 @@ class SessionEngine(
 
     private fun channelObserver(label: String, channel: DataChannel): DataChannel.Observer {
         return object : DataChannel.Observer {
-            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+            override fun onBufferedAmountChange(previousAmount: Long) {
+                if (label == Wire.CHANNEL_INPUT) {
+                    postWebRtc {
+                        val active = inputChannel ?: return@postWebRtc
+                        inputBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    }
+                }
+            }
 
             override fun onStateChange() {
                 val open = channel.state() == DataChannel.State.OPEN
                 when (label) {
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
-                        if (open) sendVideoSettings()
+                        if (open) {
+                            sendVideoSettings()
+                            mainHandler.post { maybeArmVideoWatchdog() }
+                        }
                     }
                     Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
                 }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (label != Wire.CHANNEL_CONTROL) return
+                if (label != Wire.CHANNEL_CONTROL || closed.get()) return
                 handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
             }
         }
@@ -671,83 +844,109 @@ class SessionEngine(
     }
 
     private fun beginOfferAfterAccept(payload: SessionAcceptPayload) {
-        val connection = peer ?: run {
-            failMessage(appContext.getString(R.string.session_error_start_generic))
-            return
-        }
-        val agentCodecs = payload.videoCodecs.orEmpty()
-            .mapNotNull { VideoCodec.fromWire(it) }
-            .distinct()
-        val negotiated = videoCodecNegotiationOrder(
-            local = localVideoCodecs,
-            remote = agentCodecs,
-        )
-        val added = addVideoTransceivers(connection, negotiated)
-        if (added.isEmpty()) {
-            Log.w(
+        postWebRtc {
+            val connection = peer ?: run {
+                failMessage(appContext.getString(R.string.session_error_start_generic))
+                return@postWebRtc
+            }
+            val agentCodecs = payload.videoCodecs.orEmpty()
+                .mapNotNull { VideoCodec.fromWire(it) }
+                .distinct()
+            val negotiated = videoCodecNegotiationOrder(
+                local = localVideoCodecs,
+                remote = agentCodecs,
+            )
+            val added = addVideoTransceivers(connection, negotiated)
+            if (added.isEmpty()) {
+                Log.w(
+                    "DeskPeerSession",
+                    "no compatible RTP video codec; agent=${agentCodecs.joinToString { it.wireValue }} " +
+                        "local=${localVideoCodecs.joinToString { it.wireValue }}",
+                )
+                failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
+                return@postWebRtc
+            }
+            val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
+            val initialCodec = when {
+                preferred == VideoCodec.AUTO -> automaticVideoCodec(added)
+                preferred in added -> preferred
+                else -> automaticVideoCodec(added)
+            }
+            activeVideoCodec = initialCodec ?: VideoCodec.AUTO
+            stateFlow.update {
+                it.copy(
+                    negotiatedVideoCodecs = added,
+                    videoCodec = initialCodec ?: VideoCodec.AUTO,
+                    transport = initialCodec?.transport,
+                )
+            }
+            Log.i(
                 "DeskPeerSession",
-                "no compatible RTP video codec; agent=${agentCodecs.joinToString { it.wireValue }} " +
-                    "local=${localVideoCodecs.joinToString { it.wireValue }}",
+                "agent codecs=${agentCodecs.joinToString { it.wireValue }} " +
+                    "negotiated=${added.joinToString { it.wireValue }}",
             )
-            failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
-            return
-        }
-        val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
-        val initialCodec = when {
-            preferred == VideoCodec.AUTO -> automaticVideoCodec(added)
-            preferred in added -> preferred
-            else -> automaticVideoCodec(added)
-        }
-        activeVideoCodec = initialCodec ?: VideoCodec.AUTO
-        stateFlow.update {
-            it.copy(
-                negotiatedVideoCodecs = added,
-                videoCodec = initialCodec ?: VideoCodec.AUTO,
-                transport = initialCodec?.transport,
+            connection.createOffer(
+                simpleSdpObserver(
+                    onCreateSuccess = { description ->
+                        postWebRtc {
+                            val activePeer = peer ?: return@postWebRtc
+                            activePeer.setLocalDescription(
+                                simpleSdpObserver(
+                                    onSetSuccess = {
+                                        scope.launch {
+                                            val socket = synchronized(lock) { signal } ?: return@launch
+                                            val sig = if (!guest) {
+                                                runCatching {
+                                                    identityManager.signSdpFingerprint(
+                                                        sessionId = sessionId,
+                                                        fromDeviceId = localDeviceId,
+                                                        toDeviceId = target.id,
+                                                        role = "offer",
+                                                        sdp = description.description,
+                                                    )
+                                                }.getOrElse { err ->
+                                                    failMessage(
+                                                        appContext.getString(
+                                                            R.string.session_error_create_offer,
+                                                            err.message ?: "sign failed",
+                                                        ),
+                                                    )
+                                                    return@launch
+                                                }
+                                            } else {
+                                                null
+                                            }
+                                            val offerEnvelope = protocolEnvelope(
+                                                Wire.TYPE_SIGNAL_OFFER,
+                                                sessionId = sessionId,
+                                                deviceId = localDeviceId,
+                                                targetDeviceId = target.id,
+                                                payload = payloadOf(SignalPayload("offer", description.description, sig)),
+                                            )
+                                            if (!socket.send(offerEnvelope)) {
+                                                failMessage(appContext.getString(R.string.session_error_create_offer, "send failed"))
+                                                return@launch
+                                            }
+                                            val queued = synchronized(lock) {
+                                                offerSent = true
+                                                val copy = localIceQueue.toList()
+                                                localIceQueue.clear()
+                                                copy
+                                            }
+                                            queued.forEach(::sendIce)
+                                        }
+                                    },
+                                    onSetFailure = { failMessage(appContext.getString(R.string.session_error_local_sdp, it)) },
+                                ),
+                                description,
+                            )
+                        }
+                    },
+                    onCreateFailure = { failMessage(appContext.getString(R.string.session_error_create_offer, it)) },
+                ),
+                MediaConstraints(),
             )
         }
-        Log.i(
-            "DeskPeerSession",
-            "agent codecs=${agentCodecs.joinToString { it.wireValue }} " +
-                "negotiated=${added.joinToString { it.wireValue }}",
-        )
-        connection.createOffer(
-            simpleSdpObserver(
-                onCreateSuccess = { description ->
-                    connection.setLocalDescription(
-                        simpleSdpObserver(
-                            onSetSuccess = {
-                                scope.launch {
-                                    val socket = signal ?: return@launch
-                                    val offerEnvelope = protocolEnvelope(
-                                        Wire.TYPE_SIGNAL_OFFER,
-                                        sessionId = sessionId,
-                                        deviceId = localDeviceId,
-                                        targetDeviceId = target.id,
-                                        payload = payloadOf(SignalPayload("offer", description.description)),
-                                    )
-                                    if (!socket.send(offerEnvelope)) {
-                                        failMessage(appContext.getString(R.string.session_error_create_offer, "send failed"))
-                                        return@launch
-                                    }
-                                    val queued = synchronized(lock) {
-                                        offerSent = true
-                                        val copy = localIceQueue.toList()
-                                        localIceQueue.clear()
-                                        copy
-                                    }
-                                    queued.forEach(::sendIce)
-                                }
-                            },
-                            onSetFailure = { failMessage(appContext.getString(R.string.session_error_local_sdp, it)) },
-                        ),
-                        description,
-                    )
-                },
-                onCreateFailure = { failMessage(appContext.getString(R.string.session_error_create_offer, it)) },
-            ),
-            MediaConstraints(),
-        )
     }
 
     private fun addVideoTransceivers(
@@ -851,7 +1050,14 @@ class SessionEngine(
                 if (monitors.isNotEmpty()) sendVideoSettings()
             }
             "video.status" -> mainHandler.post { handleVideoStatus(message) }
-            "error" -> stateFlow.update { it.copy(warning = remoteErrorMessage(message)) }
+            "error" -> {
+                val errorText = remoteErrorMessage(message)
+                if (message.code in FATAL_REMOTE_ERROR_CODES) {
+                    failMessage(errorText)
+                } else {
+                    stateFlow.update { it.copy(warning = errorText) }
+                }
+            }
         }
     }
 
@@ -862,10 +1068,16 @@ class SessionEngine(
     }
 
     private fun sendControl(message: ControlMessage): Boolean {
-        val channel = controlChannel ?: return false
-        if (channel.state() != DataChannel.State.OPEN) return false
+        if (closed.get() || !stateFlow.value.controlReady) return false
         val json = Wire.json.encodeToString(ControlMessage.serializer(), message)
-        return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
+        val payload = json.toByteArray(Charsets.UTF_8)
+        postWebRtc {
+            val channel = controlChannel ?: return@postWebRtc
+            if (channel.state() == DataChannel.State.OPEN) {
+                channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+            }
+        }
+        return true
     }
 
     private fun sendVideoSettings(codecOverride: VideoCodec? = null) {
@@ -898,10 +1110,17 @@ class SessionEngine(
     }
 
     private fun sendInput(event: InputEvent): Boolean {
-        val channel = inputChannel ?: return false
-        if (channel.state() != DataChannel.State.OPEN) return false
+        if (closed.get() || !stateFlow.value.inputReady) return false
         val json = Wire.json.encodeToString(InputEvent.serializer(), event)
-        return channel.send(DataChannel.Buffer(ByteBuffer.wrap(json.toByteArray(Charsets.UTF_8)), false))
+        val payload = json.toByteArray(Charsets.UTF_8)
+        postWebRtc {
+            val channel = inputChannel ?: return@postWebRtc
+            if (channel.state() == DataChannel.State.OPEN) {
+                channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+                inputBufferedAmount = channel.bufferedAmount()
+            }
+        }
+        return true
     }
 
     private fun cancelPendingPointerMove() {
@@ -911,7 +1130,7 @@ class SessionEngine(
 
     private fun queuePointerMove() {
         val now = SystemClock.uptimeMillis()
-        val buffered = inputChannel?.bufferedAmount() ?: 0L
+        val buffered = inputBufferedAmount
         val waitMs = max(0L, POINTER_MOVE_INTERVAL_MS - (now - lastPointerSentAt))
         if (waitMs == 0L && buffered <= POINTER_BACKPRESSURE_BYTES) {
             cancelPendingPointerMove()
@@ -965,35 +1184,43 @@ class SessionEngine(
         scope.launch {
             while (isActive && !closed.get()) {
                 delay(1_000)
-                val connection = peer ?: continue
-                connection.getStats(object : RTCStatsCollectorCallback {
-                    override fun onStatsDelivered(report: RTCStatsReport) {
-                        val flattened = report.statsMap.mapValues { (_, stats) ->
-                            stats.members.mapValues { it.value }
+                if (closed.get()) break
+                postWebRtc {
+                    val connection = peer ?: return@postWebRtc
+                    connection.getStats(object : RTCStatsCollectorCallback {
+                        override fun onStatsDelivered(report: RTCStatsReport) {
+                            if (closed.get()) return
+                            val flattened = report.statsMap.mapValues { (_, stats) ->
+                                buildMap(stats.members.size + 2) {
+                                    putAll(stats.members)
+                                    put("type", stats.type)
+                                    put("id", stats.id)
+                                }
+                            }
+                            val parsed = WebRtcStatsParser.parse(flattened)
+                            if (!stateFlow.value.videoFrameSeen) {
+                                Log.i(
+                                    "DeskPeerSession",
+                                    "video stats packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
+                                        "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
+                                        "dropped=${parsed.framesDropped} fps=${parsed.fps}",
+                                )
+                            }
+                            stateFlow.update {
+                                it.copy(
+                                    fps = parsed.fps ?: it.fps,
+                                    frameWidth = parsed.width ?: it.frameWidth,
+                                    frameHeight = parsed.height ?: it.frameHeight,
+                                    packetsReceived = parsed.packetsReceived ?: it.packetsReceived,
+                                    framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
+                                    framesDropped = parsed.framesDropped ?: it.framesDropped,
+                                    rttMs = parsed.rttMs ?: it.rttMs,
+                                    pathLabel = parsed.pathLabel,
+                                )
+                            }
                         }
-                        val parsed = WebRtcStatsParser.parse(flattened)
-                        if (!stateFlow.value.videoFrameSeen) {
-                            Log.i(
-                                "DeskPeerSession",
-                                "video stats packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
-                                    "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
-                                    "dropped=${parsed.framesDropped} fps=${parsed.fps}",
-                            )
-                        }
-                        stateFlow.update {
-                            it.copy(
-                                fps = parsed.fps ?: it.fps,
-                                frameWidth = parsed.width ?: it.frameWidth,
-                                frameHeight = parsed.height ?: it.frameHeight,
-                                packetsReceived = parsed.packetsReceived ?: it.packetsReceived,
-                                framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
-                                framesDropped = parsed.framesDropped ?: it.framesDropped,
-                                rttMs = parsed.rttMs ?: it.rttMs,
-                                pathLabel = parsed.pathLabel,
-                            )
-                        }
-                    }
-                })
+                    })
+                }
             }
         }
     }
@@ -1151,12 +1378,32 @@ class SessionEngine(
         scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
     }
 
+    private fun canArmVideoWatchdog(): Boolean {
+        val current = stateFlow.value
+        return !closed.get() &&
+            current.phase == SessionPhase.CONNECTED &&
+            renderer != null &&
+            current.controlReady
+    }
+
+    private fun maybeArmVideoWatchdog() {
+        if (closed.get() ||
+            !activeVideoCodec.isRtp ||
+            stateFlow.value.videoFrameSeen ||
+            videoWatchdog != null ||
+            !canArmVideoWatchdog()
+        ) {
+            return
+        }
+        scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
+    }
+
     private fun scheduleVideoWatchdog(
         codec: VideoCodec,
         generation: Long,
         delayMs: Long = videoFirstFrameTimeout(codec),
     ) {
-        if (!codec.isRtp || closed.get()) return
+        if (!codec.isRtp || !canArmVideoWatchdog()) return
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdogCodec = codec
         videoWatchdogGeneration = generation
@@ -1272,7 +1519,7 @@ class SessionEngine(
     }
 
     private fun releaseEglBaseIfUnused() {
-        if (!closed.get() || renderer != null) return
+        if (!closed.get() || renderer != null || !factoryDisposed.get()) return
         val egl = eglBase ?: return
         eglBase = null
         runCatching { egl.release() }
@@ -1283,7 +1530,11 @@ class SessionEngine(
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             if (state == PeerConnection.IceConnectionState.FAILED) {
-                failMessage(appContext.getString(R.string.session_error_webrtc_failed))
+                failMessage(
+                    appContext.getString(
+                        if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
+                    ),
+                )
             }
         }
 
@@ -1309,14 +1560,17 @@ class SessionEngine(
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
-                    negotiationTimeoutJob?.cancel()
-                    negotiationTimeoutJob = null
+                    synchronized(lock) {
+                        negotiationTimeoutJob?.cancel()
+                        negotiationTimeoutJob = null
+                    }
                     stateFlow.update {
                         it.copy(
                             phase = SessionPhase.CONNECTED,
                             statusDetail = appContext.getString(R.string.session_status_connected),
                         )
                     }
+                    mainHandler.post { maybeArmVideoWatchdog() }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> failMessage(
                     appContext.getString(
@@ -1399,6 +1653,11 @@ class SessionEngine(
     private companion object {
         const val POINTER_MOVE_INTERVAL_MS = 8L
         const val POINTER_BACKPRESSURE_BYTES = 16L * 1024L
+        val FATAL_REMOTE_ERROR_CODES = setOf(
+            "video_failed",
+            "screen_permission_required",
+            "screen_capture_failed",
+        )
     }
     private object WebRtcRuntime {
         @Volatile

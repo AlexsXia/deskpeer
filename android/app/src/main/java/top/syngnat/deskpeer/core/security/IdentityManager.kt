@@ -21,6 +21,43 @@ class IdentityManager(private val secureStore: SecureStore) {
     fun sessionContext(sessionId: String, controllerId: String, targetId: String): String =
         SecureMessageCrypto.sessionContext(sessionId, controllerId, targetId)
 
+    fun hasEd25519PublicKey(publicBundle: String): Boolean =
+        SecureMessageCrypto.hasEd25519PublicKey(publicBundle)
+
+    fun signSdpFingerprint(
+        sessionId: String,
+        fromDeviceId: String,
+        toDeviceId: String,
+        role: String,
+        sdp: String,
+    ): String = SecureMessageCrypto.signSdpFingerprint(
+        identity = loadOrCreate().toCryptoIdentity(),
+        sessionId = sessionId,
+        fromDeviceId = fromDeviceId,
+        toDeviceId = toDeviceId,
+        role = role,
+        sdp = sdp,
+    )
+
+    fun verifySdpFingerprint(
+        publicBundle: String,
+        sessionId: String,
+        fromDeviceId: String,
+        toDeviceId: String,
+        role: String,
+        sdp: String,
+        signature: String,
+    ): Boolean = SecureMessageCrypto.verifySdpFingerprint(
+        publicBundle = publicBundle,
+        sessionId = sessionId,
+        fromDeviceId = fromDeviceId,
+        toDeviceId = toDeviceId,
+        role = role,
+        sdp = sdp,
+        signature = signature,
+    )
+
+    @Synchronized
     private fun loadOrCreate(): IdentityMaterial {
         secureStore.loadIdentity()?.let { existing ->
             if (existing.ed25519Private.isNotBlank() && existing.x25519Private.isNotBlank()) return existing

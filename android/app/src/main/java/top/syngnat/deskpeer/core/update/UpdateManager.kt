@@ -8,10 +8,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -67,13 +70,15 @@ class UpdateManager(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
     private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
     private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
+    private val operationMutex = Mutex()
+    @Volatile
     private var downloadedFile: File? = null
 
     val state: StateFlow<UpdateUiState> = stateFlow
 
-    suspend fun check() {
+    suspend fun check() = operationMutex.withLock {
         val current = stateFlow.value
-        if (current.checking || current.downloading || current.installing) return
+        if (current.checking || current.downloading) return@withLock
         stateFlow.update {
             it.copy(
                 checking = true,
@@ -92,7 +97,7 @@ class UpdateManager(context: Context) {
             stateFlow.update {
                 it.copy(checking = false, checked = true, error = UpdateError.DEV_BUILD)
             }
-            return
+            return@withLock
         }
         try {
             val release = latestRelease()
@@ -100,7 +105,7 @@ class UpdateManager(context: Context) {
             val version = release.version()
             if (compareVersions(version, currentVersion) <= 0) {
                 stateFlow.update { it.copy(checking = false, checked = true) }
-                return
+                return@withLock
             }
             val apkName = selectAndroidApkName(
                 release.assets.map { it.name },
@@ -108,7 +113,7 @@ class UpdateManager(context: Context) {
             ) ?: throw UpdateException(UpdateError.NO_RELEASE, "Release has no compatible APK")
             val apk = release.assets.first { it.name == apkName }
             val checksum = apk.digest?.removePrefix("sha256:")?.lowercase(Locale.US)
-                ?.takeIf { it.isNotBlank() }
+                ?.takeIf { SHA256_REGEX.matches(it) }
                 ?: release.assets
                     .firstOrNull { it.name == "SHA256SUMS" || it.name == "android-SHA256SUMS" }
                     ?.let { fetchChecksum(it.downloadUrl, apk.name) }
@@ -127,6 +132,9 @@ class UpdateManager(context: Context) {
                     ),
                 )
             }
+        } catch (error: CancellationException) {
+            stateFlow.update { it.copy(checking = false) }
+            throw error
         } catch (error: UpdateException) {
             stateFlow.update { it.copy(checking = false, checked = true, error = error.kind) }
         } catch (_: IOException) {
@@ -136,34 +144,45 @@ class UpdateManager(context: Context) {
         }
     }
 
-    suspend fun download() {
-        val update = stateFlow.value.available ?: return
-        if (stateFlow.value.downloading || stateFlow.value.downloaded) return
+    suspend fun download() = operationMutex.withLock {
+        val update = stateFlow.value.available ?: return@withLock
+        if (stateFlow.value.downloading || (stateFlow.value.downloaded && downloadedFile?.exists() == true)) {
+            return@withLock
+        }
         stateFlow.update {
             it.copy(
                 downloading = true,
                 downloadProgress = 0f,
                 downloaded = false,
+                installing = false,
                 needsInstallPermission = false,
                 error = null,
             )
         }
         try {
-            val file = withContext(Dispatchers.IO) { downloadFile(update) }
-            withContext(Dispatchers.IO) { verifyApk(file, update) }
+            val file = withContext(Dispatchers.IO) { downloadAndVerifyApk(update) }
             downloadedFile = file
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = 1f, downloaded = true)
             }
+        } catch (error: CancellationException) {
+            downloadedFile = null
+            stateFlow.update {
+                it.copy(downloading = false, downloadProgress = null, downloaded = false)
+            }
+            throw error
         } catch (error: UpdateException) {
+            downloadedFile = null
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = error.kind)
             }
         } catch (_: IOException) {
+            downloadedFile = null
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.NETWORK)
             }
         } catch (_: Throwable) {
+            downloadedFile = null
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.UNKNOWN)
             }
@@ -171,9 +190,16 @@ class UpdateManager(context: Context) {
     }
 
     fun install(): Boolean {
-        val file = downloadedFile ?: return false
+        val file = downloadedFile?.takeIf { it.exists() }
+        if (file == null) {
+            downloadedFile = null
+            stateFlow.update {
+                it.copy(downloaded = false, installing = false, error = UpdateError.INSTALL)
+            }
+            return false
+        }
         if (Build.VERSION.SDK_INT >= 26 && !appContext.packageManager.canRequestPackageInstalls()) {
-            stateFlow.update { it.copy(needsInstallPermission = true) }
+            stateFlow.update { it.copy(needsInstallPermission = true, installing = false) }
             return false
         }
         return try {
@@ -187,10 +213,10 @@ class UpdateManager(context: Context) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
-            stateFlow.update { it.copy(installing = true, error = null, needsInstallPermission = false) }
+            stateFlow.update { it.copy(installing = false, error = null, needsInstallPermission = false) }
             true
         } catch (_: Throwable) {
-            stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+            stateFlow.update { it.copy(installing = false, error = UpdateError.INSTALL) }
             false
         }
     }
@@ -231,7 +257,7 @@ class UpdateManager(context: Context) {
         }
     }
 
-    private fun fetchChecksum(url: String, apkName: String): String {
+    private suspend fun fetchChecksum(url: String, apkName: String): String = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
@@ -239,55 +265,67 @@ class UpdateManager(context: Context) {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
             val text = response.body?.string() ?: throw IOException("empty checksum response")
-            return text.lineSequence()
+            val checksum = text.lineSequence()
                 .map { it.trim().split(Regex("\\s+"), limit = 2) }
                 .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
                 ?.first()
                 ?.lowercase(Locale.US)
                 ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
+            if (!SHA256_REGEX.matches(checksum)) {
+                throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+            }
+            checksum
         }
     }
 
-    private fun downloadFile(update: AvailableUpdate): File {
+    private fun downloadAndVerifyApk(update: AvailableUpdate): File {
         val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, update.apkName)
         val temp = File(dir, "${update.apkName}.part")
         if (temp.exists()) temp.delete()
+        if (target.exists()) target.delete()
         val request = Request.Builder()
             .url(update.apkUrl)
             .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("APK request failed: ${response.code}")
-            val body = response.body ?: throw IOException("empty APK response")
-            val total = body.contentLength().takeIf { it > 0 } ?: update.size
-            var received = 0L
-            var lastProgress = -1
-            temp.outputStream().use { output ->
-                body.byteStream().use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        received += read
-                        if (total > 0) {
-                            val progress = (received.toFloat() / total).coerceIn(0f, 1f)
-                            val bucket = (progress * 100).toInt()
-                            if (bucket != lastProgress) {
-                                lastProgress = bucket
-                                stateFlow.update { it.copy(downloadProgress = progress) }
+        try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("APK request failed: ${response.code}")
+                val body = response.body ?: throw IOException("empty APK response")
+                val total = body.contentLength().takeIf { it > 0 } ?: update.size
+                var received = 0L
+                var lastProgress = -1
+                temp.outputStream().use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            received += read
+                            if (total > 0) {
+                                val progress = (received.toFloat() / total).coerceIn(0f, 1f)
+                                val bucket = (progress * 100).toInt()
+                                if (bucket != lastProgress) {
+                                    lastProgress = bucket
+                                    stateFlow.update { it.copy(downloadProgress = progress) }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        if (!temp.renameTo(target)) {
-            temp.copyTo(target, overwrite = true)
+            verifyApk(temp, update)
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            return target
+        } catch (t: Throwable) {
             temp.delete()
+            target.delete()
+            throw t
         }
-        return target
     }
 
     private fun verifyApk(file: File, update: AvailableUpdate) {
@@ -307,9 +345,13 @@ class UpdateManager(context: Context) {
         }
         val currentSignatures = currentSignatures(pm)
         val archiveSignatures = archiveSignatures(archive)
-        if (currentSignatures.isNotEmpty() && currentSignatures != archiveSignatures) {
+        if (currentSignatures.isEmpty() || archiveSignatures.isEmpty() || currentSignatures != archiveSignatures) {
             throw UpdateException(UpdateError.SIGNATURE, "APK signature does not match")
         }
+    }
+
+    private companion object {
+        val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
     }
 
     private fun currentSignatures(pm: PackageManager): Set<String> {

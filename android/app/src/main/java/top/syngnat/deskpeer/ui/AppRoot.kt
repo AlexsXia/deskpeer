@@ -31,7 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import top.syngnat.deskpeer.AppUiState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.SessionPhase
@@ -51,46 +52,19 @@ private const val ROUTE_SESSION = "session"
 
 @Composable
 fun AppRoot(viewModel: AppViewModel) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val booting by remember(viewModel) {
+        viewModel.uiState.map { it.booting }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.booting)
     val snackbar = remember { SnackbarHostState() }
-    val context = LocalContext.current
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(sessionState != null) {
-        if (sessionState != null && Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
 
-
-    LaunchedEffect(uiState.error) {
-        uiState.error?.let {
-            snackbar.showSnackbar(it)
-            viewModel.consumeError()
-        }
-    }
-    LaunchedEffect(uiState.notice) {
-        uiState.notice?.let {
-            snackbar.showSnackbar(it)
-            viewModel.consumeNotice()
-        }
-    }
-    LaunchedEffect(sessionState?.warning, sessionState?.phase) {
-        val session = sessionState
-        if (session?.warning != null && session.phase != SessionPhase.CONNECTED) {
-            snackbar.showSnackbar(session.warning)
-            viewModel.consumeSessionWarning()
-        }
-    }
+    SessionNotificationEffect(viewModel)
+    AppAlertsEffect(viewModel, snackbar)
 
     Box(Modifier.fillMaxSize().background(Paper)) {
-        if (uiState.booting) {
+        if (booting) {
             BootScreen(stringResource(R.string.boot_message))
         } else {
-            AppNavigation(viewModel, uiState, sessionState, updateState)
+            AppNavigation(viewModel)
         }
         SnackbarHost(
             hostState = snackbar,
@@ -100,14 +74,68 @@ fun AppRoot(viewModel: AppViewModel) {
 }
 
 @Composable
-private fun AppNavigation(
+private fun SessionNotificationEffect(viewModel: AppViewModel) {
+    val hasSession by remember(viewModel) {
+        viewModel.sessionState.map { it != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value != null)
+    val context = LocalContext.current
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(hasSession) {
+        if (hasSession && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+}
+
+@Composable
+private fun AppAlertsEffect(
     viewModel: AppViewModel,
-    uiState: AppUiState,
-    sessionState: top.syngnat.deskpeer.core.session.SessionUiState?,
-    updateState: top.syngnat.deskpeer.core.update.UpdateUiState,
+    snackbar: SnackbarHostState,
 ) {
+    val error by remember(viewModel) {
+        viewModel.uiState.map { it.error }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.error)
+    val notice by remember(viewModel) {
+        viewModel.uiState.map { it.notice }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.notice)
+    val sessionWarning by remember(viewModel) {
+        viewModel.sessionState.map { state ->
+            state?.warning?.takeIf { state.phase != SessionPhase.CONNECTED }
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = viewModel.sessionState.value?.let { s ->
+            s.warning?.takeIf { s.phase != SessionPhase.CONNECTED }
+        },
+    )
+
+    LaunchedEffect(error) {
+        error?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeError()
+        }
+    }
+    LaunchedEffect(notice) {
+        notice?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeNotice()
+        }
+    }
+    LaunchedEffect(sessionWarning) {
+        sessionWarning?.let {
+            snackbar.showSnackbar(it)
+            viewModel.consumeSessionWarning()
+        }
+    }
+}
+
+@Composable
+private fun AppNavigation(viewModel: AppViewModel) {
     val navController = rememberNavController()
-    val startDestination = if (uiState.loggedIn) ROUTE_HOME else ROUTE_WELCOME
+    val startDestination = remember {
+        if (viewModel.uiState.value.loggedIn) ROUTE_HOME else ROUTE_WELCOME
+    }
 
     fun navigateToRoot(route: String) {
         val startId = navController.graph.startDestinationId
@@ -126,6 +154,7 @@ private fun AppNavigation(
 
     NavHost(navController = navController, startDestination = startDestination, modifier = Modifier.fillMaxSize()) {
         composable(ROUTE_WELCOME) {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             WelcomeScreen(
                 uiState = uiState,
                 onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
@@ -135,6 +164,7 @@ private fun AppNavigation(
             )
         }
         composable(ROUTE_HOME) {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             HomeScreen(
                 uiState = uiState,
                 onRefresh = viewModel::refreshDevices,
@@ -146,6 +176,7 @@ private fun AppNavigation(
             )
         }
         composable(ROUTE_GUEST) {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             GuestCodeScreen(
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
@@ -159,6 +190,8 @@ private fun AppNavigation(
             )
         }
         composable(ROUTE_SETTINGS) {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val updateState by viewModel.updateState.collectAsStateWithLifecycle()
             SettingsScreen(
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
@@ -174,17 +207,23 @@ private fun AppNavigation(
             )
         }
         composable(ROUTE_SESSION) {
-            if (sessionState != null) {
+            val hasSession by remember(viewModel) {
+                viewModel.sessionState.map { it != null }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value != null)
+            if (hasSession) {
                 SessionScreen(
                     viewModel = viewModel,
-                    state = sessionState,
                     onExit = {
-                        val destination = if (uiState.loggedIn) ROUTE_HOME else ROUTE_WELCOME
+                        val destination = if (viewModel.uiState.value.loggedIn) ROUTE_HOME else ROUTE_WELCOME
                         viewModel.leaveSession { navigateToRoot(destination) }
                     },
                 )
             } else {
-                LaunchedEffect(Unit) { if (!navController.popBackStack()) goHome() }
+                LaunchedEffect(Unit) {
+                    if (!navController.popBackStack()) {
+                        if (viewModel.uiState.value.loggedIn) goHome() else goWelcome()
+                    }
+                }
             }
         }
     }

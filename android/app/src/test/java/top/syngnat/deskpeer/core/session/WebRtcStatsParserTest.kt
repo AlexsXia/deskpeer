@@ -57,4 +57,31 @@ class WebRtcStatsParserTest {
         )
         assertTrue(WebRtcStatsParser.parse(stats).relay)
     }
+
+    @Test fun prefersActiveVideoInboundReport() {
+        val stats = linkedMapOf(
+            "inactive_vp9" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "framesPerSecond" to 0.0,
+                "packetsReceived" to 0,
+                "framesDecoded" to 0,
+            ),
+            "active_vp8" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "framesPerSecond" to 59.5,
+                "frameWidth" to 1920,
+                "frameHeight" to 1080,
+                "packetsReceived" to 800,
+                "framesDecoded" to 90,
+            ),
+        )
+        val parsed = WebRtcStatsParser.parse(stats)
+        assertEquals(59, parsed.fps)
+        assertEquals(1920, parsed.width)
+        assertEquals(1080, parsed.height)
+        assertEquals(800L, parsed.packetsReceived)
+        assertEquals(90L, parsed.framesDecoded)
+    }
 }

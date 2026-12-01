@@ -148,6 +148,7 @@ data class SessionAcceptPayload(
 data class SignalPayload(
     val type: String,
     val sdp: String,
+    @SerialName("fingerprint_signature") val fingerprintSignature: String? = null,
 )
 
 @Serializable

@@ -20,11 +20,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,14 +88,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
+import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
+import top.syngnat.deskpeer.core.session.SessionQuality
 import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
@@ -106,12 +114,48 @@ import top.syngnat.deskpeer.ui.theme.StageRaised
 import top.syngnat.deskpeer.ui.theme.StageSurface
 import top.syngnat.deskpeer.ui.theme.StageText
 
+private data class SessionChromeState(
+    val targetName: String,
+    val phase: SessionPhase,
+    val statusDetail: String,
+    val warning: String?,
+    val error: String?,
+    val permissions: Permissions,
+    val monitors: List<MonitorInfo>,
+    val selectedMonitor: Int?,
+    val negotiatedVideoCodecs: List<VideoCodec>,
+    val frameWidth: Int?,
+    val frameHeight: Int?,
+    val videoFrameSeen: Boolean,
+    val quality: SessionQuality,
+)
+
+private fun SessionUiState.toChromeState() = SessionChromeState(
+    targetName = targetName,
+    phase = phase,
+    statusDetail = statusDetail,
+    warning = warning,
+    error = error,
+    permissions = permissions,
+    monitors = monitors,
+    selectedMonitor = selectedMonitor,
+    negotiatedVideoCodecs = negotiatedVideoCodecs,
+    frameWidth = frameWidth,
+    frameHeight = frameHeight,
+    videoFrameSeen = videoFrameSeen,
+    quality = quality,
+)
+
 @Composable
 fun SessionScreen(
     viewModel: AppViewModel,
-    state: SessionUiState,
     onExit: () -> Unit,
 ) {
+    val chromeState by remember(viewModel) {
+        viewModel.sessionState.map { it?.toChromeState() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value?.toChromeState())
+    val state = chromeState ?: return
+
     val context = LocalContext.current
     val engine = viewModel.sessionController()
     val activity = remember(context) { context.findActivity() }
@@ -161,7 +205,11 @@ fun SessionScreen(
         modifier = Modifier.fillMaxSize().background(StageBlack),
     ) {
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
-            VideoStage(engine = engine)
+            VideoStage(
+                engine = engine,
+                remoteWidth = remoteWidth,
+                remoteHeight = remoteHeight,
+            )
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = trackpad,
@@ -205,13 +253,45 @@ fun SessionScreen(
                 )
             }
 
+            if (!controlsVisible && !state.warning.isNullOrBlank()) {
+                val warningShape = RoundedCornerShape(16.dp)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(top = 42.dp, start = 16.dp, end = 16.dp)
+                        .widthIn(max = 520.dp)
+                        .clip(warningShape)
+                        .background(StageSurface.copy(alpha = 0.94f))
+                        .border(1.dp, StageAccent.copy(alpha = 0.55f), warningShape)
+                        .clickable { viewModel.consumeSessionWarning() }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = StageAccent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = state.warning,
+                        color = StageText,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = controlsVisible,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                SessionTopHud(state = state, onDisconnect = onExit)
+                SessionTopHud(viewModel = viewModel, onDisconnect = onExit)
             }
 
             AnimatedVisibility(
@@ -281,7 +361,11 @@ fun SessionScreen(
 }
 
 @Composable
-private fun VideoStage(engine: SessionEngine) {
+private fun VideoStage(
+    engine: SessionEngine,
+    remoteWidth: Int,
+    remoteHeight: Int,
+) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
     val renderer = remember(engine) {
@@ -290,7 +374,8 @@ private fun VideoStage(engine: SessionEngine) {
                 eglBaseContext,
                 object : RendererCommon.RendererEvents {
                     override fun onFirstFrameRendered() = engine.onRendererFirstFrame()
-                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) = Unit
+                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) =
+                        engine.onRendererResolutionChanged(width, height, rotation)
                 },
             )
             setEnableHardwareScaler(true)
@@ -305,7 +390,23 @@ private fun VideoStage(engine: SessionEngine) {
             engine.releaseRenderer(renderer)
         }
     }
-    AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        val aspect = if (remoteWidth > 0 && remoteHeight > 0) {
+            remoteWidth.toFloat() / remoteHeight.toFloat()
+        } else {
+            16f / 9f
+        }
+        val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
+        val viewModifier = if (containerAspect > aspect) {
+            Modifier.fillMaxHeight().aspectRatio(aspect)
+        } else {
+            Modifier.fillMaxWidth().aspectRatio(aspect)
+        }
+        AndroidView(factory = { renderer }, modifier = viewModifier)
+    }
 }
 @Composable
 private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
@@ -336,13 +437,15 @@ private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
-    val path = state.pathLabel.ifBlank { "—" }
-    val codec = state.videoCodec.hudLabel
-    val stats = if (state.fps != null && state.frameWidth != null && state.frameHeight != null) {
-        stringResource(R.string.session_stat_format, state.fps, state.frameWidth, state.frameHeight)
-    } else if (state.fps != null) {
-        stringResource(R.string.session_fps_value, state.fps)
+private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
+    val state by viewModel.sessionState.collectAsStateWithLifecycle()
+    val current = state ?: return
+    val path = current.pathLabel.ifBlank { "—" }
+    val codec = current.videoCodec.hudLabel
+    val stats = if (current.fps != null && current.frameWidth != null && current.frameHeight != null) {
+        stringResource(R.string.session_stat_format, current.fps, current.frameWidth, current.frameHeight)
+    } else if (current.fps != null) {
+        stringResource(R.string.session_fps_value, current.fps)
     } else {
         stringResource(R.string.session_preparing)
     }
@@ -358,9 +461,9 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(state.targetName, color = StageText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            Text(current.targetName, color = StageText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
             Text("$codec · $stats", color = StageMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            state.warning?.takeIf { it.isNotBlank() }?.let { warning ->
+            current.warning?.takeIf { it.isNotBlank() }?.let { warning ->
                 Text(
                     warning,
                     color = StageAccent,
@@ -382,11 +485,11 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
             Spacer(Modifier.width(5.dp))
             Text(path, color = StageText, style = MaterialTheme.typography.labelMedium)
         }
-        if (state.rttMs != null) {
+        if (current.rttMs != null) {
             Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.session_path_format, path, state.rttMs), color = StageMuted, style = MaterialTheme.typography.labelMedium)
+            Text(stringResource(R.string.session_path_format, path, current.rttMs), color = StageMuted, style = MaterialTheme.typography.labelMedium)
         }
-        if (!state.permissions.mouse || !state.permissions.keyboard) {
+        if (!current.permissions.mouse || !current.permissions.keyboard) {
             Spacer(Modifier.width(8.dp))
             Row(
                 Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
@@ -413,7 +516,7 @@ private fun SessionTopHud(state: SessionUiState, onDisconnect: () -> Unit) {
 
 @Composable
 private fun SessionToolRail(
-    state: SessionUiState,
+    state: SessionChromeState,
     trackpad: Boolean,
     onToggleTrackpad: () -> Unit,
     onLeftClick: () -> Unit,
@@ -485,7 +588,7 @@ private fun HudTool(
 }
 
 @Composable
-private fun SessionConnectionStage(state: SessionUiState) {
+private fun SessionConnectionStage(state: SessionChromeState) {
     Box(Modifier.fillMaxSize().background(StageBlack)) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -532,7 +635,7 @@ private fun SessionConnectionStage(state: SessionUiState) {
 }
 
 @Composable
-private fun SessionTerminalOverlay(state: SessionUiState, onExit: () -> Unit) {
+private fun SessionTerminalOverlay(state: SessionChromeState, onExit: () -> Unit) {
     Box(
         Modifier.fillMaxSize().background(StageBlack.copy(alpha = 0.78f)),
         contentAlignment = Alignment.Center,

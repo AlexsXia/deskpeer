@@ -4,10 +4,12 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.core.session.NormalizedPoint
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionEngine
@@ -22,11 +24,16 @@ fun RemoteGestureLayer(
     remoteHeight: Int,
     modifier: Modifier = Modifier,
 ) {
+    val currentTrackpad by rememberUpdatedState(trackpad)
+    val currentRemoteWidth by rememberUpdatedState(remoteWidth)
+    val currentRemoteHeight by rememberUpdatedState(remoteHeight)
+
     Box(
-        modifier = modifier.pointerInput(trackpad, remoteWidth, remoteHeight) {
+        modifier = modifier.pointerInput(engine) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val start = down.position
+                val wheelStepPx = 12.dp.toPx()
                 var last = start
                 var total = Offset.Zero
                 var maxPointers = 1
@@ -34,6 +41,7 @@ fun RemoteGestureLayer(
                 var directButtonDown = false
                 var lastMultiY: Float? = null
                 var wheelAccumulator = 0f
+                var multiTravelY = 0f
                 var lastUptime = down.uptimeMillis
 
                 fun normalize(position: Offset): NormalizedPoint? = RemoteViewport.mapLocalToRemote(
@@ -41,70 +49,90 @@ fun RemoteGestureLayer(
                     localY = position.y,
                     viewWidth = size.width.toFloat(),
                     viewHeight = size.height.toFloat(),
-                    remoteWidth = remoteWidth,
-                    remoteHeight = remoteHeight,
+                    remoteWidth = currentRemoteWidth,
+                    remoteHeight = currentRemoteHeight,
                 )
 
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val active = event.changes.filter { it.pressed }
-                    if (active.isEmpty()) break
-                    maxPointers = max(maxPointers, active.size)
-                    lastUptime = event.changes.maxOfOrNull { it.uptimeMillis } ?: lastUptime
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val active = event.changes.filter { it.pressed }
+                        if (active.isEmpty()) break
+                        maxPointers = max(maxPointers, active.size)
+                        lastUptime = event.changes.maxOfOrNull { it.uptimeMillis } ?: lastUptime
 
-                    if (maxPointers >= 2) {
-                        if (directButtonDown) {
-                            engine.mouseUp()
-                            directButtonDown = false
+                        if (maxPointers >= 2) {
+                            if (directButtonDown) {
+                                engine.mouseUp()
+                                directButtonDown = false
+                            }
+                            if (active.size >= 2) {
+                                val averageY = active.map { it.position.y }.average().toFloat()
+                                val previousY = lastMultiY
+                                if (previousY != null) {
+                                    val deltaY = averageY - previousY
+                                    multiTravelY += abs(deltaY)
+                                    if (multiTravelY > viewConfiguration.touchSlop) {
+                                        moved = true
+                                    }
+                                    wheelAccumulator += deltaY
+                                    if (abs(wheelAccumulator) >= wheelStepPx) {
+                                        moved = true
+                                        engine.wheel(if (wheelAccumulator > 0f) -120 else 120)
+                                        wheelAccumulator = 0f
+                                    }
+                                }
+                                lastMultiY = averageY
+                            } else {
+                                lastMultiY = null
+                            }
+                            event.changes.forEach { it.consume() }
+                            continue
                         }
-                        val averageY = active.map { it.position.y }.average().toFloat()
-                        val previousY = lastMultiY
-                        if (previousY != null) {
-                            wheelAccumulator += averageY - previousY
-                            if (abs(wheelAccumulator) >= 18f) {
-                                engine.wheel(if (wheelAccumulator > 0f) -120 else 120)
-                                wheelAccumulator = 0f
+
+                        lastMultiY = null
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: active.first()
+                        val delta = change.position - last
+                        last = change.position
+                        total += delta
+                        if (total.getDistance() > viewConfiguration.touchSlop) moved = true
+
+                        if (currentTrackpad) {
+                            if (moved) {
+                                engine.movePointerRelative(
+                                    dx = delta.x,
+                                    dy = delta.y,
+                                    viewWidth = size.width.toFloat(),
+                                    viewHeight = size.height.toFloat(),
+                                )
+                            }
+                        } else if (moved) {
+                            if (!directButtonDown) {
+                                val mappedStart = normalize(start)
+                                if (mappedStart != null) {
+                                    engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
+                                    engine.mouseDown()
+                                    directButtonDown = true
+                                }
+                            }
+                            if (directButtonDown) {
+                                normalize(change.position)?.let { engine.movePointerAbsolute(it.x, it.y) }
                             }
                         }
-                        lastMultiY = averageY
-                        event.changes.forEach { it.consume() }
-                        continue
+                        change.consume()
                     }
-
-                    lastMultiY = null
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: active.first()
-                    val delta = change.position - last
-                    last = change.position
-                    total += delta
-                    if (total.getDistance() > viewConfiguration.touchSlop) moved = true
-
-                    if (trackpad) {
-                        if (moved) {
-                            engine.movePointerRelative(
-                                dx = delta.x,
-                                dy = delta.y,
-                                viewWidth = size.width.toFloat(),
-                                viewHeight = size.height.toFloat(),
-                            )
-                        }
-                    } else if (moved) {
-                        if (!directButtonDown) {
-                            normalize(start)?.let { engine.movePointerAbsolute(it.x, it.y) }
-                            engine.mouseDown()
-                            directButtonDown = true
-                        }
-                        normalize(change.position)?.let { engine.movePointerAbsolute(it.x, it.y) }
+                } finally {
+                    if (directButtonDown) {
+                        engine.mouseUp()
+                        directButtonDown = false
                     }
-                    change.consume()
                 }
-
-                if (directButtonDown) engine.mouseUp()
 
                 val duration = lastUptime - down.uptimeMillis
                 if (maxPointers == 1 && !moved) {
-                    if (trackpad) engine.clickLast() else normalize(start)?.let { engine.clickAt(it.x, it.y) }
+                    if (currentTrackpad) engine.clickLast() else normalize(start)?.let { engine.clickAt(it.x, it.y) }
                 } else if (maxPointers >= 2 && !moved && duration < 450) {
-                    if (trackpad) engine.clickLast("right") else normalize(start)?.let { engine.clickAt(it.x, it.y, "right") }
+                    if (currentTrackpad) engine.clickLast("right") else normalize(start)?.let { engine.clickAt(it.x, it.y, "right") }
                 }
             }
         },

@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -55,7 +56,11 @@ class ApiClient(private val secureStore: SecureStore) {
         .build()
 
     @Volatile
-    private var baseUrl: String = normalizeBaseUrl(secureStore.serverUrl)
+    private var baseUrl: String = runCatching {
+        validateAndNormalizeBaseUrl(secureStore.serverUrl)
+    }.getOrElse {
+        validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+    }
 
     @Volatile
     private var accessToken: String? = null
@@ -69,13 +74,20 @@ class ApiClient(private val secureStore: SecureStore) {
     @Volatile
     private var guestSession: GuestSession? = null
 
+    @Volatile
+    private var authEpoch: Long = 0L
+
     fun currentBaseUrl(): String = baseUrl
 
+    fun websocketClient(): OkHttpClient = http.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
     fun configure(baseUrl: String) {
-        val normalized = normalizeBaseUrl(baseUrl)
-        require(normalized.startsWith("https://") || (BuildConfig.IS_DEV && normalized.startsWith("http://"))) {
-            "The server URL must use HTTPS"
-        }
+        val normalized = validateAndNormalizeBaseUrl(baseUrl)
         this.baseUrl = normalized
         secureStore.setServerUrl(normalized)
     }
@@ -133,8 +145,12 @@ class ApiClient(private val secureStore: SecureStore) {
         }
     }
 
-    suspend fun logout() {
-        val token = refreshToken
+    suspend fun logout() = withContext(Dispatchers.IO) {
+        val token = refreshMutex.withLock {
+            val existing = refreshToken ?: secureStore.loadSession()?.refreshToken
+            clearAccount()
+            existing
+        }
         if (token != null) {
             runCatching {
                 request<Unit>(
@@ -142,10 +158,10 @@ class ApiClient(private val secureStore: SecureStore) {
                     path = "/api/v1/auth/logout",
                     body = mapOf("refresh_token" to token),
                     authenticated = false,
+                    allowRefresh = false,
                 )
             }
         }
-        clearAccount()
     }
 
     suspend fun listDevices(): List<Device> {
@@ -222,16 +238,19 @@ class ApiClient(private val secureStore: SecureStore) {
         }.isSuccess
     }
 
-    private fun applyAuth(response: AuthResponse) {
-        accessToken = response.accessToken
-        refreshToken = response.refreshToken
-        accessExpiresAt = System.currentTimeMillis() + response.expiresIn * 1000L
-        guestSession = null
-        val existing = secureStore.loadSession()
-        val existingController = existing
-            ?.takeIf { it.user.id == response.user.id }
-            ?.controllerDeviceId
-        secureStore.saveSession(response.refreshToken, response.user, existingController)
+    private suspend fun applyAuth(response: AuthResponse) = withContext(Dispatchers.IO) {
+        refreshMutex.withLock {
+            authEpoch += 1
+            accessToken = response.accessToken
+            refreshToken = response.refreshToken
+            accessExpiresAt = System.currentTimeMillis() + response.expiresIn * 1000L
+            guestSession = null
+            val existing = secureStore.loadSession()
+            val existingController = existing
+                ?.takeIf { it.user.id == response.user.id }
+                ?.controllerDeviceId
+            secureStore.saveSession(response.refreshToken, response.user, existingController)
+        }
     }
 
     private suspend fun ensureAccountAccess() {
@@ -247,6 +266,7 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     private suspend fun refreshLocked(): User? {
+        val epoch = authEpoch
         val token = refreshToken ?: secureStore.loadSession()?.refreshToken
             ?: throw ApiException(401, "invalid_refresh_token", "session expired")
         val response: AuthResponse = try {
@@ -258,8 +278,11 @@ class ApiClient(private val secureStore: SecureStore) {
                 allowRefresh = false,
             )
         } catch (error: ApiException) {
-            if (error.status == 401) clearAccount()
+            if (error.status == 401 && epoch == authEpoch) clearAccount()
             throw error
+        }
+        if (epoch != authEpoch) {
+            throw ApiException(401, "session_changed", "session changed")
         }
         accessToken = response.accessToken
         refreshToken = response.refreshToken
@@ -270,6 +293,7 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     private fun clearAccount() {
+        authEpoch += 1
         accessToken = null
         refreshToken = null
         accessExpiresAt = 0L
@@ -288,16 +312,16 @@ class ApiClient(private val secureStore: SecureStore) {
         while (true) {
             if (authenticated) ensureAccountAccess()
             val token = when {
+                !authenticated -> null
                 guestSession != null -> guestSession?.token
-                authenticated -> accessToken
-                else -> null
+                else -> accessToken
             }
             val response = executeRaw(method, path, body, token)
             if (response.code == 401 && authenticated && guestSession == null && allowRefresh && !refreshed) {
                 response.close()
                 refreshed = true
                 refreshMutex.withLock {
-                    if (!hasFreshAccessToken()) refreshLocked()
+                    if (accessToken == token || !hasFreshAccessToken()) refreshLocked()
                 }
                 continue
             }
@@ -373,10 +397,23 @@ class ApiClient(private val secureStore: SecureStore) {
             return digits.chunked(3).joinToString("-")
         }
 
-        private fun normalizeBaseUrl(raw: String): String {
+        fun validateAndNormalizeBaseUrl(raw: String): String {
             val value = raw.trim().trimEnd('/')
             require(value.isNotBlank()) { "server URL is required" }
-            return value
+            val parsed = value.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("Invalid server URL")
+            val validScheme = parsed.scheme == "https" || (BuildConfig.IS_DEV && parsed.scheme == "http")
+            require(validScheme) { "The server URL must use HTTPS" }
+            require(
+                parsed.host.isNotBlank() &&
+                    parsed.encodedQuery == null &&
+                    parsed.encodedFragment == null &&
+                    parsed.username.isEmpty() &&
+                    parsed.password.isEmpty(),
+            ) {
+                "Invalid server URL"
+            }
+            return parsed.toString().trimEnd('/')
         }
     }
 }

@@ -40,8 +40,17 @@ object WebRtcStatsParser {
             ?: selectedPair?.get("current_round_trip_time")) as? Number
 
         val inbound = stats.values
+            .asSequence()
             .filter { it["type"]?.toString() == "inbound-rtp" }
-            .firstOrNull { it["kind"] == "video" || it["mediaType"] == "video" }
+            .filter { it["kind"]?.toString() == "video" || it["mediaType"]?.toString() == "video" }
+            .maxWithOrNull(
+                compareBy<Map<String, Any?>>(
+                    { ((it["framesPerSecond"] ?: it["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0) > 0.0 },
+                    { (it["framesDecoded"] ?: it["frames_decoded"])?.asNumber()?.toLong() ?: -1L },
+                    { (it["framesReceived"] ?: it["frames_received"])?.asNumber()?.toLong() ?: -1L },
+                    { (it["packetsReceived"] ?: it["packets_received"])?.asNumber()?.toLong() ?: -1L },
+                ),
+            )
             ?: stats.values.firstOrNull { it["type"]?.toString() == "inbound-rtp" }
 
         return ConnectionStats(

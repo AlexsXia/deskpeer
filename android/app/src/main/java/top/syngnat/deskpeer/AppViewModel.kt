@@ -204,9 +204,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         guestMode = true,
-                        loggedIn = false,
-                        user = null,
-                        devices = emptyList(),
                         serverUrl = api.currentBaseUrl(),
                     )
                 }
@@ -271,12 +268,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.guestMode) {
             api.clearGuest()
             _uiState.update {
-                it.copy(
-                    guestMode = false,
-                    loggedIn = false,
-                    user = null,
-                    devices = emptyList(),
-                )
+                it.copy(guestMode = false)
             }
         }
         onDone()
@@ -285,6 +277,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun logout(onDone: () -> Unit) {
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
+        sessionJob?.cancel()
+        sessionJob = null
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             runCatching { api.logout() }
@@ -308,30 +302,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveServerUrl(raw: String, onDone: () -> Unit) {
-        deviceRefreshJob?.cancel()
-        deviceRefreshJob = null
-        val value = raw.trim().trimEnd('/')
-        if (!value.startsWith("https://") && !(BuildConfig.IS_DEV && value.startsWith("http://"))) {
+        if (_uiState.value.busy) return
+        val normalized = try {
+            ApiClient.validateAndNormalizeBaseUrl(raw)
+        } catch (_: Throwable) {
             _uiState.update { it.copy(error = app.getString(R.string.error_https_required)) }
             return
         }
-        try {
-            api.configure(value)
-        } catch (error: Throwable) {
-            _uiState.update { it.copy(error = app.getString(R.string.error_generic)) }
-            return
-        }
+        deviceRefreshJob?.cancel()
+        deviceRefreshJob = null
         sessionEngine?.close()
         sessionEngine = null
         _sessionState.value = null
         sessionJob?.cancel()
+        sessionJob = null
         SessionForegroundService.stop(app)
         _uiState.update { it.copy(busy = true, error = null, notice = null) }
         viewModelScope.launch {
             runCatching { api.logout() }
+            withContext(Dispatchers.IO) {
+                api.configure(normalized)
+            }
             _uiState.update {
                 it.copy(
-                    serverUrl = value,
+                    serverUrl = normalized,
                     loggedIn = false,
                     guestMode = false,
                     user = null,
@@ -354,6 +348,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumeSessionWarning() {
+        sessionEngine?.clearWarning()
         _sessionState.update { state -> state?.copy(warning = null) }
     }
 
@@ -403,13 +398,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun ensureControllerDevice(forceCreate: Boolean = false) {
+    private suspend fun ensureControllerDevice(forceCreate: Boolean = false) = withContext(Dispatchers.IO) {
         if (!forceCreate) {
             val existing = api.currentControllerId()
             if (existing != null) {
                 try {
                     api.getDevice(existing)
-                    return
+                    return@withContext
                 } catch (error: ApiException) {
                     if (error.status != 404 && error.status != 403) throw error
                 }
@@ -452,7 +447,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        viewModelScope.launch { engine.start() }
+        engine.startAsync()
     }
 
     private fun controllerName(): String {

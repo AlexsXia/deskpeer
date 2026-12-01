@@ -5,12 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,6 +28,14 @@ object SessionServiceBus {
     }
 }
 
+class SessionDisconnectReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != SessionForegroundService.ACTION_DISCONNECT) return
+        SessionServiceBus.requestDisconnect()
+        SessionForegroundService.stop(context.applicationContext)
+    }
+}
+
 class SessionForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
@@ -33,12 +43,26 @@ class SessionForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISCONNECT) {
-            SessionServiceBus.requestDisconnect()
+        val target = intent?.getStringExtra(EXTRA_TARGET).orEmpty()
+        promoteForeground(target)
+        startPending = false
+        if (stopPending || intent?.action == ACTION_DISCONNECT) {
+            if (intent?.action == ACTION_DISCONNECT) {
+                SessionServiceBus.requestDisconnect()
+            }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val target = intent?.getStringExtra(EXTRA_TARGET).orEmpty()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        startPending = false
+        super.onDestroy()
+    }
+
+    private fun promoteForeground(target: String) {
         val notification = buildNotification(target)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
@@ -49,7 +73,6 @@ class SessionForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -64,10 +87,10 @@ class SessionForegroundService : Service() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val disconnectIntent = Intent(this, SessionForegroundService::class.java).apply {
+        val disconnectIntent = Intent(this, SessionDisconnectReceiver::class.java).apply {
             action = ACTION_DISCONNECT
         }
-        val disconnectPending = PendingIntent.getService(
+        val disconnectPending = PendingIntent.getBroadcast(
             this,
             2,
             disconnectIntent,
@@ -111,18 +134,37 @@ class SessionForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "deskpeer_remote_session"
         private const val NOTIFICATION_ID = 4101
-        private const val ACTION_DISCONNECT = "top.syngnat.deskpeer.DISCONNECT_SESSION"
+        internal const val ACTION_DISCONNECT = "top.syngnat.deskpeer.DISCONNECT_SESSION"
         private const val EXTRA_TARGET = "target_name"
 
+        @Volatile
+        private var startPending = false
+
+        @Volatile
+        private var stopPending = false
+
         fun start(context: Context, targetName: String) {
-            val intent = Intent(context, SessionForegroundService::class.java).apply {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, SessionForegroundService::class.java).apply {
                 putExtra(EXTRA_TARGET, targetName)
             }
-            ContextCompat.startForegroundService(context, intent)
+            stopPending = false
+            startPending = true
+            runCatching {
+                ContextCompat.startForegroundService(appContext, intent)
+            }.onFailure {
+                startPending = false
+            }
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, SessionForegroundService::class.java))
+            val appContext = context.applicationContext
+            stopPending = true
+            if (!startPending) {
+                runCatching {
+                    appContext.stopService(Intent(appContext, SessionForegroundService::class.java))
+                }
+            }
         }
     }
 }

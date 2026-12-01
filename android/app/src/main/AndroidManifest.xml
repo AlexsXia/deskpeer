@@ -54,5 +54,8 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="remote_desktop_control_session" />
         </service>
+        <receiver
+            android:name=".service.SessionDisconnectReceiver"
+            android:exported="false" />
     </application>
 </manifest>
