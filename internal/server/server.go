@@ -16,7 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.0.30"
+const Version = "0.0.31"
 
 type userContextKey struct{}
 
@@ -46,7 +46,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Server{
+	s := &Server{
 		cfg:                  cfg,
 		store:                st,
 		log:                  logger,
@@ -63,6 +63,35 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		shares:               newShareRegistry(),
 		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 	}
+	s.startPruneLoop()
+	return s
+}
+
+func (s *Server) startPruneLoop() {
+	if s.store == nil {
+		return
+	}
+	s.wsWG.Add(1)
+	go func() {
+		defer s.wsWG.Done()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.lifecycleCtx.Done():
+				return
+			case <-ticker.C:
+				ctx, cancel := context.WithTimeout(s.lifecycleCtx, 10*time.Second)
+				n, err := s.store.PruneExpired(ctx, time.Now().UTC())
+				cancel()
+				if err != nil && !errors.Is(err, context.Canceled) && s.log != nil {
+					s.log.Warn("prune expired records failed", "err", err)
+				} else if n > 0 && s.log != nil {
+					s.log.Info("pruned expired records", "rows", n)
+				}
+			}
+		}
+	}()
 }
 
 func (s *Server) Close() {
@@ -117,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleListDevices)))
 	mux.Handle("POST /api/v1/devices", s.requireUser(http.HandlerFunc(s.handleCreateDevice)))
 	mux.Handle("GET /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleGetDevice)))
+	mux.Handle("DELETE /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("GET /api/v1/ice", s.requireUser(http.HandlerFunc(s.handleICE)))
 	mux.Handle("GET /ws", s.requireUser(http.HandlerFunc(s.handleWebSocket)))
 	return withSecurityHeaders(mux)
