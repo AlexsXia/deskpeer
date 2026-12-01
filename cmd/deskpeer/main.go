@@ -83,11 +83,12 @@ type app struct {
 	guestShare               guestcode.State
 	guestCodeCopied          string
 	guestCodeCopySeq         uint64
-	hostSession              hostsession.State
-	hostSessionActive        bool
-	hostSessionDisconnecting bool
-	hostSessionWin           *mygo.Window
-	hostSessionNote          *mygo.Notification
+	hostSession                hostsession.State
+	hostSessionActive          bool
+	hostSessionDisconnecting   bool
+	hostSessionOverlayHiddenID string
+	hostSessionWin             *mygo.Window
+	hostSessionNote            *mygo.Notification
 	hostApproval             hostsession.ApprovalState
 	hostApprovalOpen         bool
 	hostApprovalRemaining    int

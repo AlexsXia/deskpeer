@@ -523,6 +523,8 @@ var zhHansMessages = map[string]string{
 	"The remote device accepted the session, but did not return a WebRTC answer. Check the target PC's DeskPeer Agent log.":   "远端设备已同意连接，但未返回 WebRTC 应答，请检查目标电脑的 DeskPeer Agent 日志。",
 	"WebRTC media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.": "WebRTC 媒体协商在交换 ICE 候选时超时，请检查双方的网络或防火墙设置。",
 	"The remote device reported an error.":                                                                                    "远端设备报告了错误。",
+	"Show bar":                  "显示浮窗",
+	"Disconnect remote session": "断开远程控制",
 }
 
 var (

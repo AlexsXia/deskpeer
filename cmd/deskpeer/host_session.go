@@ -13,7 +13,7 @@ import (
 
 const (
 	hostSessionNotificationID = "deskpeer-host-session"
-	hostSessionOverlayWidth   = 600
+	hostSessionOverlayWidth   = 660
 	hostSessionOverlayHeight  = 82
 )
 
@@ -46,12 +46,15 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 	a.hostSession = state
 	if !active {
 		a.hostSessionDisconnecting = false
+		a.hostSessionOverlayHiddenID = ""
 	}
 	if active {
 		if !wasActive {
 			a.showHostSessionNotification()
 		}
-		a.showHostSessionOverlay()
+		if a.hostSessionOverlayHiddenID != state.SessionID {
+			a.showHostSessionOverlay()
+		}
 	} else {
 		a.hideHostSessionOverlay()
 		a.closeHostSessionNotification()
@@ -84,6 +87,9 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 			if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 				pillBadge(c, p, transport, badgeNeutral)
 			}
+			if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
+				sessionToolButton(c, p, "Show bar", false, false, false, a.restoreHostSessionOverlay).Height(28)
+			}
 			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
 			sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(28)
 		})
@@ -99,16 +105,19 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 			AlignItems(ui.Center).
 			Background(p.WindowBG).
 			Children(func() {
-				ui.Column(c).Width(34).Height(34).Radius(17).Background(p.DangerSoft).Border(1, p.DangerBorder).Center().Shrink(0).Children(func() {
-					ui.Icon(c, alertSVG).Size(16, 16).TextColor(p.Danger)
-				})
-				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
-					tText(c, "Remote session active").FontSize(12.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
-					tText(c, "Another device is controlling this PC.").FontSize(11).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+					ui.Column(c).Width(34).Height(34).Radius(17).Background(p.DangerSoft).Border(1, p.DangerBorder).Center().Shrink(0).Children(func() {
+						ui.Icon(c, alertSVG).Size(16, 16).TextColor(p.Danger)
+					})
+					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+						tText(c, "Remote session active").FontSize(12.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+						tText(c, "Another device is controlling this PC.").FontSize(11).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+					})
 				})
 				if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 					pillBadge(c, p, transport, badgeNeutral)
 				}
+				sessionToolButton(c, p, "Hide", false, false, false, a.hideCurrentHostSessionOverlay).Height(30)
 				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(30)
 				sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(30)
 			})
@@ -237,7 +246,6 @@ func (a *app) showHostSessionOverlay() {
 			AlwaysOnTop:       true,
 			SkipTaskbar:       true,
 			DisableResize:     true,
-			DisableMove:       true,
 			DisableMinimize:   true,
 			DisableMaximize:   true,
 			DisableClose:      true,
@@ -256,6 +264,22 @@ func (a *app) showHostSessionOverlay() {
 	a.hostSessionWin.ShowInactive()
 }
 
+func (a *app) hideCurrentHostSessionOverlay() {
+	if a.hostSession.SessionID != "" {
+		a.hostSessionOverlayHiddenID = a.hostSession.SessionID
+	}
+	a.hideHostSessionOverlay()
+	a.refreshHostSessionSurfaces()
+}
+
+func (a *app) restoreHostSessionOverlay() {
+	a.hostSessionOverlayHiddenID = ""
+	if a.hostSessionActive {
+		a.showHostSessionOverlay()
+	}
+	a.refreshHostSessionSurfaces()
+}
+
 func (a *app) hideHostSessionOverlay() {
 	if a.hostSessionWin != nil {
 		a.hostSessionWin.Hide()
@@ -266,6 +290,7 @@ func (a *app) clearHostSessionUI() {
 	a.hostSessionActive = false
 	a.hostSession = hostsession.State{}
 	a.hostSessionDisconnecting = false
+	a.hostSessionOverlayHiddenID = ""
 	a.hideHostSessionOverlay()
 	a.closeHostSessionNotification()
 }

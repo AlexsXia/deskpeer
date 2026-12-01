@@ -97,11 +97,28 @@ func (a *app) ensureTray() error {
 }
 
 func (a *app) trayMenu() *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
+	var items []*mygo.MenuItem
+	if a.hostSessionActive {
+		if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
+			items = append(items, &mygo.MenuItem{
+				Label: tr("Show bar"),
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.restoreHostSessionOverlay) },
+			})
+		}
+		items = append(items,
+			&mygo.MenuItem{
+				Label: tr("Disconnect remote session"),
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.disconnectHostSession) },
+			},
+			mygo.Separator(),
+		)
+	}
+	items = append(items,
+		&mygo.MenuItem{Label: tr("Open DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showMainWindow() }},
 		mygo.Separator(),
-		{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
-	})
+		&mygo.MenuItem{Label: tr("Quit DeskPeer"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quitFromTray() }},
+	)
+	return mygo.NewMenu(items)
 }
 
 func (a *app) showMainWindow() {
