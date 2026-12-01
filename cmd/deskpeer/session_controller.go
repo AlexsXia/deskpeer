@@ -104,12 +104,13 @@ type controllerSession struct {
 	done                chan struct{}
 	doneOnce            sync.Once
 
-	pointerMu       sync.Mutex
-	pendingPointer  bool
-	pendingPointerX float64
-	pendingPointerY float64
-	lastPointerSent time.Time
-	pointerTimer    *time.Timer
+	pointerMu        sync.Mutex
+	pendingPointer   bool
+	pendingPointerX  float64
+	pendingPointerY  float64
+	lastPointerSent  time.Time
+	pointerTimer     *time.Timer
+	lastInputSendErr atomic.Int64
 
 	audioSystemOn atomic.Bool
 	audioMicOn    atomic.Bool
@@ -189,7 +190,7 @@ func (a *app) startSession() {
 			a.failSession(err)
 			return
 		}
-		log.Printf("session %s ICE credentials ready after %s", sessionID, time.Since(started))
+		log.Printf("session %s ICE credentials ready after %s (urls=%d force_turn=%t p2p_only=%t ice_urls=%v)", sessionID, time.Since(started), len(creds.URLs), forceRelay, p2pOnly, creds.URLs)
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
 			a.failSession(err)
@@ -360,6 +361,13 @@ func (cs *controllerSession) bindChannels() {
 		cs.mu.Lock()
 		cs.inputReady = true
 		cs.mu.Unlock()
+		log.Printf("session %s input channel open", cs.id)
+	})
+	cs.channels.Input.OnClose(func() {
+		cs.mu.Lock()
+		cs.inputReady = false
+		cs.mu.Unlock()
+		log.Printf("session %s input channel closed", cs.id)
 	})
 	cs.channels.Clipboard.OnOpen(func() {
 		cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
@@ -1009,7 +1017,7 @@ func (a *app) sessionView(c *ui.Context) {
 			}
 			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				if cs != nil && cs.bitmap != nil {
-					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus().Cursor(ui.CursorNone)
+					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
 					imageView.HandleInput(func(ev ui.InputEvent) bool {
 						return cs.handleInput(c, ev)
 					})
@@ -1174,11 +1182,20 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 	cs.pointerMu.Unlock()
 }
 
-func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
+func (cs *controllerSession) inputChannelOpen() bool {
 	cs.mu.Lock()
-	ready := cs.inputReady && !cs.closed
+	closed := cs.closed
+	ready := cs.inputReady
+	ch := cs.channels.Input
 	cs.mu.Unlock()
-	if !ready || cs.channels.Input == nil || cs.bitmap == nil {
+	if closed || ch == nil {
+		return false
+	}
+	return ready || ch.ReadyState() == webrtc.DataChannelStateOpen
+}
+
+func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
+	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
 	switch ev.Kind {
@@ -1270,7 +1287,13 @@ func (cs *controllerSession) sendInput(event input.Event) {
 	if err != nil || cs.channels.Input == nil {
 		return
 	}
-	_ = cs.channels.Input.Send(data)
+	if err := cs.channels.Input.Send(data); err != nil {
+		now := time.Now().Unix()
+		prev := cs.lastInputSendErr.Load()
+		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
+			log.Printf("session %s input send failed (%s/%s): %v", cs.id, event.Type, event.Action, err)
+		}
+	}
 }
 
 func (cs *controllerSession) permissionSnapshot() protocol.Permissions {
@@ -1831,6 +1854,7 @@ func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate)
 	if candidate == nil {
 		return
 	}
+	log.Printf("session %s local ICE candidate: type=%s protocol=%s addr=%s:%d", cs.id, candidate.Typ, candidate.Protocol, candidate.Address, candidate.Port)
 	init := candidate.ToJSON()
 	cs.mu.Lock()
 	if !cs.localICEReady {

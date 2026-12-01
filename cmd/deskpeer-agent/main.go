@@ -1007,6 +1007,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		})
 	case protocol.DataChannelInput:
 		s.channels.Input = dc
+		s.agent.log.Info("input channel attached", "mouse", s.permissions.Mouse, "keyboard", s.permissions.Keyboard)
 		if !s.permissions.Mouse && !s.permissions.Keyboard {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
@@ -1021,7 +1022,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 			event, mapErr := s.mapInput(event)
 			if mapErr != nil {
-				s.agent.log.Debug("input mapping rejected", "err", mapErr)
+				s.reportInputError(mapErr)
 				return
 			}
 			if err := s.agent.injector.Inject(event); err != nil {

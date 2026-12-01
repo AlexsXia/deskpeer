@@ -121,8 +121,17 @@ func injectText(text string) error {
 	return nil
 }
 
+const winErrorAccessDenied uint32 = 5
+
 func sendInput(ptr unsafe.Pointer, size uintptr) error {
 	if sent := win.SendInput(1, ptr, int32(size)); sent == 0 {
+		code := win.GetLastError()
+		if code == winErrorAccessDenied {
+			return errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+		}
+		if code != 0 {
+			return fmt.Errorf("SendInput failed (win32 error %d)", code)
+		}
 		return errors.New("SendInput failed")
 	}
 	return nil

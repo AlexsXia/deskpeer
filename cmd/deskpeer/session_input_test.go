@@ -1,8 +1,16 @@
 package main
 
 import (
+	"image"
+	"math"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
 )
 
 func TestQueuePointerMoveCoalescesAndCancels(t *testing.T) {
@@ -31,5 +39,114 @@ func TestQueuePointerMoveCoalescesAndCancels(t *testing.T) {
 
 	if pendingAfter || timerAfter != nil {
 		t.Fatalf("expected cancelled pointer move, got pending:%t timer:%v", pendingAfter, timerAfter)
+	}
+}
+
+func TestSessionViewKeepsVisibleCursorAndMapsPointerInput(t *testing.T) {
+	origLocale, origChosen, origSet := appLocale, appChosenLocale, appSetLocale
+	origVersion, origIsDev := appVersion, appIsDev
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appChosenLocale = origChosen
+		appSetLocale = origSet
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+	appLocale = func() string { return "en" }
+	appChosenLocale = func() string { return "en" }
+	appSetLocale = func(string) {}
+	appVersion = func() string { return "0.0.24" }
+	appIsDev = func() bool { return false }
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	dc, err := pc.CreateDataChannel(protocol.DataChannelInput, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+
+	cs := &controllerSession{
+		bitmap: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
+		monitors: []protocol.MonitorInfo{
+			{ID: 0, Name: "Display 1", Width: 1920, Height: 1080, RefreshRate: 60, Primary: true},
+		},
+		selectedMonitor:   0,
+		videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP8, protocol.VideoCodecVP9},
+		permissions:       protocol.AllPermissions(),
+		channels:          session.Channels{Input: dc},
+		inputReady:        true,
+	}
+	cs.applyMonitorDefaults(cs.monitors[0])
+	a := &app{session: cs}
+	cs.app = a
+
+	var viewCtx *ui.Context
+	tt := ui.NewTester(func(c *ui.Context) {
+		viewCtx = c
+		a.sessionView(c)
+	}, 1280, 800)
+
+	tt.Move(640, 450)
+	if got := tt.Cursor(); got == ui.CursorNone {
+		t.Fatalf("session view hid local cursor (%v), want visible cursor fallback", got)
+	}
+	if viewCtx == nil {
+		t.Fatal("sessionView context was not captured")
+	}
+
+	bounds := cs.screen.Bounds(viewCtx)
+	if bounds.W <= 0 || bounds.H <= 0 {
+		t.Fatalf("screen bounds invalid: %+v", bounds)
+	}
+	if bounds.Y+bounds.H > 800.5 {
+		t.Fatalf("screen bounds clipped below window bottom: %+v", bounds)
+	}
+
+	localX := 640 - bounds.X
+	localY := 450 - bounds.Y
+	nx, ny, ok := cs.normalized(viewCtx, localX, localY)
+	if !ok {
+		t.Fatalf("normalized(%v, %v) returned ok=false (bounds=%+v)", localX, localY, bounds)
+	}
+	if math.Abs(nx-0.5) > 0.02 || ny <= 0 || ny >= 1 {
+		t.Fatalf("normalized = (%.4f, %.4f), want x near 0.5 and y in (0, 1)", nx, ny)
+	}
+
+	// Ensure pointer click dispatch through HandleInput executes without panic.
+	tt.ClickAt(640, 450)
+}
+
+func TestSessionInputChannelOpenChecksReadyState(t *testing.T) {
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	dc, err := pc.CreateDataChannel(protocol.DataChannelInput, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+
+	cs := &controllerSession{}
+	if cs.inputChannelOpen() {
+		t.Fatal("inputChannelOpen() = true with nil Input channel")
+	}
+
+	cs.channels.Input = dc
+	if cs.inputChannelOpen() {
+		t.Fatal("inputChannelOpen() = true before inputReady or open ReadyState")
+	}
+
+	cs.inputReady = true
+	if !cs.inputChannelOpen() {
+		t.Fatal("inputChannelOpen() = false with inputReady=true and non-nil Input channel")
+	}
+
+	cs.closed = true
+	if cs.inputChannelOpen() {
+		t.Fatal("inputChannelOpen() = true after session closed")
 	}
 }
