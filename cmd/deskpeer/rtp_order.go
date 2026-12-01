@@ -2,7 +2,7 @@ package main
 
 import "github.com/pion/rtp"
 
-const rtpReorderWindow = 128
+const rtpReorderWindow = 384
 
 type rtpReorderer struct {
 	next    uint16
@@ -66,8 +66,10 @@ func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
 	r.next = bestSeq + 1
 	ready := []*rtp.Packet{packet}
 	ready = r.drain(ready)
-	if gap {
-		r.pending = make(map[uint16]*rtp.Packet)
+	for sequence := range r.pending {
+		if uint16(sequence-r.next) >= 1<<15 {
+			delete(r.pending, sequence)
+		}
 	}
 	return ready, gap
 }

@@ -25,7 +25,7 @@ func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),
 		"-i", "desktop",
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic,format=yuv420p", width, height),
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", width, height),
 		"-r", strconv.Itoa(fps),
 	}
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)

@@ -132,11 +132,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						done <- err
 						return
 					}
-					if len(packets) > 16 && (index+1)%16 == 0 && index+1 < len(packets) && pacingSleeps < 20 {
+					if len(packets) > 8 && (index+1)%8 == 0 && index+1 < len(packets) && pacingSleeps < 24 {
 						if procCtx.Err() != nil {
 							return
 						}
-						time.Sleep(400 * time.Microsecond)
+						time.Sleep(300 * time.Microsecond)
 						pacingSleeps++
 					}
 				}

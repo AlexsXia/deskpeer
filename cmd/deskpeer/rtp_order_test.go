@@ -51,3 +51,23 @@ func TestRTPReordererHandlesSequenceWrapAndDuplicates(t *testing.T) {
 		t.Fatalf("duplicate packet ready=%d gap=%v", len(ready), gap)
 	}
 }
+
+func TestRTPReordererFlushPreservesFuturePacketsAfterGap(t *testing.T) {
+	reorderer := newRTPReorderer()
+	_, _ = reorderer.push(packet(10))
+	_, _ = reorderer.push(packet(12))
+	_, _ = reorderer.push(packet(14))
+
+	ready, gap := reorderer.flush()
+	if len(ready) != 1 || !gap || ready[0].SequenceNumber != 12 {
+		t.Fatalf("flush ready=%v gap=%v, want [12] gap=true", ready, gap)
+	}
+	if !reorderer.hasPending() {
+		t.Fatal("expected future packet 14 to stay buffered after flushing gap")
+	}
+
+	ready, gap = reorderer.push(packet(13))
+	if len(ready) != 2 || gap || ready[0].SequenceNumber != 13 || ready[1].SequenceNumber != 14 {
+		t.Fatalf("push(13) ready=%v gap=%v, want [13 14] gap=false", ready, gap)
+	}
+}
