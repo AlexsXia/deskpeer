@@ -206,9 +206,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}()
 
 	reorderer := newRTPReorderer()
-	dropUntilMarker := false
-	dropUntilKeyframe := false
-	var framePackets []*rtp.Packet
+	assembler := newRTPFrameAssembler(codec)
 	var lastGapLog time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -225,46 +223,23 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 			timerC = timer.C
 		}
 	}
+	writeFrame := func(packets []*rtp.Packet) error {
+		for _, framePacket := range packets {
+			if err := writer.WriteRTP(framePacket); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	writePackets := func(batch []*rtp.Packet, gap bool) bool {
 		if gap {
-			dropUntilMarker = true
-			dropUntilKeyframe = true
-			framePackets = nil
 			cs.requestVideoKeyframe(track)
 			if now := time.Now(); now.Sub(lastGapLog) >= 5*time.Second {
 				lastGapLog = now
 				log.Printf("session %s RTP packet gap detected; waiting for next keyframe", cs.id)
 			}
 		}
-		for _, packet := range batch {
-			if len(packet.Payload) == 0 {
-				continue
-			}
-			if dropUntilMarker {
-				if packet.Marker {
-					dropUntilMarker = false
-				}
-				continue
-			}
-			framePackets = append(framePackets, packet)
-			if !packet.Marker {
-				continue
-			}
-			if dropUntilKeyframe {
-				if !isKeyframeFrame(codec, framePackets) {
-					framePackets = framePackets[:0]
-					continue
-				}
-				dropUntilKeyframe = false
-			}
-			for _, framePacket := range framePackets {
-				if err := writer.WriteRTP(framePacket); err != nil {
-					return false
-				}
-			}
-			framePackets = framePackets[:0]
-		}
-		return true
+		return assembler.pushBatch(batch, gap, writeFrame)
 	}
 	for {
 		select {
@@ -319,6 +294,80 @@ func videoDecoderArgs() []string {
 		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
 		"-fps_mode", "passthrough",
 		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
+	}
+}
+
+type rtpFrameAssembler struct {
+	codec             protocol.VideoCodec
+	dropUntilMarker   bool
+	dropUntilKeyframe bool
+	framePackets      []*rtp.Packet
+}
+
+func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
+	return &rtpFrameAssembler{codec: codec}
+}
+
+func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame func([]*rtp.Packet) error) bool {
+	if gap {
+		a.dropUntilMarker = true
+		a.dropUntilKeyframe = true
+		a.framePackets = a.framePackets[:0]
+	}
+	for _, packet := range batch {
+		if packet == nil || len(packet.Payload) == 0 {
+			continue
+		}
+		if a.dropUntilMarker {
+			if isFrameStart(a.codec, packet) {
+				// Reorder gap ended right on a fresh frame boundary; evaluate this
+				// new frame immediately so we do not discard a keyframe waiting for Marker.
+				a.dropUntilMarker = false
+			} else {
+				if packet.Marker {
+					a.dropUntilMarker = false
+				}
+				continue
+			}
+		}
+		a.framePackets = append(a.framePackets, packet)
+		if !packet.Marker {
+			continue
+		}
+		if a.dropUntilKeyframe {
+			if !isKeyframeFrame(a.codec, a.framePackets) {
+				a.framePackets = a.framePackets[:0]
+				continue
+			}
+			a.dropUntilKeyframe = false
+		}
+		if err := writeFrame(a.framePackets); err != nil {
+			return false
+		}
+		a.framePackets = a.framePackets[:0]
+	}
+	return true
+}
+
+func isFrameStart(codec protocol.VideoCodec, pkt *rtp.Packet) bool {
+	if pkt == nil || len(pkt.Payload) == 0 {
+		return false
+	}
+	switch codec {
+	case protocol.VideoCodecVP8:
+		parsed := &codecs.VP8Packet{}
+		_, err := parsed.Unmarshal(pkt.Payload)
+		return err == nil && parsed.S == 1 && parsed.PID == 0
+	case protocol.VideoCodecVP9:
+		parsed := &codecs.VP9Packet{}
+		_, err := parsed.Unmarshal(pkt.Payload)
+		return err == nil && parsed.B
+	case protocol.VideoCodecAV1:
+		parsed := &codecs.AV1Depacketizer{}
+		_, err := parsed.Unmarshal(pkt.Payload)
+		return err == nil && !parsed.Z
+	default:
+		return false
 	}
 }
 

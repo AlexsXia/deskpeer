@@ -29,7 +29,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-b:v 9000000",
 		"-threads",
 		"-max-intra-rate 300",
-		"scale=1920:1080",
+		"scale=1920:1080:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p",
 		"-r 60",
 		"-f ivf",
 		"pipe:1",
@@ -50,7 +50,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
 	args := videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, false, false, 100)
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "scale=1280:720") || !strings.Contains(joined, "-r 30") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "scale=1280:720:flags=fast_bilinear:out_color_matrix=bt709") || !strings.Contains(joined, "-r 30") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }

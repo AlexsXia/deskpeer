@@ -126,18 +126,18 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					firstFrameTimer.Stop()
 				}
 				packets := packetizer.Packetize(frame)
-				pacingSleeps := 0
+				chunkSize, maxPacing := rtpPacingPlan(len(packets), fps)
+				frameStart := time.Now()
 				for index, packet := range packets {
 					if err := track.WriteRTP(packet); err != nil {
 						done <- err
 						return
 					}
-					if len(packets) > 8 && (index+1)%8 == 0 && index+1 < len(packets) && pacingSleeps < 24 {
+					if chunkSize > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
 						if procCtx.Err() != nil {
 							return
 						}
-						time.Sleep(300 * time.Microsecond)
-						pacingSleeps++
+						time.Sleep(time.Millisecond)
 					}
 				}
 				if s.videoFrameAt.Load() == 0 {

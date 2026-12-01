@@ -44,6 +44,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	}
 	settingEngine := webrtc.SettingEngine{}
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
+	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
 	settingEngine.SetIPFilter(allowICEIP)
 	mediaEngine, err := newVideoMediaEngine()

@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -76,11 +77,36 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP9 encoder args = %s", vp9)
 	}
 	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 9_000_000, 60), " ")
-	if !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || !strings.Contains(vp8, "-max-intra-rate 300") || !strings.Contains(vp8, "-g 30") {
+	if !strings.Contains(vp8, "-cpu-used 10") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || !strings.Contains(vp8, "-max-intra-rate 300") || !strings.Contains(vp8, "-g 30") {
 		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
 	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-svtav1-params rc=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 VBR encoder args = %s", av1)
+	}
+}
+
+func TestRTPPacingPlanBoundsWindowsSleeps(t *testing.T) {
+	if chunk, maxPacing := rtpPacingPlan(24, 60); chunk != 0 || maxPacing != 0 {
+		t.Fatalf("small frame plan = (%d, %s), want (0, 0)", chunk, maxPacing)
+	}
+	for _, tc := range []struct {
+		packets int
+		fps     int
+	}{
+		{packets: 80, fps: 30},
+		{packets: 160, fps: 60},
+		{packets: 240, fps: 30},
+	} {
+		chunk, maxPacing := rtpPacingPlan(tc.packets, tc.fps)
+		if chunk < 24 {
+			t.Fatalf("chunk(%d, %d) = %d, want >= 24", tc.packets, tc.fps, chunk)
+		}
+		if chunks := (tc.packets + chunk - 1) / chunk; chunks > 4 {
+			t.Fatalf("chunks(%d, %d) = %d, want <= 4", tc.packets, tc.fps, chunks)
+		}
+		if maxPacing <= 0 || maxPacing > 4*time.Millisecond {
+			t.Fatalf("maxPacing(%d, %d) = %s, want (0, 4ms]", tc.packets, tc.fps, maxPacing)
+		}
 	}
 }

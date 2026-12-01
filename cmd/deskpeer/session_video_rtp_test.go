@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/pion/rtp"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func TestParseY4MHeader(t *testing.T) {
@@ -70,4 +72,60 @@ func TestParseY4MHeaderRejectsOversizedFrames(t *testing.T) {
 			t.Fatalf("parseY4MHeader(%q) accepted an oversized frame", header)
 		}
 	}
+}
+
+func TestRTPFrameAssemblerKeepsKeyframeAfterGapAtFrameBoundary(t *testing.T) {
+	t.Run("vp8", func(t *testing.T) {
+		assembler := newRTPFrameAssembler(protocol.VideoCodecVP8)
+		var emitted [][]*rtp.Packet
+		write := func(pkts []*rtp.Packet) error {
+			cp := append([]*rtp.Packet(nil), pkts...)
+			emitted = append(emitted, cp)
+			return nil
+		}
+
+		// Trailing packet of broken P-frame is dropped until marker, then
+		// an immediately following keyframe (S=1, P-bit=0) at batch[0] of a gap
+		// must NOT be discarded.
+		contP := &rtp.Packet{Header: rtp.Header{SequenceNumber: 10, Marker: true}, Payload: []byte{0x00, 0x01}}
+		keyStart := &rtp.Packet{Header: rtp.Header{SequenceNumber: 11, Marker: false}, Payload: []byte{0x10, 0x00}}
+		keyEnd := &rtp.Packet{Header: rtp.Header{SequenceNumber: 12, Marker: true}, Payload: []byte{0x00, 0x02}}
+
+		if !assembler.pushBatch([]*rtp.Packet{contP}, true, write) {
+			t.Fatal("pushBatch(contP) returned false")
+		}
+		if len(emitted) != 0 {
+			t.Fatalf("continuation fragment should not emit, got %d", len(emitted))
+		}
+		if !assembler.pushBatch([]*rtp.Packet{keyStart, keyEnd}, true, write) {
+			t.Fatal("pushBatch(keyframe) returned false")
+		}
+		if len(emitted) != 1 || len(emitted[0]) != 2 || emitted[0][0].SequenceNumber != 11 {
+			t.Fatalf("expected keyframe starting after gap to emit, got %+v", emitted)
+		}
+	})
+
+	t.Run("vp9", func(t *testing.T) {
+		assembler := newRTPFrameAssembler(protocol.VideoCodecVP9)
+		var emitted [][]*rtp.Packet
+		write := func(pkts []*rtp.Packet) error {
+			cp := append([]*rtp.Packet(nil), pkts...)
+			emitted = append(emitted, cp)
+			return nil
+		}
+
+		// VP9 descriptor: B=1, P=0 -> keyframe start (0x08), B=0 -> continuation (0x00).
+		midFrag := &rtp.Packet{Header: rtp.Header{SequenceNumber: 20, Marker: false}, Payload: []byte{0x00, 0xaa}}
+		keyPkt := &rtp.Packet{Header: rtp.Header{SequenceNumber: 22, Marker: true}, Payload: []byte{0x08, 0xbb}}
+
+		if !assembler.pushBatch([]*rtp.Packet{midFrag}, true, write) {
+			t.Fatal("pushBatch(midFrag) returned false")
+		}
+		if !assembler.pushBatch([]*rtp.Packet{keyPkt}, true, write) {
+			t.Fatal("pushBatch(keyPkt) returned false")
+		}
+		if len(emitted) != 1 || len(emitted[0]) != 1 || emitted[0][0].SequenceNumber != 22 {
+			t.Fatalf("expected single-packet VP9 keyframe after gap, got %+v", emitted)
+		}
+	})
 }

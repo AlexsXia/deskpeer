@@ -1,6 +1,9 @@
 package audio
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDarwinAudioCommandArgs(t *testing.T) {
 	spec, err := darwinAudioInputSpec(SourceMicrophone)
@@ -17,5 +20,11 @@ func TestDarwinAudioCommandArgs(t *testing.T) {
 	play := darwinFFplayArgs(48000, 2)
 	if len(play) == 0 || play[len(play)-1] != "pipe:0" {
 		t.Fatalf("play args = %#v", play)
+	}
+	joined := strings.Join(play, " ")
+	for _, want := range []string{"-fflags nobuffer", "-flags low_delay", "-probesize 32", "-analyzeduration 0"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("play args missing %q: %s", want, joined)
+		}
 	}
 }

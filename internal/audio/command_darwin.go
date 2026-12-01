@@ -41,6 +41,7 @@ func darwinFFplayArgs(sampleRate uint32, channels uint8) []string {
 	}
 	return []string{
 		"-hide_banner", "-loglevel", "error", "-nodisp", "-autoexit",
+		"-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0",
 		"-f", "s16le", "-ar", strconv.FormatUint(uint64(sampleRate), 10),
 		"-ch_layout", layout, "-i", "pipe:0",
 	}

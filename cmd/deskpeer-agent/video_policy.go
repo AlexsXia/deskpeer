@@ -3,9 +3,20 @@ package main
 import (
 	"runtime"
 	"strconv"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func rtpPacingPlan(packetCount, fps int) (int, time.Duration) {
+	if packetCount <= 24 {
+		return 0, 0
+	}
+	chunkSize := max(24, (packetCount+3)/4)
+	frameInterval := time.Second / time.Duration(max(fps, 1))
+	maxPacing := min(frameInterval/4, 4*time.Millisecond)
+	return chunkSize, maxPacing
+}
 
 func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, relay bool) int {
 	if requested <= 0 {
@@ -92,7 +103,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "8",
+			"-cpu-used", "10",
 			"-threads", threads,
 			"-lag-in-frames", "0",
 			"-static-thresh", "0",
