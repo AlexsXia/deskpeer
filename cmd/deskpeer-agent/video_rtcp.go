@@ -81,7 +81,7 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	case loss >= 8:
 		return max(40, current-20)
 	case loss <= 2:
-		return min(100, current+5)
+		return min(100, current+20)
 	default:
 		return current
 	}

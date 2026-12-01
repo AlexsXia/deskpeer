@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,8 +29,11 @@ import (
 const defaultServerURL = "https://signal.syngnat.top:8443"
 
 type app struct {
-	client   *client.Client
-	identity *identity.Identity
+	client               *client.Client
+	refreshMu            sync.Mutex
+	identityMu           sync.Mutex
+	identity             *identity.Identity
+	verifiedDeviceUserID string
 
 	user     client.User
 	devices  []client.Device
@@ -59,7 +64,7 @@ type app struct {
 	transportMode    int
 	closeBehavior    int
 	closeToTray      bool
-	quitting         bool
+	quitting         atomic.Bool
 	tray             *mygo.Tray
 
 	email           string
@@ -98,7 +103,7 @@ type app struct {
 
 	win                    *mygo.Window
 	session                *controllerSession
-	sessionWin             *mygo.Window
+	sessionWin             atomic.Pointer[mygo.Window]
 	devicePreviews         map[string]devicePreviewState
 	updates                updateState
 	availableUpdateVersion string
@@ -148,8 +153,9 @@ func main() {
 	app.loadLocalUnattended()
 	app.refreshLocalAgentState()
 
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting.Store(true) })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		app.closeSession()
 		app.stopManagedAgent()
 		app.clearHostSessionUI()
 		app.destroyTray()
@@ -233,13 +239,14 @@ func (a *app) signIn() {
 		return
 	}
 
+	password := a.password
 	a.busy = true
 	a.err = ""
 	a.status = "Signing in…"
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		user, err := a.client.Login(ctx, email, a.password)
+		user, err := a.client.Login(ctx, email, password)
 		if err != nil {
 			a.update(func() {
 				a.busy = false
@@ -278,13 +285,14 @@ func (a *app) signUp() {
 		return
 	}
 
+	password := a.password
 	a.busy = true
 	a.err = ""
 	a.status = "Creating account…"
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		user, err := a.client.Register(ctx, email, a.password)
+		user, err := a.client.Register(ctx, email, password)
 		if err != nil {
 			a.update(func() {
 				a.busy = false
@@ -298,11 +306,14 @@ func (a *app) signUp() {
 }
 
 func (a *app) finishAuth(ctx context.Context, user client.User) {
-	a.stopManagedAgent()
+	a.stopManagedAgentAndWait()
 	a.persistSession()
 	devices, err := a.client.ListDevices(ctx)
+	controllerID := a.currentIdentityDeviceID()
 	if err == nil {
-		if _, registerErr := a.ensureLocalDevice(ctx); registerErr != nil {
+		var registerErr error
+		controllerID, registerErr = a.ensureLocalDeviceForUser(ctx, user.ID, devices)
+		if registerErr != nil {
 			log.Printf("register controller device: %v", registerErr)
 		}
 		if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
@@ -310,8 +321,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		}
 	}
 	localState := loadLocalAgentState(user.Email)
-	a.localAgent = localState
-	visible := a.visibleDevicesFrom(devices)
+	visible := visibleDevicesFor(devices, controllerID, localState.DeviceID)
 	a.update(func() {
 		a.busy = false
 		a.user = user
@@ -344,6 +354,7 @@ func (a *app) refreshDevices() {
 		return
 	}
 	email := a.user.Email
+	userID := a.user.ID
 	a.busy = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -354,9 +365,14 @@ func (a *app) refreshDevices() {
 				devices, err = a.client.ListDevices(ctx)
 			}
 		}
+		controllerID := a.currentIdentityDeviceID()
+		if err == nil && controllerID == "" {
+			if registeredID, regErr := a.ensureLocalDeviceForUser(ctx, userID, devices); regErr == nil {
+				controllerID = registeredID
+			}
+		}
 		localState := loadLocalAgentState(email)
-		a.localAgent = localState
-		visible := a.visibleDevicesFrom(devices)
+		visible := visibleDevicesFor(devices, controllerID, localState.DeviceID)
 		a.update(func() {
 			a.busy = false
 			if err != nil {
@@ -375,13 +391,17 @@ func (a *app) refreshDevices() {
 }
 
 func (a *app) signOut() {
+	a.closeSession()
 	a.stopManagedAgent()
 	a.clearSession()
-	go func() {
+	_, refresh := a.client.Tokens()
+	a.client.SetTokens("", "")
+	a.clearLocalDeviceIdentity()
+	go func(token string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = a.client.Logout(ctx)
-	}()
+		_ = a.client.LogoutWithToken(ctx, token)
+	}(refresh)
 	a.user = client.User{}
 	a.localAgent = localAgentState{}
 	a.devices = nil
@@ -435,16 +455,16 @@ func (a *app) visibleDevices() []client.Device {
 }
 
 func (a *app) visibleDevicesFrom(devices []client.Device) []client.Device {
-	controllerID := ""
-	if a.identity != nil {
-		controllerID = a.identity.DeviceID
-	}
+	return visibleDevicesFor(devices, a.currentIdentityDeviceID(), a.localAgent.DeviceID)
+}
+
+func visibleDevicesFor(devices []client.Device, controllerID, localAgentID string) []client.Device {
 	visible := make([]client.Device, 0, len(devices))
 	for _, device := range devices {
 		if device.Role == "controller" {
 			continue
 		}
-		if controllerID != "" && device.ID == controllerID && device.ID != a.localAgent.DeviceID {
+		if controllerID != "" && device.ID == controllerID && device.ID != localAgentID {
 			continue
 		}
 		visible = append(visible, device)

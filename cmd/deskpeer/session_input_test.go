@@ -172,7 +172,7 @@ func TestSessionInputChannelOpenChecksReadyState(t *testing.T) {
 		t.Fatal("inputChannelOpen() = false with inputReady=true and non-nil Input channel")
 	}
 
-	cs.closed = true
+	cs.closed.Store(true)
 	if cs.inputChannelOpen() {
 		t.Fatal("inputChannelOpen() = true after session closed")
 	}

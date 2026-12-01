@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"runtime"
+	"sync"
 	"time"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -40,12 +42,35 @@ func runShareOnly(baseURL string) error {
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 	}
 
+	var shareMu sync.Mutex
+	guestRefresh := make(chan struct{}, 1)
+	registerShare := func(expectedStaleToken string) (client.ShareRegistration, error) {
+		shareMu.Lock()
+		defer shareMu.Unlock()
+		if expectedStaleToken != "" && c.AccessToken() != expectedStaleToken {
+			return client.ShareRegistration{DeviceID: a.localDeviceID()}, nil
+		}
+		registerCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		reg, regErr := c.RegisterShare(registerCtx, deviceName(), runtime.GOOS, publicKey)
+		if regErr != nil {
+			return client.ShareRegistration{}, regErr
+		}
+		c.SetTokens(reg.Token, "")
+		c.SetShareSignal(true)
+		a.setLocalDeviceID(reg.DeviceID)
+		logger.Info("share target ready", "device_id", reg.DeviceID, "name", deviceName())
+		select {
+		case guestRefresh <- struct{}{}:
+		default:
+		}
+		return reg, nil
+	}
+
 	var registration client.ShareRegistration
 	backoff := time.Second
 	for {
-		registerCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		registration, err = c.RegisterShare(registerCtx, deviceName(), runtime.GOOS, publicKey)
-		cancel()
+		registration, err = registerShare("")
 		if err == nil {
 			break
 		}
@@ -55,33 +80,44 @@ func runShareOnly(baseURL string) error {
 			backoff *= 2
 		}
 	}
-	c.SetTokens(registration.Token, "")
-	c.SetShareSignal(true)
-	a.identity.DeviceID = registration.DeviceID
-	logger.Info("share target ready", "device_id", registration.DeviceID, "name", deviceName())
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
 	go a.runGuestCodeLoop(guestCtx, registration.DeviceID, func(ctx context.Context) (client.GuestCode, error) {
-		return c.CreateShareCode(ctx)
-	})
+		staleToken := c.AccessToken()
+		code, err := c.CreateShareCode(ctx)
+		if err != nil && agentAuthInvalid(err) {
+			if _, regErr := registerShare(staleToken); regErr == nil {
+				return c.CreateShareCode(ctx)
+			}
+		}
+		return code, err
+	}, guestRefresh)
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
 	go a.watchHostCommands(wsCtx)
 	backoff = time.Second
 	for {
+		tokenAtDial := c.AccessToken()
 		ws, err := c.DialSignal(wsCtx)
 		if err != nil {
 			logger.Warn("connect share signal failed", "err", err)
+			if agentAuthInvalid(err) {
+				if _, regErr := registerShare(tokenAtDial); regErr == nil {
+					backoff = time.Second
+					continue
+				}
+			}
 			time.Sleep(backoff)
 			if backoff < 30*time.Second {
 				backoff *= 2
 			}
 			continue
 		}
-		a.ws = ws
-		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", registration.DeviceID, "", protocol.ClientHelloPayload{
+		a.setSignalConn(ws)
+		devID := a.localDeviceID()
+		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", devID, "", protocol.ClientHelloPayload{
 			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
 		})
 		if err == nil {
@@ -90,6 +126,12 @@ func runShareOnly(baseURL string) error {
 		if err != nil {
 			logger.Warn("register share signal failed", "err", err)
 			_ = ws.Close()
+			if agentAuthInvalid(err) {
+				if _, regErr := registerShare(tokenAtDial); regErr == nil {
+					backoff = time.Second
+					continue
+				}
+			}
 			time.Sleep(backoff)
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -97,12 +139,16 @@ func runShareOnly(baseURL string) error {
 			continue
 		}
 		backoff = time.Second
-		logger.Info("share target online", "device_id", registration.DeviceID)
+		logger.Info("share target online", "device_id", devID)
 		connCtx, connCancel := context.WithCancel(wsCtx)
 		go a.keepSignalAlive(connCtx, ws)
 		err = a.listen(connCtx, ws)
 		connCancel()
 		_ = ws.Close()
+		var httpErr *client.HTTPError
+		if agentAuthInvalid(err) || (err != nil && (err.Error() == "unauthorized" || (httpErr != nil && httpErr.Status == http.StatusUnauthorized))) {
+			_, _ = registerShare(tokenAtDial)
+		}
 		logger.Warn("share signal disconnected; reconnecting", "err", err)
 		if backoff < 30*time.Second {
 			backoff *= 2

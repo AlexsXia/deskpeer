@@ -24,18 +24,27 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/filetransfer"
+	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
+type heldKey struct {
+	Code uint32
+	Key  string
+}
+
 type controllerSession struct {
-	app       *app
-	id        string
-	localID   string
-	targetID  string
-	peer      *session.Peer
+	app             *app
+	id              string
+	localID         string
+	targetID        string
+	targetPublicKey string
+	guestMode       bool
+	peer            *session.Peer
 	channels  session.Channels
 	ws        *client.SignalConn
 	bitmap    *ui.Bitmap
@@ -44,7 +53,7 @@ type controllerSession struct {
 	pathLabel string
 	startedAt time.Time
 	mu        sync.Mutex
-	closed    bool
+	closed    atomic.Bool
 
 	monitors               []protocol.MonitorInfo
 	selectedMonitor        int
@@ -87,9 +96,11 @@ type controllerSession struct {
 	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
 	showLocalCursor        bool
-	negotiationTimer       *time.Timer
-	textKeys               map[uint32]bool
-	heldKeys               map[uint32]bool
+	negotiationTimer *time.Timer
+	inputMu          sync.Mutex
+	textKeys         map[uint32]bool
+	heldKeys         map[heldKey]bool
+	heldButtons      map[string]bool
 
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
@@ -98,7 +109,8 @@ type controllerSession struct {
 	clipboardFileCancel context.CancelFunc
 	clipboardFileSeq    uint64
 	filesReady          bool
-	fileOnce            sync.Once
+	fileMu              sync.Mutex
+	fileClosed          bool
 	fileRx              *filetransfer.Receiver
 	fileRxErr           error
 	clipboardBatch      filetransfer.ClipboardBatch
@@ -160,16 +172,20 @@ func (a *app) startSession() {
 	forceRelay := envFlag("DESKPEER_FORCE_TURN") || a.transportMode == 1
 	p2pOnly := !forceRelay
 	previewOwner := a.user.Email
+	guestMode := a.guestMode
+	guestLocalID := a.guestLocalID
+	sessionClient := a.sessionClient()
+	userID := a.user.ID
 	go func() {
 		started := time.Now()
 		sessionID := protocol.NewID()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 
-		localID, err := a.ensureLocalDevice(ctx)
-		if err != nil && !a.guestMode && sessionInvalid(err) {
+		localID, err := a.ensureLocalDeviceWith(ctx, guestMode, guestLocalID, userID)
+		if err != nil && !guestMode && sessionInvalid(err) {
 			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
-				localID, err = a.ensureLocalDevice(ctx)
+				localID, err = a.ensureLocalDeviceWith(ctx, guestMode, guestLocalID, userID)
 			}
 		}
 		if err != nil {
@@ -177,9 +193,8 @@ func (a *app) startSession() {
 			return
 		}
 		log.Printf("session %s local device ready after %s", sessionID, time.Since(started))
-		sessionClient := a.sessionClient()
 		creds, err := sessionClient.ICE(ctx)
-		if err != nil && !a.guestMode && sessionInvalid(err) {
+		if err != nil && !guestMode && sessionInvalid(err) {
 			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
 				creds, err = sessionClient.ICE(ctx)
 			}
@@ -227,9 +242,9 @@ func (a *app) startSession() {
 			return
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPublicKey: device.PublicKey, guestMode: guestMode, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[uint32]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(true)
@@ -288,7 +303,7 @@ func (a *app) startSession() {
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
 
-		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !a.guestMode && a.user.ID != "")
+		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !guestMode && userID != "")
 		if err != nil {
 			cs.close()
 			a.failSession(err)
@@ -312,6 +327,11 @@ func (a *app) startSession() {
 			a.session = cs
 		})
 		if err := cs.sendSignal(protocol.TypeSessionRequest, requestPayload); err != nil {
+			a.update(func() {
+				if a.session == cs {
+					a.session = nil
+				}
+			})
 			cs.close()
 			a.failSession(err)
 			return
@@ -319,12 +339,15 @@ func (a *app) startSession() {
 		log.Printf("session %s request sent after %s", sessionID, time.Since(started))
 
 		a.update(func() {
+			if a.session != cs || cs.closed.Load() {
+				return
+			}
 			a.unattendedPassword = ""
 			a.sessionAuthErr = ""
 			a.busy = false
 			a.status = "Session connecting"
 			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
-			a.sessionWin = mygo.NewWindow(mygo.WindowOptions{
+			win := mygo.NewWindow(mygo.WindowOptions{
 				Title:                "DeskPeer — " + device.Name,
 				StateKey:             "deskpeer-session",
 				TitleBarStyle:        mygo.TitleBarHidden,
@@ -334,12 +357,16 @@ func (a *app) startSession() {
 				Width:                1280, Height: 800, MinWidth: 720, MinHeight: 480,
 				Content: ui.View(a.sessionView),
 			})
-			a.sessionWin.SetWindowButtonsTheme(mygo.ThemeDark)
-			a.sessionWin.OnClosed(func() {
+			win.SetWindowButtonsTheme(mygo.ThemeDark)
+			win.OnClosed(func() {
 				if a.session == cs {
 					a.closeSession()
 				}
 			})
+			win.OnBlur(func() {
+				cs.releaseAll()
+			})
+			a.sessionWin.Store(win)
 		})
 		go cs.videoDisplayLoop()
 		go cs.receiveLoop()
@@ -463,7 +490,7 @@ func (cs *controllerSession) chooseAndSendFile() {
 		return
 	}
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin, Title: tr("Send a file to the remote device")})
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin.Load(), Title: tr("Send a file to the remote device")})
 		if err != nil {
 			cs.updateSessionUI(func() { cs.status = tr("File picker: ") + err.Error() })
 			return
@@ -491,7 +518,7 @@ func (cs *controllerSession) chooseAndSendFile() {
 func (cs *controllerSession) filesAvailable() bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	return cs.filesReady && cs.channels.Files != nil && !cs.closed
+	return cs.filesReady && cs.channels.Files != nil && !cs.closed.Load()
 }
 
 func (cs *controllerSession) startClipboardFiles(paths []string) {
@@ -601,14 +628,20 @@ func (cs *controllerSession) handleFile(data []byte) {
 }
 
 func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
-	cs.fileOnce.Do(func() {
+	cs.fileMu.Lock()
+	defer cs.fileMu.Unlock()
+	if cs.fileClosed {
+		return nil
+	}
+	if cs.fileRx == nil && cs.fileRxErr == nil {
 		cs.fileRx, cs.fileRxErr = filetransfer.NewReceiver(sessionDownloadDir())
 		if cs.fileRxErr != nil {
+			errText := cs.fileRxErr.Error()
 			cs.updateSessionUI(func() {
-				cs.status = tr("File receive failed: ") + cs.fileRxErr.Error()
+				cs.status = tr("File receive failed: ") + errText
 			})
 		}
-	})
+	}
 	return cs.fileRx
 }
 
@@ -672,9 +705,7 @@ func (cs *controllerSession) clipboardLoop() {
 			return
 		case <-ticker.C:
 		}
-		cs.mu.Lock()
-		closed := cs.closed
-		cs.mu.Unlock()
+		closed := cs.closed.Load()
 		if closed || (!cs.permissionSnapshot().Clipboard && !cs.permissionSnapshot().ClipboardFiles) || cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20 {
 			if closed {
 				return
@@ -747,7 +778,7 @@ func (cs *controllerSession) handleClipboard(data []byte) {
 		return
 	}
 	kind := clipboard.Kind(rawKind)
-	if err := clipboard.Validate(kind, payload); err != nil {
+	if err := clipboard.ValidateWire(kind, payload); err != nil {
 		return
 	}
 	cs.clipboardMu.Lock()
@@ -882,28 +913,77 @@ func (a *app) failSession(err error) {
 	})
 }
 
-func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
-	if a.guestMode && a.guestLocalID != "" {
-		return a.guestLocalID, nil
+func (a *app) currentIdentityDeviceID() string {
+	a.identityMu.Lock()
+	defer a.identityMu.Unlock()
+	if a.identity == nil {
+		return ""
 	}
+	return a.identity.DeviceID
+}
+
+func (a *app) clearLocalDeviceIdentity() {
+	a.identityMu.Lock()
+	defer a.identityMu.Unlock()
+	a.verifiedDeviceUserID = ""
+	if a.identity != nil {
+		a.identity.DeviceID = ""
+		_ = a.identity.Save(identityPath())
+	}
+}
+
+func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
+	return a.ensureLocalDeviceWith(ctx, a.guestMode, a.guestLocalID, a.user.ID)
+}
+
+func (a *app) ensureLocalDeviceWith(ctx context.Context, guestMode bool, guestLocalID, userID string) (string, error) {
+	if guestMode && guestLocalID != "" {
+		return guestLocalID, nil
+	}
+	a.identityMu.Lock()
+	id := a.identity
+	verified := id != nil && id.DeviceID != "" && userID != "" && a.verifiedDeviceUserID == userID
+	a.identityMu.Unlock()
+	if verified {
+		return id.DeviceID, nil
+	}
+	devices, err := a.client.ListDevices(ctx)
+	if err != nil {
+		return "", err
+	}
+	return a.ensureLocalDeviceForUser(ctx, userID, devices)
+}
+
+func (a *app) ensureLocalDeviceForUser(ctx context.Context, userID string, devices []client.Device) (string, error) {
+	a.identityMu.Lock()
 	if a.identity == nil {
 		id, err := loadIdentity()
 		if err != nil {
+			a.identityMu.Unlock()
 			return "", err
 		}
 		a.identity = id
 	}
-	if a.identity.DeviceID != "" {
-		return a.identity.DeviceID, nil
+	id := a.identity
+	if id.DeviceID != "" && userID != "" && a.verifiedDeviceUserID == userID {
+		deviceID := id.DeviceID
+		a.identityMu.Unlock()
+		return deviceID, nil
 	}
-	publicKey, err := a.identity.PublicBundle()
-	if err != nil {
-		return "", err
+	existingID := id.DeviceID
+	publicKey, keyErr := id.PublicBundle()
+	a.identityMu.Unlock()
+	if keyErr != nil {
+		return "", keyErr
 	}
-	devices, err := a.client.ListDevices(ctx)
-	if err == nil {
+	if existingID != "" {
 		for _, device := range devices {
-			if device.ID == a.identity.DeviceID {
+			if device.ID == existingID {
+				a.identityMu.Lock()
+				if userID != "" {
+					a.verifiedDeviceUserID = userID
+				}
+				a.identityMu.Unlock()
 				return device.ID, nil
 			}
 		}
@@ -916,9 +996,15 @@ func (a *app) ensureLocalDevice(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.identityMu.Lock()
 	a.identity.DeviceID = device.ID
-	if err := a.identity.Save(identityPath()); err != nil {
-		return "", err
+	if userID != "" {
+		a.verifiedDeviceUserID = userID
+	}
+	saveErr := a.identity.Save(identityPath())
+	a.identityMu.Unlock()
+	if saveErr != nil {
+		return "", saveErr
 	}
 	return device.ID, nil
 }
@@ -1015,14 +1101,12 @@ func (a *app) sessionView(c *ui.Context) {
 						cs.sendVideoSettings()
 					}
 				})
-				cs.mu.Lock()
-				showCodec := len(cs.videoCodecChoices) > 1
-				cs.mu.Unlock()
-				if showCodec {
+				choices := cs.videoCodecChoicesSnapshot()
+				if len(choices) > 1 {
 					ui.Row(c).WidthPercent(100).Shrink(0).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
 						tText(c, "Codec").FontSize(11).TextColor(p.TextMuted)
-						labels := make([]string, len(cs.videoCodecChoices))
-						for index, codec := range cs.videoCodecChoices {
+						labels := make([]string, len(choices))
+						for index, codec := range choices {
 							if codec == protocol.VideoCodecAuto {
 								labels[index] = tr("Auto")
 								continue
@@ -1104,7 +1188,15 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 	}, true
 }
 
+func (cs *controllerSession) videoCodecChoicesSnapshot() []protocol.VideoCodec {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return append([]protocol.VideoCodec(nil), cs.videoCodecChoices...)
+}
+
 func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
 	if cs.videoCodecIndex >= 0 && cs.videoCodecIndex < len(cs.videoCodecChoices) {
 		return cs.videoCodecChoices[cs.videoCodecIndex]
 	}
@@ -1117,7 +1209,8 @@ func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
 		cs.videoCodecIndex = 0
 		return
 	}
-	for index, choice := range cs.videoCodecChoices {
+	choices := cs.videoCodecChoicesSnapshot()
+	for index, choice := range choices {
 		if choice == codec {
 			cs.preferredVideoCodec = codec
 			cs.videoCodecIndex = index
@@ -1145,7 +1238,7 @@ const (
 
 func (cs *controllerSession) queuePointerMove(x, y float64) {
 	cs.pointerMu.Lock()
-	if cs.closed {
+	if cs.closed.Load() {
 		cs.pointerMu.Unlock()
 		return
 	}
@@ -1183,7 +1276,7 @@ func (cs *controllerSession) queuePointerMove(x, y float64) {
 func (cs *controllerSession) flushPointerMove() {
 	cs.pointerMu.Lock()
 	cs.pointerTimer = nil
-	if cs.closed || !cs.pendingPointer {
+	if cs.closed.Load() || !cs.pendingPointer {
 		cs.pointerMu.Unlock()
 		return
 	}
@@ -1211,7 +1304,7 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 
 func (cs *controllerSession) inputChannelOpen() bool {
 	cs.mu.Lock()
-	closed := cs.closed
+	closed := cs.closed.Load()
 	ready := cs.inputReady
 	ch := cs.channels.Input
 	cs.mu.Unlock()
@@ -1226,11 +1319,11 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 		fn()
 		return
 	}
-	if cs.app != nil && cs.app.sessionWin != nil {
-		cs.app.sessionWin.Update(fn)
-		return
-	}
 	if cs.app != nil {
+		if win := cs.app.sessionWin.Load(); win != nil {
+			win.Update(fn)
+			return
+		}
 		cs.app.update(fn)
 		return
 	}
@@ -1274,7 +1367,18 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		if ev.Kind == ui.InputPointerUp {
 			action = "up"
 		}
-		cs.sendInput(input.Event{Type: "mouse", Action: action, X: x, Y: y, Button: mouseButton(ev.Button)})
+		button := mouseButton(ev.Button)
+		cs.inputMu.Lock()
+		if cs.heldButtons == nil {
+			cs.heldButtons = make(map[string]bool)
+		}
+		if action == "down" {
+			cs.heldButtons[button] = true
+		} else {
+			delete(cs.heldButtons, button)
+		}
+		cs.inputMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: action, X: x, Y: y, Button: button})
 		return true
 	case ui.InputScroll:
 		x, y, ok := cs.normalized(c, ev.X, ev.Y)
@@ -1311,12 +1415,21 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	if code == 0 && ev.Key != ui.KeyUnknown {
 		code = uint32(keyNameCode(ev.Key))
 	}
+	cs.inputMu.Lock()
+	if cs.textKeys == nil {
+		cs.textKeys = make(map[uint32]bool)
+	}
+	if cs.heldKeys == nil {
+		cs.heldKeys = make(map[heldKey]bool)
+	}
 	if ev.Kind == ui.InputKeyDown && code != 0 && isTextKey(ev.Key) && !hasCommandMods(ev.Mods) {
 		cs.textKeys[code] = true
+		cs.inputMu.Unlock()
 		return true
 	}
-	if ev.Kind == ui.InputKeyUp && cs.textKeys[code] {
+	if ev.Kind == ui.InputKeyUp && code != 0 && cs.textKeys[code] {
 		delete(cs.textKeys, code)
+		cs.inputMu.Unlock()
 		return true
 	}
 	action := "down"
@@ -1329,14 +1442,20 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	} else if ev.Key != ui.KeyUnknown {
 		event.Key = keyName(ev.Key)
 	} else {
+		cs.inputMu.Unlock()
 		return false
 	}
-	cs.sendInput(event)
+	key := heldKey{Code: event.Code, Key: event.Key}
 	if action == "down" {
-		cs.heldKeys[code] = true
+		if code != 0 {
+			delete(cs.textKeys, code)
+		}
+		cs.heldKeys[key] = true
 	} else {
-		delete(cs.heldKeys, code)
+		delete(cs.heldKeys, key)
 	}
+	cs.inputMu.Unlock()
+	cs.sendInput(event)
 	return true
 }
 
@@ -1421,9 +1540,7 @@ func (a *app) closeSession() {
 	}
 	a.session = nil
 	cs.close()
-	if a.sessionWin != nil {
-		window := a.sessionWin
-		a.sessionWin = nil
+	if window := a.sessionWin.Swap(nil); window != nil {
 		window.Close()
 	}
 	a.status = "Disconnected"
@@ -1443,7 +1560,7 @@ func (cs *controllerSession) startNegotiationTimeout(timeout time.Duration) {
 		timeout = sessionNegotiationTimeout
 	}
 	cs.mu.Lock()
-	if cs.closed || cs.mediaConnected.Load() {
+	if cs.closed.Load() || cs.mediaConnected.Load() {
 		cs.mu.Unlock()
 		return
 	}
@@ -1466,7 +1583,7 @@ func (cs *controllerSession) stopNegotiationTimeout() {
 
 func (cs *controllerSession) handleNegotiationTimeout() {
 	cs.mu.Lock()
-	if cs.closed || cs.mediaConnected.Load() {
+	if cs.closed.Load() || cs.mediaConnected.Load() {
 		cs.mu.Unlock()
 		return
 	}
@@ -1492,10 +1609,24 @@ func (cs *controllerSession) failActiveSession(reason, appStatus string) {
 	})
 }
 
+func (a *app) localIdentity() *identity.Identity {
+	if a == nil {
+		return nil
+	}
+	a.identityMu.Lock()
+	defer a.identityMu.Unlock()
+	return a.identity
+}
+
 func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 	var payload protocol.SignalPayload
 	if err := env.DecodePayload(&payload); err != nil {
 		return err
+	}
+	if securemsg.HasEd25519PublicKey(cs.targetPublicKey) {
+		if err := securemsg.VerifySDPFingerprint(cs.targetPublicKey, cs.id, cs.targetID, cs.localID, "answer", payload.SDP, payload.FingerprintSignature); err != nil {
+			return fmt.Errorf("verify DTLS fingerprint: %w", err)
+		}
 	}
 	if err := cs.peer.SetAnswer(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: payload.SDP}); err != nil {
 		return err
@@ -1529,6 +1660,16 @@ func (cs *controllerSession) receiveLoop() {
 				}
 			})
 			return
+		}
+		switch env.Type {
+		case protocol.TypeSignalAnswer, protocol.TypeSignalICE, protocol.TypeSessionAccept, protocol.TypeSessionReject, protocol.TypeSessionEnd:
+			if env.SessionID != cs.id {
+				continue
+			}
+		case protocol.TypeError:
+			if env.SessionID != "" && env.SessionID != cs.id {
+				continue
+			}
 		}
 		switch env.Type {
 		case protocol.TypeSignalAnswer:
@@ -1580,21 +1721,21 @@ func (cs *controllerSession) receiveLoop() {
 				reason = tr("The remote device declined the session.")
 			}
 			cs.app.update(func() {
-				cs.status = tr("Declined: ") + reason
-				cs.app.status = "Session declined"
-				cs.app.err = reason
-			})
-			cs.app.closeSession()
-			cs.app.update(func() {
-				cs.app.err = reason
-				cs.app.status = "Session declined"
+				if cs.app.session == cs {
+					cs.status = tr("Declined: ") + reason
+					cs.app.closeSession()
+					cs.app.err = reason
+					cs.app.status = "Session declined"
+				}
 			})
 			return
 		case protocol.TypeSessionEnd:
 			cs.app.update(func() {
-				cs.status = "Closed by peer"
+				if cs.app.session == cs {
+					cs.status = "Closed by peer"
+					cs.app.closeSession()
+				}
 			})
-			cs.app.closeSession()
 			return
 		case protocol.TypeError:
 			var payload protocol.ErrorPayload
@@ -1648,8 +1789,10 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 		cs.failActiveSession(tr("No common RTP video codec. Update DeskPeer on both devices."), "Session failed")
 		return
 	} else {
+		cs.mu.Lock()
+		cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+		cs.mu.Unlock()
 		cs.updateSessionUI(func() {
-			cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
 			cs.videoCodecIndex = 0
 		})
 	}
@@ -1660,7 +1803,18 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 		cs.failActiveSession(tr("Could not create the video offer: ")+err.Error(), "Session failed")
 		return
 	}
-	if err := cs.sendSignal(protocol.TypeSignalOffer, protocol.SignalPayload{Type: "offer", SDP: offer.SDP}); err != nil {
+	signalPayload := protocol.SignalPayload{Type: "offer", SDP: offer.SDP}
+	if !cs.guestMode {
+		if id := cs.app.localIdentity(); id != nil {
+			sig, err := securemsg.SignSDPFingerprint(id, cs.id, cs.localID, cs.targetID, "offer", offer.SDP)
+			if err != nil {
+				cs.failActiveSession(tr("Could not sign the video offer: ")+err.Error(), "Session failed")
+				return
+			}
+			signalPayload.FingerprintSignature = sig
+		}
+	}
+	if err := cs.sendSignal(protocol.TypeSignalOffer, signalPayload); err != nil {
 		cs.failActiveSession(tr("Could not send the video offer: ")+err.Error(), "Session failed")
 		return
 	}
@@ -1670,48 +1824,66 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 
 func (cs *controllerSession) close() {
 	cs.cancelClipboardFiles()
-	if cs.fileRx != nil {
-		_ = cs.fileRx.Close()
+	cs.fileMu.Lock()
+	cs.fileClosed = true
+	fileRx := cs.fileRx
+	cs.fileRx = nil
+	cs.fileMu.Unlock()
+	if fileRx != nil {
+		_ = fileRx.Close()
 	}
-	cs.mu.Lock()
-	if cs.closed {
-		cs.mu.Unlock()
+	if cs.closed.Swap(true) {
 		return
 	}
-	cs.closed = true
+	cs.mu.Lock()
 	cs.inputReady = false
 	cs.mu.Unlock()
 	cs.cancelPendingPointerMove()
 	cs.stopNegotiationTimeout()
-	cs.stopVideoDecoder()
 	cs.releaseAll()
 	cs.closeDone()
-	if cs.systemPlayer != nil {
-		_ = cs.systemPlayer.Close()
-	}
-	if cs.micPlayer != nil {
-		_ = cs.micPlayer.Close()
-	}
-	if cs.ws != nil {
-		end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, cs.localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
-		if err == nil {
-			_ = cs.ws.Send(context.Background(), end)
+	go func() {
+		cs.stopVideoDecoder()
+		if cs.systemPlayer != nil {
+			_ = cs.systemPlayer.Close()
 		}
-		_ = cs.ws.Close()
-	}
-	if cs.peer != nil {
-		_ = cs.peer.Close()
-	}
+		if cs.micPlayer != nil {
+			_ = cs.micPlayer.Close()
+		}
+		if cs.ws != nil {
+			end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, cs.localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
+			if err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_ = cs.ws.Send(ctx, end)
+				cancel()
+			}
+			_ = cs.ws.Close()
+		}
+		if cs.peer != nil {
+			_ = cs.peer.Close()
+		}
+	}()
 }
 
 func (cs *controllerSession) releaseAll() {
-	keys := make([]uint32, 0, len(cs.heldKeys))
-	for code := range cs.heldKeys {
-		keys = append(keys, code)
+	cs.inputMu.Lock()
+	keys := make([]heldKey, 0, len(cs.heldKeys))
+	for k := range cs.heldKeys {
+		keys = append(keys, k)
 	}
-	cs.heldKeys = make(map[uint32]bool)
-	for _, code := range keys {
-		cs.sendInput(input.Event{Type: "key", Action: "up", Code: code})
+	cs.heldKeys = make(map[heldKey]bool)
+	buttons := make([]string, 0, len(cs.heldButtons))
+	for btn := range cs.heldButtons {
+		buttons = append(buttons, btn)
+	}
+	cs.heldButtons = make(map[string]bool)
+	cs.textKeys = make(map[uint32]bool)
+	cs.inputMu.Unlock()
+	for _, k := range keys {
+		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
+	}
+	for _, btn := range buttons {
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: 0.5, Y: 0.5, Button: btn})
 	}
 }
 

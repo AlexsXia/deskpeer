@@ -24,7 +24,7 @@ func (a *agent) startAttendedApproval(env protocol.Envelope) error {
 		a.sendReject(env, "Local approval is unavailable on this device.")
 		return consent.ErrDialogUnavailable
 	}
-	if a.ws == nil {
+	if a.signalConn() == nil {
 		a.sendReject(env, "Signaling connection is not ready.")
 		return errors.New("signaling connection is not ready")
 	}
@@ -68,7 +68,7 @@ func (a *agent) startAttendedApproval(env protocol.Envelope) error {
 		decision, askErr := a.prompter.Ask(ctx, consent.Request{
 			SessionID:    env.SessionID,
 			ControllerID: env.DeviceID,
-			TargetID:     a.identity.DeviceID,
+			TargetID:     a.localDeviceID(),
 			Permissions:  protocol.DefaultAttendedPermissions(),
 		})
 		a.finishAttendedApproval(env, ctx, decision, askErr)
@@ -101,11 +101,19 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	var offer *protocol.Envelope
 	approved := pending != nil && pending.approved
 	if approved {
+		if a.gate == nil {
+			a.gate = unattended.NewGate()
+		}
+		a.gate.Approve(env.SessionID, env.DeviceID)
 		offer = pending.offer
+		pending.offer = nil
 	}
 	a.approvalMu.Unlock()
 
 	if errors.Is(ctx.Err(), context.Canceled) {
+		if approved {
+			a.gate.Revoke(env.SessionID)
+		}
 		return
 	}
 	if !approved {
@@ -118,7 +126,6 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		return
 	}
 
-	a.gate.Approve(env.SessionID, env.DeviceID)
 	if err := a.acceptApprovedRequest(env, protocol.SessionModeAttended); err != nil {
 		a.gate.Revoke(env.SessionID)
 		a.cancelApproval(env.SessionID)
@@ -136,7 +143,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 }
 
 func (a *agent) acceptTrustedRequest(env protocol.Envelope, mode string) error {
-	if a.ws == nil {
+	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
 	if a.gate == nil {
@@ -164,7 +171,7 @@ func (a *agent) acceptTrustedRequest(env protocol.Envelope, mode string) error {
 }
 
 func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error {
-	if a.ws == nil {
+	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
 	codecs := a.videoCodecCapabilities()
@@ -172,11 +179,11 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	if len(codecs) > 0 {
 		payload.VideoCodec = codecs[0]
 	}
-	reply, err := protocol.NewEnvelope(protocol.TypeSessionAccept, env.SessionID, a.identity.DeviceID, env.DeviceID, payload)
+	reply, err := protocol.NewEnvelope(protocol.TypeSessionAccept, env.SessionID, a.localDeviceID(), env.DeviceID, payload)
 	if err != nil {
 		return err
 	}
-	if err := a.ws.Send(context.Background(), reply); err != nil {
+	if err := a.sendSignal(reply); err != nil {
 		a.gate.Revoke(env.SessionID)
 		return err
 	}
@@ -245,6 +252,11 @@ func (a *agent) cancelApproval(sessionID string) {
 		delete(a.pending, sessionID)
 	}
 	a.approvalMu.Unlock()
+	if sessionID != "" {
+		a.clearSessionTransport(sessionID)
+	} else {
+		a.clearSessionTransport("")
+	}
 	if cancel != nil {
 		cancel()
 	}

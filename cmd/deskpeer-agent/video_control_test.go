@@ -26,6 +26,19 @@ func TestVideoFallbackGoesVP9ToVP8ThenStops(t *testing.T) {
 		t.Fatal("VP8 failure changed the active codec")
 	}
 }
+
+func TestFallbackVideoFromConcurrentSwitchReturnsTrue(t *testing.T) {
+	session := &liveSession{
+		videoChanged: make(chan struct{}, 1),
+		videoCodecs:  []protocol.VideoCodec{protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+	}
+	session.videoRTP.Store(true)
+	session.setVideoCodec(protocol.VideoCodecVP8)
+	// Stale VP9 failure after control already switched to VP8 must reconfigure, not terminate video.
+	if !session.fallbackVideoFrom(protocol.VideoCodecVP9, "vp9 stopped", protocol.VideoCodecAuto) {
+		t.Fatal("stale VP9 failure terminated active VP8 video")
+	}
+}
 func TestFileTransferActiveTracksBothDirections(t *testing.T) {
 	session := &liveSession{}
 	session.setIncomingFileActive(true)

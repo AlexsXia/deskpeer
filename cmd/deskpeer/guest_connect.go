@@ -16,12 +16,13 @@ func (a *app) connectGuestCode() {
 		a.err = tr("Enter the remote code.")
 		return
 	}
+	guestAPI := a.guestAPI()
 	a.busy = true
 	a.err = ""
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		result, err := a.guestAPI().JoinGuest(ctx, code)
+		result, err := guestAPI.JoinGuest(ctx, code)
 		if err != nil {
 			a.update(func() {
 				a.busy = false

@@ -27,18 +27,20 @@ const (
 
 type updateState struct {
 	checkInFlight atomic.Bool
+	busyPhase     atomic.Bool
 
 	open      bool
 	phase     updatePhase
 	release   *mygo.Update
 	errorText string
 
-	downloaded int64
-	total      int64
-	speed      float64
-	startedAt  time.Time
-	sampledAt  time.Time
-	lastBytes  int64
+	downloaded  int64
+	total       int64
+	speed       float64
+	startedAt   time.Time
+	sampledAt   time.Time
+	lastBytes   int64
+	downloadSeq uint64
 
 	cancel context.CancelFunc
 }
@@ -72,15 +74,23 @@ func (a *app) openUpdateDrawer() {
 }
 
 func (a *app) checkForUpdates(show bool) {
+	if !show && a.updates.busyPhase.Load() {
+		return
+	}
 	if !a.updates.checkInFlight.CompareAndSwap(false, true) {
 		if show {
 			a.update(func() { a.updates.open = true })
 		}
 		return
 	}
+	proceed := true
 	a.update(func() {
 		if show {
 			a.updates.open = true
+		}
+		if a.updates.phase == updateDownloading || a.updates.phase == updateInstalling || a.updates.phase == updateReady {
+			proceed = false
+			return
 		}
 		a.updates.phase = updateChecking
 		a.updates.errorText = ""
@@ -90,7 +100,12 @@ func (a *app) checkForUpdates(show bool) {
 		defer cancel()
 		release, err := mygo.Updater.Check(ctx)
 		a.updates.checkInFlight.Store(false)
-		a.update(func() { a.applyUpdateCheck(release, err) })
+		a.update(func() {
+			if !proceed || a.updates.phase == updateDownloading || a.updates.phase == updateInstalling || a.updates.phase == updateReady {
+				return
+			}
+			a.applyUpdateCheck(release, err)
+		})
 	}()
 }
 
@@ -163,7 +178,10 @@ func (a *app) downloadUpdate() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	release := a.updates.release
+	a.updates.downloadSeq++
+	seq := a.updates.downloadSeq
 	a.updates.phase = updateDownloading
+	a.updates.busyPhase.Store(true)
 	a.updates.errorText = ""
 	a.updates.downloaded = 0
 	a.updates.total = 0
@@ -175,22 +193,28 @@ func (a *app) downloadUpdate() {
 
 	go func() {
 		err := release.Install(ctx, func(downloaded, total int64) {
-			a.update(func() { a.recordUpdateProgress(downloaded, total) })
+			a.update(func() { a.recordUpdateProgress(seq, downloaded, total) })
 		})
 		a.update(func() {
+			if a.updates.downloadSeq != seq {
+				return
+			}
 			a.updates.cancel = nil
 			switch {
 			case errors.Is(err, context.Canceled):
 				a.updates.phase = updateAvailable
+				a.updates.busyPhase.Store(false)
 				a.updates.errorText = ""
 				a.updates.downloaded = 0
 				a.updates.total = 0
 				a.updates.speed = 0
 			case err != nil:
 				a.updates.phase = updateError
+				a.updates.busyPhase.Store(false)
 				a.updates.errorText = err.Error()
 			default:
 				a.updates.phase = updateReady
+				a.updates.busyPhase.Store(true)
 				if a.updates.total > 0 {
 					a.updates.downloaded = a.updates.total
 				}
@@ -199,7 +223,10 @@ func (a *app) downloadUpdate() {
 	}()
 }
 
-func (a *app) recordUpdateProgress(downloaded, total int64) {
+func (a *app) recordUpdateProgress(seq uint64, downloaded, total int64) {
+	if a.updates.downloadSeq != seq || (a.updates.phase != updateDownloading && a.updates.phase != updateInstalling) {
+		return
+	}
 	now := time.Now()
 	if a.updates.startedAt.IsZero() {
 		a.updates.startedAt = now
@@ -226,6 +253,7 @@ func (a *app) recordUpdateProgress(downloaded, total int64) {
 	}
 	if total > 0 && downloaded >= total {
 		a.updates.phase = updateInstalling
+		a.updates.busyPhase.Store(true)
 	}
 }
 
@@ -238,11 +266,13 @@ func (a *app) retryUpdate() {
 }
 
 func (a *app) cancelUpdateDownload() {
+	a.updates.downloadSeq++
 	if a.updates.cancel != nil {
 		a.updates.cancel()
 		a.updates.cancel = nil
 	}
 	a.updates.phase = updateAvailable
+	a.updates.busyPhase.Store(false)
 	a.updates.errorText = ""
 	a.updates.downloaded = 0
 	a.updates.total = 0

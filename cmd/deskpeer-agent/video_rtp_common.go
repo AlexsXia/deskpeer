@@ -135,6 +135,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					}
 					if chunkSize > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
 						if procCtx.Err() != nil {
+							done <- procCtx.Err()
 							return
 						}
 						time.Sleep(time.Millisecond)

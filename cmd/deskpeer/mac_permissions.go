@@ -100,7 +100,9 @@ func (a *app) checkMacPermissions(request bool) {
 			a.macPermissionsErr = message
 		})
 		if reportErr == nil && macPermissionReportReady(report) {
-			a.restartManagedAgent()
+			a.update(func() {
+				a.restartManagedAgent()
+			})
 		}
 	}()
 }

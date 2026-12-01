@@ -12,6 +12,18 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 	if a.hostCommandPath == "" {
 		return
 	}
+	queueDir := hostsession.CommandQueueDir(a.hostCommandPath)
+	dispatch := func(command hostsession.Command) {
+		if command.SessionID == "" {
+			return
+		}
+		switch command.Action {
+		case hostsession.ActionDisconnect:
+			a.disconnectFromHost(command.SessionID)
+		case hostsession.ActionSendFile:
+			a.sendFileFromHost(command.SessionID, command.Path)
+		}
+	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -20,20 +32,18 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
+		if queued, err := hostsession.LoadQueuedCommands(queueDir); err == nil {
+			for _, item := range queued {
+				_ = hostsession.RemoveQueuedCommand(item.Path)
+				dispatch(item.Command)
+			}
+		}
 		command, err := hostsession.LoadCommand(a.hostCommandPath)
 		if err != nil {
 			continue
 		}
 		_ = hostsession.ClearCommand(a.hostCommandPath)
-		if command.SessionID == "" {
-			continue
-		}
-		switch command.Action {
-		case hostsession.ActionDisconnect:
-			a.disconnectFromHost(command.SessionID)
-		case hostsession.ActionSendFile:
-			a.sendFileFromHost(command.SessionID, command.Path)
-		}
+		dispatch(command)
 	}
 }
 
@@ -60,11 +70,11 @@ func (a *agent) disconnectFromHost(sessionID string) {
 }
 
 func (a *agent) sendSessionEnd(s *liveSession, reason string) {
-	ws := a.ws
+	ws := a.signalConn()
 	if ws == nil || s == nil {
 		return
 	}
-	env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, s.id, a.identity.DeviceID, s.controllerID, protocol.SessionEndPayload{Reason: reason})
+	env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, s.id, a.localDeviceID(), s.controllerID, protocol.SessionEndPayload{Reason: reason})
 	if err != nil {
 		return
 	}

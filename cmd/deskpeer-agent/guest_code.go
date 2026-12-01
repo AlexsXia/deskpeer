@@ -11,7 +11,7 @@ import (
 
 const guestCodeRefreshInterval = 8 * time.Minute
 
-func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create func(context.Context) (client.GuestCode, error)) {
+func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create func(context.Context) (client.GuestCode, error), triggers ...<-chan struct{}) {
 	refresh := func() {
 		codeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		result, err := create(codeCtx)
@@ -22,10 +22,17 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 			}
 			return
 		}
+		targetID := result.Target.ID
+		if targetID == "" {
+			targetID = a.localDeviceID()
+		}
+		if targetID == "" {
+			targetID = deviceID
+		}
 		state := guestcode.State{
 			Code:           result.Code,
 			ExpiresAt:      result.ExpiresAt,
-			TargetID:       deviceID,
+			TargetID:       targetID,
 			TargetName:     deviceName(),
 			TargetPlatform: runtime.GOOS,
 			UpdatedAt:      time.Now().UTC().Unix(),
@@ -34,6 +41,10 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 			a.log.Warn("save guest code", "err", err)
 		}
 	}
+	var trigger <-chan struct{}
+	if len(triggers) > 0 {
+		trigger = triggers[0]
+	}
 	refresh()
 	ticker := time.NewTicker(guestCodeRefreshInterval)
 	defer ticker.Stop()
@@ -41,6 +52,8 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		select {
 		case <-ctx.Done():
 			return
+		case <-trigger:
+			refresh()
 		case <-ticker.C:
 			refresh()
 		}

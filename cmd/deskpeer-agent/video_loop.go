@@ -22,7 +22,7 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 		if err != nil {
 			s.agent.log.Warn("RTP video stopped", "codec", codec, "err", err)
 		}
-		if !s.fallbackVideo(errorText(err), "") {
+		if !s.fallbackVideoFrom(codec, errorText(err), "") {
 			return
 		}
 	}

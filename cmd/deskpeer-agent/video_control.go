@@ -40,22 +40,35 @@ func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
 }
 
 func (s *liveSession) fallbackVideo(reason string, requested protocol.VideoCodec) bool {
+	return s.fallbackVideoFrom(s.currentVideoCodec(), reason, requested)
+}
+
+func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason string, requested protocol.VideoCodec) bool {
+	s.videoCodecMu.Lock()
 	current := s.currentVideoCodec()
+	if failedCodec != "" && current != failedCodec {
+		s.videoCodecMu.Unlock()
+		s.sendVideoPolicy()
+		return true
+	}
 	next := protocol.NormalizeVideoCodec(requested)
 	if next == protocol.VideoCodecAuto {
 		next = protocol.NextVideoFallback(current, s.videoCodecs)
 	}
 	if next == protocol.VideoCodecAuto || !protocol.VideoCodecSupported(next, s.videoCodecs) {
+		s.videoCodecMu.Unlock()
 		s.reportVideoFailure(errors.New(reason))
 		return false
 	}
 	if next == current {
+		s.videoCodecMu.Unlock()
 		s.sendVideoPolicy()
 		return true
 	}
 	s.setVideoCodec(next)
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
+	s.videoCodecMu.Unlock()
 	if s.agent != nil {
 		s.agent.log.Warn("video codec fallback", "from", current, "to", next, "reason", reason)
 	}

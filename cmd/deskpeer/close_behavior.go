@@ -33,7 +33,7 @@ func (a *app) setCloseBehavior(index int) {
 }
 
 func (a *app) handleWindowClose(e *mygo.CloseEvent) {
-	if a.quitting || !a.closeToTray {
+	if a.quitting.Load() || !a.closeToTray {
 		a.destroyTray()
 		return
 	}
@@ -132,7 +132,7 @@ func (a *app) showMainWindow() {
 }
 
 func (a *app) quitFromTray() {
-	a.quitting = true
+	a.quitting.Store(true)
 	a.destroyTray()
 	mygo.App.Quit()
 }

@@ -40,23 +40,30 @@ func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
 	if err != nil {
 		return nil, err
 	}
+	appName, err := windows.UTF16PtrFromString(l.config.AgentPath)
+	if err != nil {
+		return nil, err
+	}
 	commandLine, err := windows.UTF16PtrFromString(command)
+	if err != nil {
+		return nil, err
+	}
+	desktop, err := windows.UTF16PtrFromString(`winsta0\default`)
 	if err != nil {
 		return nil, err
 	}
 	var environment *uint16
 	if err := windows.CreateEnvironmentBlock(&environment, primary, false); err != nil {
-		environment = nil
-	} else {
-		defer windows.DestroyEnvironmentBlock(environment)
+		return nil, fmt.Errorf("create user environment block: %w", err)
 	}
-	startup := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}
+	defer windows.DestroyEnvironmentBlock(environment)
+	startup := windows.StartupInfo{
+		Cb:      uint32(unsafe.Sizeof(windows.StartupInfo{})),
+		Desktop: desktop,
+	}
 	var process windows.ProcessInformation
-	flags := uint32(windows.CREATE_NO_WINDOW)
-	if environment != nil {
-		flags |= windows.CREATE_UNICODE_ENVIRONMENT
-	}
-	if err := windows.CreateProcessAsUser(primary, nil, commandLine, nil, nil, false, flags, environment, nil, &startup, &process); err != nil {
+	flags := uint32(windows.CREATE_NO_WINDOW | windows.CREATE_UNICODE_ENVIRONMENT)
+	if err := windows.CreateProcessAsUser(primary, appName, commandLine, nil, nil, false, flags, environment, nil, &startup, &process); err != nil {
 		return nil, fmt.Errorf("create agent process: %w", err)
 	}
 	_ = windows.CloseHandle(process.Thread)
@@ -64,18 +71,26 @@ func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
 }
 
 type windowsChild struct {
-	handle    windows.Handle
-	done      chan struct{}
-	doneOnce  sync.Once
-	closeOnce sync.Once
+	mu       sync.Mutex
+	handle   windows.Handle
+	exited   bool
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
 func newWindowsChild(handle windows.Handle) *windowsChild {
 	child := &windowsChild{handle: handle, done: make(chan struct{})}
 	go func() {
 		_, _ = windows.WaitForSingleObject(handle, windows.INFINITE)
+		child.mu.Lock()
+		child.exited = true
+		h := child.handle
+		child.handle = 0
+		child.mu.Unlock()
+		if h != 0 {
+			_ = windows.CloseHandle(h)
+		}
 		child.doneOnce.Do(func() { close(child.done) })
-		child.closeHandle()
 	}()
 	return child
 }
@@ -83,15 +98,15 @@ func newWindowsChild(handle windows.Handle) *windowsChild {
 func (c *windowsChild) Done() <-chan struct{} { return c.done }
 
 func (c *windowsChild) Kill() error {
-	err := windows.TerminateProcess(c.handle, 1)
+	c.mu.Lock()
+	var err error
+	if !c.exited && c.handle != 0 {
+		err = windows.TerminateProcess(c.handle, 1)
+	}
+	c.mu.Unlock()
 	select {
 	case <-c.done:
 	case <-time.After(5 * time.Second):
 	}
-	c.closeHandle()
 	return err
-}
-
-func (c *windowsChild) closeHandle() {
-	c.closeOnce.Do(func() { _ = windows.CloseHandle(c.handle) })
 }

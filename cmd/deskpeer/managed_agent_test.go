@@ -16,11 +16,11 @@ func TestManagedAgentCommandMarksAnonymousShareMode(t *testing.T) {
 	t.Cleanup(func() { appIsDev = originalIsDev })
 
 	a := &app{client: client.New("https://deskpeer.test")}
-	normal, err := a.newManagedAgentCommand("deskpeer-agent.exe", false)
+	normal, err := a.newManagedAgentCommand("deskpeer-agent.exe", "https://deskpeer.test", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := a.newManagedAgentCommand("deskpeer-agent.exe", true)
+	share, err := a.newManagedAgentCommand("deskpeer-agent.exe", "https://deskpeer.test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := &app{client: client.New("https://deskpeer.test")}
-	cmd, err := a.newManagedAgentCommand(source, false)
+	cmd, err := a.newManagedAgentCommand(source, "https://deskpeer.test", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -55,12 +55,12 @@ func TestAttendedApprovalSendsAcceptOrReject(t *testing.T) {
 			target.DeviceID = "target-1"
 			a := &agent{
 				identity: target,
-				ws:       signalConn,
 				gate:     unattended.NewGate(),
 				prompter: staticPrompter{allowed: tc.allowed},
 				pending:  make(map[string]*pendingApproval),
 				log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 			}
+			a.setSignalConn(signalConn)
 			request, err := protocol.NewEnvelope(protocol.TypeSessionRequest, "session-1", "controller-1", "target-1", protocol.SessionRequestPayload{
 				Mode: protocol.SessionModeAttended,
 			})
@@ -101,11 +101,11 @@ func TestTrustedRequestAutoAccepts(t *testing.T) {
 	target.DeviceID = "target-1"
 	a := &agent{
 		identity: target,
-		ws:       signalConn,
 		gate:     unattended.NewGate(),
 		pending:  make(map[string]*pendingApproval),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	a.setSignalConn(signalConn)
 	request, err := protocol.NewEnvelope(protocol.TypeSessionRequest, "session-1", "controller-1", "target-1", protocol.SessionRequestPayload{
 		Mode: protocol.SessionModeTrusted,
 	})
@@ -207,12 +207,12 @@ func TestUnattendedRequestSendsAcceptOrReject(t *testing.T) {
 			}
 			a := &agent{
 				identity:  target,
-				ws:        signalConn,
 				gate:      unattended.NewGate(),
 				statePath: statePath,
 				pending:   make(map[string]*pendingApproval),
 				log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 			}
+			a.setSignalConn(signalConn)
 			request, err := protocol.NewEnvelope(protocol.TypeSessionRequest, "session-1", "controller-1", "target-1", protocol.SessionRequestPayload{
 				Mode:       protocol.SessionModeUnattended,
 				Unattended: encrypted,
@@ -266,11 +266,11 @@ func TestHandleOfferFailureAfterAcceptSendsReject(t *testing.T) {
 	a := &agent{
 		client:   c,
 		identity: target,
-		ws:       signalConn,
 		gate:     unattended.NewGate(),
 		pending:  make(map[string]*pendingApproval),
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
+	a.setSignalConn(signalConn)
 	req, err := protocol.NewEnvelope(protocol.TypeSessionRequest, "session-1", "controller-1", "target-1", protocol.SessionRequestPayload{
 		Mode: protocol.SessionModeTrusted,
 	})

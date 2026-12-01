@@ -32,6 +32,7 @@ import (
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -44,8 +45,9 @@ const videoSettingsStartFallback = 3 * time.Second
 
 type agent struct {
 	client          *client.Client
+	identityMu      sync.RWMutex
 	identity        *identity.Identity
-	ws              *client.SignalConn
+	ws              atomic.Pointer[client.SignalConn]
 	injector        input.Injector
 	log             *slog.Logger
 	forceRelay      bool
@@ -66,9 +68,96 @@ type agent struct {
 	icePrefetch     map[string]*icePrefetch
 	transportMu     sync.Mutex
 	transports      map[string]string
+	peerKeysMu      sync.RWMutex
+	peerKeys        map[string]string
 
 	mu      sync.Mutex
 	current *liveSession
+}
+
+func (a *agent) signalConn() *client.SignalConn {
+	return a.ws.Load()
+}
+
+func (a *agent) setSignalConn(ws *client.SignalConn) {
+	a.ws.Store(ws)
+}
+
+func (a *agent) sendSignal(env protocol.Envelope) error {
+	ws := a.signalConn()
+	if ws == nil {
+		return errors.New("signaling connection is not ready")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return ws.Send(ctx, env)
+}
+
+func (a *agent) localDeviceID() string {
+	a.identityMu.RLock()
+	defer a.identityMu.RUnlock()
+	if a.identity == nil {
+		return ""
+	}
+	return a.identity.DeviceID
+}
+
+func (a *agent) localIdentity() *identity.Identity {
+	if a == nil {
+		return nil
+	}
+	a.identityMu.RLock()
+	defer a.identityMu.RUnlock()
+	return a.identity
+}
+
+func (a *agent) controllerPublicKey(ctx context.Context, deviceID string, forceRefresh bool) (string, bool) {
+	if a == nil || deviceID == "" {
+		return "", false
+	}
+	if !forceRefresh {
+		a.peerKeysMu.RLock()
+		pub := a.peerKeys[deviceID]
+		a.peerKeysMu.RUnlock()
+		if pub != "" {
+			return pub, true
+		}
+	}
+	if a.client == nil || a.ensureAuth == nil {
+		return "", false
+	}
+	if err := a.ensureAuth(ctx); err != nil {
+		return "", false
+	}
+	devices, err := a.client.ListDevices(ctx)
+	if err != nil && agentAuthInvalid(err) && a.refreshAuth != nil {
+		if refreshErr := a.refreshAuth(ctx, true); refreshErr == nil {
+			devices, err = a.client.ListDevices(ctx)
+		}
+	}
+	if err != nil {
+		return "", false
+	}
+	a.peerKeysMu.Lock()
+	if a.peerKeys == nil {
+		a.peerKeys = make(map[string]string)
+	}
+	for _, dev := range devices {
+		if dev.ID != "" && dev.PublicKey != "" {
+			a.peerKeys[dev.ID] = dev.PublicKey
+		}
+	}
+	pub := a.peerKeys[deviceID]
+	a.peerKeysMu.Unlock()
+	return pub, pub != ""
+}
+
+func (a *agent) setLocalDeviceID(id string) {
+	a.identityMu.Lock()
+	if a.identity != nil {
+		a.identity.DeviceID = id
+	}
+	a.identityMu.Unlock()
 }
 
 type icePrefetch struct {
@@ -82,13 +171,19 @@ type liveSession struct {
 	id               string
 	controllerID     string
 	peer             *session.Peer
+	channelsMu       sync.RWMutex
 	channels         session.Channels
 	permissions      protocol.Permissions
 	iceMu            sync.Mutex
 	remoteOfferReady bool
 	pendingRemoteICE []webrtc.ICECandidateInit
 
+	ctx              context.Context
 	cancel           context.CancelFunc
+	videoMu          sync.Mutex
+	videoCancel      context.CancelFunc
+	videoCodecMu     sync.Mutex
+	videoStopped     atomic.Bool
 	cancelOnce       sync.Once
 	doneOnce         sync.Once
 	startOnce        sync.Once
@@ -113,7 +208,8 @@ type liveSession struct {
 	audioMu             sync.Mutex
 	audioCancels        map[audio.Source]context.CancelFunc
 
-	fileOnce            sync.Once
+	fileMu              sync.Mutex
+	fileClosed          bool
 	fileRx              *filetransfer.Receiver
 	incomingFileActive  atomic.Bool
 	outgoingFileActive  atomic.Bool
@@ -331,7 +427,7 @@ func run() error {
 			}
 			continue
 		}
-		a.ws = ws
+		a.setSignalConn(ws)
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
 			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
 		})
@@ -523,17 +619,16 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	}
 }
 func (a *agent) sendReject(env protocol.Envelope, reason string) {
-	if a.ws == nil {
+	a.discardICEPrefetch(env.SessionID)
+	a.clearSessionTransport(env.SessionID)
+	if a.signalConn() == nil {
 		return
 	}
-	a.discardICEPrefetch(env.SessionID)
-	reply, err := protocol.NewEnvelope(protocol.TypeSessionReject, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SessionAcceptPayload{Accepted: false, Reason: reason})
+	reply, err := protocol.NewEnvelope(protocol.TypeSessionReject, env.SessionID, a.localDeviceID(), env.DeviceID, protocol.SessionAcceptPayload{Accepted: false, Reason: reason})
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = a.ws.Send(ctx, reply)
+	_ = a.sendSignal(reply)
 }
 
 const agentRefreshRetryDelay = 200 * time.Millisecond
@@ -744,6 +839,9 @@ func offerFailureReason(err error) string {
 	if err == nil {
 		return "Remote device could not initialize the WebRTC media session."
 	}
+	if strings.Contains(err.Error(), "DTLS fingerprint") {
+		return "Session security verification failed (DTLS fingerprint mismatch)."
+	}
 	if agentAuthInvalid(err) || strings.Contains(err.Error(), "agent session expired") {
 		return "Remote device authentication expired. Sign in again on the target PC."
 	}
@@ -786,6 +884,22 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if payload.SDP == "" {
 		return failOffer(nil, errors.New("empty offer SDP"))
 	}
+	verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	pubKey, hasPubKey := a.controllerPublicKey(verifyCtx, env.DeviceID, false)
+	verifyCancel()
+	if hasPubKey && securemsg.HasEd25519PublicKey(pubKey) {
+		if err := securemsg.VerifySDPFingerprint(pubKey, env.SessionID, env.DeviceID, a.localDeviceID(), "offer", payload.SDP, payload.FingerprintSignature); err != nil {
+			refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			refreshedKey, hasRefreshed := a.controllerPublicKey(refreshCtx, env.DeviceID, true)
+			refreshCancel()
+			if !hasRefreshed || !securemsg.HasEd25519PublicKey(refreshedKey) {
+				return failOffer(nil, fmt.Errorf("verify controller DTLS fingerprint: %w", err))
+			}
+			if retryErr := securemsg.VerifySDPFingerprint(refreshedKey, env.SessionID, env.DeviceID, a.localDeviceID(), "offer", payload.SDP, payload.FingerprintSignature); retryErr != nil {
+				return failOffer(nil, fmt.Errorf("verify controller DTLS fingerprint: %w", retryErr))
+			}
+		}
+	}
 	transport := a.takeSessionTransport(env.SessionID)
 	forceRelay := a.forceRelay || transport == protocol.SessionTransportTURN
 	p2pOnly := !forceRelay
@@ -808,7 +922,23 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(nil, err)
 	}
-	ls := &liveSession{agent: a, id: env.SessionID, controllerID: env.DeviceID, peer: peer, done: make(chan struct{}), videoChanged: make(chan struct{}, 1), audioCancels: make(map[audio.Source]context.CancelFunc)}
+	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
+	lsCtx, lsCancel := context.WithCancel(context.Background())
+	ls := &liveSession{
+		agent:        a,
+		id:           env.SessionID,
+		controllerID: env.DeviceID,
+		peer:         peer,
+		permissions:  permissions,
+		ctx:          lsCtx,
+		cancel:       lsCancel,
+		done:         make(chan struct{}),
+		videoChanged: make(chan struct{}, 1),
+		audioCancels: make(map[audio.Source]context.CancelFunc),
+	}
+	ls.clipboardEnabled.Store(permissions.Clipboard)
+	ls.audioSystemEnabled.Store(permissions.AudioSystem)
+	ls.audioMicEnabled.Store(permissions.AudioMic)
 	ls.monitorID.Store(-1)
 	ls.videoBitrateScale.Store(100)
 	a.mu.Lock()
@@ -818,11 +948,6 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if old != nil {
 		old.close()
 	}
-	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
-	ls.permissions = permissions
-	ls.clipboardEnabled.Store(permissions.Clipboard)
-	ls.audioSystemEnabled.Store(permissions.AudioSystem)
-	ls.audioMicEnabled.Store(permissions.AudioMic)
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())
@@ -847,9 +972,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		if init.SDPMLineIndex != nil {
 			payload.SDPMLineIndex = *init.SDPMLineIndex
 		}
-		ice, err := protocol.NewEnvelope(protocol.TypeSignalICE, env.SessionID, a.identity.DeviceID, env.DeviceID, payload)
+		ice, err := protocol.NewEnvelope(protocol.TypeSignalICE, env.SessionID, a.localDeviceID(), env.DeviceID, payload)
 		if err == nil {
-			_ = a.ws.Send(context.Background(), ice)
+			_ = a.sendSignal(ice)
 		}
 	})
 	peer.OnDataChannel(ls.attachDataChannel)
@@ -898,11 +1023,19 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(ls, err)
 	}
-	reply, err := protocol.NewEnvelope(protocol.TypeSignalAnswer, env.SessionID, a.identity.DeviceID, env.DeviceID, protocol.SignalPayload{Type: "answer", SDP: answer.SDP})
+	answerPayload := protocol.SignalPayload{Type: "answer", SDP: answer.SDP}
+	if id := a.localIdentity(); id != nil {
+		sig, sigErr := securemsg.SignSDPFingerprint(id, env.SessionID, a.localDeviceID(), env.DeviceID, "answer", answer.SDP)
+		if sigErr != nil {
+			return failOffer(ls, fmt.Errorf("sign agent DTLS fingerprint: %w", sigErr))
+		}
+		answerPayload.FingerprintSignature = sig
+	}
+	reply, err := protocol.NewEnvelope(protocol.TypeSignalAnswer, env.SessionID, a.localDeviceID(), env.DeviceID, answerPayload)
 	if err != nil {
 		return failOffer(ls, err)
 	}
-	if err := a.ws.Send(context.Background(), reply); err != nil {
+	if err := a.sendSignal(reply); err != nil {
 		return failOffer(ls, err)
 	}
 	a.log.Info("session accepted", "session_id", env.SessionID)
@@ -973,6 +1106,7 @@ func (a *agent) handleICE(env protocol.Envelope) error {
 func (a *agent) endSession(sessionID string) {
 	a.cancelApproval(sessionID)
 	a.discardICEPrefetch(sessionID)
+	a.clearSessionTransport(sessionID)
 	if sessionID != "" {
 		a.gate.Revoke(sessionID)
 	}
@@ -988,10 +1122,39 @@ func (a *agent) endSession(sessionID string) {
 	current.close()
 }
 
+func (s *liveSession) controlChannel() *webrtc.DataChannel {
+	s.channelsMu.RLock()
+	defer s.channelsMu.RUnlock()
+	return s.channels.Control
+}
+
+func (s *liveSession) clipboardChannel() *webrtc.DataChannel {
+	s.channelsMu.RLock()
+	defer s.channelsMu.RUnlock()
+	return s.channels.Clipboard
+}
+
+func (s *liveSession) filesChannel() *webrtc.DataChannel {
+	s.channelsMu.RLock()
+	defer s.channelsMu.RUnlock()
+	return s.channels.Files
+}
+
+func (s *liveSession) audioChannel(source audio.Source) *webrtc.DataChannel {
+	s.channelsMu.RLock()
+	defer s.channelsMu.RUnlock()
+	if source == audio.SourceMicrophone {
+		return s.channels.AudioMic
+	}
+	return s.channels.AudioSystem
+}
+
 func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 	switch dc.Label() {
 	case protocol.DataChannelControl:
+		s.channelsMu.Lock()
 		s.channels.Control = dc
+		s.channelsMu.Unlock()
 		dc.OnOpen(func() {
 			s.sendPermissions()
 			s.sendMonitors()
@@ -1008,7 +1171,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleControl(msg.Data)
 		})
 	case protocol.DataChannelInput:
+		s.channelsMu.Lock()
 		s.channels.Input = dc
+		s.channelsMu.Unlock()
 		s.agent.log.Info("input channel attached", "mouse", s.permissions.Mouse, "keyboard", s.permissions.Keyboard)
 		if !s.permissions.Mouse && !s.permissions.Keyboard {
 			dc.OnOpen(func() { _ = dc.Close() })
@@ -1026,7 +1191,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelClipboard:
+		s.channelsMu.Lock()
 		s.channels.Clipboard = dc
+		s.channelsMu.Unlock()
 		if !s.permissions.Clipboard && !s.permissions.ClipboardFiles {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
@@ -1038,7 +1205,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleClipboard(msg.Data)
 		})
 	case protocol.DataChannelFiles:
+		s.channelsMu.Lock()
 		s.channels.Files = dc
+		s.channelsMu.Unlock()
 		if !s.permissions.Files {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
@@ -1048,14 +1217,18 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleFile(msg.Data)
 		})
 	case protocol.DataChannelAudioSystem:
+		s.channelsMu.Lock()
 		s.channels.AudioSystem = dc
+		s.channelsMu.Unlock()
 		if !s.permissions.AudioSystem {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
 		}
 		dc.OnOpen(func() { s.startAudio(audio.SourceSystem) })
 	case protocol.DataChannelAudioMic:
+		s.channelsMu.Lock()
 		s.channels.AudioMic = dc
+		s.channelsMu.Unlock()
 		if !s.permissions.AudioMic {
 			dc.OnOpen(func() { _ = dc.Close() })
 			return
@@ -1065,6 +1238,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 }
 
 func (s *liveSession) sendMonitors() {
+	control := s.controlChannel()
+	if control == nil {
+		return
+	}
 	monitors := s.monitorList()
 	out := make([]protocol.MonitorInfo, 0, len(monitors))
 	for _, monitor := range monitors {
@@ -1072,7 +1249,7 @@ func (s *liveSession) sendMonitors() {
 			ID: monitor.ID, Name: monitor.Name, Width: monitor.Bounds.Dx(), Height: monitor.Bounds.Dy(), RefreshRate: monitor.RefreshRate, Primary: monitor.Primary,
 		})
 	}
-	if err := session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out}); err != nil {
+	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out}); err != nil {
 		s.agent.log.Debug("send monitors", "err", err)
 	}
 }
@@ -1089,15 +1266,17 @@ func (s *liveSession) inputAllowed(eventType string) bool {
 }
 
 func (s *liveSession) sendPermissions() {
-	if s.channels.Control == nil {
+	control := s.controlChannel()
+	if control == nil {
 		return
 	}
 	permissions := s.permissions
-	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlPermissions, Permissions: &permissions})
+	_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPermissions, Permissions: &permissions})
 }
 
 func (s *liveSession) sendVideoPolicy() {
-	if s.channels.Control == nil {
+	control := s.controlChannel()
+	if control == nil {
 		return
 	}
 	s.videoPolicyMu.Lock()
@@ -1115,7 +1294,7 @@ func (s *liveSession) sendVideoPolicy() {
 	if s.fileTransferActive() {
 		fps = min(fps, 15)
 	}
-	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
+	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: s.videoCodecs,
 		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height, Codec: codec},
 	})
@@ -1164,6 +1343,11 @@ func (s *liveSession) handleControl(data []byte) {
 		}
 	case protocol.ControlVideoFallback:
 		s.fallbackVideo(message.Message, message.Codec)
+	case protocol.ControlVideoStop:
+		if s.agent != nil {
+			s.agent.log.Info("controller stopped video stream", "reason", message.Message)
+		}
+		s.stopVideo()
 	case protocol.ControlFileProgress:
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
 	case protocol.ControlError:
@@ -1176,21 +1360,27 @@ func (s *liveSession) startAudio(source audio.Source) {
 		return
 	}
 	s.audioMu.Lock()
-	if _, exists := s.audioCancels[source]; exists {
+	if (s.ctx != nil && s.ctx.Err() != nil) || s.audioCancels[source] != nil {
 		s.audioMu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	if s.audioCancels == nil {
+		s.audioCancels = make(map[audio.Source]context.CancelFunc)
+	}
 	s.audioCancels[source] = cancel
 	s.audioMu.Unlock()
 	go func() {
 		err := audio.NewCapture().Run(ctx.Done(), source, func(pcm audio.PCM) error {
 			enabled := s.audioSystemEnabled.Load()
-			channel := s.channels.AudioSystem
 			if source == audio.SourceMicrophone {
 				enabled = s.audioMicEnabled.Load()
-				channel = s.channels.AudioMic
 			}
+			channel := s.audioChannel(source)
 			if !enabled || channel == nil || channel.BufferedAmount() > 2<<20 {
 				return nil
 			}
@@ -1215,22 +1405,33 @@ func (s *liveSession) stopAudio(source audio.Source) {
 		cancel()
 	}
 }
+
+func (s *liveSession) getOrCreateFileReceiver() *filetransfer.Receiver {
+	s.fileMu.Lock()
+	defer s.fileMu.Unlock()
+	if s.fileClosed {
+		return nil
+	}
+	if s.fileRx == nil {
+		receiver, err := filetransfer.NewReceiver(downloadDir())
+		if err != nil {
+			s.agent.log.Error("file receiver", "err", err)
+			return nil
+		}
+		s.fileRx = receiver
+	}
+	return s.fileRx
+}
+
 func (s *liveSession) handleFile(data []byte) {
 	if !s.permissions.Files {
 		return
 	}
-	s.fileOnce.Do(func() {
-		receiver, err := filetransfer.NewReceiver(downloadDir())
-		if err != nil {
-			s.agent.log.Error("file receiver", "err", err)
-			return
-		}
-		s.fileRx = receiver
-	})
-	if s.fileRx == nil {
+	receiver := s.getOrCreateFileReceiver()
+	if receiver == nil {
 		return
 	}
-	event, err := s.fileRx.Handle(data)
+	event, err := receiver.Handle(data)
 	if err != nil {
 		s.sendControlError(protocol.ErrorCodeFileTransfer, "File transfer: "+err.Error())
 		s.setIncomingFileActive(false)
@@ -1242,9 +1443,11 @@ func (s *liveSession) handleFile(data []byte) {
 	case "cancel":
 		s.setIncomingFileActive(false)
 	case "progress", "complete":
-		_ = session.SendControl(s.channels.Control, protocol.ControlMessage{
-			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
-		})
+		if control := s.controlChannel(); control != nil {
+			_ = session.SendControl(control, protocol.ControlMessage{
+				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+			})
+		}
 		if event.Type == "complete" {
 			s.setIncomingFileActive(false)
 			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path)
@@ -1312,12 +1515,13 @@ func (s *liveSession) cancelClipboardFiles() {
 func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 	s.sendFilesMu.Lock()
 	defer s.sendFilesMu.Unlock()
-	if ctx.Err() != nil || !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || s.channels.Files == nil {
+	filesCh := s.filesChannel()
+	if ctx.Err() != nil || !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
-	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, s.channels.Files.Send, s.channels.Files.BufferedAmount, func(event filetransfer.Event) {
+	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
 		s.agent.log.Debug("clipboard file progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
 	})
 	if err != nil && ctx.Err() == nil {
@@ -1326,14 +1530,15 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 }
 
 func (s *liveSession) sendFileToController(path string) {
-	if !s.permissions.Files || !s.filesReady.Load() || s.channels.Files == nil {
+	filesCh := s.filesChannel()
+	if !s.permissions.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.sendFilesMu.Lock()
 	defer s.sendFilesMu.Unlock()
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
-	manifest, err := filetransfer.SendFile(s.done, path, s.channels.Files.Send, s.channels.Files.BufferedAmount, func(event filetransfer.Event) {
+	manifest, err := filetransfer.SendFile(s.done, path, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
 		s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
 	})
 	if err != nil {
@@ -1379,7 +1584,8 @@ func (s *liveSession) clipboardLoop() {
 			return
 		case <-ticker.C:
 		}
-		if (!s.permissions.Clipboard && !s.permissions.ClipboardFiles) || s.channels.Clipboard == nil || s.channels.Clipboard.BufferedAmount() > 2<<20 {
+		clipboardCh := s.clipboardChannel()
+		if (!s.permissions.Clipboard && !s.permissions.ClipboardFiles) || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
 			continue
 		}
 		var seq uint64
@@ -1418,7 +1624,7 @@ func (s *liveSession) clipboardLoop() {
 			continue
 		}
 		if kind == clipboard.KindFiles {
-			if !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || s.channels.Files == nil {
+			if !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || s.filesChannel() == nil {
 				continue
 			}
 			s.clipboardMu.Lock()
@@ -1430,7 +1636,7 @@ func (s *liveSession) clipboardLoop() {
 		if !s.permissions.Clipboard || !s.clipboardEnabled.Load() {
 			continue
 		}
-		if err := s.channels.Clipboard.Send(session.EncodeFrame(byte(kind), data)); err != nil {
+		if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
 			continue
 		}
 		s.clipboardMu.Lock()
@@ -1448,7 +1654,7 @@ func (s *liveSession) handleClipboard(data []byte) {
 		return
 	}
 	kind := clipboard.Kind(rawKind)
-	if err := clipboard.Validate(kind, payload); err != nil {
+	if err := clipboard.ValidateWire(kind, payload); err != nil {
 		return
 	}
 	s.clipboardMu.Lock()
@@ -1472,9 +1678,30 @@ func (s *liveSession) startVideo() {
 		s.reportVideoFailure(errors.New("no RTP video track is available"))
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
+	s.videoMu.Lock()
+	if (s.ctx != nil && s.ctx.Err() != nil) || s.videoStopped.Load() || s.videoCancel != nil {
+		s.videoMu.Unlock()
+		return
+	}
+	parent := s.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	s.videoCancel = cancel
+	s.videoMu.Unlock()
 	go s.videoLoop(ctx)
+}
+
+func (s *liveSession) stopVideo() {
+	s.videoStopped.Store(true)
+	s.videoMu.Lock()
+	cancel := s.videoCancel
+	s.videoCancel = nil
+	s.videoMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
@@ -1497,6 +1724,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		return protocol.VideoSettings{}
 	}
 	previous := s.videoSettings.Load()
+	s.videoCodecMu.Lock()
 	prevCodec := s.currentVideoCodec()
 	normalized := protocol.NormalizeVideoSettings(settings, monitor.Bounds.Dx(), monitor.Bounds.Dy(), monitor.RefreshRate)
 	if len(s.videoCodecs) > 0 {
@@ -1515,7 +1743,9 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		}
 		normalized.Codec = active
 	}
-	if previous != nil && *previous == normalized && prevCodec == s.currentVideoCodec() {
+	sameCodec := prevCodec == s.currentVideoCodec()
+	s.videoCodecMu.Unlock()
+	if previous != nil && *previous == normalized && sameCodec {
 		return normalized
 	}
 	s.videoSettings.Store(&normalized)
@@ -1581,10 +1811,11 @@ func videoFrameSizeForCodec(settings protocol.VideoSettings, relay bool, codec p
 }
 
 func (s *liveSession) sendControlError(code protocol.ErrorCode, message string) {
-	if s.channels.Control == nil {
+	control := s.controlChannel()
+	if control == nil {
 		return
 	}
-	_ = session.SendControl(s.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Code: code, Message: message})
+	_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlError, Code: code, Message: message})
 }
 
 func (s *liveSession) reportVideoFailure(err error) {
@@ -1620,20 +1851,28 @@ func (s *liveSession) reportInputError(err error) {
 
 func (s *liveSession) close() {
 	s.cancelClipboardFiles()
-	if s.fileRx != nil {
-		_ = s.fileRx.Close()
+	s.fileMu.Lock()
+	s.fileClosed = true
+	fileRx := s.fileRx
+	s.fileRx = nil
+	s.fileMu.Unlock()
+	if fileRx != nil {
+		_ = fileRx.Close()
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 	s.cancelOnce.Do(func() {
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
+		s.stopVideo()
 		if s.cancel != nil {
 			s.cancel()
 		}
 		if s.peer != nil {
 			_ = s.peer.Close()
 		}
-		s.agent.sessionClosed(s)
+		if s.agent != nil {
+			s.agent.sessionClosed(s)
+		}
 	})
 }
 
@@ -1710,6 +1949,10 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 			}
 			if err := s.agent.injector.Inject(mapped); err != nil {
 				s.reportInputError(err)
+			}
+		}, func() {
+			if resetter, ok := s.agent.injector.(input.Resetter); ok {
+				resetter.Reset()
 			}
 		})
 	})

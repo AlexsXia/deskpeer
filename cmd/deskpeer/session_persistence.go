@@ -42,6 +42,11 @@ func (a *app) clearSession() {
 }
 
 func (a *app) refreshAccessToken(ctx context.Context) error {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	if a.client.AccessValid(time.Now(), sessionAccessMargin) {
+		return nil
+	}
 	_, refresh, _ := a.client.Session()
 	if refresh == "" {
 		saved, err := sessionstore.LoadSession(sessionPath())
@@ -50,7 +55,7 @@ func (a *app) refreshAccessToken(ctx context.Context) error {
 		}
 		refresh = saved.RefreshToken
 	}
-	return a.refreshWithFallback(ctx, refresh)
+	return a.refreshWithFallbackLocked(ctx, refresh)
 }
 
 func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
@@ -66,6 +71,15 @@ func (a *app) refreshStoredToken(ctx context.Context, refresh string) error {
 }
 
 func (a *app) refreshWithFallback(ctx context.Context, refresh string) error {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	if a.client.AccessValid(time.Now(), sessionAccessMargin) {
+		return nil
+	}
+	return a.refreshWithFallbackLocked(ctx, refresh)
+}
+
+func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) error {
 	currentAccess, currentRefresh, _ := a.client.Session()
 	if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil {
 		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, latest, currentAccess); adoptErr != nil {

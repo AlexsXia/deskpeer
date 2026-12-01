@@ -129,3 +129,31 @@ func TestRTPFrameAssemblerKeepsKeyframeAfterGapAtFrameBoundary(t *testing.T) {
 		}
 	})
 }
+
+func TestRTPFrameAssemblerDropsInitialPartialAndDeltaFrames(t *testing.T) {
+	assembler := newRTPFrameAssembler(protocol.VideoCodecVP8)
+	var emitted [][]*rtp.Packet
+	write := func(pkts []*rtp.Packet) error {
+		emitted = append(emitted, append([]*rtp.Packet(nil), pkts...))
+		return nil
+	}
+
+	// Mid-frame continuation fragment followed by a complete P-frame must be dropped
+	// until the first complete keyframe arrives.
+	frag := &rtp.Packet{Header: rtp.Header{SequenceNumber: 1, Marker: true}, Payload: []byte{0x00, 0x01}}
+	pFrame := &rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x10, 0x01}}
+	keyFrame := &rtp.Packet{Header: rtp.Header{SequenceNumber: 3, Marker: true}, Payload: []byte{0x10, 0x00}}
+
+	if !assembler.pushBatch([]*rtp.Packet{frag, pFrame}, false, write) {
+		t.Fatal("pushBatch returned false")
+	}
+	if len(emitted) != 0 {
+		t.Fatalf("expected initial partial/P frames dropped, got %d", len(emitted))
+	}
+	if !assembler.pushBatch([]*rtp.Packet{keyFrame}, false, write) {
+		t.Fatal("pushBatch(keyFrame) returned false")
+	}
+	if len(emitted) != 1 || emitted[0][0].SequenceNumber != 3 {
+		t.Fatalf("expected first keyframe emitted, got %+v", emitted)
+	}
+}

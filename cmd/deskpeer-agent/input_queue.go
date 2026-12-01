@@ -91,10 +91,57 @@ func (q *inputQueue) signal() {
 	}
 }
 
-func (q *inputQueue) run(handle func(input.Event)) {
+func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 	if q == nil || handle == nil {
 		return
 	}
+	type heldKey struct {
+		code uint32
+		key  string
+	}
+	heldKeys := make(map[heldKey]struct{})
+	heldButtons := make(map[string]struct{})
+	releaseAll := func() {
+		for k := range heldKeys {
+			handle(input.Event{Type: "key", Action: "up", Code: k.code, Key: k.key})
+		}
+		clear(heldKeys)
+		for b := range heldButtons {
+			handle(input.Event{Type: "mouse", Action: "up", Button: b, X: 0.5, Y: 0.5})
+		}
+		clear(heldButtons)
+		for _, fn := range onDone {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+	trackAndHandle := func(ev input.Event) {
+		switch ev.Type {
+		case "key":
+			hk := heldKey{code: ev.Code, key: ev.Key}
+			if hk.code != 0 {
+				hk.key = ""
+			}
+			if ev.Action == "down" {
+				heldKeys[hk] = struct{}{}
+			} else if ev.Action == "up" {
+				delete(heldKeys, hk)
+			}
+		case "mouse":
+			btn := ev.Button
+			if btn == "" {
+				btn = "left"
+			}
+			if ev.Action == "down" {
+				heldButtons[btn] = struct{}{}
+			} else if ev.Action == "up" {
+				delete(heldButtons, btn)
+			}
+		}
+		handle(ev)
+	}
+	defer releaseAll()
 	for {
 		for {
 			event, ok := q.pop()
@@ -106,7 +153,7 @@ func (q *inputQueue) run(handle func(input.Event)) {
 				return
 			default:
 			}
-			handle(event)
+			trackAndHandle(event)
 		}
 		select {
 		case <-q.done:

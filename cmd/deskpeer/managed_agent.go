@@ -24,10 +24,14 @@ import (
 )
 
 type managedAgentState struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	wanted bool
-	err    string
+	mu       sync.Mutex
+	opMu     sync.Mutex
+	cmd      *exec.Cmd
+	done     chan struct{}
+	prevDone chan struct{}
+	wanted   bool
+	gen      uint64
+	err      string
 }
 
 func managedAgentIdentityPath() string {
@@ -106,18 +110,20 @@ func managedAgentExecutable() (string, error) {
 			filepath.Join(dir, "..", "Resources", "deskpeer-agent"),
 		)
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(cwd, "resources", platformDir, "DeskPeerAgent.app", "Contents", "MacOS", "deskpeer-agent"),
-			filepath.Join(cwd, "resources", platformDir, "deskpeer-agent.exe"),
-			filepath.Join(cwd, "resources", platformDir, "deskpeer-agent"),
-			filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent.exe"),
-			filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent"),
-			filepath.Join(cwd, "build", platformDir, "deskpeer-agent.exe"),
-			filepath.Join(cwd, "build", platformDir, "deskpeer-agent"),
-			filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent.exe"),
-			filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent"),
-		)
+	if appIsDev() {
+		if cwd, err := os.Getwd(); err == nil {
+			candidates = append(candidates,
+				filepath.Join(cwd, "resources", platformDir, "DeskPeerAgent.app", "Contents", "MacOS", "deskpeer-agent"),
+				filepath.Join(cwd, "resources", platformDir, "deskpeer-agent.exe"),
+				filepath.Join(cwd, "resources", platformDir, "deskpeer-agent"),
+				filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent.exe"),
+				filepath.Join(cwd, "resources", "windows-amd64", "deskpeer-agent"),
+				filepath.Join(cwd, "build", platformDir, "deskpeer-agent.exe"),
+				filepath.Join(cwd, "build", platformDir, "deskpeer-agent"),
+				filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent.exe"),
+				filepath.Join(cwd, "build", "windows-amd64", "deskpeer-agent"),
+			)
+		}
 	}
 	seen := make(map[string]bool, len(candidates))
 	for _, candidate := range candidates {
@@ -134,7 +140,7 @@ func managedAgentExecutable() (string, error) {
 	return "", errors.New("deskpeer-agent is missing from the DeskPeer client package")
 }
 
-func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.Cmd, error) {
+func (a *app) newManagedAgentCommand(executable, baseURL string, shareOnly bool) (*exec.Cmd, error) {
 	launchExecutable := executable
 	if appIsDev() {
 		if runtime.GOOS != "darwin" {
@@ -166,7 +172,7 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 	}
 	cmd := exec.Command(launchExecutable)
 	env := []string{
-		"DESKPEER_URL=" + a.client.BaseURL(),
+		"DESKPEER_URL=" + baseURL,
 		"DESKPEER_PARENT_BUNDLE_ID=" + permission.BundleIdentifier(),
 		"DESKPEER_SESSION_PATH=" + sessionstore.DefaultPath(),
 		"DESKPEER_IDENTITY_PATH=" + managedAgentIdentityPath(),
@@ -179,6 +185,9 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 		"DESKPEER_PERMISSION_STATUS_PATH=" + permission.StatusPath(),
 		"DESKPEER_DEVICE_NAME=" + managedTargetDeviceName(),
 		"DESKPEER_PARENT_PID=" + strconv.Itoa(os.Getpid()),
+	}
+	if appIsDev() {
+		env = append(env, "DESKPEER_DEV_CWD=1")
 	}
 	if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 		env = append(env, "DESKPEER_FFMPEG_PATH="+ffmpeg)
@@ -194,9 +203,11 @@ func (a *app) newManagedAgentCommand(executable string, shareOnly bool) (*exec.C
 }
 
 func (a *app) startManagedAgent() {
-	if a.guestMode {
+	if a.guestMode || a.quitting.Load() {
 		return
 	}
+	shareOnly := a.user.ID == ""
+	baseURL := a.client.BaseURL()
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {
 		a.managed.mu.Unlock()
@@ -204,12 +215,42 @@ func (a *app) startManagedAgent() {
 	}
 	a.managed.wanted = true
 	a.managed.err = ""
+	a.managed.gen++
+	gen := a.managed.gen
 	a.managed.mu.Unlock()
+
+	go a.runManagedAgentStart(gen, baseURL, shareOnly)
+}
+
+func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool) {
+	a.managed.opMu.Lock()
+	defer a.managed.opMu.Unlock()
+
+	a.managed.mu.Lock()
+	prevDone := a.managed.prevDone
+	a.managed.prevDone = nil
+	if !a.managed.wanted || a.managed.gen != gen || a.managed.cmd != nil || a.quitting.Load() {
+		a.managed.mu.Unlock()
+		return
+	}
+	a.managed.mu.Unlock()
+
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-time.After(2 * time.Second):
+		}
+		_ = hostsession.ClearState(hostsession.StatePath())
+		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
+		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
+	}
 
 	fail := func(err error) {
 		a.managed.mu.Lock()
-		a.managed.wanted = false
-		a.managed.err = err.Error()
+		if a.managed.gen == gen {
+			a.managed.wanted = false
+			a.managed.err = err.Error()
+		}
 		a.managed.mu.Unlock()
 		log.Printf("start managed agent: %v", err)
 	}
@@ -230,54 +271,59 @@ func (a *app) startManagedAgent() {
 			return
 		}
 	}
-	shareOnly := a.user.ID == ""
-	cmd, err := a.newManagedAgentCommand(executable, shareOnly)
+	cmd, err := a.newManagedAgentCommand(executable, baseURL, shareOnly)
 	if err != nil {
 		fail(err)
 		return
 	}
 
 	a.managed.mu.Lock()
-	if !a.managed.wanted || a.managed.cmd != nil {
+	if !a.managed.wanted || a.managed.gen != gen || a.managed.cmd != nil || a.quitting.Load() {
 		a.managed.mu.Unlock()
 		cleanupStagedAgentCommand(cmd)
 		return
 	}
-	a.managed.cmd = cmd
-	a.managed.mu.Unlock()
-
 	if err := cmd.Start(); err != nil {
-		cleanupStagedAgentCommand(cmd)
-		a.managed.mu.Lock()
-		if a.managed.cmd == cmd {
-			a.managed.cmd = nil
+		if a.managed.gen == gen {
+			a.managed.wanted = false
+			a.managed.err = err.Error()
 		}
-		a.managed.wanted = false
-		a.managed.err = err.Error()
 		a.managed.mu.Unlock()
+		cleanupStagedAgentCommand(cmd)
 		log.Printf("start managed agent process: %v", err)
 		return
 	}
+	done := make(chan struct{})
+	a.managed.cmd = cmd
+	a.managed.done = done
+	a.managed.mu.Unlock()
+
 	log.Printf("managed agent started: %s", cmd.Path)
-	go a.waitManagedAgent(cmd)
+	go a.waitManagedAgent(cmd, done)
 	if !shareOnly {
 		go a.watchManagedAgentIdentity()
 	}
 }
-func (a *app) waitManagedAgent(cmd *exec.Cmd) {
+
+func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 	err := cmd.Wait()
+	close(done)
 	cleanupStagedAgentCommand(cmd)
 	a.managed.mu.Lock()
 	current := a.managed.cmd == cmd
 	if current {
 		a.managed.cmd = nil
+		a.managed.done = nil
+	}
+	if a.managed.prevDone == done {
+		a.managed.prevDone = nil
 	}
 	wanted := a.managed.wanted
 	a.managed.mu.Unlock()
 	if err != nil {
 		log.Printf("managed agent exited: %v", err)
 	}
-	if current && !a.quitting {
+	if current && !a.quitting.Load() {
 		_ = hostsession.ClearState(hostsession.StatePath())
 		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
 		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
@@ -285,7 +331,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd) {
 			a.clearHostSessionUI()
 		})
 	}
-	if !wanted || a.quitting {
+	if !wanted || a.quitting.Load() {
 		return
 	}
 	time.Sleep(2 * time.Second)
@@ -300,13 +346,38 @@ func (a *app) stopManagedAgent() {
 	_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 	a.managed.mu.Lock()
 	a.managed.wanted = false
+	a.managed.gen++
 	cmd := a.managed.cmd
+	done := a.managed.done
 	a.managed.cmd = nil
+	a.managed.done = nil
+	if done != nil {
+		a.managed.prevDone = done
+	}
 	a.managed.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			log.Printf("stop managed agent: %v", err)
 		}
+	}
+}
+
+func (a *app) stopManagedAgentAndWait() {
+	a.stopManagedAgent()
+	a.managed.opMu.Lock()
+	defer a.managed.opMu.Unlock()
+	a.managed.mu.Lock()
+	done := a.managed.prevDone
+	a.managed.prevDone = nil
+	a.managed.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+		_ = hostsession.ClearState(hostsession.StatePath())
+		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
+		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 	}
 }
 

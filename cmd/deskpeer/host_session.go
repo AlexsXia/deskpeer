@@ -162,7 +162,7 @@ func (a *app) chooseHostFileToSend() {
 		if len(paths) == 0 {
 			return
 		}
-		if err := hostsession.RequestSendFile(hostsession.CommandPath(), sessionID, paths[0]); err != nil {
+		if err := hostsession.EnqueueSendFile(hostsession.CommandQueueDir(hostsession.CommandPath()), sessionID, paths[0]); err != nil {
 			a.update(func() {
 				a.err = tr("Could not send the file.")
 			})
@@ -179,7 +179,8 @@ func (a *app) disconnectHostSession() {
 	if !a.hostSessionActive || a.hostSessionDisconnecting || a.hostSession.SessionID == "" {
 		return
 	}
-	if err := hostsession.RequestDisconnect(hostsession.CommandPath(), a.hostSession.SessionID); err != nil {
+	sessionID := a.hostSession.SessionID
+	if err := hostsession.EnqueueDisconnect(hostsession.CommandQueueDir(hostsession.CommandPath()), sessionID); err != nil {
 		log.Printf("request local session disconnect: %v", err)
 		a.err = tr("Could not disconnect the remote controller.")
 		a.update(func() {})
@@ -189,6 +190,14 @@ func (a *app) disconnectHostSession() {
 	a.err = ""
 	a.status = tr("Disconnecting remote session…")
 	a.refreshHostSessionSurfaces()
+	time.AfterFunc(5*time.Second, func() {
+		a.update(func() {
+			if a.hostSessionActive && a.hostSessionDisconnecting && a.hostSession.SessionID == sessionID {
+				a.hostSessionDisconnecting = false
+				a.refreshHostSessionSurfaces()
+			}
+		})
+	})
 }
 
 func (a *app) refreshHostSessionSurfaces() {

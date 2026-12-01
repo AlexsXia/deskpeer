@@ -53,7 +53,7 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 	cs.mu.Lock()
 	codec := cs.activeVideoCodec
 	track := cs.videoTracks[codec]
-	if cs.closed || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || codec == protocol.VideoCodecAuto || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
 		cs.mu.Unlock()
 		return
 	}
@@ -207,6 +207,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 
 	reorderer := newRTPReorderer()
 	assembler := newRTPFrameAssembler(codec)
+	cs.requestVideoKeyframe(track)
 	var lastGapLog time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -305,7 +306,11 @@ type rtpFrameAssembler struct {
 }
 
 func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
-	return &rtpFrameAssembler{codec: codec}
+	return &rtpFrameAssembler{
+		codec:             codec,
+		dropUntilMarker:   true,
+		dropUntilKeyframe: true,
+	}
 }
 
 func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame func([]*rtp.Packet) error) bool {
@@ -404,7 +409,7 @@ func (cs *controllerSession) requestVideoKeyframe(track *webrtc.TrackRemote) {
 	}
 	cs.mu.Lock()
 	receiver := cs.videoReceiver
-	closed := cs.closed
+	closed := cs.closed.Load()
 	cs.mu.Unlock()
 	if closed || receiver == nil {
 		return
@@ -579,12 +584,13 @@ func (cs *controllerSession) videoDisplayLoop() {
 			if frame == nil {
 				continue
 			}
-			if cs.app.sessionWin == nil {
+			sessionWin := cs.app.sessionWin.Load()
+			if sessionWin == nil {
 				cs.recycleVideoBuffer(frame)
 				continue
 			}
 			done := make(chan struct{})
-			cs.app.sessionWin.Update(func() {
+			sessionWin.Update(func() {
 				if cs.bitmap != nil {
 					cs.bitmap.UpdateYUV(frame.image)
 				}
@@ -639,7 +645,7 @@ func (cs *controllerSession) restartVideoDecoderForSize(codec protocol.VideoCode
 	cs.videoRestartMu.Lock()
 	defer cs.videoRestartMu.Unlock()
 	cs.mu.Lock()
-	if cs.closed || cs.videoFallbackPending.Load() || cs.activeVideoCodec != codec || cs.videoSettings.Width != width || cs.videoSettings.Height != height {
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.activeVideoCodec != codec || cs.videoSettings.Width != width || cs.videoSettings.Height != height {
 		cs.mu.Unlock()
 		return
 	}
@@ -654,7 +660,7 @@ func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail
 		return
 	}
 	cs.mu.Lock()
-	active := !cs.closed && cs.activeVideoCodec != protocol.VideoCodecAuto && cs.videoDecoderGeneration == generation
+	active := !cs.closed.Load() && cs.activeVideoCodec != protocol.VideoCodecAuto && cs.videoDecoderGeneration == generation
 	codec := cs.activeVideoCodec
 	cs.mu.Unlock()
 	if active {
@@ -664,7 +670,7 @@ func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail
 
 func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail string) bool {
 	cs.mu.Lock()
-	if cs.closed || cs.videoDecoderGeneration != generation || cs.activeVideoCodec == protocol.VideoCodecAuto {
+	if cs.closed.Load() || cs.videoDecoderGeneration != generation || cs.activeVideoCodec == protocol.VideoCodecAuto {
 		cs.mu.Unlock()
 		return false
 	}
@@ -685,6 +691,7 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 			target := protocol.NextVideoFallback(codec, cs.availableVideoCodecs())
 			if target == protocol.VideoCodecAuto {
 				cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; video stopped"), strings.ToUpper(string(codec))))
+				go cs.sendVideoStop(detail, codec)
 				return true
 			}
 			cs.setVideoStatus(fmt.Sprintf(tr("%s decoder failed; switching to %s"), strings.ToUpper(string(codec)), strings.ToUpper(string(target))))
@@ -697,13 +704,35 @@ func (cs *controllerSession) handleVideoDecoderFailure(generation uint64, detail
 }
 
 func (cs *controllerSession) availableVideoCodecs() []protocol.VideoCodec {
-	out := make([]protocol.VideoCodec, 0, len(cs.videoCodecChoices))
-	for _, codec := range cs.videoCodecChoices {
+	cs.mu.Lock()
+	choices := cs.videoCodecChoices
+	cs.mu.Unlock()
+	out := make([]protocol.VideoCodec, 0, len(choices))
+	for _, codec := range choices {
 		if codec != protocol.VideoCodecAuto {
 			out = append(out, codec)
 		}
 	}
 	return out
+}
+
+func (cs *controllerSession) sendVideoStop(detail string, codec protocol.VideoCodec) {
+	detail = strings.TrimSpace(detail)
+	if len(detail) > 1024 {
+		detail = detail[:1024]
+	}
+	cs.mu.Lock()
+	closed := cs.closed.Load()
+	control := cs.channels.Control
+	cs.mu.Unlock()
+	if closed || control == nil {
+		return
+	}
+	_ = session.SendControl(control, protocol.ControlMessage{
+		Type:    protocol.ControlVideoStop,
+		Codec:   codec,
+		Message: detail,
+	})
 }
 
 func (cs *controllerSession) requestAgentVideoFallback(detail string, fromCodec, targetCodec protocol.VideoCodec) {
@@ -713,7 +742,7 @@ func (cs *controllerSession) requestAgentVideoFallback(detail string, fromCodec,
 	}
 	for {
 		cs.mu.Lock()
-		if cs.closed || cs.activeVideoCodec != fromCodec || !cs.videoFallbackPending.Load() {
+		if cs.closed.Load() || cs.activeVideoCodec != fromCodec || !cs.videoFallbackPending.Load() {
 			cs.mu.Unlock()
 			return
 		}
