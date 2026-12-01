@@ -13,7 +13,6 @@ import (
 
 const (
 	wtsCurrentServerHandle = 0
-	wtsCurrentSession      = 0xFFFFFFFF
 	mbYesNo                = 0x00000004
 	mbIconQuestion         = 0x00000020
 	mbTopMost              = 0x00040000
@@ -33,15 +32,15 @@ func (windowsPrompter) Ask(ctx context.Context, request Request) (Decision, erro
 	if err := ctx.Err(); err != nil {
 		return Decision{}, err
 	}
-	sessionID := uint32(wtsCurrentSession)
 	var processSession uint32
-	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &processSession); err == nil && processSession == 0 {
-		console := windows.WTSGetActiveConsoleSessionId()
-		if console == 0 || console == 0xFFFFFFFF {
-			return Decision{}, ErrDialogUnavailable
-		}
-		sessionID = console
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &processSession); err != nil || processSession != 0 {
+		return Decision{}, ErrDialogUnavailable
 	}
+	console := windows.WTSGetActiveConsoleSessionId()
+	if console == 0 || console == 0xFFFFFFFF {
+		return Decision{}, ErrDialogUnavailable
+	}
+	sessionID := console
 
 	title := dialogTexts().Caption
 	body := promptText(request)
