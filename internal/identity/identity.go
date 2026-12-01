@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -123,6 +124,33 @@ func (i *Identity) PublicBundle() (string, error) {
 		return "", err
 	}
 	return string(data), nil
+}
+
+func ParsePublicBundle(encoded string) (PublicBundle, error) {
+	encoded = strings.TrimSpace(encoded)
+	if encoded == "" {
+		return PublicBundle{}, errors.New("public key bundle is empty")
+	}
+	var bundle PublicBundle
+	if err := json.Unmarshal([]byte(encoded), &bundle); err != nil {
+		return PublicBundle{}, fmt.Errorf("decode public key bundle: %w", err)
+	}
+	return bundle, nil
+}
+
+func (b PublicBundle) Ed25519PublicKey() (ed25519.PublicKey, error) {
+	encoded := strings.TrimSpace(b.Ed25519)
+	if encoded == "" {
+		return nil, errors.New("ed25519 public key is missing")
+	}
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "="))
+	if err != nil {
+		return nil, fmt.Errorf("decode ed25519 public key: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("invalid ed25519 public key length: %d", len(raw))
+	}
+	return ed25519.PublicKey(raw), nil
 }
 
 func (i *Identity) SigningKey() (ed25519.PrivateKey, error) {
