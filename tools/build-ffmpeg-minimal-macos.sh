@@ -109,12 +109,12 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-libvpx \
     --enable-avfoundation \
     --enable-indev=avfoundation \
-    --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe \
-    --enable-decoder=vp8,vp9,av1,bmp \
-    --enable-demuxer=ivf,obu \
-    --enable-muxer=ivf,yuv4mpegpipe \
+    --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \
+    --enable-decoder=vp8,vp9,av1,bmp,pcm_s16le \
+    --enable-demuxer=ivf,obu,s16le \
+    --enable-muxer=ivf,yuv4mpegpipe,s16le \
     --enable-parser=vp8,vp9,av1 \
-    --enable-filter=scale,format,buffer,buffersink \
+    --enable-filter=scale,format,buffer,buffersink,aresample \
     --enable-protocol=pipe,file \
     --disable-iconv \
     --disable-zlib \

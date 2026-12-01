@@ -14,6 +14,7 @@ import (
 const (
 	waveMapper = 0xFFFFFFFF
 	whdrDone   = 0x00000001
+	gptrAlloc  = 0x0040
 )
 
 type waveFormatEx struct {
@@ -38,8 +39,8 @@ type waveHdr struct {
 }
 
 type waveBuffer struct {
-	data []byte
-	hdr  waveHdr
+	mem uintptr
+	hdr *waveHdr
 }
 
 type pcmPlayer struct {
@@ -58,6 +59,9 @@ type pcmPlayer struct {
 }
 
 var (
+	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
+	procGlobalFree       = kernel32.NewProc("GlobalFree")
 	winmm                = syscall.NewLazyDLL("winmm.dll")
 	procWaveOutOpen      = winmm.NewProc("waveOutOpen")
 	procWaveOutClose     = winmm.NewProc("waveOutClose")
@@ -66,6 +70,18 @@ var (
 	procWaveOutWrite     = winmm.NewProc("waveOutWrite")
 	procWaveOutReset     = winmm.NewProc("waveOutReset")
 )
+
+func unmanagedPointer(addr uintptr) unsafe.Pointer {
+	return *(*unsafe.Pointer)(unsafe.Pointer(&addr))
+}
+
+func freeWaveBuffer(buffer *waveBuffer) {
+	if buffer != nil && buffer.mem != 0 {
+		_, _, _ = procGlobalFree.Call(buffer.mem)
+		buffer.mem = 0
+		buffer.hdr = nil
+	}
+}
 
 func newPlatformPlayer() Player {
 	p := &pcmPlayer{
@@ -195,19 +211,32 @@ func (p *pcmPlayer) enqueueLocked(pcm PCM) {
 }
 
 func (p *pcmPlayer) pendingLocked(pcm PCM) {
-	if len(p.outstanding) >= 4 {
+	if len(p.outstanding) >= 4 || len(pcm.Data) == 0 {
 		return
 	}
-	data := append([]byte(nil), pcm.Data...)
-	buffer := &waveBuffer{data: data}
-	buffer.hdr.Data = &buffer.data[0]
-	buffer.hdr.BufferLength = uint32(len(buffer.data))
-	if result, _, _ := procWaveOutPrepare.Call(p.handle, uintptr(unsafe.Pointer(&buffer.hdr)), unsafe.Sizeof(buffer.hdr)); result != 0 {
+	hdrSize := unsafe.Sizeof(waveHdr{})
+	totalSize := hdrSize + uintptr(len(pcm.Data))
+	mem, _, _ := procGlobalAlloc.Call(gptrAlloc, totalSize)
+	if mem == 0 {
+		p.err = errors.New("GlobalAlloc failed")
+		return
+	}
+	base := unmanagedPointer(mem)
+	hdr := (*waveHdr)(base)
+	dataPtr := unsafe.Add(base, hdrSize)
+	copy(unsafe.Slice((*byte)(dataPtr), len(pcm.Data)), pcm.Data)
+	hdr.Data = (*byte)(dataPtr)
+	hdr.BufferLength = uint32(len(pcm.Data))
+	buffer := &waveBuffer{mem: mem, hdr: hdr}
+	hdrPtr := uintptr(base)
+	if result, _, _ := procWaveOutPrepare.Call(p.handle, hdrPtr, hdrSize); result != 0 {
+		freeWaveBuffer(buffer)
 		p.err = errors.New("waveOutPrepareHeader failed")
 		return
 	}
-	if result, _, _ := procWaveOutWrite.Call(p.handle, uintptr(unsafe.Pointer(&buffer.hdr)), unsafe.Sizeof(buffer.hdr)); result != 0 {
-		_, _, _ = procWaveOutUnprepare.Call(p.handle, uintptr(unsafe.Pointer(&buffer.hdr)), unsafe.Sizeof(buffer.hdr))
+	if result, _, _ := procWaveOutWrite.Call(p.handle, hdrPtr, hdrSize); result != 0 {
+		_, _, _ = procWaveOutUnprepare.Call(p.handle, hdrPtr, hdrSize)
+		freeWaveBuffer(buffer)
 		p.err = errors.New("waveOutWrite failed")
 		return
 	}
@@ -235,8 +264,9 @@ func (p *pcmPlayer) reap() {
 	}
 	kept := p.outstanding[:0]
 	for _, buffer := range p.outstanding {
-		if buffer.hdr.Flags&whdrDone != 0 {
-			_, _, _ = procWaveOutUnprepare.Call(p.handle, uintptr(unsafe.Pointer(&buffer.hdr)), unsafe.Sizeof(buffer.hdr))
+		if buffer.hdr != nil && buffer.hdr.Flags&whdrDone != 0 {
+			_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
+			freeWaveBuffer(buffer)
 			continue
 		}
 		kept = append(kept, buffer)
@@ -250,10 +280,17 @@ func (p *pcmPlayer) shutdown() {
 	if p.handle != 0 {
 		_, _, _ = procWaveOutReset.Call(p.handle)
 		for _, buffer := range p.outstanding {
-			_, _, _ = procWaveOutUnprepare.Call(p.handle, uintptr(unsafe.Pointer(&buffer.hdr)), unsafe.Sizeof(buffer.hdr))
+			if buffer.hdr != nil {
+				_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
+			}
+			freeWaveBuffer(buffer)
 		}
 		_, _, _ = procWaveOutClose.Call(p.handle)
 		p.handle = 0
+	} else {
+		for _, buffer := range p.outstanding {
+			freeWaveBuffer(buffer)
+		}
 	}
 	p.outstanding = nil
 }

@@ -246,6 +246,9 @@ func (a *app) devicesWorkspace(c *ui.Context, p palette) {
 		if a.deviceSortByName {
 			return strings.ToLower(remote[i].Name) < strings.ToLower(remote[j].Name)
 		}
+		if remote[i].Online != remote[j].Online {
+			return remote[i].Online
+		}
 		return remote[i].LastSeenAt > remote[j].LastSeenAt
 	})
 
@@ -457,7 +460,7 @@ func remoteDeviceRow(c *ui.Context, a *app, p palette, device client.Device) {
 			ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 		})
 		ui.Text(c, "P2P · E2EE").Width(68).Shrink(0).FontSize(10).TextColor(p.TextMuted).SingleLine()
-		registeredDeviceStatus(c, p)
+		deviceOnlineStatus(c, p, device.Online)
 		ui.Icon(c, chevronRightSVG).Size(14, 14).TextColor(p.TextMuted)
 	})
 	if row.Clicked() {
@@ -466,10 +469,18 @@ func remoteDeviceRow(c *ui.Context, a *app, p palette, device client.Device) {
 	}
 }
 
-func registeredDeviceStatus(c *ui.Context, p palette) {
+func deviceOnlineStatus(c *ui.Context, p palette, online bool) {
+	dotColor := p.TextMuted
+	label := "Offline"
+	textColor := p.TextMuted
+	if online {
+		dotColor = p.Success
+		label = "Online"
+		textColor = p.Text
+	}
 	ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
-		tText(c, "Registered").FontSize(10).TextColor(p.TextMuted).SingleLine()
+		ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor)
+		tText(c, label).FontSize(10).TextColor(textColor).SingleLine()
 	})
 }
 
@@ -503,7 +514,7 @@ func (a *app) deviceInspector(c *ui.Context, p palette) {
 					ui.Text(c, device.Name).FontSize(12.5).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(device.Name)
 					ui.Text(c, devicePlatformLabel(device.Platform)).FontSize(10).TextColor(p.TextMuted).SingleLine()
 				})
-				registeredDeviceStatus(c, p)
+				deviceOnlineStatus(c, p, device.Online)
 			})
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
@@ -527,12 +538,17 @@ func (a *app) deviceInspector(c *ui.Context, p palette) {
 			})
 
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+			if !device.Online {
+				ui.Row(c).WidthPercent(100).Padding(8, 13, 0, 13).Children(func() {
+					tText(c, "Device is offline").FontSize(10.5).TextColor(p.TextMuted)
+				})
+			}
 			ui.Row(c).WidthPercent(100).Padding(11, 13, 11, 13).Gap(7).AlignItems(ui.Center).Children(func() {
 				label := "Connect now"
 				if a.unattendedConnect {
 					label = "Connect unattended"
 				}
-				primaryButton(c, p, label, playSVG, a.busy || a.session != nil, func() {
+				primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
 					a.selected = device.ID
 					a.startSession()
 				}).Grow(1).Height(33)
@@ -628,14 +644,17 @@ func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
 		ui.Icon(c, moreSVG).Size(15, 15).TextColor(p.TextMuted)
 	})
 	btn.PopoverMenuButton(func(m *ui.Menu) {
-		if m.Item("Copy Device ID").Chosen() {
+		if m.Item(tr("Copy Device ID")).Chosen() {
 			a.copyDeviceID(device.ID)
 		}
-		if m.Item("Refresh").Chosen() {
+		if m.Item(tr("Refresh")).Chosen() {
 			a.refreshDevices()
 		}
-		if m.Item("Settings").Chosen() {
+		if m.Item(tr("Settings")).Chosen() {
 			a.selectNav(navSettings)
+		}
+		if m.Item(tr("Remove device")).Chosen() {
+			a.deleteDevice(device.ID)
 		}
 	})
 }

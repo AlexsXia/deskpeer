@@ -529,6 +529,16 @@ var zhHansMessages = map[string]string{
 	"Disconnect remote session": "断开远程控制",
 	"Local cursor":              "本地光标",
 	"Show the local pointer over the remote screen when the remote cursor is hidden.": "当远端隐藏系统光标时，在远程画面上显示本地鼠标指针。",
+	"Online":                                          "在线",
+	"Offline":                                         "离线",
+	"Device is offline":                               "设备当前离线",
+	"Remove device":                                   "移除设备",
+	"Removing device…":                                "正在移除设备…",
+	"Device removed":                                  "已移除设备",
+	"Cmd↔Ctrl":                                        "Cmd↔Ctrl",
+	"Timed out waiting for the remote host to respond.": "等待远端主机响应超时。",
+	"Signaling connection lost before media connected.": "媒体尚未连接时信令连接已断开。",
+	"Session timed out":                               "会话请求超时",
 }
 
 var (

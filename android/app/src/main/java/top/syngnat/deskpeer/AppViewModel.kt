@@ -426,7 +426,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(10_000)
                 val state = _uiState.value
-                if (!state.loggedIn || state.guestMode || state.busy) continue
+                if (!state.loggedIn || state.guestMode || state.busy || sessionEngine != null) continue
                 runCatching { loadTargetDevices() }.onSuccess { devices ->
                     updateUi { it.copy(devices = devices) }
                 }
@@ -439,8 +439,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val existing = api.currentControllerId()
             if (existing != null) {
                 try {
-                    api.getDevice(existing)
-                    return@withContext
+                    val device = api.getDevice(existing)
+                    if (device.publicKey == identity.publicBundle()) {
+                        return@withContext
+                    }
                 } catch (error: ApiException) {
                     if (error.status != 404 && error.status != 403) throw error
                 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 	"syngnat.top/deskpeer/internal/agentcfg"
@@ -191,12 +192,64 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	return false, 0
 }
 
-func newServiceLogger() *slog.Logger {
-	dir := filepath.Join(os.Getenv("ProgramData"), "DeskPeer")
-	if err := os.MkdirAll(dir, 0o755); err == nil {
-		if file, err := os.OpenFile(filepath.Join(dir, "service.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-			return slog.New(slog.NewTextHandler(file, nil))
-		}
+func applyServiceDACL(path string) error {
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return err
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, nil))
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
+}
+
+func isReparsePoint(path string) bool {
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return true
+	}
+	attrs, err := windows.GetFileAttributes(ptr)
+	if err != nil {
+		return false
+	}
+	return attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+func newServiceLogger() *slog.Logger {
+	fallback := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	programData := strings.TrimSpace(os.Getenv("ProgramData"))
+	if programData == "" {
+		return fallback
+	}
+	dir := filepath.Join(programData, "DeskPeer")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fallback
+	}
+	if isReparsePoint(dir) {
+		return fallback
+	}
+	_ = applyServiceDACL(dir)
+	logPath := filepath.Join(dir, "service.log")
+	if info, err := os.Lstat(logPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(logPath) {
+			return fallback
+		}
+	} else if !os.IsNotExist(err) {
+		return fallback
+	}
+	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fallback
+	}
+	_ = applyServiceDACL(logPath)
+	return slog.New(slog.NewTextHandler(file, nil))
 }

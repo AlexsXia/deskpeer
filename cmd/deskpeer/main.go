@@ -102,6 +102,9 @@ type app struct {
 	hostApprovalPermissions  protocol.Permissions
 
 	win                    *mygo.Window
+	startMu                sync.Mutex
+	startSeq               uint64
+	startCancel            context.CancelFunc
 	session                *controllerSession
 	sessionWin             atomic.Pointer[mygo.Window]
 	devicePreviews         map[string]devicePreviewState
@@ -195,8 +198,9 @@ func main() {
 		go app.watchGuestShare()
 		go app.watchHostSession()
 		go app.watchHostApproval()
-		app.startManagedAgent()
-		app.restoreSession()
+		if !app.restoreSession() {
+			app.startManagedAgent()
+		}
 		app.loadMacPermissionReport()
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -386,6 +390,58 @@ func (a *app) refreshDevices() {
 				a.selected = a.preferredDeviceID(visible)
 			}
 			a.err = ""
+		})
+	}()
+}
+
+func (a *app) deleteDevice(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" || a.busy || a.user.ID == "" {
+		return
+	}
+	email := a.user.Email
+	a.busy = true
+	a.status = tr("Removing device…")
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := a.client.DeleteDevice(ctx, id)
+		if err != nil && sessionInvalid(err) {
+			if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+				err = a.client.DeleteDevice(ctx, id)
+			}
+		}
+		var devices []client.Device
+		if err == nil {
+			devices, _ = a.client.ListDevices(ctx)
+		}
+		controllerID := a.currentIdentityDeviceID()
+		localState := loadLocalAgentState(email)
+		visible := visibleDevicesFor(devices, controllerID, localState.DeviceID)
+		a.update(func() {
+			a.busy = false
+			if err != nil {
+				a.err = readableError(err)
+				return
+			}
+			a.localAgent = localState
+			if devices != nil {
+				a.devices = devices
+			} else {
+				filtered := a.devices[:0]
+				for _, d := range a.devices {
+					if d.ID != id {
+						filtered = append(filtered, d)
+					}
+				}
+				a.devices = filtered
+				visible = a.visibleDevices()
+			}
+			if !deviceIDIn(visible, a.selected) {
+				a.selected = a.preferredDeviceID(visible)
+			}
+			a.err = ""
+			a.status = tr("Device removed")
 		})
 	}()
 }

@@ -334,10 +334,13 @@ class UpdateManager(context: Context) {
             throw UpdateException(UpdateError.CHECKSUM, "APK checksum mismatch")
         }
         val pm = appContext.packageManager
+        @Suppress("DEPRECATION")
         val archive = if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+            )
         } else {
-            @Suppress("DEPRECATION")
             pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
         }
         if (archive?.packageName != BuildConfig.APPLICATION_ID) {
@@ -355,26 +358,31 @@ class UpdateManager(context: Context) {
     }
 
     private fun currentSignatures(pm: PackageManager): Set<String> {
+        @Suppress("DEPRECATION")
         val info = if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageInfo(
+                appContext.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
+            )
         } else {
-            @Suppress("DEPRECATION")
             pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
         }
+        @Suppress("DEPRECATION")
         val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners.orEmpty()
+            val modern = info.signingInfo?.apkContentsSigners.orEmpty()
+            if (modern.isNotEmpty()) modern else info.signatures.orEmpty()
         } else {
-            @Suppress("DEPRECATION")
             info.signatures.orEmpty()
         }
         return signatures.map { sha256(it.toByteArray()) }.toSet()
     }
 
     private fun archiveSignatures(info: android.content.pm.PackageInfo): Set<String> {
+        @Suppress("DEPRECATION")
         val signatures = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners.orEmpty()
+            val modern = info.signingInfo?.apkContentsSigners.orEmpty()
+            if (modern.isNotEmpty()) modern else info.signatures.orEmpty()
         } else {
-            @Suppress("DEPRECATION")
             info.signatures.orEmpty()
         }
         return signatures.map { sha256(it.toByteArray()) }.toSet()

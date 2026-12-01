@@ -31,9 +31,27 @@ func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
 		return nil, fmt.Errorf("query user token for session %d: %w", sessionID, err)
 	}
 	defer userToken.Close()
+	sourceToken := userToken
+	var linked windows.Token
+	var returned uint32
+	if err := windows.GetTokenInformation(
+		userToken,
+		windows.TokenLinkedToken,
+		(*byte)(unsafe.Pointer(&linked)),
+		uint32(unsafe.Sizeof(linked)),
+		&returned,
+	); err == nil && linked != 0 {
+		defer linked.Close()
+		sourceToken = linked
+	}
 	var primary windows.Token
-	if err := windows.DuplicateTokenEx(userToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); err != nil {
-		return nil, fmt.Errorf("duplicate user token: %w", err)
+	if err := windows.DuplicateTokenEx(sourceToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); err != nil {
+		if sourceToken != userToken {
+			err = windows.DuplicateTokenEx(userToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("duplicate user token: %w", err)
+		}
 	}
 	defer primary.Close()
 	command, err := buildAgentCommand(l.config)

@@ -44,9 +44,22 @@ class SessionForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val target = intent?.getStringExtra(EXTRA_TARGET).orEmpty()
-        promoteForeground(target)
-        startPending = false
-        if (stopPending || intent?.action == ACTION_DISCONNECT) {
+        val promoted = runCatching { promoteForeground(target) }.isSuccess
+        if (!promoted) {
+            synchronized(stateLock) {
+                startPending = false
+                stopPending = false
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val shouldStop = synchronized(stateLock) {
+            startPending = false
+            val stop = stopPending || intent?.action == ACTION_DISCONNECT
+            if (stop) stopPending = false
+            stop
+        }
+        if (shouldStop) {
             if (intent?.action == ACTION_DISCONNECT) {
                 SessionServiceBus.requestDisconnect()
             }
@@ -58,7 +71,10 @@ class SessionForegroundService : Service() {
     }
 
     override fun onDestroy() {
-        startPending = false
+        synchronized(stateLock) {
+            startPending = false
+            stopPending = false
+        }
         super.onDestroy()
     }
 
@@ -137,10 +153,8 @@ class SessionForegroundService : Service() {
         internal const val ACTION_DISCONNECT = "top.syngnat.deskpeer.DISCONNECT_SESSION"
         private const val EXTRA_TARGET = "target_name"
 
-        @Volatile
+        private val stateLock = Any()
         private var startPending = false
-
-        @Volatile
         private var stopPending = false
 
         fun start(context: Context, targetName: String) {
@@ -148,19 +162,26 @@ class SessionForegroundService : Service() {
             val intent = Intent(appContext, SessionForegroundService::class.java).apply {
                 putExtra(EXTRA_TARGET, targetName)
             }
-            stopPending = false
-            startPending = true
+            synchronized(stateLock) {
+                stopPending = false
+                startPending = true
+            }
             runCatching {
                 ContextCompat.startForegroundService(appContext, intent)
             }.onFailure {
-                startPending = false
+                synchronized(stateLock) {
+                    startPending = false
+                }
             }
         }
 
         fun stop(context: Context) {
             val appContext = context.applicationContext
-            stopPending = true
-            if (!startPending) {
+            val shouldStopImmediately = synchronized(stateLock) {
+                stopPending = true
+                !startPending
+            }
+            if (shouldStopImmediately) {
                 runCatching {
                     appContext.stopService(Intent(appContext, SessionForegroundService::class.java))
                 }

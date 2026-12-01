@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -42,6 +43,7 @@ type controllerSession struct {
 	id              string
 	localID         string
 	targetID        string
+	targetPlatform  string
 	targetPublicKey string
 	guestMode       bool
 	peer            *session.Peer
@@ -70,14 +72,21 @@ type controllerSession struct {
 	activeVideoCodec       protocol.VideoCodec
 	videoTracks            map[protocol.VideoCodec]*webrtc.TrackRemote
 	videoReceivers         map[protocol.VideoCodec]*webrtc.RTPReceiver
+	rtcpReceivers          map[*webrtc.RTPReceiver]bool
 	inputReady             bool
+	pointerReady           bool
 	remoteVideoTrack       *webrtc.TrackRemote
 	videoReceiver          *webrtc.RTPReceiver
 	lastPLI                atomic.Int64
 	videoTransport         string
 	videoRelay             bool
+	videoRelayActive       atomic.Bool
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
+	videoDecoderCodec      protocol.VideoCodec
+	videoDecoderTransport  string
+	videoDecoderWidth      int
+	videoDecoderHeight     int
 	videoDecoderCancel     context.CancelFunc
 	videoDecoderGeneration uint64
 	videoDecoderFailures   atomic.Int32
@@ -90,6 +99,7 @@ type controllerSession struct {
 	previewOwner           string
 	previewMu              sync.Mutex
 	lastPreviewAt          time.Time
+	previewBusy            atomic.Bool
 	offerSent              bool
 	remoteDescriptionReady bool
 	pendingRemoteICE       []webrtc.ICECandidateInit
@@ -98,12 +108,21 @@ type controllerSession struct {
 	mediaConnected         atomic.Bool
 	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
-	showLocalCursor        bool
+	showLocalCursor  bool
+	swapCmdCtrl      bool
+	requestTimer     *time.Timer
 	negotiationTimer *time.Timer
 	inputMu          sync.Mutex
 	textKeys         map[uint32]bool
 	heldKeys         map[heldKey]bool
 	heldButtons      map[string]bool
+	imeComposing     bool
+	lastComposeEnded time.Time
+	lastPhysicalKey  time.Time
+	lastPointerX     float64
+	lastPointerY     float64
+	scrollRemX       float64
+	scrollRemY       float64
 
 	clipboardOnce       sync.Once
 	clipboardMu         sync.Mutex
@@ -122,6 +141,7 @@ type controllerSession struct {
 	doneOnce            sync.Once
 
 	pointerMu        sync.Mutex
+	pointerSeq       atomic.Uint64
 	pendingPointer   bool
 	pendingPointerX  float64
 	pendingPointerY  float64
@@ -135,6 +155,46 @@ type controllerSession struct {
 	micPlayer     audio.Player
 	permissionsMu sync.RWMutex
 	permissions   protocol.Permissions
+}
+
+func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if a.startCancel != nil {
+		a.startCancel()
+	}
+	a.startSeq++
+	seq := a.startSeq
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	a.startCancel = cancel
+	return seq, ctx, cancel
+}
+
+func (a *app) isCurrentStart(seq uint64) bool {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	return a.startSeq == seq && a.startCancel != nil
+}
+
+func (a *app) finishStartSession(seq uint64) {
+	a.startMu.Lock()
+	if a.startSeq == seq && a.startCancel != nil {
+		a.startCancel()
+		a.startCancel = nil
+	}
+	a.startMu.Unlock()
+}
+
+func (a *app) cancelPendingStart() bool {
+	a.startMu.Lock()
+	cancelled := a.startCancel != nil
+	if a.startCancel != nil {
+		a.startCancel()
+		a.startCancel = nil
+	}
+	a.startSeq++
+	a.startMu.Unlock()
+	return cancelled
 }
 
 func (a *app) startSession() {
@@ -179,11 +239,17 @@ func (a *app) startSession() {
 	guestLocalID := a.guestLocalID
 	sessionClient := a.sessionClient()
 	userID := a.user.ID
+	seq, ctx, cancel := a.beginStartSession(45 * time.Second)
+	failIfCurrent := func(err error) {
+		if a.isCurrentStart(seq) {
+			a.failSession(err)
+		}
+	}
 	go func() {
+		defer cancel()
+		defer a.finishStartSession(seq)
 		started := time.Now()
 		sessionID := protocol.NewID()
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
 
 		localID, err := a.ensureLocalDeviceWith(ctx, guestMode, guestLocalID, userID)
 		if err != nil && !guestMode && sessionInvalid(err) {
@@ -192,7 +258,10 @@ func (a *app) startSession() {
 			}
 		}
 		if err != nil {
-			a.failSession(err)
+			failIfCurrent(err)
+			return
+		}
+		if !a.isCurrentStart(seq) {
 			return
 		}
 		log.Printf("session %s local device ready after %s", sessionID, time.Since(started))
@@ -207,13 +276,20 @@ func (a *app) startSession() {
 			creds = client.RepairFakeTurnDNS(creds)
 		}
 		if err != nil {
-			a.failSession(err)
+			failIfCurrent(err)
+			return
+		}
+		if !a.isCurrentStart(seq) {
 			return
 		}
 		log.Printf("session %s ICE credentials ready after %s (urls=%d force_turn=%t p2p_only=%t ice_urls=%v)", sessionID, time.Since(started), len(creds.URLs), forceRelay, p2pOnly, creds.URLs)
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
-			a.failSession(err)
+			failIfCurrent(err)
+			return
+		}
+		if !a.isCurrentStart(seq) {
+			_ = ws.Close()
 			return
 		}
 		log.Printf("session %s signaling connected after %s", sessionID, time.Since(started))
@@ -222,32 +298,41 @@ func (a *app) startSession() {
 		})
 		if err != nil {
 			_ = ws.Close()
-			a.failSession(err)
+			failIfCurrent(err)
 			return
 		}
 		if err := ws.Send(ctx, hello); err != nil {
 			_ = ws.Close()
-			a.failSession(err)
+			failIfCurrent(err)
+			return
+		}
+		if !a.isCurrentStart(seq) {
+			_ = ws.Close()
 			return
 		}
 
 		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly})
 		if err != nil {
 			_ = ws.Close()
-			a.failSession(err)
+			failIfCurrent(err)
 			return
 		}
 		channels, err := peer.OpenChannels()
 		if err != nil {
 			_ = peer.Close()
 			_ = ws.Close()
-			a.failSession(err)
+			failIfCurrent(err)
+			return
+		}
+		if !a.isCurrentStart(seq) {
+			_ = peer.Close()
+			_ = ws.Close()
 			return
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPublicKey: device.PublicKey, guestMode: guestMode, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(true)
@@ -309,7 +394,7 @@ func (a *app) startSession() {
 		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !guestMode && userID != "")
 		if err != nil {
 			cs.close()
-			a.failSession(err)
+			failIfCurrent(err)
 			return
 		}
 		requestPayload.VideoCodecs = desktopVideoCodecs()
@@ -326,9 +411,23 @@ func (a *app) startSession() {
 		default:
 			cs.status = "Waiting for remote approval…"
 		}
+		if !a.isCurrentStart(seq) {
+			cs.close()
+			return
+		}
+		commitCh := make(chan bool, 1)
 		a.update(func() {
+			if !a.isCurrentStart(seq) || a.session != nil {
+				commitCh <- false
+				return
+			}
 			a.session = cs
+			commitCh <- true
 		})
+		if !<-commitCh {
+			cs.close()
+			return
+		}
 		if err := cs.sendSignal(protocol.TypeSessionRequest, requestPayload); err != nil {
 			a.update(func() {
 				if a.session == cs {
@@ -336,9 +435,14 @@ func (a *app) startSession() {
 				}
 			})
 			cs.close()
-			a.failSession(err)
+			failIfCurrent(err)
 			return
 		}
+		requestTimeout := sessionApprovalTimeout
+		if requestPayload.Mode != protocol.SessionModeAttended {
+			requestTimeout = sessionRequestTimeout
+		}
+		cs.startRequestTimeout(requestTimeout)
 		log.Printf("session %s request sent after %s", sessionID, time.Since(started))
 
 		a.update(func() {
@@ -357,7 +461,7 @@ func (a *app) startSession() {
 				TitleBarHeight:       40,
 				TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
 				BackgroundColor:      "#090B0E",
-				Width:                1280, Height: 800, MinWidth: 720, MinHeight: 480,
+				Width:                1440, Height: 900, MinWidth: 720, MinHeight: 480,
 				Content: ui.View(a.sessionView),
 			})
 			win.SetWindowButtonsTheme(mygo.ThemeDark)
@@ -403,6 +507,18 @@ func (cs *controllerSession) bindChannels() {
 		log.Printf("session %s input channel closed", cs.id)
 		cs.updateSessionUI(func() {})
 	})
+	if cs.channels.Pointer != nil {
+		cs.channels.Pointer.OnOpen(func() {
+			cs.mu.Lock()
+			cs.pointerReady = true
+			cs.mu.Unlock()
+		})
+		cs.channels.Pointer.OnClose(func() {
+			cs.mu.Lock()
+			cs.pointerReady = false
+			cs.mu.Unlock()
+		})
+	}
 	cs.channels.Clipboard.OnOpen(func() {
 		cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
 	})
@@ -840,6 +956,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		oldWidth, oldHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		cs.videoTransport = message.Transport
 		cs.videoRelay = message.Relay
+		cs.videoRelayActive.Store(message.Relay)
 		cs.activeVideoCodec = message.Codec
 		if cs.activeVideoCodec == protocol.VideoCodecAuto {
 			if message.Video != nil {
@@ -857,21 +974,14 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.mu.Unlock()
 		if activeCodec != protocol.VideoCodecAuto {
 			cs.videoFallbackPending.Store(false)
-			if oldTransport != message.Transport || oldCodec != activeCodec {
-				cs.stopVideoDecoder()
-			}
 			if oldTransport != message.Transport || oldCodec != activeCodec || oldWidth != newWidth || oldHeight != newHeight {
 				cs.videoDecoderFailures.Store(0)
 			}
-			if oldTransport == message.Transport && oldCodec == activeCodec && oldWidth > 0 && oldHeight > 0 && (oldWidth != newWidth || oldHeight != newHeight) {
-				go cs.restartVideoDecoderForSize(activeCodec, newWidth, newHeight)
-			} else {
-				cs.maybeStartVideoDecoder()
-			}
+			go cs.syncVideoDecoder()
 		} else {
 			cs.videoFallbackPending.Store(false)
 			cs.videoDecoderFailures.Store(0)
-			cs.stopVideoDecoder()
+			go cs.stopVideoDecoder()
 			cs.setVideoStatus(tr("Remote RTP video is unavailable."))
 		}
 		if message.Video != nil {
@@ -890,7 +1000,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 	case protocol.ControlError:
 		if message.Code == protocol.ErrorCodeVideo || message.Code == protocol.ErrorCodeScreenCapture || message.Code == protocol.ErrorCodeScreenPermission {
 			cs.videoFallbackPending.Store(true)
-			cs.stopVideoDecoder()
+			go cs.stopVideoDecoder()
 		}
 		localized := localizeRemoteError(message.Code, message.Message)
 		if localized == "" {
@@ -1077,6 +1187,9 @@ func (a *app) sessionView(c *ui.Context) {
 					sysOn = cs.audioSystemOn.Load()
 					micOn = cs.audioMicOn.Load()
 					sessionToolButton(c, p, "Local cursor", cs.showLocalCursor, false, false, cs.toggleLocalCursor).Tooltip(tr("Show the local pointer over the remote screen when the remote cursor is hidden."))
+					if runtime.GOOS == "darwin" {
+						sessionToolButton(c, p, "Cmd↔Ctrl", cs.swapCmdCtrl, false, false, cs.toggleSwapCmdCtrl)
+					}
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, !access.AudioSystem, func() { cs.toggleAudio(audio.SourceSystem) })
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
 					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
@@ -1147,7 +1260,13 @@ func (a *app) sessionView(c *ui.Context) {
 			}
 			ui.Box(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				if cs != nil && cs.bitmap != nil {
-					imageView := ui.Image(c, cs.bitmap).Fill().Fit(ui.Contain).Bind(&cs.screen).Focusable().AutoFocus()
+					imageView := ui.Image(c, cs.bitmap).
+						Fill().
+						Fit(ui.Contain).
+						Bind(&cs.screen).
+						Focusable().
+						AutoFocus().
+						TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
 					if cs.shouldHideLocalCursor() {
 						imageView = imageView.Cursor(ui.CursorNone)
 					}
@@ -1258,6 +1377,29 @@ const (
 	pointerBackpressureBytes = 16 << 10
 )
 
+func (cs *controllerSession) pointerMoveChannel() (*webrtc.DataChannel, bool) {
+	if cs == nil {
+		return nil, false
+	}
+	cs.mu.Lock()
+	ch := cs.channels.Pointer
+	ready := cs.pointerReady
+	inputCh := cs.channels.Input
+	cs.mu.Unlock()
+	if ch != nil && (ready || ch.ReadyState() == webrtc.DataChannelStateOpen) {
+		return ch, true
+	}
+	return inputCh, false
+}
+
+func (cs *controllerSession) pointerBufferedAmount() uint64 {
+	ch, _ := cs.pointerMoveChannel()
+	if ch == nil {
+		return 0
+	}
+	return ch.BufferedAmount()
+}
+
 func (cs *controllerSession) queuePointerMove(x, y float64) {
 	cs.pointerMu.Lock()
 	if cs.closed.Load() {
@@ -1265,10 +1407,7 @@ func (cs *controllerSession) queuePointerMove(x, y float64) {
 		return
 	}
 	now := time.Now()
-	buffered := uint64(0)
-	if cs.channels.Input != nil {
-		buffered = cs.channels.Input.BufferedAmount()
-	}
+	buffered := cs.pointerBufferedAmount()
 	if now.Sub(cs.lastPointerSent) >= pointerMoveInterval && buffered <= pointerBackpressureBytes {
 		cs.lastPointerSent = now
 		cs.pendingPointer = false
@@ -1302,7 +1441,7 @@ func (cs *controllerSession) flushPointerMove() {
 		cs.pointerMu.Unlock()
 		return
 	}
-	if cs.channels.Input != nil && cs.channels.Input.BufferedAmount() > pointerBackpressureBytes {
+	if cs.pointerBufferedAmount() > pointerBackpressureBytes {
 		cs.pointerTimer = time.AfterFunc(pointerMoveInterval, cs.flushPointerMove)
 		cs.pointerMu.Unlock()
 		return
@@ -1444,69 +1583,218 @@ func (cs *controllerSession) toggleLocalCursor() {
 	cs.updateSessionUI(func() {})
 }
 
+func (cs *controllerSession) toggleSwapCmdCtrl() {
+	if cs == nil {
+		return
+	}
+	cs.swapCmdCtrl = !cs.swapCmdCtrl
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) hasHeldButton() bool {
+	cs.inputMu.Lock()
+	held := len(cs.heldButtons) > 0
+	cs.inputMu.Unlock()
+	return held
+}
+
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
 	switch ev.Kind {
-	case ui.InputPointerMove, ui.InputPointerDown, ui.InputPointerUp:
-		x, y, ok := cs.normalized(c, ev.X, ev.Y)
-		if !ok {
+	case ui.InputPointerMove:
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		held := cs.hasHeldButton()
+		if !ok || (!inside && !held) {
 			return false
 		}
-		if ev.Kind == ui.InputPointerMove {
-			cs.queuePointerMove(x, y)
-			// Returning false avoids asking MyGo to rebuild and repaint the whole
-			// session view on every 120-240 Hz pointer move; InputPointerDown
-			// still returns true so drags remain captured until release.
+		cs.inputMu.Lock()
+		cs.lastPointerX, cs.lastPointerY = x, y
+		cs.inputMu.Unlock()
+		cs.queuePointerMove(x, y)
+		// Returning false avoids asking MyGo to rebuild and repaint the whole
+		// session view on every 120-240 Hz pointer move; InputPointerDown
+		// still returns true so drags remain captured until release.
+		return false
+	case ui.InputPointerDown:
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		if !ok || !inside {
 			return false
 		}
 		cs.cancelPendingPointerMove()
-		action := "down"
-		if ev.Kind == ui.InputPointerUp {
-			action = "up"
-		}
 		button := mouseButton(ev.Button)
 		cs.inputMu.Lock()
 		if cs.heldButtons == nil {
 			cs.heldButtons = make(map[string]bool)
 		}
-		if action == "down" {
-			cs.heldButtons[button] = true
-		} else {
-			delete(cs.heldButtons, button)
-		}
+		cs.heldButtons[button] = true
+		cs.lastPointerX, cs.lastPointerY = x, y
 		cs.inputMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: action, X: x, Y: y, Button: button})
+		cs.sendInput(input.Event{Type: "mouse", Action: "down", X: x, Y: y, Button: button})
+		return true
+	case ui.InputPointerUp:
+		button := mouseButton(ev.Button)
+		cs.cancelPendingPointerMove()
+		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		cs.inputMu.Lock()
+		if ok {
+			cs.lastPointerX, cs.lastPointerY = x, y
+		} else {
+			if cs.lastPointerX == 0 && cs.lastPointerY == 0 {
+				x, y = 0.5, 0.5
+			} else {
+				x, y = cs.lastPointerX, cs.lastPointerY
+			}
+		}
+		delete(cs.heldButtons, button)
+		cs.inputMu.Unlock()
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: button})
 		return true
 	case ui.InputScroll:
-		x, y, ok := cs.normalized(c, ev.X, ev.Y)
-		if !ok {
+		x, y, inside, ok := cs.normalizedBounds(c, ev.X, ev.Y)
+		if !ok || !inside {
 			return false
 		}
-		delta := int32(-ev.DY * 3)
-		if delta == 0 {
+		var deltaY, deltaX int32
+		cs.inputMu.Lock()
+		if ev.Precise {
+			cs.scrollRemY += float64(-ev.DY) * 2.5
+			cs.scrollRemX += float64(ev.DX) * 2.5
+			deltaY = int32(math.Trunc(cs.scrollRemY))
+			deltaX = int32(math.Trunc(cs.scrollRemX))
+			cs.scrollRemY -= float64(deltaY)
+			cs.scrollRemX -= float64(deltaX)
+		} else {
+			cs.scrollRemY = 0
+			cs.scrollRemX = 0
+			if ev.DY != 0 {
+				deltaY = int32(math.Round(float64(-ev.DY) * 40))
+				if deltaY == 0 {
+					if ev.DY > 0 {
+						deltaY = -120
+					} else {
+						deltaY = 120
+					}
+				}
+			}
+			if ev.DX != 0 {
+				deltaX = int32(math.Round(float64(ev.DX) * 40))
+				if deltaX == 0 {
+					if ev.DX > 0 {
+						deltaX = 120
+					} else {
+						deltaX = -120
+					}
+				}
+			}
+		}
+		cs.inputMu.Unlock()
+		deltaY = clampScrollDelta(deltaY)
+		deltaX = clampScrollDelta(deltaX)
+		if deltaY == 0 && deltaX == 0 {
 			return false
-		}
-		if delta > 1200 {
-			delta = 1200
-		}
-		if delta < -1200 {
-			delta = -1200
 		}
 		cs.cancelPendingPointerMove()
-		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: delta})
+		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX})
 		return true
 	case ui.InputKeyDown, ui.InputKeyUp:
 		return cs.handleKey(ev)
+	case ui.InputCompose:
+		composing := ev.Text != ""
+		cs.inputMu.Lock()
+		wasComposing := cs.imeComposing
+		cs.imeComposing = composing
+		if wasComposing && !composing {
+			cs.lastComposeEnded = time.Now()
+		}
+		cs.inputMu.Unlock()
+		return true
 	case ui.InputText:
 		if ev.Text == "" {
 			return false
 		}
+		cs.inputMu.Lock()
+		composing := cs.imeComposing
+		composeEnded := cs.lastComposeEnded
+		physicalAt := cs.lastPhysicalKey
+		cs.imeComposing = false
+		if composing {
+			cs.lastComposeEnded = time.Now()
+			composeEnded = cs.lastComposeEnded
+		}
+		cs.inputMu.Unlock()
+		now := time.Now()
+		recentCompose := !composeEnded.IsZero() && now.Sub(composeEnded) <= 250*time.Millisecond
+		recentPhysical := !physicalAt.IsZero() && now.Sub(physicalAt) <= 80*time.Millisecond
+		if !hasNonASCII(ev.Text) && !recentCompose && recentPhysical {
+			// Printable ASCII keydown already emitted the physical keystroke.
+			return true
+		}
 		cs.sendInput(input.Event{Type: "text", Text: ev.Text})
 		return true
+	case ui.InputCommand:
+		return cs.handleEditCommand(ev.Text)
 	}
 	return false
+}
+
+func clampScrollDelta(delta int32) int32 {
+	if delta > 12000 {
+		return 12000
+	}
+	if delta < -12000 {
+		return -12000
+	}
+	return delta
+}
+
+func hasNonASCII(text string) bool {
+	for _, r := range text {
+		if r > 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func (cs *controllerSession) handleEditCommand(command string) bool {
+	mod := "ctrl"
+	if strings.EqualFold(cs.targetPlatform, "darwin") && !cs.swapCmdCtrl {
+		mod = "super"
+	}
+	sendShortcut := func(mods []string, code uint32, key string) bool {
+		for _, m := range mods {
+			cs.sendInput(input.Event{Type: "key", Action: "down", Key: m})
+		}
+		cs.sendInput(input.Event{Type: "key", Action: "down", Code: code, Key: key})
+		cs.sendInput(input.Event{Type: "key", Action: "up", Code: code, Key: key})
+		for i := len(mods) - 1; i >= 0; i-- {
+			cs.sendInput(input.Event{Type: "key", Action: "up", Key: mods[i]})
+		}
+		return true
+	}
+	switch command {
+	case "copy":
+		return sendShortcut([]string{mod}, uint32(ui.CodeKeyC), "c")
+	case "cut":
+		return sendShortcut([]string{mod}, uint32(ui.CodeKeyX), "x")
+	case "paste", "pasteAndMatchStyle":
+		return sendShortcut([]string{mod}, uint32(ui.CodeKeyV), "v")
+	case "selectAll":
+		return sendShortcut([]string{mod}, uint32(ui.CodeKeyA), "a")
+	case "undo":
+		return sendShortcut([]string{mod}, uint32(ui.CodeKeyZ), "z")
+	case "redo":
+		if mod == "super" {
+			return sendShortcut([]string{"super", "shift"}, uint32(ui.CodeKeyZ), "z")
+		}
+		return sendShortcut([]string{"ctrl"}, uint32(ui.CodeKeyY), "y")
+	case "delete":
+		return sendShortcut(nil, uint32(ui.CodeBackspace), "backspace")
+	default:
+		return false
+	}
 }
 
 func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
@@ -1514,22 +1802,16 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	if code == 0 && ev.Key != ui.KeyUnknown {
 		code = uint32(keyNameCode(ev.Key))
 	}
-	cs.inputMu.Lock()
-	if cs.textKeys == nil {
-		cs.textKeys = make(map[uint32]bool)
-	}
-	if cs.heldKeys == nil {
-		cs.heldKeys = make(map[heldKey]bool)
-	}
-	if ev.Kind == ui.InputKeyDown && code != 0 && isTextKey(ev.Key) && !hasCommandMods(ev.Mods) {
-		cs.textKeys[code] = true
-		cs.inputMu.Unlock()
-		return true
-	}
-	if ev.Kind == ui.InputKeyUp && code != 0 && cs.textKeys[code] {
-		delete(cs.textKeys, code)
-		cs.inputMu.Unlock()
-		return true
+	keyLabel := keyName(ev.Key)
+	if cs.swapCmdCtrl {
+		switch code {
+		case uint32(ui.CodeSuperLeft):
+			code = uint32(ui.CodeControlLeft)
+			keyLabel = "ctrl"
+		case uint32(ui.CodeSuperRight):
+			code = uint32(ui.CodeControlRight)
+			keyLabel = "ctrl"
+		}
 	}
 	action := "down"
 	if ev.Kind == ui.InputKeyUp {
@@ -1538,18 +1820,36 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	event := input.Event{Type: "key", Action: action}
 	if code != 0 {
 		event.Code = code
-	} else if ev.Key != ui.KeyUnknown {
-		event.Key = keyName(ev.Key)
+	} else if keyLabel != "" {
+		event.Key = keyLabel
 	} else {
-		cs.inputMu.Unlock()
 		return false
 	}
 	key := heldKey{Code: event.Code, Key: event.Key}
-	if action == "down" {
-		if code != 0 {
-			delete(cs.textKeys, code)
+
+	cs.inputMu.Lock()
+	if cs.textKeys == nil {
+		cs.textKeys = make(map[uint32]bool)
+	}
+	if cs.heldKeys == nil {
+		cs.heldKeys = make(map[heldKey]bool)
+	}
+	if cs.imeComposing {
+		if action == "down" {
+			cs.inputMu.Unlock()
+			return true
 		}
+		// Still release keys that were pressed down before IME composition started.
+		if !cs.heldKeys[key] {
+			cs.inputMu.Unlock()
+			return true
+		}
+	}
+	if action == "down" {
 		cs.heldKeys[key] = true
+		if isTextKey(ev.Key) && !hasCommandMods(ev.Mods) {
+			cs.lastPhysicalKey = time.Now()
+		}
 	} else {
 		delete(cs.heldKeys, key)
 	}
@@ -1562,11 +1862,18 @@ func (cs *controllerSession) sendInput(event input.Event) {
 	if !cs.inputAllowed(event.Type) {
 		return
 	}
+	target := cs.channels.Input
+	if event.Type == "mouse" && event.Action == "move" {
+		if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
+			event.Seq = cs.pointerSeq.Add(1)
+			target = ch
+		}
+	}
 	data, err := json.Marshal(event)
-	if err != nil || cs.channels.Input == nil {
+	if err != nil || target == nil {
 		return
 	}
-	if err := cs.channels.Input.Send(data); err != nil {
+	if err := target.Send(data); err != nil {
 		now := time.Now().Unix()
 		prev := cs.lastInputSendErr.Load()
 		if now-prev >= 5 && cs.lastInputSendErr.CompareAndSwap(prev, now) {
@@ -1613,10 +1920,15 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 }
 
 func (cs *controllerSession) normalized(c *ui.Context, localX, localY float32) (float64, float64, bool) {
+	nx, ny, inside, ok := cs.normalizedBounds(c, localX, localY)
+	return nx, ny, inside && ok
+}
+
+func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY float32) (float64, float64, bool, bool) {
 	bounds := cs.screen.Bounds(c)
 	w, h := cs.bitmap.Size()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	scale := bounds.W / float32(w)
 	if bounds.H/float32(h) < scale {
@@ -1626,15 +1938,22 @@ func (cs *controllerSession) normalized(c *ui.Context, localX, localY float32) (
 	drawH := float32(h) * scale
 	offsetX := (bounds.W - drawW) / 2
 	offsetY := (bounds.H - drawH) / 2
-	if localX < offsetX || localY < offsetY || localX > offsetX+drawW || localY > offsetY+drawH {
-		return 0, 0, false
-	}
-	return float64((localX - offsetX) / drawW), float64((localY - offsetY) / drawH), true
+	rx := localX - offsetX
+	ry := localY - offsetY
+	inside := rx >= 0 && ry >= 0 && rx <= drawW && ry <= drawH
+	nx := min(max(float64(rx/drawW), 0), 1)
+	ny := min(max(float64(ry/drawH), 0), 1)
+	return nx, ny, inside, true
 }
 
 func (a *app) closeSession() {
+	cancelledStart := a.cancelPendingStart()
 	cs := a.session
 	if cs == nil {
+		if cancelledStart {
+			a.busy = false
+			a.status = "Disconnected"
+		}
 		return
 	}
 	a.session = nil
@@ -1645,7 +1964,72 @@ func (a *app) closeSession() {
 	a.status = "Disconnected"
 }
 
-const sessionNegotiationTimeout = 30 * time.Second
+const (
+	sessionRequestTimeout     = 20 * time.Second
+	sessionApprovalTimeout    = 45 * time.Second
+	sessionNegotiationTimeout = 30 * time.Second
+	sessionWSPingInterval     = 25 * time.Second
+	sessionWSPingTimeout      = 10 * time.Second
+)
+
+func (cs *controllerSession) startRequestTimeout(timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = sessionRequestTimeout
+	}
+	cs.mu.Lock()
+	if cs.closed.Load() || cs.mediaConnected.Load() || cs.offerSent {
+		cs.mu.Unlock()
+		return
+	}
+	if cs.requestTimer != nil {
+		cs.requestTimer.Stop()
+	}
+	cs.requestTimer = time.AfterFunc(timeout, cs.handleRequestTimeout)
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) stopRequestTimeout() {
+	cs.mu.Lock()
+	timer := cs.requestTimer
+	cs.requestTimer = nil
+	cs.mu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+}
+
+func (cs *controllerSession) handleRequestTimeout() {
+	cs.mu.Lock()
+	if cs.closed.Load() || cs.mediaConnected.Load() || cs.offerSent {
+		cs.mu.Unlock()
+		return
+	}
+	cs.mu.Unlock()
+	log.Printf("session %s request timed out waiting for remote approval/response", cs.id)
+	cs.failActiveSession(tr("Timed out waiting for the remote host to respond."), "Session timed out")
+}
+
+func (cs *controllerSession) wsKeepaliveLoop() {
+	if cs.ws == nil {
+		return
+	}
+	ticker := time.NewTicker(sessionWSPingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-cs.done:
+			return
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(context.Background(), sessionWSPingTimeout)
+			err := cs.ws.Ping(pingCtx)
+			cancel()
+			if err != nil {
+				_ = cs.ws.Close()
+				return
+			}
+		}
+	}
+}
 
 func negotiationTimeoutReason(hasAnswer bool) string {
 	if !hasAnswer {
@@ -1722,6 +2106,9 @@ func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 	if err := env.DecodePayload(&payload); err != nil {
 		return err
 	}
+	if !cs.guestMode && !securemsg.HasEd25519PublicKey(cs.targetPublicKey) {
+		return errors.New("verify DTLS fingerprint: target device is missing signing key")
+	}
 	if securemsg.HasEd25519PublicKey(cs.targetPublicKey) {
 		if err := securemsg.VerifySDPFingerprint(cs.targetPublicKey, cs.id, cs.targetID, cs.localID, "answer", payload.SDP, payload.FingerprintSignature); err != nil {
 			return fmt.Errorf("verify DTLS fingerprint: %w", err)
@@ -1749,9 +2136,14 @@ func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 }
 
 func (cs *controllerSession) receiveLoop() {
+	go cs.wsKeepaliveLoop()
 	for {
 		env, err := cs.ws.Receive(context.Background())
 		if err != nil {
+			if !cs.closed.Load() && !cs.mediaConnected.Load() {
+				cs.failActiveSession(tr("Signaling connection lost before media connected."), "Session failed")
+				return
+			}
 			cs.app.update(func() {
 				if cs.app.session == cs {
 					cs.status = "Signal lost; media may continue"
@@ -1803,6 +2195,7 @@ func (cs *controllerSession) receiveLoop() {
 			var payload protocol.SessionAcceptPayload
 			_ = env.DecodePayload(&payload)
 			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
+			cs.stopRequestTimeout()
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
 			cs.beginOffer(payload.VideoCodecs)
 			cs.updateSessionUI(func() {
@@ -1938,6 +2331,7 @@ func (cs *controllerSession) close() {
 	cs.inputReady = false
 	cs.mu.Unlock()
 	cs.cancelPendingPointerMove()
+	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
 	cs.releaseAll()
 	cs.closeDone()
@@ -1977,12 +2371,17 @@ func (cs *controllerSession) releaseAll() {
 	}
 	cs.heldButtons = make(map[string]bool)
 	cs.textKeys = make(map[uint32]bool)
+	cs.imeComposing = false
+	x, y := cs.lastPointerX, cs.lastPointerY
+	if x == 0 && y == 0 {
+		x, y = 0.5, 0.5
+	}
 	cs.inputMu.Unlock()
 	for _, k := range keys {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
 	}
 	for _, btn := range buttons {
-		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: 0.5, Y: 0.5, Button: btn})
+		cs.sendInput(input.Event{Type: "mouse", Action: "up", X: x, Y: y, Button: btn})
 	}
 }
 
@@ -2122,6 +2521,104 @@ func keyName(key ui.Key) string {
 
 func keyNameCode(key ui.Key) ui.KeyCode {
 	switch key {
+	case ui.KeyEnter:
+		return ui.CodeEnter
+	case ui.KeyEscape:
+		return ui.CodeEscape
+	case ui.KeyBackspace:
+		return ui.CodeBackspace
+	case ui.KeyTab:
+		return ui.CodeTab
+	case ui.KeySpace:
+		return ui.CodeSpace
+	case ui.KeyDelete:
+		return ui.CodeDelete
+	case ui.KeyInsert:
+		return ui.CodeInsert
+	case ui.KeyHome:
+		return ui.CodeHome
+	case ui.KeyEnd:
+		return ui.CodeEnd
+	case ui.KeyPageUp:
+		return ui.CodePageUp
+	case ui.KeyPageDown:
+		return ui.CodePageDown
+	case ui.KeyLeft:
+		return ui.CodeArrowLeft
+	case ui.KeyRight:
+		return ui.CodeArrowRight
+	case ui.KeyUp:
+		return ui.CodeArrowUp
+	case ui.KeyDown:
+		return ui.CodeArrowDown
+	case ui.KeyMinus:
+		return ui.CodeMinus
+	case ui.KeyEqual:
+		return ui.CodeEqual
+	case ui.KeyBracketLeft:
+		return ui.CodeBracketLeft
+	case ui.KeyBracketRight:
+		return ui.CodeBracketRight
+	case ui.KeyBackslash:
+		return ui.CodeBackslash
+	case ui.KeySemicolon:
+		return ui.CodeSemicolon
+	case ui.KeyQuote:
+		return ui.CodeQuote
+	case ui.KeyBackquote:
+		return ui.CodeBackquote
+	case ui.KeyComma:
+		return ui.CodeComma
+	case ui.KeyPeriod:
+		return ui.CodePeriod
+	case ui.KeySlash:
+		return ui.CodeSlash
+	case ui.KeyContextMenu:
+		return ui.CodeContextMenu
+	case ui.KeyF1:
+		return ui.CodeF1
+	case ui.KeyF2:
+		return ui.CodeF2
+	case ui.KeyF3:
+		return ui.CodeF3
+	case ui.KeyF4:
+		return ui.CodeF4
+	case ui.KeyF5:
+		return ui.CodeF5
+	case ui.KeyF6:
+		return ui.CodeF6
+	case ui.KeyF7:
+		return ui.CodeF7
+	case ui.KeyF8:
+		return ui.CodeF8
+	case ui.KeyF9:
+		return ui.CodeF9
+	case ui.KeyF10:
+		return ui.CodeF10
+	case ui.KeyF11:
+		return ui.CodeF11
+	case ui.KeyF12:
+		return ui.CodeF12
+	case ui.Key0:
+		return ui.CodeDigit0
+	case ui.Key1:
+		return ui.CodeDigit1
+	case ui.Key2:
+		return ui.CodeDigit2
+	case ui.Key3:
+		return ui.CodeDigit3
+	case ui.Key4:
+		return ui.CodeDigit4
+	case ui.Key5:
+		return ui.CodeDigit5
+	case ui.Key6:
+		return ui.CodeDigit6
+	case ui.Key7:
+		return ui.CodeDigit7
+	case ui.Key8:
+		return ui.CodeDigit8
+	case ui.Key9:
+		return ui.CodeDigit9
 	case ui.KeyA:
 		return ui.CodeKeyA
 	case ui.KeyB:

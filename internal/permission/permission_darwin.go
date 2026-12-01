@@ -3,15 +3,23 @@
 package permission
 
 /*
-#cgo CFLAGS: -x objective-c
+#cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework AVFoundation -framework Foundation
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreFoundation/CFBundle.h>
 #include <CoreFoundation/CoreFoundation.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
 #include <stdlib.h>
+
+@interface DeskPeerMicGrant : NSObject
+@property (atomic) int granted;
+@end
+
+@implementation DeskPeerMicGrant
+@end
 
 static int deskpeer_screen_recording_status(void) {
 	return CGPreflightScreenCaptureAccess() ? 1 : 0;
@@ -83,18 +91,17 @@ static int deskpeer_microphone_status(void) {
 }
 
 static int deskpeer_request_microphone(void) {
+	DeskPeerMicGrant *state = [[DeskPeerMicGrant alloc] init];
 	dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
-	__block int granted = 0;
 	[AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL allowed) {
-		granted = allowed ? 1 : 0;
+		state.granted = allowed ? 1 : 0;
 		dispatch_semaphore_signal(semaphore);
 	}];
 	long timedOut = dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
-	dispatch_release(semaphore);
 	if (timedOut != 0) {
 		return 0;
 	}
-	return granted;
+	return state.granted;
 }
 */
 import "C"

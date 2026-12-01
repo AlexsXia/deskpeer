@@ -107,9 +107,10 @@ class ApiClient(private val secureStore: SecureStore) {
 
     fun currentControllerId(): String? = secureStore.loadSession()?.controllerDeviceId
 
-    fun saveControllerId(deviceId: String) {
-        val stored = secureStore.loadSession() ?: return
-        secureStore.saveSession(stored.refreshToken, stored.user, deviceId)
+    suspend fun saveControllerId(deviceId: String) = withContext(Dispatchers.IO) {
+        refreshMutex.withLock {
+            secureStore.setControllerDeviceId(deviceId)
+        }
     }
 
     suspend fun login(email: String, password: String): User {
@@ -194,6 +195,7 @@ class ApiClient(private val secureStore: SecureStore) {
             method = "GET",
             path = if (guestSession != null) "/api/v1/guest/ice" else "/api/v1/ice",
             authenticated = true,
+            useGuest = guestSession != null,
         )
     }
 
@@ -254,7 +256,6 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     private suspend fun ensureAccountAccess() {
-        if (guestSession != null) return
         if (hasFreshAccessToken()) return
         refreshMutex.withLock {
             if (!hasFreshAccessToken()) refreshLocked()
@@ -307,17 +308,19 @@ class ApiClient(private val secureStore: SecureStore) {
         body: Any? = null,
         authenticated: Boolean,
         allowRefresh: Boolean = true,
+        useGuest: Boolean = false,
     ): T = withContext(Dispatchers.IO) {
         var refreshed = false
         while (true) {
-            if (authenticated) ensureAccountAccess()
+            val guest = if (useGuest) guestSession else null
+            if (authenticated && guest == null) ensureAccountAccess()
             val token = when {
                 !authenticated -> null
-                guestSession != null -> guestSession?.token
+                guest != null -> guest.token
                 else -> accessToken
             }
             val response = executeRaw(method, path, body, token)
-            if (response.code == 401 && authenticated && guestSession == null && allowRefresh && !refreshed) {
+            if (response.code == 401 && authenticated && guest == null && allowRefresh && !refreshed) {
                 response.close()
                 refreshed = true
                 refreshMutex.withLock {

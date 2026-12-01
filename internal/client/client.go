@@ -41,6 +41,7 @@ type Device struct {
 	Platform   string `json:"platform"`
 	PublicKey  string `json:"public_key,omitempty"`
 	Role       string `json:"role"`
+	Online     bool   `json:"online"`
 	CreatedAt  string `json:"created_at"`
 	LastSeenAt string `json:"last_seen_at,omitempty"`
 }
@@ -285,6 +286,14 @@ func (c *Client) CreateDevice(ctx context.Context, name, platform, publicKey, ro
 		"name": name, "platform": platform, "public_key": publicKey, "role": role,
 	}, &device)
 	return device, err
+}
+
+func (c *Client) DeleteDevice(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("device id is required")
+	}
+	return c.doJSON(ctx, http.MethodDelete, "/api/v1/devices/"+url.PathEscape(id), c.AccessToken(), nil, nil)
 }
 
 func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {

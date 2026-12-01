@@ -149,13 +149,13 @@ func sleepSessionRetry(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (a *app) restoreSession() {
+func (a *app) restoreSession() bool {
 	saved, err := sessionstore.LoadSession(sessionPath())
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Printf("load session: %v", err)
 		}
-		return
+		return false
 	}
 	a.update(func() {
 		a.busy = true
@@ -171,12 +171,14 @@ func (a *app) restoreSession() {
 			a.update(func() {
 				a.busy = false
 				a.status = "Not signed in"
+				a.startManagedAgent()
 			})
 			log.Printf("restore session: %v", err)
 			return
 		}
 		a.finishAuth(ctx, user)
 	}()
+	return true
 }
 
 func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Session) (client.User, error) {
