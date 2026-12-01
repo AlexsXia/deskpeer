@@ -29,6 +29,13 @@ func TestResolutionPresetsPreserveAspectRatio(t *testing.T) {
 	if len(presets) != 4 || presets[0].Height == presets[1].Height {
 		t.Fatalf("4K presets = %#v", presets)
 	}
+
+	oddPresets := ResolutionPresets(1000, 1500)
+	for _, preset := range oddPresets {
+		if preset.Width%2 != 0 || preset.Height%2 != 0 {
+			t.Fatalf("preset %#v has odd dimensions", preset)
+		}
+	}
 }
 
 func TestNormalizeVideoSettings(t *testing.T) {

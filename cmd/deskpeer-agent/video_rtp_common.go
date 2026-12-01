@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -125,7 +126,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()
 				}
-				packets := packetizer.Packetize(frame)
+				packets := packetizer.PacketizeAt(frame, time.Now())
 				chunkSize, maxPacing := rtpPacingPlan(len(packets), fps)
 				frameStart := time.Now()
 				for index, packet := range packets {
@@ -134,8 +135,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						return
 					}
 					if chunkSize > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
-						if procCtx.Err() != nil {
-							done <- procCtx.Err()
+						if ctx.Err() != nil {
+							done <- ctx.Err()
 							return
 						}
 						time.Sleep(time.Millisecond)
@@ -145,6 +146,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
 				}
 				s.videoFrameSent.Store(true)
+				s.videoFramesSent.Add(1)
 			}
 		}()
 
@@ -166,21 +168,49 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			cancel()
 			<-readerDone
 			waitErr := cmd.Wait()
-			if firstFrameTimedOut.Load() {
-				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderr.String())
-			}
 			if ctx.Err() != nil {
 				return nil
+			}
+			stderrText := stderr.String()
+			if firstFrameTimedOut.Load() {
+				if isTransientCaptureStderr(stderrText) {
+					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, videoFirstFrameTimeout(codec), stderrText)
+				}
+				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderrText)
 			}
 			if err == nil {
 				err = waitErr
 			}
+			if firstFrameSeen.Load() && procCtx.Err() == nil {
+				return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)
+			}
+			if isTransientCaptureStderr(stderrText) {
+				return fmt.Errorf("%w: %s capture blocked: %v; %s", errVideoCaptureTransient, codec, err, stderrText)
+			}
 			if err != nil {
-				return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderr.String())
+				return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderrText)
 			}
 			return fmt.Errorf("%s encoder exited without an error", codec)
 		}
 	}
+}
+
+func isTransientCaptureStderr(stderrText string) bool {
+	lower := strings.ToLower(stderrText)
+	for _, needle := range []string{
+		"access is denied",
+		"getdibits",
+		"bitblt",
+		"failed to capture image",
+		"can't find window",
+		"could not enumerate",
+		"desktop is locked",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 type limitedLogBuffer struct {

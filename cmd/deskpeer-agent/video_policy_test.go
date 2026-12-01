@@ -28,8 +28,11 @@ func TestEffectiveVideoFPSCapsSoftwareCodecs(t *testing.T) {
 			t.Errorf("effectiveVideoFPS(%s,%d,%dx%d,relay=%v)=%d, want %d", tc.codec, tc.requested, tc.width, tc.height, tc.relay, got, tc.want)
 		}
 	}
-	if videoBitrate(1920, 1080, false, false) <= 8_000_000 {
-		t.Fatal("1080p bitrate is too low")
+	if got := videoBitrate(1920, 1080, false, false); got != 12_000_000 {
+		t.Fatalf("1080p bitrate = %d, want 12000000", got)
+	}
+	if got := videoBitrate(2560, 1440, false, false); got != 16_000_000 {
+		t.Fatalf("1440p bitrate = %d, want 16000000", got)
 	}
 	if videoBitrate(1920, 1080, true, false) > 5_000_000 {
 		t.Fatal("TURN bitrate is too high")
@@ -40,6 +43,10 @@ func TestVideoFrameSizeRoundsForYUV420(t *testing.T) {
 	width, height := videoFrameSize(protocol.VideoSettings{Width: 1365, Height: 769}, false)
 	if width != 1364 || height != 768 {
 		t.Fatalf("videoFrameSize = %dx%d, want 1364x768", width, height)
+	}
+	rw, rh := videoFrameSize(protocol.VideoSettings{Width: 1600, Height: 1200}, true)
+	if rw != 960 || rh != 720 {
+		t.Fatalf("relay aspect-preserving videoFrameSize = %dx%d, want 960x720", rw, rh)
 	}
 }
 
@@ -73,15 +80,15 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 
 func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	vp9 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 60), " ")
-	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-threads ") || !strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 60") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
+	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 6") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 120") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
 		t.Fatalf("VP9 encoder args = %s", vp9)
 	}
-	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 9_000_000, 60), " ")
-	if !strings.Contains(vp8, "-cpu-used 10") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || !strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 60") || !strings.Contains(vp8, "-bufsize 9000000") {
+	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 12_000_000, 60), " ")
+	if !strings.Contains(vp8, "-cpu-used 6") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 120") || !strings.Contains(vp8, "-bufsize 12000000") {
 		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")
-	if !strings.Contains(vp8At30, "-g 30") {
+	if !strings.Contains(vp8At30, "-g 60") {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")

@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	errVideoFallbackRequested = errors.New("video fallback requested")
-	errVideoReconfigure       = errors.New("video reconfigure requested")
+	errVideoFallbackRequested  = errors.New("video fallback requested")
+	errVideoReconfigure        = errors.New("video reconfigure requested")
+	errVideoCaptureTransient   = errors.New("transient video capture interruption")
 )
 
 func (s *liveSession) requestVideoReconfigure() {

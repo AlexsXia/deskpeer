@@ -133,7 +133,9 @@ func TestYUVImageToThumbnailSubsamplesNV12Directly(t *testing.T) {
 	if thumb.Rect.Dx() > devicePreviewMaxWidth || thumb.Rect.Dy() > devicePreviewMaxHeight || thumb.Rect.Dx() <= 0 || thumb.Rect.Dy() <= 0 {
 		t.Fatalf("thumbnail bounds = %v, out of range", thumb.Rect)
 	}
-	if thumb.Y[0] != 180 || thumb.Cb[0] != 64 || thumb.Cr[0] != 200 {
-		t.Fatalf("thumbnail sample = (Y=%d, Cb=%d, Cr=%d), want (180, 64, 200)", thumb.Y[0], thumb.Cb[0], thumb.Cr[0])
+	wantR, wantG, wantB := yuvSampleToRGB(180, 64, 200, false, false)
+	got := thumb.RGBAAt(0, 0)
+	if got.R != wantR || got.G != wantG || got.B != wantB || got.A != 255 {
+		t.Fatalf("thumbnail RGBA = %+v, want (%d,%d,%d,255)", got, wantR, wantG, wantB)
 	}
 }

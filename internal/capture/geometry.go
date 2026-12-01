@@ -41,6 +41,12 @@ func MapMonitorPoint(monitors []Monitor, monitorID int, x, y float64) (float64, 
 	}
 	absoluteX := float64(monitor.Bounds.Min.X) + x*float64(monitor.Bounds.Dx())
 	absoluteY := float64(monitor.Bounds.Min.Y) + y*float64(monitor.Bounds.Dy())
+	if maxX := float64(monitor.Bounds.Max.X - 1); monitor.Bounds.Dx() > 0 && absoluteX > maxX {
+		absoluteX = maxX
+	}
+	if maxY := float64(monitor.Bounds.Max.Y - 1); monitor.Bounds.Dy() > 0 && absoluteY > maxY {
+		absoluteY = maxY
+	}
 	return (absoluteX - float64(virtual.Min.X)) / float64(virtual.Dx()),
 		(absoluteY - float64(virtual.Min.Y)) / float64(virtual.Dy()), nil
 }

@@ -159,6 +159,26 @@ func TestRTPFrameAssemblerDropsInitialPartialAndDeltaFrames(t *testing.T) {
 	}
 }
 
+func TestRTPFrameAssemblerDiscardsTruncatedPriorFrameOnTimestampChange(t *testing.T) {
+	assembler := newRTPFrameAssembler(protocol.VideoCodecVP8)
+	var emitted [][]*rtp.Packet
+	write := func(pkts []*rtp.Packet) error {
+		emitted = append(emitted, append([]*rtp.Packet(nil), pkts...))
+		return nil
+	}
+
+	// First establish baseline keyframe, then feed truncated frame without Marker.
+	initKey := &rtp.Packet{Header: rtp.Header{SequenceNumber: 1, Timestamp: 1000, Marker: true}, Payload: []byte{0x10, 0x00}}
+	truncatedStart := &rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Timestamp: 2000, Marker: false}, Payload: []byte{0x10, 0x01}}
+	nextKeyframe := &rtp.Packet{Header: rtp.Header{SequenceNumber: 3, Timestamp: 3000, Marker: true}, Payload: []byte{0x10, 0x00}}
+	if !assembler.pushBatch([]*rtp.Packet{initKey, truncatedStart, nextKeyframe}, false, write) {
+		t.Fatal("pushBatch returned false")
+	}
+	if len(emitted) != 2 || len(emitted[1]) != 1 || emitted[1][0].SequenceNumber != 3 {
+		t.Fatalf("expected truncated frame discarded and keyframe emitted cleanly, got %+v", emitted)
+	}
+}
+
 func TestComputeStreamFPSNormalizesElapsedWindow(t *testing.T) {
 	if got := computeStreamFPS(60, time.Second); got != 60 {
 		t.Fatalf("computeStreamFPS(60, 1s) = %d, want 60", got)

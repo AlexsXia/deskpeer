@@ -198,12 +198,19 @@ func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	if src == nil || !cs.reservePreviewCapture() {
 		return
 	}
+	if !cs.previewBusy.CompareAndSwap(false, true) {
+		return
+	}
 	img := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
 	if img == nil {
+		cs.previewBusy.Store(false)
 		return
 	}
 	owner, deviceID := cs.previewOwner, cs.targetID
-	go cs.app.storeDevicePreview(owner, deviceID, img)
+	go func() {
+		defer cs.previewBusy.Store(false)
+		cs.app.storeDevicePreview(owner, deviceID, img)
+	}()
 }
 
 func (cs *controllerSession) captureImagePreview(src image.Image) {
@@ -255,7 +262,7 @@ func yuvImageToImage(src *ui.YUVImage) image.Image {
 	return dst
 }
 
-func yuvImageToThumbnail(src *ui.YUVImage, maxWidth, maxHeight int) *image.YCbCr {
+func yuvImageToThumbnail(src *ui.YUVImage, maxWidth, maxHeight int) *image.RGBA {
 	if src == nil || src.Width <= 0 || src.Height <= 0 || maxWidth <= 0 || maxHeight <= 0 {
 		return nil
 	}
@@ -288,37 +295,81 @@ func yuvImageToThumbnail(src *ui.YUVImage, maxWidth, maxHeight int) *image.YCbCr
 		dh &^= 1
 	}
 
-	dst := image.NewYCbCr(image.Rect(0, 0, dw, dh), image.YCbCrSubsampleRatio420)
+	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	isBT601 := src.Matrix == ui.BT601
+	fullRange := src.FullRange
 	for dy := 0; dy < dh; dy++ {
 		sy := dy * sh / dh
-		srcRow := src.Planes[0][sy*src.Strides[0]:]
-		dstRow := dst.Y[dy*dst.YStride:]
+		cy := min(chromaH-1, sy/2)
+		srcYRow := src.Planes[0][sy*src.Strides[0]:]
+		var uRow, vRow, uvRow []byte
+		if src.Format == ui.I420 {
+			uRow = src.Planes[1][cy*src.Strides[1]:]
+			vRow = src.Planes[2][cy*src.Strides[2]:]
+		} else {
+			uvRow = src.Planes[1][cy*src.Strides[1]:]
+		}
+		dstRow := dst.Pix[dy*dst.Stride:]
 		for dx := 0; dx < dw; dx++ {
 			sx := dx * sw / dw
-			dstRow[dx] = srcRow[sx]
-		}
-	}
-	dcw, dch := (dw+1)/2, (dh+1)/2
-	for cy := 0; cy < dch; cy++ {
-		sy := min(chromaH-1, cy*chromaH/dch)
-		cbDst := dst.Cb[cy*dst.CStride:]
-		crDst := dst.Cr[cy*dst.CStride:]
-		if src.Format == ui.I420 {
-			uSrc := src.Planes[1][sy*src.Strides[1]:]
-			vSrc := src.Planes[2][sy*src.Strides[2]:]
-			for cx := 0; cx < dcw; cx++ {
-				sx := min(chromaW-1, cx*chromaW/dcw)
-				cbDst[cx] = uSrc[sx]
-				crDst[cx] = vSrc[sx]
+			cx := min(chromaW-1, sx/2)
+			yv := int32(srcYRow[sx])
+			var cbv, crv int32
+			if src.Format == ui.I420 {
+				cbv = int32(uRow[cx])
+				crv = int32(vRow[cx])
+			} else {
+				cbv = int32(uvRow[2*cx])
+				crv = int32(uvRow[2*cx+1])
 			}
-		} else {
-			uvSrc := src.Planes[1][sy*src.Strides[1]:]
-			for cx := 0; cx < dcw; cx++ {
-				sx := min(chromaW-1, cx*chromaW/dcw)
-				cbDst[cx] = uvSrc[2*sx]
-				crDst[cx] = uvSrc[2*sx+1]
-			}
+			r, g, b := yuvSampleToRGB(yv, cbv, crv, isBT601, fullRange)
+			off := dx * 4
+			dstRow[off] = r
+			dstRow[off+1] = g
+			dstRow[off+2] = b
+			dstRow[off+3] = 255
 		}
 	}
 	return dst
+}
+
+func yuvSampleToRGB(y, cb, cr int32, bt601, fullRange bool) (uint8, uint8, uint8) {
+	u := cb - 128
+	v := cr - 128
+	var yy, r, g, b int32
+	if fullRange {
+		yy = y * 256
+		if bt601 {
+			r = (yy + 359*v + 128) >> 8
+			g = (yy - 88*u - 183*v + 128) >> 8
+			b = (yy + 454*u + 128) >> 8
+		} else {
+			r = (yy + 403*v + 128) >> 8
+			g = (yy - 48*u - 120*v + 128) >> 8
+			b = (yy + 475*u + 128) >> 8
+		}
+	} else {
+		yy = max(int32(0), y-16) * 298
+		if bt601 {
+			r = (yy + 409*v + 128) >> 8
+			g = (yy - 100*u - 208*v + 128) >> 8
+			b = (yy + 516*u + 128) >> 8
+		} else {
+			// Limited-range BT.709 (default FFmpeg screen capture output).
+			r = (yy + 459*v + 128) >> 8
+			g = (yy - 55*u - 136*v + 128) >> 8
+			b = (yy + 541*u + 128) >> 8
+		}
+	}
+	return clampByte(r), clampByte(g), clampByte(b)
+}
+
+func clampByte(v int32) uint8 {
+	if v < 0 {
+		return 0
+	}
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
 }

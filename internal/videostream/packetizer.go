@@ -2,6 +2,7 @@ package videostream
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -12,18 +13,24 @@ import (
 const RTPMTU = 1200
 
 type Packetizer struct {
-	codec     protocol.VideoCodec
-	payloader rtp.Payloader
-	sequence  uint16
-	timestamp uint32
-	step      uint32
+	codec       protocol.VideoCodec
+	payloader   rtp.Payloader
+	sequence    uint16
+	timestamp   uint32
+	step        uint32
+	now         func() time.Time
+	lastFrameAt time.Time
 }
 
 func NewPacketizer(codec protocol.VideoCodec, fps int) (*Packetizer, error) {
 	if fps <= 0 {
 		fps = 30
 	}
-	p := &Packetizer{codec: codec, step: uint32(90000 / fps)}
+	p := &Packetizer{
+		codec:     codec,
+		step:      uint32(90000 / fps),
+		now:       time.Now,
+	}
 	switch codec {
 	case protocol.VideoCodecVP9:
 		p.payloader = &codecs.VP9Payloader{}
@@ -45,6 +52,35 @@ func (p *Packetizer) SetFPS(fps int) {
 }
 
 func (p *Packetizer) Packetize(frame []byte) []*rtp.Packet {
+	out := p.buildPackets(frame)
+	p.timestamp += p.step
+	return out
+}
+
+// PacketizeAt timestamps each frame using actual wall-clock frame intervals
+// (90 kHz clock) so VFR capture gaps match real playback timing on WebRTC receivers.
+func (p *Packetizer) PacketizeAt(frame []byte, now time.Time) []*rtp.Packet {
+	if !p.lastFrameAt.IsZero() && !now.IsZero() {
+		elapsed := now.Sub(p.lastFrameAt)
+		ticks := uint32(elapsed * 90000 / time.Second)
+		if elapsed < 2*time.Millisecond || ticks < 1 {
+			ticks = p.step
+		} else if ticks > 90000 {
+			ticks = 90000
+		}
+		p.timestamp += ticks
+	}
+	if !now.IsZero() {
+		p.lastFrameAt = now
+	}
+	out := p.buildPackets(frame)
+	if len(out) == 0 && p.lastFrameAt.IsZero() {
+		p.timestamp += p.step
+	}
+	return out
+}
+
+func (p *Packetizer) buildPackets(frame []byte) []*rtp.Packet {
 	payloads := p.payloader.Payload(RTPMTU, frame)
 	out := make([]*rtp.Packet, 0, len(payloads))
 	markerAt := len(payloads) - 1
@@ -60,6 +96,5 @@ func (p *Packetizer) Packetize(frame []byte) []*rtp.Packet {
 			Payload: payload,
 		})
 	}
-	p.timestamp += p.step
 	return out
 }

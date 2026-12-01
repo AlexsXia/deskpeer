@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -52,7 +53,11 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		return nil, err
 	}
 	interceptorRegistry := &interceptor.Registry{}
-	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, interceptorRegistry); err != nil {
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
+		mediaEngine,
+		interceptorRegistry,
+		webrtc.WithNackGeneratorOptions(nack.GeneratorInterval(10*time.Millisecond)),
+	); err != nil {
 		return nil, fmt.Errorf("register interceptors: %w", err)
 	}
 	api := webrtc.NewAPI(

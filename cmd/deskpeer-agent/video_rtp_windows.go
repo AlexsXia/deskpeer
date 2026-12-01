@@ -17,7 +17,7 @@ func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
-		"-thread_queue_size", "64",
+		"-thread_queue_size", "4",
 		"-f", "gdigrab",
 		"-framerate", strconv.Itoa(fps),
 		"-draw_mouse", "1",
@@ -26,8 +26,8 @@ func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),
 		"-i", "desktop",
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear:out_color_matrix=bt709,format=yuv420p", width, height),
-		"-r", strconv.Itoa(fps),
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=bicubic:out_color_matrix=bt709,format=yuv420p", width, height),
+		"-fps_mode", "vfr",
 	}
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
 }

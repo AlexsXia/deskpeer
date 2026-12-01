@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pion/rtp"
 )
@@ -69,5 +70,24 @@ func TestRTPReordererFlushPreservesFuturePacketsAfterGap(t *testing.T) {
 	ready, gap = reorderer.push(packet(13))
 	if len(ready) != 2 || gap || ready[0].SequenceNumber != 13 || ready[1].SequenceNumber != 14 {
 		t.Fatalf("push(13) ready=%v gap=%v, want [13 14] gap=false", ready, gap)
+	}
+}
+
+func TestRTPReordererFlushExpiredOnlyFlushesTimedOutGaps(t *testing.T) {
+	reorderer := newRTPReorderer()
+	t0 := time.Unix(1_700_000_000, 0)
+	_, _ = reorderer.pushAt(packet(10), t0)
+	_, _ = reorderer.pushAt(packet(12), t0)
+	_, _ = reorderer.pushAt(packet(14), t0.Add(50*time.Millisecond))
+
+	if ready, gap := reorderer.flushExpired(t0.Add(60*time.Millisecond), 70*time.Millisecond); len(ready) != 0 || gap {
+		t.Fatalf("premature flushExpired ready=%v gap=%v", ready, gap)
+	}
+	ready, gap := reorderer.flushExpired(t0.Add(75*time.Millisecond), 70*time.Millisecond)
+	if len(ready) != 1 || !gap || ready[0].SequenceNumber != 12 {
+		t.Fatalf("flushExpired at 75ms ready=%v gap=%v, want [12] gap=true", ready, gap)
+	}
+	if !reorderer.hasPending() {
+		t.Fatal("expected packet 14 arriving later to stay buffered")
 	}
 }

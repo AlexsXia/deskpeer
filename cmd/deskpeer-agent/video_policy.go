@@ -47,13 +47,14 @@ func videoBitrate(width, height int, relay, fileActive bool) int {
 	if relay {
 		bitrate = 4_000_000
 	} else {
+		pixels := width * height
 		switch {
-		case width*height > 2560*1440:
+		case pixels >= 2560*1440:
 			bitrate = 16_000_000
-		case width*height > 1920*1080:
+		case pixels >= 1920*1080:
 			bitrate = 12_000_000
-		case width*height > 1280*720:
-			bitrate = 9_000_000
+		case pixels >= 1280*720:
+			bitrate = 8_000_000
 		default:
 			bitrate = 5_000_000
 		}
@@ -82,7 +83,7 @@ func encoderThreads() int {
 
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
-	keyframe := min(max(fps, 30), 60)
+	keyframe := min(max(fps*2, 60), 120)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	switch encoder {
@@ -91,25 +92,32 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-profile:v", "0",
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "8",
+			"-cpu-used", "6",
+			"-qmin", "2",
+			"-qmax", "36",
+			"-undershoot-pct", "95",
+			"-tile-columns", "2",
+			"-aq-mode", "3",
 			"-threads", threads,
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
 			"-tune-content", "screen",
 			"-error-resilient", "1",
-			"-max-intra-rate", "200",
 		)
 	case "libvpx":
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "10",
+			"-cpu-used", "6",
+			"-qmin", "2",
+			"-qmax", "36",
+			"-undershoot-pct", "95",
+			"-screen-content-mode", "1",
 			"-threads", threads,
 			"-lag-in-frames", "0",
 			"-auto-alt-ref", "0",
 			"-static-thresh", "0",
 			"-error-resilient", "1",
-			"-max-intra-rate", "200",
 		)
 	case "libsvtav1":
 		args = append(args,

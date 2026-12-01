@@ -18,15 +18,23 @@ type videoCodecSupport struct {
 }
 
 var (
-	videoCodecSupportOnce sync.Once
-	videoCodecSupportData videoCodecSupport
+	videoCodecSupportMu     sync.Mutex
+	videoCodecSupportLoaded bool
+	videoCodecSupportData   videoCodecSupport
 )
 
 func detectVideoCodecSupport() videoCodecSupport {
-	videoCodecSupportOnce.Do(func() {
-		videoCodecSupportData = loadVideoCodecSupport()
-	})
-	return videoCodecSupportData
+	videoCodecSupportMu.Lock()
+	defer videoCodecSupportMu.Unlock()
+	if videoCodecSupportLoaded {
+		return videoCodecSupportData
+	}
+	support := loadVideoCodecSupport()
+	if len(support.codecs) > 0 || (runtime.GOOS != "windows" && runtime.GOOS != "darwin") {
+		videoCodecSupportData = support
+		videoCodecSupportLoaded = true
+	}
+	return support
 }
 
 func loadVideoCodecSupport() videoCodecSupport {
@@ -39,7 +47,9 @@ func loadVideoCodecSupport() videoCodecSupport {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders").CombinedOutput()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders")
+	mediaexec.ConfigureProcess(cmd)
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
 	}

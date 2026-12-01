@@ -164,8 +164,9 @@ func ResolutionPresets(width, height int) []ResolutionPreset {
 			continue
 		}
 		targetWidth := int(math.Round(float64(width) * float64(targetHeight) / float64(height)))
-		if targetWidth < 1 {
-			continue
+		targetWidth &^= 1
+		if targetWidth < 2 {
+			targetWidth = 2
 		}
 		out = append(out, ResolutionPreset{Name: fmt.Sprintf("%dp", targetHeight), Width: targetWidth, Height: targetHeight})
 	}

@@ -33,6 +33,13 @@ func TestMapMonitorPointAcrossVirtualDesktop(t *testing.T) {
 	if got := VirtualBounds(monitors); got != image.Rect(0, 0, 3840, 1080) {
 		t.Fatalf("bounds = %v", got)
 	}
+	edgeX, edgeY, err := MapMonitorPoint(monitors, 0, 1.0, 1.0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edgeX >= 0.5 || edgeY >= 1.0 {
+		t.Fatalf("edge point on left monitor overflowed into right monitor: (%v, %v)", edgeX, edgeY)
+	}
 }
 
 func TestFallbackWaylandMonitors(t *testing.T) {

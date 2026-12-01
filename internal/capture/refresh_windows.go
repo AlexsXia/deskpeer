@@ -4,6 +4,7 @@ package capture
 
 import (
 	"image"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -27,25 +28,30 @@ var (
 	user32CaptureDLL       = syscall.NewLazyDLL("user32.dll")
 	procEnumDisplayMon     = user32CaptureDLL.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoWCap = user32CaptureDLL.NewProc("GetMonitorInfoW")
+
+	enumMonitorsMu     sync.Mutex
+	enumDisplayDriver  *uint16
+	enumMonitorItems   []enumeratedMonitor
+	enumMonitorCBOnce  sync.Once
+	enumMonitorCB      uintptr
 )
 
-func enumerateMonitorRefreshRates() []enumeratedMonitor {
-	driver, _ := syscall.UTF16PtrFromString("DISPLAY")
-	var items []enumeratedMonitor
-	cb := syscall.NewCallback(func(hMonitor, _ uintptr, _ *win.RECT, _ uintptr) uintptr {
+func initEnumMonitorCallback() {
+	enumDisplayDriver, _ = syscall.UTF16PtrFromString("DISPLAY")
+	enumMonitorCB = syscall.NewCallback(func(hMonitor, _ uintptr, _ *win.RECT, _ uintptr) uintptr {
 		var mi monitorInfoExW
 		mi.cbSize = uint32(unsafe.Sizeof(mi))
 		ok, _, _ := procGetMonitorInfoWCap.Call(hMonitor, uintptr(unsafe.Pointer(&mi)))
 		if ok == 0 {
 			return 1
 		}
-		hdc := win.CreateDC(driver, &mi.szDevice[0], nil, nil)
+		hdc := win.CreateDC(enumDisplayDriver, &mi.szDevice[0], nil, nil)
 		rate := 0
 		if hdc != 0 {
 			rate = int(win.GetDeviceCaps(hdc, int32(win.VREFRESH)))
 			win.DeleteDC(hdc)
 		}
-		items = append(items, enumeratedMonitor{
+		enumMonitorItems = append(enumMonitorItems, enumeratedMonitor{
 			bounds: image.Rect(
 				int(mi.rcMonitor.Left),
 				int(mi.rcMonitor.Top),
@@ -56,8 +62,18 @@ func enumerateMonitorRefreshRates() []enumeratedMonitor {
 		})
 		return 1
 	})
-	_, _, _ = procEnumDisplayMon.Call(0, 0, cb, 0)
-	return items
+}
+
+func enumerateMonitorRefreshRates() []enumeratedMonitor {
+	enumMonitorCBOnce.Do(initEnumMonitorCallback)
+	enumMonitorsMu.Lock()
+	defer enumMonitorsMu.Unlock()
+	enumMonitorItems = nil
+	_, _, _ = procEnumDisplayMon.Call(0, 0, enumMonitorCB, 0)
+	out := make([]enumeratedMonitor, len(enumMonitorItems))
+	copy(out, enumMonitorItems)
+	enumMonitorItems = nil
+	return out
 }
 
 func displayRefreshRates(count int) []int {

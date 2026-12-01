@@ -1,20 +1,33 @@
 package main
 
-import "github.com/pion/rtp"
+import (
+	"time"
+
+	"github.com/pion/rtp"
+)
 
 const rtpReorderWindow = 384
+
+type rtpPending struct {
+	packet  *rtp.Packet
+	addedAt time.Time
+}
 
 type rtpReorderer struct {
 	next    uint16
 	started bool
-	pending map[uint16]*rtp.Packet
+	pending map[uint16]rtpPending
 }
 
 func newRTPReorderer() *rtpReorderer {
-	return &rtpReorderer{pending: make(map[uint16]*rtp.Packet)}
+	return &rtpReorderer{pending: make(map[uint16]rtpPending)}
 }
 
 func (r *rtpReorderer) push(packet *rtp.Packet) ([]*rtp.Packet, bool) {
+	return r.pushAt(packet, time.Now())
+}
+
+func (r *rtpReorderer) pushAt(packet *rtp.Packet, now time.Time) ([]*rtp.Packet, bool) {
 	if packet == nil {
 		return nil, false
 	}
@@ -32,10 +45,12 @@ func (r *rtpReorderer) push(packet *rtp.Packet) ([]*rtp.Packet, bool) {
 		r.next++
 		return r.drain(ready), false
 	case delta <= rtpReorderWindow:
-		r.pending[packet.SequenceNumber] = packet
+		if _, exists := r.pending[packet.SequenceNumber]; !exists {
+			r.pending[packet.SequenceNumber] = rtpPending{packet: packet, addedAt: now}
+		}
 		return nil, false
 	case delta < 1<<15:
-		r.pending = make(map[uint16]*rtp.Packet)
+		r.pending = make(map[uint16]rtpPending)
 		r.next = packet.SequenceNumber + 1
 		return []*rtp.Packet{packet}, true
 	default:
@@ -44,6 +59,45 @@ func (r *rtpReorderer) push(packet *rtp.Packet) ([]*rtp.Packet, bool) {
 }
 
 func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
+	return r.flushNext(time.Time{}, 0, true)
+}
+
+func (r *rtpReorderer) flushExpired(now time.Time, timeout time.Duration) ([]*rtp.Packet, bool) {
+	var ready []*rtp.Packet
+	anyGap := false
+	for len(r.pending) > 0 {
+		batch, gap := r.flushNext(now, timeout, false)
+		if len(batch) == 0 && !gap {
+			break
+		}
+		ready = append(ready, batch...)
+		if gap {
+			anyGap = true
+		}
+	}
+	return ready, anyGap
+}
+
+func (r *rtpReorderer) nextDeadline(timeout time.Duration) (time.Time, bool) {
+	if len(r.pending) == 0 || timeout <= 0 {
+		return time.Time{}, false
+	}
+	var earliest time.Time
+	for _, entry := range r.pending {
+		if entry.addedAt.IsZero() {
+			continue
+		}
+		if earliest.IsZero() || entry.addedAt.Before(earliest) {
+			earliest = entry.addedAt
+		}
+	}
+	if earliest.IsZero() {
+		return time.Time{}, false
+	}
+	return earliest.Add(timeout), true
+}
+
+func (r *rtpReorderer) flushNext(now time.Time, timeout time.Duration, force bool) ([]*rtp.Packet, bool) {
 	if len(r.pending) == 0 {
 		return nil, false
 	}
@@ -57,14 +111,17 @@ func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
 		}
 	}
 	if bestDelta == 1<<15-1 {
-		r.pending = make(map[uint16]*rtp.Packet)
+		r.pending = make(map[uint16]rtpPending)
+		return nil, false
+	}
+	entry := r.pending[bestSeq]
+	if !force && (entry.addedAt.IsZero() || now.Sub(entry.addedAt) < timeout) {
 		return nil, false
 	}
 	gap := bestSeq != r.next
-	packet := r.pending[bestSeq]
 	delete(r.pending, bestSeq)
 	r.next = bestSeq + 1
-	ready := []*rtp.Packet{packet}
+	ready := []*rtp.Packet{entry.packet}
 	ready = r.drain(ready)
 	for sequence := range r.pending {
 		if uint16(sequence-r.next) >= 1<<15 {
@@ -76,13 +133,13 @@ func (r *rtpReorderer) flush() ([]*rtp.Packet, bool) {
 
 func (r *rtpReorderer) drain(ready []*rtp.Packet) []*rtp.Packet {
 	for {
-		packet, ok := r.pending[r.next]
+		entry, ok := r.pending[r.next]
 		if !ok {
 			return ready
 		}
 		delete(r.pending, r.next)
 		r.next++
-		ready = append(ready, packet)
+		ready = append(ready, entry.packet)
 	}
 }
 

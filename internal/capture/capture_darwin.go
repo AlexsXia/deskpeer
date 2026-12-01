@@ -61,6 +61,32 @@ static CGDirectDisplayID deskpeer_display_id(int displayIndex) {
 	return found;
 }
 
+static int deskpeer_avfoundation_screen_index(int displayIndex) {
+	CGDirectDisplayID targetID = deskpeer_display_id(displayIndex);
+	if (targetID == 0) {
+		return displayIndex;
+	}
+	uint32_t count = 0;
+	if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) {
+		return displayIndex;
+	}
+	CGDirectDisplayID *ids = (CGDirectDisplayID *)calloc((size_t)count, sizeof(CGDirectDisplayID));
+	if (ids == NULL) {
+		return displayIndex;
+	}
+	int found = displayIndex;
+	if (CGGetActiveDisplayList(count, ids, &count) == kCGErrorSuccess) {
+		for (uint32_t i = 0; i < count; i++) {
+			if (ids[i] == targetID) {
+				found = (int)i;
+				break;
+			}
+		}
+	}
+	free(ids);
+	return found;
+}
+
 static char *deskpeer_strdup_nsstring(NSString *str) {
 	if (str == nil) {
 		return NULL;
@@ -289,6 +315,20 @@ import (
 	"time"
 	"unsafe"
 )
+
+// AVFoundationScreenIndex maps a logical DeskPeer display index to FFmpeg
+// avfoundation's "Capture screen N" index, which follows CGGetActiveDisplayList
+// order rather than putting CGMainDisplayID first.
+func AVFoundationScreenIndex(displayIndex int) int {
+	if displayIndex < 0 {
+		return 0
+	}
+	idx := int(C.deskpeer_avfoundation_screen_index(C.int(displayIndex)))
+	if idx < 0 {
+		return 0
+	}
+	return idx
+}
 
 func capturePlatformDisplay(ctx context.Context, monitor Monitor) (image.Image, bool, error) {
 	timeoutMs := 5000

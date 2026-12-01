@@ -13,37 +13,49 @@ import (
 )
 
 var (
-	desktopVideoCodecsOnce sync.Once
-	desktopVideoCodecsList []protocol.VideoCodec
+	desktopVideoCodecsMu     sync.Mutex
+	desktopVideoCodecsLoaded bool
+	desktopVideoCodecsList   []protocol.VideoCodec
 )
 
 func desktopVideoCodecs() []protocol.VideoCodec {
-	desktopVideoCodecsOnce.Do(func() {
-		if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-			return
-		}
-		ffmpeg, err := mediaexec.FindFFmpeg()
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		output, err := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-decoders").CombinedOutput()
-		if err != nil {
-			return
-		}
-		text := string(output)
-		if strings.Contains(text, " vp9 ") {
-			desktopVideoCodecsList = append(desktopVideoCodecsList, protocol.VideoCodecVP9)
-		}
-		if strings.Contains(text, " vp8 ") {
-			desktopVideoCodecsList = append(desktopVideoCodecsList, protocol.VideoCodecVP8)
-		}
-		if hasHardwareAV1Decoder(text) {
-			desktopVideoCodecsList = append(desktopVideoCodecsList, protocol.VideoCodecAV1)
-		}
-	})
-	return append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
+	desktopVideoCodecsMu.Lock()
+	defer desktopVideoCodecsMu.Unlock()
+	if desktopVideoCodecsLoaded {
+		return append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
+	}
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		desktopVideoCodecsLoaded = true
+		return nil
+	}
+	ffmpeg, err := mediaexec.FindFFmpeg()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-decoders")
+	mediaexec.ConfigureProcess(cmd)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	text := string(output)
+	var list []protocol.VideoCodec
+	if strings.Contains(text, " vp9 ") {
+		list = append(list, protocol.VideoCodecVP9)
+	}
+	if strings.Contains(text, " vp8 ") {
+		list = append(list, protocol.VideoCodecVP8)
+	}
+	if hasHardwareAV1Decoder(text) {
+		list = append(list, protocol.VideoCodecAV1)
+	}
+	if len(list) > 0 {
+		desktopVideoCodecsList = list
+		desktopVideoCodecsLoaded = true
+	}
+	return append([]protocol.VideoCodec(nil), list...)
 }
 
 func hasHardwareAV1Decoder(decoderList string) bool {

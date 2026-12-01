@@ -39,18 +39,93 @@ func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receive
 	if codec == protocol.VideoCodecAuto {
 		return
 	}
+	startRTCP := false
 	cs.mu.Lock()
 	cs.videoTracks[codec] = track
 	cs.videoReceivers[codec] = receiver
+	if receiver != nil {
+		if cs.rtcpReceivers == nil {
+			cs.rtcpReceivers = make(map[*webrtc.RTPReceiver]bool)
+		}
+		if !cs.rtcpReceivers[receiver] {
+			cs.rtcpReceivers[receiver] = true
+			startRTCP = true
+		}
+	}
 	if cs.activeVideoCodec == codec || cs.activeVideoCodec == protocol.VideoCodecAuto {
 		cs.remoteVideoTrack = track
 		cs.videoReceiver = receiver
 	}
 	cs.mu.Unlock()
-	cs.maybeStartVideoDecoder()
+	if startRTCP {
+		go cs.readVideoRTCP(receiver)
+	}
+	go cs.syncVideoDecoder()
+}
+
+func (cs *controllerSession) readVideoRTCP(receiver *webrtc.RTPReceiver) {
+	if receiver == nil {
+		return
+	}
+	buf := make([]byte, 1500)
+	for {
+		if cs.closed.Load() {
+			return
+		}
+		if _, _, err := receiver.Read(buf); err != nil {
+			return
+		}
+	}
+}
+
+func (cs *controllerSession) syncVideoDecoder() {
+	cs.videoRestartMu.Lock()
+	defer cs.videoRestartMu.Unlock()
+	cs.syncVideoDecoderLocked()
 }
 
 func (cs *controllerSession) maybeStartVideoDecoder() {
+	cs.videoRestartMu.Lock()
+	defer cs.videoRestartMu.Unlock()
+	cs.syncVideoDecoderLocked()
+}
+
+func (cs *controllerSession) syncVideoDecoderLocked() {
+	for {
+		cs.mu.Lock()
+		closed := cs.closed.Load()
+		fallback := cs.videoFallbackPending.Load()
+		codec := cs.activeVideoCodec
+		transport := cs.videoTransport
+		width, height := cs.videoSettings.Width, cs.videoSettings.Height
+		track := cs.videoTracks[codec]
+		running := cs.videoDecoderStarted
+		matches := running &&
+			cs.videoDecoderCodec == codec &&
+			cs.videoDecoderTransport == transport &&
+			cs.videoDecoderWidth == width &&
+			cs.videoDecoderHeight == height
+		cs.mu.Unlock()
+
+		if closed || fallback || codec == protocol.VideoCodecAuto || track == nil || width <= 0 || height <= 0 {
+			if running {
+				cs.stopVideoDecoderLocked()
+			}
+			return
+		}
+		if matches {
+			return
+		}
+		if running {
+			cs.stopVideoDecoderLocked()
+			continue
+		}
+		cs.startVideoDecoderLocked()
+		return
+	}
+}
+
+func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.mu.Lock()
 	codec := cs.activeVideoCodec
 	track := cs.videoTracks[codec]
@@ -66,6 +141,10 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 	generation := cs.videoDecoderGeneration + 1
 	cs.videoDecoderGeneration = generation
 	cs.videoDecoderStarted = true
+	cs.videoDecoderCodec = codec
+	cs.videoDecoderTransport = cs.videoTransport
+	cs.videoDecoderWidth = width
+	cs.videoDecoderHeight = height
 	cs.videoDecoderCancel = cancel
 	cs.videoDecoderDone = done
 	cs.mu.Unlock()
@@ -73,6 +152,12 @@ func (cs *controllerSession) maybeStartVideoDecoder() {
 }
 
 func (cs *controllerSession) stopVideoDecoder() {
+	cs.videoRestartMu.Lock()
+	defer cs.videoRestartMu.Unlock()
+	cs.stopVideoDecoderLocked()
+}
+
+func (cs *controllerSession) stopVideoDecoderLocked() {
 	cs.mu.Lock()
 	cancel := cs.videoDecoderCancel
 	track := cs.remoteVideoTrack
@@ -81,6 +166,10 @@ func (cs *controllerSession) stopVideoDecoder() {
 	cs.videoDecoderCancel = nil
 	cs.videoDecoderDone = nil
 	cs.videoDecoderStarted = false
+	cs.videoDecoderCodec = ""
+	cs.videoDecoderTransport = ""
+	cs.videoDecoderWidth = 0
+	cs.videoDecoderHeight = 0
 	cs.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -101,15 +190,23 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	defer func() {
 		unblockCleanup()
 		cancel()
-		_ = track.SetReadDeadline(time.Time{})
-		close(done)
 		cs.mu.Lock()
-		if cs.videoDecoderGeneration == generation {
+		isActive := cs.videoDecoderGeneration == generation
+		if isActive {
 			cs.videoDecoderStarted = false
+			cs.videoDecoderCodec = ""
+			cs.videoDecoderTransport = ""
+			cs.videoDecoderWidth = 0
+			cs.videoDecoderHeight = 0
 			cs.videoDecoderCancel = nil
 			cs.videoDecoderDone = nil
 		}
+		shouldClearDeadline := isActive || cs.remoteVideoTrack == track
 		cs.mu.Unlock()
+		if shouldClearDeadline && !cs.closed.Load() {
+			_ = track.SetReadDeadline(time.Time{})
+		}
+		close(done)
 	}()
 	ffmpeg, err := mediaexec.FindFFmpeg()
 	if err != nil {
@@ -214,16 +311,46 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	var timerC <-chan time.Time
 	stopTimer := func() {
 		if timer != nil {
-			timer.Stop()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 			timer = nil
 			timerC = nil
 		}
 	}
-	armTimer := func() {
-		if timer == nil {
-			timer = time.NewTimer(35 * time.Millisecond)
-			timerC = timer.C
+	reorderTimeout := func() time.Duration {
+		if cs.videoRelayActive.Load() {
+			return 180 * time.Millisecond
 		}
+		return 70 * time.Millisecond
+	}
+	syncTimer := func() {
+		timeout := reorderTimeout()
+		deadline, ok := reorderer.nextDeadline(timeout)
+		if !ok {
+			stopTimer()
+			return
+		}
+		wait := time.Until(deadline)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if timer == nil {
+			timer = time.NewTimer(wait)
+			timerC = timer.C
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(wait)
+		timerC = timer.C
 	}
 	writeFrame := func(packets []*rtp.Packet) error {
 		for _, framePacket := range packets {
@@ -257,21 +384,15 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 				stopTimer()
 				return
 			}
-			if reorderer.hasPending() {
-				armTimer()
-			} else {
-				stopTimer()
-			}
+			syncTimer()
 		case <-timerC:
 			timer = nil
 			timerC = nil
-			ready, gap := reorderer.flush()
+			ready, gap := reorderer.flushExpired(time.Now(), reorderTimeout())
 			if len(ready) > 0 && !writePackets(ready, gap) {
 				return
 			}
-			if reorderer.hasPending() {
-				armTimer()
-			}
+			syncTimer()
 		}
 	}
 }
@@ -289,7 +410,7 @@ func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height i
 func videoDecoderArgs() []string {
 	return []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
-		"-probesize", "32768", "-analyzeduration", "0", "-flags", "low_delay",
+		"-probesize", "32768", "-analyzeduration", "0", "-fpsprobesize", "0", "-max_error_rate", "1", "-flags", "low_delay",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
 		"-f", "ivf", "-i", "pipe:0",
 		// Keep 1:1 input-to-output frames; otherwise a 90 kHz IVF timebase with a
@@ -332,6 +453,19 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			} else {
 				if packet.Marker {
 					a.dropUntilMarker = false
+				}
+				continue
+			}
+		}
+		if len(a.framePackets) > 0 && (packet.Timestamp != a.framePackets[0].Timestamp || isFrameStart(a.codec, packet)) {
+			// Previous frame was truncated before its Marker (e.g. during encoder
+			// restart). Never concatenate it with the next frame; discard and wait
+			// for a complete keyframe.
+			a.framePackets = a.framePackets[:0]
+			a.dropUntilKeyframe = true
+			if !isFrameStart(a.codec, packet) {
+				if !packet.Marker {
+					a.dropUntilMarker = true
 				}
 				continue
 			}
@@ -648,20 +782,6 @@ func (cs *controllerSession) setVideoStatus(message string) {
 			cs.status = message
 		}
 	})
-}
-
-func (cs *controllerSession) restartVideoDecoderForSize(codec protocol.VideoCodec, width, height int) {
-	cs.videoRestartMu.Lock()
-	defer cs.videoRestartMu.Unlock()
-	cs.mu.Lock()
-	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.activeVideoCodec != codec || cs.videoSettings.Width != width || cs.videoSettings.Height != height {
-		cs.mu.Unlock()
-		return
-	}
-	cs.videoDecoderFailures.Store(0)
-	cs.mu.Unlock()
-	cs.stopVideoDecoder()
-	cs.maybeStartVideoDecoder()
 }
 
 func (cs *controllerSession) reportVideoDecoderFailure(generation uint64, detail string) {
