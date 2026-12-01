@@ -31,11 +31,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.ui.components.BootScreen
 import top.syngnat.deskpeer.ui.screens.GuestCodeScreen
 import top.syngnat.deskpeer.ui.screens.HomeScreen
@@ -52,9 +49,7 @@ private const val ROUTE_SESSION = "session"
 
 @Composable
 fun AppRoot(viewModel: AppViewModel) {
-    val booting by remember(viewModel) {
-        viewModel.uiState.map { it.booting }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.booting)
+    val booting by viewModel.booting.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
 
     SessionNotificationEffect(viewModel)
@@ -75,9 +70,7 @@ fun AppRoot(viewModel: AppViewModel) {
 
 @Composable
 private fun SessionNotificationEffect(viewModel: AppViewModel) {
-    val hasSession by remember(viewModel) {
-        viewModel.sessionState.map { it != null }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value != null)
+    val hasSession by viewModel.hasSession.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(hasSession) {
@@ -94,21 +87,9 @@ private fun AppAlertsEffect(
     viewModel: AppViewModel,
     snackbar: SnackbarHostState,
 ) {
-    val error by remember(viewModel) {
-        viewModel.uiState.map { it.error }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.error)
-    val notice by remember(viewModel) {
-        viewModel.uiState.map { it.notice }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.uiState.value.notice)
-    val sessionWarning by remember(viewModel) {
-        viewModel.sessionState.map { state ->
-            state?.warning?.takeIf { state.phase != SessionPhase.CONNECTED }
-        }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(
-        initialValue = viewModel.sessionState.value?.let { s ->
-            s.warning?.takeIf { s.phase != SessionPhase.CONNECTED }
-        },
-    )
+    val error by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val notice by viewModel.noticeMessage.collectAsStateWithLifecycle()
+    val sessionWarning by viewModel.pendingSessionWarning.collectAsStateWithLifecycle()
 
     LaunchedEffect(error) {
         error?.let {
@@ -134,7 +115,7 @@ private fun AppAlertsEffect(
 private fun AppNavigation(viewModel: AppViewModel) {
     val navController = rememberNavController()
     val startDestination = remember {
-        if (viewModel.uiState.value.loggedIn) ROUTE_HOME else ROUTE_WELCOME
+        if (viewModel.isLoggedInSnapshot()) ROUTE_HOME else ROUTE_WELCOME
     }
 
     fun navigateToRoot(route: String) {
@@ -207,21 +188,19 @@ private fun AppNavigation(viewModel: AppViewModel) {
             )
         }
         composable(ROUTE_SESSION) {
-            val hasSession by remember(viewModel) {
-                viewModel.sessionState.map { it != null }.distinctUntilChanged()
-            }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value != null)
+            val hasSession by viewModel.hasSession.collectAsStateWithLifecycle()
             if (hasSession) {
                 SessionScreen(
                     viewModel = viewModel,
                     onExit = {
-                        val destination = if (viewModel.uiState.value.loggedIn) ROUTE_HOME else ROUTE_WELCOME
+                        val destination = if (viewModel.isLoggedInSnapshot()) ROUTE_HOME else ROUTE_WELCOME
                         viewModel.leaveSession { navigateToRoot(destination) }
                     },
                 )
             } else {
                 LaunchedEffect(Unit) {
                     if (!navController.popBackStack()) {
-                        if (viewModel.uiState.value.loggedIn) goHome() else goWelcome()
+                        if (viewModel.isLoggedInSnapshot()) goHome() else goWelcome()
                     }
                 }
             }

@@ -90,18 +90,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
-import top.syngnat.deskpeer.core.model.MonitorInfo
-import top.syngnat.deskpeer.core.model.Permissions
+import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
-import top.syngnat.deskpeer.core.session.SessionQuality
-import top.syngnat.deskpeer.core.session.SessionUiState
 import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
@@ -114,46 +109,12 @@ import top.syngnat.deskpeer.ui.theme.StageRaised
 import top.syngnat.deskpeer.ui.theme.StageSurface
 import top.syngnat.deskpeer.ui.theme.StageText
 
-private data class SessionChromeState(
-    val targetName: String,
-    val phase: SessionPhase,
-    val statusDetail: String,
-    val warning: String?,
-    val error: String?,
-    val permissions: Permissions,
-    val monitors: List<MonitorInfo>,
-    val selectedMonitor: Int?,
-    val negotiatedVideoCodecs: List<VideoCodec>,
-    val frameWidth: Int?,
-    val frameHeight: Int?,
-    val videoFrameSeen: Boolean,
-    val quality: SessionQuality,
-)
-
-private fun SessionUiState.toChromeState() = SessionChromeState(
-    targetName = targetName,
-    phase = phase,
-    statusDetail = statusDetail,
-    warning = warning,
-    error = error,
-    permissions = permissions,
-    monitors = monitors,
-    selectedMonitor = selectedMonitor,
-    negotiatedVideoCodecs = negotiatedVideoCodecs,
-    frameWidth = frameWidth,
-    frameHeight = frameHeight,
-    videoFrameSeen = videoFrameSeen,
-    quality = quality,
-)
-
 @Composable
 fun SessionScreen(
     viewModel: AppViewModel,
     onExit: () -> Unit,
 ) {
-    val chromeState by remember(viewModel) {
-        viewModel.sessionState.map { it?.toChromeState() }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = viewModel.sessionState.value?.toChromeState())
+    val chromeState by viewModel.sessionChromeState.collectAsStateWithLifecycle()
     val state = chromeState ?: return
 
     val context = LocalContext.current

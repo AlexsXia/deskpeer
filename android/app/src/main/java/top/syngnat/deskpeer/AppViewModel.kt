@@ -11,7 +11,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -20,9 +20,11 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.ApiException
+import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
+import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
@@ -60,10 +62,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
     val uiState: StateFlow<AppUiState> = _uiState
 
+    private val _booting = MutableStateFlow(true)
+    val booting: StateFlow<Boolean> = _booting
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage
+
+    private val _noticeMessage = MutableStateFlow<String?>(null)
+    val noticeMessage: StateFlow<String?> = _noticeMessage
+
     private val _sessionState = MutableStateFlow<SessionUiState?>(null)
     val sessionState: StateFlow<SessionUiState?> = _sessionState
 
+    private val _hasSession = MutableStateFlow(false)
+    val hasSession: StateFlow<Boolean> = _hasSession
+
+    private val _pendingSessionWarning = MutableStateFlow<String?>(null)
+    val pendingSessionWarning: StateFlow<String?> = _pendingSessionWarning
+
+    private val _sessionChromeState = MutableStateFlow<SessionChromeState?>(null)
+    val sessionChromeState: StateFlow<SessionChromeState?> = _sessionChromeState
+
     val updateState: StateFlow<UpdateUiState> = container.update.state
+
+    fun isLoggedInSnapshot(): Boolean = _uiState.value.loggedIn
+
+    private inline fun updateUi(transform: (AppUiState) -> AppUiState) {
+        val updated = updateUiAndGet(transform)
+        _booting.value = updated.booting
+        _errorMessage.value = updated.error
+        _noticeMessage.value = updated.notice
+    }
+
+    private fun publishSessionState(state: SessionUiState?) {
+        _sessionState.value = state
+        _hasSession.value = state != null
+        _pendingSessionWarning.value = state?.warning?.takeIf { state.phase != SessionPhase.CONNECTED }
+        _sessionChromeState.value = state?.toChromeState()
+    }
 
     private var sessionEngine: SessionEngine? = null
     private var sessionJob: Job? = null
@@ -81,7 +117,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun restoreSession() {
         viewModelScope.launch {
-            _uiState.update { it.copy(booting = true, error = null) }
+            updateUi { it.copy(booting = true, error = null) }
             try {
                 withTimeout(15_000) {
                     withContext(Dispatchers.IO) {
@@ -89,7 +125,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val user = api.restoreAccount()
                     if (user == null) {
-                        _uiState.update {
+                        updateUi {
                             it.copy(
                                 booting = false,
                                 loggedIn = false,
@@ -103,7 +139,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     completeAccountLogin(user)
                 }
             } catch (_: TimeoutCancellationException) {
-                _uiState.update {
+                updateUi {
                     it.copy(
                         booting = false,
                         loggedIn = false,
@@ -114,7 +150,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (error: Throwable) {
-                _uiState.update {
+                updateUi {
                     it.copy(
                         booting = false,
                         loggedIn = false,
@@ -131,15 +167,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun login(email: String, password: String, onSuccess: () -> Unit) {
         if (_uiState.value.busy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true, error = null, notice = null) }
+            updateUi { it.copy(busy = true, error = null, notice = null) }
             try {
                 val user = api.login(email, password)
                 completeAccountLogin(user)
                 onSuccess()
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
@@ -147,15 +183,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun register(email: String, password: String, onSuccess: () -> Unit) {
         if (_uiState.value.busy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true, error = null, notice = null) }
+            updateUi { it.copy(busy = true, error = null, notice = null) }
             try {
                 val user = api.register(email, password)
                 completeAccountLogin(user)
                 onSuccess()
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
@@ -179,13 +215,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (!state.loggedIn || state.busy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true, error = null) }
+            updateUi { it.copy(busy = true, error = null) }
             try {
-                _uiState.update { it.copy(devices = loadTargetDevices()) }
+                updateUi { it.copy(devices = loadTargetDevices()) }
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
@@ -194,14 +230,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.busy) return
         val code = ApiClient.normalizeRemoteCode(rawCode)
         if (code.length != 9) {
-            _uiState.update { it.copy(error = app.getString(R.string.error_remote_code_length)) }
+            updateUi { it.copy(error = app.getString(R.string.error_remote_code_length)) }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true, error = null, notice = null) }
+            updateUi { it.copy(busy = true, error = null, notice = null) }
             try {
                 api.joinGuest(code)
-                _uiState.update {
+                updateUi {
                     it.copy(
                         guestMode = true,
                         serverUrl = api.currentBaseUrl(),
@@ -209,24 +245,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 onSuccess()
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
 
     fun connectDevice(device: Device, pin: String?, onStarted: () -> Unit) {
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true, error = null) }
+            updateUi { it.copy(busy = true, error = null) }
             try {
                 ensureControllerDevice()
                 launchEngine(device, pin, guest = false)
                 onStarted()
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
@@ -234,7 +270,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun connectGuest(onStarted: () -> Unit) {
         val target = api.guestTarget()
         if (target == null) {
-            _uiState.update { it.copy(error = app.getString(R.string.error_guest_session_missing)) }
+            updateUi { it.copy(error = app.getString(R.string.error_guest_session_missing)) }
             return
         }
         launchEngine(target, pin = null, guest = true)
@@ -245,12 +281,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setForceTurn(enabled: Boolean) {
         preferences.edit().putBoolean("force_turn", enabled).apply()
-        _uiState.update { it.copy(forceTurn = enabled) }
+        updateUi { it.copy(forceTurn = enabled) }
     }
 
     fun setForceSoftwareDecode(enabled: Boolean) {
         preferences.edit().putBoolean("force_software_decode", enabled).apply()
-        _uiState.update { it.copy(forceSoftwareDecode = enabled) }
+        updateUi { it.copy(forceSoftwareDecode = enabled) }
     }
 
     fun disconnectSession() {
@@ -264,10 +300,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
-        _sessionState.value = null
+        publishSessionState(null)
         if (_uiState.value.guestMode) {
             api.clearGuest()
-            _uiState.update {
+            updateUi {
                 it.copy(guestMode = false)
             }
         }
@@ -280,13 +316,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionJob?.cancel()
         sessionJob = null
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true) }
+            updateUi { it.copy(busy = true) }
             runCatching { api.logout() }
             sessionEngine?.close()
             sessionEngine = null
-            _sessionState.value = null
+            publishSessionState(null)
             SessionForegroundService.stop(app)
-            _uiState.update {
+            updateUi {
                 it.copy(
                     loggedIn = false,
                     guestMode = false,
@@ -306,24 +342,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = try {
             ApiClient.validateAndNormalizeBaseUrl(raw)
         } catch (_: Throwable) {
-            _uiState.update { it.copy(error = app.getString(R.string.error_https_required)) }
+            updateUi { it.copy(error = app.getString(R.string.error_https_required)) }
             return
         }
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
         sessionEngine?.close()
         sessionEngine = null
-        _sessionState.value = null
+        publishSessionState(null)
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
-        _uiState.update { it.copy(busy = true, error = null, notice = null) }
+        updateUi { it.copy(busy = true, error = null, notice = null) }
         viewModelScope.launch {
             runCatching { api.logout() }
             withContext(Dispatchers.IO) {
                 api.configure(normalized)
             }
-            _uiState.update {
+            updateUi {
                 it.copy(
                     serverUrl = normalized,
                     loggedIn = false,
@@ -340,28 +376,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumeError() {
-        _uiState.update { it.copy(error = null) }
+        updateUi { it.copy(error = null) }
     }
 
     fun consumeNotice() {
-        _uiState.update { it.copy(notice = null) }
+        updateUi { it.copy(notice = null) }
     }
 
     fun consumeSessionWarning() {
         sessionEngine?.clearWarning()
-        _sessionState.update { state -> state?.copy(warning = null) }
+        publishSessionState(_sessionState.value?.copy(warning = null))
     }
 
     fun clearControllerCacheAndRetry() {
         viewModelScope.launch {
-            _uiState.update { it.copy(busy = true) }
+            updateUi { it.copy(busy = true) }
             try {
                 ensureControllerDevice(forceCreate = true)
-                _uiState.update { it.copy(devices = loadTargetDevices()) }
+                updateUi { it.copy(devices = loadTargetDevices()) }
             } catch (error: Throwable) {
-                _uiState.update { it.copy(error = humanError(error)) }
+                updateUi { it.copy(error = humanError(error)) }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                updateUi { it.copy(busy = false) }
             }
         }
     }
@@ -369,7 +405,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun completeAccountLogin(user: User) {
         ensureControllerDevice()
         val devices = loadTargetDevices()
-        _uiState.update {
+        updateUi {
             it.copy(
                 booting = false,
                 loggedIn = true,
@@ -392,7 +428,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val state = _uiState.value
                 if (!state.loggedIn || state.guestMode || state.busy) continue
                 runCatching { loadTargetDevices() }.onSuccess { devices ->
-                    _uiState.update { it.copy(devices = devices) }
+                    updateUi { it.copy(devices = devices) }
                 }
             }
         }
@@ -438,10 +474,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         )
         sessionEngine = engine
         sessionJob?.cancel()
-        _sessionState.value = engine.state.value
+        publishSessionState(engine.state.value)
         sessionJob = viewModelScope.launch {
             engine.state.collect { state ->
-                _sessionState.value = state
+                publishSessionState(state)
                 if (state.phase == SessionPhase.ENDED || state.phase == SessionPhase.ERROR) {
                     SessionForegroundService.stop(app)
                 }

@@ -108,6 +108,38 @@ data class SessionUiState(
     val inputReady: Boolean = false,
 )
 
+data class SessionChromeState(
+    val targetName: String,
+    val phase: SessionPhase,
+    val statusDetail: String,
+    val warning: String?,
+    val error: String?,
+    val permissions: Permissions,
+    val monitors: List<MonitorInfo>,
+    val selectedMonitor: Int?,
+    val negotiatedVideoCodecs: List<VideoCodec>,
+    val frameWidth: Int?,
+    val frameHeight: Int?,
+    val videoFrameSeen: Boolean,
+    val quality: SessionQuality,
+)
+
+fun SessionUiState.toChromeState() = SessionChromeState(
+    targetName = targetName,
+    phase = phase,
+    statusDetail = statusDetail,
+    warning = warning,
+    error = error,
+    permissions = permissions,
+    monitors = monitors,
+    selectedMonitor = selectedMonitor,
+    negotiatedVideoCodecs = negotiatedVideoCodecs,
+    frameWidth = frameWidth,
+    frameHeight = frameHeight,
+    videoFrameSeen = videoFrameSeen,
+    quality = quality,
+)
+
 class SessionEngine(
     context: Context,
     private val api: ApiClient,
