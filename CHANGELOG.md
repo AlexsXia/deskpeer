@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.32
+
+- Prevent duplicate Windows agent reconnect storms: update the Windows NSIS installer to terminate `DeskPeer.exe` before `deskpeer-agent.exe`, add per-identity OS file locking with exit code `3` on `deskpeer-agent` (recognized by the managed app to skip respawn loops), and require 30 seconds of stable signaling uptime before resetting reconnect backoff while applying 10s–60s backoff on `StatusPolicyViolation` replacements.
+- Prevent split-brain ICE routing on replaced signaling connections: strictly validate active session membership in `deskpeer-server` after authorization so stale `signal.ice` / `signal.offer` / `signal.answer` / `session.accept` messages fail fast instead of hanging until negotiation timeout, idempotently ignore late `session.end` / `session.reject` cleanup, and log connection replacements and WebSocket message errors.
+- Fix STUN Fake-IP DNS repair and ICE candidate hygiene: extend `OverrideTurnIP` and `RepairFakeTurnDNS` to rewrite non-TLS `stun:` URLs using sibling records when DNS returns `198.18.0.0/15`, separate STUN vs TURN credentials in both Pion and Android `IceServer` configs, filter `198.18.0.0/15` Fake-IP and mode-mismatched ICE candidates on Android, clarify P2P-only NAT timeout guidance on desktop and Android, and log ICE state and candidate summaries.
+
 ## 0.0.31
 
 - Overhaul video capture and RTP streaming stability: align macOS AVFoundation screen index mapping to active CoreGraphics displays, tighten capture queues and BT.709 scaling with VFR output, use wall-clock 90 kHz RTP pacing without mid-frame packet truncation, remove `-max-intra-rate` GOP stalls while restoring VP8/VP9 bitrates and low-latency encoding presets, enable 10 ms Pion NACK intervals, serialize desktop FFmpeg decoder lifecycle with dynamic P2P/TURN reorder deadlines and truncated-frame discard, handle UAC/lock-screen transient capture recovery, preserve FPS/codec across monitor switches, and convert desktop previews to RGB.
