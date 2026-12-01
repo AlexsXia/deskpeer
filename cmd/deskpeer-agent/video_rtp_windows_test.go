@@ -26,7 +26,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-video_size 1920x1080",
 		"-framerate 60",
 		"-b:v 16000000",
-		"fps=60,scale=1920:1080",
+		"scale=1920:1080",
+		"-r 60",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -36,5 +37,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	}
 	if strings.Contains(joined, "h264") || strings.Contains(joined, "libx264") {
 		t.Fatalf("VP9 args must not use H.264: %s", joined)
+	}
+	if strings.Contains(joined, "fps=") {
+		t.Fatalf("minimal Windows FFmpeg has no fps filter: %s", joined)
 	}
 }
