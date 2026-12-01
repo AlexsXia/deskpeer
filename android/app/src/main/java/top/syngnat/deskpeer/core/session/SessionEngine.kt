@@ -69,6 +69,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -78,7 +79,7 @@ enum class ResolutionPreset { P720, P1080, NATIVE }
 
 data class SessionQuality(
     val fps: Int = 60,
-    val resolution: ResolutionPreset = ResolutionPreset.P1080,
+    val resolution: ResolutionPreset = ResolutionPreset.NATIVE,
     val codec: VideoCodec = VideoCodec.AUTO,
 )
 
@@ -191,13 +192,22 @@ class SessionEngine(
     private var videoWatchdog: Runnable? = null
     private var videoWatchdogCodec = VideoCodec.AUTO
     private var videoWatchdogGeneration = 0L
+    private var watchdogRetryCount = 0
+    @Volatile
+    private var hostPaused = false
     private var fallbackRequestedGeneration = -1L
+    private var initialSettingsJob: Job? = null
+    private var requestTimeoutJob: Job? = null
     private var negotiationTimeoutJob: Job? = null
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
+    private var pointerChannel: DataChannel? = null
     @Volatile
     private var inputBufferedAmount = 0L
+    @Volatile
+    private var pointerBufferedAmount = 0L
+    private val pointerSeq = AtomicLong(0L)
     @Volatile
     private var localDeviceId: String = ""
 
@@ -215,14 +225,14 @@ class SessionEngine(
         override fun run() {
             pointerMoveScheduled = false
             if (closed.get()) return
-            val buffered = inputBufferedAmount
+            val buffered = activePointerBufferedAmount()
             if (buffered > POINTER_BACKPRESSURE_BYTES) {
                 pointerMoveScheduled = true
                 mainHandler.postDelayed(this, POINTER_MOVE_INTERVAL_MS)
                 return
             }
             lastPointerSentAt = SystemClock.uptimeMillis()
-            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
+            sendPointerMove(lastPointerX, lastPointerY)
         }
     }
 
@@ -436,10 +446,13 @@ class SessionEngine(
 
     fun movePointerRelative(dx: Float, dy: Float, viewWidth: Float, viewHeight: Float, sensitivity: Float = 1.0f) {
         if (!canMouse() || viewWidth <= 0f || viewHeight <= 0f) return
-        lastPointerX = (lastPointerX + (dx / viewWidth) * sensitivity).coerceIn(0.0, 1.0)
-        lastPointerY = (lastPointerY + (dy / viewHeight) * sensitivity).coerceIn(0.0, 1.0)
+        val base = min(viewWidth, viewHeight).coerceAtLeast(1f)
+        lastPointerX = (lastPointerX + (dx / base) * sensitivity).coerceIn(0.0, 1.0)
+        lastPointerY = (lastPointerY + (dy / base) * sensitivity).coerceIn(0.0, 1.0)
         queuePointerMove()
     }
+
+    fun currentPointer(): Pair<Double, Double> = lastPointerX to lastPointerY
 
     fun clickAt(x: Double? = null, y: Double? = null, button: String = "left") {
         if (!canMouse()) return
@@ -458,15 +471,16 @@ class SessionEngine(
         if (canMouse()) sendMouseButton(button, down = false)
     }
 
-    fun wheel(delta: Int) {
-        if (!canMouse() || delta == 0) return
+    fun wheel(delta: Int, deltaX: Int = 0) {
+        if (!canMouse() || (delta == 0 && deltaX == 0)) return
         sendInput(
             InputEvent(
                 type = "mouse",
                 action = "wheel",
                 x = lastPointerX,
                 y = lastPointerY,
-                delta = delta,
+                delta = delta.takeIf { it != 0 },
+                deltaX = deltaX.takeIf { it != 0 },
             ),
         )
     }
@@ -497,6 +511,10 @@ class SessionEngine(
             stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_disconnected)) }
         }
         val socket = synchronized(lock) {
+            initialSettingsJob?.cancel()
+            initialSettingsJob = null
+            requestTimeoutJob?.cancel()
+            requestTimeoutJob = null
             negotiationTimeoutJob?.cancel()
             negotiationTimeoutJob = null
             val currentSignal = signal
@@ -547,7 +565,9 @@ class SessionEngine(
                 channels.clear()
                 controlChannel = null
                 inputChannel = null
+                pointerChannel = null
                 inputBufferedAmount = 0L
+                pointerBufferedAmount = 0L
                 runCatching { peer?.close() }
                 runCatching { peer?.dispose() }
                 peer = null
@@ -610,6 +630,10 @@ class SessionEngine(
             Wire.TYPE_SIGNAL_ANSWER -> {
                 val payload = decode<SignalPayload>(envelope) ?: return
                 val targetKey = target.publicKey
+                if (!guest && (targetKey.isNullOrBlank() || !identityManager.hasEd25519PublicKey(targetKey))) {
+                    failMessage(appContext.getString(R.string.session_error_missing_key))
+                    return
+                }
                 if (!targetKey.isNullOrBlank() && identityManager.hasEd25519PublicKey(targetKey)) {
                     val verified = identityManager.verifySdpFingerprint(
                         publicBundle = targetKey,
@@ -675,6 +699,8 @@ class SessionEngine(
                     return
                 }
                 val shouldNegotiate = synchronized(lock) {
+                    requestTimeoutJob?.cancel()
+                    requestTimeoutJob = null
                     if (negotiationStarted) {
                         false
                     } else {
@@ -711,6 +737,25 @@ class SessionEngine(
                 } else {
                     stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
                 }
+            }
+        }
+    }
+
+    private fun startRequestTimeout(delayMs: Long) {
+        val job = scope.launch {
+            delay(delayMs)
+            val pending = synchronized(lock) { !closed.get() && !negotiationStarted }
+            if (!pending) return@launch
+            Log.w("DeskPeerSession", "session request timed out waiting for remote approval")
+            failMessage(appContext.getString(R.string.session_error_request_timeout))
+        }
+        synchronized(lock) {
+            requestTimeoutJob?.cancel()
+            if (closed.get() || negotiationStarted) {
+                job.cancel()
+                requestTimeoutJob = null
+            } else {
+                requestTimeoutJob = job
             }
         }
     }
@@ -774,6 +819,7 @@ class SessionEngine(
     private fun createChannels(connection: PeerConnection) {
         createChannel(connection, Wire.CHANNEL_CONTROL, ordered = true)
         createChannel(connection, Wire.CHANNEL_INPUT, ordered = true)
+        createChannel(connection, Wire.CHANNEL_POINTER, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_CLIPBOARD, ordered = true)
         createChannel(connection, Wire.CHANNEL_FILES, ordered = true)
         createChannel(connection, Wire.CHANNEL_AUDIO_SYSTEM, ordered = false, maxRetransmits = 0)
@@ -795,6 +841,7 @@ class SessionEngine(
         when (label) {
             Wire.CHANNEL_CONTROL -> controlChannel = channel
             Wire.CHANNEL_INPUT -> inputChannel = channel
+            Wire.CHANNEL_POINTER -> pointerChannel = channel
         }
         channel.registerObserver(channelObserver(label, channel))
     }
@@ -807,6 +854,11 @@ class SessionEngine(
                         val active = inputChannel ?: return@postWebRtc
                         inputBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
                     }
+                } else if (label == Wire.CHANNEL_POINTER) {
+                    postWebRtc {
+                        val active = pointerChannel ?: return@postWebRtc
+                        pointerBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    }
                 }
             }
 
@@ -816,7 +868,15 @@ class SessionEngine(
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
                         if (open) {
-                            sendVideoSettings()
+                            synchronized(lock) {
+                                initialSettingsJob?.cancel()
+                                initialSettingsJob = scope.launch {
+                                    delay(1_000)
+                                    if (!closed.get() && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
+                                        sendVideoSettings()
+                                    }
+                                }
+                            }
                             mainHandler.post { maybeArmVideoWatchdog() }
                         }
                     }
@@ -849,6 +909,8 @@ class SessionEngine(
             ),
         )
         if (!sent) throw SessionSetupException(appContext.getString(R.string.session_error_start_generic))
+        val timeoutMs = if (requestPayload.mode == Wire.MODE_ATTENDED) 45_000L else 20_000L
+        startRequestTimeout(timeoutMs)
     }
 
     private fun probeVideoCapabilities() {
@@ -1079,7 +1141,13 @@ class SessionEngine(
                         selectedMonitor = selected,
                     )
                 }
-                if (monitors.isNotEmpty()) sendVideoSettings()
+                if (monitors.isNotEmpty()) {
+                    synchronized(lock) {
+                        initialSettingsJob?.cancel()
+                        initialSettingsJob = null
+                    }
+                    sendVideoSettings()
+                }
             }
             "video.status" -> mainHandler.post { handleVideoStatus(message) }
             "error" -> {
@@ -1155,6 +1223,30 @@ class SessionEngine(
         return true
     }
 
+    private fun activePointerBufferedAmount(): Long {
+        val ptr = pointerChannel
+        return if (ptr != null && ptr.state() == DataChannel.State.OPEN) pointerBufferedAmount else inputBufferedAmount
+    }
+
+    private fun sendPointerMove(x: Double, y: Double) {
+        if (closed.get() || !stateFlow.value.inputReady) return
+        val seq = pointerSeq.incrementAndGet()
+        val event = InputEvent(type = "mouse", action = "move", x = x, y = y, seq = seq)
+        val payload = Wire.json.encodeToString(InputEvent.serializer(), event).toByteArray(Charsets.UTF_8)
+        postWebRtc {
+            val ptr = pointerChannel
+            val target = if (ptr != null && ptr.state() == DataChannel.State.OPEN) ptr else inputChannel
+            if (target != null && target.state() == DataChannel.State.OPEN) {
+                target.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+                if (target === ptr) {
+                    pointerBufferedAmount = target.bufferedAmount()
+                } else {
+                    inputBufferedAmount = target.bufferedAmount()
+                }
+            }
+        }
+    }
+
     private fun cancelPendingPointerMove() {
         pointerMoveScheduled = false
         mainHandler.removeCallbacks(pointerMoveRunnable)
@@ -1162,12 +1254,12 @@ class SessionEngine(
 
     private fun queuePointerMove() {
         val now = SystemClock.uptimeMillis()
-        val buffered = inputBufferedAmount
+        val buffered = activePointerBufferedAmount()
         val waitMs = max(0L, POINTER_MOVE_INTERVAL_MS - (now - lastPointerSentAt))
         if (waitMs == 0L && buffered <= POINTER_BACKPRESSURE_BYTES) {
             cancelPendingPointerMove()
             lastPointerSentAt = now
-            sendInput(InputEvent(type = "mouse", action = "move", x = lastPointerX, y = lastPointerY))
+            sendPointerMove(lastPointerX, lastPointerY)
             return
         }
         if (pointerMoveScheduled) return
@@ -1359,6 +1451,9 @@ class SessionEngine(
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdog = null
         activeVideoTrack = null
+        if (codec != activeVideoCodec) {
+            watchdogRetryCount = 0
+        }
         activeVideoCodec = codec
         activeVideoGeneration += 1
         fallbackRequestedGeneration = -1L
@@ -1412,9 +1507,32 @@ class SessionEngine(
         scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
     }
 
+    fun onHostPause() {
+        hostPaused = true
+        mainHandler.post {
+            videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+            videoWatchdog = null
+            detachActiveRendererSink()
+        }
+    }
+
+    fun onHostResume() {
+        hostPaused = false
+        mainHandler.post {
+            if (closed.get()) return@post
+            attachActiveRendererSink()
+            val current = stateFlow.value
+            if (current.phase == SessionPhase.CONNECTED && current.controlReady) {
+                sendVideoSettings()
+                maybeArmVideoWatchdog()
+            }
+        }
+    }
+
     private fun canArmVideoWatchdog(): Boolean {
         val current = stateFlow.value
         return !closed.get() &&
+            !hostPaused &&
             current.phase == SessionPhase.CONNECTED &&
             renderer != null &&
             current.controlReady
@@ -1454,6 +1572,16 @@ class SessionEngine(
             if (fallbackRequestedGeneration == generation) return@Runnable
             val target = nextVideoCodecFallback(codec, stateFlow.value.negotiatedVideoCodecs)
             if (target == null) {
+                if (watchdogRetryCount == 0) {
+                    watchdogRetryCount += 1
+                    Log.w(
+                        "DeskPeerSession",
+                        "${codec.wireValue} produced no first frame; retrying settings before failing",
+                    )
+                    sendVideoSettings(codecOverride = codec)
+                    scheduleVideoWatchdog(codec, generation)
+                    return@Runnable
+                }
                 val warning = appContext.getString(
                     R.string.session_error_video_codec_stopped,
                     codec.hudLabel,
@@ -1508,6 +1636,7 @@ class SessionEngine(
         }
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdog = null
+        watchdogRetryCount = 0
         Log.i("DeskPeerSession", "${codec.wireValue} produced its first frame (generation=$generation)")
         stateFlow.update {
             if (it.statusDetail.isBlank() && it.warning == null) {

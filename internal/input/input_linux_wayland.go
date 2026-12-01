@@ -19,10 +19,17 @@ import (
 const waylandScreenCacheTTL = 5 * time.Second
 
 type waylandInjector struct {
-	mu       sync.Mutex
-	width    int
-	height   int
-	cachedAt time.Time
+	mu          sync.Mutex
+	width       int
+	height      int
+	cachedAt    time.Time
+	heldButtons map[string]bool
+	heldCodes   map[uint32]bool
+	heldKeys    map[string]bool
+	lastX       float64
+	lastY       float64
+	wheelAccY   int32
+	wheelAccX   int32
 }
 
 func (i *waylandInjector) Inject(event Event) error {
@@ -35,13 +42,111 @@ func (i *waylandInjector) Inject(event Event) error {
 		if err != nil {
 			return err
 		}
-		return injectWaylandMouse(event, width, height)
+		return i.injectMouse(event, width, height)
 	case "key":
-		return injectWaylandKey(event)
+		return i.injectKey(event)
 	case "text":
 		return runYdotool("type", "--", event.Text)
 	default:
 		return ErrUnsupported
+	}
+}
+
+func (i *waylandInjector) injectMouse(event Event, width, height int) error {
+	if event.Action == "wheel" {
+		i.mu.Lock()
+		i.wheelAccY += event.Delta
+		ticksY := int(i.wheelAccY / 120)
+		i.wheelAccY -= int32(ticksY) * 120
+		i.wheelAccX += event.DeltaX
+		ticksX := int(i.wheelAccX / 120)
+		i.wheelAccX -= int32(ticksX) * 120
+		i.mu.Unlock()
+		if ticksY == 0 && ticksX == 0 {
+			return nil
+		}
+		ticksY = min(max(ticksY, -20), 20)
+		ticksX = min(max(ticksX, -20), 20)
+		return runYdotool("mousemove", "--wheel", "-x", strconv.Itoa(ticksX), "-y", strconv.Itoa(ticksY))
+	}
+	i.mu.Lock()
+	i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+	btn := strings.ToLower(strings.TrimSpace(event.Button))
+	if btn == "" {
+		btn = "left"
+	}
+	if event.Action != "move" {
+		if i.heldButtons == nil {
+			i.heldButtons = make(map[string]bool)
+		}
+		if event.Action == "down" {
+			i.heldButtons[btn] = true
+		} else if event.Action == "up" {
+			delete(i.heldButtons, btn)
+		}
+	}
+	i.mu.Unlock()
+	return injectWaylandMouse(event, width, height)
+}
+
+func (i *waylandInjector) injectKey(event Event) error {
+	down := event.Action == "down"
+	i.mu.Lock()
+	if i.heldCodes == nil {
+		i.heldCodes = make(map[uint32]bool)
+	}
+	if i.heldKeys == nil {
+		i.heldKeys = make(map[string]bool)
+	}
+	if event.Code != 0 {
+		if down {
+			i.heldCodes[event.Code] = true
+		} else {
+			delete(i.heldCodes, event.Code)
+		}
+	} else if event.Key != "" {
+		k := strings.ToLower(strings.TrimSpace(event.Key))
+		if down {
+			i.heldKeys[k] = true
+		} else {
+			delete(i.heldKeys, k)
+		}
+	}
+	i.mu.Unlock()
+	return injectWaylandKey(event)
+}
+
+func (i *waylandInjector) Reset() {
+	i.mu.Lock()
+	buttons := make([]string, 0, len(i.heldButtons))
+	for b := range i.heldButtons {
+		buttons = append(buttons, b)
+	}
+	clear(i.heldButtons)
+	codes := make([]uint32, 0, len(i.heldCodes))
+	for c := range i.heldCodes {
+		codes = append(codes, c)
+	}
+	clear(i.heldCodes)
+	keys := make([]string, 0, len(i.heldKeys))
+	for k := range i.heldKeys {
+		keys = append(keys, k)
+	}
+	clear(i.heldKeys)
+	x, y := i.lastX, i.lastY
+	i.mu.Unlock()
+
+	width, height, err := i.screen()
+	if err == nil {
+		for _, b := range buttons {
+			_ = injectWaylandMouse(Event{Type: "mouse", Action: "up", Button: b, X: x, Y: y}, width, height)
+		}
+	}
+	for _, c := range codes {
+		_ = injectWaylandKey(Event{Type: "key", Action: "up", Code: c})
+	}
+	for _, k := range keys {
+		_ = injectWaylandKey(Event{Type: "key", Action: "up", Key: k})
 	}
 }
 func (i *waylandInjector) screen() (int, int, error) {

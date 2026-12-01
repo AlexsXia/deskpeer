@@ -3,6 +3,7 @@ package protocol
 const (
 	DataChannelControl     = "control"
 	DataChannelInput       = "input"
+	DataChannelPointer     = "pointer"
 	DataChannelClipboard   = "clipboard"
 	DataChannelFiles       = "files"
 	DataChannelAudioSystem = "audio-system"

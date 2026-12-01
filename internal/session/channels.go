@@ -12,6 +12,7 @@ import (
 type Channels struct {
 	Control     *webrtc.DataChannel
 	Input       *webrtc.DataChannel
+	Pointer     *webrtc.DataChannel
 	Clipboard   *webrtc.DataChannel
 	Files       *webrtc.DataChannel
 	AudioSystem *webrtc.DataChannel
@@ -19,8 +20,8 @@ type Channels struct {
 }
 
 // OpenChannels creates the DeskPeer channel set before the offer is made.
-// Audio skips retransmits so media never stalls control or input. Interactive
-// state stays on reliable channels.
+// Pointer and audio skip retransmits so media or move jitter never stalls
+// reliable input or control messages.
 func (p *Peer) OpenChannels() (*Channels, error) {
 	noRetransmits := uint16(0)
 	defs := []struct {
@@ -32,6 +33,7 @@ func (p *Peer) OpenChannels() (*Channels, error) {
 	}{
 		{protocol.DataChannelControl, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Control = dc }},
 		{protocol.DataChannelInput, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Input = dc }},
+		{protocol.DataChannelPointer, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Pointer = dc }},
 		{protocol.DataChannelClipboard, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Clipboard = dc }},
 		{protocol.DataChannelFiles, true, nil, nil, func(c *Channels, dc *webrtc.DataChannel) { c.Files = dc }},
 		{protocol.DataChannelAudioSystem, false, &noRetransmits, nil, func(c *Channels, dc *webrtc.DataChannel) { c.AudioSystem = dc }},

@@ -21,6 +21,7 @@ func TestOpenChannelsUsesBoundedReliabilityForMedia(t *testing.T) {
 	}
 
 	for name, channel := range map[string]*webrtc.DataChannel{
+		"pointer":      channels.Pointer,
 		"audio-system": channels.AudioSystem,
 		"audio-mic":    channels.AudioMic,
 	} {

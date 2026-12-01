@@ -18,23 +18,116 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type windowsInjector struct{}
+const winMouseEventHWheel uint32 = 0x01000
 
-func newPlatformInjector() Injector { return windowsInjector{} }
+type windowsInjector struct {
+	mu          sync.Mutex
+	heldButtons map[string]bool
+	heldCodes   map[uint32]bool
+	heldKeys    map[string]bool
+	lastX       float64
+	lastY       float64
+}
 
-func (windowsInjector) Inject(event Event) error {
+func newPlatformInjector() Injector {
+	return &windowsInjector{
+		heldButtons: make(map[string]bool),
+		heldCodes:   make(map[uint32]bool),
+		heldKeys:    make(map[string]bool),
+		lastX:       0.5,
+		lastY:       0.5,
+	}
+}
+
+func (w *windowsInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
 	switch event.Type {
 	case "mouse":
-		return injectMouse(event)
+		return w.injectMouseTracked(event)
 	case "key":
-		return injectKey(event)
+		return w.injectKeyTracked(event)
 	case "text":
 		return injectText(event.Text)
 	default:
 		return ErrUnsupported
+	}
+}
+
+func (w *windowsInjector) injectMouseTracked(event Event) error {
+	w.mu.Lock()
+	if event.Action != "wheel" {
+		w.lastX = clamp01(event.X)
+		w.lastY = clamp01(event.Y)
+	}
+	switch event.Action {
+	case "down":
+		btn := strings.ToLower(strings.TrimSpace(event.Button))
+		if btn == "" {
+			btn = "left"
+		}
+		w.heldButtons[btn] = true
+	case "up":
+		btn := strings.ToLower(strings.TrimSpace(event.Button))
+		if btn == "" {
+			btn = "left"
+		}
+		delete(w.heldButtons, btn)
+	}
+	w.mu.Unlock()
+	return injectMouse(event)
+}
+
+func (w *windowsInjector) injectKeyTracked(event Event) error {
+	down := event.Action == "down"
+	w.mu.Lock()
+	if event.Code != 0 {
+		if down {
+			w.heldCodes[event.Code] = true
+		} else {
+			delete(w.heldCodes, event.Code)
+		}
+	} else if event.Key != "" {
+		k := strings.ToLower(strings.TrimSpace(event.Key))
+		if down {
+			w.heldKeys[k] = true
+		} else {
+			delete(w.heldKeys, k)
+		}
+	}
+	w.mu.Unlock()
+	return injectKey(event)
+}
+
+func (w *windowsInjector) Reset() {
+	w.mu.Lock()
+	buttons := make([]string, 0, len(w.heldButtons))
+	for b := range w.heldButtons {
+		buttons = append(buttons, b)
+	}
+	clear(w.heldButtons)
+	codes := make([]uint32, 0, len(w.heldCodes))
+	for c := range w.heldCodes {
+		codes = append(codes, c)
+	}
+	clear(w.heldCodes)
+	keys := make([]string, 0, len(w.heldKeys))
+	for k := range w.heldKeys {
+		keys = append(keys, k)
+	}
+	clear(w.heldKeys)
+	x, y := w.lastX, w.lastY
+	w.mu.Unlock()
+
+	for _, b := range buttons {
+		_ = injectMouse(Event{Type: "mouse", Action: "up", Button: b, X: x, Y: y})
+	}
+	for _, c := range codes {
+		_ = injectKey(Event{Type: "key", Action: "up", Code: c})
+	}
+	for _, k := range keys {
+		_ = injectKey(Event{Type: "key", Action: "up", Key: k})
 	}
 }
 
@@ -48,10 +141,23 @@ func injectMouse(event Event) error {
 	mi.Mi.Dx = dx
 	mi.Mi.Dy = dy
 	if event.Action == "wheel" {
-		mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | win.MOUSEEVENTF_WHEEL
-		mi.Mi.MouseData = uint32(event.Delta)
-		if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
-			return err
+		if event.Delta != 0 {
+			mi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | win.MOUSEEVENTF_WHEEL
+			mi.Mi.MouseData = uint32(event.Delta)
+			if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
+				return err
+			}
+		}
+		if event.DeltaX != 0 {
+			var hmi win.MOUSE_INPUT
+			hmi.Type = win.INPUT_MOUSE
+			hmi.Mi.Dx = dx
+			hmi.Mi.Dy = dy
+			hmi.Mi.DwFlags = win.MOUSEEVENTF_MOVE | win.MOUSEEVENTF_ABSOLUTE | win.MOUSEEVENTF_VIRTUALDESK | winMouseEventHWheel
+			hmi.Mi.MouseData = uint32(event.DeltaX)
+			if err := sendInput(unsafe.Pointer(&hmi), unsafe.Sizeof(hmi)); err != nil {
+				return err
+			}
 		}
 		return checkMouseUIPI(nx, ny)
 	}
@@ -113,13 +219,28 @@ func injectKey(event Event) error {
 	var ki win.KEYBD_INPUT
 	ki.Type = win.INPUT_KEYBOARD
 	ki.Ki.WVk = vk
+	if isExtendedVK(vk) {
+		ki.Ki.DwFlags |= win.KEYEVENTF_EXTENDEDKEY
+	}
 	if event.Action == "up" {
-		ki.Ki.DwFlags = win.KEYEVENTF_KEYUP
+		ki.Ki.DwFlags |= win.KEYEVENTF_KEYUP
 	}
 	if err := sendInput(unsafe.Pointer(&ki), unsafe.Sizeof(ki)); err != nil {
 		return err
 	}
 	return checkNonMouseUIPI()
+}
+
+func isExtendedVK(vk uint16) bool {
+	switch vk {
+	case win.VK_LEFT, win.VK_RIGHT, win.VK_UP, win.VK_DOWN,
+		win.VK_HOME, win.VK_END, win.VK_PRIOR, win.VK_NEXT,
+		win.VK_INSERT, win.VK_DELETE, win.VK_LWIN, win.VK_RWIN,
+		win.VK_RCONTROL, win.VK_RMENU, win.VK_DIVIDE:
+		return true
+	default:
+		return false
+	}
 }
 
 func injectText(text string) error {
@@ -305,10 +426,12 @@ func virtualKey(key string) (uint16, bool) {
 		"left":  win.VK_LEFT, "right": win.VK_RIGHT,
 		"up": win.VK_UP, "down": win.VK_DOWN,
 		"home": win.VK_HOME, "end": win.VK_END,
+		"pageup": win.VK_PRIOR, "pagedown": win.VK_NEXT,
 		"delete": win.VK_DELETE, "insert": win.VK_INSERT,
 		"ctrl": win.VK_CONTROL, "control": win.VK_CONTROL,
 		"shift": win.VK_SHIFT, "alt": win.VK_MENU,
-		"meta": win.VK_LWIN, "win": win.VK_LWIN,
+		"meta": win.VK_LWIN, "win": win.VK_LWIN, "super": win.VK_LWIN, "cmd": win.VK_LWIN,
+		"capslock": win.VK_CAPITAL, "printscreen": win.VK_SNAPSHOT,
 		"f1": win.VK_F1, "f2": win.VK_F2, "f3": win.VK_F3, "f4": win.VK_F4,
 		"f5": win.VK_F5, "f6": win.VK_F6, "f7": win.VK_F7, "f8": win.VK_F8,
 		"f9": win.VK_F9, "f10": win.VK_F10, "f11": win.VK_F11, "f12": win.VK_F12,

@@ -105,7 +105,7 @@ fun KeyboardSheet(
                     engine.sendText(text)
                     text = ""
                 },
-                enabled = text.isNotBlank(),
+                enabled = text.isNotEmpty(),
             )
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.keyboard_hint), color = InkMuted, style = MaterialTheme.typography.bodyMedium)

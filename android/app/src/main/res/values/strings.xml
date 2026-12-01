@@ -193,7 +193,9 @@
     <string name="accessibility_video">Remote computer screen</string>
     <string name="accessibility_controls">Show or hide remote controls</string>
     <string name="accessibility_disconnect">Disconnect remote session</string>
+    <string name="accessibility_reset_zoom">Reset screen zoom</string>
     <string name="accessibility_mark">DeskPeer</string>
+    <string name="session_reset_zoom">Reset zoom</string>
     <string name="session_status_preparing">Preparing secure session</string>
     <string name="session_status_waiting_remote">Waiting for approval on the remote PC</string>
     <string name="session_status_remote_answer">Applying remote answer</string>
@@ -214,6 +216,7 @@
     <string name="session_error_webrtc_failed">WebRTC connection failed</string>
     <string name="session_error_p2p_failed">P2P connection failed. TURN is disabled; enable “Use TURN relay” in Settings and retry.</string>
     <string name="session_error_answer_timeout">The remote device accepted the session, but did not return a WebRTC answer. Check the target PC\'s DeskPeer Agent log.</string>
+    <string name="session_error_request_timeout">Timed out waiting for the remote PC to accept the session.</string>
     <string name="session_error_ice_timeout">Media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.</string>
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
     <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>

@@ -93,10 +93,14 @@ class TextureViewRenderer @JvmOverloads constructor(
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         ThreadUtils.checkIsOnMainThread()
         if (!initialized || released) return
+        if (height > 0) eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
         eglRenderer.createEglSurface(surface)
     }
 
-    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        if (!initialized || released || height <= 0) return
+        eglRenderer.setLayoutAspectRatio(width.toFloat() / height.toFloat())
+    }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         ThreadUtils.checkIsOnMainThread()

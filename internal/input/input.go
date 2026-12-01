@@ -46,6 +46,8 @@ type Event struct {
 	Code   uint32  `json:"code,omitempty"`
 	Text   string  `json:"text,omitempty"`
 	Delta  int32   `json:"delta,omitempty"`
+	DeltaX int32   `json:"delta_x,omitempty"`
+	Seq    uint64  `json:"seq,omitempty"`
 }
 
 type Injector interface {
@@ -91,8 +93,11 @@ func Validate(event Event) error {
 	switch event.Type {
 	case "mouse":
 		if event.Action == "wheel" {
-			if event.Delta == 0 {
+			if event.Delta == 0 && event.DeltaX == 0 {
 				return errors.New("mouse wheel delta is required")
+			}
+			if event.Delta < -12000 || event.Delta > 12000 || event.DeltaX < -12000 || event.DeltaX > 12000 {
+				return errors.New("mouse wheel delta is outside allowed range")
 			}
 			return nil
 		}

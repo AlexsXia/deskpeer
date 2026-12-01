@@ -60,3 +60,32 @@ func TestInputQueueCoalescesMovesAndPreservesClicks(t *testing.T) {
 		t.Fatalf("event[3] = %+v, want up left", got[3])
 	}
 }
+
+func TestInputQueueNeverDropsReleaseEventsWhenFull(t *testing.T) {
+	done := make(chan struct{})
+	defer close(done)
+	q := newInputQueue(done)
+
+	for i := 0; i < maxQueuedInputEvents; i++ {
+		q.push(input.Event{Type: "key", Action: "down", Key: "a"})
+	}
+	q.push(input.Event{Type: "key", Action: "up", Key: "a"})
+	q.push(input.Event{Type: "mouse", Action: "up", Button: "left", X: 0.3, Y: 0.4})
+
+	var upKeys, upMouse int
+	for {
+		ev, ok := q.pop()
+		if !ok {
+			break
+		}
+		if ev.Type == "key" && ev.Action == "up" {
+			upKeys++
+		}
+		if ev.Type == "mouse" && ev.Action == "up" {
+			upMouse++
+		}
+	}
+	if upKeys != 1 || upMouse != 1 {
+		t.Fatalf("release events dropped: upKeys=%d upMouse=%d, want 1/1", upKeys, upMouse)
+	}
+}

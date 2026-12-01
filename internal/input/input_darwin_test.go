@@ -22,4 +22,10 @@ func TestDarwinScrollLinesPreservesSignAndClamps(t *testing.T) {
 			t.Errorf("darwinScrollLines(%d) = %d, want %d", tc.delta, got, tc.want)
 		}
 	}
+	if got := darwinScrollPixels(120); got != 36 {
+		t.Errorf("darwinScrollPixels(120) = %d, want 36", got)
+	}
+	if got := darwinScrollPixels(-2); got != -1 {
+		t.Errorf("darwinScrollPixels(-2) = %d, want -1", got)
+	}
 }

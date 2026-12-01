@@ -23,14 +23,21 @@ type x11Binding struct {
 }
 
 type linuxInjector struct {
-	mu        sync.Mutex
-	conn      *xgb.Conn
-	root      xproto.Window
-	width     uint16
-	height    uint16
-	geomAt    time.Time
-	bindings  map[xproto.Keysym]x11Binding
-	shiftHeld bool
+	mu          sync.Mutex
+	conn        *xgb.Conn
+	root        xproto.Window
+	width       uint16
+	height      uint16
+	geomAt      time.Time
+	bindings    map[xproto.Keysym]x11Binding
+	shiftHeld   bool
+	heldButtons map[string]bool
+	heldCodes   map[uint32]bool
+	heldKeys    map[string]bool
+	lastX       float64
+	lastY       float64
+	wheelAccY   int32
+	wheelAccX   int32
 }
 
 func newPlatformInjector() Injector {
@@ -146,18 +153,45 @@ func (i *linuxInjector) injectMouseLocked(event Event) error {
 	if err := i.refreshGeometryLocked(); err != nil {
 		return err
 	}
+	if event.Action != "wheel" {
+		i.lastX, i.lastY = clamp01(event.X), clamp01(event.Y)
+	}
 	x, y := i.pointer(event.X, event.Y)
 	if err := i.fakeLocked(xproto.MotionNotify, 0, x, y); err != nil {
 		return err
 	}
 	if event.Action == "wheel" {
-		button, count := wheelButton(event.Delta)
-		for n := 0; n < count; n++ {
-			if err := i.fakeLocked(xproto.ButtonPress, button, x, y); err != nil {
-				return err
+		i.wheelAccY += event.Delta
+		ticksY := i.wheelAccY / 120
+		i.wheelAccY -= ticksY * 120
+		if ticksY != 0 {
+			button, count := wheelButton(ticksY * 120)
+			for n := 0; n < count; n++ {
+				if err := i.fakeLocked(xproto.ButtonPress, button, x, y); err != nil {
+					return err
+				}
+				if err := i.fakeLocked(xproto.ButtonRelease, button, x, y); err != nil {
+					return err
+				}
 			}
-			if err := i.fakeLocked(xproto.ButtonRelease, button, x, y); err != nil {
-				return err
+		}
+		i.wheelAccX += event.DeltaX
+		ticksX := i.wheelAccX / 120
+		i.wheelAccX -= ticksX * 120
+		if ticksX != 0 {
+			button := byte(7)
+			if ticksX < 0 {
+				button = 6
+				ticksX = -ticksX
+			}
+			count := min(int(ticksX), 20)
+			for n := 0; n < count; n++ {
+				if err := i.fakeLocked(xproto.ButtonPress, button, x, y); err != nil {
+					return err
+				}
+				if err := i.fakeLocked(xproto.ButtonRelease, button, x, y); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -169,9 +203,19 @@ func (i *linuxInjector) injectMouseLocked(event Event) error {
 	if err != nil {
 		return err
 	}
+	if i.heldButtons == nil {
+		i.heldButtons = make(map[string]bool)
+	}
+	btnName := strings.ToLower(strings.TrimSpace(event.Button))
+	if btnName == "" {
+		btnName = "left"
+	}
 	eventType := byte(xproto.ButtonPress)
 	if event.Action == "up" {
 		eventType = xproto.ButtonRelease
+		delete(i.heldButtons, btnName)
+	} else {
+		i.heldButtons[btnName] = true
 	}
 	return i.fakeLocked(eventType, button, x, y)
 }
@@ -188,10 +232,62 @@ func (i *linuxInjector) injectKeyLocked(event Event) error {
 		return fmt.Errorf("unsupported X11 key %q or HID code 0x%x", event.Key, event.Code)
 	}
 	up := event.Action == "up"
+	if i.heldCodes == nil {
+		i.heldCodes = make(map[uint32]bool)
+	}
+	if i.heldKeys == nil {
+		i.heldKeys = make(map[string]bool)
+	}
+	if event.Code != 0 {
+		if up {
+			delete(i.heldCodes, event.Code)
+		} else {
+			i.heldCodes[event.Code] = true
+		}
+	} else if event.Key != "" {
+		k := strings.ToLower(strings.TrimSpace(event.Key))
+		if up {
+			delete(i.heldKeys, k)
+		} else {
+			i.heldKeys[k] = true
+		}
+	}
 	if keysym == xkShiftL || keysym == xkShiftR {
 		i.shiftHeld = !up
 	}
 	return i.pressKeysymLocked(keysym, up, !up && !i.shiftHeld)
+}
+
+func (i *linuxInjector) Reset() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.conn == nil {
+		clear(i.heldButtons)
+		clear(i.heldCodes)
+		clear(i.heldKeys)
+		i.shiftHeld = false
+		return
+	}
+	px, py := i.pointer(i.lastX, i.lastY)
+	for btn := range i.heldButtons {
+		if b, err := x11Button(btn); err == nil {
+			_ = i.fakeLocked(xproto.ButtonRelease, b, px, py)
+		}
+	}
+	clear(i.heldButtons)
+	for code := range i.heldCodes {
+		if keysym, ok := hidToX11Keysym(code); ok {
+			_ = i.pressKeysymLocked(keysym, true, false)
+		}
+	}
+	clear(i.heldCodes)
+	for k := range i.heldKeys {
+		if keysym, ok := keyNameToX11Keysym(k); ok {
+			_ = i.pressKeysymLocked(keysym, true, false)
+		}
+	}
+	clear(i.heldKeys)
+	i.shiftHeld = false
 }
 
 func (i *linuxInjector) injectTextLocked(text string) error {

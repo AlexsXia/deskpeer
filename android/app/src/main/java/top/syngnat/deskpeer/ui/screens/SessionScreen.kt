@@ -16,7 +16,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,9 +71,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -81,21 +87,28 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.VideoCodec
+import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
@@ -117,6 +130,7 @@ fun SessionScreen(
     val state = chromeState ?: return
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
     val activity = remember(context) { context.findActivity() }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
@@ -125,8 +139,25 @@ fun SessionScreen(
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
     var showGripHint by rememberSaveable { mutableStateOf(true) }
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var virtualCursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
     BackHandler { onExit() }
+
+    DisposableEffect(lifecycleOwner, engine) {
+        if (engine == null) return@DisposableEffect onDispose { }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> engine.onHostPause()
+                Lifecycle.Event.ON_RESUME -> engine.onHostResume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(activity) {
         if (activity == null) return@DisposableEffect onDispose { }
@@ -162,32 +193,90 @@ fun SessionScreen(
     val waitingText = stringResource(R.string.session_no_video_hint)
 
     Box(
-        modifier = Modifier.fillMaxSize().background(StageBlack),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StageBlack)
+            .onSizeChanged { stageSize = it },
     ) {
         if (engine != null && state.phase == SessionPhase.CONNECTED) {
             VideoStage(
                 engine = engine,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
+                zoomScale = zoomScale,
+                panOffset = panOffset,
             )
             RemoteGestureLayer(
                 engine = engine,
                 trackpad = trackpad,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
+                zoomScale = zoomScale,
+                panOffset = panOffset,
+                onTransformChange = { nextScale, nextPan ->
+                    zoomScale = nextScale
+                    panOffset = nextPan
+                },
+                onCursorChange = { nx, ny ->
+                    virtualCursor = Offset(nx, ny)
+                },
                 modifier = Modifier.fillMaxSize(),
             )
-        }
-
-        if (controlsVisible) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { controlsVisible = false },
-            )
+            if (trackpad && stageSize.width > 0 && stageSize.height > 0) {
+                val rect = RemoteViewport.fitRect(
+                    stageSize.width.toFloat(),
+                    stageSize.height.toFloat(),
+                    remoteWidth,
+                    remoteHeight,
+                )
+                if (rect.width > 0f && rect.height > 0f) {
+                    val unzoomedX = rect.left + virtualCursor.x * rect.width
+                    val unzoomedY = rect.top + virtualCursor.y * rect.height
+                    val cx = stageSize.width / 2f
+                    val cy = stageSize.height / 2f
+                    val screenX = cx + panOffset.x + (unzoomedX - cx) * zoomScale
+                    val screenY = cy + panOffset.y + (unzoomedY - cy) * zoomScale
+                    val dotRadiusPx = with(LocalDensity.current) { 6.dp.toPx() }
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (screenX - dotRadiusPx).roundToInt(),
+                                    (screenY - dotRadiusPx).roundToInt(),
+                                )
+                            }
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(StageAccent.copy(alpha = 0.85f))
+                            .border(1.5.dp, Color.White, CircleShape),
+                    )
+                }
+            }
+            if (zoomScale > 1.05f) {
+                val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(end = 16.dp, bottom = if (controlsVisible) 88.dp else 18.dp)
+                        .clip(CircleShape)
+                        .background(StageSurface.copy(alpha = 0.92f))
+                        .border(1.dp, StageBorder, CircleShape)
+                        .clickable {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        }
+                        .semantics { contentDescription = resetZoomDescription }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.session_reset_zoom),
+                        color = StageText,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
         }
 
         if (state.phase == SessionPhase.CONNECTED) {
@@ -325,6 +414,8 @@ private fun VideoStage(
     engine: SessionEngine,
     remoteWidth: Int,
     remoteHeight: Int,
+    zoomScale: Float,
+    panOffset: Offset,
 ) {
     val context = LocalContext.current
     val eglBaseContext = engine.eglBaseContext ?: return
@@ -346,22 +437,33 @@ private fun VideoStage(
             engine.releaseRenderer(renderer)
         }
     }
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+    Box(
+        modifier = Modifier.fillMaxSize().clipToBounds(),
     ) {
-        val aspect = if (remoteWidth > 0 && remoteHeight > 0) {
-            remoteWidth.toFloat() / remoteHeight.toFloat()
-        } else {
-            16f / 9f
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = panOffset.x
+                    translationY = panOffset.y
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val aspect = if (remoteWidth > 0 && remoteHeight > 0) {
+                remoteWidth.toFloat() / remoteHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
+            val viewModifier = if (containerAspect > aspect) {
+                Modifier.fillMaxHeight().aspectRatio(aspect)
+            } else {
+                Modifier.fillMaxWidth().aspectRatio(aspect)
+            }
+            AndroidView(factory = { renderer }, modifier = viewModifier)
         }
-        val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
-        val viewModifier = if (containerAspect > aspect) {
-            Modifier.fillMaxHeight().aspectRatio(aspect)
-        } else {
-            Modifier.fillMaxWidth().aspectRatio(aspect)
-        }
-        AndroidView(factory = { renderer }, modifier = viewModifier)
     }
 }
 @Composable

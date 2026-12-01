@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
@@ -260,5 +261,114 @@ func TestRemoteWarningPersistsAndShowsLocalCursor(t *testing.T) {
 	}
 	if !cs.shouldHideLocalCursor() {
 		t.Fatal("expected local cursor hidden again after dismissing warning")
+	}
+}
+
+func TestHandleKeyAndIMESafetyAndDragClamping(t *testing.T) {
+	origLocale, origChosen, origSet := appLocale, appChosenLocale, appSetLocale
+	origVersion, origIsDev := appVersion, appIsDev
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appChosenLocale = origChosen
+		appSetLocale = origSet
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+	appLocale = func() string { return "en" }
+	appChosenLocale = func() string { return "en" }
+	appSetLocale = func(string) {}
+	appVersion = func() string { return "0.0.24" }
+	appIsDev = func() bool { return false }
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	dc, err := pc.CreateDataChannel(protocol.DataChannelInput, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+	cs := &controllerSession{
+		bitmap:            ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1920, 1080))),
+		permissions:       protocol.AllPermissions(),
+		channels:          session.Channels{Input: dc},
+		inputReady:        true,
+		targetPlatform:    "windows",
+		swapCmdCtrl:       true,
+		lastPointerX:      0.5,
+		lastPointerY:      0.5,
+		monitors:          []protocol.MonitorInfo{{ID: 0, Width: 1920, Height: 1080, RefreshRate: 60, Primary: true}},
+		selectedMonitor:   0,
+		videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP8},
+	}
+	a := &app{session: cs}
+	cs.app = a
+	var viewCtx *ui.Context
+	ui.NewTester(func(c *ui.Context) {
+		viewCtx = c
+		a.sessionView(c)
+	}, 1280, 800)
+
+	// Normal Spacebar keydown must not be swallowed (tracked in heldKeys).
+	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeySpace, Code: ui.CodeSpace}) {
+		t.Fatal("handleKey(KeySpace down) = false")
+	}
+	if _, held := cs.heldKeys[heldKey{Code: uint32(ui.CodeSpace)}]; !held {
+		t.Fatal("expected Spacebar recorded in heldKeys instead of swallowed")
+	}
+	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeySpace, Code: ui.CodeSpace}) {
+		t.Fatal("handleKey(KeySpace up) = false")
+	}
+
+	// SuperLeft maps to ControlLeft when swapCmdCtrl is enabled.
+	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeSuperLeft}) {
+		t.Fatal("handleKey(CodeSuperLeft) = false")
+	}
+	if _, held := cs.heldKeys[heldKey{Code: uint32(ui.CodeControlLeft)}]; !held {
+		t.Fatal("expected SuperLeft swapped to ControlLeft in heldKeys")
+	}
+	cs.handleKey(ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeSuperLeft})
+
+	// Active IME composition blocks raw KeyDown until committed.
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputCompose, Text: "nih"}) {
+		t.Fatal("InputCompose did not return true")
+	}
+	cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyEnter, Code: ui.CodeEnter})
+	if _, held := cs.heldKeys[heldKey{Code: uint32(ui.CodeEnter)}]; held {
+		t.Fatal("Enter keydown leaked while IME composing")
+	}
+	cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputCompose, Text: ""})
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputText, Text: "你好"}) {
+		t.Fatal("InputText commit returned false")
+	}
+
+	// Drag outside fitted bounds clamps and releases at last pointer position cleanly.
+	bounds := cs.screen.Bounds(viewCtx)
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerDown, X: bounds.W / 2, Y: bounds.H / 2, Button: 0}) {
+		t.Fatal("InputPointerDown failed")
+	}
+	if cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerMove, X: bounds.W + 200, Y: bounds.H / 2}) {
+		t.Fatal("drag move should still return false to avoid full rebuilds")
+	}
+	if cs.lastPointerX != 1.0 {
+		t.Fatalf("drag edge clamp lastPointerX = %v, want 1.0", cs.lastPointerX)
+	}
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputPointerUp, X: bounds.W + 250, Y: -50, Button: 0}) {
+		t.Fatal("InputPointerUp outside bounds dropped button release")
+	}
+	if cs.hasHeldButton() {
+		t.Fatal("heldButtons not cleared when released outside bounds")
+	}
+
+	// Verify scroll clamping and InputCommand return value.
+	if got := clampScrollDelta(99999); got != 12000 {
+		t.Fatalf("clampScrollDelta(99999) = %d, want 12000", got)
+	}
+	if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputCommand, Text: "copy"}) {
+		t.Fatal("InputCommand(copy) returned false")
+	}
+	if len(input.Event{}.Type) != 0 {
+		t.Fatal("unexpected zero value")
 	}
 }

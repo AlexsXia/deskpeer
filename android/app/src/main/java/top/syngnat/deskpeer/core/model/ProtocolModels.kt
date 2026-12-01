@@ -29,6 +29,7 @@ object Wire {
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
+    const val CHANNEL_POINTER = "pointer"
     const val CHANNEL_CLIPBOARD = "clipboard"
     const val CHANNEL_FILES = "files"
     const val CHANNEL_AUDIO_SYSTEM = "audio-system"
@@ -237,6 +238,8 @@ data class InputEvent(
     val code: Long? = null,
     val text: String? = null,
     val delta: Int? = null,
+    @SerialName("delta_x") val deltaX: Int? = null,
+    val seq: Long? = null,
 )
 
 fun protocolEnvelope(

@@ -28,6 +28,7 @@ object InputMappings {
     val specialKeys: List<Pair<String, String>> = listOf(
         "Esc" to "escape",
         "Tab" to "tab",
+        "Space" to "space",
         "Enter" to "enter",
         "Backspace" to "backspace",
         "Delete" to "delete",

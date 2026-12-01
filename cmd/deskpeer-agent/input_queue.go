@@ -49,9 +49,11 @@ func (q *inputQueue) push(event input.Event) {
 				q.mu.Unlock()
 				return
 			}
-			copy(q.events, q.events[1:])
-			q.events[len(q.events)-1] = input.Event{}
-			q.events = q.events[:len(q.events)-1]
+			if !q.dropOldestNonReleaseLocked() && event.Action != "up" {
+				copy(q.events, q.events[1:])
+				q.events[len(q.events)-1] = input.Event{}
+				q.events = q.events[:len(q.events)-1]
+			}
 		}
 	}
 	q.events = append(q.events, event)
@@ -62,6 +64,18 @@ func (q *inputQueue) push(event input.Event) {
 func (q *inputQueue) dropOldestMoveLocked() bool {
 	for i := range q.events {
 		if q.events[i].Type == "mouse" && q.events[i].Action == "move" {
+			copy(q.events[i:], q.events[i+1:])
+			q.events[len(q.events)-1] = input.Event{}
+			q.events = q.events[:len(q.events)-1]
+			return true
+		}
+	}
+	return false
+}
+
+func (q *inputQueue) dropOldestNonReleaseLocked() bool {
+	for i := range q.events {
+		if q.events[i].Action != "up" {
 			copy(q.events[i:], q.events[i+1:])
 			q.events[len(q.events)-1] = input.Event{}
 			q.events = q.events[:len(q.events)-1]
@@ -101,13 +115,14 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 	}
 	heldKeys := make(map[heldKey]struct{})
 	heldButtons := make(map[string]struct{})
+	lastX, lastY := 0.5, 0.5
 	releaseAll := func() {
 		for k := range heldKeys {
 			handle(input.Event{Type: "key", Action: "up", Code: k.code, Key: k.key})
 		}
 		clear(heldKeys)
 		for b := range heldButtons {
-			handle(input.Event{Type: "mouse", Action: "up", Button: b, X: 0.5, Y: 0.5})
+			handle(input.Event{Type: "mouse", Action: "up", Button: b, X: lastX, Y: lastY})
 		}
 		clear(heldButtons)
 		for _, fn := range onDone {
@@ -129,6 +144,9 @@ func (q *inputQueue) run(handle func(input.Event), onDone ...func()) {
 				delete(heldKeys, hk)
 			}
 		case "mouse":
+			if ev.Action != "wheel" && ev.X >= 0 && ev.X <= 1 && ev.Y >= 0 && ev.Y <= 1 {
+				lastX, lastY = ev.X, ev.Y
+			}
 			btn := ev.Button
 			if btn == "" {
 				btn = "left"

@@ -3,17 +3,27 @@
 package input
 
 /*
-#cgo CFLAGS: -x objective-c
+#cgo CFLAGS: -x objective-c -fobjc-arc
 #cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <dispatch/dispatch.h>
 #include <stdint.h>
+
+static CGEventSourceRef deskpeer_event_source(void) {
+	static CGEventSourceRef source = NULL;
+	static dispatch_once_t onceToken;
+	dispatch_once(&onceToken, ^{
+		source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+	});
+	return source;
+}
 
 static int deskpeer_accessibility_trusted(void) {
 	return AXIsProcessTrusted() ? 1 : 0;
 }
 
-static void deskpeer_post_mouse_move(double x, double y, int heldButton) {
+static void deskpeer_post_mouse_move(double x, double y, int heldButton, uint64_t flags) {
 	CGEventType type = kCGEventMouseMoved;
 	CGMouseButton button = kCGMouseButtonLeft;
 	if (heldButton == 0) {
@@ -26,14 +36,17 @@ static void deskpeer_post_mouse_move(double x, double y, int heldButton) {
 		type = kCGEventOtherMouseDragged;
 		button = kCGMouseButtonCenter;
 	}
-	CGEventRef event = CGEventCreateMouseEvent(NULL, type, CGPointMake(x, y), button);
+	CGEventRef event = CGEventCreateMouseEvent(deskpeer_event_source(), type, CGPointMake(x, y), button);
 	if (event) {
+		if (flags != 0) {
+			CGEventSetFlags(event, (CGEventFlags)flags);
+		}
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
 }
 
-static void deskpeer_post_mouse_button(int button, int down, double x, double y) {
+static void deskpeer_post_mouse_button(int button, int down, double x, double y, uint64_t flags, int64_t clickState) {
 	CGEventType type = kCGEventOtherMouseDown;
 	CGMouseButton cgButton = kCGMouseButtonCenter;
 	if (button == 0) {
@@ -47,37 +60,50 @@ static void deskpeer_post_mouse_button(int button, int down, double x, double y)
 	} else {
 		type = kCGEventOtherMouseUp;
 	}
-	CGEventRef event = CGEventCreateMouseEvent(NULL, type, CGPointMake(x, y), cgButton);
+	CGEventRef event = CGEventCreateMouseEvent(deskpeer_event_source(), type, CGPointMake(x, y), cgButton);
 	if (event) {
+		if (clickState > 0) {
+			CGEventSetIntegerValueField(event, kCGMouseEventClickState, clickState);
+		}
+		if (flags != 0) {
+			CGEventSetFlags(event, (CGEventFlags)flags);
+		}
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
 }
 
-static void deskpeer_post_scroll(int32_t lines) {
-	CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, lines);
+static void deskpeer_post_scroll_pixels(int32_t dyPx, int32_t dxPx, uint64_t flags) {
+	CGEventRef event = CGEventCreateScrollWheelEvent(deskpeer_event_source(), kCGScrollEventUnitPixel, 2, dyPx, dxPx);
 	if (event) {
+		if (flags != 0) {
+			CGEventSetFlags(event, (CGEventFlags)flags);
+		}
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
 }
 
-static void deskpeer_post_key(uint16_t code, int down) {
-	CGEventRef event = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)code, down ? true : false);
+static void deskpeer_post_key(uint16_t code, int down, uint64_t flags) {
+	CGEventRef event = CGEventCreateKeyboardEvent(deskpeer_event_source(), (CGKeyCode)code, down ? true : false);
 	if (event) {
+		if (flags != 0) {
+			CGEventSetFlags(event, (CGEventFlags)flags);
+		}
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
 }
 
 static void deskpeer_post_unicode(const uint16_t *chars, int length) {
-	CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+	CGEventSourceRef src = deskpeer_event_source();
+	CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
 	if (down) {
 		CGEventKeyboardSetUnicodeString(down, length, (const UniChar *)chars);
 		CGEventPost(kCGHIDEventTap, down);
 		CFRelease(down);
 	}
-	CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+	CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
 	if (up) {
 		CGEventKeyboardSetUnicodeString(up, length, (const UniChar *)chars);
 		CGEventPost(kCGHIDEventTap, up);
@@ -91,6 +117,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -101,19 +128,31 @@ import (
 )
 
 const (
-	darwinInputCacheTTL  = 2 * time.Second
-	darwinMaxUnicodeUnit = 20
+	darwinInputCacheTTL    = 2 * time.Second
+	darwinMaxUnicodeUnit   = 20
+	darwinDoubleClickMaxMs = 500 * time.Millisecond
+	darwinDoubleClickDist  = 5.0
 )
 
 type darwinInjector struct {
 	mu           sync.Mutex
 	heldMask     uint32
+	heldKeys     map[uint16]bool
+	modFlags     uint64
+	hasLastPos   bool
+	lastX        float64
+	lastY        float64
+	lastClickBtn int
+	lastClickAt  time.Time
+	lastClickX   float64
+	lastClickY   float64
+	clickState   [3]int64
 	cachedBounds image.Rectangle
 	boundsAt     time.Time
 	trustedUntil time.Time
 }
 
-func newPlatformInjector() Injector { return &darwinInjector{} }
+func newPlatformInjector() Injector { return &darwinInjector{lastClickBtn: -1} }
 
 func (d *darwinInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
@@ -126,7 +165,7 @@ func (d *darwinInjector) Inject(event Event) error {
 	case "mouse":
 		return d.injectMouse(event)
 	case "key":
-		return injectDarwinKey(event)
+		return d.injectDarwinKey(event)
 	case "text":
 		units := utf16.Encode([]rune(event.Text))
 		if len(units) == 0 {
@@ -181,8 +220,26 @@ func (d *darwinInjector) virtualBounds() (image.Rectangle, error) {
 
 func (d *darwinInjector) injectMouse(event Event) error {
 	if event.Action == "wheel" {
-		if lines := darwinScrollLines(event.Delta); lines != 0 {
-			C.deskpeer_post_scroll(C.int32_t(lines))
+		if event.X >= 0 && event.X <= 1 && event.Y >= 0 && event.Y <= 1 {
+			if virtual, err := d.virtualBounds(); err == nil {
+				x, y := clampVirtualCoords(virtual, event.X, event.Y)
+				d.mu.Lock()
+				d.hasLastPos = true
+				d.lastX, d.lastY = x, y
+				held := activeHeldButton(d.heldMask)
+				flags := d.modFlags
+				d.mu.Unlock()
+				C.deskpeer_post_mouse_move(C.double(x), C.double(y), C.int(held), C.uint64_t(flags))
+			}
+		}
+		dyPx := darwinScrollPixels(event.Delta)
+		// DeskPeer DeltaX > 0 follows Windows HWHEEL (scroll right); macOS wheel2 > 0 scrolls left.
+		dxPx := -darwinScrollPixels(event.DeltaX)
+		if dyPx != 0 || dxPx != 0 {
+			d.mu.Lock()
+			flags := d.modFlags
+			d.mu.Unlock()
+			C.deskpeer_post_scroll_pixels(C.int32_t(dyPx), C.int32_t(dxPx), C.uint64_t(flags))
 		}
 		return nil
 	}
@@ -190,8 +247,59 @@ func (d *darwinInjector) injectMouse(event Event) error {
 	if err != nil {
 		return err
 	}
-	x := float64(virtual.Min.X) + event.X*float64(virtual.Dx()-1)
-	y := float64(virtual.Min.Y) + event.Y*float64(virtual.Dy()-1)
+	x, y := clampVirtualCoords(virtual, event.X, event.Y)
+	if event.Action == "move" {
+		d.mu.Lock()
+		d.hasLastPos = true
+		d.lastX, d.lastY = x, y
+		held := activeHeldButton(d.heldMask)
+		flags := d.modFlags
+		d.mu.Unlock()
+		C.deskpeer_post_mouse_move(C.double(x), C.double(y), C.int(held), C.uint64_t(flags))
+		return nil
+	}
+	button, err := darwinButton(event.Button)
+	if err != nil {
+		return err
+	}
+	down := event.Action == "down"
+	now := time.Now()
+	d.mu.Lock()
+	d.hasLastPos = true
+	d.lastX, d.lastY = x, y
+	var clickState int64
+	if down {
+		d.heldMask |= 1 << uint(button)
+		if d.lastClickBtn == button && !d.lastClickAt.IsZero() && now.Sub(d.lastClickAt) <= darwinDoubleClickMaxMs &&
+			math.Hypot(x-d.lastClickX, y-d.lastClickY) <= darwinDoubleClickDist {
+			clickState = d.clickState[button] + 1
+			if clickState > 3 {
+				clickState = 1
+			}
+		} else {
+			clickState = 1
+		}
+		d.clickState[button] = clickState
+		d.lastClickBtn = button
+		d.lastClickAt = now
+		d.lastClickX = x
+		d.lastClickY = y
+	} else {
+		d.heldMask &^= 1 << uint(button)
+		clickState = d.clickState[button]
+		if clickState <= 0 {
+			clickState = 1
+		}
+	}
+	flags := d.modFlags
+	d.mu.Unlock()
+	C.deskpeer_post_mouse_button(C.int(button), C.int(boolInt(down)), C.double(x), C.double(y), C.uint64_t(flags), C.int64_t(clickState))
+	return nil
+}
+
+func clampVirtualCoords(virtual image.Rectangle, nx, ny float64) (float64, float64) {
+	x := float64(virtual.Min.X) + nx*float64(virtual.Dx()-1)
+	y := float64(virtual.Min.Y) + ny*float64(virtual.Dy()-1)
 	if maxX := float64(virtual.Max.X - 1); x > maxX {
 		x = maxX
 	} else if minX := float64(virtual.Min.X); x < minX {
@@ -202,27 +310,7 @@ func (d *darwinInjector) injectMouse(event Event) error {
 	} else if minY := float64(virtual.Min.Y); y < minY {
 		y = minY
 	}
-	if event.Action == "move" {
-		d.mu.Lock()
-		held := activeHeldButton(d.heldMask)
-		d.mu.Unlock()
-		C.deskpeer_post_mouse_move(C.double(x), C.double(y), C.int(held))
-		return nil
-	}
-	button, err := darwinButton(event.Button)
-	if err != nil {
-		return err
-	}
-	down := event.Action == "down"
-	d.mu.Lock()
-	if down {
-		d.heldMask |= 1 << uint(button)
-	} else {
-		d.heldMask &^= 1 << uint(button)
-	}
-	d.mu.Unlock()
-	C.deskpeer_post_mouse_button(C.int(button), C.int(boolInt(down)), C.double(x), C.double(y))
-	return nil
+	return x, y
 }
 
 func activeHeldButton(mask uint32) int {
@@ -238,22 +326,35 @@ func (d *darwinInjector) Reset() {
 	d.mu.Lock()
 	mask := d.heldMask
 	d.heldMask = 0
+	hasLast := d.hasLastPos
+	x, y := d.lastX, d.lastY
 	bounds := d.cachedBounds
+	var keysToRelease []uint16
+	for k := range d.heldKeys {
+		keysToRelease = append(keysToRelease, k)
+	}
+	d.heldKeys = nil
+	d.modFlags = 0
 	d.mu.Unlock()
-	if mask == 0 || d.checkAccessibility() != nil {
+	if (mask == 0 && len(keysToRelease) == 0) || d.checkAccessibility() != nil {
 		return
 	}
-	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
-		if vb, err := d.virtualBounds(); err == nil {
-			bounds = vb
+	if !hasLast {
+		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
+			if vb, err := d.virtualBounds(); err == nil {
+				bounds = vb
+			}
 		}
+		x = float64(bounds.Min.X + bounds.Dx()/2)
+		y = float64(bounds.Min.Y + bounds.Dy()/2)
 	}
-	x := float64(bounds.Min.X + bounds.Dx()/2)
-	y := float64(bounds.Min.Y + bounds.Dy()/2)
 	for button := 0; button < 3; button++ {
 		if mask&(1<<uint(button)) != 0 {
-			C.deskpeer_post_mouse_button(C.int(button), 0, C.double(x), C.double(y))
+			C.deskpeer_post_mouse_button(C.int(button), 0, C.double(x), C.double(y), 0, 1)
 		}
+	}
+	for _, code := range keysToRelease {
+		C.deskpeer_post_key(C.uint16_t(code), 0, 0)
 	}
 }
 
@@ -277,7 +378,42 @@ func darwinScrollLines(delta int32) int32 {
 	return lines
 }
 
-func injectDarwinKey(event Event) error {
+func darwinScrollPixels(delta int32) int32 {
+	if delta == 0 {
+		return 0
+	}
+	px := delta * 3 / 10
+	if px == 0 {
+		if delta < 0 {
+			return -1
+		}
+		return 1
+	}
+	if px > 720 {
+		return 720
+	}
+	if px < -720 {
+		return -720
+	}
+	return px
+}
+
+func darwinModifierFlagForKeycode(code uint16) uint64 {
+	switch code {
+	case 56, 60:
+		return uint64(C.kCGEventFlagMaskShift)
+	case 59, 62:
+		return uint64(C.kCGEventFlagMaskControl)
+	case 58, 61:
+		return uint64(C.kCGEventFlagMaskAlternate)
+	case 55, 54:
+		return uint64(C.kCGEventFlagMaskCommand)
+	default:
+		return 0
+	}
+}
+
+func (d *darwinInjector) injectDarwinKey(event Event) error {
 	var code uint16
 	var ok bool
 	if event.Code != 0 {
@@ -288,7 +424,22 @@ func injectDarwinKey(event Event) error {
 	if !ok {
 		return fmt.Errorf("unsupported macOS key %q or HID code 0x%x", event.Key, event.Code)
 	}
-	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(event.Action == "down")))
+	down := event.Action == "down"
+	modFlag := darwinModifierFlagForKeycode(code)
+	d.mu.Lock()
+	if d.heldKeys == nil {
+		d.heldKeys = make(map[uint16]bool)
+	}
+	if down {
+		d.heldKeys[code] = true
+		d.modFlags |= modFlag
+	} else {
+		delete(d.heldKeys, code)
+		d.modFlags &^= modFlag
+	}
+	flags := d.modFlags
+	d.mu.Unlock()
+	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.uint64_t(flags))
 	return nil
 }
 
