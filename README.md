@@ -26,19 +26,19 @@ DeskPeer is a self-hosted, P2P-first remote desktop application. It consists of 
 
 ### Download and install
 
-The latest release is [DeskPeer 0.0.20](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.20). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
+The latest release is [DeskPeer 0.0.22](https://github.com/Syngnat/deskpeer/releases/tag/v0.0.22). Windows, macOS, Android, and the optional self-hosted Server package use the same release tags instead of separate platform-specific tags. Choose the Windows installer for your architecture:
 
-- [DeskPeer 0.0.20 Windows x64 installer (12.8 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-setup-0.0.20-amd64.exe)
-- [DeskPeer 0.0.20 Windows ARM64 installer (11.2 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-setup-0.0.20-arm64.exe)
+- [DeskPeer 0.0.22 Windows x64 installer (12.8 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-setup-0.0.22-amd64.exe)
+- [DeskPeer 0.0.22 Windows ARM64 installer (11.2 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-setup-0.0.22-arm64.exe)
 
 macOS 13+ packages use a fixed self-signed certificate and are not notarized:
 
-- [DeskPeer 0.0.20 macOS Apple silicon](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-0.0.20-macos-arm64.zip)
-- [DeskPeer 0.0.20 macOS Intel](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-0.0.20-macos-amd64.zip)
+- [DeskPeer 0.0.22 macOS Apple silicon (14.2 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-0.0.22-macos-arm64.zip)
+- [DeskPeer 0.0.22 macOS Intel (16.1 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-0.0.22-macos-amd64.zip)
 
 If Gatekeeper blocks the first macOS launch, use System Settings > Privacy & Security > Open Anyway, then allow DeskPeer (or DeskPeer Agent if macOS lists it) under Screen Recording and Accessibility.
 
-All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/SHA256SUMS).
+All published assets and checksums are listed in [SHA256SUMS](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/SHA256SUMS).
 
 Auto-update archives and their signed manifests are published in [Syngnat/deskpeer-updates](https://github.com/Syngnat/deskpeer-updates/releases). The main release keeps installers plus four small migration manifests for clients upgrading from older versions; the large `.tar.gz` update archives are intentionally not listed there.
 
@@ -50,10 +50,10 @@ The installer is not currently signed with Windows Authenticode. After downloadi
 
 The Android client is a controller only: it controls a computer running the DeskPeer Agent and does not support being controlled. The current version requires Android 8.0 or newer.
 
-Android 0.0.20 has been released under the same `v0.0.20` release as the desktop packages:
+Android 0.0.22 has been released under the same `v0.0.22` release as the desktop packages:
 
-- [Android arm64-v8a APK (recommended, 27.5 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-android-0.0.20-arm64-v8a.apk)
-- [Android universal APK (emulators and older devices, 61.7 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.20/deskpeer-android-0.0.20-universal.apk)
+- [Android arm64-v8a APK (recommended, 27.5 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-android-0.0.22-arm64-v8a.apk)
+- [Android universal APK (emulators and older devices, 61.7 MiB)](https://github.com/Syngnat/deskpeer/releases/download/v0.0.22/deskpeer-android-0.0.22-universal.apk)
 
 The arm64 build omits x86, x86_64, and 32-bit ARM WebRTC libraries. The in-app updater selects it automatically on arm64 phones and falls back to the universal APK when needed. The UI language follows the Android system language: English systems show English, and Simplified Chinese systems show Chinese. The Settings page checks the unified DeskPeer release feed and downloads future versions.
 
@@ -105,7 +105,7 @@ The app checks for updates approximately 10 seconds after startup and then once 
 
 **“Share this device” stays on “Preparing”**
 
-Confirm that you are using `0.0.20` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
+Confirm that you are using `0.0.22` or a newer development build, and check `%APPDATA%\DeskPeer\managed-agent.log`. If you are still on an older version, upgrade first. If the log contains `agent exited`, include the log and version information when reporting the problem in [Issues](https://github.com/Syngnat/deskpeer/issues).
 
 **The remote code is invalid**
 
@@ -172,7 +172,7 @@ go tool mygo dev
 
 `mygo dev` does not run `buildCommand`. The checked-in `devCommand` therefore runs `cmd/deskpeer-devprep` first: it rebuilds the native Agent, prepares the Windows FFmpeg runtime, and only then opens the readiness URL that lets MyGo launch the app. Editing Agent code and pressing `r` still rebuilds the Agent on Windows through the development stale check.
 
-`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.20-dev`. Official packaged builds do not include that suffix. `mygo build` continues to run the production `buildCommand`, so release and update archives are unaffected by the development gate.
+`go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.22-dev`. Official packaged builds do not include that suffix. `mygo build` continues to run the production `buildCommand`, so release and update archives are unaffected by the development gate.
 
 On macOS, plain `go tool mygo dev` launches from the terminal. The app detects this and relaunches itself once through LaunchServices so Screen Recording and Accessibility belong to DeskPeer rather than the terminal; the original `mygo dev` watcher then exits. For a one-shot signed build that opens correctly, use:
 
@@ -300,7 +300,7 @@ Release and update-signing workflows are performed only by maintainers. See [Rel
 
 ## Project status
 
-- The `0.0.20` release publishes Windows x64/ARM64 installers, macOS arm64/amd64 zips with bundled static FFmpeg, and Android APKs. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation and reports an RTP video error if it cannot start; JPEG is not used as a fallback.
+- The `0.0.22` release publishes Windows x64/ARM64 installers, macOS arm64/amd64 zips with bundled static FFmpeg, and Android APKs. P2P is the default; TURN relay is selected manually. Windows ARM64 uses the bundled x64 FFmpeg runtime through Windows 11 emulation, with explicit RTP video errors instead of a JPEG fallback.
 - Windows 11 x64 has completed acceptance for the core session, screen, input, system audio, and unattended access. Bidirectional text/PNG/file clipboard and bidirectional file transfer are implemented, but file clipboard still needs two-machine manual acceptance. Anonymous sharing has passed remote-code generation and anonymous join validation; cross-machine screen/input acceptance is still pending.
 - Windows 10 22H2, macOS 13+, and Ubuntu 24.04 still require physical-device acceptance on their respective platforms.
 - The screen path defaults to VP8 RTP in Auto mode, keeps VP9 as an explicit higher-compression option, and keeps AV1 as experimental only when both ends advertise it. VP9/AV1 failures stop at VP8; a VP8 failure stops video with an explicit error instead of switching to JPEG. The local VP9/VP8 encode, RTP loopback, IVF reconstruction, and FFmpeg decode paths have passed; two-machine 1080p30/60 frame rate, clarity, input latency, and packet-loss recovery still need acceptance. H.264 is no longer negotiated or encoded. Opus RTP, AEC/NS/AGC, and high-frame-rate game streaming remain future work.

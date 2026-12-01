@@ -1,6 +1,6 @@
 # 实现状态与验收记录
 
-更新时间：2026-11-30
+更新时间：2026-12-01
 环境：Windows 11 客户端 + ONIE（Ubuntu 26.04，4 vCPU / 8 GiB，越南胡志明，公网 23.132.252.108）
 
 ## 1. 结论
@@ -13,7 +13,7 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 
 这证明控制面、coturn、信令、WebRTC、DataChannel 和 Windows 采集/输入链路不是只通过了单元测试，而是完成了实际转发与会话。
 
-2026-11-30 的媒体改造已把屏幕主链路从 H.264 切换为 VP9，VP8 作为兼容回退，AV1 仅在双方能力都支持且用户显式选择时启用。VP9/AV1 失败最多回退 VP8；VP8 再失败就停止视频并显示明确错误，JPEG 屏幕路径已删除。Agent 与控制端在 SDP 前交换 codec 能力，预建 VP9/VP8/AV1 多轨，运行中通过 `video.settings.codec` 切 active track，不再重新协商 SDP。H.264 已不再进入 SDP，也不再启动 H.264 编解码器。下文中 2026-11-29 的 H.264 和更早的 JPEG 记录仅作为历史证据保留。
+2026-12-01 的媒体链路默认使用 VP8 RTP，VP9 作为手动选择的高压缩率选项，AV1 只在控制端检测到硬件 AV1 解码器且双方都声明支持时显示。VP9/AV1 失败最多回退 VP8；VP8 再失败就停止视频并显示明确错误，JPEG 屏幕路径已删除。Agent 与控制端在 SDP 前交换 codec 能力，预建 VP9/VP8/AV1 多轨，运行中通过 `video.settings.codec` 切 active track，不再重新协商 SDP。H.264 已不再进入 SDP，也不再启动 H.264 编解码器。下文中 2026-11-29 的 H.264 和更早的 JPEG 记录仅作为历史证据保留。
 
 当前已完成的本地证据：
 
@@ -414,6 +414,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - 2026-11-30：`v0.0.17` 已发布为 latest；tag `v0.0.17` 指向 `3ec4e28`，主 Release 和更新仓库 `Syngnat/deskpeer-updates` 均发布同版本。主 Release 14 个资产：Windows x64/ARM64 安装器 12,470,006 / 10,833,103 字节，macOS arm64/amd64 zip 12,554,571 / 14,061,749 字节，Android arm64/universal APK 28,765,145 / 64,639,105 字节，Server ZIP 5,160,959 字节，另有安装脚本和 4 个迁移清单；主 Release 不包含任何 `.tar.gz`。更新仓库包含 4 个完整更新归档、4 个更新清单、安装脚本和 `SHA256SUMS`，清单 URL 均指向 `Syngnat/deskpeer-updates`。
 - 2026-11-30：`v0.0.18` 已发布为 latest；tag `v0.0.18` 指向 `20c6145`，主 Release 和更新仓库均为同版本。主 Release 14 个资产、仍不包含 `.tar.gz`：Windows x64/ARM64 安装器 12,472,350 / 10,832,975 字节，macOS arm64/amd64 zip 12,554,527 / 14,061,775 字节，Android arm64/universal APK 28,765,149 / 64,639,109 字节，Server ZIP 5,160,954 字节；更新仓库包含 4 个完整归档、4 个清单、安装脚本和 `SHA256SUMS`。该版本转交 LaunchServices 前会清除旧终端生成的权限报告，避免继续显示 Tabby 的已授权状态。
 - 2026-11-30：`v0.0.19` 已发布为 latest；tag `v0.0.19` 指向 `b1156aa`，GitHub Actions run `46431971912` 的 verify、windows、android、macos、server、publish 全部成功，主 Release 和更新仓库 `Syngnat/deskpeer-updates` 均为同版本。主 Release 14 个资产、不包含任何 `.tar.gz`：Windows x64/ARM64 安装器 13,464,134 / 11,818,189 字节，macOS arm64/amd64 zip 12,610,552 / 14,125,527 字节，Android arm64/universal APK 28,783,833 / 64,657,793 字节，Server ZIP 5,161,619 字节，另有 `install.ps1`、`install.sh`、`SHA256SUMS` 和 4 个迁移清单；6 个主要下载链接的 Range 请求均返回 HTTP 206。更新仓库包含 13 个资产：4 个完整更新归档（Windows x64/ARM64 17,645,638 / 16,173,555 字节，darwin arm64/amd64 12,826,275 / 14,276,502 字节）、2 个安装器、2 个安装脚本、`SHA256SUMS` 和 4 个清单；4 个清单的 `version` 均为 `0.0.19`，URL 均指向更新仓库。该版本将屏幕主链路从 H.264 切换为 VP9，VP8 作为兼容回退，AV1 仅作显式实验选项，JPEG 保留为最后保护。
+- 2026-12-01：`v0.0.22` 已发布为 latest；tag `v0.0.22` 指向 `b99b6bc`，GitHub Actions run `46572210243` 的 verify、windows、android、macos、server、publish 全部成功。主 Release 14 个资产、不包含 `.tar.gz`：Windows x64/ARM64 安装器 13,406,067 / 11,767,042 字节，macOS arm64/amd64 zip 14,907,025 / 16,842,589 字节，Android arm64/universal APK 28,786,625 / 64,660,585 字节，Server ZIP 5,162,146 字节，另有安装脚本、`SHA256SUMS` 和 4 个迁移清单。更新仓库 13 个资产：Windows x64/ARM64 归档 17,566,057 / 16,105,836 字节，darwin arm64/amd64 归档 15,262,876 / 17,049,648 字节，以及安装器、安装脚本、`SHA256SUMS` 和 4 个清单。该版本默认 P2P、TURN 手动选择，修复 Android VideoFrame 释放和 EGL 释放顺序，Windows 采集改用输出 `-r` 以适配最小 FFmpeg。
 - 2026-11-30：新建公开更新仓库 `Syngnat/deskpeer-updates`，`mygo.json` 的 `updates.github` 指向该仓库；主 Release 只保留安装器、平台安装包、安装脚本和 4 个迁移用 `update-*.json`，大体积 `.tar.gz` 与更新 feed 的 `SHA256SUMS` 只进入更新仓库。旧客户端仍可从主 Release 的迁移清单跳转到更新仓库。
 - 2026-11-30：已确认终端启动 dev App 的 TCC 串线根因：从 Tabby 执行 `go tool mygo dev` 时，DeskPeer 进程继承 `__CFBundleIdentifier=org.tabby` 和 `TERM_PROGRAM=Tabby`，macOS 把屏幕录制责任进程算成 Tabby；因此给 DeskPeer 授权无效，给 Tabby 授权反而显示已授权。现在终端启动的 App 会自动通过 LaunchServices `open -n` 重新拉起，旧进程退出；实测新进程 `__CFBundleIdentifier=top.syngnat.deskpeer`，不再继承终端 TCC。`make mac-dev-open` 也作为签名 App 权限验收入口。
 - 2026-11-30：ONIE 已部署从当前源码重建的 Server 0.0.10，旧二进制备份为 `/usr/local/bin/deskpeer-server.prev-20261130004445`；`deskpeer-server` 为 active，`/healthz` 返回 200 且版本为 `0.0.10`，`/api/v1/devices` 现在返回 Windows 开发版 `online=true`。旧服务端缺少 `online` 字段是 Android 把已在线 Windows 显示为离线的原因。
