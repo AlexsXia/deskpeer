@@ -12,4 +12,7 @@ func TestMacKeyMappings(t *testing.T) {
 	if code, ok := keyNameToMacKeycode("pagedown"); !ok || code != 121 {
 		t.Fatalf("PageDown = %d, %v", code, ok)
 	}
+	if code, ok := keyNameToMacKeycode("cmd"); !ok || code != 55 {
+		t.Fatalf("cmd = %d, %v", code, ok)
+	}
 }

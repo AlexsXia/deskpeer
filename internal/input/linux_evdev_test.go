@@ -12,4 +12,7 @@ func TestLinuxKeyMappings(t *testing.T) {
 	if code, ok := keyNameToLinuxKeycode("pagedown"); !ok || code != 109 {
 		t.Fatalf("PageDown = %d, %v", code, ok)
 	}
+	if code, ok := keyNameToLinuxKeycode("cmd"); !ok || code != 125 {
+		t.Fatalf("cmd = %d, %v", code, ok)
+	}
 }

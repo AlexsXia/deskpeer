@@ -208,7 +208,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 
 							ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Gap(7).AlignItems(ui.Center).Children(func() {
 								ui.Icon(c, shieldSVG).Size(14, 14).TextColor(p.Accent)
-								tText(c, "Remote popup confirmation enabled (30s timeout)").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted).Grow(1)
+								tText(c, "Remote popup confirmation enabled (manual approval required)").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted).Grow(1)
 							})
 						})
 					})

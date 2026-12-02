@@ -32,7 +32,7 @@ func keyNameToMacKeycode(key string) (uint16, bool) {
 			"space": 49, "delete": 117, "insert": 114, "home": 115, "end": 119,
 			"pageup": 116, "pagedown": 121,
 			"left": 123, "right": 124, "up": 126, "down": 125,
-			"shift": 56, "ctrl": 59, "control": 59, "alt": 58, "meta": 55, "win": 55, "super": 55,
+			"shift": 56, "ctrl": 59, "control": 59, "alt": 58, "meta": 55, "win": 55, "super": 55, "cmd": 55,
 			"f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
 			"f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 		}

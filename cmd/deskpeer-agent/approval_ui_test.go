@@ -29,6 +29,12 @@ func TestUIApprovalPrompterWaitsForDecision(t *testing.T) {
 	for {
 		state, err := hostsession.LoadApproval(statePath)
 		if err == nil && state.SessionID == "session-1" {
+			if state.ExpiresAt != 0 {
+				t.Fatalf("ExpiresAt = %d, want 0 (no auto-expiry)", state.ExpiresAt)
+			}
+			if !state.Live(time.Now().Add(time.Hour)) {
+				t.Fatal("approval state should remain live without auto-expiry")
+			}
 			break
 		}
 		if time.Now().After(deadline) {

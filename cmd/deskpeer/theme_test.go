@@ -15,6 +15,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/guestcode"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
@@ -442,6 +443,20 @@ func TestRenderUIViews(t *testing.T) {
 		settingsApp.settingsBitrateMbps = 500
 		renderAndSave("settings_1280_"+mode.suffix, settingsApp.view, 1280, 800)
 		renderAndSave("settings_"+mode.suffix, settingsApp.view, 1060, 700)
+
+		approvalApp := newSampleApp(mode.mode)
+		approvalApp.activeNav = navQuickConnect
+		approvalApp.hostApprovalOpen = true
+		approvalApp.hostApprovalPermissions = protocol.DefaultAttendedPermissions()
+		approvalApp.hostApproval = hostsession.ApprovalState{
+			SessionID:      "80325dfe-1122-3344",
+			ControllerID:   "guest-DM1234",
+			ControllerName: "设备 guest-DM",
+			TransportHint:  "p2p",
+			Permissions:    protocol.DefaultAttendedPermissions(),
+			RequestedAt:    time.Now().Unix(),
+		}
+		renderAndSave("host_approval_"+mode.suffix, approvalApp.view, 1060, 700)
 	}
 
 	regApp := newSampleApp(appearanceLight)

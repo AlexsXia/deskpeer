@@ -18,4 +18,7 @@ func TestX11KeyMappings(t *testing.T) {
 	if keysym, ok := asciiToX11Keysym(':'); !ok || keysym != ':' {
 		t.Fatalf("colon = %#x, %v", keysym, ok)
 	}
+	if keysym, ok := keyNameToX11Keysym("cmd"); !ok || keysym != xkSuperL {
+		t.Fatalf("cmd = %#x, %v", keysym, ok)
+	}
 }

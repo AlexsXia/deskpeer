@@ -51,7 +51,7 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 		TargetID:              strings.TrimSpace(request.TargetID),
 		Permissions:           request.NormalizedPermissions(),
 		RequestedAt:           now.Unix(),
-		ExpiresAt:             now.Add(consent.PromptTimeout).Unix(),
+		ExpiresAt:             0,
 	}
 	err := hostsession.SaveApproval(p.statePath, state)
 	p.fileMu.Unlock()

@@ -53,19 +53,16 @@ func (windowsPrompter) Ask(ctx context.Context, request Request) (Decision, erro
 		return Decision{}, ErrDialogUnavailable
 	}
 
-	timeout := PromptTimeout
+	var timeoutSeconds uint32
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return Decision{}, context.DeadlineExceeded
 		}
-		if remaining < timeout {
-			timeout = remaining
+		timeoutSeconds = uint32(remaining.Seconds())
+		if timeoutSeconds < 1 {
+			timeoutSeconds = 1
 		}
-	}
-	timeoutSeconds := uint32(timeout.Seconds())
-	if timeoutSeconds < 1 {
-		timeoutSeconds = 1
 	}
 
 	type wtsResult struct {

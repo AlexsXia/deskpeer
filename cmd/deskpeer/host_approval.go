@@ -6,7 +6,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -14,35 +13,25 @@ import (
 func (a *app) watchHostApproval() {
 	lastOpen := false
 	lastSession := ""
-	lastRemaining := -1
 	for !a.quitting.Load() {
 		state, err := hostsession.LoadApproval(hostsession.ApprovalStatePath())
 		open := err == nil && state.Live(time.Now())
-		remaining := 0
-		if open {
-			remaining = int(state.Remaining(time.Now()) / time.Second)
-			if remaining < 0 {
-				remaining = 0
-			}
-		}
-		if open != lastOpen || state.SessionID != lastSession || remaining != lastRemaining {
+		if open != lastOpen || state.SessionID != lastSession {
 			lastOpen = open
 			lastSession = state.SessionID
-			lastRemaining = remaining
 			a.update(func() {
-				a.applyHostApproval(state, open, remaining)
+				a.applyHostApproval(state, open)
 			})
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 }
 
-func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, remaining int) {
+func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool) {
 	if !open {
 		if a.hostApprovalOpen {
 			a.hostApprovalOpen = false
 			a.hostApproval = hostsession.ApprovalState{}
-			a.hostApprovalRemaining = 0
 			a.hostApprovalSubmitting = false
 			a.hostApprovalError = ""
 			a.hostApprovalPermissions = protocol.Permissions{}
@@ -53,7 +42,6 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 	newRequest := !a.hostApprovalOpen || a.hostApproval.SessionID != state.SessionID
 	a.hostApproval = state
 	a.hostApprovalOpen = true
-	a.hostApprovalRemaining = remaining
 	if newRequest {
 		a.hostApprovalSubmitting = false
 		a.hostApprovalError = ""
@@ -67,42 +55,42 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool, rema
 	}
 }
 
-// hostApprovalModal implements D05: 12T Obsidian & Rose-Gold 30s Attended Approval Dialog.
+// hostApprovalModal implements D05: 12T Obsidian & Rose-Gold Manual Attended Approval Dialog.
+// Clicking the backdrop or pressing Escape never dismisses or rejects the request.
 func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 	if !a.hostApprovalOpen {
 		return
 	}
-	remaining := a.hostApprovalRemaining
 	submitting := a.hostApprovalSubmitting
-	modal := ui.DialogBase(c, &a.hostApprovalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Background(ui.RGBA(10, 8, 14, 0.62))
-		panel.
-			Width(810).
-			MaxWidthPercent(96).
-			Height(540).
-			MaxHeightPercent(92).
-			Background(p.CardBG).
-			Border(1, p.AccentSoftBorder).
-			Radius(22).
-			Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
+	ui.Overlay(c, func() {
+		ui.Box(c).
+			Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Center().
+			Modal().
+			Background(ui.RGBA(10, 8, 14, 0.62)).
 			Children(func() {
-				ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-					approvalBrandPanel(c, p, remaining)
-					approvalContentPanel(c, a, p, remaining, submitting)
-				})
+				ui.Box(c).
+					Role(ui.RoleDialog).
+					Label(tr("Remote control request")).
+					Width(810).
+					MaxWidthPercent(96).
+					Height(540).
+					MaxHeightPercent(92).
+					Background(p.CardBG).
+					Border(1, p.AccentSoftBorder).
+					Radius(22).
+					Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
+					Children(func() {
+						ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
+							approvalBrandPanel(c, p)
+							approvalContentPanel(c, a, p, submitting)
+						})
+					})
 			})
 	})
-	modal.Label(tr("Remote control request"))
-	if modal.Dismissed() {
-		if a.hostApprovalSubmitting {
-			a.hostApprovalOpen = true
-		} else {
-			a.decideHostApproval(false)
-		}
-	}
 }
 
-func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
+func approvalBrandPanel(c *ui.Context, _ palette) {
 	obsidianTop := ui.Hex("#241B2B")
 	obsidianBot := ui.Hex("#141117")
 	rose := ui.Hex("#F0A66D")
@@ -144,8 +132,20 @@ func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
 			})
 
 			ui.Column(c).WidthPercent(100).Grow(1).Center().Children(func() {
-				progress := float32(remaining) / float32(consent.PromptTimeout/time.Second)
-				circularProgressRingStyled(c, p, 120, progress, rose, ui.Hex("#281F30"), textPrimary, textMuted, trf("%ds", remaining), "Auto decline")
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(14, 15).
+					Gap(8).
+					Radius(14).
+					Background(ui.RGBA(255, 255, 255, 0.04)).
+					Border(1, ui.RGBA(240, 166, 109, 0.24)).
+					Children(func() {
+						ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, shieldSVG).Size(15, 15).TextColor(rose)
+							tText(c, "Manual confirmation required").FontSize(12).FontWeight(700).TextColor(textPrimary)
+						})
+						tText(c, "No automatic decline. Connection only proceeds after you approve.").FontSize(10.5).LineHeight(1.5).TextColor(textMuted)
+					})
 			})
 
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
@@ -155,7 +155,7 @@ func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
 		})
 }
 
-func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submitting bool) {
+func approvalContentPanel(c *ui.Context, a *app, p palette, submitting bool) {
 	callerName := a.hostApproval.ControllerName
 	if callerName == "" {
 		callerName = tr("Device") + " " + approvalShortID(a.hostApproval.ControllerID)
@@ -256,17 +256,6 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submi
 				primaryButton(c, p, "Approve & Connect", arrowRightSVG, submitting, func() {
 					a.decideHostApproval(true)
 				}).Height(36)
-			})
-
-			ui.Box(c).Height(8).Shrink(0)
-			progress := float32(remaining) / float32(consent.PromptTimeout/time.Second) * 100
-			if progress < 0 {
-				progress = 0
-			} else if progress > 100 {
-				progress = 100
-			}
-			ui.Row(c).WidthPercent(100).Height(3).Background(p.TrackBG).Radius(2).Children(func() {
-				ui.Box(c).WidthPercent(progress).Height(3).Background(p.Accent).Radius(2)
 			})
 		})
 }

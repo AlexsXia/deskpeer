@@ -92,14 +92,14 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 	if req.MonitorIndex != nil {
 		monitorIdx = *req.MonitorIndex
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), consent.PromptTimeout+5*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	a.approvalMu.Lock()
 	if a.pending == nil {
 		a.pending = make(map[string]*pendingApproval)
 	}
 	now := time.Now()
 	for id, pending := range a.pending {
-		if !now.Before(pending.expiresAt) {
+		if !pending.expiresAt.IsZero() && !now.Before(pending.expiresAt) {
 			delete(a.pending, id)
 			a.gate.Revoke(id)
 		}
@@ -133,7 +133,6 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
 		monitorIndex:          monitorIdx,
 		permissions:           initialPerms,
-		expiresAt:             time.Now().Add(consent.PromptTimeout + 5*time.Second),
 	}
 	a.approvalMu.Unlock()
 
@@ -171,7 +170,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		if decision.Allowed && askErr == nil && ctx.Err() == nil {
 			pending.approved = true
 			pending.permissions = decision.Normalized().Permissions
-			pending.expiresAt = time.Now().Add(consent.PromptTimeout - 5*time.Second)
+			pending.expiresAt = time.Now().Add(30 * time.Second)
 		} else {
 			delete(a.pending, env.SessionID)
 			pending = nil
@@ -323,7 +322,11 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
-	codecs := a.videoCodecCapabilities()
+	support := detectVideoCodecSupportWithLogger(a.log)
+	codecs := append([]protocol.VideoCodec(nil), support.codecs...)
+	if len(codecs) == 0 && a.log != nil {
+		a.log.Warn("session accepted with no RTP video codecs", "session_id", env.SessionID, "reason", support.probeErr)
+	}
 	localNAT := natprobe.Default().Cached()
 	if (localNAT.Type == "" || localNAT.Type == natprobe.TypeUnknown) && !a.forceRelay && a.client != nil {
 		if stunURL := natprobe.DefaultSTUNURLFromServer(a.client.BaseURL()); stunURL != "" {
@@ -360,7 +363,7 @@ func (a *agent) holdOfferForApproval(env protocol.Envelope) bool {
 	if pending == nil || pending.controllerID != env.DeviceID {
 		return false
 	}
-	if pending.approved && !time.Now().Before(pending.expiresAt) {
+	if pending.approved && !pending.expiresAt.IsZero() && !time.Now().Before(pending.expiresAt) {
 		delete(a.pending, env.SessionID)
 		a.gate.Revoke(env.SessionID)
 		return false
@@ -377,7 +380,7 @@ func (a *agent) holdICEForApproval(env protocol.Envelope) bool {
 	if pending == nil || pending.controllerID != env.DeviceID {
 		return false
 	}
-	if pending.approved && !time.Now().Before(pending.expiresAt) {
+	if pending.approved && !pending.expiresAt.IsZero() && !time.Now().Before(pending.expiresAt) {
 		delete(a.pending, env.SessionID)
 		a.gate.Revoke(env.SessionID)
 		return false

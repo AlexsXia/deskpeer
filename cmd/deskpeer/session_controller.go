@@ -532,11 +532,9 @@ func (a *app) startSession() {
 			failIfCurrent(err)
 			return
 		}
-		requestTimeout := sessionApprovalTimeout
 		if requestPayload.Mode != protocol.SessionModeAttended {
-			requestTimeout = sessionRequestTimeout
+			cs.startRequestTimeout(sessionRequestTimeout)
 		}
-		cs.startRequestTimeout(requestTimeout)
 		log.Printf("session %s request sent after %s", sessionID, time.Since(started))
 
 		a.update(func() {
@@ -2086,7 +2084,6 @@ func (a *app) closeSession() {
 
 const (
 	sessionRequestTimeout     = 20 * time.Second
-	sessionApprovalTimeout    = 45 * time.Second
 	sessionNegotiationTimeout = 30 * time.Second
 	sessionWSPingInterval     = 25 * time.Second
 	sessionWSPingTimeout      = 10 * time.Second

@@ -29,7 +29,7 @@ func keyNameToLinuxKeycode(key string) (uint16, bool) {
 			"enter": 28, "return": 28, "escape": 1, "esc": 1, "tab": 15, "backspace": 14,
 			"space": 57, "delete": 111, "insert": 110, "home": 102, "end": 107,
 			"pageup": 104, "pagedown": 109, "left": 105, "right": 106, "up": 103, "down": 108,
-			"shift": 42, "ctrl": 29, "control": 29, "alt": 56, "meta": 125, "win": 125, "super": 125,
+			"shift": 42, "ctrl": 29, "control": 29, "alt": 56, "meta": 125, "win": 125, "super": 125, "cmd": 125,
 			"f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
 			"f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
 		}
