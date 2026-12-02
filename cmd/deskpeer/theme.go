@@ -103,7 +103,8 @@ type palette struct {
 }
 
 var (
-	deskpeerLogoSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M 6.9,21.4 C 6.2,20.5 5.5,18.8 5.5,16.4 C 5.5,13.7 6.8,11.2 9.3,9.5 C 11.0,8.4 11.8,7.3 12.2,5.5 L 13.7,2.4 L 14.3,3.6 L 15.0,3.0 C 15.3,3.8 15.8,4.4 16.7,5.0 C 17.3,5.4 17.8,6.0 18.1,6.6 C 18.2,6.8 18.0,7.1 17.7,7.5 C 17.3,8.0 16.4,8.4 16.0,9.0 C 16.0,9.2 16.1,9.5 16.3,10.0 C 16.7,10.8 16.8,11.9 16.4,13.3 C 15.9,14.7 14.7,16.4 14.6,18.3 C 14.6,19.3 14.6,20.0 15.0,20.4 C 15.2,20.7 15.6,20.9 15.8,21.4" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"/><path d="M 6.9,21.4 C 5.5,21.4 4.2,20.1 3.5,18.1 C 2.7,16.1 2.9,13.8 3.9,11.8 C 4.8,10.1 5.5,8.9 5.4,7.9 C 5.4,7.2 5.0,6.9 4.3,6.9 C 4.0,6.9 3.7,7.0 3.5,7.2 C 3.0,7.4 2.4,6.9 2.8,6.3 C 3.2,5.8 3.9,5.7 4.6,5.8 C 5.8,5.9 6.5,6.8 6.5,8.1 C 6.5,9.4 5.6,10.9 4.8,12.5 C 4.0,14.3 3.8,16.2 4.5,17.9 C 5.0,19.5 5.9,20.5 7.1,21.0 Z" fill="currentColor"/><path d="M 12.3,8.8 C 13.1,10.1 14.5,10.9 16.5,11.0 C 16.6,11.5 16.5,12.1 16.3,12.5 C 14.1,12.6 12.6,11.7 12.3,10.3 C 12.1,9.9 12.2,9.3 12.3,8.8 Z" fill="currentColor"/><path d="M 17.7,4.6 C 20.1,6.5 21.6,9.4 21.6,12.7 C 21.6,16.2 19.9,19.2 17.4,21.0 C 17.1,21.2 16.7,21.0 16.9,20.6 L 17.1,20.2 C 19.2,18.4 20.5,15.7 20.5,12.6 C 20.5,9.5 19.4,6.7 17.6,4.7 Z" fill="currentColor"/></svg>`))
+	deskpeerLogoSVG  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12.23 1.79C13.52 1.85 14.93 1.96 16.01 2.74C16.19 2.90 16.34 3.10 16.44 3.32C16.48 3.48 16.54 3.64 16.50 3.81C16.41 4.08 16.26 4.32 16.08 4.54C12.76 8.10 11.92 13.16 12.11 17.85C12.11 18.40 12.29 18.90 12.29 19.60L12.29 21.82L11.81 22.18L11.81 19.60C11.81 18.90 11.91 18.52 11.91 17.97C11.86 17.64 11.79 17.30 11.64 17.00C9.78 13.76 6.24 12.06 2.86 10.89C2.59 10.70 2.44 10.36 2.42 10.04C2.96 6.53 5.64 3.71 8.76 2.47C8.82 2.44 8.87 2.41 8.93 2.39C9.99 2.02 11.11 1.81 12.23 1.79Z" fill="currentColor"/><path d="M17.26 4.66C19.09 6.00 21.13 7.69 21.58 10.04C21.63 10.62 21.12 11.09 20.54 11.11C19.90 11.34 19.27 11.60 18.65 11.88C16.53 12.85 14.52 14.18 13.10 16.05C13.05 11.96 14.04 7.93 16.75 5.07C16.87 4.92 16.98 4.77 17.26 4.66Z" fill="currentColor"/></svg>`))
+	deskpeerBrandSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M16.43 3.66C16.55 3.93 16.68 4.21 16.91 4.42C18.78 5.68 20.60 7.26 21.45 9.43C21.51 9.62 21.57 9.83 21.58 10.04C21.59 10.36 21.46 10.71 21.17 10.89C17.79 12.04 14.35 13.82 12.46 17.00C12.32 17.26 12.24 17.55 12.20 17.85L12.01 17.85C11.81 13.16 12.65 8.10 15.97 4.54C16.15 4.32 16.30 4.08 16.39 3.81L16.43 3.66Z" fill="#DD5628"/><path d="M12.23 1.79C13.52 1.85 14.93 1.96 16.01 2.74C16.19 2.90 16.34 3.10 16.44 3.32C16.48 3.48 16.54 3.64 16.50 3.81C16.41 4.08 16.26 4.32 16.08 4.54C12.76 8.10 11.92 13.16 12.11 17.85C12.11 18.40 12.29 18.90 12.29 19.60L12.29 21.82L11.81 22.18L11.81 19.60C11.81 18.90 11.91 18.52 11.91 17.97C11.86 17.64 11.79 17.30 11.64 17.00C9.78 13.76 6.24 12.06 2.86 10.89C2.59 10.70 2.44 10.36 2.42 10.04C2.96 6.53 5.64 3.71 8.76 2.47C8.82 2.44 8.87 2.41 8.93 2.39C9.99 2.02 11.11 1.81 12.23 1.79Z" fill="#303030"/></svg>`))
 	monitorSVG      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/></svg>`))
 	laptopSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="11.5" rx="2"/><path d="M2.5 19.5h19"/></svg>`))
 	shieldSVG       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 7.9-7.5 9.5-4.3-1.6-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M9.5 12.2l1.8 1.8 3.5-3.6"/></svg>`))
@@ -176,10 +177,10 @@ func lightPalette(highContrast, mica bool) palette {
 		AccentSoftBorder:   ui.Hex("#E8C4AD"),
 		BrandTop:           ui.Hex("#9E4711"),
 		BrandBottom:        ui.Hex("#8B3D0E"),
-		BrandBorder:        ui.Hex("#78340A"),
+		BrandBorder:        ui.Hex("#D5CCB9"),
 		BrandGlow:          ui.RGBA(158, 71, 17, 0.12),
-		BrandSurface:       ui.Hex("#EFE9F4"),
-		BrandIcon:          ui.Hex("#9E4711"),
+		BrandSurface:       ui.Hex("#FDF9EE"),
+		BrandIcon:          ui.Hex("#303030"),
 		BrandText:          ui.Hex("#FFFFFF"),
 		Success:            ui.Hex("#047857"),
 		SuccessSoft:        ui.Hex("#E1F5EE"),
@@ -229,6 +230,7 @@ func lightPalette(highContrast, mica bool) palette {
 		p.AccentBottom = ui.Hex("#82380B")
 		p.AccentBorder = ui.Hex("#6C2E08")
 		p.AccentOnSurface = ui.Hex("#8C3E0D")
+		p.BrandBorder = ui.Hex("#6B6254")
 	}
 	return p
 }
@@ -277,10 +279,10 @@ func darkPalette(highContrast, mica bool) palette {
 		AccentSoftBorder:   ui.Hex("#6B4429"),
 		BrandTop:           ui.Hex("#F0A66D"),
 		BrandBottom:        ui.Hex("#DE8E54"),
-		BrandBorder:        ui.Hex("#F7C69C"),
+		BrandBorder:        ui.Hex("#E8DFCE"),
 		BrandGlow:          ui.RGBA(240, 166, 109, 0.20),
-		BrandSurface:       ui.Hex("#211A26"),
-		BrandIcon:          ui.Hex("#F0A66D"),
+		BrandSurface:       ui.Hex("#FDF9EE"),
+		BrandIcon:          ui.Hex("#303030"),
 		BrandText:          ui.Hex("#141117"),
 		Success:            ui.Hex("#34D399"),
 		SuccessSoft:        ui.Hex("#142E27"),
@@ -333,6 +335,7 @@ func darkPalette(highContrast, mica bool) palette {
 		p.AccentPressed = ui.Hex("#E0965C")
 		p.AccentText = ui.Hex("#141117")
 		p.AccentOnSurface = ui.Hex("#F6B885")
+		p.BrandBorder = ui.Hex("#FFFFFF")
 	}
 	return p
 }

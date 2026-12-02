@@ -171,8 +171,9 @@ func TestThemePreservesBrandAccentWithSystemPreferences(t *testing.T) {
 
 func TestLogoSVG(t *testing.T) {
 	icons := map[string]*ui.SVG{
-		"deskpeerLogoSVG": deskpeerLogoSVG,
-		"monitorSVG":      monitorSVG,
+		"deskpeerLogoSVG":  deskpeerLogoSVG,
+		"deskpeerBrandSVG": deskpeerBrandSVG,
+		"monitorSVG":       monitorSVG,
 		"laptopSVG":       laptopSVG,
 		"shieldSVG":       shieldSVG,
 		"keySVG":          keySVG,
@@ -202,6 +203,36 @@ func TestLogoSVG(t *testing.T) {
 	for name, icon := range icons {
 		if unsupported := icon.Unsupported(); len(unsupported) > 0 {
 			t.Fatalf("%s has unsupported SVG features: %v", name, unsupported)
+		}
+	}
+}
+
+func TestDeskPeerMarkRendersTwoToneGinkgo(t *testing.T) {
+	p := darkPalette(false, false)
+	for _, size := range []float32{48, 22} {
+		w := int(size) + 16
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Background(p.TopBarBG).TextColor(p.Text).Center().Children(func() {
+				deskpeerMark(c, p, size)
+			})
+		}, w, w)
+		img := tt.Image()
+		var ivory, charcoal, terracotta int
+		for y := 0; y < w; y++ {
+			for x := 0; x < w; x++ {
+				px := img.RGBAAt(x, y)
+				switch {
+				case px.R > 240 && px.G > 235 && px.B > 220:
+					ivory++
+				case px.R >= 35 && px.R < 75 && px.G >= 35 && px.G < 75 && px.B >= 35 && px.B < 75:
+					charcoal++
+				case px.R > 180 && px.G < 120 && px.B < 75:
+					terracotta++
+				}
+			}
+		}
+		if ivory == 0 || charcoal == 0 || terracotta == 0 {
+			t.Fatalf("deskpeerMark(size=%v) missing FE01 colors: ivory=%d charcoal=%d terracotta=%d", size, ivory, charcoal, terracotta)
 		}
 	}
 }

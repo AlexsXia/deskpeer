@@ -41,7 +41,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 	}
 
 	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
-		// LEFT SIDEBAR: Category Jump + C01 Tray Icon Preview + Permissions / Updates
+		// LEFT SIDEBAR: Category Jump + FE01 Tray Icon Preview + Permissions / Updates
 		ui.Column(c).
 			Width(220).
 			HeightPercent(100).
@@ -53,15 +53,15 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 			Children(func() {
 				tText(c, "Settings").FontSize(13).FontWeight(700).TextColor(p.Text).Padding(2, 6)
 
-				// C01 Dark / Light Tray Preview Card
+				// FE01 Dark / Light Tray Preview Card
 				ui.Column(c).WidthPercent(100).Padding(10).Radius(10).Background(p.CardBG).Border(1, p.Border).Gap(6).Children(func() {
-					ui.Text(c, "C01 · TRAY PREVIEW").FontSize(9).FontWeight(700).LetterSpacing(0.8).TextColor(p.TextMuted)
+					ui.Text(c, "FE01 · TRAY PREVIEW").FontSize(9).FontWeight(700).LetterSpacing(0.8).TextColor(p.TextMuted)
 					ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 						ui.Column(c).Width(32).Height(32).Radius(8).Background(ui.Hex("#141117")).Border(1, ui.Hex("#322938")).Center().Children(func() {
-							ui.Icon(c, deskpeerLogoSVG).Size(19, 19).TextColor(ui.Hex("#F0A66D"))
+							ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(ui.Hex("#FDF9EE"))
 						})
-						ui.Column(c).Width(32).Height(32).Radius(8).Background(ui.Hex("#F6F2F9")).Border(1, ui.Hex("#DFD6E8")).Center().Children(func() {
-							ui.Icon(c, deskpeerLogoSVG).Size(19, 19).TextColor(ui.Hex("#AD5116"))
+						ui.Column(c).Width(32).Height(32).Radius(8).Background(ui.Hex("#FDF9EE")).Border(1, ui.Hex("#D5CCB9")).Center().Children(func() {
+							ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(ui.Hex("#303030"))
 						})
 						ui.Column(c).Grow(1).Children(func() {
 							ui.Text(c, "12T Synced").FontSize(10.5).FontWeight(650).TextColor(p.Accent)

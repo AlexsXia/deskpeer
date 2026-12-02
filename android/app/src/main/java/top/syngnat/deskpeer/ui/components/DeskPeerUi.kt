@@ -78,12 +78,13 @@ fun DeskPeerMark(size: Dp = 44.dp, modifier: Modifier = Modifier) {
     val p = LocalDeskPeerPalette.current
     val shape = RoundedCornerShape(percent = 24)
     val borderWidth = maxOf(1.dp, size * 0.028f)
+    val borderColor = if (p.dark) Color(0xFFE8DFCE) else Color(0xFFD5CCB9)
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Color(0xFF141117), shape)
-            .border(borderWidth, p.accent.copy(alpha = 0.55f), shape),
+            .background(Color(0xFFFDF9EE), shape)
+            .border(borderWidth, borderColor, shape),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -91,7 +92,7 @@ fun DeskPeerMark(size: Dp = 44.dp, modifier: Modifier = Modifier) {
             contentDescription = null,
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer(scaleX = 1.38f, scaleY = 1.38f),
+                .graphicsLayer(scaleX = 1.32f, scaleY = 1.32f),
         )
     }
 }

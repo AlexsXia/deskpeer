@@ -126,11 +126,11 @@ func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
 					Width(30).
 					Height(30).
 					Radius(9).
-					Background(ui.RGBA(240, 166, 109, 0.14)).
-					Border(1, ui.RGBA(240, 166, 109, 0.40)).
+					Background(ui.Hex("#FDF9EE")).
+					Border(1, ui.Hex("#E8DFCE")).
 					Center().
 					Children(func() {
-						ui.Icon(c, deskpeerLogoSVG).Size(18, 18).TextColor(rose)
+						ui.Image(c, deskpeerBrandSVG).Size(23, 23).Fit(ui.Contain)
 					})
 				ui.Text(c, "DeskPeer · 12T").FontSize(12.5).FontWeight(700).TextColor(textPrimary)
 			})

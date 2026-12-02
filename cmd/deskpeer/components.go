@@ -49,7 +49,7 @@ type passwordInputOptions struct {
 }
 
 func deskpeerMark(c *ui.Context, p palette, size float32) {
-	iconSize := size * 0.58
+	iconSize := size * 0.78
 	mark := ui.Column(c).
 		Width(size).
 		Height(size).
@@ -59,11 +59,9 @@ func deskpeerMark(c *ui.Context, p palette, size float32) {
 		Center().
 		Shrink(0).
 		Children(func() {
-			ui.Icon(c, deskpeerLogoSVG).Size(iconSize, iconSize).TextColor(p.BrandIcon)
+			ui.Image(c, deskpeerBrandSVG).Size(iconSize, iconSize).Fit(ui.Contain)
 		})
-	if p.Dark {
-		mark.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 253, 249, 0.08))
-	}
+	mark.InsetShadow(0, 1, 0, 0, ui.RGBA(255, 255, 255, 0.55))
 }
 
 func elevatedCard(c *ui.Context, p palette, padV, padH, gap float32, build func()) ui.Element {
