@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.39
+
+- Fix cross-network P2P direct connection timeouts by raising Pion ICE `MaxBindingRequests` from 7 (~1.4s) to 60 (~12s) and upgrading `internal/session/natpunch.go` from raw `DPNP` probes to authenticated RFC 8445 STUN Binding Requests across 6 waves (covering larger CGNAT port offsets, re-probing `basePort` to revive legacy `v0.0.37` peers, and intercepting matching `BindingSuccess` responses in `trackedUDPConn` to inject discovered remote endpoints immediately).
+- Warm up and maintain `internal/natprobe` across desktop controller startup (`cmd/deskpeer/main.go`), anonymous share-code agents (`cmd/deskpeer-agent/share.go`), and incoming session requests with bounded `WaitOrCached` stale-while-revalidate fallback (`internal/natprobe/natprobe.go`).
+- Enable desktop controller session logging (`slog.Default()`) and append concise `[NAT: local=..., remote=...; srflx: local=..., remote=...]` diagnostics to P2P timeout errors while keeping P2P-only as the default without silent TURN fallback.
+
 ## 0.0.38
 
 - Switch macOS release installers from `.zip` to signed `.dmg` disk images (`deskpeer-0.0.38-macos-arm64.dmg` / `amd64.dmg`) with a drag-to-Applications Finder layout (`mygo.json`, `.github/workflows/release.yml`, `docs/release.md`), and add in-app detection for DMG/App Translocation/read-only runs with a one-click **Move to Applications** prompt (`cmd/deskpeer/mac_install*.go`, `update_controller.go`, `update_view.go`).
