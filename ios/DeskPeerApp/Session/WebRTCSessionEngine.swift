@@ -281,11 +281,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         )
     }
 
-    private func isClosed() -> Bool {
+    private func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
-        let value = closed
-        stateLock.unlock()
-        return value
+        defer { stateLock.unlock() }
+        return body()
+    }
+
+    private func isClosed() -> Bool {
+        withStateLock { closed }
     }
 
     private func connectAndNegotiate() async {
@@ -302,12 +305,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             setupPeerConnectionFactoryAndConnection(ice: ice)
 
             let socket = try await SignalSocket.connect(url: wsUrl, token: token)
-            stateLock.lock()
-            let alreadyClosed = closed
-            if !alreadyClosed {
+            let alreadyClosed = withStateLock {
+                if closed { return true }
                 self.signalSocket = socket
+                return false
             }
-            stateLock.unlock()
             if alreadyClosed {
                 socket.close()
                 return
@@ -491,13 +493,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 sdpMLineIndex: payload.sdpMLineIndex,
                 sdpMid: payload.sdpMid
             )
-            stateLock.lock()
-            let canAddNow = remoteDescriptionSet
-            let pc = peerConnection
-            if !canAddNow && !closed {
-                pendingIceCandidates.append(candidate)
+            let (canAddNow, pc) = withStateLock {
+                let canAdd = remoteDescriptionSet
+                if !canAdd && !closed {
+                    pendingIceCandidates.append(candidate)
+                }
+                return (canAdd, peerConnection)
             }
-            stateLock.unlock()
             if canAddNow {
                 pc?.add(candidate) { _ in }
             }

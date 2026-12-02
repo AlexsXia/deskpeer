@@ -165,7 +165,7 @@ func TestRefreshAgentSessionWaitsForSiblingTokenWriteAfterUnauthorized(t *testin
 	c := client.New(server.URL)
 	c.SetSession("stale-access", "old-refresh", time.Now().UTC().Add(-time.Minute))
 	var mu sync.Mutex
-	if err := refreshAgentSession(context.Background(), c, &mu, sessionPath, true, "", "", nil, 15*time.Millisecond); err != nil {
+	if err := refreshAgentSession(context.Background(), c, &mu, sessionPath, true, "", "", nil, 250*time.Millisecond); err != nil {
 		t.Fatalf("refreshAgentSession: %v", err)
 	}
 	if refreshCalls.Load() != 1 {

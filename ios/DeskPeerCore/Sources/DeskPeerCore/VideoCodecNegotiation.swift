@@ -6,6 +6,10 @@ public enum VideoCodec: String, CaseIterable, Sendable {
     case vp9 = "vp9"
     case vp8 = "vp8"
 
+    public var wireValue: String {
+        rawValue
+    }
+
     public var transport: String {
         switch self {
         case .auto: return ""

@@ -616,6 +616,10 @@ public struct IcePayload: Codable, Sendable {
 
 public struct SessionEndPayload: Codable, Sendable {
     public var reason: String?
+
+    public init(reason: String? = nil) {
+        self.reason = reason
+    }
 }
 
 public struct ErrorPayload: Codable, Sendable {
