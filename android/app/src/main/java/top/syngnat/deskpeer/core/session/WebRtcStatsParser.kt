@@ -32,11 +32,11 @@ object WebRtcStatsParser {
         val transport = stats.values.firstOrNull { it["type"]?.toString() == "transport" }
         val selectedId = (transport?.get("selectedCandidatePairId")
             ?: transport?.get("selected_candidate_pair_id"))?.toString()
-        val selectedPairEntry = selectedId?.let { id -> stats[id]?.let { id to it } }
-            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" && v["nominated"] == true }
-            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" }
-        val selectedPair = selectedPairEntry?.value
-        val resolvedSelectedId = selectedId ?: selectedPairEntry?.key
+        val selectedPairEntry: Pair<String, Map<String, Any?>>? = selectedId?.let { id -> stats[id]?.let { id to it } }
+            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" && v["nominated"] == true }?.toPair()
+            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" }?.toPair()
+        val selectedPair = selectedPairEntry?.second
+        val resolvedSelectedId = selectedId ?: selectedPairEntry?.first
 
         val localId = (selectedPair?.get("localCandidateId")
             ?: selectedPair?.get("local_candidate_id"))?.toString()
