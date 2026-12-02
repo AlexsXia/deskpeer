@@ -117,6 +117,7 @@ func primaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disable
 		Radius(8).
 		Gap(7).
 		Center().
+		Shrink(0).
 		Disabled(disabled)
 
 	bg := p.Accent
@@ -139,7 +140,7 @@ func primaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disable
 		if icon != nil {
 			ui.Icon(c, icon).Size(15, 15).TextColor(p.AccentText)
 		}
-		ui.Text(c, translated).FontSize(12.5).FontWeight(600).TextColor(p.AccentText)
+		ui.Text(c, translated).FontSize(12.5).FontWeight(600).TextColor(p.AccentText).SingleLine()
 	})
 
 	if btn.Clicked() && !disabled && onClick != nil {
@@ -157,9 +158,13 @@ func secondaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disab
 		Radius(8).
 		Gap(6).
 		Center().
+		Shrink(0).
 		Disabled(disabled)
 
 	bg := p.FlatButtonBG
+	if !p.Dark {
+		bg = p.CardBG
+	}
 	if !disabled {
 		if btn.Pressed() {
 			bg = p.SurfacePressed
@@ -172,14 +177,16 @@ func secondaryButton(c *ui.Context, p palette, label string, icon *ui.SVG, disab
 	}
 
 	btn.Background(bg)
+	border := p.Border
 	if c.Preferences().HighContrast {
-		btn.Border(1, p.ControlBorder)
+		border = p.ControlBorder
 	}
+	btn.Border(1, border)
 	btn.Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(15, 15).TextColor(p.TextMuted)
 		}
-		ui.Text(c, translated).FontSize(12.5).FontWeight(500).TextColor(p.Text)
+		ui.Text(c, translated).FontSize(12.5).FontWeight(500).TextColor(p.Text).SingleLine()
 	})
 
 	if btn.Clicked() && !disabled && onClick != nil {
@@ -480,6 +487,8 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 		Gap(4)
 	if fullWidth {
 		track.WidthPercent(100)
+	} else {
+		track.Shrink(0)
 	}
 	if hc {
 		track.Border(1, p.ControlBorder)
@@ -491,7 +500,9 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 			active := *selected == idx
 			item := ui.ButtonBase(c).Label(accessibleLabel + " · " + label).Height(itemHeight).PaddingX(12).Radius(7).Center()
 			if fullWidth {
-				item.Grow(1)
+				item.Grow(1).MinWidth(0)
+			} else {
+				item.Shrink(0)
 			}
 			textColor := p.TextMuted
 			weight := 500
@@ -499,6 +510,8 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 				item.Background(p.FlatThumbBG)
 				if hc {
 					item.Border(1, p.ControlBorder)
+				} else {
+					item.Border(1, p.Border)
 				}
 				textColor = p.Text
 				weight = 600
@@ -510,7 +523,7 @@ func flatSegmented(c *ui.Context, p palette, selected *int, accessibleLabel stri
 				textColor = p.Text
 			}
 			item.Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(textColor)
+				ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(textColor).SingleLine()
 			})
 			if item.Clicked() && *selected != idx {
 				*selected = idx
@@ -801,6 +814,7 @@ func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled
 		Radius(8).
 		Gap(6).
 		Center().
+		Shrink(0).
 		Disabled(disabled).
 		Background(p.DangerSoft).
 		Border(1, p.DangerBorder)
@@ -811,7 +825,7 @@ func dangerButton(c *ui.Context, p palette, label string, icon *ui.SVG, disabled
 		if icon != nil {
 			ui.Icon(c, icon).Size(14, 14).TextColor(p.Danger)
 		}
-		ui.Text(c, translated).FontSize(12).FontWeight(600).TextColor(p.Danger)
+		ui.Text(c, translated).FontSize(12).FontWeight(600).TextColor(p.Danger).SingleLine()
 	})
 	if btn.Clicked() && !disabled && onClick != nil {
 		onClick()
@@ -829,12 +843,12 @@ func filterChip(c *ui.Context, p palette, label string, active bool, onClick fun
 		border = p.AccentSoftBorder
 		fg = p.AccentOnSurface
 	}
-	btn := ui.ButtonBase(c).Label(translated).Height(25).Padding(0, 10).Radius(999).AlignItems(ui.Center).Background(bg).Border(1, border).Shrink(0)
+	btn := ui.ButtonBase(c).Label(translated).Height(25).Padding(0, 10).Radius(999).Center().Background(bg).Border(1, border).Shrink(0)
 	if btn.Hovered() && !active {
 		btn.Background(p.FlatButtonHoverBG)
 	}
 	btn.Children(func() {
-		ui.Text(c, translated).FontSize(11).FontWeight(600).TextColor(fg)
+		ui.Text(c, translated).FontSize(11).FontWeight(600).TextColor(fg).SingleLine()
 	})
 	if btn.Clicked() && onClick != nil {
 		onClick()

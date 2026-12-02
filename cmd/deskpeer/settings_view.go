@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -21,14 +23,18 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 		a.macPermissionsGuideView(c, p)
 		return
 	}
-	a.languageIdx = currentLanguageIndex()
-	if a.settingsBitrateMbps < 4 || a.settingsBitrateMbps > 50 {
-		a.settingsBitrateMbps = max(4, a.accountPrefs.BitrateCapMbps)
-		if a.settingsBitrateMbps == 0 {
-			a.settingsBitrateMbps = 24
+	linkInfo := a.localLinkSnapshot()
+	maxLinkMbps := netlink.ClampLinkMbps(linkInfo.SpeedMbps)
+	midLinkMbps := netlink.DefaultBitrateForLink(maxLinkMbps)
+	if !a.bitrateSliderDirty {
+		if a.accountPrefs.BitrateCapMbps <= 0 {
+			a.settingsBitrateMbps = midLinkMbps
+		} else {
+			a.settingsBitrateMbps = clampInt(a.accountPrefs.BitrateCapMbps, netlink.MinLinkMbps, maxLinkMbps)
 		}
+	} else {
+		a.settingsBitrateMbps = clampInt(a.settingsBitrateMbps, netlink.MinLinkMbps, maxLinkMbps)
 	}
-	a.settingsCodecIdx = codecIndex(a.accountPrefs.DefaultCodec)
 
 	autoStatus, autoErr := a.autostartSnapshot()
 	autostartOn := autoErr == nil && strings.TrimSpace(autoStatus) != ""
@@ -70,21 +76,46 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 					})
 				})
 
+				// Account & Node Status Card
+				ui.Column(c).WidthPercent(100).Padding(10).Radius(10).Background(p.CardBG).Border(1, p.Border).Gap(5).Children(func() {
+					tText(c, "Account & Node").FontSize(9.5).FontWeight(700).TextColor(p.TextMuted)
+					acctName := tr("Guest mode")
+					if a.user.ID != "" && strings.TrimSpace(a.user.Email) != "" {
+						acctName = strings.TrimSpace(a.user.Email)
+					}
+					ui.Text(c, acctName).FontSize(11).FontWeight(650).TextColor(p.Text).SingleLine().TruncateMiddle()
+					hostLabel := signalingDisplayHost(a.apiClient().BaseURL())
+					sigDot := p.Warning
+					sigText := hostLabel + tr(" · offline")
+					if a.signalOnline && a.signalRTTMs > 0 {
+						sigDot = p.Success
+						sigText = fmt.Sprintf("%s · %dms", hostLabel, a.signalRTTMs)
+					}
+					ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(sigDot).Shrink(0)
+						ui.Text(c, sigText).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
+					})
+					ui.Text(c, "Ed25519 "+fp).FontSize(9.5).TextColor(p.Amethyst).SingleLine().TruncateMiddle()
+				})
+
 				ui.Box(c).Grow(1)
-				if runtime.GOOS == "darwin" {
-					secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
-						a.showMacPermissions = true
-						a.loadMacPermissionReport()
-					}).WidthPercent(100).Height(32)
-				}
-				secondaryButton(c, p, "Check for updates", refreshSVG, false, a.openUpdateDrawer).WidthPercent(100).Height(32)
-				if a.user.ID == "" {
-					primaryButton(c, p, "Sign in", arrowRightSVG, false, func() {
-						a.selectNav(navWorkspace)
-					}).WidthPercent(100).Height(32)
-				} else {
-					secondaryButton(c, p, "Sign out", logOutSVG, false, a.signOut).WidthPercent(100).Height(32)
-				}
+				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+				ui.Column(c).WidthPercent(100).Gap(7).Children(func() {
+					if runtime.GOOS == "darwin" {
+						secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
+							a.showMacPermissions = true
+							a.loadMacPermissionReport()
+						}).WidthPercent(100).Height(32)
+					}
+					secondaryButton(c, p, "Check for updates", refreshSVG, false, a.openUpdateDrawer).WidthPercent(100).Height(32)
+					if a.user.ID == "" {
+						primaryButton(c, p, "Sign in", arrowRightSVG, false, func() {
+							a.selectNav(navWorkspace)
+						}).WidthPercent(100).Height(32)
+					} else {
+						dangerButton(c, p, "Sign out", logOutSVG, false, a.signOut).WidthPercent(100).Height(32)
+					}
+				})
 			})
 
 		// RIGHT 2x2 SETTINGS MATRIX
@@ -98,7 +129,10 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 					})
 					secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
 						def := client.DefaultAccountPreferences()
-						a.settingsBitrateMbps = def.BitrateCapMbps
+						a.bitrateSliderDirty = false
+						a.settingsBitrateMbps = midLinkMbps
+						a.languageIdx = 0
+						setLanguageByIndex(0)
 						a.saveAccountPreferencesToServer(def)
 					}).Height(32)
 					primaryButton(c, p, "Save & Sync to Account", checkSVG, false, func() {
@@ -139,7 +173,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						tText(c, "Android auto-follows account preset changes.").FontSize(10.5).TextColor(p.Success)
 
 						tText(c, "Appearance").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-						if craftedSegmented(c, p, &a.appearance, tr("Appearance"), "Follow system", "Light", "Dark") {
+						if craftedSegmentedFull(c, p, &a.appearance, tr("Appearance"), "Follow system", "Light", "Dark") {
 							a.setAppearance(a.appearance)
 							next := a.accountPrefs
 							next.ColorMode = appearanceModeToString(a.appearance)
@@ -147,10 +181,12 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						}
 
 						tText(c, "Display language").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-						if craftedSegmented(c, p, &a.languageIdx, tr("Display language"), "Follow system", "简体中文", "English") {
+						if craftedSegmentedFull(c, p, &a.languageIdx, tr("Display language"), "Follow system", "简体中文", "English") {
+							langStr := languageIdxToString(a.languageIdx)
 							setLanguageByIndex(a.languageIdx)
-							a.localPrefs.Language = languageIdxToString(a.languageIdx)
-							_ = saveLocalPrefs(a.localPrefs)
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.Language = langStr
+							})
 						}
 					}).Grow(1).MinWidth(0)
 
@@ -159,26 +195,145 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						tText(c, "Video & Bitrate Pipeline").FontSize(13).FontWeight(700).TextColor(p.Text)
 						tText(c, "Preferred Video Codec").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 						if craftedSegmentedFull(c, p, &a.settingsCodecIdx, "Codec", "AUTO", "VP8", "VP9", "AV1") {
-							a.accountPrefs.DefaultCodec = codecNameForIdx(a.settingsCodecIdx)
+							codecName := codecNameForIdx(a.settingsCodecIdx)
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.DefaultCodec = codecName
+							})
 						}
 
-						tText(c, "Bitrate Cap").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-						ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-							secondaryButton(c, p, "-", nil, a.settingsBitrateMbps <= 4, func() {
-								a.settingsBitrateMbps = max(4, a.settingsBitrateMbps-4)
-							}).Height(28).PaddingX(12)
-							ui.Box(c).Grow(1).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-								ui.Text(c, fmt.Sprintf("%d Mbps", a.settingsBitrateMbps)).FontSize(12.5).FontWeight(700).TextColor(p.Accent)
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							tText(c, "Bitrate Cap").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+							linkText := trf("Link %s", netlink.FormatSpeed(maxLinkMbps))
+							if strings.TrimSpace(linkInfo.Interface) != "" {
+								linkText += " · " + linkInfo.Interface
+							}
+							ui.Box(c).Padding(2, 7).Radius(999).Background(p.NeutralBadgeBG).Border(1, p.NeutralBadgeBorder).Children(func() {
+								ui.Text(c, linkText).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
 							})
-							secondaryButton(c, p, "+", nil, a.settingsBitrateMbps >= 50, func() {
-								a.settingsBitrateMbps = min(50, a.settingsBitrateMbps+4)
-							}).Height(28).PaddingX(12)
+							headerIconButton(c, p, refreshSVG, "Re-detect link bandwidth", a.refreshLocalLinkSpeedAsync)
+							ui.Box(c).Grow(1)
+							ui.Text(c, fmt.Sprintf("%d Mbps", a.settingsBitrateMbps)).FontSize(12.5).FontWeight(700).TextColor(p.Accent).SingleLine()
+							if a.settingsBitrateMbps == midLinkMbps {
+								ui.Box(c).Padding(2, 6).Radius(999).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
+									tText(c, "Midpoint").FontSize(9.5).FontWeight(650).TextColor(p.AccentOnSurface)
+								})
+							}
+						})
+
+						sliderVal := float64(a.settingsBitrateMbps)
+						sliderEl := ui.SliderBase(c, &sliderVal, float64(netlink.MinLinkMbps), float64(maxLinkMbps)).
+							Step(1).
+							WidthPercent(100).
+							Height(28).
+							PaddingX(10).
+							Label(tr("Bitrate Cap"))
+						sliderEl.Draw(func(painter *ui.Painter, rect ui.Rect) {
+							trackX := rect.X + 10
+							trackW := max(rect.W-20, 1)
+							trackY := rect.Y + rect.H*0.5 - 3
+							span := max(float64(maxLinkMbps-netlink.MinLinkMbps), 1)
+							ratio := clampF32(float32((sliderVal-float64(netlink.MinLinkMbps))/span), 0, 1)
+							midRatio := clampF32(float32((float64(midLinkMbps)-float64(netlink.MinLinkMbps))/span), 0, 1)
+							thumbX := trackX + trackW*ratio
+							midX := trackX + trackW*midRatio
+
+							// Unfilled track with visible 1px border
+							painter.Fill(ui.Rect{X: trackX, Y: trackY, W: trackW, H: 6}, p.TrackBG, 3)
+							painter.Stroke(ui.Rect{X: trackX, Y: trackY, W: trackW, H: 6}, p.BorderStrong, 3, 1)
+
+							// Filled active portion
+							if fillW := thumbX - trackX; fillW > 0 {
+								painter.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: 6}, p.Accent, 3)
+							}
+
+							// Midpoint notch tick
+							painter.Fill(ui.Rect{X: midX - 1, Y: trackY - 3, W: 2, H: 12}, p.BorderStrong, 1)
+
+							// Focus halo & draggable thumb
+							if sliderEl.Focused() {
+								painter.Stroke(ui.Rect{X: thumbX - 11, Y: rect.Y + rect.H*0.5 - 11, W: 22, H: 22}, p.AccentBorder, 11, 2)
+							}
+							thumbBG := p.CardBG
+							if p.Dark {
+								thumbBG = p.FlatThumbBG
+							}
+							painter.Fill(ui.Rect{X: thumbX - 8, Y: rect.Y + rect.H*0.5 - 8, W: 16, H: 16}, thumbBG, 8)
+							painter.Stroke(ui.Rect{X: thumbX - 8, Y: rect.Y + rect.H*0.5 - 8, W: 16, H: 16}, p.Accent, 8, 2.5)
+						})
+						if sliderEl.Changed() {
+							a.settingsBitrateMbps = clampInt(int(math.Round(sliderVal)), netlink.MinLinkMbps, maxLinkMbps)
+							a.bitrateSliderDirty = true
+						}
+						if a.bitrateSliderDirty && !sliderEl.Pressed() {
+							a.bitrateSliderDirty = false
+							chosen := a.settingsBitrateMbps
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.BitrateCapMbps = chosen
+							})
+						}
+
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, fmt.Sprintf("%d Mbps", netlink.MinLinkMbps)).FontSize(9.5).TextColor(p.TextMuted)
+							ui.Box(c).Grow(1)
+							ui.Text(c, trf("Midpoint %d Mbps", midLinkMbps)).FontSize(9.5).FontWeight(600).TextColor(p.AccentOnSurface)
+							ui.Box(c).Grow(1)
+							ui.Text(c, trf("Max %s", netlink.FormatSpeed(maxLinkMbps))).FontSize(9.5).TextColor(p.TextMuted)
+						})
+
+						type bitratePreset struct {
+							mbps  int
+							label string
+							auto  bool
+						}
+						rawPresets := []bitratePreset{
+							{mbps: max(netlink.MinLinkMbps, maxLinkMbps/4), label: netlink.FormatSpeed(max(netlink.MinLinkMbps, maxLinkMbps/4))},
+							{mbps: midLinkMbps, label: netlink.FormatSpeed(midLinkMbps), auto: true},
+							{mbps: max(netlink.MinLinkMbps, maxLinkMbps*3/4), label: netlink.FormatSpeed(max(netlink.MinLinkMbps, maxLinkMbps*3/4))},
+							{mbps: maxLinkMbps, label: netlink.FormatSpeed(maxLinkMbps)},
+						}
+						ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+							seen := map[int]bool{}
+							for _, item := range rawPresets {
+								if seen[item.mbps] {
+									continue
+								}
+								seen[item.mbps] = true
+								presetItem := item
+								filterChip(c, p, presetItem.label, a.settingsBitrateMbps == presetItem.mbps, func() {
+									a.bitrateSliderDirty = false
+									a.settingsBitrateMbps = presetItem.mbps
+									a.persistSettingsChange(func(next *client.AccountPreferences) {
+										if presetItem.auto {
+											next.BitrateCapMbps = 0
+										} else {
+											next.BitrateCapMbps = presetItem.mbps
+										}
+									})
+								}).Grow(1).Padding(0, 6)
+							}
 						})
 
 						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 						tText(c, "Pre-connect Channels").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-						tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
-						tCheckbox(c, &a.preConnectChannels.FileTransfer, "File transfer")
+						prevClip := a.preConnectChannels.Clipboard
+						prevFiles := a.preConnectChannels.FileTransfer
+						ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+							ui.Row(c).Grow(1).MinWidth(0).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+								tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
+							})
+							ui.Row(c).Grow(1).MinWidth(0).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Children(func() {
+								tCheckbox(c, &a.preConnectChannels.FileTransfer, "File transfer")
+							})
+						})
+						if a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
+							clipVal := a.preConnectChannels.Clipboard
+							filesVal := a.preConnectChannels.FileTransfer
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.DefaultAllowClipboard = clipVal
+								next.DefaultAllowFiles = filesVal
+							})
+						}
+						tText(c, "Applied by default to newly opened remote sessions.").FontSize(10).TextColor(p.TextMuted)
 					}).Grow(1).MinWidth(0)
 				})
 
@@ -207,16 +362,13 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						})
 						turnDefault := a.accountPrefs.DefaultTurn
 						compactToggleRow(c, p, "ONIE TURN Relay", "P2P direct by default; TURN is only enabled manually.", &turnDefault, func(v bool) {
-							a.accountPrefs.DefaultTurn = v
-							if v {
-								a.transportMode = 1
-							} else {
-								a.transportMode = 0
-							}
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.DefaultTurn = v
+							})
 						})
 						ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
 							tText(c, "When closing DeskPeer").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-							if craftedSegmented(c, p, &a.closeBehavior, tr("Window close behavior"), "Minimize to tray", "Exit directly") {
+							if craftedSegmentedFull(c, p, &a.closeBehavior, tr("Window close behavior"), "Minimize to tray", "Exit directly") {
 								a.setCloseBehavior(a.closeBehavior)
 							}
 						})
@@ -265,14 +417,16 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							})
 						}).Error(tr(a.settingsErr))
 
-						ui.Row(c).Gap(6).Children(func() {
-							primaryButton(c, p, "Enable unattended access", shieldSVG, a.busy, a.saveUnattendedPassword).Height(30)
-							secondaryButton(c, p, "Disable", nil, a.busy || !a.localUnattendedEnabled, a.disableUnattended).Height(30)
+						ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+							primaryButton(c, p, "Enable unattended access", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
+							secondaryButton(c, p, "Disable", nil, a.busy || !a.localUnattendedEnabled, a.disableUnattended).Height(32).PaddingX(14)
 						})
 
 						autoLock := a.accountPrefs.AutoLockOnDisconnect
 						compactToggleRow(c, p, "Auto-lock on disconnect", "", &autoLock, func(v bool) {
-							a.accountPrefs.AutoLockOnDisconnect = v
+							a.persistSettingsChange(func(next *client.AccountPreferences) {
+								next.AutoLockOnDisconnect = v
+							})
 						})
 						if autoErr != autostart.ErrUnsupported {
 							compactToggleRow(c, p, "Launch DeskPeer on system startup", autoStatus, &autostartOn, func(enable bool) {
@@ -286,12 +440,27 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 	})
 }
 
+func (a *app) persistSettingsChange(mutate func(*client.AccountPreferences)) {
+	next := a.currentEditedAccountPrefs()
+	if mutate != nil {
+		mutate(&next)
+	}
+	a.saveAccountPreferencesToServer(next)
+}
+
 func (a *app) currentEditedAccountPrefs() client.AccountPreferences {
 	next := a.accountPrefs
 	next.ThemePreset = ResolveThemePreset(next.ThemePreset).ID
 	next.ColorMode = appearanceModeToString(a.appearance)
+	next.Language = languageIdxToString(a.languageIdx)
 	next.DefaultCodec = codecNameForIdx(a.settingsCodecIdx)
-	next.BitrateCapMbps = clampInt(a.settingsBitrateMbps, 4, 50)
+	maxMbps := a.effectiveMaxBitrateMbps()
+	midMbps := netlink.DefaultBitrateForLink(maxMbps)
+	if a.accountPrefs.BitrateCapMbps <= 0 && a.settingsBitrateMbps == midMbps {
+		next.BitrateCapMbps = 0
+	} else {
+		next.BitrateCapMbps = clampInt(a.settingsBitrateMbps, netlink.MinLinkMbps, maxMbps)
+	}
 	next.DefaultAllowClipboard = a.preConnectChannels.Clipboard
 	next.DefaultAllowFiles = a.preConnectChannels.FileTransfer
 	return next

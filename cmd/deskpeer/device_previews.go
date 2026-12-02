@@ -18,8 +18,8 @@ import (
 
 const (
 	devicePreviewInterval  = 10 * time.Second
-	devicePreviewMaxWidth  = 640
-	devicePreviewMaxHeight = 400
+	devicePreviewMaxWidth  = 1600
+	devicePreviewMaxHeight = 1000
 )
 
 type devicePreviewState struct {
@@ -149,7 +149,7 @@ func writeDevicePreview(path string, src image.Image) error {
 	if err := tmp.Chmod(0o600); err != nil {
 		return err
 	}
-	if err := jpeg.Encode(tmp, src, &jpeg.Options{Quality: 76}); err != nil {
+	if err := jpeg.Encode(tmp, src, &jpeg.Options{Quality: 90}); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
@@ -179,7 +179,7 @@ func scaleDevicePreview(src image.Image) image.Image {
 	dstWidth := max(1, int(float64(width)*scale))
 	dstHeight := max(1, int(float64(height)*scale))
 	dst := image.NewRGBA(image.Rect(0, 0, dstWidth, dstHeight))
-	xdraw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, bounds, xdraw.Over, nil)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, bounds, xdraw.Over, nil)
 	return dst
 }
 
@@ -299,29 +299,47 @@ func yuvImageToThumbnail(src *ui.YUVImage, maxWidth, maxHeight int) *image.RGBA 
 	isBT601 := src.Matrix == ui.BT601
 	fullRange := src.FullRange
 	for dy := 0; dy < dh; dy++ {
-		sy := dy * sh / dh
-		cy := min(chromaH-1, sy/2)
-		srcYRow := src.Planes[0][sy*src.Strides[0]:]
-		var uRow, vRow, uvRow []byte
-		if src.Format == ui.I420 {
-			uRow = src.Planes[1][cy*src.Strides[1]:]
-			vRow = src.Planes[2][cy*src.Strides[2]:]
-		} else {
-			uvRow = src.Planes[1][cy*src.Strides[1]:]
+		sy0 := dy * sh / dh
+		sy1 := (dy + 1) * sh / dh
+		if sy1 <= sy0 {
+			sy1 = min(sh, sy0+1)
 		}
 		dstRow := dst.Pix[dy*dst.Stride:]
 		for dx := 0; dx < dw; dx++ {
-			sx := dx * sw / dw
-			cx := min(chromaW-1, sx/2)
-			yv := int32(srcYRow[sx])
-			var cbv, crv int32
-			if src.Format == ui.I420 {
-				cbv = int32(uRow[cx])
-				crv = int32(vRow[cx])
-			} else {
-				cbv = int32(uvRow[2*cx])
-				crv = int32(uvRow[2*cx+1])
+			sx0 := dx * sw / dw
+			sx1 := (dx + 1) * sw / dw
+			if sx1 <= sx0 {
+				sx1 = min(sw, sx0+1)
 			}
+			var sumY, sumCb, sumCr, count int32
+			for sy := sy0; sy < sy1; sy++ {
+				cy := min(chromaH-1, sy/2)
+				srcYRow := src.Planes[0][sy*src.Strides[0]:]
+				if src.Format == ui.I420 {
+					uRow := src.Planes[1][cy*src.Strides[1]:]
+					vRow := src.Planes[2][cy*src.Strides[2]:]
+					for sx := sx0; sx < sx1; sx++ {
+						cx := min(chromaW-1, sx/2)
+						sumY += int32(srcYRow[sx])
+						sumCb += int32(uRow[cx])
+						sumCr += int32(vRow[cx])
+						count++
+					}
+				} else {
+					uvRow := src.Planes[1][cy*src.Strides[1]:]
+					for sx := sx0; sx < sx1; sx++ {
+						cx := min(chromaW-1, sx/2)
+						sumY += int32(srcYRow[sx])
+						sumCb += int32(uvRow[2*cx])
+						sumCr += int32(uvRow[2*cx+1])
+						count++
+					}
+				}
+			}
+			half := count / 2
+			yv := (sumY + half) / count
+			cbv := (sumCb + half) / count
+			crv := (sumCr + half) / count
 			r, g, b := yuvSampleToRGB(yv, cbv, crv, isBT601, fullRange)
 			off := dx * 4
 			dstRow[off] = r

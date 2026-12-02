@@ -14,7 +14,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -386,8 +388,59 @@ func TestRenderUIViews(t *testing.T) {
 		devApp.activeNav = navWorkspace
 		renderAndSave("devices_"+mode.suffix, devApp.view, 1060, 700)
 
+		wbApp := newSampleApp(mode.mode)
+		wbApp.activeNav = navWorkspace
+		wbApp.signalOnline = true
+		wbApp.signalRTTMs = 28
+		wbApp.devices[1].Online = true
+		wbApp.devices[1].GroupName = "办公主力"
+		wbApp.devices[1].LastIP = "192.168.1.108"
+		wbApp.devices[1].Favorite = true
+		wbApp.devices[2].Online = true
+		wbApp.guestShare = guestcode.State{
+			Code:      "482910374",
+			UpdatedAt: time.Now().Unix() - 120,
+			ExpiresAt: time.Now().Unix() + 480,
+		}
+		renderAndSave("workbench_1280_"+mode.suffix, wbApp.view, 1280, 800)
+		renderAndSave("workbench_1060_"+mode.suffix, wbApp.view, 1060, 700)
+
+		fleetApp := newSampleApp(mode.mode)
+		fleetApp.activeNav = navFleet
+		fleetApp.signalOnline = true
+		fleetApp.signalRTTMs = 28
+		fleetApp.devices[1].Online = true
+		fleetApp.devices[1].GroupName = "办公主力"
+		fleetApp.devices[1].LastIP = "192.168.1.108"
+		fleetApp.devices[1].Favorite = true
+		fleetApp.devices[2].Online = true
+		fleetApp.devices[2].GroupName = "算力机房"
+		renderAndSave("fleet_"+mode.suffix, fleetApp.view, 1280, 800)
+
+		qcApp := newSampleApp(mode.mode)
+		qcApp.activeNav = navQuickConnect
+		qcApp.signalOnline = true
+		qcApp.signalRTTMs = 28
+		qcApp.guestCodeInput = "839 402 118"
+		qcApp.guestShare = guestcode.State{
+			Code:      "482910374",
+			UpdatedAt: time.Now().Unix() - 120,
+			ExpiresAt: time.Now().Unix() + 480,
+		}
+		qcApp.localPrefs.RecentDialCodes = []RecentDialEntry{
+			{Code: "839402118", TargetName: "Office-Workstation", LastUsedUnix: time.Now().Unix() - 3600},
+			{Code: "621084593", TargetName: "MacBook-Pro-14", LastUsedUnix: time.Now().Unix() - 7200},
+		}
+		renderAndSave("quickcode_"+mode.suffix, qcApp.view, 1280, 800)
+
 		settingsApp := newSampleApp(mode.mode)
 		settingsApp.activeNav = navSettings
+		settingsApp.signalOnline = true
+		settingsApp.signalRTTMs = 28
+		settingsApp.localLink = netlink.LinkInfo{Interface: "en0", SpeedMbps: 1000, Detected: true}
+		settingsApp.localLinkLoaded = true
+		settingsApp.settingsBitrateMbps = 500
+		renderAndSave("settings_1280_"+mode.suffix, settingsApp.view, 1280, 800)
 		renderAndSave("settings_"+mode.suffix, settingsApp.view, 1060, 700)
 	}
 

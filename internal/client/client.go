@@ -74,6 +74,7 @@ func FormatPublicKeyFingerprint(pubKey string) string {
 type AccountPreferences struct {
 	ThemePreset           string `json:"theme_preset"`
 	ColorMode             string `json:"color_mode"`
+	Language              string `json:"language,omitempty"`
 	DefaultCodec          string `json:"default_codec"`
 	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool   `json:"default_turn"`
@@ -87,8 +88,9 @@ func DefaultAccountPreferences() AccountPreferences {
 	return AccountPreferences{
 		ThemePreset:           "12t",
 		ColorMode:             "dark",
+		Language:              "system",
 		DefaultCodec:          "auto",
-		BitrateCapMbps:        24,
+		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,
 		DefaultAllowClipboard: true,
@@ -404,6 +406,18 @@ func (c *Client) GetPreferences(ctx context.Context) (PreferencesResponse, error
 type updatePreferencesBody struct {
 	ThemePreset           string `json:"theme_preset"`
 	ColorMode             string `json:"color_mode"`
+	Language              string `json:"language,omitempty"`
+	DefaultCodec          string `json:"default_codec"`
+	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
+	DefaultTurn           bool   `json:"default_turn"`
+	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
+	DefaultAllowFiles     bool   `json:"default_allow_files"`
+}
+
+type legacyUpdatePreferencesBody struct {
+	ThemePreset           string `json:"theme_preset"`
+	ColorMode             string `json:"color_mode"`
 	DefaultCodec          string `json:"default_codec"`
 	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool   `json:"default_turn"`
@@ -416,6 +430,7 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	body := updatePreferencesBody{
 		ThemePreset:           prefs.ThemePreset,
 		ColorMode:             prefs.ColorMode,
+		Language:              prefs.Language,
 		DefaultCodec:          prefs.DefaultCodec,
 		BitrateCapMbps:        prefs.BitrateCapMbps,
 		DefaultTurn:           prefs.DefaultTurn,
@@ -425,6 +440,37 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	}
 	var resp PreferencesResponse
 	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), body, &resp)
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest &&
+		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap") {
+		legacyCap := prefs.BitrateCapMbps
+		if legacyCap <= 0 {
+			legacyCap = 24
+		} else if legacyCap > 50 {
+			legacyCap = 50
+		} else if legacyCap < 4 {
+			legacyCap = 4
+		}
+		legacyBody := legacyUpdatePreferencesBody{
+			ThemePreset:           prefs.ThemePreset,
+			ColorMode:             prefs.ColorMode,
+			DefaultCodec:          prefs.DefaultCodec,
+			BitrateCapMbps:        legacyCap,
+			DefaultTurn:           prefs.DefaultTurn,
+			AutoLockOnDisconnect:  prefs.AutoLockOnDisconnect,
+			DefaultAllowClipboard: prefs.DefaultAllowClipboard,
+			DefaultAllowFiles:     prefs.DefaultAllowFiles,
+		}
+		if retryErr := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), legacyBody, &resp); retryErr == nil {
+			if strings.TrimSpace(prefs.Language) != "" {
+				resp.Preferences.Language = prefs.Language
+			}
+			if prefs.BitrateCapMbps <= 0 || prefs.BitrateCapMbps > 50 {
+				resp.Preferences.BitrateCapMbps = prefs.BitrateCapMbps
+			}
+			return resp, nil
+		}
+	}
 	return resp, err
 }
 

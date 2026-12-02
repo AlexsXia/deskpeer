@@ -130,12 +130,48 @@ func TestYUVImageToThumbnailSubsamplesNV12Directly(t *testing.T) {
 	if thumb == nil {
 		t.Fatal("yuvImageToThumbnail returned nil")
 	}
-	if thumb.Rect.Dx() > devicePreviewMaxWidth || thumb.Rect.Dy() > devicePreviewMaxHeight || thumb.Rect.Dx() <= 0 || thumb.Rect.Dy() <= 0 {
-		t.Fatalf("thumbnail bounds = %v, out of range", thumb.Rect)
+	if thumb.Rect.Dx() != 1600 || thumb.Rect.Dy() != 900 {
+		t.Fatalf("thumbnail bounds = %dx%d, want 1600x900", thumb.Rect.Dx(), thumb.Rect.Dy())
 	}
 	wantR, wantG, wantB := yuvSampleToRGB(180, 64, 200, false, false)
 	got := thumb.RGBAAt(0, 0)
 	if got.R != wantR || got.G != wantG || got.B != wantB || got.A != 255 {
 		t.Fatalf("thumbnail RGBA = %+v, want (%d,%d,%d,255)", got, wantR, wantG, wantB)
+	}
+}
+
+func TestYUVImageToThumbnailBoxAveragesContrastStripes(t *testing.T) {
+	// 3200x1800 -> 1600x900 exact 2x2 downscale: alternating luma columns (200 and 100) must average ~150
+	const w, h = 3200, 1800
+	y := make([]byte, w*h)
+	uv := make([]byte, w*(h/2))
+	for py := 0; py < h; py++ {
+		for px := 0; px < w; px++ {
+			if px%2 == 0 {
+				y[py*w+px] = 200
+			} else {
+				y[py*w+px] = 100
+			}
+		}
+	}
+	for i := range uv {
+		uv[i] = 128
+	}
+	src := &ui.YUVImage{
+		Format:    ui.NV12,
+		Width:     w,
+		Height:    h,
+		Planes:    [3][]byte{y, uv, nil},
+		Strides:   [3]int{w, w, 0},
+		Matrix:    ui.BT709,
+		FullRange: true,
+	}
+	thumb := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
+	if thumb == nil || thumb.Rect.Dx() != 1600 || thumb.Rect.Dy() != 900 {
+		t.Fatalf("unexpected thumb: %v", thumb)
+	}
+	px := thumb.RGBAAt(10, 10)
+	if px.R < 145 || px.R > 155 {
+		t.Fatalf("expected box-averaged luma ~150, got R=%d", px.R)
 	}
 }

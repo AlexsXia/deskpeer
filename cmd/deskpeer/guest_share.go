@@ -33,7 +33,7 @@ func (a *app) watchGuestShare() {
 		active := state.Code != "" && !state.Expired(now)
 		secTick := now.Unix()
 		changed := !reflect.DeepEqual(state, last) || !reflect.DeepEqual(policy, lastPolicy) || active != lastActive || !a.guestPolicyLoaded
-		tickChanged := active && secTick != lastTick && a.activeNav == navLocalHost
+		tickChanged := active && secTick != lastTick && (a.activeNav == navLocalHost || a.activeNav == navQuickConnect || a.activeNav == navWorkspace)
 		if changed || tickChanged {
 			last = state
 			lastPolicy = policy

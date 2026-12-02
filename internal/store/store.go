@@ -60,10 +60,16 @@ type Device struct {
 	LastSeenAt     *time.Time
 }
 
+const (
+	MinBitrateCapMbps = 4
+	MaxBitrateCapMbps = 10000
+)
+
 type AccountPreferences struct {
 	UserID                string    `json:"-"`
 	ThemePreset           string    `json:"theme_preset"`
 	ColorMode             string    `json:"color_mode"`
+	Language              string    `json:"language,omitempty"`
 	DefaultCodec          string    `json:"default_codec"`
 	BitrateCapMbps        int       `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool      `json:"default_turn"`
@@ -78,8 +84,9 @@ func DefaultAccountPreferences(userID string) AccountPreferences {
 		UserID:                userID,
 		ThemePreset:           "12t",
 		ColorMode:             "dark",
+		Language:              "system",
 		DefaultCodec:          "auto",
-		BitrateCapMbps:        24,
+		BitrateCapMbps:        0,
 		DefaultTurn:           false,
 		AutoLockOnDisconnect:  false,
 		DefaultAllowClipboard: true,
@@ -214,8 +221,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
 			theme_preset TEXT NOT NULL DEFAULT '12t',
 			color_mode TEXT NOT NULL DEFAULT 'dark',
+			language TEXT NOT NULL DEFAULT 'system',
 			default_codec TEXT NOT NULL DEFAULT 'auto',
-			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 24,
+			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 0,
 			default_turn INTEGER NOT NULL DEFAULT 0,
 			auto_lock_on_disconnect INTEGER NOT NULL DEFAULT 0,
 			default_allow_clipboard INTEGER NOT NULL DEFAULT 1,
@@ -232,6 +240,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		return err
 	}
 	if err := s.ensureDeviceMetadataColumns(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureUserPreferencesColumns(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -326,6 +337,41 @@ func (s *Store) ensureDeviceMetadataColumns(ctx context.Context) error {
 	return nil
 }
 
+func (s *Store) ensureUserPreferencesColumns(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(user_preferences)`)
+	if err != nil {
+		return fmt.Errorf("inspect user_preferences table: %w", err)
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			kind       string
+			notNull    int
+			defaultVal sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultVal, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read user_preferences columns: %w", err)
+		}
+		cols[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close user_preferences columns: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read user_preferences columns: %w", err)
+	}
+	if !cols["language"] {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE user_preferences ADD COLUMN language TEXT NOT NULL DEFAULT 'system'`); err != nil {
+			return fmt.Errorf("add user_preferences column language: %w", err)
+		}
+	}
+	return nil
+}
+
 func (s *Store) GetUserPreferences(ctx context.Context, userID string) (AccountPreferences, error) {
 	if strings.TrimSpace(userID) == "" {
 		return AccountPreferences{}, errors.New("user id is required")
@@ -335,9 +381,9 @@ func (s *Store) GetUserPreferences(ctx context.Context, userID string) (AccountP
 		defTurn, autoLock, allowClip, allowFiles int
 		updatedAt                                int64
 	)
-	row := s.db.QueryRowContext(ctx, `SELECT theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	row := s.db.QueryRowContext(ctx, `SELECT theme_preset,color_mode,language,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
 		FROM user_preferences WHERE user_id = ?`, userID)
-	err := row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
+	err := row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.Language, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
 		&defTurn, &autoLock, &allowClip, &allowFiles, &updatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -350,7 +396,18 @@ func (s *Store) GetUserPreferences(ctx context.Context, userID string) (AccountP
 	prefs.DefaultAllowClipboard = allowClip != 0
 	prefs.DefaultAllowFiles = allowFiles != 0
 	prefs.UpdatedAt = time.Unix(updatedAt, 0).UTC()
-	return prefs, nil
+	return normalizePreferences(prefs), nil
+}
+
+func normalizePreferenceLanguage(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "zh-hans", "zh", "zh-cn":
+		return "zh-Hans"
+	case "en", "en-us":
+		return "en"
+	default:
+		return "system"
+	}
 }
 
 func normalizePreferences(prefs AccountPreferences) AccountPreferences {
@@ -360,13 +417,16 @@ func normalizePreferences(prefs AccountPreferences) AccountPreferences {
 	if strings.TrimSpace(prefs.ColorMode) == "" {
 		prefs.ColorMode = "dark"
 	}
+	prefs.Language = normalizePreferenceLanguage(prefs.Language)
 	if strings.TrimSpace(prefs.DefaultCodec) == "" {
 		prefs.DefaultCodec = "auto"
 	}
-	if prefs.BitrateCapMbps < 4 {
-		prefs.BitrateCapMbps = 4
-	} else if prefs.BitrateCapMbps > 50 {
-		prefs.BitrateCapMbps = 50
+	if prefs.BitrateCapMbps <= 0 {
+		prefs.BitrateCapMbps = 0
+	} else if prefs.BitrateCapMbps < MinBitrateCapMbps {
+		prefs.BitrateCapMbps = MinBitrateCapMbps
+	} else if prefs.BitrateCapMbps > MaxBitrateCapMbps {
+		prefs.BitrateCapMbps = MaxBitrateCapMbps
 	}
 	return prefs
 }
@@ -379,11 +439,12 @@ func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferen
 	now := time.Now().UTC()
 	prefs.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx, `INSERT INTO user_preferences(
-		user_id,theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?)
+		user_id,theme_preset,color_mode,language,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(user_id) DO UPDATE SET
 		theme_preset = excluded.theme_preset,
 		color_mode = excluded.color_mode,
+		language = excluded.language,
 		default_codec = excluded.default_codec,
 		bitrate_cap_mbps = excluded.bitrate_cap_mbps,
 		default_turn = excluded.default_turn,
@@ -391,7 +452,7 @@ func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferen
 		default_allow_clipboard = excluded.default_allow_clipboard,
 		default_allow_files = excluded.default_allow_files,
 		updated_at = excluded.updated_at`,
-		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.DefaultCodec, prefs.BitrateCapMbps,
+		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.Language, prefs.DefaultCodec, prefs.BitrateCapMbps,
 		boolToInt(prefs.DefaultTurn), boolToInt(prefs.AutoLockOnDisconnect),
 		boolToInt(prefs.DefaultAllowClipboard), boolToInt(prefs.DefaultAllowFiles), now.Unix())
 	if err != nil {
@@ -417,9 +478,9 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, mutate 
 		defTurn, autoLock, allowClip, allowFiles int
 		updatedAt                                int64
 	)
-	row := tx.QueryRowContext(ctx, `SELECT theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	row := tx.QueryRowContext(ctx, `SELECT theme_preset,color_mode,language,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
 		FROM user_preferences WHERE user_id = ?`, userID)
-	err = row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
+	err = row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.Language, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
 		&defTurn, &autoLock, &allowClip, &allowFiles, &updatedAt)
 	if err == nil {
 		prefs.DefaultTurn = defTurn != 0
@@ -440,11 +501,12 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, mutate 
 	now := time.Now().UTC()
 	prefs.UpdatedAt = now
 	if _, err := tx.ExecContext(ctx, `INSERT INTO user_preferences(
-		user_id,theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
-	) VALUES(?,?,?,?,?,?,?,?,?,?)
+		user_id,theme_preset,color_mode,language,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(user_id) DO UPDATE SET
 		theme_preset = excluded.theme_preset,
 		color_mode = excluded.color_mode,
+		language = excluded.language,
 		default_codec = excluded.default_codec,
 		bitrate_cap_mbps = excluded.bitrate_cap_mbps,
 		default_turn = excluded.default_turn,
@@ -452,7 +514,7 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, mutate 
 		default_allow_clipboard = excluded.default_allow_clipboard,
 		default_allow_files = excluded.default_allow_files,
 		updated_at = excluded.updated_at`,
-		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.DefaultCodec, prefs.BitrateCapMbps,
+		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.Language, prefs.DefaultCodec, prefs.BitrateCapMbps,
 		boolToInt(prefs.DefaultTurn), boolToInt(prefs.AutoLockOnDisconnect),
 		boolToInt(prefs.DefaultAllowClipboard), boolToInt(prefs.DefaultAllowFiles), now.Unix()); err != nil {
 		return AccountPreferences{}, fmt.Errorf("upsert user preferences: %w", err)

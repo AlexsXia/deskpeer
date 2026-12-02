@@ -33,6 +33,7 @@ type LocalUIPrefs struct {
 	ServerURL            string                    `json:"server_url"`
 	Language             string                    `json:"language"`
 	AccountPrefs         client.AccountPreferences `json:"account_prefs"`
+	PendingAccountSync   bool                      `json:"pending_account_sync,omitempty"`
 	RecentDialCodes      []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
 	ReleaseChannel       string                    `json:"release_channel"`
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
@@ -42,7 +43,7 @@ type LocalUIPrefs struct {
 func defaultLocalUIPrefs() LocalUIPrefs {
 	return LocalUIPrefs{
 		ServerURL:      defaultServerURL,
-		Language:       "zh-Hans",
+		Language:       "system",
 		AccountPrefs:   client.DefaultAccountPreferences(),
 		ReleaseChannel: "stable",
 		DefaultChannels: DefaultDataChannels{
@@ -130,12 +131,33 @@ func saveLocalPrefsToPath(path string, prefs LocalUIPrefs) error {
 	return renameErr
 }
 
+func normalizeLangTag(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "zh-hans", "zh", "zh-cn":
+		return "zh-Hans"
+	case "en", "en-us":
+		return "en"
+	default:
+		return "system"
+	}
+}
+
 func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if strings.TrimSpace(p.ServerURL) == "" {
 		p.ServerURL = defaultServerURL
 	}
 	if strings.TrimSpace(p.Language) == "" {
-		p.Language = "zh-Hans"
+		if strings.TrimSpace(p.AccountPrefs.Language) != "" {
+			p.Language = p.AccountPrefs.Language
+		} else {
+			p.Language = "system"
+		}
+	}
+	p.Language = normalizeLangTag(p.Language)
+	if strings.TrimSpace(p.AccountPrefs.Language) == "" {
+		p.AccountPrefs.Language = p.Language
+	} else {
+		p.AccountPrefs.Language = normalizeLangTag(p.AccountPrefs.Language)
 	}
 	p.AccountPrefs.ThemePreset = ResolveThemePreset(p.AccountPrefs.ThemePreset).ID
 	if strings.TrimSpace(p.AccountPrefs.ColorMode) == "" {
@@ -144,14 +166,12 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if strings.TrimSpace(p.AccountPrefs.DefaultCodec) == "" {
 		p.AccountPrefs.DefaultCodec = "auto"
 	}
-	if p.AccountPrefs.BitrateCapMbps < 4 || p.AccountPrefs.BitrateCapMbps > 50 {
-		if p.AccountPrefs.BitrateCapMbps == 0 {
-			p.AccountPrefs.BitrateCapMbps = 24
-		} else if p.AccountPrefs.BitrateCapMbps < 4 {
-			p.AccountPrefs.BitrateCapMbps = 4
-		} else {
-			p.AccountPrefs.BitrateCapMbps = 50
-		}
+	if p.AccountPrefs.BitrateCapMbps <= 0 {
+		p.AccountPrefs.BitrateCapMbps = 0
+	} else if p.AccountPrefs.BitrateCapMbps < 4 {
+		p.AccountPrefs.BitrateCapMbps = 4
+	} else if p.AccountPrefs.BitrateCapMbps > 10000 {
+		p.AccountPrefs.BitrateCapMbps = 10000
 	}
 	if strings.ToLower(strings.TrimSpace(p.ReleaseChannel)) != "canary" {
 		p.ReleaseChannel = "stable"

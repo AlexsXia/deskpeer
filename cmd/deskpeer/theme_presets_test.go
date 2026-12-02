@@ -1,8 +1,14 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"syngnat.top/deskpeer/internal/client"
 )
 
 func TestThemePresetResolution(t *testing.T) {
@@ -36,8 +42,11 @@ func TestLocalUIPrefsRoundTripAndRecentDial(t *testing.T) {
 
 	p := defaultLocalUIPrefs()
 	p.ServerURL = "https://custom.example:8443"
+	p.Language = "en"
+	p.PendingAccountSync = true
 	p.AccountPrefs.ThemePreset = "future-unknown"
-	p.AccountPrefs.BitrateCapMbps = 99
+	p.AccountPrefs.Language = "en"
+	p.AccountPrefs.BitrateCapMbps = 500
 	p.ReleaseChannel = "Canary"
 	p.RecentDialCodes = recordRecentDial(p.RecentDialCodes, "123 456 789", "Lab Mac", "full")
 	p.RecentDialCodes = recordRecentDial(p.RecentDialCodes, "987654321", "Studio PC", "view")
@@ -50,11 +59,32 @@ func TestLocalUIPrefsRoundTripAndRecentDial(t *testing.T) {
 	if loaded.ServerURL != "https://custom.example:8443" {
 		t.Fatalf("ServerURL = %q", loaded.ServerURL)
 	}
+	if loaded.Language != "en" || loaded.AccountPrefs.Language != "en" {
+		t.Fatalf("Language = %q / %q, want en", loaded.Language, loaded.AccountPrefs.Language)
+	}
+	if !loaded.PendingAccountSync {
+		t.Fatal("expected PendingAccountSync to persist")
+	}
 	if loaded.AccountPrefs.ThemePreset != PresetID12T {
 		t.Fatalf("normalized ThemePreset = %q, want %q", loaded.AccountPrefs.ThemePreset, PresetID12T)
 	}
-	if loaded.AccountPrefs.BitrateCapMbps != 50 {
-		t.Fatalf("clamped BitrateCapMbps = %d, want 50", loaded.AccountPrefs.BitrateCapMbps)
+	if loaded.AccountPrefs.BitrateCapMbps != 500 {
+		t.Fatalf("BitrateCapMbps = %d, want 500", loaded.AccountPrefs.BitrateCapMbps)
+	}
+	p.AccountPrefs.BitrateCapMbps = 0
+	if err := saveLocalPrefsToPath(path, p); err != nil {
+		t.Fatalf("saveLocalPrefsToPath auto: %v", err)
+	}
+	if autoLoaded := loadLocalPrefsFromPath(path); autoLoaded.AccountPrefs.BitrateCapMbps != 0 {
+		t.Fatalf("auto BitrateCapMbps = %d, want 0", autoLoaded.AccountPrefs.BitrateCapMbps)
+	}
+	p.AccountPrefs.BitrateCapMbps = 20000
+	if err := saveLocalPrefsToPath(path, p); err != nil {
+		t.Fatalf("saveLocalPrefsToPath clamp: %v", err)
+	}
+	clamped := loadLocalPrefsFromPath(path)
+	if clamped.AccountPrefs.BitrateCapMbps != 10000 {
+		t.Fatalf("clamped BitrateCapMbps = %d, want 10000", clamped.AccountPrefs.BitrateCapMbps)
 	}
 	if loaded.ReleaseChannel != "canary" {
 		t.Fatalf("ReleaseChannel = %q, want canary", loaded.ReleaseChannel)
@@ -64,6 +94,68 @@ func TestLocalUIPrefsRoundTripAndRecentDial(t *testing.T) {
 	}
 	if loaded.RecentDialCodes[0].Code != "123456789" || loaded.RecentDialCodes[0].TargetName != "Lab Mac Updated" {
 		t.Fatalf("unexpected head entry: %+v", loaded.RecentDialCodes[0])
+	}
+}
+
+func TestClientUpdatePreferencesLegacyServerFallback(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/account/preferences" || r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		calls++
+		var body struct {
+			ThemePreset           string `json:"theme_preset"`
+			ColorMode             string `json:"color_mode"`
+			DefaultCodec          string `json:"default_codec"`
+			BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
+			DefaultTurn           bool   `json:"default_turn"`
+			AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+			DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
+			DefaultAllowFiles     bool   `json:"default_allow_files"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_request","message":"unknown field"}}`))
+			return
+		}
+		if body.BitrateCapMbps > 50 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_bitrate_cap","message":"max 50"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"preferences": body,
+		})
+	}))
+	defer srv.Close()
+
+	c := client.New(srv.URL)
+	c.SetTokens("tok", "")
+	want := client.AccountPreferences{
+		ThemePreset:           "12t",
+		ColorMode:             "light",
+		Language:              "en",
+		DefaultCodec:          "av1",
+		BitrateCapMbps:        500,
+		DefaultTurn:           true,
+		AutoLockOnDisconnect:  true,
+		DefaultAllowClipboard: false,
+		DefaultAllowFiles:     true,
+	}
+	resp, err := c.UpdatePreferences(t.Context(), want)
+	if err != nil {
+		t.Fatalf("UpdatePreferences fallback failed: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 requests (modern + legacy fallback), got %d", calls)
+	}
+	if !strings.EqualFold(resp.Preferences.Language, "en") || resp.Preferences.BitrateCapMbps != 500 {
+		t.Fatalf("expected preserved local language & 500Mbps bitrate, got %+v", resp.Preferences)
 	}
 }
 

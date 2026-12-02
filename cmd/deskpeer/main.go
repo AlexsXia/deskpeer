@@ -24,6 +24,7 @@ import (
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
+	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -153,6 +154,10 @@ type app struct {
 	settingsCategory       int
 	settingsCodecIdx       int
 	settingsBitrateMbps    int
+	localLinkMu            sync.RWMutex
+	localLink              netlink.LinkInfo
+	localLinkLoaded        bool
+	bitrateSliderDirty     bool
 	hostShieldExpanded     bool
 	privacyCurtainWin      *mygo.Window
 	macInstallPromptOpen   bool
@@ -196,7 +201,8 @@ func main() {
 			Audio:        true,
 			Input:        true,
 		},
-		settingsBitrateMbps: 24,
+		localLink:           netlink.LinkInfo{SpeedMbps: netlink.DefaultFallbackLinkMbps},
+		settingsBitrateMbps: netlink.DefaultBitrateForLink(netlink.DefaultFallbackLinkMbps),
 	}
 	app.initLocalUIPrefs(strings.TrimSpace(os.Getenv("DESKPEER_URL")))
 	if strings.Contains(filepath.ToSlash(os.Args[0]), "/DeskPeer Dev.app/") {
@@ -249,6 +255,7 @@ func main() {
 			os.Exit(0)
 		}
 		app.loadAppearancePreference()
+		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:                "DeskPeer",
@@ -272,6 +279,7 @@ func main() {
 		})
 		app.startUpdateChecks()
 		app.startHealthMonitor()
+		app.refreshLocalLinkSpeedAsync()
 		go natmap.Default().WarmUp(context.Background())
 		if stunURL := natprobe.DefaultSTUNURLFromServer(app.apiClient().BaseURL()); stunURL != "" {
 			go natprobe.Default().WarmUp(context.Background(), []string{stunURL})
@@ -825,6 +833,7 @@ func (a *app) saveUnattendedPassword() {
 			a.settingsErr = ""
 			a.settingsStatus = "Unattended access is on. DeskPeer will require the PIN."
 			a.status = "Unattended access enabled"
+			a.showToast(tr("Unattended access enabled"), badgeSuccess)
 		})
 	}()
 }
@@ -848,6 +857,7 @@ func (a *app) disableUnattended() {
 			a.settingsPassword = ""
 			a.settingsStatus = "Unattended access is off. DeskPeer will reject unattended requests."
 			a.status = "Unattended access disabled"
+			a.showToast(tr("Unattended access disabled"), badgeNeutral)
 		})
 	}()
 }

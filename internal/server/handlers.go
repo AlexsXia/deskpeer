@@ -323,6 +323,7 @@ func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
 type updatePreferencesRequest struct {
 	ThemePreset           *string `json:"theme_preset"`
 	ColorMode             *string `json:"color_mode"`
+	Language              *string `json:"language"`
 	DefaultCodec          *string `json:"default_codec"`
 	BitrateCapMbps        *int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           *bool   `json:"default_turn"`
@@ -366,6 +367,20 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 			}
 			current.ColorMode = cm
 		}
+		if req.Language != nil {
+			rawLang := strings.ToLower(strings.TrimSpace(*req.Language))
+			switch rawLang {
+			case "", "system":
+				current.Language = "system"
+			case "zh-hans", "zh", "zh-cn":
+				current.Language = "zh-Hans"
+			case "en", "en-us":
+				current.Language = "en"
+			default:
+				badCode, badMsg = "invalid_language", "unsupported language"
+				return errInvalidPreferenceField
+			}
+		}
 		if req.DefaultCodec != nil {
 			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
 			if dc != "auto" && dc != "vp8" && dc != "vp9" && dc != "av1" {
@@ -376,8 +391,8 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 		}
 		if req.BitrateCapMbps != nil {
 			capMbps := *req.BitrateCapMbps
-			if capMbps < 4 || capMbps > 50 {
-				badCode, badMsg = "invalid_bitrate_cap", "bitrate_cap_mbps must be between 4 and 50"
+			if capMbps != 0 && (capMbps < store.MinBitrateCapMbps || capMbps > store.MaxBitrateCapMbps) {
+				badCode, badMsg = "invalid_bitrate_cap", "bitrate_cap_mbps must be 0 (auto) or between 4 and 10000"
 				return errInvalidPreferenceField
 			}
 			current.BitrateCapMbps = capMbps

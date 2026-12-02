@@ -2,14 +2,24 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
 )
 
-// windowTitleBar renders the 42px 12T optical utility bar with single-row tabs and live signaling telemetry.
+func signalingDisplayHost(baseURL string) string {
+	host := signalingHostLabel(baseURL)
+	if h, port, err := net.SplitHostPort(host); err == nil && (port == "8443" || port == "443") {
+		return h
+	}
+	return host
+}
+
+// windowTitleBar renders the 42px 12T optical utility bar with single-row 4-tab navigation and live signaling telemetry.
 func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right func()) {
 	bar := c.TitleBar()
 	h := max(bar.Height, float32(42))
@@ -26,13 +36,13 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 		ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			deskpeerMark(c, p, 22)
 			ui.Text(c, "DeskPeer").FontSize(13).FontWeight(700).TextColor(p.Text)
-			ui.Box(c).Padding(1, 6).Radius(999).Background(p.NeutralBadgeBG).Children(func() {
+			ui.Box(c).Padding(1, 6).Radius(999).Background(p.NeutralBadgeBG).Border(1, p.NeutralBadgeBorder).Children(func() {
 				ui.Text(c, "v"+currentVersion()).FontSize(10).FontWeight(600).TextColor(p.TextMuted)
 			})
 		})
 
 		if right == nil {
-			// Primary single-row 12T navigation tabs
+			// Primary single-row 12T navigation tabs (aligned to Stitch D01-D03)
 			ui.Box(c).Width(1).Height(16).Background(p.Border).Margin(0, 2)
 			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				workLabel := "Sign in & workspace"
@@ -51,11 +61,8 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 						a.selectNav(navFleet)
 					})
 				}
-				topNavTab(c, p, linkSVG, "Remote code", "", a.activeNav == navQuickConnect, func() {
+				topNavTab(c, p, linkSVG, "Remote code", "", a.activeNav == navQuickConnect || a.activeNav == navLocalHost, func() {
 					a.selectNav(navQuickConnect)
-				})
-				topNavTab(c, p, shieldSVG, "Guest share", "", a.activeNav == navLocalHost, func() {
-					a.selectNav(navLocalHost)
 				})
 				topNavTab(c, p, settingsSVG, "Settings", "", a.activeNav == navSettings, func() {
 					a.selectNav(navSettings)
@@ -75,7 +82,7 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 		}
 
 		// Live signaling RTT pill (clickable to ping)
-		hostLabel := signalingHostLabel(a.apiClient().BaseURL())
+		hostLabel := signalingDisplayHost(a.apiClient().BaseURL())
 		rttLabel := hostLabel + tr(" · offline")
 		dotColor := p.Warning
 		pillBG := p.WarningSoft
@@ -92,17 +99,16 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 			Label(tr("Ping signaling server")).
 			Tooltip(tr("Click to test signaling RTT")).
 			Height(24).
-			Padding(0, 9).
+			Padding(0, 10).
 			Radius(999).
-			Gap(5).
+			Gap(6).
 			AlignItems(ui.Center).
 			Background(pillBG).
 			Border(1, pillBorder).
-			Shrink(1).
-			MinWidth(0)
+			Shrink(0)
 		pingPill.Children(func() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor).Shrink(0)
-			ui.Text(c, rttLabel).FontSize(10.5).FontWeight(600).TextColor(pillFG).SingleLine().TruncateMiddle().MaxWidth(150)
+			ui.Text(c, rttLabel).FontSize(10.5).FontWeight(600).TextColor(pillFG).SingleLine().TruncateMiddle().MaxWidth(210)
 		})
 		if pingPill.Clicked() {
 			a.pingSignalingNow()
@@ -136,6 +142,22 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 	})
 }
 
+func activeEditionTag(nav int, signedIn bool) (subtitle string, edition string) {
+	switch nav {
+	case navFleet:
+		return "Managed Device Fleet", "D02-FLEET"
+	case navQuickConnect, navLocalHost:
+		return "Quick Connect & Guest Share", "D03-QUICKCODE"
+	case navSettings:
+		return "Preferences & Security", "SETTINGS"
+	default:
+		if !signedIn {
+			return "Zero-Trust Enclave", "D01-ACCESS"
+		}
+		return "Obsidian Rose-Gold Workbench", "D01-WORKBENCH"
+	}
+}
+
 // bottomTelemetryBar renders the 26px 12T status and cryptographic telemetry bar.
 func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 	preset := ResolveThemePreset(a.accountPrefs.ThemePreset)
@@ -145,28 +167,31 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 			fp = client.FormatPublicKeyFingerprint(pub)
 		}
 	}
+	subtitle, edition := activeEditionTag(a.activeNav, a.user.ID != "")
+	remote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
+	onlineCnt := 0
+	for _, d := range remote {
+		if d.Online {
+			onlineCnt++
+		}
+	}
 
 	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-	ui.Row(c).Height(26).WidthPercent(100).Shrink(0).Padding(0, 14).Gap(10).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
-		// Active preset indicator
+	ui.Row(c).Height(26).WidthPercent(100).Shrink(0).Padding(0, 14).Gap(9).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
+		// Left brand & active screen descriptor
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
-			ui.Text(c, "12T · "+preset.DisplayName(appLocale())).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
+			ui.Text(c, "DeskPeer·12T").FontSize(10).FontWeight(700).TextColor(p.Accent)
+			ui.Text(c, "·").FontSize(10).TextColor(p.TextMuted)
+			tText(c, subtitle).FontSize(10).TextColor(p.TextMuted)
+			if preset.DisplayName(appLocale()) != "" {
+				ui.Text(c, "·").FontSize(10).TextColor(p.TextMuted)
+				ui.Text(c, strings.Split(preset.DisplayName(appLocale()), " ")[0]).FontSize(10).TextColor(p.TextMuted)
+			}
 		})
 		ui.Box(c).Width(1).Height(11).Background(p.Border)
 
-		// Local fingerprint badge
-		ui.Text(c, "Ed25519 "+fp).FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
-		ui.Box(c).Width(1).Height(11).Background(p.Border)
-
-		// P2P / ONIE TURN indicator
-		transportTag := tr("P2P Direct · TURN Off")
-		transportFG := p.Success
-		if a.transportMode == 1 {
-			transportTag = tr("ONIE TURN Manual")
-			transportFG = p.Warning
-		}
-		ui.Text(c, transportTag).FontSize(10.5).FontWeight(600).TextColor(transportFG).Shrink(0)
+		ui.Text(c, "Ed25519 "+fp).FontSize(10).TextColor(p.TextMuted).Shrink(0)
 
 		if runtime.GOOS == "darwin" {
 			ui.Box(c).Width(1).Height(11).Background(p.Border)
@@ -189,8 +214,29 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 		}
 
 		ui.Box(c).Grow(1)
-		if a.status != "" {
-			tText(c, a.status).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+
+		if a.user.ID != "" {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+				dot := p.TextMuted
+				if onlineCnt > 0 {
+					dot = p.Success
+				}
+				ui.Box(c).Width(5).Height(5).Radius(3).Background(dot)
+				ui.Text(c, trf("%d devices (%d online)", len(remote), onlineCnt)).FontSize(10).TextColor(p.TextMuted)
+			})
+			ui.Box(c).Width(1).Height(11).Background(p.Border)
 		}
+
+		transportTag := tr("P2P Direct")
+		transportFG := p.Success
+		if a.transportMode == 1 {
+			transportTag = tr("ONIE TURN Manual")
+			transportFG = p.Warning
+		}
+		ui.Text(c, transportTag).FontSize(10).FontWeight(600).TextColor(transportFG).Shrink(0)
+		ui.Box(c).Width(1).Height(11).Background(p.Border)
+		ui.Text(c, "DTLS-SRTP").FontSize(10).TextColor(p.TextMuted).Shrink(0)
+		ui.Box(c).Width(1).Height(11).Background(p.Border)
+		ui.Text(c, edition).FontSize(10).FontWeight(700).TextColor(p.Amethyst).Shrink(0)
 	})
 }

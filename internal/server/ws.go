@@ -347,6 +347,7 @@ func (s *Server) broadcastPreferences(_ context.Context, userID string, prefs st
 	env, err := protocol.NewEnvelope(protocol.TypePreferencesUpdate, "", "", "", protocol.PreferencesUpdatePayload{
 		ThemePreset:           prefs.ThemePreset,
 		ColorMode:             prefs.ColorMode,
+		Language:              prefs.Language,
 		DefaultCodec:          prefs.DefaultCodec,
 		BitrateCapMbps:        prefs.BitrateCapMbps,
 		DefaultTurn:           prefs.DefaultTurn,

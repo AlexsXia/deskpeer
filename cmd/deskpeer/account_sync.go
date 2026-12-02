@@ -10,6 +10,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -53,6 +54,45 @@ func (a *app) refreshAutostartStatusAsync() {
 	}()
 }
 
+func (a *app) localLinkSnapshot() netlink.LinkInfo {
+	a.localLinkMu.RLock()
+	info := a.localLink
+	a.localLinkMu.RUnlock()
+	if info.SpeedMbps <= 0 {
+		info.SpeedMbps = netlink.DefaultFallbackLinkMbps
+	}
+	return info
+}
+
+func (a *app) effectiveMaxBitrateMbps() int {
+	return netlink.ClampLinkMbps(a.localLinkSnapshot().SpeedMbps)
+}
+
+func (a *app) effectiveBitrateForPref(prefMbps int) int {
+	maxMbps := a.effectiveMaxBitrateMbps()
+	if prefMbps <= 0 {
+		return netlink.DefaultBitrateForLink(maxMbps)
+	}
+	return clampInt(prefMbps, netlink.MinLinkMbps, maxMbps)
+}
+
+func (a *app) refreshLocalLinkSpeedAsync() {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		info := netlink.DetectActiveLink(ctx)
+		a.localLinkMu.Lock()
+		a.localLink = info
+		a.localLinkLoaded = true
+		a.localLinkMu.Unlock()
+		a.update(func() {
+			if !a.bitrateSliderDirty {
+				a.settingsBitrateMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
+			}
+		})
+	}()
+}
+
 func (a *app) initLocalUIPrefs(envURL string) {
 	prefs := loadLocalPrefs()
 	if strings.TrimSpace(envURL) != "" {
@@ -63,13 +103,18 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	a.releaseChannel = prefs.ReleaseChannel
 	a.preConnectChannels = prefs.DefaultChannels
 	a.settingsCodecIdx = codecIndex(prefs.AccountPrefs.DefaultCodec)
-	a.settingsBitrateMbps = clampInt(prefs.AccountPrefs.BitrateCapMbps, 4, 50)
+	a.settingsBitrateMbps = a.effectiveBitrateForPref(prefs.AccountPrefs.BitrateCapMbps)
 	if !prefs.AccountPrefs.DefaultTurn {
 		a.transportMode = 0
 	} else {
 		a.transportMode = 1
 	}
-	a.languageIdx = languageStringToIdx(prefs.Language)
+	lang := prefs.Language
+	if strings.TrimSpace(prefs.AccountPrefs.Language) != "" && strings.TrimSpace(prefs.AccountPrefs.Language) != "system" &&
+		(strings.TrimSpace(lang) == "" || strings.TrimSpace(lang) == "system") {
+		lang = prefs.AccountPrefs.Language
+	}
+	a.languageIdx = languageStringToIdx(lang)
 	setLanguageByIndex(a.languageIdx)
 	a.serverURLInput = prefs.ServerURL
 	if strings.TrimSpace(prefs.ServerURL) != "" && strings.TrimSpace(envURL) == "" {
@@ -101,8 +146,10 @@ func (a *app) showToast(msg string, tone badgeTone) {
 func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist bool) {
 	resolved := ResolveThemePreset(prefs.ThemePreset)
 	prefs.ThemePreset = resolved.ID
-	if prefs.BitrateCapMbps < 4 || prefs.BitrateCapMbps > 50 {
-		prefs.BitrateCapMbps = 24
+	if prefs.BitrateCapMbps <= 0 {
+		prefs.BitrateCapMbps = 0
+	} else {
+		prefs.BitrateCapMbps = clampInt(prefs.BitrateCapMbps, netlink.MinLinkMbps, netlink.MaxLinkMbps)
 	}
 	if strings.TrimSpace(prefs.ColorMode) == "" {
 		prefs.ColorMode = resolved.DefaultAppearance
@@ -110,11 +157,17 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	if strings.TrimSpace(prefs.DefaultCodec) == "" {
 		prefs.DefaultCodec = "auto"
 	}
+	if strings.TrimSpace(prefs.Language) == "" {
+		prefs.Language = normalizeLangTag(a.localPrefs.Language)
+	} else {
+		prefs.Language = normalizeLangTag(prefs.Language)
+	}
 
 	a.accountPrefs = prefs
-	a.settingsBitrateMbps = prefs.BitrateCapMbps
+	a.settingsBitrateMbps = a.effectiveBitrateForPref(prefs.BitrateCapMbps)
 	a.settingsCodecIdx = codecIndex(prefs.DefaultCodec)
 	a.localPrefs.AccountPrefs = prefs
+	a.localPrefs.Language = prefs.Language
 	a.localPrefs.AutoLockOnDisconnect = prefs.AutoLockOnDisconnect
 	a.localPrefs.DefaultChannels.Clipboard = prefs.DefaultAllowClipboard
 	a.localPrefs.DefaultChannels.FileTransfer = prefs.DefaultAllowFiles
@@ -130,6 +183,11 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	if a.appearance != desiredAppearance {
 		a.setAppearance(desiredAppearance)
 	}
+	desiredLangIdx := languageStringToIdx(prefs.Language)
+	if a.languageIdx != desiredLangIdx || currentLanguageIndex() != desiredLangIdx {
+		a.languageIdx = desiredLangIdx
+		setLanguageByIndex(a.languageIdx)
+	}
 
 	if persist {
 		if err := saveLocalPrefs(a.localPrefs); err != nil {
@@ -142,6 +200,31 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 	if expectedUserID == "" {
 		return
 	}
+	var (
+		hasPending   bool
+		pendingPrefs client.AccountPreferences
+		userMatch    bool
+	)
+	doneCheck := make(chan struct{})
+	a.update(func() {
+		userMatch = a.user.ID == expectedUserID
+		hasPending = a.localPrefs.PendingAccountSync
+		pendingPrefs = a.accountPrefs
+		close(doneCheck)
+	})
+	select {
+	case <-doneCheck:
+	case <-time.After(2 * time.Second):
+		return
+	}
+	if !userMatch {
+		return
+	}
+	if hasPending {
+		a.saveAccountPreferencesToServer(pendingPrefs)
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	c := a.apiClient()
@@ -162,11 +245,26 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 			return
 		}
 		a.availablePresets = resp.AvailablePresets
-		a.applyAccountPreferences(resp.Preferences, true)
+		if a.localPrefs.PendingAccountSync {
+			a.saveAccountPreferencesToServer(a.accountPrefs)
+			return
+		}
+		incoming := resp.Preferences
+		if strings.TrimSpace(incoming.Language) == "" && strings.TrimSpace(a.localPrefs.Language) != "" {
+			incoming.Language = a.localPrefs.Language
+		}
+		if incoming.BitrateCapMbps == 50 && a.localPrefs.AccountPrefs.BitrateCapMbps > 50 {
+			incoming.BitrateCapMbps = a.localPrefs.AccountPrefs.BitrateCapMbps
+		}
+		a.applyAccountPreferences(incoming, true)
 	})
 }
 
 func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
+	if strings.TrimSpace(prefs.UpdatedAt) == "" {
+		prefs.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	a.localPrefs.PendingAccountSync = a.user.ID != ""
 	a.applyAccountPreferences(prefs, true)
 	if a.user.ID == "" {
 		a.showToast(tr("Saved locally (sign in to sync across devices)"), badgeAccent)
@@ -194,9 +292,12 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 				return
 			}
 			if err != nil {
+				a.localPrefs.PendingAccountSync = true
+				_ = saveLocalPrefs(a.localPrefs)
 				a.showToast(tr("Saved locally; server sync failed"), badgeDanger)
 				return
 			}
+			a.localPrefs.PendingAccountSync = false
 			a.availablePresets = resp.AvailablePresets
 			a.applyAccountPreferences(resp.Preferences, true)
 			a.showToast(tr("Theme & layout synced to account"), badgeSuccess)
@@ -206,10 +307,16 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 
 func (a *app) pingSignalingNow() {
 	c := a.apiClient()
+	warmUp := !a.signalingPinged
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		rtt, err := c.PingHealth(ctx)
+		if err == nil && warmUp {
+			if warmRTT, warmErr := c.PingHealth(ctx); warmErr == nil {
+				rtt = warmRTT
+			}
+		}
 		a.update(func() {
 			if a.apiClient() != c {
 				return
@@ -362,6 +469,7 @@ func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID strin
 func samePreferencesContent(a, b client.AccountPreferences) bool {
 	return a.ThemePreset == b.ThemePreset &&
 		a.ColorMode == b.ColorMode &&
+		normalizeLangTag(a.Language) == normalizeLangTag(b.Language) &&
 		a.DefaultCodec == b.DefaultCodec &&
 		a.BitrateCapMbps == b.BitrateCapMbps &&
 		a.DefaultTurn == b.DefaultTurn &&
@@ -380,6 +488,7 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 		prefs := client.AccountPreferences{
 			ThemePreset:           payload.ThemePreset,
 			ColorMode:             payload.ColorMode,
+			Language:              payload.Language,
 			DefaultCodec:          payload.DefaultCodec,
 			BitrateCapMbps:        payload.BitrateCapMbps,
 			DefaultTurn:           payload.DefaultTurn,

@@ -937,8 +937,9 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	roundTripPrefs := dpclient.AccountPreferences{
 		ThemePreset:           "12t",
 		ColorMode:             "light",
+		Language:              "en",
 		DefaultCodec:          "vp9",
-		BitrateCapMbps:        36,
+		BitrateCapMbps:        500,
 		DefaultTurn:           true,
 		AutoLockOnDisconnect:  true,
 		DefaultAllowClipboard: true,
@@ -967,17 +968,25 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 			if err := msg.DecodePayload(&p); err != nil {
 				t.Fatal(err)
 			}
-			if p.ThemePreset != "12t" || p.ColorMode != "light" || p.DefaultCodec != "vp9" || p.BitrateCapMbps != 36 || !p.AutoLockOnDisconnect || p.DefaultAllowFiles {
+			if p.ThemePreset != "12t" || p.ColorMode != "light" || p.Language != "en" || p.DefaultCodec != "vp9" || p.BitrateCapMbps != 500 || !p.AutoLockOnDisconnect || p.DefaultAllowFiles {
 				t.Fatalf("unexpected pushed prefs payload: %+v", p)
 			}
 			gotPush = true
 		}
 	}
 
-	// Reject unknown theme preset with HTTP 400
+	// Accept auto midpoint bitrate_cap_mbps = 0, and reject >10000 Mbps with HTTP 400
+	autoBitrate := 0
+	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{BitrateCapMbps: &autoBitrate}); st != http.StatusOK {
+		t.Fatalf("auto bitrate status = %d, want 200", st)
+	}
 	badPreset := "unknown-preset"
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &badPreset}); st != http.StatusBadRequest {
 		t.Fatalf("unknown preset status = %d, want 400", st)
+	}
+	badBitrate := 10001
+	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{BitrateCapMbps: &badBitrate}); st != http.StatusBadRequest {
+		t.Fatalf("excessive bitrate status = %d, want 400", st)
 	}
 	// Reject invalid MAC address on device PATCH
 	badMAC := "not-a-mac"

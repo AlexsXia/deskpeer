@@ -156,6 +156,7 @@ type PresencePayload struct {
 type PreferencesUpdatePayload struct {
 	ThemePreset           string `json:"theme_preset"`
 	ColorMode             string `json:"color_mode"`
+	Language              string `json:"language,omitempty"`
 	DefaultCodec          string `json:"default_codec"`
 	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool   `json:"default_turn"`

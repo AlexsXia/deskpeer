@@ -106,6 +106,7 @@ data class Device(
 data class AccountPreferences(
     @SerialName("theme_preset") val themePreset: String = "12t",
     @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("language") val language: String = "system",
     @SerialName("default_codec") val defaultCodec: String = "auto",
     @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 24,
     @SerialName("default_turn") val defaultTurn: Boolean = false,
@@ -117,6 +118,7 @@ data class AccountPreferences(
     fun toUpdateRequest() = UpdatePreferencesRequest(
         themePreset = themePreset,
         colorMode = colorMode,
+        language = language,
         defaultCodec = defaultCodec,
         bitrateCapMbps = bitrateCapMbps,
         defaultTurn = defaultTurn,
@@ -130,6 +132,7 @@ data class AccountPreferences(
 data class UpdatePreferencesRequest(
     @SerialName("theme_preset") val themePreset: String = "12t",
     @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("language") val language: String = "system",
     @SerialName("default_codec") val defaultCodec: String = "auto",
     @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 24,
     @SerialName("default_turn") val defaultTurn: Boolean = false,

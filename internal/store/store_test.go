@@ -321,7 +321,7 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "dark" || defPrefs.BitrateCapMbps != 24 || defPrefs.DefaultTurn {
+	if defPrefs.ThemePreset != "12t" || defPrefs.ColorMode != "dark" || defPrefs.Language != "system" || defPrefs.BitrateCapMbps != 0 || defPrefs.DefaultTurn {
 		t.Fatalf("unexpected default prefs: %+v", defPrefs)
 	}
 
@@ -329,8 +329,9 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 		UserID:                u.ID,
 		ThemePreset:           "12t",
 		ColorMode:             "light",
+		Language:              "en",
 		DefaultCodec:          "vp9",
-		BitrateCapMbps:        40,
+		BitrateCapMbps:        500,
 		DefaultTurn:           true,
 		AutoLockOnDisconnect:  true,
 		DefaultAllowClipboard: false,
@@ -343,8 +344,19 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.ColorMode != updated.ColorMode || loaded.DefaultCodec != "vp9" || loaded.BitrateCapMbps != 40 || !loaded.AutoLockOnDisconnect || loaded.DefaultAllowClipboard {
+	if loaded.ColorMode != updated.ColorMode || loaded.Language != "en" || loaded.DefaultCodec != "vp9" || loaded.BitrateCapMbps != 500 || !loaded.AutoLockOnDisconnect || loaded.DefaultAllowClipboard {
 		t.Fatalf("loaded prefs mismatch: %+v", loaded)
+	}
+
+	clamped, err := s.UpsertUserPreferences(ctx, AccountPreferences{
+		UserID:         u.ID,
+		BitrateCapMbps: 15000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clamped.BitrateCapMbps != MaxBitrateCapMbps {
+		t.Fatalf("clamped BitrateCapMbps = %d, want %d", clamped.BitrateCapMbps, MaxBitrateCapMbps)
 	}
 
 	dev, err := s.CreateDevice(ctx, u.ID, "Office-WS", "windows", "pub-1", DeviceRoleTarget)
@@ -390,5 +402,48 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	}
 	if patchedPrefs.ColorMode != "light" || patchedPrefs.BitrateCapMbps != 32 {
 		t.Fatalf("PatchUserPreferences lost prior color_mode: %+v", patchedPrefs)
+	}
+}
+
+func TestUserPreferencesLanguageColumnMigration(t *testing.T) {
+	dbPath := t.TempDir() + "/legacy.db"
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`
+		CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL);
+		CREATE TABLE user_preferences (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			theme_preset TEXT NOT NULL DEFAULT '12t',
+			color_mode TEXT NOT NULL DEFAULT 'dark',
+			default_codec TEXT NOT NULL DEFAULT 'auto',
+			bitrate_cap_mbps INTEGER NOT NULL DEFAULT 24,
+			default_turn INTEGER NOT NULL DEFAULT 0,
+			auto_lock_on_disconnect INTEGER NOT NULL DEFAULT 0,
+			default_allow_clipboard INTEGER NOT NULL DEFAULT 1,
+			default_allow_files INTEGER NOT NULL DEFAULT 1,
+			updated_at INTEGER NOT NULL
+		);
+		INSERT INTO users(id, email, password_hash, role, created_at) VALUES ('u-legacy', 'legacy@example.com', 'h', 'user', 1);
+		INSERT INTO user_preferences(user_id, theme_preset, color_mode, default_codec, bitrate_cap_mbps, default_turn, auto_lock_on_disconnect, default_allow_clipboard, default_allow_files, updated_at)
+		VALUES ('u-legacy', '12t', 'light', 'vp9', 48, 0, 1, 1, 0, 1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy DB: %v", err)
+	}
+	defer s.Close()
+
+	prefs, err := s.GetUserPreferences(context.Background(), "u-legacy")
+	if err != nil {
+		t.Fatalf("GetUserPreferences after migration: %v", err)
+	}
+	if prefs.Language != "system" || prefs.ColorMode != "light" || prefs.BitrateCapMbps != 48 {
+		t.Fatalf("migrated prefs = %+v", prefs)
 	}
 }
