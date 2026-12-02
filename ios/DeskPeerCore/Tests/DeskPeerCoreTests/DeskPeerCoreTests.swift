@@ -244,14 +244,16 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(gotTx, txId)
 
         let xorPort = UInt16(41234 ^ 0x2112)
-        var resp: [UInt8] = [
+        let respHeader: [UInt8] = [
             0x01, 0x01, 0x00, 0x0c,
             0x21, 0x12, 0xa4, 0x42,
-        ] + txId + [
+        ]
+        let respAttr: [UInt8] = [
             0x00, 0x20, 0x00, 0x08,
             0x00, 0x01, UInt8(xorPort >> 8), UInt8(xorPort & 0xff),
             198 ^ 0x21, 51 ^ 0x12, 100 ^ 0xa4, 5 ^ 0x42,
         ]
+        var resp: [UInt8] = respHeader + txId + respAttr
         let parsed = NatProbe.parseBindingResponse(resp, expectedTxId: txId)
         XCTAssertEqual(parsed?.host, "198.51.100.5")
         XCTAssertEqual(parsed?.port, 41234)
@@ -261,6 +263,25 @@ final class DeskPeerCoreTests: XCTestCase {
         let pair = NatProbe.resolveStunPair(iceUrls: ["stun:stun.syngnat.top:3478", "turn:turn.syngnat.top:3478"])
         XCTAssertEqual(pair?.primary, StunEndpoint(host: "stun.syngnat.top", port: 3478))
         XCTAssertEqual(pair?.secondary, StunEndpoint(host: "stun.syngnat.top", port: 3479))
+
+        let portlessPair = NatProbe.resolveStunPair(iceUrls: ["turn:turn.example.com?transport=udp"])
+        XCTAssertEqual(portlessPair?.primary, StunEndpoint(host: "stun.example.com", port: 3478))
+        let doubleStunPair = NatProbe.resolveStunPair(iceUrls: ["turn:stun.example.com:3478"])
+        XCTAssertEqual(doubleStunPair?.primary, StunEndpoint(host: "stun.example.com", port: 3478))
+
+        XCTAssertEqual(
+            VideoCodecNegotiation.selectIceUrls(urls: ["turn:turn.example.com?transport=udp"], forceTurn: false),
+            ["stun:stun.example.com:3478"]
+        )
+        XCTAssertEqual(
+            VideoCodecNegotiation.selectIceUrls(urls: ["stuns:stun.example.com:5349"], forceTurn: false),
+            ["stuns:stun.example.com:5349", "stun:stun.example.com:3478"]
+        )
+        let sampleVideoSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98 96\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000\r\n"
+        XCTAssertEqual(
+            VideoCodecNegotiation.firstCodecsPerVideoSection(sdp: sampleVideoSdp),
+            [.vp9]
+        )
 
         let payload = SessionRequestPayload(
             mode: Wire.modeTrusted,

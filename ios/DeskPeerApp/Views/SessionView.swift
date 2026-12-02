@@ -7,6 +7,7 @@ struct SessionView: View {
 
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.deskPeerPalette) private var p
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var trackpadMode = false
     @State private var controlsVisible = false
@@ -40,6 +41,9 @@ struct SessionView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .onChange(of: scenePhase) { newPhase in
+            engine.setBackgrounded(newPhase != .active)
         }
         .task(id: state.phase == .connected) {
             guard state.phase == .connected, showGripHint else { return }

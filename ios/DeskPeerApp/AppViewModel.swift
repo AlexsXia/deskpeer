@@ -36,8 +36,10 @@ final class AppViewModel: ObservableObject {
     private var accountSyncTask: Task<Void, Never>?
     private var accountSyncSocket: SignalSocket?
     private var sessionObserverTask: Task<Void, Never>?
+    private var autoRetryTask: Task<Void, Never>?
     private var lastSessionTarget: LastSessionTarget?
     private var p2pAutoRetryCount = 0
+    private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
@@ -96,6 +98,7 @@ final class AppViewModel: ObservableObject {
                 await api.logout()
                 user = nil
                 devices = []
+                registeredControllerId = nil
                 lastAccountPrefs = AccountPreferences()
             }
             try await api.configure(baseUrl: normalized)
@@ -136,6 +139,7 @@ final class AppViewModel: ObservableObject {
         await api.logout()
         user = nil
         devices = []
+        registeredControllerId = nil
         lastAccountPrefs = AccountPreferences()
         showToast("已退出账号")
     }
@@ -240,7 +244,12 @@ final class AppViewModel: ObservableObject {
         errorMessage = nil
         do {
             await api.clearGuest()
-            try await ensureControllerRegistered()
+            if !isAutoRetry {
+                try await ensureControllerRegistered()
+            }
+            if isAutoRetry && Task.isCancelled {
+                return
+            }
             let cleanPin = pin?.isEmpty == false ? pin : nil
             lastSessionTarget = .device(target: target, pin: cleanPin, permissions: permissions)
             let engine = WebRTCSessionEngine(
@@ -253,11 +262,21 @@ final class AppViewModel: ObservableObject {
                 guest: false,
                 forceTurn: forceTurn ?? defaultTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
-                requestedPermissions: permissions
+                requestedPermissions: permissions,
+                forceNatRefresh: isAutoRetry,
+                initialStatusDetail: isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil
             )
             attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
             errorMessage = error.localizedDescription
+            if isAutoRetry, var current = activeSessionState {
+                current.phase = .error
+                current.error = error.localizedDescription
+                current.statusDetail = error.localizedDescription
+                current.canRetryWithTurn = !(forceTurn ?? defaultTurn)
+                current.canAutoRetryP2P = false
+                activeSessionState = current
+            }
         }
     }
 
@@ -307,6 +326,8 @@ final class AppViewModel: ObservableObject {
     func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true, resetAutoRetry: Bool = true) {
         if resetAutoRetry {
             p2pAutoRetryCount = 0
+            autoRetryTask?.cancel()
+            autoRetryTask = nil
         }
         sessionObserverTask?.cancel()
         sessionObserverTask = nil
@@ -336,9 +357,10 @@ final class AppViewModel: ObservableObject {
         disconnectSession(clearGuest: !isGuest, resumeSync: false, resetAutoRetry: resetAutoRetry)
         activeSessionEngine = engine
         activeSessionState = engine.state
+        let stream = engine.stateStream()
         sessionObserverTask = Task { [weak self] in
             guard let self else { return }
-            for await state in engine.stateStream() {
+            for await state in stream {
                 if state.phase == .error,
                    state.canAutoRetryP2P,
                    self.p2pAutoRetryCount == 0,
@@ -351,7 +373,9 @@ final class AppViewModel: ObservableObject {
                     retryBanner.canAutoRetryP2P = false
                     retryBanner.statusDetail = "P2P 直连受阻，正在自动重试一次…"
                     self.activeSessionState = retryBanner
-                    Task { @MainActor in
+                    self.autoRetryTask?.cancel()
+                    self.autoRetryTask = Task { @MainActor [weak self] in
+                        guard let self, !Task.isCancelled else { return }
                         await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, isAutoRetry: true)
                     }
                     return
@@ -365,15 +389,20 @@ final class AppViewModel: ObservableObject {
     private func ensureControllerRegistered() async throws {
         let pub = try SecureMessageCrypto.publicBundle(for: identity)
         if let existingId = await api.currentControllerId(), !existingId.isEmpty {
+            if existingId == registeredControllerId {
+                return
+            }
             do {
                 let device = try await api.getDevice(id: existingId)
                 if device.publicKey == pub {
+                    registeredControllerId = existingId
                     return
                 }
             } catch let error as ApiException {
                 if error.status != 404 && error.status != 403 {
                     throw error
                 }
+                registeredControllerId = nil
             }
         }
         let device = try await api.createControllerDevice(
@@ -382,6 +411,7 @@ final class AppViewModel: ObservableObject {
             publicKey: pub
         )
         await api.saveControllerId(device.id)
+        registeredControllerId = device.id
     }
 
     private func syncPreferences() async {

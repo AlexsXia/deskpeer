@@ -111,6 +111,61 @@ public enum VideoCodecNegotiation {
         return found
     }
 
+    /// Extracts the primary negotiated codec from each `m=video` section following the `m=video` payload order (RFC 4566), deduplicated.
+    public static func firstCodecsPerVideoSection(sdp: String) -> [VideoCodec] {
+        var result: [VideoCodec] = []
+        var seen = Set<VideoCodec>()
+        let normalized = sdp
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        var sectionPts: [String] = []
+        var sectionRtpmap: [String: VideoCodec] = [:]
+        var inVideoSection = false
+
+        func flushSection() {
+            guard inVideoSection else { return }
+            for pt in sectionPts {
+                if let codec = sectionRtpmap[pt] {
+                    if !seen.contains(codec) {
+                        seen.insert(codec)
+                        result.append(codec)
+                    }
+                    break
+                }
+            }
+            sectionPts.removeAll(keepingCapacity: true)
+            sectionRtpmap.removeAll(keepingCapacity: true)
+        }
+
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            let lower = line.lowercased()
+            if lower.hasPrefix("m=") {
+                flushSection()
+                inVideoSection = lower.hasPrefix("m=video ")
+                if inVideoSection {
+                    let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+                    if parts.count > 3 {
+                        sectionPts = parts.dropFirst(3).map(String.init)
+                    }
+                }
+                continue
+            }
+            guard inVideoSection, lower.hasPrefix("a=rtpmap:") else { continue }
+            let rest = String(line.dropFirst("a=rtpmap:".count))
+            let fields = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard fields.count == 2 else { continue }
+            let pt = String(fields[0])
+            let encoding = fields[1].split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            if let codec = VideoCodec.fromRtpName(encoding)?.takeIfNonAuto {
+                sectionRtpmap[pt] = codec
+            }
+        }
+        flushSection()
+        return result
+    }
+
     /// Pins each `m=video` section in an SDP offer to the corresponding codec in `codecs`
     /// plus its associated `RTX` (`apt=<pt>`) payload types, preserving line endings.
     public static func pinVideoOfferSdp(sdp: String, codecs: [VideoCodec]) -> String {
@@ -226,14 +281,24 @@ public enum VideoCodecNegotiation {
     }
 
     public static func selectIceUrls(urls: [String], forceTurn: Bool) -> [String] {
-        let selected = urls.filter { raw in
+        var selected = urls.filter { raw in
             let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return forceTurn
                 ? (v.hasPrefix("turn:") || v.hasPrefix("turns:"))
                 : (v.hasPrefix("stun:") || v.hasPrefix("stuns:"))
         }
-        if !forceTurn && selected.isEmpty, let derived = stunUrlFromTurn(urls: urls) {
-            return [derived]
+        if !forceTurn {
+            let hasUdpStun = selected.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("stun:") }
+            if !hasUdpStun,
+               let stunsUrl = selected.first(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("stuns:") }) {
+                let hostPort = String(stunsUrl.trimmingCharacters(in: .whitespacesAndNewlines).dropFirst("stuns:".count).split(separator: "?", maxSplits: 1).first ?? "")
+                if let host = extractIceHost(hostPort), !host.isEmpty {
+                    selected.append("stun:\(host):3478")
+                }
+            }
+            if selected.isEmpty, let derived = stunUrlFromTurn(urls: urls) {
+                return [derived]
+            }
         }
         return selected
     }
@@ -257,8 +322,12 @@ public enum VideoCodecNegotiation {
                 stunHost = host
             } else {
                 let lowerHost = host.lowercased()
-                let stripped = lowerHost.hasPrefix("turn.") ? String(lowerHost.dropFirst("turn.".count)) : lowerHost
-                stunHost = "stun.\(stripped)"
+                if lowerHost.hasPrefix("stun.") {
+                    stunHost = lowerHost
+                } else {
+                    let stripped = lowerHost.hasPrefix("turn.") ? String(lowerHost.dropFirst("turn.".count)) : lowerHost
+                    stunHost = "stun.\(stripped)"
+                }
             }
             return "stun:\(stunHost):3478"
         }
@@ -271,10 +340,15 @@ public enum VideoCodecNegotiation {
         if trimmed.hasPrefix("["), let end = trimmed.firstIndex(of: "]") {
             return String(trimmed[trimmed.startIndex...end])
         }
-        guard let colon = trimmed.lastIndex(of: ":"), colon > trimmed.startIndex else {
+        guard let colon = trimmed.firstIndex(of: ":") else {
+            return trimmed
+        }
+        let after = trimmed.index(after: colon)
+        if trimmed[after...].contains(":") {
             return nil
         }
-        return String(trimmed[..<colon])
+        let host = String(trimmed[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return host.isEmpty ? nil : host
     }
 
     private static func isIpLiteral(_ host: String) -> Bool {

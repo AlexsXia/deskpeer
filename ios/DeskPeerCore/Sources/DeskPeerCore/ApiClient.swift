@@ -39,6 +39,7 @@ public actor ApiClient {
     private var accessExpiresAtMs: Int64 = 0
     private var guestSession: GuestSession?
     private var authEpoch: Int64 = 0
+    private var inFlightRefresh: Task<User?, Error>?
 
     public init(secureStore: SecureStoreProtocol, defaultServerURL: String = ApiClient.defaultServerURL, urlSession: URLSession? = nil) {
         self.secureStore = secureStore
@@ -322,6 +323,8 @@ public actor ApiClient {
 
     private func clearAccount() {
         authEpoch += 1
+        inFlightRefresh?.cancel()
+        inFlightRefresh = nil
         accessToken = nil
         refreshToken = nil
         accessExpiresAtMs = 0
@@ -340,34 +343,44 @@ public actor ApiClient {
     }
 
     private func refreshLocked() async throws -> User? {
+        if let active = inFlightRefresh {
+            return try await active.value
+        }
         let epoch = authEpoch
         guard let token = refreshToken ?? secureStore.loadSession()?.refreshToken else {
             throw ApiException(status: 401, code: "invalid_refresh_token", message: "session expired")
         }
-        let response: AuthResponse
-        do {
-            response = try await request(
-                method: "POST",
-                path: "/api/v1/auth/refresh",
-                body: ["refresh_token": token],
-                authenticated: false,
-                allowRefresh: false
-            )
-        } catch let error as ApiException {
-            if error.status == 401 && epoch == authEpoch {
-                clearAccount()
+        let task = Task<User?, Error> {
+            let response: AuthResponse
+            do {
+                response = try await self.request(
+                    method: "POST",
+                    path: "/api/v1/auth/refresh",
+                    body: ["refresh_token": token],
+                    authenticated: false,
+                    allowRefresh: false
+                )
+            } catch let error as ApiException {
+                if error.status == 401 && epoch == self.authEpoch {
+                    self.clearAccount()
+                }
+                throw error
             }
-            throw error
+            guard epoch == self.authEpoch else {
+                throw ApiException(status: 401, code: "session_changed", message: "session changed")
+            }
+            self.accessToken = response.accessToken
+            self.refreshToken = response.refreshToken
+            self.accessExpiresAtMs = self.nowMs() + response.expiresIn * 1000
+            let controllerId = self.secureStore.loadSession()?.controllerDeviceId
+            self.secureStore.saveSession(StoredSession(refreshToken: response.refreshToken, user: response.user, controllerDeviceId: controllerId))
+            return response.user
         }
-        guard epoch == authEpoch else {
-            throw ApiException(status: 401, code: "session_changed", message: "session changed")
+        inFlightRefresh = task
+        defer {
+            inFlightRefresh = nil
         }
-        accessToken = response.accessToken
-        refreshToken = response.refreshToken
-        accessExpiresAtMs = nowMs() + response.expiresIn * 1000
-        let controllerId = secureStore.loadSession()?.controllerDeviceId
-        secureStore.saveSession(StoredSession(refreshToken: response.refreshToken, user: response.user, controllerDeviceId: controllerId))
-        return response.user
+        return try await task.value
     }
 
     private func request<Body: Encodable, Resp: Decodable>(

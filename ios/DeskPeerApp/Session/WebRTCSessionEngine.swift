@@ -43,7 +43,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         return true
     }()
 
-    private static let pointerMoveMinInterval: TimeInterval = 0.016
+    private static let pointerMoveMinInterval: TimeInterval = 0.008
     private static let pointerBackpressureBytes: UInt64 = 16 * 1024
     private static let fatalRemoteErrorCodes: Set<String> = [
         "video_failed",
@@ -66,8 +66,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let pin: String?
     private let guest: Bool
     private let forceTurn: Bool
+    private let forceNatRefresh: Bool
     private let preferredCodec: VideoCodec
+    private let initialStatusDetail: String?
     private let requestedPermissions: Permissions
+    private var requestedFps: Int = 60
 
     private let sessionId = Wire.newId()
     private let stateLock = NSLock()
@@ -83,8 +86,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var videoTransceivers: [(transceiver: RTCRtpTransceiver, codec: VideoCodec)] = []
     private var remoteVideoTracks: [VideoCodec: RTCVideoTrack] = [:]
     private var attachedVideoTrack: RTCVideoTrack?
+    private var activeVideoTrackId: String?
     private weak var videoRenderer: RTCMTLVideoView?
     private var activeFrameProxy: VideoFrameProxyRenderer?
+    private var isBackgrounded: Bool = false
 
     private var activeVideoCodec: VideoCodec = .auto
     private var activeVideoGeneration: UInt64 = 0
@@ -100,6 +105,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private var requestTimeoutWorkItem: DispatchWorkItem?
     private var negotiationTimeoutWorkItem: DispatchWorkItem?
+    private var disconnectGraceWorkItem: DispatchWorkItem?
+    private var pointerFlushWorkItem: DispatchWorkItem?
     private var negotiationStarted = false
     private var requestMode: String = ""
     private var everConnected = false
@@ -111,7 +118,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var stateContinuation: AsyncStream<SessionUiState>.Continuation?
     private var runTask: Task<Void, Never>?
     private var statsTask: Task<Void, Never>?
+    private var statsRunning = false
     private var latestPhase: SessionPhase = .connecting
+    private var latestPeerState: RTCPeerConnectionState = .new
     private var inputSeq: Int64 = 0
     private var lastPointerSentAt: TimeInterval = 0
     private var lastCursorX: Double = 0.5
@@ -129,7 +138,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guest: Bool,
         forceTurn: Bool,
         preferredCodec: VideoCodec,
-        requestedPermissions: Permissions? = nil
+        requestedPermissions: Permissions? = nil,
+        forceNatRefresh: Bool = false,
+        initialStatusDetail: String? = nil
     ) {
         _ = Self.factoryInitialized
         let defaultPerms = requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true)
@@ -141,12 +152,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.pin = pin
         self.guest = guest
         self.forceTurn = forceTurn
+        self.forceNatRefresh = forceNatRefresh
         self.preferredCodec = preferredCodec
+        self.initialStatusDetail = initialStatusDetail
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
         self.state = SessionUiState(
             targetName: target.name,
             targetPlatform: target.platform,
+            statusDetail: initialStatusDetail ?? "正在连接信令…",
             permissions: defaultPerms,
             selectedCodecPreference: preferredCodec,
             videoCodec: preferredCodec,
@@ -174,7 +188,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     public func notifyVideoFrameRendered(size: CGSize) {
         DispatchQueue.main.async {
-            guard !self.isClosed() else { return }
+            guard !self.isClosed(), self.state.videoFrameSeen else { return }
             if size.width > 0 && size.height > 0 {
                 let w = Int(size.width)
                 let h = Int(size.height)
@@ -185,7 +199,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     self.state = next
                 }
             }
-            self.onFirstFrameObservedOnMain(codec: self.activeVideoCodec, generation: self.activeVideoGeneration, size: size)
+        }
+    }
+
+    public func setBackgrounded(_ backgrounded: Bool) {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.isBackgrounded != backgrounded else { return }
+            self.isBackgrounded = backgrounded
+            self.activeFrameProxy?.setPaused(backgrounded)
+            if backgrounded {
+                self.videoWatchdog?.cancel()
+                self.videoWatchdog = nil
+            } else {
+                self.syncRendererSinkOnMain()
+                if self.state.phase == .connected && self.state.controlReady {
+                    self.sendVideoSettings()
+                }
+                self.maybeArmVideoWatchdogOnMain()
+            }
         }
     }
 
@@ -216,7 +247,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func close() {
-        let (wasClosed, socket, pc, devId) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, String) in
+        let (wasClosed, socket, pc, runningStats, devId) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String) in
             if closed {
                 return (true, nil, nil, "")
             }
@@ -225,6 +256,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             requestTimeoutWorkItem = nil
             negotiationTimeoutWorkItem?.cancel()
             negotiationTimeoutWorkItem = nil
+            disconnectGraceWorkItem?.cancel()
+            disconnectGraceWorkItem = nil
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
+            statsRunning = false
+            let runningStats = statsTask
+            statsTask = nil
+            activeVideoTrackId = nil
             let s = signalSocket
             signalSocket = nil
             let p = peerConnection
@@ -235,13 +274,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
             pendingIceCandidates.removeAll()
-            return (false, s, p, localDeviceId)
+            return (false, s, p, runningStats, localDeviceId)
         }
         guard !wasClosed else { return }
 
         runTask?.cancel()
-        statsTask?.cancel()
-        statsTask = nil
+        runningStats?.cancel()
         if let socket {
             Task {
                 let effectiveId: String
@@ -290,6 +328,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             withStateLock {
                 lastCursorX = min(max(x, 0.0), 1.0)
                 lastCursorY = min(max(y, 0.0), 1.0)
+                pointerFlushWorkItem?.cancel()
+                pointerFlushWorkItem = nil
             }
         }
         let ch = withStateLock { closed ? nil : inputChannel }
@@ -305,39 +345,112 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 lastCursorY = min(max(y, 0.0), 1.0)
             }
         }
-        let (ptr, inp) = withStateLock { closed ? (nil, nil) : (pointerChannel, inputChannel) }
-        let targetChannel: RTCDataChannel?
-        if let ptr, ptr.readyState == .open {
-            targetChannel = ptr
-        } else if let inp, inp.readyState == .open {
-            targetChannel = inp
-        } else {
-            targetChannel = nil
-        }
+        let targetChannel = resolvePointerTargetChannel()
         guard let targetChannel else { return }
 
         if event.action == "move" {
             let now = ProcessInfo.processInfo.systemUptime
-            if targetChannel.bufferedAmount > Self.pointerBackpressureBytes {
-                return
+            let backpressured = targetChannel.bufferedAmount > Self.pointerBackpressureBytes
+            enum MoveAction {
+                case sendNow
+                case schedule(TimeInterval)
+                case waitExisting
             }
-            if now - lastPointerSentAt < Self.pointerMoveMinInterval {
-                return
+            let action: MoveAction = withStateLock {
+                if closed { return .waitExisting }
+                let elapsed = now - lastPointerSentAt
+                if !backpressured && elapsed >= Self.pointerMoveMinInterval {
+                    pointerFlushWorkItem?.cancel()
+                    pointerFlushWorkItem = nil
+                    lastPointerSentAt = now
+                    return .sendNow
+                }
+                if pointerFlushWorkItem != nil {
+                    return .waitExisting
+                }
+                let delay = backpressured ? Self.pointerMoveMinInterval : max(0.001, Self.pointerMoveMinInterval - elapsed)
+                let item = DispatchWorkItem { [weak self] in
+                    self?.flushPendingPointerMove()
+                }
+                pointerFlushWorkItem = item
+                return .schedule(delay)
             }
-            lastPointerSentAt = now
+            switch action {
+            case .sendNow:
+                sendInputEvent(event, on: targetChannel)
+            case .schedule(let delay):
+                if let scheduledItem = withStateLock({ pointerFlushWorkItem }) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: scheduledItem)
+                }
+            case .waitExisting:
+                break
+            }
+            return
+        }
+        withStateLock {
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
         }
         sendInputEvent(event, on: targetChannel)
     }
 
+    private func resolvePointerTargetChannel() -> RTCDataChannel? {
+        let (ptr, inp) = withStateLock { closed ? (nil, nil) : (pointerChannel, inputChannel) }
+        if let ptr, ptr.readyState == .open {
+            return ptr
+        }
+        if let inp, inp.readyState == .open {
+            return inp
+        }
+        return nil
+    }
+
+    private func flushPendingPointerMove() {
+        let pending = withStateLock { () -> (Double, Double)? in
+            pointerFlushWorkItem = nil
+            if closed { return nil }
+            lastPointerSentAt = ProcessInfo.processInfo.systemUptime
+            return (lastCursorX, lastCursorY)
+        }
+        guard let (x, y) = pending,
+              isInputAllowed(eventType: "mouse"),
+              let ch = resolvePointerTargetChannel() else {
+            return
+        }
+        if ch.bufferedAmount > Self.pointerBackpressureBytes {
+            withStateLock {
+                guard !closed, pointerFlushWorkItem == nil else { return }
+                let work = DispatchWorkItem { [weak self] in
+                    self?.flushPendingPointerMove()
+                }
+                pointerFlushWorkItem = work
+                DispatchQueue.global(qos: .userInteractive).asyncAfter(
+                    deadline: .now() + Self.pointerMoveMinInterval,
+                    execute: work
+                )
+            }
+            return
+        }
+        sendInputEvent(InputEvent(type: "mouse", action: "move", x: x, y: y), on: ch)
+    }
+
     public func clickLast(button: String = "left") {
-        let (x, y) = withStateLock { (lastCursorX, lastCursorY) }
+        let (x, y) = withStateLock { () -> (Double, Double) in
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
+            return (lastCursorX, lastCursorY)
+        }
         sendInput(InputEvent(type: "mouse", action: "down", x: x, y: y, button: button))
         sendInput(InputEvent(type: "mouse", action: "up", x: x, y: y, button: button))
     }
 
     public func wheelLast(delta: Int, deltaX: Int = 0) {
         guard delta != 0 || deltaX != 0 else { return }
-        let (x, y) = withStateLock { (lastCursorX, lastCursorY) }
+        let (x, y) = withStateLock { () -> (Double, Double) in
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
+            return (lastCursorX, lastCursorY)
+        }
         sendInput(
             InputEvent(
                 type: "mouse",
@@ -369,7 +482,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             next.frameWidth = nil
             next.frameHeight = nil
             self.state = next
-            self.sendVideoSettings()
         }
     }
 
@@ -402,7 +514,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func sendVideoSettings(codecOverride: VideoCodec? = nil) {
-        let currentFps = state.fps ?? 60
+        let currentFps = requestedFps
         let monitor = state.monitors.first { $0.id == state.selectedMonitor }
         let width = monitor?.width ?? (state.frameWidth ?? 0)
         let height = monitor?.height ?? (state.frameHeight ?? 0)
@@ -440,17 +552,20 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func awaitNatProbe(_ task: Task<NatProbeResult, Never>?, timeoutNanoseconds: UInt64) async -> NatProbeResult {
         guard let task else { return NatProbeResult() }
-        return await withTaskGroup(of: NatProbeResult?.self) { group in
-            group.addTask {
-                await task.value
+        let box = NatProbeOnceBox()
+        return await withCheckedContinuation { continuation in
+            let delay = DispatchTimeInterval.nanoseconds(Int(clamping: timeoutNanoseconds))
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay) {
+                if box.tryResume() {
+                    continuation.resume(returning: NatProbeResult())
+                }
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-                return nil
+            Task.detached(priority: .userInitiated) {
+                let res = await task.value
+                if box.tryResume() {
+                    continuation.resume(returning: res)
+                }
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? NatProbeResult()
         }
     }
 
@@ -458,14 +573,17 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         do {
             updateState {
                 $0.phase = .connecting
-                $0.statusDetail = "获取 ICE 凭证与信令连接…"
+                $0.statusDetail = self.initialStatusDetail ?? "获取 ICE 凭证与信令连接…"
             }
-            let ice = try await api.ice()
+            async let iceReq = api.ice()
+            async let tokenReq = api.signalToken()
+            let ice = try await iceReq
+            let refreshNat = forceNatRefresh
             let natTask: Task<NatProbeResult, Never>? = forceTurn ? nil : Task {
-                await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 700)
+                await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 700, forceRefresh: refreshNat)
             }
             defer { natTask?.cancel() }
-            let token = try await api.signalToken()
+            let token = try await tokenReq
             let wsUrl = try await api.signalUrl()
             let myDeviceId = try await api.signalDeviceId()
             withStateLock {
@@ -620,10 +738,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.peerFactory = factory
 
         let urls = VideoCodecNegotiation.selectIceUrls(urls: ice.urls, forceTurn: forceTurn)
+        if forceTurn && urls.isEmpty {
+            fail("已开启 TURN 中继，但未配置可用的 TURN 服务器。", canRetryWithTurn: false)
+            return
+        }
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.bundlePolicy = .maxBundle
         config.rtcpMuxPolicy = .require
+        config.continualGatheringPolicy = .gatherContinually
         config.iceTransportPolicy = forceTurn ? .relay : .all
         if !urls.isEmpty {
             let server = forceTurn
@@ -678,10 +801,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     return true
                 }
                 negotiationStarted = true
+                latestPhase = .negotiating
                 return false
             }
             if alreadyStarted { return }
-            startNegotiationTimeout(seconds: 30)
+            updateState {
+                $0.phase = .negotiating
+                $0.statusDetail = "对端已同意，正在生成媒体协商…"
+            }
+            startNegotiationTimeout(seconds: 20)
             let agentCodecs = (payload?.videoCodecs ?? []).compactMap { VideoCodec.fromWire($0) }
             try await beginOfferAfterAccept(agentCodecs: agentCodecs, myDeviceId: myDeviceId)
 
@@ -762,11 +890,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         case Wire.typeSessionEnd:
             let payload = try? env.decodePayload(SessionEndPayload.self)
-            updateState {
-                $0.phase = .ended
-                $0.statusDetail = payload?.reason ?? "会话已结束"
+            let reason = payload?.reason ?? "会话已结束"
+            DispatchQueue.main.async {
+                var next = self.state
+                if next.phase != .ended && next.phase != .error {
+                    next.phase = .ended
+                    next.statusDetail = reason
+                    self.state = next
+                }
+                self.close()
             }
-            close()
 
         case Wire.typeError:
             let payload = try? env.decodePayload(ErrorPayload.self)
@@ -824,7 +957,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let presentInOffer = VideoCodecNegotiation.codecsPresentInOfferSdp(rawOffer.sdp)
         let effectiveAdded = addedCodecs.filter { presentInOffer.isEmpty || presentInOffer.contains($0) }
         let codecsForOffer = effectiveAdded.isEmpty ? addedCodecs : effectiveAdded
-        let pinnedSdpString = VideoCodecNegotiation.pinVideoOfferSdp(sdp: rawOffer.sdp, codecs: addedCodecs)
+        let pinnedSdpString = VideoCodecNegotiation.pinVideoOfferSdp(sdp: rawOffer.sdp, codecs: codecsForOffer)
         let pinnedDesc = RTCSessionDescription(type: .offer, sdp: pinnedSdpString)
 
         var chosenOffer = pinnedDesc
@@ -845,7 +978,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
             }
             chosenOffer = rawOffer
-            if let autoFirst = VideoCodecNegotiation.automaticCodec(negotiated: codecsForOffer) {
+            let fallbackCodecs = VideoCodecNegotiation.firstCodecsPerVideoSection(sdp: rawOffer.sdp)
+                .filter { codecsForOffer.contains($0) }
+            if !fallbackCodecs.isEmpty {
+                let remaining = codecsForOffer.filter { !fallbackCodecs.contains($0) }
+                chosenCodecs = fallbackCodecs + remaining
+            } else if let autoFirst = VideoCodecNegotiation.automaticCodec(negotiated: codecsForOffer) {
                 chosenCodecs = [autoFirst] + codecsForOffer.filter { $0 != autoFirst }
             }
         }
@@ -1002,12 +1140,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         if attachedVideoTrack !== targetTrack || activeFrameProxy == nil {
             detachActiveFrameProxyOnMain()
             attachedVideoTrack = targetTrack
+            withStateLock {
+                activeVideoTrackId = targetTrack?.trackId
+            }
         }
         guard let renderer = videoRenderer, let track = attachedVideoTrack else { return }
         detachActiveFrameProxyOnMain()
         let generation = activeVideoGeneration
         let codec = activeVideoCodec
-        let proxy = VideoFrameProxyRenderer(target: renderer) { [weak self] size in
+        let proxy = VideoFrameProxyRenderer(target: renderer, paused: isBackgrounded) { [weak self] size in
             DispatchQueue.main.async {
                 self?.onFirstFrameObservedOnMain(codec: codec, generation: generation, size: size)
             }
@@ -1018,6 +1159,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func canArmVideoWatchdogOnMain() -> Bool {
         !isClosed() &&
+            !isBackgrounded &&
             activeVideoCodec.isRtp &&
             !state.videoFrameSeen &&
             state.phase == .connected &&
@@ -1119,7 +1261,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 activateVideoCodecOnMain(autoCodec, forceNewGeneration: autoCodec != activeVideoCodec || attachedVideoTrack == nil)
             } else if ignoringStaleStatus {
                 return
-            } else if !autoCodecPromoted && previousReported == nil {
+            } else if !autoCodecPromoted && previousReported == nil && activeVideoCodec != autoCodec {
                 autoCodecPromoted = true
                 pendingCodecSwitch = autoCodec
                 pendingCodecSwitchPrevious = reported
@@ -1178,7 +1320,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         return state.negotiatedVideoCodecs.first { remoteVideoTracks[$0] == nil }
     }
 
-    private func fail(_ message: String, canRetryWithTurn: Bool? = nil) {
+    private func fail(_ message: String, canRetryWithTurn: Bool = false) {
         let (shouldFail, capturedMode, capturedEverConnected, capturedHasAnswer) = withStateLock { () -> (Bool, String, Bool, Bool) in
             if fatalHandled || closed {
                 return (false, "", false, false)
@@ -1189,11 +1331,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             requestTimeoutWorkItem = nil
             negotiationTimeoutWorkItem?.cancel()
             negotiationTimeoutWorkItem = nil
+            disconnectGraceWorkItem?.cancel()
+            disconnectGraceWorkItem = nil
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
             return (true, requestMode, everConnected, remoteDescriptionSet)
         }
         guard shouldFail else { return }
 
-        let allowTurnRetry = canRetryWithTurn ?? !forceTurn
+        let allowTurnRetry = canRetryWithTurn
         let allowAutoRetryP2P = allowTurnRetry &&
             !forceTurn &&
             !guest &&
@@ -1214,53 +1360,118 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func updateState(_ transform: @escaping @Sendable (inout SessionUiState) -> Void) {
         DispatchQueue.main.async {
-            guard !self.withStateLock({ self.fatalHandled }) else { return }
+            guard !self.withStateLock({ self.fatalHandled || self.closed }) else { return }
             var next = self.state
             transform(&next)
-            self.state = next
+            if next != self.state {
+                self.state = next
+            }
         }
     }
 
     private func startStatsPolling() {
-        let alreadyRunning = withStateLock { () -> Bool in
-            if closed || statsTask != nil { return true }
-            return false
+        let shouldStart = withStateLock { () -> Bool in
+            if closed || statsRunning { return false }
+            statsRunning = true
+            return true
         }
-        guard !alreadyRunning else { return }
+        guard shouldStart else { return }
         let task = Task { [weak self] in
+            defer {
+                self?.withStateLock {
+                    self?.statsRunning = false
+                    self?.statsTask = nil
+                }
+            }
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled, let self else { return }
-                let pc = self.withStateLock { self.closed ? nil : self.peerConnection }
+                let (pc, activeTrackId) = self.withStateLock {
+                    self.closed ? (nil, nil) : (self.peerConnection, self.activeVideoTrackId)
+                }
                 guard let pc else { return }
                 pc.statistics { [weak self] report in
                     guard let self, !self.isClosed() else { return }
-                    var selectedRttMs: Int?
-                    var fallbackRttMs: Int?
-                    for (_, stat) in report.statistics where stat.type == "candidate-pair" {
-                        let nominated = (stat.values["nominated"] as? NSNumber)?.boolValue ?? false
-                        let succeeded = (stat.values["state"] as? String) == "succeeded"
-                        guard nominated || succeeded,
-                              let rttSeconds = (stat.values["currentRoundTripTime"] as? NSNumber)?.doubleValue,
-                              rttSeconds > 0 else {
-                            continue
-                        }
-                        let ms = max(1, Int((rttSeconds * 1000.0).rounded()))
-                        if nominated {
-                            selectedRttMs = ms
+                    var selectedPairId: String?
+                    for (_, stat) in report.statistics where stat.type == "transport" {
+                        if let pid = stat.values["selectedCandidatePairId"] as? String, !pid.isEmpty {
+                            selectedPairId = pid
                             break
-                        } else if fallbackRttMs == nil {
-                            fallbackRttMs = ms
                         }
                     }
-                    if let rtt = selectedRttMs ?? fallbackRttMs {
-                        self.updateState { $0.rttMs = rtt }
+
+                    var selectedPair: RTCStatistics?
+                    if let selectedPairId {
+                        selectedPair = report.statistics[selectedPairId]
+                    }
+                    if selectedPair == nil {
+                        selectedPair = report.statistics.values.first { stat in
+                            guard stat.type == "candidate-pair" else { return false }
+                            let nominated = (stat.values["nominated"] as? NSNumber)?.boolValue ?? false
+                            let succeeded = (stat.values["state"] as? String) == "succeeded"
+                            return nominated && succeeded
+                        } ?? report.statistics.values.first { stat in
+                            stat.type == "candidate-pair" && (stat.values["state"] as? String) == "succeeded"
+                        }
+                    }
+
+                    var parsedRttMs: Int?
+                    var resolvedPathLabel: String?
+                    if let pair = selectedPair {
+                        if let rttSeconds = (pair.values["currentRoundTripTime"] as? NSNumber)?.doubleValue,
+                           rttSeconds.isFinite,
+                           rttSeconds > 0 {
+                            parsedRttMs = max(1, Int((rttSeconds * 1000.0).rounded()))
+                        }
+                        let localId = pair.values["localCandidateId"] as? String
+                        let remoteId = pair.values["remoteCandidateId"] as? String
+                        let localType = localId.flatMap { report.statistics[$0]?.values["candidateType"] as? String }
+                        let remoteType = remoteId.flatMap { report.statistics[$0]?.values["candidateType"] as? String }
+                        if localType != nil || remoteType != nil {
+                            resolvedPathLabel = (localType == "relay" || remoteType == "relay") ? "TURN" : "P2P"
+                        }
+                    }
+
+                    let inboundVideos = report.statistics.values.filter { stat in
+                        guard stat.type == "inbound-rtp" else { return false }
+                        let kind = (stat.values["kind"] as? String) ?? (stat.values["mediaType"] as? String)
+                        return kind == "video"
+                    }
+                    let preferredInbound: RTCStatistics?
+                    if let targetTrackId = activeTrackId, !targetTrackId.isEmpty {
+                        preferredInbound = inboundVideos.first { stat in
+                            let tid = (stat.values["trackIdentifier"] as? String) ?? (stat.values["trackId"] as? String)
+                            return tid == targetTrackId
+                        } ?? (inboundVideos.count == 1 ? inboundVideos.first : nil)
+                    } else {
+                        preferredInbound = inboundVideos.max { a, b in
+                            let af = (a.values["framesDecoded"] as? NSNumber)?.int64Value ?? -1
+                            let bf = (b.values["framesDecoded"] as? NSNumber)?.int64Value ?? -1
+                            return af < bf
+                        }
+                    }
+
+                    let parsedFps: Int? = (preferredInbound?.values["framesPerSecond"] as? NSNumber)
+                        .map(\.doubleValue)
+                        .flatMap { $0.isFinite ? Int($0.rounded()) : nil }
+                    let parsedWidth = (preferredInbound?.values["frameWidth"] as? NSNumber)?.intValue
+                    let parsedHeight = (preferredInbound?.values["frameHeight"] as? NSNumber)?.intValue
+
+                    if parsedRttMs != nil || resolvedPathLabel != nil || parsedFps != nil || parsedWidth != nil || parsedHeight != nil {
+                        self.updateState {
+                            if let parsedRttMs { $0.rttMs = parsedRttMs }
+                            if let resolvedPathLabel { $0.pathLabel = resolvedPathLabel }
+                            if let parsedFps, parsedFps > 0 { $0.fps = parsedFps }
+                            if let parsedWidth, parsedWidth > 0 { $0.frameWidth = parsedWidth }
+                            if let parsedHeight, parsedHeight > 0 { $0.frameHeight = parsedHeight }
+                        }
                     }
                 }
             }
         }
         withStateLock {
             if closed {
+                statsRunning = false
                 task.cancel()
             } else {
                 statsTask = task
@@ -1269,26 +1480,60 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 }
 
+private final class NatProbeOnceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+
+    func tryResume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if resumed { return false }
+        resumed = true
+        return true
+    }
+}
+
 private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
     private weak var target: RTCMTLVideoView?
     private let onFirstFrame: (CGSize) -> Void
+    private let lock = NSLock()
+    private var paused: Bool
     private var notified = false
 
-    init(target: RTCMTLVideoView, onFirstFrame: @escaping (CGSize) -> Void) {
+    init(target: RTCMTLVideoView, paused: Bool, onFirstFrame: @escaping (CGSize) -> Void) {
         self.target = target
+        self.paused = paused
         self.onFirstFrame = onFirstFrame
         super.init()
     }
 
+    func setPaused(_ paused: Bool) {
+        lock.lock()
+        self.paused = paused
+        lock.unlock()
+    }
+
     func setSize(_ size: CGSize) {
+        lock.lock()
+        let skip = paused
+        lock.unlock()
+        guard !skip else { return }
         target?.setSize(size)
     }
 
     func renderFrame(_ frame: RTCVideoFrame?) {
+        lock.lock()
+        let skip = paused
+        let alreadyNotified = notified
+        if !skip && !alreadyNotified && frame != nil {
+            notified = true
+        }
+        lock.unlock()
+        guard !skip else { return }
         target?.renderFrame(frame)
-        guard !notified, let frame else { return }
-        notified = true
-        onFirstFrame(CGSize(width: Int(frame.width), height: Int(frame.height)))
+        if !alreadyNotified, let frame {
+            onFirstFrame(CGSize(width: Int(frame.width), height: Int(frame.height)))
+        }
     }
 }
 
@@ -1310,41 +1555,61 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        if newState == .connected || newState == .completed {
-            withStateLock {
-                everConnected = true
-                negotiationTimeoutWorkItem?.cancel()
-                negotiationTimeoutWorkItem = nil
-            }
-            updateState {
-                $0.phase = .connected
-                $0.statusDetail = self.forceTurn ? "ONIE TURN 中继已连接" : "WebRTC P2P 已直连"
-            }
-            DispatchQueue.main.async {
-                self.maybeArmVideoWatchdogOnMain()
-            }
-            startStatsPolling()
-        } else if newState == .failed {
+        if newState == .failed {
             fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
         }
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
+        withStateLock {
+            latestPeerState = newState
+        }
         switch newState {
         case .connected:
             withStateLock {
                 everConnected = true
                 negotiationTimeoutWorkItem?.cancel()
                 negotiationTimeoutWorkItem = nil
+                disconnectGraceWorkItem?.cancel()
+                disconnectGraceWorkItem = nil
             }
             updateState {
                 $0.phase = .connected
                 $0.statusDetail = self.forceTurn ? "ONIE TURN 中继已连接" : "WebRTC P2P 已直连"
+                if $0.warning == "网络连接暂时中断，正在等待自动恢复…" {
+                    $0.warning = nil
+                }
             }
             DispatchQueue.main.async {
                 self.maybeArmVideoWatchdogOnMain()
             }
             startStatsPolling()
+        case .disconnected:
+            updateState {
+                $0.warning = "网络连接暂时中断，正在等待自动恢复…"
+            }
+            let graceItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let stillNotConnected = self.withStateLock {
+                    !self.closed && self.latestPeerState != .connected
+                }
+                if stillNotConnected {
+                    self.fail(
+                        self.forceTurn ? "TURN 中继连接中断" : "P2P 直连已中断，可尝试重新连接或启用 ONIE TURN",
+                        canRetryWithTurn: !self.forceTurn
+                    )
+                }
+            }
+            withStateLock {
+                disconnectGraceWorkItem?.cancel()
+                if closed {
+                    graceItem.cancel()
+                    disconnectGraceWorkItem = nil
+                } else {
+                    disconnectGraceWorkItem = graceItem
+                    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 12.0, execute: graceItem)
+                }
+            }
         case .failed:
             fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
         case .closed:

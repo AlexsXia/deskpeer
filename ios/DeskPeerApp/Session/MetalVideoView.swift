@@ -35,7 +35,6 @@ struct MetalVideoView: UIViewRepresentable {
         container.isMultipleTouchEnabled = true
 
         let renderer = RTCMTLVideoView(frame: container.bounds)
-        renderer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         renderer.videoContentMode = .scaleAspectFit
         renderer.delegate = context.coordinator
         renderer.isUserInteractionEnabled = false
@@ -46,8 +45,6 @@ struct MetalVideoView: UIViewRepresentable {
         engine.attachRenderer(renderer)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
         let twoFingerTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleRightClick(_:)))
         twoFingerTap.numberOfTouchesRequired = 2
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
@@ -63,13 +60,11 @@ struct MetalVideoView: UIViewRepresentable {
         swipeUp.numberOfTouchesRequired = 3
         swipeUp.direction = .up
 
-        tap.require(toFail: doubleTap)
         tap.require(toFail: longPress)
         pinch.delegate = context.coordinator
         pan.delegate = context.coordinator
 
         container.addGestureRecognizer(tap)
-        container.addGestureRecognizer(doubleTap)
         container.addGestureRecognizer(twoFingerTap)
         container.addGestureRecognizer(longPress)
         container.addGestureRecognizer(pinch)
@@ -96,6 +91,12 @@ struct MetalVideoView: UIViewRepresentable {
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            let centerPt = CGPoint(x: bounds.midX, y: bounds.midY)
+            for subview in subviews {
+                subview.transform = .identity
+                subview.bounds = bounds
+                subview.center = centerPt
+            }
             coordinator?.reapplyZoomTransform(in: self)
         }
     }

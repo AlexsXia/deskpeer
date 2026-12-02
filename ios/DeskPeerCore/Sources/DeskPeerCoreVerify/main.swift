@@ -225,31 +225,77 @@ struct DeskPeerCoreVerify {
         expect(stunReq.count == 20 && gotTx == txId, "NatProbe builds 20-byte RFC 5389 binding request")
         // Build mock XOR-MAPPED-ADDRESS response for 198.51.100.42:40001
         let xorPort = UInt16(40001 ^ 0x2112)
-        var xorResp: [UInt8] = [
+        let xorHeader: [UInt8] = [
             0x01, 0x01, 0x00, 0x0c,
             0x21, 0x12, 0xa4, 0x42,
-        ] + txId + [
+        ]
+        let xorAttr: [UInt8] = [
             0x00, 0x20, 0x00, 0x08,
             0x00, 0x01, UInt8(xorPort >> 8), UInt8(xorPort & 0xff),
             198 ^ 0x21, 51 ^ 0x12, 100 ^ 0xa4, 42 ^ 0x42,
         ]
+        var xorResp: [UInt8] = xorHeader + txId + xorAttr
         let parsedXor = NatProbe.parseBindingResponse(xorResp, expectedTxId: txId)
         expect(parsedXor?.host == "198.51.100.42" && parsedXor?.port == 40001, "NatProbe decodes XOR-MAPPED-ADDRESS")
         xorResp[8] = 99
         expect(NatProbe.parseBindingResponse(xorResp, expectedTxId: txId) == nil, "NatProbe rejects mismatched transaction ID")
-        let mappedResp: [UInt8] = [
+        let mappedHeader: [UInt8] = [
             0x01, 0x01, 0x00, 0x0c,
             0x21, 0x12, 0xa4, 0x42,
-        ] + txId + [
+        ]
+        let mappedAttr: [UInt8] = [
             0x00, 0x01, 0x00, 0x08,
             0x00, 0x01, 0x9c, 0x41, // 40001
             203, 0, 113, 9,
         ]
+        let mappedResp: [UInt8] = mappedHeader + txId + mappedAttr
         let parsedMapped = NatProbe.parseBindingResponse(mappedResp, expectedTxId: txId)
         expect(parsedMapped?.host == "203.0.113.9" && parsedMapped?.port == 40001, "NatProbe decodes MAPPED-ADDRESS")
         let stunPair = NatProbe.resolveStunPair(iceUrls: ["turn:turn.syngnat.top:3478?transport=udp"])
         expect(stunPair?.primary == StunEndpoint(host: "stun.syngnat.top", port: 3478) && stunPair?.secondary == StunEndpoint(host: "stun.syngnat.top", port: 3479), "NatProbe resolves STUN pair from TURN URL")
         expect(NatProbe.resolveStunPair(iceUrls: []) == nil, "NatProbe returns nil on empty ICE URLs")
+        expect(NatProbe.resolveStunPair(iceUrls: ["turn:stun.example.com:3478"])?.primary == StunEndpoint(host: "stun.example.com", port: 3478), "NatProbe avoids double stun.stun. prefix")
+        expect(NatProbe.resolveStunPair(iceUrls: ["turn:turn.example.com?transport=udp"])?.primary == StunEndpoint(host: "stun.example.com", port: 3478), "NatProbe supports portless TURN URL")
+
+        expect(VideoCodecNegotiation.selectIceUrls(urls: ["turn:turn.example.com?transport=udp"], forceTurn: false) == ["stun:stun.example.com:3478"], "selectIceUrls supports portless TURN")
+        expect(VideoCodecNegotiation.selectIceUrls(urls: ["turn:stun.example.com:3478"], forceTurn: false) == ["stun:stun.example.com:3478"], "selectIceUrls avoids stun.stun.")
+        expect(VideoCodecNegotiation.selectIceUrls(urls: ["stuns:stun.example.com:5349"], forceTurn: false) == ["stuns:stun.example.com:5349", "stun:stun.example.com:3478"], "selectIceUrls adds UDP stun:3478 alongside stuns")
+        let fallbackOfferSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 98\r\na=rtpmap:98 VP9/90000\r\na=rtpmap:96 VP8/90000\r\nm=video 9 UDP/TLS/RTP/SAVPF 98 96\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000\r\n"
+        expect(VideoCodecNegotiation.firstCodecsPerVideoSection(sdp: fallbackOfferSdp) == [.vp8, .vp9], "firstCodecsPerVideoSection extracts primary codec in m=video payload order")
+
+        // Parallel fallback test using loopback mock STUN sockets
+        let sockPrimary = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        let sockSilent = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        expect(sockPrimary >= 0 && sockSilent >= 0, "open loopback UDP sockets")
+        var sa1 = sockaddr_in()
+        sa1.sin_family = sa_family_t(AF_INET)
+        sa1.sin_addr.s_addr = inet_addr("127.0.0.1")
+        sa1.sin_port = 0
+        var sa2 = sa1
+        _ = withUnsafePointer(to: &sa1) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(sockPrimary, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        _ = withUnsafePointer(to: &sa2) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(sockSilent, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        var len1 = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &sa1) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getsockname(sockPrimary, $0, &len1) }
+        }
+        var len2 = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &sa2) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.getsockname(sockSilent, $0, &len2) }
+        }
+        let silentPort = Int(UInt16(bigEndian: sa2.sin_port))
+        let primaryPort = Int(UInt16(bigEndian: sa1.sin_port))
+        Darwin.close(sockPrimary)
+        Darwin.close(sockSilent)
+        let quickTimeout = NatProbe.probeEndpoints(
+            primary: StunEndpoint(host: "127.0.0.1", port: primaryPort),
+            secondary: StunEndpoint(host: "127.0.0.1", port: silentPort),
+            timeoutMs: 250
+        )
+        expect(quickTimeout.type == NatProbeResult.typeUnknown, "NatProbe unknown when primary has no listener")
 
         let natReq = SessionRequestPayload(
             mode: Wire.modeTrusted,

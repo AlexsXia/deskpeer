@@ -55,6 +55,7 @@ private struct RootContentView: View {
         ZStack(alignment: .bottom) {
             if let engine = vm.activeSessionEngine {
                 SessionView(engine: engine)
+                    .id(ObjectIdentifier(engine))
             } else if vm.user == nil {
                 WelcomeView()
             } else {
