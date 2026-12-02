@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${SKIP_LOCAL_VERIFY:-0}" == "1" ]]; then
+  echo "[pre-push] WARNING: SKIP_LOCAL_VERIFY=1 set, skipping local verification!" >&2
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+BASE_REF=""
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [[ "$local_sha" == "0000000000000000000000000000000000000000" ]]; then
+    continue
+  fi
+  if [[ "$remote_sha" != "0000000000000000000000000000000000000000" ]]; then
+    BASE_REF="$remote_sha"
+    break
+  fi
+done
+
+if [[ -n "$BASE_REF" ]]; then
+  exec bash "$REPO_ROOT/tools/verify-local.sh" --base "$BASE_REF"
+else
+  exec bash "$REPO_ROOT/tools/verify-local.sh"
+fi

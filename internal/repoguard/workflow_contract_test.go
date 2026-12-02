@@ -135,6 +135,8 @@ func TestAgentWorkflowDocsExist(t *testing.T) {
 		{"docs", "branch-protection.md"},
 		{".github", "pull_request_template.md"},
 		{".github", "CODEOWNERS"},
+		{"tools", "verify-local.sh"},
+		{".githooks", "pre-push"},
 	}
 
 	for _, parts := range requiredFiles {
@@ -150,7 +152,7 @@ func TestAgentWorkflowDocsExist(t *testing.T) {
 	}
 
 	agents := readRepoFile(t, "AGENTS.md")
-	for _, ref := range []string{"LESSONS.md", "docs/code-standards.md"} {
+	for _, ref := range []string{"LESSONS.md", "docs/code-standards.md", "tools/verify-local.sh"} {
 		if !strings.Contains(agents, ref) {
 			t.Fatalf("AGENTS.md must reference %s", ref)
 		}

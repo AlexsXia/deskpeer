@@ -66,3 +66,11 @@
 - **证据**：`b562597`（桌面端待同步偏好上传移入 UI 线程队列并原子化 `signalingPinged`、Android 切轨回读旧轨与 JNI disposed 竞态）；`6a83c26`（服务端偏好推送竞态）；`0462c83` 与 `d99e8ca`（双实例 Agent 锁互抢与旧进程锁接管）。
 - **Seen**：1×（2026-12-02，种子审计；后续按真实复发日期累加）
 - **正确做法**：涉及并发状态/锁/通道的 Go 包至少跑 `go test -race`；Android/iOS 异步回调必须检查销毁状态或切回主线程，并补充并发/竞态单测。
+
+### L-007 禁止缺少本地真实编译验证时直推 main 并触发发布，跨平台改动必须通过统一预检
+
+- **规则**：提交和推送前必须执行 `bash tools/verify-local.sh` 并启用 `.githooks/pre-push`；本机缺少对应端完整编译器（如无 Xcode 改 iOS）时禁止直推 `main` 或提前触发 `release.yml`，必须走 PR 分支等 `CI Gate` 绿灯后再合并发布。
+- **原因**：批量跨 Go / Android / iOS 提交直推 `main` 且未在本地运行目标端编译器与跨平台交叉单测编译，会导致语法/类型错误或 `*_linux_test.go` 断言错在云端逐层暴露，并连带触发失败的发布工作流。
+- **证据**：`1f139aa` / CI `#46904742674`（`SessionEngine.kt` 多余大括号导致 `:app:compileDebugKotlin` 失败、`command_linux_test.go` 断言与 `--latency-msec=20` 失配）与 `3ba525c` / CI `#46912025403`（`WebRtcStatsParser.kt` `Pair` 与 `Map.Entry` 类型退化为 `Any` 导致二次失败）。
+- **Seen**：1×（2026-12-02）
+- **正确做法**：所有修改均先通过 `tools/verify-local.sh`（覆盖 Go 全量测试、`linux`/`windows` 交叉测试编译与 vet、本地 Android SDK 36 Gradle 单测+Lint+构建、iOS `DeskPeerCoreVerify` + `swiftc -parse`），`main` 开启 `main-protection` 强制 PR 与 `CI Gate`。

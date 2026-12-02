@@ -31,7 +31,10 @@ Before changing a window, dialog, form, list, navigation, theme, accessibility b
 
 - Go module: `syngnat.top/deskpeer`.
 - Keep secrets, private keys, Cloudflare tokens, TURN secrets, and database files out of the repository.
-- Run `go test ./...` and `go vet ./...` before completing Go changes.
+- Enable the repo Git hook once per clone: `git config core.hooksPath .githooks`.
+- Run `go test ./...` and `go vet ./...` before completing Go changes, and run `bash tools/verify-local.sh` (or `bash tools/verify-local.sh --all` before release or cross-platform changes) before every commit and push — never treat GitHub Actions as the first compiler.
+- When modifying a platform whose full local compiler is unavailable (for example `ios/` on a CommandLineTools-only Mac without Xcode), push to a PR branch and let `CI Gate` pass before merging to `main`.
+- Never trigger `release.yml` until `CI Gate` is green on the target commit.
 - Do not commit or push unless the user explicitly asks.
 ## Cloudflare
 
