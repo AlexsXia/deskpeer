@@ -66,6 +66,8 @@
     <string name="device_platform_macos">macOS</string>
     <string name="device_platform_linux">Linux</string>
     <string name="device_platform_android">Android</string>
+    <string name="device_platform_ios">iOS</string>
+    <string name="mobile_remote_control_unsupported">手机/平板暂不支持被远程控制</string>
     <string name="device_platform_unknown">电脑</string>
     <string name="quick_code_title">输入远控码</string>
     <string name="quick_code_body">使用电脑上显示的 9 位一次性代码。</string>

@@ -100,6 +100,12 @@ data class Device(
         val hex = digest.take(8).joinToString("") { "%02X".format(it) }
         return "${hex.substring(0, 4)}·${hex.substring(4, 8)}·${hex.substring(8, 12)}·${hex.substring(12, 16)}"
     }
+
+    val isMobilePlatform: Boolean
+        get() = platform.trim().lowercase().let { it == "android" || it == "ios" }
+
+    val isRemoteControllable: Boolean
+        get() = !role.trim().equals("controller", ignoreCase = true) && !isMobilePlatform
 }
 
 @Serializable

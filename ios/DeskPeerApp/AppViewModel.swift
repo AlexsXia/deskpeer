@@ -33,6 +33,8 @@ final class AppViewModel: ObservableObject {
     let identity: GeneratedIdentity
 
     private var refreshTask: Task<Void, Never>?
+    private var accountSyncTask: Task<Void, Never>?
+    private var accountSyncSocket: SignalSocket?
     private var sessionObserverTask: Task<Void, Never>?
     private var lastSessionTarget: LastSessionTarget?
     private var lastAccountPrefs = AccountPreferences()
@@ -69,6 +71,7 @@ final class AppViewModel: ObservableObject {
                 try? await ensureControllerRegistered()
                 await refreshDevicesAndPreferences()
                 startAutoRefresh()
+                startAccountSyncLoop()
             }
         } catch {
             self.user = nil
@@ -87,7 +90,8 @@ final class AppViewModel: ObservableObject {
             let changed = normalized != serverURL
             if changed {
                 stopAutoRefresh()
-                disconnectSession()
+                stopAccountSyncLoop()
+                disconnectSession(resumeSync: false)
                 await api.logout()
                 user = nil
                 devices = []
@@ -118,6 +122,7 @@ final class AppViewModel: ObservableObject {
             try await ensureControllerRegistered()
             await refreshDevicesAndPreferences()
             startAutoRefresh()
+            startAccountSyncLoop()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -125,7 +130,8 @@ final class AppViewModel: ObservableObject {
 
     func signOut() async {
         stopAutoRefresh()
-        disconnectSession()
+        stopAccountSyncLoop()
+        disconnectSession(resumeSync: false)
         await api.logout()
         user = nil
         devices = []
@@ -133,11 +139,24 @@ final class AppViewModel: ObservableObject {
         showToast("已退出账号")
     }
 
+    private func filterVisibleDevices(_ list: [Device], controllerId: String?) -> [Device] {
+        list.filter { d in
+            if let controllerId, !controllerId.isEmpty, d.id == controllerId {
+                return false
+            }
+            if d.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "controller" {
+                return d.online && d.isMobilePlatform
+            }
+            return true
+        }
+    }
+
     func refreshDevicesAndPreferences() async {
         guard user != nil else { return }
         do {
             let list = try await api.listDevices()
-            devices = list.filter { $0.role.lowercased() != "controller" }
+            let selfId = await api.currentControllerId()
+            devices = filterVisibleDevices(list, controllerId: selfId)
             if let prefs = try? await api.getPreferences().preferences {
                 applyAccountPreferences(prefs)
             }
@@ -210,6 +229,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil) async {
+        guard target.isRemoteControllable else {
+            showToast("手机/平板暂不支持被远程控制")
+            return
+        }
         errorMessage = nil
         do {
             await api.clearGuest()
@@ -221,6 +244,7 @@ final class AppViewModel: ObservableObject {
                 identity: identity,
                 target: target,
                 controllerName: UIDevice.current.name,
+                controllerEmail: user?.email,
                 pin: cleanPin,
                 guest: false,
                 forceTurn: forceTurn ?? defaultTurn,
@@ -274,7 +298,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func disconnectSession(clearGuest: Bool = true) {
+    func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true) {
         sessionObserverTask?.cancel()
         sessionObserverTask = nil
         activeSessionEngine?.close()
@@ -282,6 +306,9 @@ final class AppViewModel: ObservableObject {
         activeSessionState = nil
         if clearGuest {
             Task { await api.clearGuest() }
+        }
+        if resumeSync, user != nil {
+            startAccountSyncLoop()
         }
     }
 
@@ -296,7 +323,8 @@ final class AppViewModel: ObservableObject {
     }
 
     private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool) {
-        disconnectSession(clearGuest: !isGuest)
+        stopAccountSyncLoop()
+        disconnectSession(clearGuest: !isGuest, resumeSync: false)
         activeSessionEngine = engine
         activeSessionState = engine.state
         sessionObserverTask = Task {
@@ -372,7 +400,8 @@ final class AppViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 12_000_000_000)
                 if activeSessionEngine == nil, user != nil {
                     if let list = try? await api.listDevices() {
-                        devices = list.filter { $0.role.lowercased() != "controller" }
+                        let selfId = await api.currentControllerId()
+                        devices = filterVisibleDevices(list, controllerId: selfId)
                     }
                     await pingServer()
                 }
@@ -383,5 +412,116 @@ final class AppViewModel: ObservableObject {
     private func stopAutoRefresh() {
         refreshTask?.cancel()
         refreshTask = nil
+    }
+
+    private func startAccountSyncLoop() {
+        stopAccountSyncLoop()
+        accountSyncTask = Task { [weak self] in
+            var backoffNs: UInt64 = 2_000_000_000
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.user == nil || self.activeSessionEngine != nil {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    continue
+                }
+                guard let myDeviceId = await self.api.currentControllerId(), !myDeviceId.isEmpty else {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+
+                var connectedSocket: SignalSocket?
+                do {
+                    let token = try await self.api.signalToken()
+                    let wsUrl = try await self.api.signalUrl()
+                    try Task.checkCancellation()
+                    let socket = try await SignalSocket.connect(url: wsUrl, token: token)
+                    connectedSocket = socket
+                    self.accountSyncSocket = socket
+                    let hello = try Envelope.make(
+                        type: Wire.typeClientHello,
+                        deviceId: myDeviceId,
+                        payloadObject: ClientHelloPayload(
+                            platform: "ios",
+                            deviceName: UIDevice.current.name,
+                            capabilities: ["preferences-sync", "presence"]
+                        )
+                    )
+                    try await socket.send(hello)
+                    backoffNs = 2_000_000_000
+
+                    for await event in socket.events {
+                        if Task.isCancelled || self.user == nil || self.activeSessionEngine != nil {
+                            break
+                        }
+                        switch event {
+                        case .message(let env):
+                            await self.handleAccountSyncEnvelope(env, selfControllerId: myDeviceId)
+                        case .closed(_, _), .failed(_):
+                            break
+                        }
+                        if case .closed = event { break }
+                        if case .failed = event { break }
+                    }
+                } catch is CancellationError {
+                    connectedSocket?.close()
+                    if self.accountSyncSocket === connectedSocket {
+                        self.accountSyncSocket = nil
+                    }
+                    return
+                } catch let error as ApiException where error.status == 401 {
+                    _ = try? await self.api.forceRefreshSignalToken()
+                } catch {
+                    // transient signaling reconnect
+                }
+
+                if self.accountSyncSocket === connectedSocket {
+                    self.accountSyncSocket = nil
+                }
+                connectedSocket?.close()
+                try? await Task.sleep(nanoseconds: backoffNs)
+                backoffNs = min(backoffNs * 2, 15_000_000_000)
+            }
+        }
+    }
+
+    private func stopAccountSyncLoop() {
+        accountSyncTask?.cancel()
+        accountSyncTask = nil
+        accountSyncSocket?.close()
+        accountSyncSocket = nil
+    }
+
+    private func handleAccountSyncEnvelope(_ env: Envelope, selfControllerId: String) async {
+        switch env.type {
+        case Wire.typePreferencesUpdate:
+            if let prefs = try? env.decodePayload(AccountPreferences.self) {
+                applyAccountPreferences(prefs)
+            }
+        case Wire.typePresenceUpdate:
+            guard let presence = try? env.decodePayload(PresencePayload.self),
+                  !presence.deviceId.isEmpty else {
+                return
+            }
+            var found = false
+            var updatedList = devices.map { device -> Device in
+                if device.id == presence.deviceId {
+                    found = true
+                    var copy = device
+                    copy.online = presence.online
+                    return copy
+                }
+                return device
+            }
+            if found {
+                updatedList = filterVisibleDevices(updatedList, controllerId: selfControllerId)
+                devices = updatedList
+            } else if presence.online {
+                if let list = try? await api.listDevices() {
+                    devices = filterVisibleDevices(list, controllerId: selfControllerId)
+                }
+            }
+        default:
+            break
+        }
     }
 }

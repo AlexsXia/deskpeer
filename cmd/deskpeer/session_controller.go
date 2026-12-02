@@ -231,6 +231,10 @@ func (a *app) startSession() {
 		a.err = tr("Select a device first.")
 		return
 	}
+	if !isRemoteControllableDevice(device) {
+		a.showToast(tr("Phone / tablet remote control is not supported yet"), badgeNeutral)
+		return
+	}
 	pin := unattended.NormalizePIN(a.unattendedPassword)
 	a.unattendedPassword = pin
 	useUnattended := a.unattendedConnect

@@ -632,14 +632,29 @@ func (a *app) visibleDevicesFrom(devices []client.Device) []client.Device {
 	return visibleDevicesFor(devices, a.currentIdentityDeviceID(), a.localAgent.DeviceID)
 }
 
+func isMobilePlatform(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "android", "ios":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRemoteControllableDevice(d client.Device) bool {
+	return !strings.EqualFold(strings.TrimSpace(d.Role), "controller") && !isMobilePlatform(d.Platform)
+}
+
 func visibleDevicesFor(devices []client.Device, controllerID, localAgentID string) []client.Device {
 	visible := make([]client.Device, 0, len(devices))
 	for _, device := range devices {
-		if device.Role == "controller" {
-			continue
-		}
 		if controllerID != "" && device.ID == controllerID && device.ID != localAgentID {
 			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(device.Role), "controller") {
+			if !device.Online || !isMobilePlatform(device.Platform) {
+				continue
+			}
 		}
 		visible = append(visible, device)
 	}

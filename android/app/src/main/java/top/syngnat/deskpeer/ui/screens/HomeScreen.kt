@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,9 +88,11 @@ fun HomeScreen(
     onToggleFavorite: (Device) -> Unit = {},
     onSetForceTurn: (Boolean) -> Unit = {},
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onShowNotice: (String) -> Unit = {},
     onConnect: (Device, String?) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
     var selectedDevice by remember { mutableStateOf<Device?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Favorites
@@ -262,7 +265,13 @@ fun HomeScreen(
                             DeviceRow(
                                 device = device,
                                 onToggleFavorite = { onToggleFavorite(device) },
-                                onClick = { selectedDevice = device },
+                                onClick = {
+                                    if (device.isRemoteControllable) {
+                                        selectedDevice = device
+                                    } else {
+                                        onShowNotice(unsupportedMobileNotice)
+                                    }
+                                },
                             )
                             if (index != filteredDevices.lastIndex) {
                                 HorizontalDivider(color = p.border, thickness = 1.dp)
@@ -366,11 +375,13 @@ private fun EmptyComputersPanel() {
 private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     val online = device.online
-    val platform = when (device.platform.lowercase()) {
+    val controllable = device.isRemoteControllable
+    val platform = when (device.platform.trim().lowercase()) {
         "windows" -> stringResource(R.string.device_platform_windows)
         "darwin", "macos" -> stringResource(R.string.device_platform_macos)
         "linux" -> stringResource(R.string.device_platform_linux)
         "android" -> stringResource(R.string.device_platform_android)
+        "ios" -> stringResource(R.string.device_platform_ios)
         else -> stringResource(R.string.device_platform_unknown)
     }
     Row(
@@ -388,7 +399,12 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                 .border(1.dp, if (online) p.accentBorder else p.border, RoundedCornerShape(11.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Outlined.Computer, contentDescription = null, tint = if (online) p.accent else p.textMuted, modifier = Modifier.size(20.dp))
+            Icon(
+                if (device.isMobilePlatform) Icons.Outlined.Smartphone else Icons.Outlined.Computer,
+                contentDescription = null,
+                tint = if (online) p.accent else p.textMuted,
+                modifier = Modifier.size(20.dp),
+            )
         }
         Spacer(Modifier.size(11.dp))
         Column(Modifier.weight(1f)) {
@@ -429,7 +445,12 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                 )
                 val fp = device.fingerprintShort()
                 val fpDisplay = if (fp == "UNVERIFIED") fp else fp.take(9)
-                Text(" · $platform · $fpDisplay", color = p.textMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val metaSuffix = if (controllable) {
+                    " · $platform · $fpDisplay"
+                } else {
+                    " · $platform · ${stringResource(R.string.mobile_remote_control_unsupported)}"
+                }
+                Text(metaSuffix, color = p.textMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
@@ -440,7 +461,9 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                 modifier = Modifier.size(20.dp),
             )
         }
-        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))
+        if (controllable) {
+            Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))
+        }
     }
 }
 

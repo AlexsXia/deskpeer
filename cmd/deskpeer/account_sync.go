@@ -517,14 +517,19 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			return
 		}
 		a.update(func() {
+			found := false
 			for i := range a.devices {
 				if a.devices[i].ID == p.DeviceID {
 					a.devices[i].Online = p.Online
 					if !p.Online {
 						a.devices[i].LastSeenAt = time.Now().UTC().Format(time.RFC3339)
 					}
+					found = true
 					break
 				}
+			}
+			if !found && p.Online {
+				a.refreshDevices()
 			}
 		})
 	}

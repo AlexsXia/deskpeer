@@ -296,6 +296,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectDevice(device: Device, pin: String?, onStarted: () -> Unit) {
+        if (!device.isRemoteControllable) {
+            updateUi { it.copy(notice = app.getString(R.string.mobile_remote_control_unsupported)) }
+            return
+        }
         viewModelScope.launch {
             updateUi { it.copy(busy = true, error = null) }
             try {
@@ -449,6 +453,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeError() {
         updateUi { it.copy(error = null) }
+    }
+
+    fun showNotice(message: String) {
+        updateUi { it.copy(notice = message) }
     }
 
     fun consumeNotice() {
@@ -673,12 +681,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     Wire.json.decodeFromJsonElement<PresencePayload>(elem)
                 }.getOrNull() ?: return
                 if (presence.deviceId.isNotBlank()) {
+                    var found = false
                     updateUi { st ->
-                        st.copy(
-                            devices = st.devices.map { d ->
-                                if (d.id == presence.deviceId) d.copy(online = presence.online) else d
-                            },
-                        )
+                        val updated = st.devices.map { d ->
+                            if (d.id == presence.deviceId) {
+                                found = true
+                                d.copy(online = presence.online)
+                            } else {
+                                d
+                            }
+                        }.filter { d ->
+                            !d.role.trim().equals("controller", ignoreCase = true) || (d.online && d.isMobilePlatform)
+                        }
+                        st.copy(devices = updated)
+                    }
+                    if (!found && presence.online) {
+                        viewModelScope.launch {
+                            runCatching { loadTargetDevices() }.onSuccess { list ->
+                                updateUi { it.copy(devices = list) }
+                            }
+                        }
                     }
                 }
             }
@@ -721,8 +743,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         api.saveControllerId(controller.id)
     }
 
+    private fun filterVisibleDevices(list: List<Device>, selfControllerId: String?): List<Device> {
+        return list.filter { d ->
+            if (!selfControllerId.isNullOrBlank() && d.id == selfControllerId) {
+                return@filter false
+            }
+            if (d.role.trim().equals("controller", ignoreCase = true)) {
+                d.online && d.isMobilePlatform
+            } else {
+                true
+            }
+        }
+    }
+
     private suspend fun loadTargetDevices(): List<Device> {
-        return api.listDevices().filter { it.role != "controller" }
+        return filterVisibleDevices(api.listDevices(), api.currentControllerId())
     }
 
     fun retrySessionWithTurn() {

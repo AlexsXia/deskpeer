@@ -270,6 +270,7 @@ struct HomeView: View {
         let fp = device.fingerprintShort()
         let fpDisplay = fp == "UNVERIFIED" ? fp : String(fp.prefix(9))
         let platformLabel = platformName(device.platform)
+        let controllable = device.isRemoteControllable
 
         return HStack(spacing: 11) {
             ZStack {
@@ -279,7 +280,7 @@ struct HomeView: View {
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
                             .stroke(online ? p.accentBorder : p.border, lineWidth: 1)
                     )
-                Image(systemName: "desktopcomputer")
+                Image(systemName: device.isMobilePlatform ? "iphone" : "desktopcomputer")
                     .font(.system(size: 18))
                     .foregroundStyle(online ? p.accent : p.textMuted)
             }
@@ -309,7 +310,7 @@ struct HomeView: View {
                     Text(online ? "在线" : "离线")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(online ? p.success : p.textMuted)
-                    Text("· \(platformLabel) · \(fpDisplay)")
+                    Text(controllable ? "· \(platformLabel) · \(fpDisplay)" : "· \(platformLabel) · 暂不支持远控")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                         .lineLimit(1)
@@ -328,15 +329,21 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
 
-            Image(systemName: "arrow.right")
-                .font(.caption)
-                .foregroundStyle(p.textMuted)
+            if controllable {
+                Image(systemName: "arrow.right")
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .contentShape(Rectangle())
         .onTapGesture {
-            selectedDevice = device
+            if controllable {
+                selectedDevice = device
+            } else {
+                vm.showToast("手机/平板暂不支持被远程控制")
+            }
         }
     }
 

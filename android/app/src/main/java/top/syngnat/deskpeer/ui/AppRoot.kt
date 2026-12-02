@@ -158,6 +158,7 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onToggleFavorite = viewModel::toggleFavoriteDevice,
                 onSetForceTurn = viewModel::setForceTurn,
                 onApproveQrLogin = viewModel::approveQrLogin,
+                onShowNotice = viewModel::showNotice,
                 onConnect = { device, pin ->
                     viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                 },

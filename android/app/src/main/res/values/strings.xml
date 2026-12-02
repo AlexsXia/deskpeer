@@ -66,6 +66,8 @@
     <string name="device_platform_macos">macOS</string>
     <string name="device_platform_linux">Linux</string>
     <string name="device_platform_android">Android</string>
+    <string name="device_platform_ios">iOS</string>
+    <string name="mobile_remote_control_unsupported">Phone / tablet remote control is not supported yet</string>
     <string name="device_platform_unknown">Computer</string>
     <string name="quick_code_title">Enter remote code</string>
     <string name="quick_code_body">Use the 9-digit one-time code shown on your PC.</string>

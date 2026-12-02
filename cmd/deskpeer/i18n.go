@@ -797,6 +797,8 @@ var zhHansMessages = map[string]string{
 	"TURN Active":                                  "TURN 中继中",
 	"Signaling %d ms · P2P":                        "信令 %d ms · P2P 优先",
 	"Signaling %d ms · TURN":                       "信令 %d ms · TURN 中继",
+	"Phone / tablet remote control is not supported yet": "手机/平板暂不支持被远程控制",
+	"Mobile device":                                "移动设备",
 }
 
 var (
