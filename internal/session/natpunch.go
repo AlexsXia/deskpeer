@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
 
@@ -20,6 +22,11 @@ import (
 
 const (
 	punchPayloadTag      = "DPNP"
+	punchPrflxPriority   = uint32((110 << 24) | (65535 << 8) | 255)
+	stunBindingSuccess   = uint16(0x0101)
+	stunMagicCookie      = uint32(0x2112A442)
+	maxPunchPendingTx    = 2048
+	maxPunchDiscovered   = 4
 	maxPunchTargets      = 2
 	maxNATMappingsPerNet = 4
 )
@@ -30,16 +37,20 @@ type PunchConfig struct {
 	Wave2Delay     time.Duration
 	Wave3Delay     time.Duration
 	Wave4Delay     time.Duration
+	Wave5Delay     time.Duration
+	Wave6Delay     time.Duration
 	PacketInterval time.Duration
 }
 
 func defaultPunchConfig() PunchConfig {
 	return PunchConfig{
-		InitialDelay:   350 * time.Millisecond,
-		Wave2Delay:     1200 * time.Millisecond,
-		Wave3Delay:     2200 * time.Millisecond,
-		Wave4Delay:     4000 * time.Millisecond,
-		PacketInterval: 3 * time.Millisecond,
+		InitialDelay:   250 * time.Millisecond,
+		Wave2Delay:     1000 * time.Millisecond,
+		Wave3Delay:     2000 * time.Millisecond,
+		Wave4Delay:     3500 * time.Millisecond,
+		Wave5Delay:     5500 * time.Millisecond,
+		Wave6Delay:     8000 * time.Millisecond,
+		PacketInterval: 2 * time.Millisecond,
 	}
 }
 
@@ -57,6 +68,18 @@ func (c PunchConfig) withDefaults() PunchConfig {
 	if c.Wave4Delay <= 0 {
 		c.Wave4Delay = d.Wave4Delay
 	}
+	if c.Wave5Delay <= 0 {
+		c.Wave5Delay = d.Wave5Delay
+		if c.Wave4Delay > d.Wave4Delay {
+			c.Wave5Delay = c.Wave4Delay + (d.Wave5Delay - d.Wave4Delay)
+		}
+	}
+	if c.Wave6Delay <= 0 {
+		c.Wave6Delay = d.Wave6Delay
+		if c.Wave5Delay > d.Wave5Delay {
+			c.Wave6Delay = c.Wave5Delay + (d.Wave6Delay - d.Wave5Delay)
+		}
+	}
 	if c.PacketInterval <= 0 {
 		c.PacketInterval = d.PacketInterval
 	}
@@ -65,10 +88,37 @@ func (c PunchConfig) withDefaults() PunchConfig {
 
 type trackedUDPConn struct {
 	transport.UDPConn
+	net     *punchNet
 	port    int
 	ip      net.IP
 	onClose func(*trackedUDPConn)
 	once    sync.Once
+}
+
+func (c *trackedUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.UDPConn.ReadFrom(b)
+		if err != nil {
+			return n, addr, err
+		}
+		if c.net != nil && c.net.handleInboundPacket(b[:n], addr) {
+			continue
+		}
+		return n, addr, nil
+	}
+}
+
+func (c *trackedUDPConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
+	for {
+		n, addr, err := c.UDPConn.ReadFromUDP(b)
+		if err != nil {
+			return n, addr, err
+		}
+		if c.net != nil && c.net.handleInboundPacket(b[:n], addr) {
+			continue
+		}
+		return n, addr, nil
+	}
 }
 
 func (c *trackedUDPConn) Close() error {
@@ -89,6 +139,7 @@ type punchNet struct {
 	onMapped func(*natmap.Mapping, net.IP)
 
 	mu       sync.Mutex
+	onPacket func([]byte, net.Addr) bool
 	conns    map[int]*trackedUDPConn
 	mappings []*natmap.Mapping
 	mapped   map[int]bool
@@ -104,6 +155,28 @@ func newPunchNet(base transport.Net, mapper *natmap.Mapper, relayOnly bool, logg
 		conns:     make(map[int]*trackedUDPConn),
 		mapped:    make(map[int]bool),
 	}
+}
+
+func (n *punchNet) setPacketHandler(fn func([]byte, net.Addr) bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.onPacket = fn
+	n.mu.Unlock()
+}
+
+func (n *punchNet) handleInboundPacket(pkt []byte, src net.Addr) bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	fn := n.onPacket
+	n.mu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn(pkt, src)
 }
 
 func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
@@ -122,6 +195,7 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 
 	tc := &trackedUDPConn{
 		UDPConn: c,
+		net:     n,
 		port:    ua.Port,
 		ip:      append(net.IP(nil), ip4...),
 		onClose: n.untrackConn,
@@ -224,26 +298,147 @@ type hardNATPuncher struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu              sync.Mutex
-	hint            NATHint
-	localSrflxPort  int
-	localSrflxReady chan struct{}
-	localReadyOnce  sync.Once
-	seenTargets     map[string]struct{}
+	mu                sync.Mutex
+	hint              NATHint
+	localSrflxPort    int
+	localSrflxReady   chan struct{}
+	localReadyOnce    sync.Once
+	localUfrag        string
+	localPwd          string
+	remoteUfrag       string
+	remotePwd         string
+	credsReady        chan struct{}
+	credsReadyOnce    sync.Once
+	seenTargets       map[string]struct{}
+	pendingTx         map[[12]byte]struct{}
+	pendingTxOrder    [][12]byte
+	discoveredRemotes map[string]struct{}
+	onDiscover        func(net.IP, int)
 }
 
 func newHardNATPuncher(pn *punchNet, cfg PunchConfig, hint NATHint, logger *slog.Logger) *hardNATPuncher {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &hardNATPuncher{
-		net:             pn,
-		cfg:             cfg.withDefaults(),
-		hint:            normalizeNATHint(hint),
-		log:             logger,
-		ctx:             ctx,
-		cancel:          cancel,
-		localSrflxReady: make(chan struct{}),
-		seenTargets:     make(map[string]struct{}),
+	h := &hardNATPuncher{
+		net:               pn,
+		cfg:               cfg.withDefaults(),
+		hint:              normalizeNATHint(hint),
+		log:               logger,
+		ctx:               ctx,
+		cancel:            cancel,
+		localSrflxReady:   make(chan struct{}),
+		credsReady:        make(chan struct{}),
+		seenTargets:       make(map[string]struct{}),
+		pendingTx:         make(map[[12]byte]struct{}),
+		discoveredRemotes: make(map[string]struct{}),
 	}
+	if pn != nil {
+		pn.setPacketHandler(h.handleInboundPacket)
+	}
+	return h
+}
+
+func (h *hardNATPuncher) SetOnDiscover(fn func(net.IP, int)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onDiscover = fn
+	h.mu.Unlock()
+}
+
+func (h *hardNATPuncher) recordTxID(txID [12]byte) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.pendingTx != nil {
+		if _, exists := h.pendingTx[txID]; !exists {
+			if len(h.pendingTxOrder) >= maxPunchPendingTx {
+				oldest := h.pendingTxOrder[0]
+				h.pendingTxOrder = h.pendingTxOrder[1:]
+				delete(h.pendingTx, oldest)
+			}
+			h.pendingTx[txID] = struct{}{}
+			h.pendingTxOrder = append(h.pendingTxOrder, txID)
+		}
+	}
+	h.mu.Unlock()
+}
+
+func (h *hardNATPuncher) handleInboundPacket(pkt []byte, src net.Addr) bool {
+	if h == nil || len(pkt) < 20 {
+		return false
+	}
+	if binary.BigEndian.Uint16(pkt[0:2]) != stunBindingSuccess || binary.BigEndian.Uint32(pkt[4:8]) != stunMagicCookie {
+		return false
+	}
+	var txID [12]byte
+	copy(txID[:], pkt[8:20])
+
+	ua, ok := src.(*net.UDPAddr)
+	var discoveredIP net.IP
+	var discoveredPort int
+	var onDiscover func(net.IP, int)
+
+	h.mu.Lock()
+	if _, matched := h.pendingTx[txID]; !matched {
+		h.mu.Unlock()
+		return false
+	}
+	delete(h.pendingTx, txID)
+	if ok && ua != nil && isPublicUnicastIPv4(ua.IP) && ua.Port > 0 && ua.Port <= 65535 && len(h.discoveredRemotes) < maxPunchDiscovered {
+		key := net.JoinHostPort(ua.IP.To4().String(), strconv.Itoa(ua.Port))
+		if _, seen := h.discoveredRemotes[key]; !seen {
+			h.discoveredRemotes[key] = struct{}{}
+			discoveredIP = append(net.IP(nil), ua.IP.To4()...)
+			discoveredPort = ua.Port
+			onDiscover = h.onDiscover
+		}
+	}
+	h.mu.Unlock()
+
+	if discoveredIP != nil && onDiscover != nil {
+		go onDiscover(discoveredIP, discoveredPort)
+	}
+	return true
+}
+
+func (h *hardNATPuncher) SetLocalICECredentials(ufrag, pwd string) {
+	if h == nil || strings.TrimSpace(ufrag) == "" {
+		return
+	}
+	h.mu.Lock()
+	h.localUfrag = strings.TrimSpace(ufrag)
+	if strings.TrimSpace(pwd) != "" {
+		h.localPwd = strings.TrimSpace(pwd)
+	}
+	ready := h.hasICECredsLocked()
+	h.mu.Unlock()
+	if ready {
+		h.credsReadyOnce.Do(func() {
+			close(h.credsReady)
+		})
+	}
+}
+
+func (h *hardNATPuncher) SetRemoteICECredentials(ufrag, pwd string) {
+	if h == nil || strings.TrimSpace(ufrag) == "" || strings.TrimSpace(pwd) == "" {
+		return
+	}
+	h.mu.Lock()
+	h.remoteUfrag = strings.TrimSpace(ufrag)
+	h.remotePwd = strings.TrimSpace(pwd)
+	ready := h.hasICECredsLocked()
+	h.mu.Unlock()
+	if ready {
+		h.credsReadyOnce.Do(func() {
+			close(h.credsReady)
+		})
+	}
+}
+
+func (h *hardNATPuncher) hasICECredsLocked() bool {
+	return h.localUfrag != "" && h.remoteUfrag != "" && h.remotePwd != ""
 }
 
 func (h *hardNATPuncher) SetPeerNAT(natType string, portStep int) {
@@ -318,6 +513,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	// punch from the exact socket that owns our public srflx mapping.
 	h.mu.Lock()
 	preferred := h.localSrflxPort
+	hasCreds := h.hasICECredsLocked()
 	h.mu.Unlock()
 	if preferred == 0 {
 		waitTimer := time.NewTimer(400 * time.Millisecond)
@@ -330,25 +526,48 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 		case <-waitTimer.C:
 		}
 	}
-
-	waves := []struct {
-		num   int
-		delay time.Duration
-	}{
-		{num: 1, delay: 0},
-		{num: 2, delay: maxDuration(0, h.cfg.Wave2Delay-initialDelay)},
-		{num: 3, delay: maxDuration(0, h.cfg.Wave3Delay-maxDuration(initialDelay, h.cfg.Wave2Delay))},
-		{num: 4, delay: maxDuration(0, h.cfg.Wave4Delay-maxDuration(initialDelay, h.cfg.Wave3Delay))},
+	if !hasCreds {
+		credsTimer := time.NewTimer(400 * time.Millisecond)
+		select {
+		case <-h.ctx.Done():
+			credsTimer.Stop()
+			return
+		case <-h.credsReady:
+			credsTimer.Stop()
+		case <-credsTimer.C:
+		}
 	}
 
-	payload := []byte(punchPayloadTag)
-	for _, w := range waves {
-		if w.delay > 0 && !sleepCtx(h.ctx, w.delay) {
+	waveTargets := []struct {
+		num    int
+		target time.Duration
+	}{
+		{num: 1, target: initialDelay},
+		{num: 2, target: maxDuration(initialDelay, h.cfg.Wave2Delay)},
+		{num: 3, target: maxDuration(initialDelay, h.cfg.Wave3Delay)},
+		{num: 4, target: maxDuration(initialDelay, h.cfg.Wave4Delay)},
+		{num: 5, target: maxDuration(initialDelay, h.cfg.Wave5Delay)},
+		{num: 6, target: maxDuration(initialDelay, h.cfg.Wave6Delay)},
+	}
+
+	dpnpPayload := []byte(punchPayloadTag)
+	prevTarget := initialDelay
+	for _, w := range waveTargets {
+		if w.target < prevTarget {
+			w.target = prevTarget
+		}
+		delay := w.target - prevTarget
+		prevTarget = w.target
+		if delay > 0 && !sleepCtx(h.ctx, delay) {
 			return
 		}
 		h.mu.Lock()
 		preferred = h.localSrflxPort
 		hint = h.hint
+		localUfrag := h.localUfrag
+		remoteUfrag := h.remoteUfrag
+		remotePwd := h.remotePwd
+		stunReady := h.hasICECredsLocked()
 		h.mu.Unlock()
 
 		sockets := h.net.punchSockets(preferred)
@@ -356,14 +575,24 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 			return
 		}
 		ports := buildPunchPortsForHint(basePort, w.num, hint)
+		if stunReady {
+			ports = append([]int{basePort}, ports...)
+		}
 		if h.log != nil {
-			h.log.Info("hard-nat punch wave", "wave", w.num, "remote_ip", remoteIP.String(), "base_port", basePort, "ports", len(ports), "sockets", len(sockets), "peer_nat", hint.PeerType, "peer_step", hint.PeerPortStep)
+			h.log.Info("hard-nat punch wave", "wave", w.num, "remote_ip", remoteIP.String(), "base_port", basePort, "ports", len(ports), "sockets", len(sockets), "stun", stunReady, "peer_nat", hint.PeerType, "peer_step", hint.PeerPortStep)
 		}
 		for _, port := range ports {
 			select {
 			case <-h.ctx.Done():
 				return
 			default:
+			}
+			payload := dpnpPayload
+			if stunReady {
+				if pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd); ok {
+					h.recordTxID(txID)
+					payload = pkt
+				}
 			}
 			dst := &net.UDPAddr{IP: remoteIP, Port: port}
 			for _, sock := range sockets {
@@ -376,11 +605,25 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	}
 }
 
+func (h *hardNATPuncher) clearPendingTx() {
+	if h == nil {
+		return
+	}
+	if h.net != nil {
+		h.net.setPacketHandler(nil)
+	}
+	h.mu.Lock()
+	h.pendingTx = nil
+	h.pendingTxOrder = nil
+	h.mu.Unlock()
+}
+
 func (h *hardNATPuncher) Cancel() {
 	if h == nil {
 		return
 	}
 	h.cancel()
+	h.clearPendingTx()
 }
 
 func (h *hardNATPuncher) Stop() {
@@ -389,6 +632,7 @@ func (h *hardNATPuncher) Stop() {
 	}
 	h.cancel()
 	h.wg.Wait()
+	h.clearPendingTx()
 }
 
 type portListBuilder struct {
@@ -447,6 +691,58 @@ func (b *portListBuilder) addRandom(n int) {
 	}
 }
 
+func extractICECredentialsFromSDP(sdp string) (ufrag, pwd string) {
+	for _, line := range strings.Split(sdp, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if ufrag == "" && strings.HasPrefix(trimmed, "a=ice-ufrag:") {
+			ufrag = strings.TrimSpace(trimmed[len("a=ice-ufrag:"):])
+		} else if pwd == "" && strings.HasPrefix(trimmed, "a=ice-pwd:") {
+			pwd = strings.TrimSpace(trimmed[len("a=ice-pwd:"):])
+		}
+		if ufrag != "" && pwd != "" {
+			return ufrag, pwd
+		}
+	}
+	return ufrag, pwd
+}
+
+func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string) ([]byte, [12]byte, bool) {
+	var empty [12]byte
+	if localUfrag == "" || remoteUfrag == "" || remotePwd == "" {
+		return nil, empty, false
+	}
+	var priorityBuf [4]byte
+	binary.BigEndian.PutUint32(priorityBuf[:], punchPrflxPriority)
+	msg, err := stun.Build(
+		stun.BindingRequest,
+		stun.TransactionID,
+		stun.NewUsername(remoteUfrag+":"+localUfrag),
+		stun.RawAttribute{Type: stun.AttrPriority, Value: priorityBuf[:]},
+		stun.NewShortTermIntegrity(remotePwd),
+		stun.Fingerprint,
+	)
+	if err != nil {
+		return nil, empty, false
+	}
+	return msg.Raw, msg.TransactionID, true
+}
+
+func buildDiscoveredSRFLXCandidate(ip net.IP, port int) (webrtc.ICECandidateInit, bool) {
+	ip4 := ip.To4()
+	if ip4 == nil || !isPublicUnicastIPv4(ip4) || port <= 0 || port > 65535 {
+		return webrtc.ICECandidateInit{}, false
+	}
+	attr := fmt.Sprintf("candidate:punch%d 1 udp 1686052608 %s %d typ srflx raddr 0.0.0.0 rport 0",
+		port, ip4.String(), port)
+	mid := "0"
+	idx := uint16(0)
+	return webrtc.ICECandidateInit{
+		Candidate:     attr,
+		SDPMid:        &mid,
+		SDPMLineIndex: &idx,
+	}, true
+}
+
 func buildPunchPorts(basePort, wave int) []int {
 	if basePort <= 0 || basePort > 65535 {
 		return nil
@@ -459,11 +755,16 @@ func buildPunchPorts(basePort, wave int) []int {
 	case 2:
 		b.addRangeInterleaved(basePort+65, 128, basePort-17, 16)
 	case 3:
-		b.addRangeInterleaved(basePort+1, 64, 0, 0)
-		b.addRandom(64)
+		b.addRangeInterleaved(basePort+193, 192, basePort-33, 32)
+		b.addRandom(32)
+	case 4:
+		b.addRangeInterleaved(basePort+1, 96, 0, 0)
+		b.addRandom(128)
+	case 5:
+		b.addRangeInterleaved(basePort+385, 256, 0, 0)
 	default:
 		b.addRangeInterleaved(basePort+1, 96, 0, 0)
-		b.addRandom(64)
+		b.addRandom(160)
 	}
 	return b.out
 }
@@ -487,11 +788,19 @@ func buildPunchPortsForHint(basePort, wave int, hint NATHint) []int {
 			b.addStride(basePort, step, 49, 128)
 			b.addRangeInterleaved(basePort+49, 112, 0, 0)
 		case 3:
+			b.addStride(basePort, step, 129, 256)
 			b.addStride(basePort, step, 1, 48)
 			b.addRandom(64)
+		case 4:
+			b.addStride(basePort, step, 1, 64)
+			b.addRangeInterleaved(basePort+1, 64, 0, 0)
+			b.addRandom(96)
+		case 5:
+			b.addStride(basePort, step, 257, 384)
+			b.addRandom(128)
 		default:
 			b.addStride(basePort, step, 1, 64)
-			b.addRandom(64)
+			b.addRandom(160)
 		}
 		return b.out
 
@@ -501,7 +810,7 @@ func buildPunchPortsForHint(basePort, wave int, hint NATHint) []int {
 			b.addRangeInterleaved(basePort+1, 16, basePort-1, 8)
 			b.addRandom(80)
 		default:
-			b.addRandom(128)
+			b.addRandom(160)
 		}
 		return b.out
 

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
 
@@ -162,104 +163,9 @@ func runSimulatedNATPair(
 	waitBudget time.Duration,
 ) (connected bool, relay bool, pairSummary string) {
 	t.Helper()
-
-	sw := newSimNATSwitch(nat4Offset)
-	creds := client.ICECredentials{
-		URLs: []string{"stun:192.0.2.1:3478"},
-	}
-
-	nat3Opts.P2POnly = true
-	nat3Opts.Net = sw.hostNet(simRoleNAT3)
-	nat3Opts.DisableNATMap = true
-	nat3Peer, err := NewWithOptions(creds, nat3Opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nat3Peer.Close()
-
-	nat4Peer, err := NewWithOptions(creds, Options{
-		P2POnly:         true,
-		Net:             sw.hostNet(simRoleNAT4),
-		DisableNATMap:   true,
+	return runSimulatedNATPairWithPeerOpts(t, 0, nat4Offset, nat3Opts, Options{
 		DisableNATPunch: true, // Android-like peer: no TX hole-punching
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer nat4Peer.Close()
-
-	if err := nat4Peer.AddVideoReceiver(protocol.VideoCodecVP8); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nat4Peer.OpenChannels(); err != nil {
-		t.Fatal(err)
-	}
-
-	nat3StateCh := make(chan webrtc.PeerConnectionState, 16)
-	nat4StateCh := make(chan webrtc.PeerConnectionState, 16)
-	nat3Peer.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
-		select {
-		case nat3StateCh <- s:
-		default:
-		}
-	})
-	nat4Peer.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
-		select {
-		case nat4StateCh <- s:
-		default:
-		}
-	})
-
-	nat3Cands := make(chan webrtc.ICECandidateInit, 32)
-	nat4Cands := make(chan webrtc.ICECandidateInit, 32)
-	nat3Peer.OnICECandidate(candidateSink(nat3Cands))
-	nat4Peer.OnICECandidate(candidateSink(nat4Cands))
-
-	ctx, cancel := context.WithTimeout(context.Background(), waitBudget)
-	defer cancel()
-
-	offer, err := nat4Peer.CreateOffer(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := nat3Peer.SetRemoteOffer(offer); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := nat3Peer.AddVideoTrack(protocol.VideoCodecVP8); err != nil {
-		t.Fatal(err)
-	}
-	answer, err := nat3Peer.CreateAnswer(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := nat4Peer.SetAnswer(answer); err != nil {
-		t.Fatal(err)
-	}
-
-	go pumpCandidates(ctx, nat4Cands, nat3Peer.AddICECandidate)
-	go pumpCandidates(ctx, nat3Cands, nat4Peer.AddICECandidate)
-
-	var nat3OK, nat4OK bool
-	for !nat3OK || !nat4OK {
-		select {
-		case s := <-nat3StateCh:
-			if s == webrtc.PeerConnectionStateConnected {
-				nat3OK = true
-			}
-		case s := <-nat4StateCh:
-			if s == webrtc.PeerConnectionStateConnected {
-				nat4OK = true
-			}
-		case <-ctx.Done():
-			return false, false, ""
-		}
-	}
-
-	if pair, pErr := nat3Peer.SelectedCandidatePair(); pErr == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
-		isRelay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
-		return true, isRelay, pair.Local.Typ.String() + "<->" + pair.Remote.Typ.String()
-	}
-	return true, false, ""
+	}, waitBudget)
 }
 
 func TestHardNATPunchConnectsNAT3AndSequentialNAT4(t *testing.T) {
@@ -315,6 +221,277 @@ func TestHardNATPunchConnectsNAT3AndStride4NAT4(t *testing.T) {
 	}
 }
 
+func TestBuildSTUNPunchPacketAndSDPExtract(t *testing.T) {
+	p, err := NewWithOptions(client.ICECredentials{}, Options{DisableNATMap: true, DisableNATPunch: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.OpenChannels(); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := p.CreateOffer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	localUfrag, localPwd := extractICECredentialsFromSDP(offer.SDP)
+	if localUfrag == "" || localPwd == "" {
+		t.Fatalf("failed to extract ICE credentials from SDP: ufrag=%q pwd=%q", localUfrag, localPwd)
+	}
+
+	raw, txID, ok := buildSTUNPunchPacket(localUfrag, "remUfrag1", "remPasswordSecret123456")
+	if !ok || !stun.IsMessage(raw) {
+		t.Fatalf("expected valid STUN packet, ok=%v len=%d", ok, len(raw))
+	}
+	msg := &stun.Message{Raw: raw}
+	if err := msg.Decode(); err != nil {
+		t.Fatalf("decode STUN punch packet: %v", err)
+	}
+	if msg.TransactionID != txID {
+		t.Fatalf("transaction ID mismatch: %x != %x", msg.TransactionID, txID)
+	}
+	var user stun.Username
+	if err := user.GetFrom(msg); err != nil || string(user) != "remUfrag1:"+localUfrag {
+		t.Fatalf("unexpected STUN USERNAME: %q err=%v", string(user), err)
+	}
+	if !msg.Contains(stun.AttrPriority) {
+		t.Fatal("expected STUN PRIORITY attribute")
+	}
+	if err := stun.NewShortTermIntegrity("remPasswordSecret123456").Check(msg); err != nil {
+		t.Fatalf("STUN MESSAGE-INTEGRITY check failed: %v", err)
+	}
+	if err := stun.Fingerprint.Check(msg); err != nil {
+		t.Fatalf("STUN FINGERPRINT check failed: %v", err)
+	}
+}
+
+func TestHardNATPunchSTUNRevivesLegacyPeerAfterMaxBindingRequests(t *testing.T) {
+	// Legacy peer (e.g. v0.0.37) uses default MaxBindingRequests=7 (~1.4s) and DisableNATPunch=true.
+	// Punching starts after 1.7s, after the legacy peer has exhausted its 7 binding requests.
+	delayedCfg := PunchConfig{
+		InitialDelay:   1700 * time.Millisecond,
+		Wave2Delay:     2300 * time.Millisecond,
+		Wave3Delay:     3000 * time.Millisecond,
+		Wave4Delay:     4000 * time.Millisecond,
+		Wave5Delay:     5000 * time.Millisecond,
+		Wave6Delay:     6000 * time.Millisecond,
+		PacketInterval: 500 * time.Microsecond,
+	}
+
+	t.Run("updated_controller_to_legacy_agent", func(t *testing.T) {
+		ok, relay, summary := runSimulatedNATPairFull(t, 0, 7, true, Options{
+			PunchConfig: &delayedCfg,
+		}, Options{
+			DisableNATPunch:       true,
+			ICEMaxBindingRequests: 7,
+		}, 6*time.Second)
+		if !ok {
+			t.Fatal("expected STUN punch from updated controller to revive legacy controlled agent (MaxBindingRequests=7) and connect P2P")
+		}
+		if relay {
+			t.Fatalf("expected pure P2P path, got relay (%s)", summary)
+		}
+	})
+
+	t.Run("legacy_controller_to_updated_agent", func(t *testing.T) {
+		normalCfg := PunchConfig{
+			InitialDelay:   250 * time.Millisecond,
+			Wave2Delay:     800 * time.Millisecond,
+			Wave3Delay:     1600 * time.Millisecond,
+			Wave4Delay:     2600 * time.Millisecond,
+			Wave5Delay:     3800 * time.Millisecond,
+			Wave6Delay:     5000 * time.Millisecond,
+			PacketInterval: 500 * time.Microsecond,
+		}
+		ok, relay, summary := runSimulatedNATPairFull(t, 0, 7, false, Options{
+			PunchConfig: &normalCfg,
+		}, Options{
+			DisableNATPunch:       true,
+			ICEMaxBindingRequests: 7,
+		}, 6*time.Second)
+		if !ok {
+			t.Fatal("expected updated agent to connect P2P with legacy controlling controller (MaxBindingRequests=7)")
+		}
+		if relay {
+			t.Fatalf("expected pure P2P path, got relay (%s)", summary)
+		}
+	})
+}
+
+func TestHardNATPunchConnectsSymmetricToSymmetric(t *testing.T) {
+	fastCfg := PunchConfig{
+		InitialDelay:   50 * time.Millisecond,
+		Wave2Delay:     300 * time.Millisecond,
+		Wave3Delay:     700 * time.Millisecond,
+		Wave4Delay:     1200 * time.Millisecond,
+		Wave5Delay:     1800 * time.Millisecond,
+		Wave6Delay:     2500 * time.Millisecond,
+		PacketInterval: 500 * time.Microsecond,
+	}
+
+	ok, relay, summary := runSimulatedNATPairWithPeerOpts(t, 7, 9, Options{
+		PunchConfig:  &fastCfg,
+		LocalNATType: protocol.NATTypeSymmetricSequential,
+		PeerNATType:  protocol.NATTypeSymmetricSequential,
+	}, Options{
+		PunchConfig:  &fastCfg,
+		LocalNATType: protocol.NATTypeSymmetricSequential,
+		PeerNATType:  protocol.NATTypeSymmetricSequential,
+	}, 5*time.Second)
+	if !ok {
+		t.Fatal("expected Symmetric(+7) <-> Symmetric(+9) with STUN punching to connect P2P")
+	}
+	if relay {
+		t.Fatalf("expected pure P2P path, got relay (%s)", summary)
+	}
+}
+
+func TestHardNATPunchConnectsLargeCGNATOffset(t *testing.T) {
+	fastCfg := PunchConfig{
+		InitialDelay:   40 * time.Millisecond,
+		Wave2Delay:     200 * time.Millisecond,
+		Wave3Delay:     450 * time.Millisecond,
+		Wave4Delay:     900 * time.Millisecond,
+		Wave5Delay:     1400 * time.Millisecond,
+		Wave6Delay:     2000 * time.Millisecond,
+		PacketInterval: 500 * time.Microsecond,
+	}
+
+	ok, relay, summary := runSimulatedNATPair(t, 300, Options{PunchConfig: &fastCfg}, 5*time.Second)
+	if !ok {
+		t.Fatal("expected Wave 3 punching to connect NAT3 <-> Large-CGNAT (+300 offset)")
+	}
+	if relay {
+		t.Fatalf("expected pure P2P path, got relay (%s)", summary)
+	}
+}
+
+func runSimulatedNATPairWithPeerOpts(
+	t *testing.T,
+	nat3Offset int,
+	nat4Offset int,
+	nat3Opts Options,
+	nat4Opts Options,
+	waitBudget time.Duration,
+) (connected bool, relay bool, pairSummary string) {
+	t.Helper()
+	return runSimulatedNATPairFull(t, nat3Offset, nat4Offset, false, nat3Opts, nat4Opts, waitBudget)
+}
+
+func runSimulatedNATPairFull(
+	t *testing.T,
+	nat3Offset int,
+	nat4Offset int,
+	nat3IsOfferer bool,
+	nat3Opts Options,
+	nat4Opts Options,
+	waitBudget time.Duration,
+) (connected bool, relay bool, pairSummary string) {
+	t.Helper()
+
+	sw := newSimNATSwitch(nat4Offset)
+	sw.nat3Offset = nat3Offset
+	creds := client.ICECredentials{
+		URLs: []string{"stun:192.0.2.1:3478"},
+	}
+
+	nat3Opts.P2POnly = true
+	nat3Opts.Net = sw.hostNet(simRoleNAT3)
+	nat3Opts.DisableNATMap = true
+	nat3Peer, err := NewWithOptions(creds, nat3Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nat3Peer.Close()
+
+	nat4Opts.P2POnly = true
+	nat4Opts.Net = sw.hostNet(simRoleNAT4)
+	nat4Opts.DisableNATMap = true
+	nat4Peer, err := NewWithOptions(creds, nat4Opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nat4Peer.Close()
+
+	offerer, answerer := nat4Peer, nat3Peer
+	if nat3IsOfferer {
+		offerer, answerer = nat3Peer, nat4Peer
+	}
+
+	if err := offerer.AddVideoReceiver(protocol.VideoCodecVP8); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := offerer.OpenChannels(); err != nil {
+		t.Fatal(err)
+	}
+
+	nat3StateCh := make(chan webrtc.PeerConnectionState, 16)
+	nat4StateCh := make(chan webrtc.PeerConnectionState, 16)
+	nat3Peer.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
+		select {
+		case nat3StateCh <- s:
+		default:
+		}
+	})
+	nat4Peer.OnConnectionStateChange(func(s webrtc.PeerConnectionState) {
+		select {
+		case nat4StateCh <- s:
+		default:
+		}
+	})
+
+	nat3Cands := make(chan webrtc.ICECandidateInit, 32)
+	nat4Cands := make(chan webrtc.ICECandidateInit, 32)
+	nat3Peer.OnICECandidate(candidateSink(nat3Cands))
+	nat4Peer.OnICECandidate(candidateSink(nat4Cands))
+
+	ctx, cancel := context.WithTimeout(context.Background(), waitBudget)
+	defer cancel()
+
+	offer, err := offerer.CreateOffer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := answerer.SetRemoteOffer(offer); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := answerer.AddVideoTrack(protocol.VideoCodecVP8); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := answerer.CreateAnswer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := offerer.SetAnswer(answer); err != nil {
+		t.Fatal(err)
+	}
+
+	go pumpCandidates(ctx, nat4Cands, nat3Peer.AddICECandidate)
+	go pumpCandidates(ctx, nat3Cands, nat4Peer.AddICECandidate)
+
+	var nat3OK, nat4OK bool
+	for !nat3OK || !nat4OK {
+		select {
+		case s := <-nat3StateCh:
+			if s == webrtc.PeerConnectionStateConnected {
+				nat3OK = true
+			}
+		case s := <-nat4StateCh:
+			if s == webrtc.PeerConnectionStateConnected {
+				nat4OK = true
+			}
+		case <-ctx.Done():
+			return false, false, ""
+		}
+	}
+
+	if pair, pErr := nat3Peer.SelectedCandidatePair(); pErr == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
+		isRelay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
+		return true, isRelay, pair.Local.Typ.String() + "<->" + pair.Remote.Typ.String()
+	}
+	return true, false, ""
+}
+
 type simRole int
 
 const (
@@ -332,6 +509,7 @@ type simNATSwitch struct {
 	stunPort   int
 	nat3LAN    net.IP
 	nat3Pub    net.IP
+	nat3Offset int
 	nat4LAN    net.IP
 	nat4Pub    net.IP
 	nat4Offset int
@@ -340,10 +518,13 @@ type simNATSwitch struct {
 	nextPort    int
 	nat3Sockets map[int]*simUDPConn
 	nat4Sockets map[int]*simUDPConn
-	nat3Allowed map[string]bool // "lp|srcIP:srcPort"
+	nat3Allowed map[string]bool // "pubPort|srcIP:srcPort"
 	nat4Allowed map[string]bool // "pubPort|srcIP:srcPort"
-	nat4STUNMap map[int]int     // localPort -> STUN mapped port (e.g. 40000)
-	nat4PeerMap map[int]int     // localPort -> peer mapped port (40000 + offset)
+	nat3STUNMap map[int]int     // localPort -> STUN mapped port (when nat3Offset != 0)
+	nat3PeerMap map[int]int     // localPort -> peer mapped port (when nat3Offset != 0)
+	nat3NextPub int
+	nat4STUNMap map[int]int // localPort -> STUN mapped port (e.g. 40000)
+	nat4PeerMap map[int]int // localPort -> peer mapped port (40000 + offset)
 	nat4NextPub int
 }
 
@@ -361,6 +542,9 @@ func newSimNATSwitch(nat4Offset int) *simNATSwitch {
 		nat4Sockets: make(map[int]*simUDPConn),
 		nat3Allowed: make(map[string]bool),
 		nat4Allowed: make(map[string]bool),
+		nat3STUNMap: make(map[int]int),
+		nat3PeerMap: make(map[int]int),
+		nat3NextPub: 30000,
 		nat4STUNMap: make(map[int]int),
 		nat4PeerMap: make(map[int]int),
 		nat4NextPub: 40000,
@@ -421,9 +605,19 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 		var targetSock *simUDPConn
 		if role == simRoleNAT3 {
 			extIP = s.nat3Pub
-			extPort = fromPort // Endpoint-independent mapping on NAT3
+			if s.nat3Offset == 0 {
+				extPort = fromPort // Endpoint-independent mapping on NAT3
+			} else {
+				p, ok := s.nat3STUNMap[fromPort]
+				if !ok {
+					p = s.nat3NextPub
+					s.nat3NextPub += s.nat3Offset + 10
+					s.nat3STUNMap[fromPort] = p
+				}
+				extPort = p
+			}
 			targetSock = s.nat3Sockets[fromPort]
-			s.nat3Allowed[natRuleKey(fromPort, s.stunIP, s.stunPort)] = true
+			s.nat3Allowed[natRuleKey(extPort, s.stunIP, s.stunPort)] = true
 		} else {
 			extIP = s.nat4Pub
 			p, ok := s.nat4STUNMap[fromPort]
@@ -446,10 +640,25 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 	}
 
 	if role == simRoleNAT3 {
-		// NAT3 outbound: records exact pinhole for (nat3Port <- dstIP4:dst.Port)
-		s.nat3Allowed[natRuleKey(fromPort, dstIP4, dst.Port)] = true
+		pubPort := fromPort
+		if s.nat3Offset != 0 {
+			var ok bool
+			pubPort, ok = s.nat3PeerMap[fromPort]
+			if !ok {
+				stunBase, hasStun := s.nat3STUNMap[fromPort]
+				if !hasStun {
+					stunBase = s.nat3NextPub
+					s.nat3NextPub += s.nat3Offset + 10
+					s.nat3STUNMap[fromPort] = stunBase
+				}
+				pubPort = stunBase + s.nat3Offset
+				s.nat3PeerMap[fromPort] = pubPort
+			}
+		}
+		// NAT3 outbound: records pinhole for (pubPort <- dstIP4:dst.Port)
+		s.nat3Allowed[natRuleKey(pubPort, dstIP4, dst.Port)] = true
 		if dstIP4.Equal(s.nat4Pub) {
-			if !s.nat4Allowed[natRuleKey(dst.Port, s.nat3Pub, fromPort)] {
+			if !s.nat4Allowed[natRuleKey(dst.Port, s.nat3Pub, pubPort)] {
 				s.mu.Unlock()
 				return
 			}
@@ -469,7 +678,7 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 					}
 				}
 			}
-			fromPub := &net.UDPAddr{IP: append(net.IP(nil), s.nat3Pub...), Port: fromPort}
+			fromPub := &net.UDPAddr{IP: append(net.IP(nil), s.nat3Pub...), Port: pubPort}
 			s.mu.Unlock()
 			if dstSock != nil {
 				dstSock.deliver(pktCopy, fromPub)
@@ -499,7 +708,25 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 			s.mu.Unlock()
 			return
 		}
-		dstSock := s.nat3Sockets[dst.Port]
+		var dstSock *simUDPConn
+		if s.nat3Offset == 0 {
+			dstSock = s.nat3Sockets[dst.Port]
+		} else {
+			for lp, pubP := range s.nat3PeerMap {
+				if pubP == dst.Port {
+					dstSock = s.nat3Sockets[lp]
+					break
+				}
+			}
+			if dstSock == nil {
+				for lp, pubP := range s.nat3STUNMap {
+					if pubP == dst.Port {
+						dstSock = s.nat3Sockets[lp]
+						break
+					}
+				}
+			}
+		}
 		fromPub := &net.UDPAddr{IP: append(net.IP(nil), s.nat4Pub...), Port: pubPort}
 		s.mu.Unlock()
 		if dstSock != nil {

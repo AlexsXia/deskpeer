@@ -325,6 +325,13 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	}
 	codecs := a.videoCodecCapabilities()
 	localNAT := natprobe.Default().Cached()
+	if (localNAT.Type == "" || localNAT.Type == natprobe.TypeUnknown) && !a.forceRelay && a.client != nil {
+		if stunURL := natprobe.DefaultSTUNURLFromServer(a.client.BaseURL()); stunURL != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			localNAT = natprobe.Default().WaitOrCached(ctx, []string{stunURL}, 250*time.Millisecond)
+			cancel()
+		}
+	}
 	payload := protocol.SessionAcceptPayload{Accepted: true, VideoCodecs: codecs}
 	if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 		payload.NATType = localNAT.Type

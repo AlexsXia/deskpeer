@@ -233,3 +233,76 @@ func TestProberCachingAndConcurrency(t *testing.T) {
 		t.Fatalf("Cached() = %+v", got)
 	}
 }
+
+func TestDefaultSTUNURLFromServer(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "https://signal.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
+		{in: "http://SIGNAL.example.org/ws", want: "stun:stun.example.org:3478"},
+		{in: "https://stun.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
+		{in: "https://example.com:8443", want: "stun:stun.example.com:3478"},
+		{in: "https://23.132.252.108:8443", want: "stun:23.132.252.108:3478"},
+		{in: "", want: ""},
+		{in: "https://:8443", want: ""},
+	}
+	for _, tc := range cases {
+		if got := DefaultSTUNURLFromServer(tc.in); got != tc.want {
+			t.Fatalf("DefaultSTUNURLFromServer(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestWaitOrCachedBehavior(t *testing.T) {
+	t.Run("fresh_cache_returns_immediately", func(t *testing.T) {
+		var calls atomic.Int32
+		prober := NewProber(func(_ context.Context, _, _ string) Result {
+			calls.Add(1)
+			return Result{Type: TypeCone, PublicIP: "198.51.100.1", ProbedAt: time.Now()}
+		})
+		prober.WarmUp(context.Background(), []string{"stun:stun.syngnat.top:3478"})
+		res := prober.WaitOrCached(context.Background(), []string{"stun:stun.syngnat.top:3478"}, 20*time.Millisecond)
+		if res.Type != TypeCone || calls.Load() != 1 {
+			t.Fatalf("got %+v calls=%d, want cone/1", res, calls.Load())
+		}
+	})
+
+	t.Run("cold_cache_awaits_fast_probe", func(t *testing.T) {
+		prober := NewProber(func(_ context.Context, _, _ string) Result {
+			time.Sleep(25 * time.Millisecond)
+			return Result{Type: TypeSymmetricSequential, PortStep: 3, ProbedAt: time.Now()}
+		})
+		res := prober.WaitOrCached(context.Background(), []string{"stun:stun.syngnat.top:3478"}, 300*time.Millisecond)
+		if res.Type != TypeSymmetricSequential || res.PortStep != 3 {
+			t.Fatalf("got %+v, want symmetric-sequential step 3", res)
+		}
+	})
+
+	t.Run("timeout_falls_back_to_stale_and_populates_bg", func(t *testing.T) {
+		doneCh := make(chan struct{})
+		prober := NewProber(func(_ context.Context, _, _ string) Result {
+			time.Sleep(120 * time.Millisecond)
+			defer close(doneCh)
+			return Result{Type: TypeSymmetricRandom, PublicIP: "198.51.100.99", ProbedAt: time.Now()}
+		})
+		prober.mu.Lock()
+		prober.hasCache = true
+		prober.cached = Result{
+			Type:     TypeCone,
+			PublicIP: "198.51.100.1",
+			ProbedAt: time.Now().Add(-15 * time.Minute),
+		}
+		prober.mu.Unlock()
+
+		res := prober.WaitOrCached(context.Background(), []string{"stun:stun.syngnat.top:3478"}, 20*time.Millisecond)
+		if res.Type != TypeCone {
+			t.Fatalf("stale fallback = %+v, want cone", res)
+		}
+		<-doneCh
+		time.Sleep(10 * time.Millisecond)
+		if fresh := prober.Cached(); fresh.Type != TypeSymmetricRandom {
+			t.Fatalf("background probe did not refresh cache: %+v", fresh)
+		}
+	})
+}

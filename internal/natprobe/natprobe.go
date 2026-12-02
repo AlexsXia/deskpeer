@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ const (
 	defaultProbeTimeout  = 1500 * time.Millisecond
 	singleQueryTimeout   = 350 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
+	staleCacheTTL        = 60 * time.Minute
 	negativeCacheTTL     = 2 * time.Minute
 	stunHeaderSize       = 20
 	stunBindingRequest   = 0x0001
@@ -89,6 +91,92 @@ func (p *Prober) Cached() Result {
 		return Result{Type: TypeUnknown}
 	}
 	return p.cached
+}
+
+// DefaultSTUNURLFromServer derives a default UDP STUN URL from a DeskPeer signaling URL.
+func DefaultSTUNURLFromServer(serverURL string) string {
+	trimmed := strings.TrimSpace(serverURL)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return ""
+	}
+	host := strings.TrimSpace(strings.Trim(parsed.Hostname(), "[]"))
+	if host == "" {
+		return ""
+	}
+	if net.ParseIP(host) != nil {
+		return "stun:" + net.JoinHostPort(host, strconv.Itoa(defaultSTUNPort))
+	}
+	lower := strings.ToLower(host)
+	if strings.HasPrefix(lower, "signal.") && len(host) > len("signal.") {
+		host = "stun." + host[len("signal."):]
+	} else if !strings.HasPrefix(lower, "stun.") {
+		host = "stun." + host
+	}
+	return "stun:" + net.JoinHostPort(host, strconv.Itoa(defaultSTUNPort))
+}
+
+// WaitOrCached returns a fresh cached result if present, or triggers WarmUp in the
+// background and waits up to maxWait before falling back to a recent stale result or unknown.
+func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait time.Duration) Result {
+	if p == nil {
+		return Result{Type: TypeUnknown}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
+	var staleFallback Result
+	var hasStale bool
+
+	p.mu.Lock()
+	if p.hasCache && !cacheExpired(p.cached, now) {
+		res := p.cached
+		p.mu.Unlock()
+		return res
+	}
+	if p.hasCache && p.cached.Type != "" && p.cached.Type != TypeUnknown && !p.cached.ProbedAt.IsZero() && now.Sub(p.cached.ProbedAt) < staleCacheTTL {
+		staleFallback = p.cached
+		hasStale = true
+	}
+	p.mu.Unlock()
+
+	if maxWait <= 0 {
+		maxWait = 400 * time.Millisecond
+	}
+	resCh := make(chan Result, 1)
+	go func() {
+		resCh <- p.WarmUp(context.Background(), iceURLs)
+	}()
+
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case res := <-resCh:
+		if res.Type != "" && res.Type != TypeUnknown {
+			return res
+		}
+		if hasStale {
+			return staleFallback
+		}
+		return Result{Type: TypeUnknown}
+	case <-timer.C:
+		if hasStale {
+			return staleFallback
+		}
+		return Result{Type: TypeUnknown}
+	case <-ctx.Done():
+		if hasStale {
+			return staleFallback
+		}
+		return Result{Type: TypeUnknown}
+	}
 }
 
 // WarmUp runs or returns a cached dual-port STUN probe bounded to 1.5s.

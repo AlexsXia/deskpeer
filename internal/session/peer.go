@@ -23,18 +23,21 @@ import (
 )
 
 type Options struct {
-	ForceRelay      bool
-	P2POnly         bool
-	Logger          *slog.Logger
-	Net             transport.Net
-	NATMapper       *natmap.Mapper
-	DisableNATPunch bool
-	DisableNATMap   bool
-	PunchConfig     *PunchConfig
-	LocalNATType    string
-	PeerNATType     string
-	PeerNATPortStep int
+	ForceRelay            bool
+	P2POnly               bool
+	Logger                *slog.Logger
+	Net                   transport.Net
+	NATMapper             *natmap.Mapper
+	DisableNATPunch       bool
+	DisableNATMap         bool
+	PunchConfig           *PunchConfig
+	ICEMaxBindingRequests uint16
+	LocalNATType          string
+	PeerNATType           string
+	PeerNATPortStep       int
 }
+
+const defaultICEMaxBindingRequests uint16 = 60
 
 type Peer struct {
 	pc        *webrtc.PeerConnection
@@ -61,6 +64,11 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
+	maxBindingReqs := defaultICEMaxBindingRequests
+	if options.ICEMaxBindingRequests > 0 {
+		maxBindingReqs = options.ICEMaxBindingRequests
+	}
+	settingEngine.SetICEMaxBindingRequests(maxBindingReqs)
 	settingEngine.SetIPFilter(allowICEIP)
 
 	var pn *punchNet
@@ -145,6 +153,18 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		relayOnly: options.ForceRelay,
 		punchNet:  pn,
 		puncher:   puncher,
+	}
+	if puncher != nil {
+		puncher.SetOnDiscover(func(ip net.IP, port int) {
+			init, ok := buildDiscoveredSRFLXCandidate(ip, port)
+			if !ok {
+				return
+			}
+			if options.Logger != nil {
+				options.Logger.Info("hard-nat punch discovered remote endpoint", "remote_ip", ip.String(), "remote_port", port)
+			}
+			_ = p.pc.AddICECandidate(init)
+		})
 	}
 	p.installPeerHooks()
 	return p, nil
@@ -432,6 +452,10 @@ func (p *Peer) SetRemoteOffer(offer webrtc.SessionDescription) error {
 	if err := p.pc.SetRemoteDescription(offer); err != nil {
 		return fmt.Errorf("set remote offer: %w", err)
 	}
+	if p.puncher != nil {
+		ufrag, pwd := extractICECredentialsFromSDP(offer.SDP)
+		p.puncher.SetRemoteICECredentials(ufrag, pwd)
+	}
 	return nil
 }
 
@@ -449,6 +473,10 @@ func (p *Peer) CreateAnswer(ctx context.Context) (webrtc.SessionDescription, err
 	local := p.pc.LocalDescription()
 	if local == nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
+	}
+	if p.puncher != nil {
+		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
+		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}
 	return *local, nil
 }
@@ -468,6 +496,10 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 	if local == nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
 	}
+	if p.puncher != nil {
+		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
+		p.puncher.SetLocalICECredentials(ufrag, pwd)
+	}
 	return *local, nil
 }
 
@@ -480,6 +512,10 @@ func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription)
 func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
 	if err := p.pc.SetRemoteDescription(answer); err != nil {
 		return fmt.Errorf("set remote answer: %w", err)
+	}
+	if p.puncher != nil {
+		ufrag, pwd := extractICECredentialsFromSDP(answer.SDP)
+		p.puncher.SetRemoteICECredentials(ufrag, pwd)
 	}
 	return nil
 }

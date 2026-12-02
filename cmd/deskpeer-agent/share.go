@@ -95,6 +95,7 @@ func runShareOnly(baseURL string) error {
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
+	a.warmUpNATProbeAsync()
 	go a.runGuestCodeLoop(guestCtx, registration.DeviceID, func(ctx context.Context) (client.GuestCode, error) {
 		staleToken := c.AccessToken()
 		code, err := c.CreateShareCode(ctx)

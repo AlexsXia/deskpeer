@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"log"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -109,6 +110,15 @@ type controllerSession struct {
 	pendingRemoteICE       []webrtc.ICECandidateInit
 	pendingLocalICE        []webrtc.ICECandidateInit
 	localICEReady          bool
+	localNATType           string
+	localNATStep           int
+	peerNATType            string
+	peerNATStep            int
+	localHostCands         int
+	localSrflxCands        int
+	remoteHostCands        int
+	remoteSrflxCands       int
+	lastICEState           string
 	mediaConnected         atomic.Bool
 	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
@@ -360,8 +370,12 @@ func (a *app) startSession() {
 			return
 		}
 
-		localNAT := natprobe.Default().Cached()
-		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, LocalNATType: localNAT.Type})
+		localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
+		if !forceRelay {
+			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 450*time.Millisecond)
+		}
+		log.Printf("session %s local NAT probe: type=%s step=%d", sessionID, localNAT.Type, localNAT.PortStep)
+		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
 		if err != nil {
 			_ = ws.Close()
 			failIfCurrent(err)
@@ -390,6 +404,7 @@ func (a *app) startSession() {
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
+			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
 			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
@@ -448,6 +463,9 @@ func (a *app) startSession() {
 			}
 		})
 		peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+			cs.mu.Lock()
+			cs.lastICEState = state.String()
+			cs.mu.Unlock()
 			log.Printf("session %s ICE state: %s", cs.id, state)
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
@@ -2172,6 +2190,23 @@ func (cs *controllerSession) stopNegotiationTimeout() {
 	}
 }
 
+func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
+	base := negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay)
+	if !hasAnswer || !p2pOnly {
+		return base
+	}
+	if localNAT == "" && peerNAT == "" && localSrflx == 0 && remoteSrflx == 0 {
+		return base
+	}
+	if localNAT == "" {
+		localNAT = natprobe.TypeUnknown
+	}
+	if peerNAT == "" {
+		peerNAT = natprobe.TypeUnknown
+	}
+	return fmt.Sprintf("%s [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", base, localNAT, peerNAT, localSrflx, remoteSrflx)
+}
+
 func (cs *controllerSession) handleNegotiationTimeout() {
 	cs.mu.Lock()
 	if cs.closed.Load() || cs.mediaConnected.Load() {
@@ -2179,10 +2214,20 @@ func (cs *controllerSession) handleNegotiationTimeout() {
 		return
 	}
 	hasAnswer := cs.remoteDescriptionReady
+	localNAT := cs.localNATType
+	localStep := cs.localNATStep
+	peerNAT := cs.peerNATType
+	peerStep := cs.peerNATStep
+	localHosts := cs.localHostCands
+	localSrflx := cs.localSrflxCands
+	remoteHosts := cs.remoteHostCands
+	remoteSrflx := cs.remoteSrflxCands
+	iceState := cs.lastICEState
 	cs.mu.Unlock()
 
-	reason := negotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay)
-	log.Printf("session %s negotiation timed out (has_answer=%t): %s", cs.id, hasAnswer, reason)
+	reason := formatNegotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay, localNAT, peerNAT, localSrflx, remoteSrflx)
+	log.Printf("session %s negotiation timed out (has_answer=%t ice_state=%s local_nat=%s/%d peer_nat=%s/%d local_cands=host:%d,srflx:%d remote_cands=host:%d,srflx:%d): %s",
+		cs.id, hasAnswer, iceState, localNAT, localStep, peerNAT, peerStep, localHosts, localSrflx, remoteHosts, remoteSrflx, reason)
 	cs.failActiveSession(reason, "Session failed")
 }
 
@@ -2294,6 +2339,12 @@ func (cs *controllerSession) receiveLoop() {
 				init.SDPMLineIndex = &index
 			}
 			cs.mu.Lock()
+			switch typ {
+			case "host":
+				cs.remoteHostCands++
+			case "srflx":
+				cs.remoteSrflxCands++
+			}
 			if !cs.remoteDescriptionReady {
 				cs.pendingRemoteICE = append(cs.pendingRemoteICE, init)
 				cs.mu.Unlock()
@@ -2306,6 +2357,10 @@ func (cs *controllerSession) receiveLoop() {
 			_ = env.DecodePayload(&payload)
 			if payload.NATType != "" || payload.NATPortStep != 0 {
 				log.Printf("session %s peer NAT hint: type=%s step=%d", cs.id, payload.NATType, payload.NATPortStep)
+				cs.mu.Lock()
+				cs.peerNATType = payload.NATType
+				cs.peerNATStep = payload.NATPortStep
+				cs.mu.Unlock()
 				cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
 			}
 			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
@@ -2801,12 +2856,25 @@ func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate)
 	if candidate == nil {
 		return
 	}
+	cs.mu.Lock()
+	switch candidate.Typ {
+	case webrtc.ICECandidateTypeHost:
+		cs.localHostCands++
+	case webrtc.ICECandidateTypeSrflx:
+		cs.localSrflxCands++
+	}
+	cs.mu.Unlock()
 	log.Printf("session %s local ICE candidate: type=%s protocol=%s addr=%s:%d", cs.id, candidate.Typ, candidate.Protocol, candidate.Address, candidate.Port)
 	cs.enqueueLocalICE(candidate.ToJSON())
 }
 
 func (cs *controllerSession) onExtraICECandidate(init webrtc.ICECandidateInit) {
 	typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
+	if typ == "srflx" {
+		cs.mu.Lock()
+		cs.localSrflxCands++
+		cs.mu.Unlock()
+	}
 	log.Printf("session %s extra ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
 	cs.enqueueLocalICE(init)
 }

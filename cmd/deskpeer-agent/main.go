@@ -438,17 +438,7 @@ func run() error {
 		return err
 	}
 	logger.Info("device ready", "device_id", deviceID, "name", deviceName())
-	if !a.forceRelay {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if creds, err := a.iceCredentials(ctx); err == nil {
-				creds = client.RepairFakeTurnDNS(creds)
-				res := natprobe.Default().WarmUp(ctx, creds.URLs)
-				logger.Info("nat probe ready", "type", res.Type, "step", res.PortStep)
-			}
-		}()
-	}
+	a.warmUpNATProbeAsync()
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
@@ -661,12 +651,33 @@ func (a *agent) ensureDevice(ctx context.Context) (string, error) {
 	return device.ID, nil
 }
 
+func (a *agent) warmUpNATProbeAsync() {
+	if a == nil || a.forceRelay || a.client == nil {
+		return
+	}
+	if natprobe.Default().Cached().Type != natprobe.TypeUnknown {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if creds, err := a.iceCredentials(ctx); err == nil {
+			creds = client.RepairFakeTurnDNS(creds)
+			res := natprobe.Default().WarmUp(ctx, creds.URLs)
+			if a.log != nil {
+				a.log.Info("nat probe ready", "type", res.Type, "step", res.PortStep)
+			}
+		}
+	}()
+}
+
 func (a *agent) handleRequest(env protocol.Envelope) error {
 	var payload protocol.SessionRequestPayload
 	if err := env.DecodePayload(&payload); err != nil {
 		a.sendReject(env, "invalid session request")
 		return err
 	}
+	a.warmUpNATProbeAsync()
 	transport := protocol.NormalizeSessionTransport(payload.Transport)
 	a.setSessionTransport(env.SessionID, transport)
 	a.setSessionPeerNAT(env.SessionID, payload.NATType, payload.NATPortStep)
@@ -1016,7 +1027,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(nil, fmt.Errorf("get ICE credentials: %w", err))
 	}
-	localNAT := natprobe.Default().Cached()
+	localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
+	if !forceRelay {
+		localNAT = natprobe.Default().WaitOrCached(iceCtx, creds.URLs, 300*time.Millisecond)
+	}
 	peerNATType, peerNATStep := a.takeSessionPeerNAT(env.SessionID)
 	a.log.Info("session nat hints", "session_id", env.SessionID, "local_nat", localNAT.Type, "local_step", localNAT.PortStep, "peer_nat", peerNATType, "peer_step", peerNATStep)
 	peer, err := session.NewWithOptions(creds, session.Options{

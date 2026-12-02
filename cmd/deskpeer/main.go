@@ -23,6 +23,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/natmap"
+	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -130,6 +131,7 @@ type app struct {
 	hoveredDeviceID        string
 	fleetGroupFilter       string
 	fleetStatusFilter      int // 0=all, 1=online, 2=favorite
+	fleetListView          bool
 	fleetInspectorGroup    string
 	fleetInspectorMAC      string
 	fleetInspectorPolicy   string
@@ -256,8 +258,8 @@ func main() {
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 14},
 			Vibrancy:             mygo.VibrancyNone,
 			BackgroundColor:      "light-dark(#F6F2F9, #141117)",
-			Width:                1240,
-			Height:               780,
+			Width:                1280,
+			Height:               800,
 			MinWidth:             980,
 			MinHeight:            640,
 			Content:              ui.View(app.view),
@@ -271,6 +273,9 @@ func main() {
 		app.startUpdateChecks()
 		app.startHealthMonitor()
 		go natmap.Default().WarmUp(context.Background())
+		if stunURL := natprobe.DefaultSTUNURLFromServer(app.apiClient().BaseURL()); stunURL != "" {
+			go natprobe.Default().WarmUp(context.Background(), []string{stunURL})
+		}
 		go app.watchGuestShare()
 		go app.watchHostSession()
 		go app.watchHostApproval()

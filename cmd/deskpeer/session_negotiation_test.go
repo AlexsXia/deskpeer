@@ -89,3 +89,20 @@ func TestHandleSignalAnswerReturnsErrorOnInvalidSDP(t *testing.T) {
 		t.Fatal("expected handleSignalAnswer to return an error on invalid SDP")
 	}
 }
+
+func TestFormatNegotiationTimeoutReasonDiagnostics(t *testing.T) {
+	originalLocale := appLocale
+	appLocale = func() string { return "en" }
+	t.Cleanup(func() { appLocale = originalLocale })
+
+	base := negotiationTimeoutReason(true, true, false)
+	if got := formatNegotiationTimeoutReason(true, true, false, "", "", 0, 0); got != base {
+		t.Fatalf("empty diagnostics = %q, want %q", got, base)
+	}
+
+	withDiag := formatNegotiationTimeoutReason(true, true, false, "cone", "symmetric-random", 1, 1)
+	want := base + " [NAT: local=cone, remote=symmetric-random; srflx: local=1, remote=1]"
+	if withDiag != want {
+		t.Fatalf("with diagnostics = %q, want %q", withDiag, want)
+	}
+}
