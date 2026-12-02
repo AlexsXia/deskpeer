@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.37
+
+- Fix AV1 (`libsvtav1`) RTP encoding on macOS and Windows by setting explicit constant frame-rate capture arguments (`-fps_mode cfr -r <fps>`, avoiding SVT-AV1 4.x `> 240 fps` VFR timebase rejection) and low-delay CBR preset tuning (`-preset 9`, `-svtav1-params rc=2:pred-struct=1`), while keeping `libvpx`/`libvpx-vp9` on `-fps_mode vfr`.
+- Sync host codec fallbacks (`fallbackVideoFrom`) with Android `SessionEngine` (`quality.codec`, active codec badge in `QualitySheet`, stale status race guard, and sticky fallback warning banner).
+- Redesign Android remote touch, scroll, and zoom ergonomics (`TouchGestureMath`, `RemoteGestureLayer`, `SessionScreen`, `GestureGuideSheet`): disambiguate parallel two-finger natural scrolling (targeting finger centroid in Touch mode and working while zoomed in) from focal pinch-to-zoom, pan zoomed viewports with 1-finger drag (double-tap-and-hold to remote drag), add 3-finger HUD/keyboard swipes and bottom-right `- / 1.0x / +` zoom controls.
+- Classify FFmpeg configuration errors cleanly without misreporting macOS screen permission errors, and add safe process-verified stale `deskpeer-agent` lock takeover on upgrade or reload (`DESKPEER_REPLACE_LOCK_MODE=stale|force`).
+
 ## 0.0.36
 
 - Fix macOS and Windows RTP screen capture failing on FFmpeg 9.0+ by removing the muxer-only `-thread_queue_size` flag from the input arguments (`cmd/deskpeer-agent/video_rtp_darwin.go`, `cmd/deskpeer-agent/video_rtp_windows.go`) and adding regression checks.
