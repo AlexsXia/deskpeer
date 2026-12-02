@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"os"
 	"time"
 )
 
@@ -25,6 +27,18 @@ type sessionRunner struct {
 	log          *slog.Logger
 	pollInterval time.Duration
 	restartDelay time.Duration
+	configPath   string
+}
+
+func fileFingerprint(path string) string {
+	if path == "" {
+		return ""
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
 func (r *sessionRunner) Run(ctx context.Context) {
@@ -43,6 +57,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	var child childProcess
 	var sessionID uint32
 	var retryAt time.Time
+	lastConfigFP := ""
 	stopChild := func() {
 		if child == nil {
 			return
@@ -58,6 +73,15 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			var fp string
+			if r.configPath != "" {
+				fp = fileFingerprint(r.configPath)
+				if child != nil && lastConfigFP != "" && fp != "" && fp != lastConfigFP {
+					logger.Info("service config changed; restarting agent")
+					stopChild()
+					retryAt = time.Time{}
+				}
+			}
 			if child != nil {
 				select {
 				case <-child.Done():
@@ -97,6 +121,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			}
 			child = next
 			sessionID = sid
+			lastConfigFP = fp
 			logger.Info("agent launched", "session", sid)
 		}
 	}

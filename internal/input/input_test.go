@@ -1,6 +1,7 @@
 package input
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -57,6 +58,9 @@ func TestChunkUTF16PreservesSurrogatePairs(t *testing.T) {
 func TestPointInRectAndVirtualPointHelpers(t *testing.T) {
 	if ErrPrivilegeBlocked == nil {
 		t.Fatal("ErrPrivilegeBlocked must be non-nil")
+	}
+	if !errors.Is(ErrSecureDesktopBlocked, ErrPrivilegeBlocked) {
+		t.Fatal("ErrSecureDesktopBlocked must wrap ErrPrivilegeBlocked")
 	}
 	if x, y := virtualPoint(0.5, 0.5, -1920, 0, 3840, 1080); x != 0 || y != 540 {
 		t.Fatalf("virtualPoint center = (%d, %d), want (0, 540)", x, y)

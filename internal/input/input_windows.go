@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,11 @@ import (
 
 const winMouseEventHWheel uint32 = 0x01000
 
+type inputTask struct {
+	fn   func() error
+	done chan error
+}
+
 type windowsInjector struct {
 	mu          sync.Mutex
 	heldButtons map[string]bool
@@ -27,6 +33,9 @@ type windowsInjector struct {
 	heldKeys    map[string]bool
 	lastX       float64
 	lastY       float64
+
+	workerOnce sync.Once
+	tasks      chan inputTask
 }
 
 func newPlatformInjector() Injector {
@@ -39,17 +48,52 @@ func newPlatformInjector() Injector {
 	}
 }
 
+func (w *windowsInjector) startWorker() {
+	w.tasks = make(chan inputTask, 64)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		var attachedDesk uintptr
+		var attachedName string
+		defer func() {
+			if attachedDesk != 0 {
+				_, _, _ = procCloseDesktop.Call(attachedDesk)
+			}
+		}()
+		for task := range w.tasks {
+			if err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
+				task.done <- err
+				continue
+			}
+			task.done <- task.fn()
+		}
+	}()
+}
+
+func (w *windowsInjector) runOnInputDesktop(fn func() error) error {
+	w.workerOnce.Do(w.startWorker)
+	done := make(chan error, 1)
+	w.tasks <- inputTask{fn: fn, done: done}
+	return <-done
+}
+
 func (w *windowsInjector) Inject(event Event) error {
 	if err := Validate(event); err != nil {
 		return err
 	}
 	switch event.Type {
 	case "mouse":
-		return w.injectMouseTracked(event)
+		return w.runOnInputDesktop(func() error {
+			return w.injectMouseTracked(event)
+		})
 	case "key":
-		return w.injectKeyTracked(event)
+		return w.runOnInputDesktop(func() error {
+			return w.injectKeyTracked(event)
+		})
 	case "text":
-		return injectText(event.Text)
+		return w.runOnInputDesktop(func() error {
+			return injectText(event.Text)
+		})
 	default:
 		return ErrUnsupported
 	}
@@ -96,39 +140,53 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 			delete(w.heldKeys, k)
 		}
 	}
+	sasCombo := down && w.isCtrlAltDeleteHeldLocked()
 	w.mu.Unlock()
+	if sasCombo && trySendSAS() {
+		return nil
+	}
 	return injectKey(event)
 }
 
-func (w *windowsInjector) Reset() {
-	w.mu.Lock()
-	buttons := make([]string, 0, len(w.heldButtons))
-	for b := range w.heldButtons {
-		buttons = append(buttons, b)
-	}
-	clear(w.heldButtons)
-	codes := make([]uint32, 0, len(w.heldCodes))
-	for c := range w.heldCodes {
-		codes = append(codes, c)
-	}
-	clear(w.heldCodes)
-	keys := make([]string, 0, len(w.heldKeys))
-	for k := range w.heldKeys {
-		keys = append(keys, k)
-	}
-	clear(w.heldKeys)
-	x, y := w.lastX, w.lastY
-	w.mu.Unlock()
+func (w *windowsInjector) isCtrlAltDeleteHeldLocked() bool {
+	ctrl := w.heldKeys["control"] || w.heldKeys["ctrl"] || w.heldCodes[0xE0] || w.heldCodes[0xE4]
+	alt := w.heldKeys["alt"] || w.heldCodes[0xE2] || w.heldCodes[0xE6]
+	del := w.heldKeys["delete"] || w.heldCodes[0x4C] || w.heldCodes[0x63]
+	return ctrl && alt && del
+}
 
-	for _, b := range buttons {
-		_ = injectMouse(Event{Type: "mouse", Action: "up", Button: b, X: x, Y: y})
-	}
-	for _, c := range codes {
-		_ = injectKey(Event{Type: "key", Action: "up", Code: c})
-	}
-	for _, k := range keys {
-		_ = injectKey(Event{Type: "key", Action: "up", Key: k})
-	}
+func (w *windowsInjector) Reset() {
+	_ = w.runOnInputDesktop(func() error {
+		w.mu.Lock()
+		buttons := make([]string, 0, len(w.heldButtons))
+		for b := range w.heldButtons {
+			buttons = append(buttons, b)
+		}
+		clear(w.heldButtons)
+		codes := make([]uint32, 0, len(w.heldCodes))
+		for c := range w.heldCodes {
+			codes = append(codes, c)
+		}
+		clear(w.heldCodes)
+		keys := make([]string, 0, len(w.heldKeys))
+		for k := range w.heldKeys {
+			keys = append(keys, k)
+		}
+		clear(w.heldKeys)
+		x, y := w.lastX, w.lastY
+		w.mu.Unlock()
+
+		for _, b := range buttons {
+			_ = injectMouse(Event{Type: "mouse", Action: "up", Button: b, X: x, Y: y})
+		}
+		for _, c := range codes {
+			_ = injectKey(Event{Type: "key", Action: "up", Code: c})
+		}
+		for _, k := range keys {
+			_ = injectKey(Event{Type: "key", Action: "up", Key: k})
+		}
+		return nil
+	})
 }
 
 func injectMouse(event Event) error {
@@ -280,12 +338,18 @@ type winPoint struct {
 
 var (
 	user32Input                  = syscall.NewLazyDLL("user32.dll")
+	sasDLL                       = syscall.NewLazyDLL("sas.dll")
 	procSendInput                = user32Input.NewProc("SendInput")
 	procGetForegroundWindow      = user32Input.NewProc("GetForegroundWindow")
 	procGetWindowThreadProcessId = user32Input.NewProc("GetWindowThreadProcessId")
 	procGetWindowRect            = user32Input.NewProc("GetWindowRect")
 	procGetCursorPos             = user32Input.NewProc("GetCursorPos")
 	procGetSystemMetrics         = user32Input.NewProc("GetSystemMetrics")
+	procOpenInputDesktop         = user32Input.NewProc("OpenInputDesktop")
+	procSetThreadDesktop         = user32Input.NewProc("SetThreadDesktop")
+	procCloseDesktop             = user32Input.NewProc("CloseDesktop")
+	procGetUserObjectInfoW       = user32Input.NewProc("GetUserObjectInformationW")
+	procSendSAS                  = sasDLL.NewProc("SendSAS")
 
 	selfElevatedOnce sync.Once
 	selfElevated     bool
@@ -294,6 +358,69 @@ var (
 	uipiCacheMu sync.Mutex
 	uipiByPID   = make(map[uint32]pidElevationEntry)
 )
+
+const uoiDesktopName uintptr = 2
+
+func desktopName(hDesk uintptr) string {
+	var buf [128]uint16
+	var needed uint32
+	ok, _, _ := procGetUserObjectInfoW.Call(
+		hDesk,
+		uoiDesktopName,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if ok == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:])
+}
+
+func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) error {
+	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+	if hDesk == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && uint32(errno) == winErrorAccessDenied {
+			if !currentProcessElevated() {
+				return ErrSecureDesktopBlocked
+			}
+			return ErrPrivilegeBlocked
+		}
+		return nil
+	}
+	name := desktopName(hDesk)
+	if *attachedDesk != 0 && name != "" && strings.EqualFold(name, *attachedName) {
+		_, _, _ = procCloseDesktop.Call(hDesk)
+		return nil
+	}
+	if ok, _, setErr := procSetThreadDesktop.Call(hDesk); ok == 0 {
+		_, _, _ = procCloseDesktop.Call(hDesk)
+		if errno, ok := setErr.(syscall.Errno); ok && uint32(errno) == winErrorAccessDenied {
+			return ErrSecureDesktopBlocked
+		}
+		return nil
+	}
+	if *attachedDesk != 0 {
+		_, _, _ = procCloseDesktop.Call(*attachedDesk)
+	}
+	*attachedDesk = hDesk
+	*attachedName = name
+	return nil
+}
+
+func trySendSAS() bool {
+	if !currentProcessElevated() {
+		return false
+	}
+	if err := sasDLL.Load(); err != nil {
+		return false
+	}
+	if err := procSendSAS.Find(); err != nil {
+		return false
+	}
+	_, _, _ = procSendSAS.Call(0)
+	return true
+}
 
 type pidElevationEntry struct {
 	elevated  bool

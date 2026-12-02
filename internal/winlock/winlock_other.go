@@ -1,0 +1,57 @@
+//go:build !windows
+
+package winlock
+
+func Supported() bool { return false }
+
+func SaveCredential(path, secret string) error {
+	return ErrUnsupported
+}
+
+func LoadCredential(path string) (string, error) {
+	return "", ErrUnsupported
+}
+
+func DeleteCredential(path string) error {
+	return ErrUnsupported
+}
+
+func HasCredential(path string) bool {
+	return false
+}
+
+func ActiveInputDesktopName() (string, error) {
+	return "", ErrUnsupported
+}
+
+func IsRunningAsSystem() bool {
+	return false
+}
+
+func CurrentUserSIDString() string {
+	return ""
+}
+
+func IsSessionLocked() bool {
+	return false
+}
+
+func UnlockLockScreen(secret string) error {
+	return ErrUnsupported
+}
+
+func QueryServiceStatus() ServiceStatus {
+	return ServiceNotInstalled
+}
+
+func IsServiceRunning() bool {
+	return false
+}
+
+func InstallServiceElevated(serviceExe, agentExe, configPath, ownerSID string) error {
+	return ErrUnsupported
+}
+
+func UninstallServiceElevated(serviceExe string) error {
+	return ErrUnsupported
+}

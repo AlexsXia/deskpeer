@@ -12,18 +12,18 @@ func TestPolicyDefaultsRoundTripAndEnvOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadPolicy missing file: %v", err)
 	}
-	if policy.PrivacyCurtain {
-		t.Fatal("expected PrivacyCurtain false by default")
+	if policy.PrivacyCurtain || policy.AutoUnlock {
+		t.Fatal("expected PrivacyCurtain and AutoUnlock false by default")
 	}
 
-	if err := SavePolicy(path, Policy{PrivacyCurtain: true}); err != nil {
+	if err := SavePolicy(path, Policy{PrivacyCurtain: true, AutoUnlock: true}); err != nil {
 		t.Fatalf("SavePolicy(true): %v", err)
 	}
 	loaded, err := LoadPolicy(path)
 	if err != nil {
 		t.Fatalf("LoadPolicy(true): %v", err)
 	}
-	if !loaded.PrivacyCurtain || loaded.Version != Version || loaded.UpdatedAt <= 0 {
+	if !loaded.PrivacyCurtain || !loaded.AutoUnlock || loaded.Version != Version || loaded.UpdatedAt <= 0 {
 		t.Fatalf("loaded = %#v", loaded)
 	}
 

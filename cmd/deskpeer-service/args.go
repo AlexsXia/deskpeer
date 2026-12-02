@@ -12,6 +12,7 @@ import (
 type serviceConfig struct {
 	AgentPath  string
 	ConfigPath string
+	OwnerSID   string
 }
 
 func parseServiceArgs(args []string) (serviceConfig, error) {
@@ -35,12 +36,21 @@ func parseServiceArgs(args []string) (serviceConfig, error) {
 			i++
 		case strings.HasPrefix(arg, "--config="):
 			cfg.ConfigPath = strings.TrimPrefix(arg, "--config=")
+		case arg == "--owner-sid":
+			if i+1 >= len(args) {
+				return serviceConfig{}, errors.New("--owner-sid requires a SID")
+			}
+			cfg.OwnerSID = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--owner-sid="):
+			cfg.OwnerSID = strings.TrimPrefix(arg, "--owner-sid=")
 		default:
 			return serviceConfig{}, fmt.Errorf("unknown argument %q", arg)
 		}
 	}
 	cfg.AgentPath = strings.TrimSpace(cfg.AgentPath)
 	cfg.ConfigPath = strings.TrimSpace(cfg.ConfigPath)
+	cfg.OwnerSID = strings.TrimSpace(cfg.OwnerSID)
 	if cfg.AgentPath == "" || cfg.ConfigPath == "" {
 		return serviceConfig{}, errors.New("--agent and --config are required")
 	}

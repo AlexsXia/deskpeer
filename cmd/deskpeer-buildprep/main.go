@@ -82,6 +82,11 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 		if err := buildAgent(target.goos, target.goarch); err != nil {
 			return err
 		}
+		if target.goos == "windows" {
+			if err := buildWindowsService(target.goarch); err != nil {
+				return err
+			}
+		}
 		if target.goos == "darwin" && strings.TrimSpace(macOSFFmpegRoot) != "" {
 			if err := installDarwinFFmpeg(target.goarch, macOSFFmpegRoot); err != nil {
 				return err
@@ -214,6 +219,22 @@ func buildAgent(goos, goarch string) error {
 		return fmt.Errorf("build DeskPeer Agent for %s/%s: %w", goos, goarch, err)
 	}
 	fmt.Println("DeskPeer Agent ready:", output)
+	return nil
+}
+
+func buildWindowsService(goarch string) error {
+	output := filepath.Join("resources", "windows-"+goarch, "deskpeer-service.exe")
+	if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+		return fmt.Errorf("create service resource directory: %w", err)
+	}
+	command := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w", "-o", output, "./cmd/deskpeer-service")
+	command.Env = append(os.Environ(), "GOOS=windows", "GOARCH="+goarch, "CGO_ENABLED=0")
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("build DeskPeer Service for windows/%s: %w", goarch, err)
+	}
+	fmt.Println("DeskPeer Service ready:", output)
 	return nil
 }
 

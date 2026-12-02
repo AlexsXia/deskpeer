@@ -7,6 +7,10 @@ func tokenProtected() bool {
 }
 
 func protectToken(token []byte) ([]byte, error) {
+	return protectTokenWithScope(token, false)
+}
+
+func protectTokenWithScope(token []byte, _ bool) ([]byte, error) {
 	return append([]byte(nil), token...), nil
 }
 

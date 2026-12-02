@@ -10,16 +10,17 @@ import (
 )
 
 type Config struct {
-	URL             string `json:"url,omitempty"`
-	Email           string `json:"email,omitempty"`
-	CredentialsFile string `json:"credentials_file,omitempty"`
-	DeviceName      string `json:"device_name,omitempty"`
-	DownloadDir     string `json:"download_dir,omitempty"`
-	UnattendedPath  string `json:"unattended_path,omitempty"`
-	IdentityPath    string `json:"identity_path,omitempty"`
-	ForceTurn       bool   `json:"force_turn,omitempty"`
-	TurnIP          string `json:"turn_ip,omitempty"`
-	LogFile         string `json:"log_file,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	Email           string            `json:"email,omitempty"`
+	CredentialsFile string            `json:"credentials_file,omitempty"`
+	DeviceName      string            `json:"device_name,omitempty"`
+	DownloadDir     string            `json:"download_dir,omitempty"`
+	UnattendedPath  string            `json:"unattended_path,omitempty"`
+	IdentityPath    string            `json:"identity_path,omitempty"`
+	ForceTurn       bool              `json:"force_turn,omitempty"`
+	TurnIP          string            `json:"turn_ip,omitempty"`
+	LogFile         string            `json:"log_file,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
 }
 
 func Apply(path string) error {
@@ -40,6 +41,13 @@ func Apply(path string) error {
 		return fmt.Errorf("decode agent config: %w", err)
 	}
 	base := filepath.Dir(absolute)
+	for name, value := range cfg.Env {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		setEnv(name, value)
+	}
 	setEnv("DESKPEER_URL", cfg.URL)
 	setEnv("DESKPEER_EMAIL", cfg.Email)
 	setEnvPath("DESKPEER_CREDENTIALS_FILE", cfg.CredentialsFile, base)

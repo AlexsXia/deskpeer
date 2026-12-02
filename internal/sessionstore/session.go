@@ -49,19 +49,39 @@ func Save(path, token string) error {
 }
 
 func SaveSession(path string, session Session) error {
+	return saveSessionWithScope(path, session, false)
+}
+
+func SaveSessionMachine(path string, session Session) error {
+	return saveSessionWithScope(path, session, true)
+}
+
+func saveSessionWithScope(path string, session Session, machineScope bool) error {
 	if path == "" {
 		return errors.New("session path is required")
 	}
 	if session.RefreshToken == "" {
 		return errors.New("session token is required")
 	}
-	protected, err := protectToken([]byte(session.RefreshToken))
+	var protected []byte
+	var err error
+	if machineScope {
+		protected, err = protectTokenWithScope([]byte(session.RefreshToken), true)
+	} else {
+		protected, err = protectToken([]byte(session.RefreshToken))
+	}
 	if err != nil {
 		return fmt.Errorf("protect session token: %w", err)
 	}
 	access := ""
 	if session.AccessToken != "" {
-		protectedAccess, protectErr := protectToken([]byte(session.AccessToken))
+		var protectedAccess []byte
+		var protectErr error
+		if machineScope {
+			protectedAccess, protectErr = protectTokenWithScope([]byte(session.AccessToken), true)
+		} else {
+			protectedAccess, protectErr = protectToken([]byte(session.AccessToken))
+		}
 		if protectErr != nil {
 			return fmt.Errorf("protect access token: %w", protectErr)
 		}

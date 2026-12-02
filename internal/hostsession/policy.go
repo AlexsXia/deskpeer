@@ -15,6 +15,7 @@ import (
 type Policy struct {
 	Version        int   `json:"version"`
 	PrivacyCurtain bool  `json:"privacy_curtain"`
+	AutoUnlock     bool  `json:"auto_unlock,omitempty"`
 	UpdatedAt      int64 `json:"updated_at,omitempty"`
 }
 

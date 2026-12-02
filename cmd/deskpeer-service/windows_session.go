@@ -26,34 +26,19 @@ type windowsLauncher struct {
 }
 
 func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
-	var userToken windows.Token
-	if err := windows.WTSQueryUserToken(sessionID, &userToken); err != nil {
-		return nil, fmt.Errorf("query user token for session %d: %w", sessionID, err)
+	var selfToken windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY, &selfToken); err != nil {
+		return nil, fmt.Errorf("open service token: %w", err)
 	}
-	defer userToken.Close()
-	sourceToken := userToken
-	var linked windows.Token
-	var returned uint32
-	if err := windows.GetTokenInformation(
-		userToken,
-		windows.TokenLinkedToken,
-		(*byte)(unsafe.Pointer(&linked)),
-		uint32(unsafe.Sizeof(linked)),
-		&returned,
-	); err == nil && linked != 0 {
-		defer linked.Close()
-		sourceToken = linked
-	}
+	defer selfToken.Close()
 	var primary windows.Token
-	if err := windows.DuplicateTokenEx(sourceToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); err != nil {
-		if sourceToken != userToken {
-			err = windows.DuplicateTokenEx(userToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("duplicate user token: %w", err)
-		}
+	if err := windows.DuplicateTokenEx(selfToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); err != nil {
+		return nil, fmt.Errorf("duplicate service token: %w", err)
 	}
 	defer primary.Close()
+	if err := windows.SetTokenInformation(primary, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sessionID)), uint32(unsafe.Sizeof(sessionID))); err != nil {
+		return nil, fmt.Errorf("set session id %d on token: %w", sessionID, err)
+	}
 	command, err := buildAgentCommand(l.config)
 	if err != nil {
 		return nil, err
@@ -72,7 +57,7 @@ func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
 	}
 	var environment *uint16
 	if err := windows.CreateEnvironmentBlock(&environment, primary, false); err != nil {
-		return nil, fmt.Errorf("create user environment block: %w", err)
+		return nil, fmt.Errorf("create service environment block: %w", err)
 	}
 	defer windows.DestroyEnvironmentBlock(environment)
 	startup := windows.StartupInfo{

@@ -1,0 +1,41 @@
+package winlock
+
+import (
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestValidateCredentialAllowsUnicodeAndSpaces(t *testing.T) {
+	for _, valid := range []string{"1234", "p@ss word ", "密码123!"} {
+		if err := ValidateCredential(valid); err != nil {
+			t.Fatalf("ValidateCredential(%q) unexpected error: %v", valid, err)
+		}
+	}
+	if err := ValidateCredential(""); err == nil {
+		t.Fatal("ValidateCredential(\"\") succeeded, want error")
+	}
+	if err := ValidateCredential(strings.Repeat("a", 257)); err == nil {
+		t.Fatal("ValidateCredential(>256) succeeded, want error")
+	}
+}
+
+func TestCredentialPathEnvOverrideAndStubBehavior(t *testing.T) {
+	custom := t.TempDir() + "/unlock.bin"
+	t.Setenv("DESKPEER_UNLOCK_CRED_PATH", custom)
+	got := CredentialPath()
+	if !strings.HasSuffix(strings.ReplaceAll(got, "\\", "/"), "/unlock.bin") {
+		t.Fatalf("CredentialPath() = %q", got)
+	}
+	if runtime.GOOS != "windows" {
+		if Supported() {
+			t.Fatal("Supported() must be false off Windows")
+		}
+		if err := SaveCredential(custom, "1234"); err != ErrUnsupported {
+			t.Fatalf("SaveCredential off Windows = %v, want ErrUnsupported", err)
+		}
+		if _, err := LoadCredential(custom); err != ErrUnsupported {
+			t.Fatalf("LoadCredential off Windows = %v, want ErrUnsupported", err)
+		}
+	}
+}

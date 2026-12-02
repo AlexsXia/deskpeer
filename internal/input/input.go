@@ -2,6 +2,7 @@ package input
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"unicode/utf8"
 )
@@ -55,8 +56,9 @@ type Injector interface {
 }
 
 var (
-	ErrUnsupported      = errors.New("input injection is unsupported on this platform")
-	ErrPrivilegeBlocked = errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+	ErrUnsupported          = errors.New("input injection is unsupported on this platform")
+	ErrPrivilegeBlocked     = errors.New("SendInput blocked by Windows UIPI (elevated window in foreground; run DeskPeer as administrator to control it)")
+	ErrSecureDesktopBlocked = fmt.Errorf("Windows lock screen or UAC secure desktop requires DeskPeer System Service: %w", ErrPrivilegeBlocked)
 )
 
 func clamp01(v float64) float64 {

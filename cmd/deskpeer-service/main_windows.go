@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 	"syngnat.top/deskpeer/internal/agentcfg"
@@ -77,14 +79,44 @@ func installService(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
+	enableSoftwareSASGeneration()
+	ensureSharedServiceDataDir(cfg.OwnerSID)
+
 	manager, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect service manager (run as administrator): %w", err)
 	}
 	defer manager.Disconnect()
+
+	if existing, openErr := manager.OpenService(serviceName); openErr == nil {
+		_, _ = existing.Control(svc.Stop)
+		stopDeadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(stopDeadline) {
+			status, qErr := existing.Query()
+			if qErr == nil && status.State == svc.Stopped {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		_ = existing.Delete()
+		_ = existing.Close()
+		deleteDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deleteDeadline) {
+			probe, pErr := manager.OpenService(serviceName)
+			if pErr != nil {
+				if errors.Is(pErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+					break
+				}
+				break
+			}
+			_ = probe.Close()
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+
 	service, err := manager.CreateService(serviceName, executable, mgr.Config{
 		DisplayName: "DeskPeer Agent Service",
-		Description: "Launches the DeskPeer Agent in the active user session.",
+		Description: "Launches the DeskPeer Agent in the active user session with lock screen and UAC support.",
 		StartType:   mgr.StartAutomatic,
 	}, "run", "--agent", cfg.AgentPath, "--config", cfg.ConfigPath)
 	if err != nil {
@@ -96,6 +128,27 @@ func installService(args []string) error {
 	}
 	fmt.Printf("DeskPeer service installed and started.\nAgent: %s\nConfig: %s\n", cfg.AgentPath, cfg.ConfigPath)
 	return nil
+}
+
+func enableSoftwareSASGeneration() {
+	key, _, err := registry.CreateKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer key.Close()
+	_ = key.SetDWordValue("SoftwareSASGeneration", 3)
+}
+
+func ensureSharedServiceDataDir(ownerSID string) {
+	programData := strings.TrimSpace(os.Getenv("ProgramData"))
+	if programData == "" {
+		return
+	}
+	dir := filepath.Join(programData, "DeskPeer")
+	if err := os.MkdirAll(dir, 0o700); err != nil || isReparsePoint(dir) {
+		return
+	}
+	_ = applyServiceDACLWithOwner(dir, ownerSID)
 }
 
 func uninstallService() error {
@@ -163,9 +216,10 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	finished := make(chan struct{})
 	go func() {
 		runner := &sessionRunner{
-			source:   windowsSessionSource{},
-			launcher: windowsLauncher{config: h.config},
-			log:      h.log,
+			source:     windowsSessionSource{},
+			launcher:   windowsLauncher{config: h.config},
+			log:        h.log,
+			configPath: h.config.ConfigPath,
 		}
 		runner.Run(ctx)
 		close(finished)
@@ -193,7 +247,17 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 }
 
 func applyServiceDACL(path string) error {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	return applyServiceDACLWithOwner(path, "")
+}
+
+func applyServiceDACLWithOwner(path, ownerSID string) error {
+	sddl := "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	if ownerSID = strings.TrimSpace(ownerSID); ownerSID != "" {
+		if sid, err := windows.StringToSid(ownerSID); err == nil && sid != nil {
+			sddl += fmt.Sprintf("(A;OICI;FA;;;%s)", sid.String())
+		}
+	}
+	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return err
 	}

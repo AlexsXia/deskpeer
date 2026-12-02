@@ -44,5 +44,8 @@ FunctionEnd
 
 !macro customUnInstall
   !insertmacro StopDeskPeerProcesses
+  nsExec::ExecToStack 'sc.exe delete DeskPeerService'
+  Pop $0
+  Pop $0
   Delete "$SMPROGRAMS\Uninstall DeskPeer.lnk"
 !macroend
