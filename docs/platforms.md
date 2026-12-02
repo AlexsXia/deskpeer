@@ -115,7 +115,7 @@ brew install ffmpeg
 
 最终 `DeskPeer.app/Contents/Resources/DeskPeerAgent.app` 由 MyGo 一起签名。`CGO_ENABLED=0 GOOS=darwin` 只用于无 Mac 环境的构建骨架/占位检查，不包含 CaptureKit/CGEvent 真实后端。
 
-**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-open` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。`mygo dev` 现在会先执行 `deskpeer-devprep` 重建当前平台 Agent 并准备 Windows FFmpeg，但由终端启动时 macOS 仍会把 TCC 权限归属给终端。App 会在检测到这种启动方式时通过 LaunchServices 自动重新拉起一次，原来的 `mygo dev` 进程随之退出。权限验收建议直接使用 `make mac-dev-open`。
+**开发签名很重要**：DeskPeer 的 macOS 包使用固定的自签名证书，不使用 Apple Developer 认证。`make mac-dev` / `make mac-dev-open` 会优先选择 `DeskPeer Self-Signed`，其次 `GoNavi Dev Signing`，并拒绝 ad-hoc 和 CDHash-only 的 app/helper 签名。`mygo dev` 现在会先执行 `deskpeer-devprep` 重建当前平台 Agent 并准备 Windows FFmpeg，并保持挂载在当前终端以支持持续日志和热重载；若从终端启动打包版（或显式传入 `DESKPEER_MAC_RELAUNCH=1`），App 仍会自动通过 LaunchServices 重新拉起一次。在终端启动时 macOS 会将 TCC 权限归属给终端，因此权限验收建议直接使用 `make mac-dev-open`。
 
 需要注意：macOS 对未受 Apple 信任的自签名代码，TCC 仍可能把授权绑定到本次二进制的 CDHash。升级后系统设置里的开关可能看起来仍然打开，但实际检查会失败。这时在“本机 → macOS 权限”点一次“请求授权”，`doctor --repair --request` 会清理旧记录并重新申请。GitHub Actions 使用 Secret 中的固定自签名证书，保证签名证书本身不会每次变化。
 

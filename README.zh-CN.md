@@ -170,7 +170,7 @@ go tool mygo dev
 
 `go tool mygo dev` 启动的是开发版，标题会显示 `v0.0.22-dev` 这类带 `-dev` 的版本；正式打包构建不会带这个后缀。`mygo build` 仍执行生产 `buildCommand`，发布包和更新包不受开发门闩影响。
 
-在 macOS 上，直接运行 `go tool mygo dev` 会从终端启动。App 检测到后会自动通过 LaunchServices 重新拉起一次，让“屏幕录制”和“辅助功能”归属于 DeskPeer 而不是终端；原来的 `mygo dev` 监听进程会退出。需要一次构建并正确启动时使用：
+在 macOS 上，`go tool mygo dev` 默认会保持挂载在当前终端，以便持续输出日志并在改动保存后正常热重载（仅正式打包版从终端直接启动时仍会自动通过 LaunchServices 拉起一次）；由于从终端启动的开发进程会将“屏幕录制”和“辅助功能”权限归属到终端，验收 macOS 权限时请使用签名包启动命令（或显式设置 `DESKPEER_MAC_RELAUNCH=1`）：
 
 ```sh
 make mac-dev-open

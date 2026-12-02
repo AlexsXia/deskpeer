@@ -174,7 +174,7 @@ go tool mygo dev
 
 `go tool mygo dev` starts a development build whose title includes a `-dev` suffix such as `v0.0.22-dev`. Official packaged builds do not include that suffix. `mygo build` continues to run the production `buildCommand`, so release and update archives are unaffected by the development gate.
 
-On macOS, plain `go tool mygo dev` launches from the terminal. The app detects this and relaunches itself once through LaunchServices so Screen Recording and Accessibility belong to DeskPeer rather than the terminal; the original `mygo dev` watcher then exits. For a one-shot signed build that opens correctly, use:
+On macOS, plain `go tool mygo dev` stays attached to the terminal so live logs and hot reload work without detaching or spawning duplicate windows (while packaged non-dev runs launched from a terminal still relaunch once through LaunchServices). Because terminal-launched dev runs inherit Screen Recording and Accessibility from the terminal, verify macOS permissions with a signed bundle via `make mac-dev-open` (or set `DESKPEER_MAC_RELAUNCH=1`):
 
 ```sh
 make mac-dev-open

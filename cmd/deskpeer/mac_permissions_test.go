@@ -116,3 +116,30 @@ func TestMacPermissionsNotReadyWhenLaunchedFromTerminal(t *testing.T) {
 		t.Fatal("terminal-launched app reported permissions as ready")
 	}
 }
+
+func TestShouldRelaunchMacAppFromFinder(t *testing.T) {
+	tests := []struct {
+		name              string
+		launchHost        string
+		isDev             bool
+		alreadyRelaunched bool
+		relaunchEnv       string
+		want              bool
+	}{
+		{name: "packaged terminal launch", launchHost: "org.tabby", isDev: false, want: true},
+		{name: "mygo dev stays attached for logs and hot reload", launchHost: "org.tabby", isDev: true, want: false},
+		{name: "mygo dev opt-in relaunch 1", launchHost: "org.tabby", isDev: true, relaunchEnv: "1", want: true},
+		{name: "mygo dev opt-in relaunch true", launchHost: "org.tabby", isDev: true, relaunchEnv: " true ", want: true},
+		{name: "mygo dev explicit off", launchHost: "org.tabby", isDev: true, relaunchEnv: "0", want: false},
+		{name: "already relaunched", launchHost: "org.tabby", isDev: false, alreadyRelaunched: true, want: false},
+		{name: "finder launch", launchHost: "", isDev: false, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := shouldRelaunchMacAppFromFinder(test.launchHost, test.isDev, test.alreadyRelaunched, test.relaunchEnv)
+			if got != test.want {
+				t.Fatalf("shouldRelaunchMacAppFromFinder() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

@@ -205,3 +205,18 @@ func macTerminalLaunchHost(bundleID, cfBundleID, termProgram string) string {
 	}
 	return strings.TrimSpace(termProgram)
 }
+
+func shouldRelaunchMacAppFromFinder(launchHost string, isDev, alreadyRelaunched bool, relaunchEnv string) bool {
+	if strings.TrimSpace(launchHost) == "" || alreadyRelaunched {
+		return false
+	}
+	if !isDev {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(relaunchEnv)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
