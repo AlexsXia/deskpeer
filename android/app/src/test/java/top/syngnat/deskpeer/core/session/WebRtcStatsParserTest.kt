@@ -32,7 +32,8 @@ class WebRtcStatsParserTest {
             ),
         )
         val parsed = WebRtcStatsParser.parse(stats)
-        assertEquals(59, parsed.fps)
+        assertEquals(60, parsed.fps)
+        assertEquals("pair", parsed.selectedCandidatePair)
         assertEquals(1920, parsed.width)
         assertEquals(1080, parsed.height)
         assertEquals(1200L, parsed.packetsReceived)
@@ -78,7 +79,7 @@ class WebRtcStatsParserTest {
             ),
         )
         val parsed = WebRtcStatsParser.parse(stats)
-        assertEquals(59, parsed.fps)
+        assertEquals(60, parsed.fps)
         assertEquals(1920, parsed.width)
         assertEquals(1080, parsed.height)
         assertEquals(800L, parsed.packetsReceived)
@@ -147,5 +148,26 @@ class WebRtcStatsParserTest {
         assertEquals(0L, parsed.packetsReceived)
         assertEquals(0L, parsed.framesDecoded)
         assertEquals("libdav1d", parsed.decoderImplementation)
+    }
+
+    @Test fun handlesNonFiniteNumbersSafely() {
+        val stats = mapOf(
+            "pair" to mapOf(
+                "type" to "candidate-pair",
+                "state" to "succeeded",
+                "nominated" to true,
+                "currentRoundTripTime" to Double.NaN,
+            ),
+            "video" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "framesPerSecond" to Double.NaN,
+                "jitter" to Double.POSITIVE_INFINITY,
+            ),
+        )
+        val parsed = WebRtcStatsParser.parse(stats)
+        assertEquals(null, parsed.fps)
+        assertEquals(null, parsed.rttMs)
+        assertEquals(null, parsed.jitterMs)
     }
 }

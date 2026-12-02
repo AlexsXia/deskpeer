@@ -5,6 +5,7 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -47,6 +48,9 @@ object NatProbe {
     private var cachedKey: String? = null
     private var cachedAtMs: Long = 0L
     private var cachedResult: NatProbeResult? = null
+    private var lastGoodKey: String? = null
+    private var lastGoodAtMs: Long = 0L
+    private var lastGoodResult: NatProbeResult? = null
 
     fun resolveStunPair(iceUrls: List<String>): Pair<StunEndpoint, StunEndpoint>? {
         var primary: StunEndpoint? = null
@@ -88,16 +92,36 @@ object NatProbe {
         return first to second
     }
 
-    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 700L): NatProbeResult {
-        val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
-        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}"
-        val now = System.currentTimeMillis()
+    fun invalidate() {
         synchronized(cacheLock) {
-            val prev = cachedResult
-            if (prev != null && cachedKey == key) {
-                val ttl = if (prev.type == NatProbeResult.TYPE_UNKNOWN) NEGATIVE_TTL_MS else POSITIVE_TTL_MS
-                if (now - cachedAtMs < ttl) {
-                    return prev
+            cachedKey = null
+            cachedAtMs = 0L
+            cachedResult = null
+            lastGoodKey = null
+            lastGoodAtMs = 0L
+            lastGoodResult = null
+        }
+    }
+
+    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 700L, forceRefresh: Boolean = false): NatProbeResult {
+        val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
+        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|${localIpv4Fingerprint()}"
+        val now = System.currentTimeMillis()
+        var staleFallback: NatProbeResult? = null
+        if (!forceRefresh) {
+            synchronized(cacheLock) {
+                val good = lastGoodResult
+                if (good != null && lastGoodKey == key && good.type != NatProbeResult.TYPE_UNKNOWN && now - lastGoodAtMs < POSITIVE_TTL_MS * 6) {
+                    staleFallback = good
+                }
+                val prev = cachedResult
+                if (prev != null && cachedKey == key) {
+                    val ttl = if (prev.type == NatProbeResult.TYPE_UNKNOWN) NEGATIVE_TTL_MS else POSITIVE_TTL_MS
+                    if (now - cachedAtMs < ttl) {
+                        if (prev.type != NatProbeResult.TYPE_UNKNOWN) return prev
+                        if (staleFallback != null) return staleFallback!!
+                        return prev
+                    }
                 }
             }
         }
@@ -108,16 +132,43 @@ object NatProbe {
             cachedKey = key
             cachedAtMs = System.currentTimeMillis()
             cachedResult = result
+            if (result.type != NatProbeResult.TYPE_UNKNOWN) {
+                lastGoodKey = key
+                lastGoodAtMs = cachedAtMs
+                lastGoodResult = result
+            }
+        }
+        if (result.type == NatProbeResult.TYPE_UNKNOWN && staleFallback != null) {
+            return staleFallback!!
         }
         return result
     }
 
     internal fun clearCacheForTest() {
-        synchronized(cacheLock) {
-            cachedKey = null
-            cachedAtMs = 0L
-            cachedResult = null
-        }
+        invalidate()
+    }
+
+    private fun localIpv4Fingerprint(): String {
+        return runCatching {
+            val out = mutableListOf<String>()
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        val b = addr.address
+                        val b0 = b[0].toInt() and 0xff
+                        val b1 = b[1].toInt() and 0xff
+                        if (b0 == 198 && (b1 == 18 || b1 == 19)) continue
+                        addr.hostAddress?.let(out::add)
+                    }
+                }
+            }
+            out.sorted().joinToString(",")
+        }.getOrDefault("")
     }
 
     internal fun probeEndpoints(
@@ -126,19 +177,28 @@ object NatProbe {
         timeoutMs: Long = 450L,
     ): NatProbeResult {
         val pAddr = resolveUdp4(primary) ?: return NatProbeResult()
-        val sAddr = resolveUdp4(secondary)
+        val sAddr = if (secondary.host.equals(primary.host, ignoreCase = true)) {
+            InetSocketAddress(pAddr.address, secondary.port)
+        } else {
+            resolveUdp4(secondary)
+        }
         val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
 
         DatagramSocket(0).use { sock1 ->
             val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 180)) ?: return NatProbeResult()
-            var r2 = sAddr?.let { queryStun(sock1, it, remainingSlice(deadlineMs, 180)) }
+            var r2: Pair<String, Int>? = null
+            if (sAddr != null && !(sAddr.address == pAddr.address && sAddr.port == pAddr.port)) {
+                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 160))
+            }
             if (r2 == null) {
-                for (cand in FALLBACK_STUN_ENDPOINTS) {
+                for (endpoint in FALLBACK_STUN_ENDPOINTS) {
                     val left = deadlineMs - System.currentTimeMillis()
                     if (left <= 60L) break
-                    val candAddr = resolveUdp4(cand) ?: continue
+                    if (pAddr.address.isLoopbackAddress && !isLoopbackEndpoint(endpoint)) continue
+                    val candAddr = resolveUdp4(endpoint) ?: continue
                     if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
                     if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
+                    if (sAddr != null && candAddr.address == sAddr.address && candAddr.port == sAddr.port) continue
                     r2 = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 220))
                     if (r2 != null) break
                 }
@@ -271,20 +331,34 @@ object NatProbe {
         return fallback
     }
 
+    private fun isLoopbackEndpoint(endpoint: StunEndpoint): Boolean {
+        val h = endpoint.host.trim().trim('[', ']')
+        if (h.equals("localhost", ignoreCase = true) || h == "::1") return true
+        return h.startsWith("127.")
+    }
+
     private fun queryStun(socket: DatagramSocket, dst: InetSocketAddress, sliceMs: Int): Pair<String, Int>? {
         if (sliceMs <= 0) return null
         val (req, txId) = buildBindingRequest()
         val buf = ByteArray(512)
+        val recv = DatagramPacket(buf, buf.size)
         return runCatching {
-            socket.send(DatagramPacket(req, req.size, dst))
-            val recv = DatagramPacket(buf, buf.size)
-            val until = System.currentTimeMillis() + sliceMs
-            while (System.currentTimeMillis() < until) {
-                val left = (until - System.currentTimeMillis()).toInt().coerceAtLeast(1)
-                socket.soTimeout = left
-                socket.receive(recv)
-                val parsed = parseBindingResponse(buf, recv.length, txId)
-                if (parsed != null) return@runCatching parsed
+            val totalUntil = System.currentTimeMillis() + sliceMs
+            val firstSlice = minOf(100, (sliceMs / 2).coerceAtLeast(60))
+            for (attempt in 0..1) {
+                val now = System.currentTimeMillis()
+                if (now >= totalUntil) break
+                val attemptUntil = if (attempt == 0 && sliceMs > 120) minOf(totalUntil, now + firstSlice) else totalUntil
+                socket.send(DatagramPacket(req, req.size, dst))
+                while (System.currentTimeMillis() < attemptUntil) {
+                    val left = (attemptUntil - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                    socket.soTimeout = left
+                    recv.length = buf.size
+                    val receivedOk = runCatching { socket.receive(recv) }.isSuccess
+                    if (!receivedOk) break
+                    val parsed = parseBindingResponse(buf, recv.length, txId)
+                    if (parsed != null) return@runCatching parsed
+                }
             }
             null
         }.getOrNull()
@@ -331,6 +405,7 @@ object NatProbe {
         val isIp = host.all { it.isDigit() || it == '.' } || host.contains(':')
         if (isIp) return host
         val lower = host.lowercase()
+        if (lower.startsWith("stun.")) return host
         val stripped = if (lower.startsWith("turn.")) host.substring(5) else host
         return "stun.$stripped"
     }

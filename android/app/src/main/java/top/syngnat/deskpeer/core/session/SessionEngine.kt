@@ -25,7 +25,6 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
@@ -41,6 +40,7 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SoftwareVideoDecoderFactory
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
@@ -162,6 +162,9 @@ class SessionEngine(
     private val forceTurn: Boolean = false,
     private val forceSoftwareDecode: Boolean = false,
     private val requestedPermissions: Permissions? = null,
+    private val preferredCodec: VideoCodec = VideoCodec.AUTO,
+    private val initialStatusDetail: String? = null,
+    private val forceNatRefresh: Boolean = false,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -176,7 +179,9 @@ class SessionEngine(
     private val stateFlow = MutableStateFlow(
         SessionUiState(
             targetName = target.name,
+            statusDetail = initialStatusDetail.orEmpty(),
             permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true),
+            quality = SessionQuality(codec = preferredCodec),
         ),
     )
     val state: StateFlow<SessionUiState> = stateFlow
@@ -214,7 +219,7 @@ class SessionEngine(
     @Volatile
     private var lastLoggedDecoder: String? = null
     @Volatile
-    private var autoCodecRequested = true
+    private var autoCodecRequested = (preferredCodec == VideoCodec.AUTO)
     @Volatile
     private var autoCodecPromoted = false
     @Volatile
@@ -227,6 +232,10 @@ class SessionEngine(
     private var pendingCodecSwitchAtMs: Long = 0L
     @Volatile
     private var stickyWarning: Boolean = false
+    @Volatile
+    private var stickyWarningMessage: String? = null
+    @Volatile
+    private var latestPeerState: PeerConnection.PeerConnectionState = PeerConnection.PeerConnectionState.NEW
     private var activeVideoGeneration = 0L
     private var videoWatchdog: Runnable? = null
     private var videoWatchdogCodec = VideoCodec.AUTO
@@ -238,10 +247,13 @@ class SessionEngine(
     private var initialSettingsJob: Job? = null
     private var requestTimeoutJob: Job? = null
     private var negotiationTimeoutJob: Job? = null
+    private var disconnectGraceJob: Job? = null
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
     private var pointerChannel: DataChannel? = null
+    @Volatile
+    private var pointerReady = false
     @Volatile
     private var inputBufferedAmount = 0L
     @Volatile
@@ -285,13 +297,15 @@ class SessionEngine(
     suspend fun start() {
         try {
             if (closed.get()) return
-            stateFlow.update { it.copy(phase = SessionPhase.CONNECTING, statusDetail = appContext.getString(R.string.session_status_preparing)) }
+            val initialDetail = initialStatusDetail?.takeIf { it.isNotBlank() }
+                ?: appContext.getString(R.string.session_status_preparing)
+            stateFlow.update { it.copy(phase = SessionPhase.CONNECTING, statusDetail = initialDetail) }
             localDeviceId = api.signalDeviceId()
             if (closed.get()) return
             val creds = api.ice()
             if (closed.get()) return
             val natDeferred = scope.async {
-                if (forceTurn) NatProbeResult() else NatProbe.probeCached(creds.urls)
+                if (forceTurn) NatProbeResult() else NatProbe.probeCached(creds.urls, forceRefresh = forceNatRefresh)
             }
             try {
                 val token = api.signalToken()
@@ -359,6 +373,7 @@ class SessionEngine(
 
     fun clearWarning() {
         stickyWarning = false
+        stickyWarningMessage = null
         stateFlow.update { it.copy(warning = null) }
     }
 
@@ -486,6 +501,7 @@ class SessionEngine(
         )
         if (codec != null) {
             stickyWarning = false
+            stickyWarningMessage = null
             stateFlow.update { it.copy(quality = next, warning = null) }
         } else {
             stateFlow.update { it.copy(quality = next) }
@@ -613,6 +629,8 @@ class SessionEngine(
             requestTimeoutJob = null
             negotiationTimeoutJob?.cancel()
             negotiationTimeoutJob = null
+            disconnectGraceJob?.cancel()
+            disconnectGraceJob = null
             val currentSignal = signal
             signal = null
             currentSignal
@@ -665,6 +683,7 @@ class SessionEngine(
                 controlChannel = null
                 inputChannel = null
                 pointerChannel = null
+                pointerReady = false
                 inputBufferedAmount = 0L
                 pointerBufferedAmount = 0L
                 runCatching { peer?.close() }
@@ -759,6 +778,7 @@ class SessionEngine(
                     connection.setRemoteDescription(
                         simpleSdpObserver(
                             onSetSuccess = {
+                                if (closed.get()) return@simpleSdpObserver
                                 val pending = synchronized(lock) {
                                     remoteDescriptionReady = true
                                     val copy = remoteIceQueue.toList()
@@ -916,6 +936,7 @@ class SessionEngine(
         controlChannel = null
         inputChannel = null
         pointerChannel = null
+        pointerReady = false
         inputBufferedAmount = 0L
         pointerBufferedAmount = 0L
         runCatching { peer?.close() }
@@ -936,12 +957,15 @@ class SessionEngine(
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
+            .setVideoEncoderFactory(SoftwareVideoEncoderFactory())
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
         factory = connectionFactory
 
         val urls = selectIceUrls(creds.urls, forceTurn)
+        if (forceTurn && urls.isEmpty()) {
+            throw SessionSetupException(appContext.getString(R.string.session_error_turn_unavailable))
+        }
         val iceServers = urls.map { url ->
             val builder = PeerConnection.IceServer.builder(url)
             if (isTurnIceUrl(url) && creds.username.isNotBlank()) {
@@ -953,6 +977,7 @@ class SessionEngine(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             iceTransportsType = if (forceTurn) {
                 PeerConnection.IceTransportsType.RELAY
             } else {
@@ -1031,6 +1056,7 @@ class SessionEngine(
                         }
                     }
                     Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
+                    Wire.CHANNEL_POINTER -> pointerReady = open
                 }
             }
 
@@ -1123,12 +1149,18 @@ class SessionEngine(
                 preferred in added -> preferred
                 else -> automaticVideoCodec(added)
             }
-            activeVideoCodec = initialCodec ?: VideoCodec.AUTO
+            val resolvedCodec = initialCodec ?: VideoCodec.AUTO
+            activeVideoCodec = resolvedCodec
             stateFlow.update {
                 it.copy(
                     negotiatedVideoCodecs = added,
-                    videoCodec = initialCodec ?: VideoCodec.AUTO,
+                    videoCodec = resolvedCodec,
                     transport = initialCodec?.transport,
+                    quality = if (!autoCodecRequested && preferred !in added) {
+                        it.quality.copy(codec = resolvedCodec)
+                    } else {
+                        it.quality
+                    },
                 )
             }
             Log.i(
@@ -1456,8 +1488,7 @@ class SessionEngine(
     }
 
     private fun activePointerBufferedAmount(): Long {
-        val ptr = pointerChannel
-        return if (ptr != null && ptr.state() == DataChannel.State.OPEN) pointerBufferedAmount else inputBufferedAmount
+        return if (pointerReady) pointerBufferedAmount else inputBufferedAmount
     }
 
     private fun sendPointerMove(x: Double, y: Double) {
@@ -1571,6 +1602,11 @@ class SessionEngine(
                                         "dropped=${parsed.framesDropped} fps=${parsed.fps} decoder=${parsed.decoderImplementation}",
                                 )
                             }
+                            val resolvedPathLabel = if (parsed.selectedCandidatePair == null) {
+                                if (forceTurn) "TURN" else "P2P"
+                            } else {
+                                parsed.pathLabel
+                            }
                             stateFlow.update {
                                 it.copy(
                                     fps = parsed.fps ?: it.fps,
@@ -1580,7 +1616,7 @@ class SessionEngine(
                                     framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
                                     framesDropped = parsed.framesDropped ?: it.framesDropped,
                                     rttMs = parsed.rttMs ?: it.rttMs,
-                                    pathLabel = parsed.pathLabel,
+                                    pathLabel = resolvedPathLabel,
                                 )
                             }
                         }
@@ -1694,7 +1730,7 @@ class SessionEngine(
                         )
                     }
                     ignoringStaleStatus -> return
-                    !autoCodecPromoted && previousReported == null -> {
+                    !autoCodecPromoted && previousReported == null && reported != autoCodec -> {
                         autoCodecPromoted = true
                         pendingCodecSwitch = autoCodec
                         pendingCodecSwitchPrevious = reported
@@ -1749,8 +1785,10 @@ class SessionEngine(
                     R.string.session_codec_fallback_notice,
                     previous.hudLabel,
                     reported.hudLabel,
-                )
+                ).also { msg -> stickyWarningMessage = msg }
             } else {
+                if (stickyWarning) stickyWarningMessage else null
+            }
                 it.warning
             }
             it.copy(
@@ -1843,11 +1881,16 @@ class SessionEngine(
         hostPaused = false
         mainHandler.post {
             if (closed.get()) return@post
-            attachActiveRendererSink()
             val current = stateFlow.value
             if (current.phase == SessionPhase.CONNECTED && current.controlReady) {
+                if (renderer?.isAvailable == true) {
+                    attachActiveRendererSink()
+                } else {
+                    restartActiveRendererGeneration()
+                }
                 sendVideoSettings()
-                maybeArmVideoWatchdog()
+            } else {
+                attachActiveRendererSink()
             }
         }
     }
@@ -1969,7 +2012,7 @@ class SessionEngine(
             if (it.statusDetail.isBlank() && it.warning == null) {
                 it.copy(videoFrameSeen = true)
             } else {
-                val nextWarning = if (stickyWarning) it.warning else null
+                val nextWarning = if (stickyWarning) stickyWarningMessage else null
                 it.copy(
                     statusDetail = appContext.getString(R.string.session_status_connected),
                     warning = nextWarning,
@@ -2016,9 +2059,7 @@ class SessionEngine(
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             Log.i("DeskPeerSession", "ICE connection state=$state")
-            if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
-                everConnected.set(true)
-            } else if (state == PeerConnection.IceConnectionState.FAILED) {
+            if (state == PeerConnection.IceConnectionState.FAILED) {
                 failMessage(
                     appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
@@ -2054,20 +2095,45 @@ class SessionEngine(
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             Log.i("DeskPeerSession", "PeerConnection state=$newState")
+            latestPeerState = newState
+            if (closed.get()) return
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
                     everConnected.set(true)
                     synchronized(lock) {
                         negotiationTimeoutJob?.cancel()
                         negotiationTimeoutJob = null
+                        disconnectGraceJob?.cancel()
+                        disconnectGraceJob = null
                     }
                     stateFlow.update {
                         it.copy(
                             phase = SessionPhase.CONNECTED,
                             statusDetail = appContext.getString(R.string.session_status_connected),
+                            warning = if (stickyWarning) stickyWarningMessage else null,
                         )
                     }
                     mainHandler.post { maybeArmVideoWatchdog() }
+                }
+                PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    stateFlow.update {
+                        it.copy(warning = appContext.getString(R.string.session_status_reconnecting_network))
+                    }
+                    synchronized(lock) {
+                        if (closed.get()) return
+                        disconnectGraceJob?.cancel()
+                        disconnectGraceJob = scope.launch {
+                            delay(12_000)
+                            if (!closed.get() && latestPeerState != PeerConnection.PeerConnectionState.CONNECTED) {
+                                failMessage(
+                                    appContext.getString(
+                                        if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
+                                    ),
+                                    canRetryWithTurn = !forceTurn,
+                                )
+                            }
+                        }
+                    }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> failMessage(
                     appContext.getString(

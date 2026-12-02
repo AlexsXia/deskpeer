@@ -37,6 +37,7 @@ import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
+import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
@@ -145,6 +146,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSessionGuest: Boolean = false
     private var lastSessionPermissions: Permissions? = null
     private var p2pAutoRetryCount: Int = 0
+    @Volatile
+    private var registeredControllerId: String? = null
 
     init {
         viewModelScope.launch {
@@ -387,6 +390,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             lastSessionGuest = false
             lastSessionPermissions = null
             p2pAutoRetryCount = 0
+            registeredControllerId = null
             publishSessionState(null)
             SessionForegroundService.stop(app)
             updateUi {
@@ -422,6 +426,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         deviceRefreshJob = null
         sessionEngine?.close()
         sessionEngine = null
+        registeredControllerId = null
+        p2pAutoRetryCount = 0
         lastSessionTarget = null
         lastSessionPin = null
         lastSessionGuest = false
@@ -725,16 +731,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun ensureControllerDevice(forceCreate: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!forceCreate) {
+        if (forceCreate) {
+            registeredControllerId = null
+        } else {
             val existing = api.currentControllerId()
             if (existing != null) {
+                if (existing == registeredControllerId) {
+                    return@withContext
+                }
                 try {
                     val device = api.getDevice(existing)
                     if (device.publicKey == identity.publicBundle()) {
+                        registeredControllerId = existing
                         return@withContext
                     }
                 } catch (error: ApiException) {
                     if (error.status != 404 && error.status != 403) throw error
+                    registeredControllerId = null
                 }
             }
         }
@@ -744,6 +757,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             publicKey = identity.publicBundle(),
         )
         api.saveControllerId(controller.id)
+        registeredControllerId = controller.id
     }
 
     private fun filterVisibleDevices(list: List<Device>, selfControllerId: String?): List<Device> {
@@ -795,6 +809,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         forceTurnOverride: Boolean? = null,
         requestedPermissions: Permissions? = null,
         resetRetry: Boolean = true,
+        initialStatusDetail: String? = null,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
@@ -809,6 +824,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionGuest = guest
         lastSessionPermissions = requestedPermissions
         SessionForegroundService.start(app, target.name)
+        val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec) ?: VideoCodec.AUTO
         val engine = SessionEngine(
             context = app,
             api = api,
@@ -820,6 +836,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             forceTurn = forceTurnOverride ?: _uiState.value.forceTurn,
             forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
             requestedPermissions = requestedPermissions,
+            preferredCodec = preferredCodec,
+            initialStatusDetail = initialStatusDetail,
+            forceNatRefresh = !resetRetry,
         )
         sessionEngine = engine
         sessionJob?.cancel()
@@ -834,23 +853,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     retryTarget != null
                 ) {
                     p2pAutoRetryCount = 1
+                    val retryMsg = app.getString(R.string.session_status_retrying_p2p)
                     publishSessionState(
                         state.copy(
                             phase = SessionPhase.CONNECTING,
                             error = null,
                             canRetryWithTurn = false,
                             canAutoRetryP2P = false,
-                            statusDetail = app.getString(R.string.session_status_retrying_p2p),
+                            statusDetail = retryMsg,
                         ),
                     )
-                    launchEngine(
-                        target = retryTarget,
-                        pin = lastSessionPin,
-                        guest = false,
-                        forceTurnOverride = false,
-                        requestedPermissions = lastSessionPermissions,
-                        resetRetry = false,
-                    )
+                    viewModelScope.launch {
+                        if (sessionEngine !== engine || lastSessionTarget?.id != retryTarget.id) {
+                            return@launch
+                        }
+                        launchEngine(
+                            target = retryTarget,
+                            pin = lastSessionPin,
+                            guest = false,
+                            forceTurnOverride = false,
+                            requestedPermissions = lastSessionPermissions,
+                            resetRetry = false,
+                            initialStatusDetail = retryMsg,
+                        )
+                    }
                     return@collect
                 }
                 publishSessionState(state)

@@ -1,5 +1,7 @@
 package top.syngnat.deskpeer.core.session
 
+import kotlin.math.roundToInt
+
 data class ConnectionStats(
     val fps: Int? = null,
     val width: Int? = null,
@@ -30,9 +32,11 @@ object WebRtcStatsParser {
         val transport = stats.values.firstOrNull { it["type"]?.toString() == "transport" }
         val selectedId = (transport?.get("selectedCandidatePairId")
             ?: transport?.get("selected_candidate_pair_id"))?.toString()
-        val selectedPair = selectedId?.let(stats::get)
-            ?: stats.values.firstOrNull { it["state"]?.toString() == "succeeded" && it["nominated"] == true }
-            ?: stats.values.firstOrNull { it["state"]?.toString() == "succeeded" }
+        val selectedPairEntry = selectedId?.let { id -> stats[id]?.let { id to it } }
+            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" && v["nominated"] == true }
+            ?: stats.entries.firstOrNull { (_, v) -> v["state"]?.toString() == "succeeded" }
+        val selectedPair = selectedPairEntry?.value
+        val resolvedSelectedId = selectedId ?: selectedPairEntry?.key
 
         val localId = (selectedPair?.get("localCandidateId")
             ?: selectedPair?.get("local_candidate_id"))?.toString()
@@ -62,15 +66,19 @@ object WebRtcStatsParser {
         }
 
         val inbound = preferredInbound
-            ?: videoInboundReports.maxWithOrNull(
-                compareBy<Map<String, Any?>>(
-                    { ((it["framesPerSecond"] ?: it["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0) > 0.0 },
-                    { (it["framesDecoded"] ?: it["frames_decoded"])?.asNumber()?.toLong() ?: -1L },
-                    { (it["framesReceived"] ?: it["frames_received"])?.asNumber()?.toLong() ?: -1L },
-                    { (it["packetsReceived"] ?: it["packets_received"])?.asNumber()?.toLong() ?: -1L },
-                ),
-            )
-            ?: stats.values.firstOrNull { it["type"]?.toString() == "inbound-rtp" }
+            ?: (if (normalizedPreferredTrackId == null || videoInboundReports.size == 1) {
+                videoInboundReports.maxWithOrNull(
+                    compareBy<Map<String, Any?>>(
+                        { ((it["framesPerSecond"] ?: it["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0) > 0.0 },
+                        { (it["framesDecoded"] ?: it["frames_decoded"])?.asNumber()?.toLong() ?: -1L },
+                        { (it["framesReceived"] ?: it["frames_received"])?.asNumber()?.toLong() ?: -1L },
+                        { (it["packetsReceived"] ?: it["packets_received"])?.asNumber()?.toLong() ?: -1L },
+                    ),
+                )
+            } else {
+                null
+            })
+            ?: (if (normalizedPreferredTrackId == null) stats.values.firstOrNull { it["type"]?.toString() == "inbound-rtp" } else null)
 
         val decoderImpl = (inbound?.get("decoderImplementation") ?: inbound?.get("decoder_implementation"))
             ?.toString()
@@ -78,7 +86,11 @@ object WebRtcStatsParser {
             ?.takeIf { it.isNotEmpty() }
 
         return ConnectionStats(
-            fps = (inbound?.get("framesPerSecond") ?: inbound?.get("frames_per_second"))?.asNumber()?.toInt(),
+            fps = (inbound?.get("framesPerSecond") ?: inbound?.get("frames_per_second"))
+                ?.asNumber()
+                ?.toDouble()
+                ?.takeIf { it.isFinite() }
+                ?.roundToInt(),
             width = (inbound?.get("frameWidth") ?: inbound?.get("frame_width"))?.asNumber()?.toInt(),
             height = (inbound?.get("frameHeight") ?: inbound?.get("frame_height"))?.asNumber()?.toInt(),
             packetsReceived = (inbound?.get("packetsReceived") ?: inbound?.get("packets_received"))?.asNumber()?.toLong(),
@@ -86,10 +98,13 @@ object WebRtcStatsParser {
             framesDecoded = (inbound?.get("framesDecoded") ?: inbound?.get("frames_decoded"))?.asNumber()?.toLong(),
             keyFramesDecoded = (inbound?.get("keyFramesDecoded") ?: inbound?.get("key_frames_decoded"))?.asNumber()?.toLong(),
             framesDropped = (inbound?.get("framesDropped") ?: inbound?.get("frames_dropped"))?.asNumber()?.toLong(),
-            rttMs = rttSeconds?.let { (it.toDouble() * 1000.0).toInt() },
-            jitterMs = ((inbound?.get("jitter"))?.asNumber()?.toDouble())?.let { it * 1000.0 },
+            rttMs = rttSeconds?.let { v ->
+                val ms = v.toDouble() * 1000.0
+                if (!ms.isFinite()) null else if (ms > 0.0) ms.roundToInt().coerceAtLeast(1) else 0
+            },
+            jitterMs = ((inbound?.get("jitter"))?.asNumber()?.toDouble())?.takeIf { it.isFinite() }?.let { it * 1000.0 },
             relay = relay,
-            selectedCandidatePair = selectedId,
+            selectedCandidatePair = resolvedSelectedId,
             decoderImplementation = decoderImpl,
         )
     }

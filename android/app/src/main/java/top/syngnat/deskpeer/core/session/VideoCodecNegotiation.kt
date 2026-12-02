@@ -138,9 +138,20 @@ fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {
         } else {
             value.startsWith("stun:") || value.startsWith("stuns:")
         }
-    }
-    if (!forceTurn && selected.isEmpty()) {
-        stunUrlFromTurn(urls)?.let { return listOf(it) }
+    }.toMutableList()
+    if (!forceTurn) {
+        val hasUdpStun = selected.any { it.trim().lowercase().startsWith("stun:") }
+        if (!hasUdpStun) {
+            selected.firstOrNull { it.trim().lowercase().startsWith("stuns:") }?.let { stuns ->
+                val hostPort = stuns.trim().substring(6).substringBefore('?')
+                extractIceHost(hostPort)?.takeIf { it.isNotEmpty() }?.let { host ->
+                    selected += "stun:$host:3478"
+                }
+            }
+        }
+        if (selected.isEmpty()) {
+            stunUrlFromTurn(urls)?.let { selected += it }
+        }
     }
     return selected
 }
@@ -159,7 +170,8 @@ private fun stunUrlFromTurn(urls: List<String>): String? {
         val stunHost = if (isIpLiteral(host)) {
             host
         } else {
-            "stun." + host.lowercase().removePrefix("turn.")
+            val lowerHost = host.lowercase()
+            if (lowerHost.startsWith("stun.")) host else "stun." + lowerHost.removePrefix("turn.")
         }
         return "stun:$stunHost:3478"
     }
@@ -184,9 +196,10 @@ private fun extractIceHost(hostPort: String): String? {
         if (end <= 1) return null
         return trimmed.substring(0, end + 1)
     }
-    val colon = trimmed.lastIndexOf(':')
-    if (colon <= 0) return null
-    return trimmed.substring(0, colon)
+    val colon = trimmed.indexOf(':')
+    if (colon < 0) return trimmed
+    if (trimmed.indexOf(':', colon + 1) >= 0) return null
+    return trimmed.substring(0, colon).takeIf { it.isNotEmpty() }
 }
 
 fun isTurnIceUrl(url: String): Boolean {
