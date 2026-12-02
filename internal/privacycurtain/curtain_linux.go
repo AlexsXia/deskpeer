@@ -76,6 +76,33 @@ func (b *linuxXRandRBackend) ensureConn() error {
 	return nil
 }
 
+func isAllZeroXRandRGamma(r, g, b []uint16) bool {
+	for _, ramp := range [][]uint16{r, g, b} {
+		for _, v := range ramp {
+			if v != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func linearXRandRGamma(size uint16) []uint16 {
+	if size == 0 {
+		return nil
+	}
+	out := make([]uint16, int(size))
+	if size == 1 {
+		out[0] = 0xFFFF
+		return out
+	}
+	denom := uint32(size - 1)
+	for i := uint32(0); i < uint32(size); i++ {
+		out[i] = uint16((i * 0xFFFF) / denom)
+	}
+	return out
+}
+
 func (b *linuxXRandRBackend) ApplyBlackout() error {
 	if err := b.ensureConn(); err != nil {
 		return err
@@ -112,11 +139,21 @@ func (b *linuxXRandRBackend) ApplyBlackout() error {
 			if gerr != nil || gamma == nil || gamma.Size == 0 {
 				continue
 			}
-			orig = linuxSavedGamma{
-				size:  gamma.Size,
-				red:   append([]uint16(nil), gamma.Red...),
-				green: append([]uint16(nil), gamma.Green...),
-				blue:  append([]uint16(nil), gamma.Blue...),
+			if isAllZeroXRandRGamma(gamma.Red, gamma.Green, gamma.Blue) {
+				ramp := linearXRandRGamma(gamma.Size)
+				orig = linuxSavedGamma{
+					size:  gamma.Size,
+					red:   append([]uint16(nil), ramp...),
+					green: append([]uint16(nil), ramp...),
+					blue:  append([]uint16(nil), ramp...),
+				}
+			} else {
+				orig = linuxSavedGamma{
+					size:  gamma.Size,
+					red:   append([]uint16(nil), gamma.Red...),
+					green: append([]uint16(nil), gamma.Green...),
+					blue:  append([]uint16(nil), gamma.Blue...),
+				}
 			}
 			b.saved[crtc] = orig
 		}

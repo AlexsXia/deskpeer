@@ -161,6 +161,7 @@ func New() Controller {
 type windowsCurtain struct {
 	mu       sync.Mutex
 	active   atomic.Bool
+	stopping bool
 	hwnd     uintptr
 	done     chan struct{}
 	onEscape func()
@@ -175,6 +176,7 @@ func (c *windowsCurtain) Active() bool {
 func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 	c.mu.Lock()
 	if c.active.Load() && c.hwnd != 0 {
+		c.stopping = false
 		c.escapeMu.Lock()
 		c.onEscape = onLocalEscape
 		c.escaped = false
@@ -182,6 +184,7 @@ func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 		c.mu.Unlock()
 		return nil
 	}
+	c.stopping = false
 	c.escapeMu.Lock()
 	c.onEscape = onLocalEscape
 	c.escaped = false
@@ -209,6 +212,7 @@ func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 
 func (c *windowsCurtain) Disable() {
 	c.mu.Lock()
+	c.stopping = true
 	hwnd := c.hwnd
 	done := c.done
 	c.mu.Unlock()
@@ -226,6 +230,7 @@ func (c *windowsCurtain) Disable() {
 		}
 	}
 	c.mu.Lock()
+	c.stopping = false
 	if c.done == done {
 		c.done = nil
 		c.hwnd = 0
@@ -328,6 +333,12 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	_, _, _ = procSetTimer.Call(hwnd, timerIDTopMost, topMostSyncInterval, 0)
 
 	c.mu.Lock()
+	if c.stopping {
+		c.mu.Unlock()
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		ready <- nil
+		return
+	}
 	c.hwnd = hwnd
 	c.active.Store(true)
 	c.mu.Unlock()

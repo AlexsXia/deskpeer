@@ -40,3 +40,16 @@ func TestFindKeycodeForP(t *testing.T) {
 		t.Fatal("expected not found when P keysym absent")
 	}
 }
+
+func TestLinuxGammaZeroAndLinearHelpers(t *testing.T) {
+	if !isAllZeroXRandRGamma([]uint16{0, 0}, []uint16{0, 0}, []uint16{0, 0}) {
+		t.Fatal("expected all-zero ramp detection")
+	}
+	if isAllZeroXRandRGamma([]uint16{0, 1}, []uint16{0, 0}, []uint16{0, 0}) {
+		t.Fatal("expected non-zero ramp detection")
+	}
+	ramp := linearXRandRGamma(256)
+	if len(ramp) != 256 || ramp[0] != 0 || ramp[255] != 0xFFFF || ramp[128] == 0 {
+		t.Fatalf("unexpected linear ramp endpoints: len=%d first=%d mid=%d last=%d", len(ramp), ramp[0], ramp[128], ramp[255])
+	}
+}

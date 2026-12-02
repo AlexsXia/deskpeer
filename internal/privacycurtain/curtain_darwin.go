@@ -197,6 +197,17 @@ func newDarwinGammaBackend() *darwinGammaBackend {
 	}
 }
 
+func isAllZeroGamma(r, g, b []C.CGGammaValue) bool {
+	for _, vals := range [][]C.CGGammaValue{r, g, b} {
+		for _, v := range vals {
+			if v > 0.001 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (b *darwinGammaBackend) ApplyBlackout() error {
 	var count C.uint32_t
 	if errCode := C.CGGetActiveDisplayList(0, nil, &count); errCode != C.kCGErrorSuccess {
@@ -226,11 +237,17 @@ func (b *darwinGammaBackend) ApplyBlackout() error {
 			var sampleCount C.uint32_t
 			if rc := C.CGGetDisplayTransferByTable(id, C.uint32_t(capSize), &r[0], &g[0], &bl[0], &sampleCount); rc == C.kCGErrorSuccess && sampleCount > 0 {
 				n := int(sampleCount)
-				b.saved[id] = darwinGammaTable{
-					r: append([]C.CGGammaValue(nil), r[:n]...),
-					g: append([]C.CGGammaValue(nil), g[:n]...),
-					b: append([]C.CGGammaValue(nil), bl[:n]...),
+				if isAllZeroGamma(r[:n], g[:n], bl[:n]) {
+					b.usedFormula = true
+				} else {
+					b.saved[id] = darwinGammaTable{
+						r: append([]C.CGGammaValue(nil), r[:n]...),
+						g: append([]C.CGGammaValue(nil), g[:n]...),
+						b: append([]C.CGGammaValue(nil), bl[:n]...),
+					}
 				}
+			} else {
+				b.usedFormula = true
 			}
 		}
 
@@ -256,7 +273,7 @@ func (b *darwinGammaBackend) ApplyBlackout() error {
 }
 
 func (b *darwinGammaBackend) Restore() {
-	anyFailed := b.usedFormula
+	anyFailed := b.usedFormula || len(b.saved) == 0
 	for id, tbl := range b.saved {
 		if len(tbl.r) == 0 {
 			anyFailed = true
