@@ -40,6 +40,18 @@ public enum InputMappings {
         ("Win", "win"),
     ]
 
+    public static func modifiers(forPlatform platform: String) -> [(label: String, wire: String)] {
+        if platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "darwin" {
+            return [
+                ("Cmd", "win"),
+                ("Ctrl", "ctrl"),
+                ("Opt", "alt"),
+                ("Shift", "shift"),
+            ]
+        }
+        return modifiers
+    }
+
     public struct Shortcut: Identifiable, Sendable {
         public let id: String
         public let label: String
@@ -67,6 +79,23 @@ public enum InputMappings {
         Shortcut(label: "Tab", modifiers: [], key: "tab"),
     ]
 
+    public static let macShortcuts: [Shortcut] = [
+        Shortcut(label: "Cmd+C", modifiers: ["win"], key: "c"),
+        Shortcut(label: "Cmd+V", modifiers: ["win"], key: "v"),
+        Shortcut(label: "Cmd+X", modifiers: ["win"], key: "x"),
+        Shortcut(label: "Cmd+Z", modifiers: ["win"], key: "z"),
+        Shortcut(label: "Cmd+A", modifiers: ["win"], key: "a"),
+        Shortcut(label: "Cmd+Space", modifiers: ["win"], key: "space"),
+        Shortcut(label: "Cmd+Tab", modifiers: ["win"], key: "tab"),
+        Shortcut(label: "Esc", modifiers: [], key: "escape"),
+        Shortcut(label: "Enter", modifiers: [], key: "enter"),
+        Shortcut(label: "Tab", modifiers: [], key: "tab"),
+    ]
+
+    public static func shortcuts(forPlatform platform: String) -> [Shortcut] {
+        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "darwin" ? macShortcuts : shortcuts
+    }
+
     public static let specialKeys: [(label: String, wire: String)] = [
         ("Esc", "escape"),
         ("Tab", "tab"),
@@ -83,4 +112,30 @@ public enum InputMappings {
         ("PgUp", "pageup"),
         ("PgDn", "pagedown"),
     ]
+}
+
+public enum TextInputHelper {
+    public enum Action: Equatable, Sendable {
+        case text(String)
+        case enter
+    }
+
+    /// Normalizes CRLF/CR to LF and splits committed text into alternating text chunks and Enter key actions.
+    public static func splitCommitEvents(_ raw: String) -> [Action] {
+        guard !raw.isEmpty else { return [] }
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let parts = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        var actions: [Action] = []
+        for (idx, part) in parts.enumerated() {
+            if !part.isEmpty {
+                actions.append(.text(String(part)))
+            }
+            if idx + 1 < parts.count {
+                actions.append(.enter)
+            }
+        }
+        return actions
+    }
 }

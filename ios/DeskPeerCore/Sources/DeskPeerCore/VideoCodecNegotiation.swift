@@ -42,8 +42,15 @@ public enum VideoCodec: String, CaseIterable, Sendable {
     }
 
     public static func fromRtpName(_ value: String?) -> VideoCodec? {
-        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
-        case "AV1": return .av1
+        guard var normalized = value?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !normalized.isEmpty else {
+            return nil
+        }
+        if normalized.hasPrefix("VIDEO/") {
+            normalized = String(normalized.dropFirst("VIDEO/".count))
+        }
+        switch normalized {
+        case "AV1", "AV1X": return .av1
         case "VP9": return .vp9
         case "VP8": return .vp8
         default: return nil
@@ -76,6 +83,32 @@ public enum VideoCodecNegotiation {
         default:
             return nil
         }
+    }
+
+    /// Inspects an SDP string and returns the set of supported RTP video codecs present in active `m=video` sections.
+    public static func codecsPresentInOfferSdp(_ sdp: String) -> Set<VideoCodec> {
+        var found = Set<VideoCodec>()
+        let normalized = sdp
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var inVideoSection = false
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            let lower = line.lowercased()
+            if lower.hasPrefix("m=") {
+                inVideoSection = lower.hasPrefix("m=video ")
+                continue
+            }
+            guard inVideoSection, lower.hasPrefix("a=rtpmap:") else { continue }
+            let rest = String(line.dropFirst("a=rtpmap:".count))
+            let fields = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard fields.count == 2 else { continue }
+            let encoding = fields[1].split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            if let codec = VideoCodec.fromRtpName(encoding)?.takeIfNonAuto {
+                found.insert(codec)
+            }
+        }
+        return found
     }
 
     /// Pins each `m=video` section in an SDP offer to the corresponding codec in `codecs`
@@ -161,7 +194,7 @@ public enum VideoCodecNegotiation {
         let keptSet = Set(keptPts)
         var out: [String] = [(mParts.prefix(3) + keptPts).joined(separator: " ")]
         for line in lines.dropFirst() {
-            if let pt = payloadTypeAttributePrefix(line), !keptSet.contains(pt) {
+            if let pt = payloadTypeAttributePrefix(line), pt != "*", !keptSet.contains(pt) {
                 continue
             }
             out.append(line)
@@ -384,5 +417,252 @@ public enum TouchGestureMath {
             viewHeight: viewHeight
         )
         return ViewportTransform(zoomScale: nextZoom, panX: clampedX, panY: clampedY)
+    }
+}
+
+private extension VideoCodec {
+    var takeIfNonAuto: VideoCodec? {
+        self == .auto ? nil : self
+    }
+}
+
+public enum RemoteViewport {
+    public struct NormalizedPoint: Equatable, Sendable {
+        public let x: Double
+        public let y: Double
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+    }
+
+    public struct ViewportRect: Equatable, Sendable {
+        public let left: Double
+        public let top: Double
+        public let width: Double
+        public let height: Double
+
+        public init(left: Double, top: Double, width: Double, height: Double) {
+            self.left = left
+            self.top = top
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public static func fitRect(
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int
+    ) -> ViewportRect {
+        guard viewWidth > 0, viewHeight > 0 else {
+            return ViewportRect(left: 0, top: 0, width: 0, height: 0)
+        }
+        let rw = Double(max(1, remoteWidth))
+        let rh = Double(max(1, remoteHeight))
+        let scale = min(viewWidth / rw, viewHeight / rh)
+        let width = rw * scale
+        let height = rh * scale
+        return ViewportRect(
+            left: (viewWidth - width) / 2.0,
+            top: (viewHeight - height) / 2.0,
+            width: width,
+            height: height
+        )
+    }
+
+    public static func mapLocalToRemote(
+        localX: Double,
+        localY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        edgeTolerance: Double = 4.0
+    ) -> NormalizedPoint? {
+        let rect = fitRect(
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight
+        )
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        if localX < rect.left - edgeTolerance || localY < rect.top - edgeTolerance { return nil }
+        if localX > rect.left + rect.width + edgeTolerance || localY > rect.top + rect.height + edgeTolerance { return nil }
+        let nx = min(max((localX - rect.left) / rect.width, 0.0), 1.0)
+        let ny = min(max((localY - rect.top) / rect.height, 0.0), 1.0)
+        return NormalizedPoint(x: nx, y: ny)
+    }
+
+    public static func mapZoomedLocalToRemote(
+        localX: Double,
+        localY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        zoomScale: Double,
+        panX: Double,
+        panY: Double,
+        edgeTolerance: Double = 4.0
+    ) -> NormalizedPoint? {
+        let scale = max(1.0, zoomScale)
+        let cx = viewWidth / 2.0
+        let cy = viewHeight / 2.0
+        let unzoomedX = (localX - cx - panX) / scale + cx
+        let unzoomedY = (localY - cy - panY) / scale + cy
+        return mapLocalToRemote(
+            localX: unzoomedX,
+            localY: unzoomedY,
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight,
+            edgeTolerance: edgeTolerance
+        )
+    }
+}
+
+public enum FloatingDockMath {
+    public struct DockAnchor: Equatable, Sendable {
+        public let onRightEdge: Bool
+        public let yFraction: Double
+
+        public init(onRightEdge: Bool, yFraction: Double) {
+            self.onRightEdge = onRightEdge
+            self.yFraction = yFraction
+        }
+    }
+
+    public struct DockOffset: Equatable, Sendable {
+        public let x: Double
+        public let y: Double
+
+        public init(x: Double, y: Double) {
+            self.x = x
+            self.y = y
+        }
+    }
+
+    private struct Bounds {
+        let minX: Double
+        let maxX: Double
+        let minY: Double
+        let maxY: Double
+    }
+
+    private static func bounds(
+        containerWidth: Double,
+        containerHeight: Double,
+        dockWidth: Double,
+        dockHeight: Double,
+        insetLeft: Double,
+        insetTop: Double,
+        insetRight: Double,
+        insetBottom: Double,
+        margin: Double
+    ) -> Bounds {
+        let minX = insetLeft + margin
+        let maxX = max(minX, containerWidth - insetRight - margin - dockWidth)
+        let minY = insetTop + margin
+        let maxY = max(minY, containerHeight - insetBottom - margin - dockHeight)
+        return Bounds(minX: minX, maxX: maxX, minY: minY, maxY: maxY)
+    }
+
+    public static func clampOffset(
+        x: Double,
+        y: Double,
+        containerWidth: Double,
+        containerHeight: Double,
+        dockWidth: Double,
+        dockHeight: Double,
+        insetLeft: Double,
+        insetTop: Double,
+        insetRight: Double,
+        insetBottom: Double,
+        margin: Double
+    ) -> DockOffset {
+        let b = bounds(
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            dockWidth: dockWidth,
+            dockHeight: dockHeight,
+            insetLeft: insetLeft,
+            insetTop: insetTop,
+            insetRight: insetRight,
+            insetBottom: insetBottom,
+            margin: margin
+        )
+        return DockOffset(
+            x: min(max(x, b.minX), b.maxX),
+            y: min(max(y, b.minY), b.maxY)
+        )
+    }
+
+    public static func snapToEdge(
+        x: Double,
+        y: Double,
+        containerWidth: Double,
+        containerHeight: Double,
+        dockWidth: Double,
+        dockHeight: Double,
+        insetLeft: Double,
+        insetTop: Double,
+        insetRight: Double,
+        insetBottom: Double,
+        margin: Double
+    ) -> DockAnchor {
+        let b = bounds(
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            dockWidth: dockWidth,
+            dockHeight: dockHeight,
+            insetLeft: insetLeft,
+            insetTop: insetTop,
+            insetRight: insetRight,
+            insetBottom: insetBottom,
+            margin: margin
+        )
+        let clampedY = min(max(y, b.minY), b.maxY)
+        let spanY = max(b.maxY - b.minY, 1.0)
+        let yFraction = b.maxY <= b.minY ? 0.5 : min(max((clampedY - b.minY) / spanY, 0.0), 1.0)
+        let centerDockX = x + dockWidth / 2.0
+        let midAvailableX = (b.minX + b.maxX + dockWidth) / 2.0
+        return DockAnchor(
+            onRightEdge: centerDockX >= midAvailableX,
+            yFraction: yFraction
+        )
+    }
+
+    public static func anchorToOffset(
+        anchor: DockAnchor,
+        containerWidth: Double,
+        containerHeight: Double,
+        dockWidth: Double,
+        dockHeight: Double,
+        insetLeft: Double,
+        insetTop: Double,
+        insetRight: Double,
+        insetBottom: Double,
+        margin: Double
+    ) -> DockOffset {
+        let b = bounds(
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            dockWidth: dockWidth,
+            dockHeight: dockHeight,
+            insetLeft: insetLeft,
+            insetTop: insetTop,
+            insetRight: insetRight,
+            insetBottom: insetBottom,
+            margin: margin
+        )
+        let clampedFraction = min(max(anchor.yFraction, 0.0), 1.0)
+        return DockOffset(
+            x: anchor.onRightEdge ? b.maxX : b.minX,
+            y: b.minY + clampedFraction * (b.maxY - b.minY)
+        )
     }
 }

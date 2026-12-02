@@ -212,19 +212,24 @@ public actor ApiClient {
         )
     }
 
-    public func approveQrAuth(qrIdOrUri: String) async throws -> QrApproveResponse {
+    public static func extractQrSessionId(_ qrIdOrUri: String) -> String? {
         let raw = qrIdOrUri.trimmingCharacters(in: .whitespacesAndNewlines)
-        let qrId: String
+        guard !raw.isEmpty else { return nil }
+        let candidate: String
         if let url = URL(string: raw),
            let comp = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let idVal = comp.queryItems?.first(where: { $0.name == "id" })?.value {
-            qrId = idVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            candidate = idVal.trimmingCharacters(in: .whitespacesAndNewlines)
         } else if raw.contains("id=") {
-            qrId = raw.components(separatedBy: "id=").last?.components(separatedBy: "&").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            candidate = raw.components(separatedBy: "id=").last?.components(separatedBy: "&").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         } else {
-            qrId = raw
+            candidate = raw
         }
-        guard Self.isValidQrId(qrId) else {
+        return Self.isValidQrId(candidate) ? candidate : nil
+    }
+
+    public func approveQrAuth(qrIdOrUri: String) async throws -> QrApproveResponse {
+        guard let qrId = Self.extractQrSessionId(qrIdOrUri) else {
             throw ApiException(status: 400, code: "invalid_qr_id", message: "Invalid QR session ID")
         }
         let encoded = qrId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? qrId
@@ -299,7 +304,7 @@ public actor ApiClient {
     }
 
     private static func isValidQrId(_ id: String) -> Bool {
-        let regex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{8,128}$")
+        let regex = try? NSRegularExpression(pattern: "^[A-Za-z0-9._-]{4,128}$")
         let range = NSRange(location: 0, length: id.utf16.count)
         return regex?.firstMatch(in: id, range: range) != nil
     }

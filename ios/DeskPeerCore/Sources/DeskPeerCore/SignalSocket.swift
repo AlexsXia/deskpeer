@@ -11,6 +11,8 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
     private var session: URLSession?
     private var continuation: AsyncStream<SignalEvent>.Continuation?
     private var openContinuation: CheckedContinuation<Void, Error>?
+    private var connectTimeoutWorkItem: DispatchWorkItem?
+    private var pingTask: Task<Void, Never>?
     private let lock = NSLock()
     private var closed = false
 
@@ -28,7 +30,9 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
     public static func connect(url: URL, token: String, userAgent: String = "DeskPeer-iOS/0.0.40") async throws -> SignalSocket {
         let socket = SignalSocket()
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
+        // Keep long-lived signaling WebSockets open beyond URLSession's idle request window.
+        config.timeoutIntervalForRequest = 60
+        config.timeoutIntervalForResource = 0
         let session = URLSession(configuration: config, delegate: socket, delegateQueue: nil)
         socket.session = session
 
@@ -41,13 +45,30 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
         socket.task = task
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            socket.lock.lock()
-            socket.openContinuation = cont
-            socket.lock.unlock()
+            let timeoutItem = DispatchWorkItem { [weak socket] in
+                guard let socket else { return }
+                let timedOutCont: CheckedContinuation<Void, Error>? = socket.withLock {
+                    guard let c = socket.openContinuation else { return nil }
+                    socket.openContinuation = nil
+                    socket.connectTimeoutWorkItem = nil
+                    socket.closed = true
+                    return c
+                }
+                guard let timedOutCont else { return }
+                task.cancel(with: .goingAway, reason: nil)
+                socket.finishAndInvalidate()
+                timedOutCont.resume(throwing: ApiException(status: 0, code: "ws_timeout", message: "信令服务器连接超时"))
+            }
+            socket.withLock {
+                socket.openContinuation = cont
+                socket.connectTimeoutWorkItem = timeoutItem
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 15, execute: timeoutItem)
             task.resume()
         }
 
         socket.listenLoop()
+        socket.startPingLoop()
         return socket
     }
 
@@ -59,18 +80,64 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
     }
 
     public func close(code: URLSessionWebSocketTask.CloseCode = .normalClosure, reason: String = "bye") {
-        lock.lock()
-        let already = closed
-        closed = true
-        lock.unlock()
+        let already: Bool = withLock {
+            let prev = closed
+            closed = true
+            connectTimeoutWorkItem?.cancel()
+            connectTimeoutWorkItem = nil
+            return prev
+        }
         guard !already else { return }
+        pingTask?.cancel()
+        pingTask = nil
         task?.cancel(with: code, reason: Data(reason.utf8))
-        continuation?.finish()
-        session?.invalidateAndCancel()
+        finishAndInvalidate()
+    }
+
+    private func withLock<T>(_ body: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return body()
+    }
+
+    private func finishAndInvalidate() {
+        let (cont, sess) = withLock { () -> (AsyncStream<SignalEvent>.Continuation?, URLSession?) in
+            let c = continuation
+            continuation = nil
+            let s = session
+            session = nil
+            task = nil
+            pingTask?.cancel()
+            pingTask = nil
+            return (c, s)
+        }
+        cont?.finish()
+        // Break URLSession's strong retain cycle on its delegate once the socket terminates.
+        sess?.invalidateAndCancel()
+    }
+
+    private func startPingLoop() {
+        let ping = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                let (isClosed, activeTask) = self.withLock { (self.closed, self.task) }
+                if isClosed || activeTask == nil { return }
+                activeTask?.sendPing { _ in }
+            }
+        }
+        withLock {
+            if closed {
+                ping.cancel()
+            } else {
+                pingTask = ping
+            }
+        }
     }
 
     private func listenLoop() {
-        task?.receive { [weak self] result in
+        let activeTask = withLock { task }
+        activeTask?.receive { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let message):
@@ -93,13 +160,15 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
                 }
                 self.listenLoop()
             case .failure(let error):
-                self.lock.lock()
-                let isClosed = self.closed
-                self.lock.unlock()
+                let isClosed = self.withLock {
+                    let prev = self.closed
+                    self.closed = true
+                    return prev
+                }
                 if !isClosed {
                     self.continuation?.yield(.failed(error.localizedDescription))
                 }
-                self.continuation?.finish()
+                self.finishAndInvalidate()
             }
         }
     }
@@ -109,10 +178,13 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
         webSocketTask: URLSessionWebSocketTask,
         didOpenWithProtocol protocol: String?
     ) {
-        lock.lock()
-        let cont = openContinuation
-        openContinuation = nil
-        lock.unlock()
+        let cont: CheckedContinuation<Void, Error>? = withLock {
+            connectTimeoutWorkItem?.cancel()
+            connectTimeoutWorkItem = nil
+            let c = openContinuation
+            openContinuation = nil
+            return c
+        }
         cont?.resume()
     }
 
@@ -123,8 +195,17 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
         reason: Data?
     ) {
         let reasonStr = reason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-        continuation?.yield(.closed(closeCode.rawValue, reasonStr))
-        continuation?.finish()
+        let wasClosed = withLock {
+            let prev = closed
+            closed = true
+            connectTimeoutWorkItem?.cancel()
+            connectTimeoutWorkItem = nil
+            return prev
+        }
+        if !wasClosed {
+            continuation?.yield(.closed(closeCode.rawValue, reasonStr))
+        }
+        finishAndInvalidate()
     }
 
     public func urlSession(
@@ -132,17 +213,25 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        lock.lock()
-        let cont = openContinuation
-        openContinuation = nil
-        let isClosed = closed
-        lock.unlock()
+        let (cont, isClosed): (CheckedContinuation<Void, Error>?, Bool) = withLock {
+            connectTimeoutWorkItem?.cancel()
+            connectTimeoutWorkItem = nil
+            let c = openContinuation
+            openContinuation = nil
+            let prev = closed
+            if c != nil || error != nil {
+                closed = true
+            }
+            return (c, prev)
+        }
         if let cont {
+            finishAndInvalidate()
             cont.resume(throwing: error ?? ApiException(status: 0, code: "ws_closed_before_open", message: "WebSocket closed before opening"))
             return
         }
-        guard let error, !isClosed else { return }
-        continuation?.yield(.failed(error.localizedDescription))
-        continuation?.finish()
+        if !isClosed, let error {
+            continuation?.yield(.failed(error.localizedDescription))
+        }
+        finishAndInvalidate()
     }
 }

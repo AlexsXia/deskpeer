@@ -19,12 +19,12 @@ final class DeskPeerCoreTests: XCTestCase {
     func testSdpFingerprintSignAndVerify() throws {
         let id = SecureMessageCrypto.generateIdentity()
         let bundle = try SecureMessageCrypto.publicBundle(for: id)
-        let sdp = """
-        v=0
-        o=- 123 2 IN IP4 127.0.0.1
-        a=fingerprint:sha-256 AA:BB:CC:DD:11:22:33:44
-        m=video 9 UDP/TLS/RTP/SAVPF 96
-        """
+        let sdp = [
+            "v=0",
+            "o=- 123 2 IN IP4 127.0.0.1",
+            "a=fingerprint:sha-256 AA:BB:CC:DD:11:22:33:44",
+            "m=video 9 UDP/TLS/RTP/SAVPF 96",
+        ].joined(separator: "\r\n") + "\r\n"
         let sig = try SecureMessageCrypto.signSdpFingerprint(
             identity: id,
             sessionId: "s-1",
@@ -51,6 +51,7 @@ final class DeskPeerCoreTests: XCTestCase {
             sdp: sdp,
             signature: sig
         ))
+        XCTAssertEqual(VideoCodec.fromRtpName("video/AV1X"), .av1)
     }
 
     func testDeviceFingerprintAndProtocolEnvelope() throws {
@@ -117,6 +118,7 @@ final class DeskPeerCoreTests: XCTestCase {
         let offer = [
             "v=0",
             "m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 99 45 46",
+            "a=rtcp-fb:* transport-cc",
             "a=rtpmap:96 VP8/90000",
             "a=rtpmap:97 rtx/90000",
             "a=fmtp:97 apt=96",
@@ -134,13 +136,33 @@ final class DeskPeerCoreTests: XCTestCase {
             "a=rtpmap:99 rtx/90000",
             "a=fmtp:99 apt=98",
         ].joined(separator: "\r\n") + "\r\n"
+        XCTAssertEqual(VideoCodecNegotiation.codecsPresentInOfferSdp(offer), [.vp8, .vp9, .av1])
         let pinned = VideoCodecNegotiation.pinVideoOfferSdp(sdp: offer, codecs: [.av1, .vp9])
         XCTAssertTrue(pinned.contains("m=video 9 UDP/TLS/RTP/SAVPF 45 46\r\n"))
+        XCTAssertTrue(pinned.contains("a=rtcp-fb:* transport-cc\r\n"))
         XCTAssertTrue(pinned.contains("a=rtpmap:45 AV1/90000\r\n"))
         XCTAssertTrue(pinned.contains("a=fmtp:46 apt=45\r\n"))
         XCTAssertTrue(pinned.contains("m=video 9 UDP/TLS/RTP/SAVPF 98 99\r\n"))
         XCTAssertTrue(pinned.contains("a=rtpmap:98 VP9/90000\r\n"))
         XCTAssertFalse(pinned.contains("VP8/90000"))
+
+        let fit = RemoteViewport.fitRect(viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080)
+        XCTAssertEqual(fit.left, 0, accuracy: 0.01)
+        XCTAssertEqual(fit.top, 287.5, accuracy: 0.01)
+        XCTAssertEqual(fit.width, 400, accuracy: 0.01)
+        XCTAssertEqual(fit.height, 225, accuracy: 0.01)
+        let mappedTopLeft = RemoteViewport.mapLocalToRemote(localX: 0, localY: 287.5, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080)
+        XCTAssertNotNil(mappedTopLeft)
+        XCTAssertEqual(mappedTopLeft?.x ?? -1, 0, accuracy: 0.01)
+        XCTAssertEqual(mappedTopLeft?.y ?? -1, 0, accuracy: 0.01)
+        XCTAssertNil(RemoteViewport.mapLocalToRemote(localX: 200, localY: 100, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080))
+        let zoomed = RemoteViewport.mapZoomedLocalToRemote(localX: 200, localY: 400, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 0, panY: 0)
+        XCTAssertEqual(zoomed?.x ?? -1, 0.5, accuracy: 0.01)
+        XCTAssertEqual(zoomed?.y ?? -1, 0.5, accuracy: 0.01)
+
+        XCTAssertEqual(TextInputHelper.splitCommitEvents("a\r\nb\n"), [.text("a"), .enter, .text("b"), .enter])
+        XCTAssertEqual(InputMappings.modifiers(forPlatform: "darwin").first?.label, "Cmd")
+        XCTAssertEqual(InputMappings.modifiers(forPlatform: "windows").first?.label, "Ctrl")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         XCTAssertEqual(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false), ["stun:stun.syngnat.top:3478"])
@@ -151,11 +173,40 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed("candidate:1 1 udp 2122 203.0.113.10 50000 typ srflx", forceTurn: false))
         XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed("candidate:1 1 udp 1677 23.132.252.108 50000 typ relay", forceTurn: false))
         XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed("candidate:1 1 udp 1677 23.132.252.108 50000 typ relay", forceTurn: true))
+
+        let anchor = FloatingDockMath.snapToEdge(
+            x: 700, y: 200, containerWidth: 800, containerHeight: 400, dockWidth: 50, dockHeight: 108,
+            insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
+        )
+        XCTAssertTrue(anchor.onRightEdge)
+        let clamped = FloatingDockMath.clampOffset(
+            x: -50, y: 900, containerWidth: 800, containerHeight: 400, dockWidth: 50, dockHeight: 108,
+            insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
+        )
+        XCTAssertEqual(clamped.x, 32, accuracy: 0.01)
+        XCTAssertEqual(clamped.y, 270, accuracy: 0.01)
+
+        let store = InMemorySecureStore()
+        XCTAssertEqual(store.themePreset(defaultPreset: "12t"), "12t")
+        XCTAssertEqual(store.trackpadSensitivity(), 1.0, accuracy: 0.001)
+        XCTAssertTrue(store.hapticFeedback())
+        store.setTrackpadSensitivity(0.1)
+        XCTAssertEqual(store.trackpadSensitivity(), 0.5, accuracy: 0.001)
     }
 
     func testApiBaseURLValidation() throws {
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("https://signal.syngnat.top:8443/"), "https://signal.syngnat.top:8443")
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("http://127.0.0.1:8080/"), "http://127.0.0.1:8080")
         XCTAssertThrowsError(try ApiClient.validateAndNormalizeBaseURL("http://signal.syngnat.top:8443"))
+    }
+
+    func testQrSessionIdExtraction() {
+        XCTAssertEqual(ApiClient.extractQrSessionId("deskpeer://qr-approve?id=qr_1234567890"), "qr_1234567890")
+        XCTAssertEqual(ApiClient.extractQrSessionId("  deskpeer://qr-auth?id=qr-session-42&server=https://signal.syngnat.top  "), "qr-session-42")
+        XCTAssertEqual(ApiClient.extractQrSessionId("https://signal.syngnat.top:8443/qr?id=web.qr.99"), "web.qr.99")
+        XCTAssertEqual(ApiClient.extractQrSessionId("raw_qr_id_01"), "raw_qr_id_01")
+        XCTAssertNil(ApiClient.extractQrSessionId(""))
+        XCTAssertNil(ApiClient.extractQrSessionId("https://example.com/nope"))
+        XCTAssertNil(ApiClient.extractQrSessionId("deskpeer://qr-approve?id=ab"))
     }
 }

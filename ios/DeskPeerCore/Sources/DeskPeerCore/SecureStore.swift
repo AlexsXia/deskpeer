@@ -29,8 +29,14 @@ public protocol SecureStoreProtocol: Sendable {
     func setPreferredCodec(_ codec: String)
     func colorMode(defaultMode: String) -> String
     func setColorMode(_ mode: String)
+    func themePreset(defaultPreset: String) -> String
+    func setThemePreset(_ preset: String)
     func defaultTurn() -> Bool
     func setDefaultTurn(_ enabled: Bool)
+    func trackpadSensitivity() -> Double
+    func setTrackpadSensitivity(_ value: Double)
+    func hapticFeedback() -> Bool
+    func setHapticFeedback(_ enabled: Bool)
 }
 
 public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -42,7 +48,10 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var recentCodesValue: [String] = []
     private var codecValue: String?
     private var colorModeValue: String?
+    private var themePresetValue: String?
     private var turnValue: Bool = false
+    private var sensitivityValue: Double = 1.0
+    private var hapticValue: Bool = true
 
     public init() {}
 
@@ -128,6 +137,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         colorModeValue = mode
     }
 
+    public func themePreset(defaultPreset: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return themePresetValue ?? defaultPreset
+    }
+
+    public func setThemePreset(_ preset: String) {
+        lock.lock(); defer { lock.unlock() }
+        themePresetValue = preset
+    }
+
     public func defaultTurn() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return turnValue
@@ -136,6 +155,26 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     public func setDefaultTurn(_ enabled: Bool) {
         lock.lock(); defer { lock.unlock() }
         turnValue = enabled
+    }
+
+    public func trackpadSensitivity() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        return min(max(sensitivityValue, 0.5), 2.5)
+    }
+
+    public func setTrackpadSensitivity(_ value: Double) {
+        lock.lock(); defer { lock.unlock() }
+        sensitivityValue = value.isFinite ? min(max(value, 0.5), 2.5) : 1.0
+    }
+
+    public func hapticFeedback() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return hapticValue
+    }
+
+    public func setHapticFeedback(_ enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        hapticValue = enabled
     }
 }
 
@@ -150,7 +189,10 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         static let recentCodes = "deskpeer.recent_codes"
         static let preferredCodec = "deskpeer.preferred_codec"
         static let colorMode = "deskpeer.color_mode"
+        static let themePreset = "deskpeer.theme_preset"
         static let defaultTurn = "deskpeer.default_turn"
+        static let trackpadSensitivity = "deskpeer.trackpad_sensitivity"
+        static let hapticFeedback = "deskpeer.haptic_feedback"
         static let sessionAccount = "session.v1"
         static let identityAccount = "identity.v1"
     }
@@ -245,12 +287,40 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         defaults.set(mode, forKey: Keys.colorMode)
     }
 
+    public func themePreset(defaultPreset: String) -> String {
+        defaults.string(forKey: Keys.themePreset) ?? defaultPreset
+    }
+
+    public func setThemePreset(_ preset: String) {
+        defaults.set(preset, forKey: Keys.themePreset)
+    }
+
     public func defaultTurn() -> Bool {
         defaults.bool(forKey: Keys.defaultTurn)
     }
 
     public func setDefaultTurn(_ enabled: Bool) {
         defaults.set(enabled, forKey: Keys.defaultTurn)
+    }
+
+    public func trackpadSensitivity() -> Double {
+        guard defaults.object(forKey: Keys.trackpadSensitivity) != nil else { return 1.0 }
+        let raw = defaults.double(forKey: Keys.trackpadSensitivity)
+        return raw.isFinite ? min(max(raw, 0.5), 2.5) : 1.0
+    }
+
+    public func setTrackpadSensitivity(_ value: Double) {
+        let clamped = value.isFinite ? min(max(value, 0.5), 2.5) : 1.0
+        defaults.set(clamped, forKey: Keys.trackpadSensitivity)
+    }
+
+    public func hapticFeedback() -> Bool {
+        guard defaults.object(forKey: Keys.hapticFeedback) != nil else { return true }
+        return defaults.bool(forKey: Keys.hapticFeedback)
+    }
+
+    public func setHapticFeedback(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Keys.hapticFeedback)
     }
 
     private func readKeychain(account: String) -> Data? {

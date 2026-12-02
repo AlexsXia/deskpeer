@@ -23,13 +23,30 @@ public struct GeneratedIdentity: Codable, Equatable, Sendable {
     }
 }
 
-public enum CryptoError: Error, Equatable {
+public enum CryptoError: Error, LocalizedError, Equatable {
     case invalidBase64
     case invalidKeyLength
     case malformedSdpFingerprint(String)
     case missingSdpFingerprint
     case invalidSessionIdentifiers
     case unsupportedRole(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidBase64:
+            return "密钥或签名 Base64 编码无效。"
+        case .invalidKeyLength:
+            return "设备加密密钥长度无效。"
+        case .malformedSdpFingerprint(let detail):
+            return "WebRTC SDP DTLS 指纹格式无效：\(detail)"
+        case .missingSdpFingerprint:
+            return "WebRTC SDP 缺少 DTLS 安全指纹（a=fingerprint）。"
+        case .invalidSessionIdentifiers:
+            return "会话或设备标识无效，无法校验 SDP 签名。"
+        case .unsupportedRole(let role):
+            return "不支持的 SDP 角色：\(role)"
+        }
+    }
 }
 
 public enum SecureMessageCrypto {
@@ -109,8 +126,12 @@ public enum SecureMessageCrypto {
     public static func extractSdpFingerprints(sdp: String) throws -> [String] {
         let prefix = "a=fingerprint:"
         var canonical = Set<String>()
-        for rawLine in sdp.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r").union(.whitespaces))
+        // Normalize CRLF/CR to LF because Swift treats "\r\n" as a single grapheme cluster for Character splitting.
+        let normalized = sdp
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        for rawLine in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.count >= prefix.count,
                   line.lowercased().hasPrefix(prefix) else {
                 continue

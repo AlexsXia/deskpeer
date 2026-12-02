@@ -30,15 +30,16 @@ struct DeskPeerCoreVerify {
         }
         expect(wrongCtxFailed, "wrong AAD context rejected")
 
-        // 2. Ed25519 SDP fingerprint sign & verify
-        let sdp = "v=0\no=- 123 2 IN IP4 127.0.0.1\na=fingerprint:sha-256 AA:BB:CC:DD:11:22:33:44\n"
+        // 2. Ed25519 SDP fingerprint sign & verify (including standard RFC 4566 CRLF SDPs)
+        let sdp = "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 98 45\r\na=rtpmap:45 video/AV1X/90000\r\na=fingerprint:sha-256 AA:BB:CC:DD:11:22:33:44\r\n"
+        let pinnedCrlfOffer = VideoCodecNegotiation.pinVideoOfferSdp(sdp: sdp, codecs: [.av1])
         let sig = try SecureMessageCrypto.signSdpFingerprint(
             identity: targetId,
             sessionId: "s-1",
             fromDeviceId: "dev-a",
             toDeviceId: "dev-b",
             role: "offer",
-            sdp: sdp
+            sdp: pinnedCrlfOffer
         )
         expect(
             SecureMessageCrypto.verifySdpFingerprint(
@@ -47,10 +48,10 @@ struct DeskPeerCoreVerify {
                 fromDeviceId: "dev-a",
                 toDeviceId: "dev-b",
                 role: "offer",
-                sdp: sdp,
+                sdp: pinnedCrlfOffer,
                 signature: sig
             ),
-            "valid SDP signature verifies"
+            "valid CRLF SDP signature verifies"
         )
         expect(
             !SecureMessageCrypto.verifySdpFingerprint(
@@ -59,11 +60,13 @@ struct DeskPeerCoreVerify {
                 fromDeviceId: "dev-a",
                 toDeviceId: "dev-b",
                 role: "answer",
-                sdp: sdp,
+                sdp: pinnedCrlfOffer,
                 signature: sig
             ),
             "mismatched role fails verification"
         )
+        expect(VideoCodec.fromRtpName("video/AV1X") == .av1, "fromRtpName handles MIME prefix and AV1X")
+        expect(CryptoError.missingSdpFingerprint.errorDescription?.isEmpty == false, "CryptoError provides localized error description")
 
         // 3. Protocol models + Device fingerprint
         let dev = Device(id: "dev-1", name: "Office-PC", platform: "windows", publicKey: "{\"ed25519\":\"abc\"}")
@@ -96,9 +99,35 @@ struct DeskPeerCoreVerify {
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         expect(order == [.vp9, .vp8] && VideoCodecNegotiation.automaticCodec(negotiated: order) == .vp9, "VP9/VP8 fallback order")
 
-        let sampleSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 98 45 46\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000\r\na=rtpmap:45 AV1/90000\r\na=rtpmap:46 rtx/90000\r\na=fmtp:46 apt=45\r\n"
+        let sampleSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96 98 45 46\r\na=rtcp-fb:* transport-cc\r\na=rtpmap:96 VP8/90000\r\na=rtpmap:98 VP9/90000\r\na=rtpmap:45 AV1/90000\r\na=rtpmap:46 rtx/90000\r\na=fmtp:46 apt=45\r\n"
+        expect(VideoCodecNegotiation.codecsPresentInOfferSdp(sampleSdp) == [.vp8, .vp9, .av1], "codecsPresentInOfferSdp parses active video codecs")
         let pinnedSdp = VideoCodecNegotiation.pinVideoOfferSdp(sdp: sampleSdp, codecs: [.av1])
-        expect(pinnedSdp.contains("m=video 9 UDP/TLS/RTP/SAVPF 45 46\r\n") && !pinnedSdp.contains("VP8/90000"), "SDP pinning keeps target codec and RTX")
+        expect(pinnedSdp.contains("m=video 9 UDP/TLS/RTP/SAVPF 45 46\r\n") && pinnedSdp.contains("a=rtcp-fb:* transport-cc") && !pinnedSdp.contains("VP8/90000"), "SDP pinning keeps target codec, RTX, and wildcard rtcp-fb")
+
+        // 7. RemoteViewport aspect-fit & zoomed mapping
+        // Portrait screen (400x800) displaying 1920x1080 (16:9) -> fitted rect: 400x225 at top=(800-225)/2 = 287.5
+        let fit = RemoteViewport.fitRect(viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080)
+        expect(abs(fit.left - 0) < 0.01 && abs(fit.top - 287.5) < 0.01 && abs(fit.width - 400) < 0.01 && abs(fit.height - 225) < 0.01, "portrait letterbox fitRect")
+        let topLeft = RemoteViewport.mapLocalToRemote(localX: 0, localY: 287.5, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080)
+        expect(topLeft != nil && abs(topLeft!.x) < 0.01 && abs(topLeft!.y) < 0.01, "portrait letterbox top-left maps to (0, 0)")
+        expect(RemoteViewport.mapLocalToRemote(localX: 200, localY: 100, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080) == nil, "letterbox bar outside tolerance returns nil")
+        // Zoom 2x centered (pan=0,0) on 400x800: view center (200, 400) maps to (0.5, 0.5)
+        let zoomedCenter = RemoteViewport.mapZoomedLocalToRemote(localX: 200, localY: 400, viewWidth: 400, viewHeight: 800, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 0, panY: 0)
+        expect(zoomedCenter != nil && abs(zoomedCenter!.x - 0.5) < 0.01 && abs(zoomedCenter!.y - 0.5) < 0.01, "zoomed center maps to (0.5, 0.5)")
+        // Landscape pillarbox (1000x400 displaying 400x400 square -> 400x400 centered at left=300)
+        let pillar = RemoteViewport.fitRect(viewWidth: 1000, viewHeight: 400, remoteWidth: 400, remoteHeight: 400)
+        expect(abs(pillar.left - 300) < 0.01 && abs(pillar.width - 400) < 0.01, "landscape pillarbox fitRect")
+        expect(RemoteViewport.mapLocalToRemote(localX: 50, localY: 200, viewWidth: 1000, viewHeight: 400, remoteWidth: 400, remoteHeight: 400) == nil, "pillarbox bar returns nil")
+
+        // 8. TextInputHelper & platform-specific modifiers/shortcuts
+        expect(TextInputHelper.splitCommitEvents("hello") == [.text("hello")], "single line text")
+        expect(TextInputHelper.splitCommitEvents("hello\n") == [.text("hello"), .enter], "trailing newline splits enter")
+        expect(TextInputHelper.splitCommitEvents("a\r\nb\nc") == [.text("a"), .enter, .text("b"), .enter, .text("c")], "multiline CRLF+LF text splits chunks")
+        expect(TextInputHelper.splitCommitEvents("\r\n") == [.enter], "lone CRLF emits enter")
+        expect(InputMappings.modifiers(forPlatform: "darwin").first?.label == "Cmd" && InputMappings.modifiers(forPlatform: "darwin").first?.wire == "win", "macOS displays Cmd with win wire")
+        expect(InputMappings.shortcuts(forPlatform: "darwin").contains(where: { $0.label == "Cmd+C" && $0.modifiers == ["win"] && $0.key == "c" }), "macOS shortcut Cmd+C")
+        expect(InputMappings.modifiers(forPlatform: "windows").first?.label == "Ctrl", "Windows displays Ctrl first")
+        expect(InputMappings.shortcuts(forPlatform: "linux").contains(where: { $0.label == "Ctrl+C" && $0.modifiers == ["ctrl"] && $0.key == "c" }), "Linux shortcut Ctrl+C")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         expect(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false) == ["stun:stun.syngnat.top:3478"], "STUN derivation")
@@ -116,6 +145,38 @@ struct DeskPeerCoreVerify {
             insecureRejected = true
         }
         expect(insecureRejected, "non-local HTTP rejected")
+
+        // 6. QR session ID extraction
+        expect(ApiClient.extractQrSessionId("deskpeer://qr-approve?id=qr_1234567890") == "qr_1234567890", "extract qr-approve scheme")
+        expect(ApiClient.extractQrSessionId("deskpeer://qr-auth?id=qr-session-42") == "qr-session-42", "extract qr-auth scheme")
+        expect(ApiClient.extractQrSessionId("https://signal.syngnat.top:8443/qr?id=web.qr.99") == "web.qr.99", "extract https query param")
+        expect(ApiClient.extractQrSessionId("raw_qr_id_01") == "raw_qr_id_01", "extract raw id")
+        expect(ApiClient.extractQrSessionId("https://example.com/nope") == nil, "reject unrelated url")
+        expect(ApiClient.extractQrSessionId("deskpeer://qr-approve?id=ab") == nil, "reject short id")
+
+        // 9. FloatingDockMath & SecureStore extensions
+        let snappedLeft = FloatingDockMath.snapToEdge(
+            x: 80, y: 120, containerWidth: 800, containerHeight: 400, dockWidth: 50, dockHeight: 108,
+            insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
+        )
+        expect(!snappedLeft.onRightEdge && snappedLeft.yFraction > 0 && snappedLeft.yFraction < 1, "dock snaps left")
+        let snappedRight = FloatingDockMath.snapToEdge(
+            x: 700, y: 1000, containerWidth: 800, containerHeight: 400, dockWidth: 50, dockHeight: 108,
+            insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
+        )
+        expect(snappedRight.onRightEdge && abs(snappedRight.yFraction - 1.0) < 0.001, "dock snaps right & clamps bottom")
+        let rightPos = FloatingDockMath.anchorToOffset(
+            anchor: snappedRight, containerWidth: 800, containerHeight: 400, dockWidth: 50, dockHeight: 108,
+            insetLeft: 20, insetTop: 10, insetRight: 20, insetBottom: 10, margin: 12
+        )
+        expect(abs(rightPos.x - 718.0) < 0.01 && abs(rightPos.y - 270.0) < 0.01, "dock anchorToOffset respects safe insets")
+
+        let memStore = InMemorySecureStore()
+        expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")
+        memStore.setThemePreset("classic")
+        memStore.setTrackpadSensitivity(5.0)
+        memStore.setHapticFeedback(false)
+        expect(memStore.themePreset(defaultPreset: "12t") == "classic" && memStore.trackpadSensitivity() == 2.5 && !memStore.hapticFeedback(), "store clamps sensitivity & persists preset/haptic")
 
         print("DeskPeerCoreVerify: all checks passed")
     }
