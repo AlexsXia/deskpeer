@@ -7,6 +7,7 @@
 - Optimize Mac-to-Windows 60 FPS video streaming: tune desktop RTP reorder buffering, IVF decode delivery, cross-platform codec negotiation, and per-codec RTCP/PLI & bitrate adaptation (`cmd/deskpeer`, `cmd/deskpeer-agent`).
 - Improve P2P connection stability across Desktop, Android, and iOS: enhance NAT type probing & symmetric NAT predictive port punching, refine ICE gathering & negotiation timeout handling, and add single silent P2P auto-retry before surfacing manual TURN retry (`internal/natprobe`, `internal/session`, `cmd/deskpeer`, Android, iOS).
 - Add CI Gate verification and repository engineering guardrails (`ci.yml`, `release.yml`, `internal/repoguard`, `LESSONS.md`, `docs/code-standards.md`).
+- Harden P2P, NAT traversal, signaling, and low-latency media across Go, Android, and iOS: isolate NAT/gateway caches by local network fingerprint, serialize agent WS signaling control without blocking heartbeats, fix Bitrate Cap ceiling semantics and `av1_qsv` `nv12` format, prevent silent desktop decoder EOF freezes and AV1 multi-OBU drops, add Android/iOS peer-state safety, iOS rotating refresh-token coalescing, IPv6/NAT64 STUN probing, foreground/background Metal lifecycle management, and lower touch/audio/input latency.
 
 ## 0.0.42
 
