@@ -1,0 +1,17 @@
+# 高风险路径的最终责任人。启用 require_code_owner_review 后，
+# 这些路径的 PR 需要 @Syngnat 批准；普通业务代码不在这里强制。
+
+/.github/                         @Syngnat
+/tools/                           @Syngnat
+/deploy/                          @Syngnat
+/packaging/                       @Syngnat
+/internal/protocol/               @Syngnat
+/internal/auth/                   @Syngnat
+/internal/securemsg/              @Syngnat
+/internal/consent/                @Syngnat
+/internal/privacycurtain/         @Syngnat
+/mygo.json                        @Syngnat
+/AGENTS.md                        @Syngnat
+/CLAUDE.md                        @Syngnat
+/LESSONS.md                       @Syngnat
+/docs/code-standards.md           @Syngnat

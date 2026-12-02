@@ -1,0 +1,158 @@
+package repoguard
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func repoPath(parts ...string) string {
+	all := append([]string{"..", ".."}, parts...)
+	return filepath.Join(all...)
+}
+
+func readRepoFile(t *testing.T, parts ...string) string {
+	t.Helper()
+	path := repoPath(parts...)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+
+func TestWorkflowGateContracts(t *testing.T) {
+	cases := []struct {
+		path  []string
+		wants []string
+	}{
+		{
+			path: []string{".github", "workflows", "ci.yml"},
+			wants: []string{
+				"name: CI Gate",
+				`.test.result == "success"`,
+				`.["cross-build"].result == "success"`,
+				`.android.result == "success"`,
+				`.ios.result == "success"`,
+			},
+		},
+		{
+			path: []string{".github", "workflows", "release.yml"},
+			wants: []string{
+				"name: Verify CI Gate",
+				"allow_missing_ci",
+				`select(.name == "CI Gate")`,
+				"needs: verify_ci",
+			},
+		},
+		{
+			path:  []string{"tools", "apply-branch-protection.sh"},
+			wants: []string{"CI Gate"},
+		},
+	}
+
+	for _, tc := range cases {
+		content := readRepoFile(t, tc.path...)
+		for _, want := range tc.wants {
+			if !strings.Contains(content, want) {
+				t.Fatalf("%s must contain %q; CI/release gate contract would break", filepath.Join(tc.path...), want)
+			}
+		}
+	}
+}
+
+func TestReleaseVersionSyncContract(t *testing.T) {
+	var mygoCfg struct {
+		Version string `json:"version"`
+	}
+	mygoRaw := readRepoFile(t, "mygo.json")
+	if err := json.Unmarshal([]byte(mygoRaw), &mygoCfg); err != nil {
+		t.Fatalf("parse mygo.json: %v", err)
+	}
+	semverRe := regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	if !semverRe.MatchString(mygoCfg.Version) {
+		t.Fatalf("mygo.json version %q does not match semver X.Y.Z", mygoCfg.Version)
+	}
+
+	gradle := readRepoFile(t, "android", "app", "build.gradle.kts")
+	verNameMatch := regexp.MustCompile(`versionName\s*=\s*"([^"]+)"`).FindStringSubmatch(gradle)
+	if len(verNameMatch) < 2 {
+		t.Fatal("android/app/build.gradle.kts missing versionName")
+	}
+	if verNameMatch[1] != mygoCfg.Version {
+		t.Fatalf("android versionName=%q, want %q", verNameMatch[1], mygoCfg.Version)
+	}
+
+	verCodeMatch := regexp.MustCompile(`versionCode\s*=\s*([0-9]+)`).FindStringSubmatch(gradle)
+	if len(verCodeMatch) < 2 {
+		t.Fatal("android/app/build.gradle.kts missing versionCode")
+	}
+	verCode, err := strconv.Atoi(verCodeMatch[1])
+	if err != nil || verCode <= 0 {
+		t.Fatalf("android versionCode=%q must be a positive integer", verCodeMatch[1])
+	}
+
+	serverGo := readRepoFile(t, "internal", "server", "server.go")
+	wantServerVer := `const Version = "` + mygoCfg.Version + `"`
+	if !strings.Contains(serverGo, wantServerVer) {
+		t.Fatalf("internal/server/server.go missing %q", wantServerVer)
+	}
+
+	iosProj := readRepoFile(t, "ios", "project.yml")
+	wantMarketing := `MARKETING_VERSION: "` + mygoCfg.Version + `"`
+	wantBuild := `CURRENT_PROJECT_VERSION: "` + verCodeMatch[1] + `"`
+	if !strings.Contains(iosProj, wantMarketing) || !strings.Contains(iosProj, wantBuild) {
+		t.Fatalf("ios/project.yml must contain %q and %q", wantMarketing, wantBuild)
+	}
+
+	changelog := readRepoFile(t, "CHANGELOG.md")
+	wantHeading := "## " + mygoCfg.Version
+	foundHeading := false
+	for _, line := range strings.Split(changelog, "\n") {
+		if line == wantHeading {
+			foundHeading = true
+			break
+		}
+	}
+	if !foundHeading {
+		t.Fatalf("CHANGELOG.md missing exact section heading %q", wantHeading)
+	}
+}
+
+func TestAgentWorkflowDocsExist(t *testing.T) {
+	requiredFiles := [][]string{
+		{"AGENTS.md"},
+		{"CLAUDE.md"},
+		{"LESSONS.md"},
+		{"docs", "code-standards.md"},
+		{"docs", "agents", "loops.md"},
+		{"docs", "subsystems", "README.md"},
+		{"docs", "subsystems", "TEMPLATE.md"},
+		{"docs", "branch-protection.md"},
+		{".github", "pull_request_template.md"},
+		{".github", "CODEOWNERS"},
+	}
+
+	for _, parts := range requiredFiles {
+		content := readRepoFile(t, parts...)
+		if strings.TrimSpace(content) == "" {
+			t.Fatalf("%s must not be empty", filepath.Join(parts...))
+		}
+	}
+
+	lessons := readRepoFile(t, "LESSONS.md")
+	if !strings.HasPrefix(lessons, "<!-- reviewed-through:") {
+		t.Fatal("LESSONS.md must start with <!-- reviewed-through: marker")
+	}
+
+	agents := readRepoFile(t, "AGENTS.md")
+	for _, ref := range []string{"LESSONS.md", "docs/code-standards.md"} {
+		if !strings.Contains(agents, ref) {
+			t.Fatalf("AGENTS.md must reference %s", ref)
+		}
+	}
+}

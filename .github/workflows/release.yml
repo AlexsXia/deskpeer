@@ -2,6 +2,12 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      allow_missing_ci:
+        description: Allow releasing a commit whose CI Gate check is unavailable (maintainers only)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -10,7 +16,68 @@ env:
   UPDATES_REPO: Syngnat/deskpeer-updates
 
 jobs:
+  verify_ci:
+    name: Verify CI Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.sha }}
+      ALLOW_MISSING: ${{ inputs.allow_missing_ci }}
+    steps:
+      - name: Require CI Gate success for the release commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run the release workflow from main."
+            exit 1
+          fi
+
+          deadline=$((SECONDS + 2700))
+          while (( SECONDS < deadline )); do
+            json="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/check-runs?per_page=100")"
+            line="$(
+              jq -r '
+                [.check_runs[] | select(.name == "CI Gate")]
+                | sort_by(.started_at // "")
+                | last
+                | if . == null then "missing\t"
+                  else "\(.status)\t\(.conclusion // "")"
+                  end
+              ' <<<"$json"
+            )"
+            status="${line%%$'\t'*}"
+            conclusion="${line#*$'\t'}"
+            echo "CI Gate: status=${status} conclusion=${conclusion:-<empty>}"
+
+            if [[ "${status}" == "completed" && "${conclusion}" == "success" ]]; then
+              echo "CI Gate passed for ${SHA}."
+              exit 0
+            fi
+            if [[ "${status}" == "completed" && -n "${conclusion}" ]]; then
+              echo "::error::CI Gate concluded ${conclusion} for ${SHA}; refusing to release."
+              exit 1
+            fi
+            if [[ "${status}" == "missing" && "${ALLOW_MISSING}" == "true" ]]; then
+              echo "::warning::CI Gate is missing for ${SHA}; allowed by allow_missing_ci."
+              exit 0
+            fi
+            sleep 30
+          done
+
+          if [[ "${ALLOW_MISSING}" == "true" ]]; then
+            echo "::warning::CI Gate did not complete for ${SHA}; allowed by allow_missing_ci."
+            exit 0
+          fi
+          echo "::error::CI Gate did not pass for ${SHA} within 45 minutes; refusing to release."
+          exit 1
+
   verify:
+    needs: verify_ci
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -231,9 +298,11 @@ jobs:
           for arch in amd64 arm64; do
             test -f "build/windows-$arch/DeskPeer.exe"
             test -f "build/windows-$arch/deskpeer-agent.exe"
+            test -f "build/windows-$arch/deskpeer-service.exe"
             test -f "build/windows-$arch/ffmpeg/ffmpeg.exe"
             go version -m "build/windows-$arch/DeskPeer.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-agent.exe" | grep -F "GOARCH=$arch"
+            go version -m "build/windows-$arch/deskpeer-service.exe" | grep -F "GOARCH=$arch"
           done
           for arch in amd64 arm64; do
             ffmpeg="build/windows-$arch/ffmpeg/ffmpeg.exe"
@@ -251,6 +320,7 @@ jobs:
             tar -tzf "$archive" >"$contents"
             grep -Fx "DeskPeer.exe" "$contents"
             grep -Fx "deskpeer-agent.exe" "$contents"
+            grep -Fx "deskpeer-service.exe" "$contents"
             grep -Fx "ffmpeg/ffmpeg.exe" "$contents"
             unpacked="$(mktemp -d)"
             tar -xzf "$archive" -C "$unpacked" ffmpeg/

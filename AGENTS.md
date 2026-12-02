@@ -4,6 +4,18 @@
 
 DeskPeer is a self-hosted, P2P-first remote desktop application. Read `docs/architecture.md` before changing protocol, security, deployment, or media behavior.
 
+## Agent workflow
+
+Before changing code, read in order:
+
+1. [`LESSONS.md`](./LESSONS.md): error ledger ("错题本/记账本") of recurring engineering lessons;
+2. [`docs/code-standards.md`](./docs/code-standards.md): merge/release acceptance standards;
+3. [`docs/subsystems/README.md`](./docs/subsystems/README.md) and [`docs/architecture.md`](./docs/architecture.md): current subsystem boundaries and architecture.
+
+- When fixing or discovering a recurring or error-prone pitfall, record it in [`LESSONS.md`](./LESSONS.md) with concrete evidence (commit / PR / CI run / issue) and date (`Seen`). Once seen on **3 distinct dates**, promote it to [`docs/code-standards.md`](./docs/code-standards.md) and add a guard test in `internal/repoguard/` or CI check when automatable.
+- PRs must use [`.github/pull_request_template.md`](./.github/pull_request_template.md) with falsifiable test evidence (old code fail + new code pass); agent-created PRs open as Draft and never auto-merge or auto-release.
+- Recurring loop templates are in [`docs/agents/loops.md`](./docs/agents/loops.md); branch protection setup is in [`docs/branch-protection.md`](./docs/branch-protection.md).
+
 ## UI work
 
 The user requires every UI design and interaction-layout task to consult the `modern-web-guidance` skill before implementation, even though the desktop UI is rendered with MyGo native widgets rather than HTML.

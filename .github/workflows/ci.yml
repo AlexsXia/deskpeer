@@ -4,6 +4,11 @@ on:
   pull_request:
   push:
     branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -88,3 +93,27 @@ jobs:
           chmod +x ios/scripts/build-unsigned-ipa.sh
           brew install xcodegen
           ./ios/scripts/build-unsigned-ipa.sh
+
+  gate:
+    name: CI Gate
+    needs:
+      - test
+      - cross-build
+      - android
+      - ios
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every CI job to pass
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$NEEDS_JSON" | jq .
+          jq -e '
+            .test.result == "success" and
+            .["cross-build"].result == "success" and
+            .android.result == "success" and
+            .ios.result == "success"
+          ' <<<"$NEEDS_JSON"
