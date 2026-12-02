@@ -17,6 +17,7 @@ import (
 func main() {
 	rawTargets := flag.String("targets", "native", "native, all architectures of the host OS, or comma-separated GOOS/GOARCH targets")
 	macOSFFmpegRoot := flag.String("macos-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_MACOS_FFMPEG_ROOT")), "directory containing per-architecture macOS FFmpeg runtimes to embed in DeskPeerAgent.app")
+	linuxFFmpegRoot := flag.String("linux-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_LINUX_FFMPEG_ROOT")), "directory containing per-architecture Linux FFmpeg runtimes to embed in resources/linux-<arch>/ffmpeg")
 	windowsFFmpegArchive := flag.String("windows-ffmpeg-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_ARCHIVE")), "optional Windows FFmpeg zip archive passed to deskpeer-mediaprep")
 	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
 	flag.Parse()
@@ -24,7 +25,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := prepareTargets(targets, *macOSFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256); err != nil {
+	if err := prepareTargets(targets, *macOSFFmpegRoot, *linuxFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -62,7 +63,7 @@ func buildTargets(hostOS, hostArch, raw string) ([]buildTarget, error) {
 	return targets, nil
 }
 
-func prepareTargets(targets []buildTarget, macOSFFmpegRoot, windowsFFmpegArchive, windowsFFmpegSHA256 string) error {
+func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, windowsFFmpegArchive, windowsFFmpegSHA256 string) error {
 	windowsMedia := false
 	for _, target := range targets {
 		if target.goos == "windows" && !windowsMedia {
@@ -86,6 +87,11 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, windowsFFmpegArchive
 				return err
 			}
 		}
+		if target.goos == "linux" && strings.TrimSpace(linuxFFmpegRoot) != "" {
+			if err := installLinuxFFmpeg(target.goarch, linuxFFmpegRoot); err != nil {
+				return err
+			}
+		}
 		if target.goos == "windows" && target.goarch == "arm64" {
 			if err := copyFFmpegRuntime("amd64", "arm64"); err != nil {
 				return err
@@ -96,20 +102,28 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, windowsFFmpegArchive
 }
 
 func installDarwinFFmpeg(goarch, root string) error {
+	target := filepath.Join(agentBundlePath(goarch), "Contents", "Resources", "ffmpeg")
+	return installPlatformFFmpeg("macOS", goarch, root, target)
+}
+
+func installLinuxFFmpeg(goarch, root string) error {
+	target := filepath.Join("resources", "linux-"+goarch, "ffmpeg")
+	return installPlatformFFmpeg("Linux", goarch, root, target)
+}
+
+func installPlatformFFmpeg(platform, goarch, root, target string) error {
 	source := filepath.Join(root, goarch)
-	bundle := agentBundlePath(goarch)
-	target := filepath.Join(bundle, "Contents", "Resources", "ffmpeg")
 	executable := filepath.Join(source, "ffmpeg")
 	if info, err := os.Stat(executable); err != nil || info.IsDir() {
-		return fmt.Errorf("macOS %s FFmpeg runtime is missing: %s", goarch, executable)
+		return fmt.Errorf("%s %s FFmpeg runtime is missing: %s", platform, goarch, executable)
 	}
 	if err := os.RemoveAll(target); err != nil {
-		return fmt.Errorf("replace macOS %s FFmpeg runtime: %w", goarch, err)
+		return fmt.Errorf("replace %s %s FFmpeg runtime: %w", platform, goarch, err)
 	}
 	if err := copyDirectory(source, target); err != nil {
 		return err
 	}
-	fmt.Println("macOS FFmpeg runtime ready:", target)
+	fmt.Printf("%s FFmpeg runtime ready: %s\n", platform, target)
 	return nil
 }
 

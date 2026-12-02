@@ -220,10 +220,8 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'windows-ffmpeg\deskpeer-ffmpeg-win64-minimal.zip'
           $sha = ((Get-Content -LiteralPath ($zip + '.sha256') -TotalCount 1).Trim().Split()[0])
           go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha
-      - name: Build signed Windows assets and upload the update feed
-        env:
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
-        run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command -upload
+      - name: Build signed Windows assets
+        run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command
       - name: Verify Windows architecture payloads
         shell: bash
         env:
@@ -261,6 +259,23 @@ jobs:
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx VP8"
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -decoders | grep -E " libdav1d "
           done
+      - name: Upload Windows update assets to updates repository
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/windows-amd64/deskpeer-setup-${VERSION}-amd64.exe" \
+            "build/windows-arm64/deskpeer-setup-${VERSION}-arm64.exe" \
+            "build/windows-amd64/deskpeer-${VERSION}-windows-amd64.tar.gz" \
+            "build/windows-arm64/deskpeer-${VERSION}-windows-arm64.tar.gz" \
+            "build/windows-amd64/install.ps1"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/windows-amd64/update-windows-amd64.json" \
+            "build/windows-arm64/update-windows-arm64.json"
       - name: Upload Windows installers and migration manifests to the main release
         shell: bash
         env:
@@ -282,7 +297,7 @@ jobs:
             --clobber
 
   server:
-    needs: [verify, windows]
+    needs: verify
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -293,16 +308,34 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
-      - name: Build server package
+      - name: Build server packages (Linux, macOS, Windows)
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p dist out
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" \
-            -o dist/deskpeer-server-linux-amd64 ./cmd/deskpeer-server
-          zip -j "out/deskpeer-server-${VERSION}-linux-amd64.zip" dist/deskpeer-server-linux-amd64
-          gh release upload "v${VERSION}" "out/deskpeer-server-${VERSION}-linux-amd64.zip" --clobber
+          targets=(
+            "linux amd64"
+            "linux arm64"
+            "darwin arm64"
+            "darwin amd64"
+            "windows amd64"
+            "windows arm64"
+          )
+          for target in "${targets[@]}"; do
+            read -r goos goarch <<<"$target"
+            ext=""
+            if [ "$goos" = "windows" ]; then
+              ext=".exe"
+            fi
+            bin="dist/deskpeer-server-${goos}-${goarch}${ext}"
+            zip_out="out/deskpeer-server-${VERSION}-${goos}-${goarch}.zip"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags="-s -w" \
+              -o "$bin" ./cmd/deskpeer-server
+            zip -j "$zip_out" "$bin"
+            test -s "$zip_out"
+          done
+          gh release upload "v${VERSION}" out/deskpeer-server-${VERSION}-*.zip --clobber
 
   macos-media:
     needs: verify
@@ -335,7 +368,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: [verify, windows, macos-media]
+    needs: [verify, macos-media]
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -419,17 +452,15 @@ jobs:
             codesign --force --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "$ffmpeg"
             codesign --verify --strict "$ffmpeg"
           done
-      - name: Build signed macOS packages and upload updates
+      - name: Build signed macOS packages
         env:
           VERSION: ${{ needs.verify.outputs.version }}
-          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
         run: |
           set -euo pipefail
           go tool mygo build \
             -platform darwin/arm64,darwin/amd64 \
             -skip-build-command \
-            -sign "$MACOS_SIGNING_IDENTITY" \
-            -upload
+            -sign "$MACOS_SIGNING_IDENTITY"
           for arch in arm64 amd64; do
             app="build/darwin-$arch/DeskPeer.app"
             agent="$app/Contents/Resources/DeskPeerAgent.app"
@@ -480,6 +511,22 @@ jobs:
             cp "$built_dmg" "$dmg_target"
             test -s "$dmg_target"
           done
+      - name: Upload macOS update assets to updates repository
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/darwin-arm64/deskpeer-${VERSION}-arm64.dmg" \
+            "build/darwin-amd64/deskpeer-${VERSION}-amd64.dmg" \
+            "build/darwin-arm64/deskpeer-${VERSION}-darwin-arm64.tar.gz" \
+            "build/darwin-amd64/deskpeer-${VERSION}-darwin-amd64.tar.gz" \
+            "build/darwin-arm64/install.sh"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/darwin-arm64/update-darwin-arm64.json" \
+            "build/darwin-amd64/update-darwin-amd64.json"
       - name: Upload macOS installers and migration manifests to the main release
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -510,8 +557,128 @@ jobs:
           path: build/deskpeer-${{ needs.verify.outputs.version }}-macos-*.dmg
           if-no-files-found: error
 
+  linux-media:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - name: Install Linux FFmpeg build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            nasm \
+            cmake \
+            meson \
+            ninja-build \
+            libxcb1-dev \
+            libxcb-shm0-dev \
+            libxcb-xfixes0-dev
+      - name: Build minimal static Linux FFmpeg with AV1, VP9, and VP8
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ffmpeg-amd64"
+          bash tools/build-ffmpeg-minimal-linux.sh amd64 "$out"
+          tar -czf "$RUNNER_TEMP/deskpeer-ffmpeg-linux-amd64.tar.gz" -C "$out" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-linux-amd64
+          path: ${{ runner.temp }}/deskpeer-ffmpeg-linux-amd64.tar.gz
+          if-no-files-found: error
+
+  linux:
+    needs: [verify, linux-media]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - run: go mod download
+      - name: Test and vet
+        run: |
+          go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+          go vet ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+      - uses: actions/download-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-linux-amd64
+          path: ${{ runner.temp }}/ffmpeg-artifacts/amd64
+      - name: Extract Linux FFmpeg runtime
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linux-ffmpeg/amd64"
+          tar -xzf "$RUNNER_TEMP/ffmpeg-artifacts/amd64/deskpeer-ffmpeg-linux-amd64.tar.gz" \
+            -C "$RUNNER_TEMP/linux-ffmpeg/amd64"
+          test -x "$RUNNER_TEMP/linux-ffmpeg/amd64/ffmpeg"
+      - name: Prepare Linux Agent resources
+        run: go run ./cmd/deskpeer-buildprep -targets linux/amd64 -linux-ffmpeg-root "$RUNNER_TEMP/linux-ffmpeg"
+      - name: Build Linux desktop packages
+        run: go tool mygo build -platform linux/amd64 -skip-build-command
+      - name: Verify Linux architecture payloads
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -x "build/linux-amd64/deskpeer"
+          test -x "build/linux-amd64/deskpeer-agent"
+          ffmpeg="build/linux-amd64/ffmpeg/ffmpeg"
+          test -x "$ffmpeg"
+          go version -m "build/linux-amd64/deskpeer" | grep -F "GOARCH=amd64"
+          go version -m "build/linux-amd64/deskpeer-agent" | grep -F "GOARCH=amd64"
+          "$ffmpeg" -hide_banner -devices | grep -E "x11grab|xcbgrab"
+          "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
+          "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
+          "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+          "$ffmpeg" -hide_banner -decoders | grep -E " libdav1d "
+          "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
+          test -s "build/linux-amd64/deskpeer_${VERSION}_amd64.deb"
+          test -s "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm"
+          test -s "build/linux-amd64/update-linux-amd64.json"
+          archive="build/linux-amd64/deskpeer-${VERSION}-linux-amd64.tar.gz"
+          test -s "$archive"
+          contents="$(mktemp)"
+          tar -tzf "$archive" >"$contents"
+          grep -Fx "deskpeer" "$contents"
+          grep -Fx "deskpeer-agent" "$contents"
+          grep -Fx "ffmpeg/ffmpeg" "$contents"
+      - name: Upload Linux update assets to updates repository
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/linux-amd64/deskpeer_${VERSION}_amd64.deb" \
+            "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm" \
+            "build/linux-amd64/deskpeer-${VERSION}-linux-amd64.tar.gz"
+          gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
+            "build/linux-amd64/update-linux-amd64.json"
+      - name: Upload Linux installers and migration manifest to the main release
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release upload "$tag" \
+            "build/linux-amd64/deskpeer_${VERSION}_amd64.deb" \
+            "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm" \
+            "build/linux-amd64/update-linux-amd64.json" \
+            --clobber
+
   android:
-    needs: [verify, windows]
+    needs: [verify, windows, macos, linux, server]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -577,7 +744,7 @@ jobs:
           gh release upload "v${VERSION}" "$arm64_target" "$universal_target" --clobber
 
   ios:
-    needs: [verify, windows]
+    needs: [verify, windows, macos, linux, server]
     runs-on: macos-15
     timeout-minutes: 30
     env:
@@ -608,7 +775,7 @@ jobs:
           gh release upload "v${VERSION}" "out/deskpeer-ios-${VERSION}-unsigned.ipa" --clobber
 
   publish:
-    needs: [verify, windows, server, macos, android, ios]
+    needs: [verify, windows, macos, linux, server, android, ios]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -629,12 +796,20 @@ jobs:
             "deskpeer-${VERSION}-macos-amd64.dmg"
             "update-darwin-arm64.json"
             "update-darwin-amd64.json"
+            "deskpeer_${VERSION}_amd64.deb"
+            "deskpeer-${VERSION}-1.x86_64.rpm"
+            "update-linux-amd64.json"
             "install.ps1"
             "install.sh"
             "deskpeer-android-${VERSION}-arm64-v8a.apk"
             "deskpeer-android-${VERSION}-universal.apk"
             "deskpeer-ios-${VERSION}-unsigned.ipa"
             "deskpeer-server-${VERSION}-linux-amd64.zip"
+            "deskpeer-server-${VERSION}-linux-arm64.zip"
+            "deskpeer-server-${VERSION}-darwin-arm64.zip"
+            "deskpeer-server-${VERSION}-darwin-amd64.zip"
+            "deskpeer-server-${VERSION}-windows-amd64.zip"
+            "deskpeer-server-${VERSION}-windows-arm64.zip"
           )
           mapfile -t uploaded < <(gh release view "$tag" --json assets --jq '.assets[].name')
           for asset in "${expected[@]}"; do
@@ -680,18 +855,41 @@ jobs:
               echo
               echo "macOS packages use a fixed self-signed certificate and are not notarized. Open the DMG, drag DeskPeer.app into Applications, and launch from Applications (if Gatekeeper blocks the first launch, open System Settings > Privacy & Security and choose Open Anyway)."
               echo
+              echo "Linux x64 (.deb): [DeskPeer ${VERSION} amd64 DEB](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer_${VERSION}_amd64.deb)"
+              echo
+              echo "Linux x64 (.rpm): [DeskPeer ${VERSION} x86_64 RPM](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-1.x86_64.rpm)"
+              echo
               echo "Android arm64 (recommended): [DeskPeer ${VERSION} arm64-v8a APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-arm64-v8a.apk)"
               echo
               echo "Android universal (emulators and older devices): [DeskPeer ${VERSION} universal APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-universal.apk)"
               echo
               echo "iOS (unsigned IPA for sideloading / self-signing with AltStore, SideStore, or TrollStore): [DeskPeer ${VERSION} unsigned IPA](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-ios-${VERSION}-unsigned.ipa)"
               echo
-              echo "Self-hosted Server: optional, not required by client users."
+              echo "Self-hosted Server (optional, not required by client users): [Linux x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-amd64.zip) · [Linux ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-arm64.zip) · [macOS Apple silicon](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-arm64.zip) · [macOS Intel](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-amd64.zip) · [Windows x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-amd64.zip) · [Windows ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-arm64.zip)"
               echo
               printf '%s\n' "$body"
             } > "$RUNNER_TEMP/release-body.md"
             gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-body.md"
           fi
+
+          mkdir -p updates-assets
+          mapfile -t updates_uploaded_initial < <(
+            GH_TOKEN="$UPDATES_REPO_TOKEN" gh release view "$tag" --repo "$UPDATES_REPO" --json assets --jq '.assets[].name'
+          )
+          for asset in "${updates_uploaded_initial[@]}"; do
+            case "$asset" in
+              SHA256SUMS|update-*.json)
+                continue
+                ;;
+            esac
+            GH_TOKEN="$UPDATES_REPO_TOKEN" gh release download "$tag" --repo "$UPDATES_REPO" \
+              --pattern "$asset" --dir updates-assets --clobber
+          done
+          (
+            cd updates-assets
+            sha256sum -- * | sort -k2 > SHA256SUMS
+          )
+          GH_TOKEN="$UPDATES_REPO_TOKEN" gh release upload "$tag" --repo "$UPDATES_REPO" updates-assets/SHA256SUMS --clobber
 
           updates_expected=(
             "deskpeer-${VERSION}-windows-amd64.tar.gz"
@@ -702,6 +900,10 @@ jobs:
             "deskpeer-${VERSION}-darwin-amd64.tar.gz"
             "update-darwin-arm64.json"
             "update-darwin-amd64.json"
+            "deskpeer_${VERSION}_amd64.deb"
+            "deskpeer-${VERSION}-1.x86_64.rpm"
+            "deskpeer-${VERSION}-linux-amd64.tar.gz"
+            "update-linux-amd64.json"
             "install.ps1"
             "install.sh"
             "SHA256SUMS"

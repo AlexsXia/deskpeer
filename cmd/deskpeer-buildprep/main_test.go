@@ -175,3 +175,39 @@ func TestInstallDarwinFFmpeg(t *testing.T) {
 		t.Fatalf("bundled license = %q, err=%v", data, err)
 	}
 }
+
+func TestInstallLinuxFFmpeg(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+
+	source := filepath.Join(root, "ffmpeg-runtime", "amd64")
+	if err := os.MkdirAll(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "ffmpeg"), []byte("linux-ffmpeg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "LICENSE.txt"), []byte("LGPL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installLinuxFFmpeg("amd64", filepath.Join(root, "ffmpeg-runtime")); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join("resources", "linux-amd64", "ffmpeg")
+	if data, err := os.ReadFile(filepath.Join(target, "ffmpeg")); err != nil || string(data) != "linux-ffmpeg" {
+		t.Fatalf("bundled binary = %q, err=%v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "LICENSE.txt")); err != nil || string(data) != "LGPL" {
+		t.Fatalf("bundled license = %q, err=%v", data, err)
+	}
+	if err := installLinuxFFmpeg("arm64", filepath.Join(root, "ffmpeg-runtime")); err == nil {
+		t.Fatal("expected error when Linux arm64 ffmpeg is missing")
+	}
+}

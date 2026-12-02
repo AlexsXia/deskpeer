@@ -10,6 +10,15 @@ import (
 )
 
 func FindFFmpeg() (string, error) {
+	candidates := FindFFmpegCandidates()
+	if len(candidates) == 0 {
+		return "", errors.New("ffmpeg is not available")
+	}
+	return candidates[0], nil
+}
+
+// FindFFmpegCandidates returns existing, executable FFmpeg paths in priority order.
+func FindFFmpegCandidates() []string {
 	var candidates []string
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_FFMPEG_PATH")); path != "" {
 		candidates = append(candidates, path)
@@ -66,7 +75,13 @@ func FindFFmpeg() (string, error) {
 			"/opt/local/bin/ffmpeg",
 		)
 	}
+	for _, name := range names {
+		if path, err := exec.LookPath(name); err == nil {
+			candidates = append(candidates, path)
+		}
+	}
 	seen := map[string]bool{}
+	var found []string
 	for _, candidate := range candidates {
 		candidate = filepath.Clean(candidate)
 		if seen[candidate] {
@@ -77,13 +92,8 @@ func FindFFmpeg() (string, error) {
 			if runtime.GOOS != "windows" && info.Mode()&0o111 == 0 {
 				continue
 			}
-			return candidate, nil
+			found = append(found, candidate)
 		}
 	}
-	for _, name := range names {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
-	}
-	return "", errors.New("ffmpeg is not available")
+	return found
 }

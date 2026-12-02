@@ -117,3 +117,60 @@ func TestFindFFmpegIgnoresUntrustedCWDWithoutDevFlag(t *testing.T) {
 		t.Fatalf("FindFFmpeg() picked planted CWD binary %s", got)
 	}
 }
+
+func TestFindFFmpegCandidatesPreservesPriorityOrder(t *testing.T) {
+	root := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	overrideDir := filepath.Join(root, "override")
+	bundledDir := filepath.Join(root, "resources", runtime.GOOS+"-"+runtime.GOARCH, "ffmpeg")
+	pathDir := filepath.Join(root, "pathbin")
+	for _, dir := range []string{overrideDir, bundledDir, pathDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overrideBin := filepath.Join(overrideDir, name)
+	bundledBin := filepath.Join(bundledDir, name)
+	pathBin := filepath.Join(pathDir, name)
+	for _, p := range []string{overrideBin, bundledBin, pathBin} {
+		if err := os.WriteFile(p, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DESKPEER_DEV_CWD", "1")
+	t.Setenv("DESKPEER_FFMPEG_PATH", overrideBin)
+	t.Setenv("PATH", pathDir)
+
+	candidates := FindFFmpegCandidates()
+	resolve := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Clean(real)
+		}
+		return filepath.Clean(p)
+	}
+	pos := map[string]int{}
+	for idx, c := range candidates {
+		pos[resolve(c)] = idx
+	}
+	iOverride, okOverride := pos[resolve(overrideBin)]
+	iBundled, okBundled := pos[resolve(bundledBin)]
+	iPath, okPath := pos[resolve(pathBin)]
+	if !okOverride || !okBundled || !okPath {
+		t.Fatalf("missing candidates in %v (override=%v bundled=%v path=%v)", candidates, okOverride, okBundled, okPath)
+	}
+	if !(iOverride < iBundled && iBundled < iPath) {
+		t.Fatalf("unexpected candidate priority order: override=%d bundled=%d path=%d in %v", iOverride, iBundled, iPath, candidates)
+	}
+}
