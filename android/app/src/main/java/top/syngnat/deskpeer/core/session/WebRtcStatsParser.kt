@@ -57,11 +57,7 @@ object WebRtcStatsParser {
                     ?: report["track_identifier"]
                     ?: report["trackId"]
                     ?: report["track_id"])?.toString()?.trim()
-                val packets = (report["packetsReceived"] ?: report["packets_received"])?.asNumber()?.toLong() ?: 0L
-                val framesRx = (report["framesReceived"] ?: report["frames_received"])?.asNumber()?.toLong() ?: 0L
-                val framesDec = (report["framesDecoded"] ?: report["frames_decoded"])?.asNumber()?.toLong() ?: 0L
-                val fps = (report["framesPerSecond"] ?: report["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0
-                trackId == targetTrackId && (packets > 0L || framesRx > 0L || framesDec > 0L || fps > 0.0)
+                trackId == targetTrackId
             }
         }
 

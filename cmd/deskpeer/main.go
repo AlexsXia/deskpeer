@@ -118,7 +118,7 @@ type app struct {
 	prefsSaveSeq           uint64
 	signalRTTMs            int
 	signalOnline           bool
-	signalingPinged        bool
+	signalingPinged        atomic.Bool
 	serverURLInput         string
 	releaseChannel         string
 	autostartMu            sync.RWMutex

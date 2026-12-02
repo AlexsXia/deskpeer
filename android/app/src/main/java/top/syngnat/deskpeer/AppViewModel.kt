@@ -487,7 +487,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             themePreset = if (rawPreset == "classic") "classic" else "12t",
             colorMode = prefs.colorMode.trim().lowercase().let { if (it == "light" || it == "dark" || it == "system") it else "dark" },
             defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
-            bitrateCapMbps = prefs.bitrateCapMbps.coerceIn(4, 50),
+            bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),
         )
         applyAccountPreferences(normalized, fromServer = false)
         if (!_uiState.value.loggedIn) {

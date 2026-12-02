@@ -199,12 +199,16 @@ class SessionEngine(
     private val remoteVideoTracks = mutableMapOf<VideoCodec, VideoTrack>()
     private var activeVideoTrack: VideoTrack? = null
     @Volatile
+    private var activeVideoTrackId: String? = null
+    @Volatile
     private var activeRendererSink: RendererFrameSink? = null
     @Volatile
     private var activeVideoCodec = VideoCodec.AUTO
     @Volatile
     private var lastLoggedDecoder: String? = null
+    @Volatile
     private var autoCodecRequested = true
+    @Volatile
     private var autoCodecPromoted = false
     @Volatile
     private var lastReportedVideoCodec: VideoCodec? = null
@@ -621,6 +625,7 @@ class SessionEngine(
             detachActiveRendererSink()
             remoteVideoTracks.clear()
             activeVideoTrack = null
+            activeVideoTrackId = null
             activeVideoCodec = VideoCodec.AUTO
             autoCodecPromoted = false
             lastReportedVideoCodec = null
@@ -1437,7 +1442,7 @@ class SessionEngine(
                                     put("id", stats.id)
                                 }
                             }
-                            val currentTrackId = activeVideoTrack?.id()
+                            val currentTrackId = activeVideoTrackId
                             val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
                             val decoderLabel = parsed.decoderImplementation
                             if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
@@ -1494,6 +1499,7 @@ class SessionEngine(
                 if (activeVideoTrack === existing) {
                     detachActiveRendererSink()
                     activeVideoTrack = null
+                    activeVideoTrackId = null
                 }
             }
             remoteVideoTracks[codec] = video
@@ -1642,6 +1648,7 @@ class SessionEngine(
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdog = null
         activeVideoTrack = null
+        activeVideoTrackId = null
         if (codec != activeVideoCodec) {
             watchdogRetryCount = 0
         }
@@ -1661,6 +1668,7 @@ class SessionEngine(
 
         val track = remoteVideoTracks[codec]
         activeVideoTrack = track
+        activeVideoTrackId = track?.id()
         renderer?.resetFirstFrame()
         attachActiveRendererSink()
         scheduleVideoWatchdog(codec, activeVideoGeneration)

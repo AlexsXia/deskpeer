@@ -300,7 +300,7 @@ public struct AccountPreferences: Codable, Equatable, Sendable {
         colorMode: String = "dark",
         language: String = "system",
         defaultCodec: String = "auto",
-        bitrateCapMbps: Int = 24,
+        bitrateCapMbps: Int = 0,
         defaultTurn: Bool = false,
         autoLockOnDisconnect: Bool = false,
         defaultAllowClipboard: Bool = true,
@@ -325,7 +325,7 @@ public struct AccountPreferences: Codable, Equatable, Sendable {
         colorMode = try c.decodeIfPresent(String.self, forKey: .colorMode) ?? "dark"
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? "system"
         defaultCodec = try c.decodeIfPresent(String.self, forKey: .defaultCodec) ?? "auto"
-        bitrateCapMbps = try c.decodeIfPresent(Int.self, forKey: .bitrateCapMbps) ?? 24
+        bitrateCapMbps = try c.decodeIfPresent(Int.self, forKey: .bitrateCapMbps) ?? 0
         defaultTurn = try c.decodeIfPresent(Bool.self, forKey: .defaultTurn) ?? false
         autoLockOnDisconnect = try c.decodeIfPresent(Bool.self, forKey: .autoLockOnDisconnect) ?? false
         defaultAllowClipboard = try c.decodeIfPresent(Bool.self, forKey: .defaultAllowClipboard) ?? true

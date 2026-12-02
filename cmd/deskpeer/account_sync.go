@@ -196,20 +196,34 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	}
 }
 
+func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUIPrefs) client.AccountPreferences {
+	if strings.TrimSpace(incoming.Language) == "" {
+		if strings.TrimSpace(local.Language) != "" {
+			incoming.Language = local.Language
+		}
+		if (incoming.BitrateCapMbps == 50 && local.AccountPrefs.BitrateCapMbps > 50) ||
+			(incoming.BitrateCapMbps == 24 && local.AccountPrefs.BitrateCapMbps == 0) {
+			incoming.BitrateCapMbps = local.AccountPrefs.BitrateCapMbps
+		}
+	}
+	return incoming
+}
+
 func (a *app) syncAccountPreferences(expectedUserID string) {
 	if expectedUserID == "" {
 		return
 	}
 	var (
-		hasPending   bool
-		pendingPrefs client.AccountPreferences
-		userMatch    bool
+		hasPending bool
+		userMatch  bool
 	)
 	doneCheck := make(chan struct{})
 	a.update(func() {
 		userMatch = a.user.ID == expectedUserID
 		hasPending = a.localPrefs.PendingAccountSync
-		pendingPrefs = a.accountPrefs
+		if userMatch && hasPending {
+			a.saveAccountPreferencesToServer(a.accountPrefs)
+		}
 		close(doneCheck)
 	})
 	select {
@@ -217,11 +231,7 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 	case <-time.After(2 * time.Second):
 		return
 	}
-	if !userMatch {
-		return
-	}
-	if hasPending {
-		a.saveAccountPreferencesToServer(pendingPrefs)
+	if !userMatch || hasPending {
 		return
 	}
 
@@ -249,13 +259,7 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 			a.saveAccountPreferencesToServer(a.accountPrefs)
 			return
 		}
-		incoming := resp.Preferences
-		if strings.TrimSpace(incoming.Language) == "" && strings.TrimSpace(a.localPrefs.Language) != "" {
-			incoming.Language = a.localPrefs.Language
-		}
-		if incoming.BitrateCapMbps == 50 && a.localPrefs.AccountPrefs.BitrateCapMbps > 50 {
-			incoming.BitrateCapMbps = a.localPrefs.AccountPrefs.BitrateCapMbps
-		}
+		incoming := preserveLegacyPreferences(resp.Preferences, a.localPrefs)
 		a.applyAccountPreferences(incoming, true)
 	})
 }
@@ -307,7 +311,7 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 
 func (a *app) pingSignalingNow() {
 	c := a.apiClient()
-	warmUp := !a.signalingPinged
+	warmUp := !a.signalingPinged.Load()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
@@ -321,7 +325,7 @@ func (a *app) pingSignalingNow() {
 			if a.apiClient() != c {
 				return
 			}
-			a.signalingPinged = true
+			a.signalingPinged.Store(true)
 			if err != nil {
 				a.signalOnline = false
 				a.signalRTTMs = 0
@@ -498,6 +502,7 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			UpdatedAt:             payload.UpdatedAt,
 		}
 		a.update(func() {
+			prefs = preserveLegacyPreferences(prefs, a.localPrefs)
 			if samePreferencesContent(a.accountPrefs, prefs) {
 				a.accountPrefs.UpdatedAt = prefs.UpdatedAt
 				a.localPrefs.AccountPrefs.UpdatedAt = prefs.UpdatedAt
@@ -548,7 +553,7 @@ func (a *app) applyServerURL(raw string) {
 	a.guestClient = nil
 	a.signalOnline = false
 	a.signalRTTMs = 0
-	a.signalingPinged = false
+	a.signalingPinged.Store(false)
 	a.localPrefs.ServerURL = trimmed
 	a.serverURLInput = trimmed
 	if err := saveLocalPrefs(a.localPrefs); err != nil {

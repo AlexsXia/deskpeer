@@ -99,6 +99,24 @@ func TestDefaultBitrateForLinkAndFormat(t *testing.T) {
 	}
 }
 
+func TestClampDetectedLinkMbpsSubHalfMbps(t *testing.T) {
+	if got := ClampDetectedLinkMbps(0.1); got != MinLinkMbps {
+		t.Fatalf("ClampDetectedLinkMbps(0.1) = %d, want %d", got, MinLinkMbps)
+	}
+	if got := ClampDetectedLinkMbps(0.49); got != MinLinkMbps {
+		t.Fatalf("ClampDetectedLinkMbps(0.49) = %d, want %d", got, MinLinkMbps)
+	}
+	if got := ClampDetectedLinkMbps(0); got != 0 {
+		t.Fatalf("ClampDetectedLinkMbps(0) = %d, want 0", got)
+	}
+	if got := ParseDarwinIfconfigSpeed("\tlink rate: 0.25 Mbps\n"); got != MinLinkMbps {
+		t.Fatalf("ParseDarwinIfconfigSpeed sub-0.5 Mbps = %d, want %d", got, MinLinkMbps)
+	}
+	if got := ParseLinuxIwBitrate("\ttx bitrate: 0.2 MBit/s\n"); got != MinLinkMbps {
+		t.Fatalf("ParseLinuxIwBitrate sub-0.5 Mbps = %d, want %d", got, MinLinkMbps)
+	}
+}
+
 func TestDetectActiveLinkSanity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

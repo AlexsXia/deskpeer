@@ -117,4 +117,35 @@ class WebRtcStatsParserTest {
         assertEquals(40L, parsed.framesDecoded)
         assertEquals("libdav1d", parsed.decoderImplementation)
     }
+
+    @Test fun doesNotFallBackToPreviousTrackWhileNewTrackWarmsUp() {
+        val stats = linkedMapOf(
+            "previous_vp8" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "trackIdentifier" to "screen-vp8",
+                "framesPerSecond" to 30.0,
+                "frameWidth" to 1920,
+                "frameHeight" to 1080,
+                "packetsReceived" to 4000,
+                "framesDecoded" to 300,
+                "decoderImplementation" to "libvpx",
+            ),
+            "warming_av1" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "trackIdentifier" to "screen-av1",
+                "framesPerSecond" to 0.0,
+                "packetsReceived" to 0,
+                "framesReceived" to 0,
+                "framesDecoded" to 0,
+                "decoderImplementation" to "libdav1d",
+            ),
+        )
+        val parsed = WebRtcStatsParser.parse(stats, preferredTrackId = "screen-av1")
+        assertEquals(0, parsed.fps)
+        assertEquals(0L, parsed.packetsReceived)
+        assertEquals(0L, parsed.framesDecoded)
+        assertEquals("libdav1d", parsed.decoderImplementation)
+    }
 }

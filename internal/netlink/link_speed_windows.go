@@ -4,7 +4,6 @@ package netlink
 
 import (
 	"context"
-	"math"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -16,6 +15,9 @@ func DetectActiveLink(_ context.Context) LinkInfo {
 	var buf []byte
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
+		if size == 0 {
+			break
+		}
 		buf = make([]byte, size)
 		first := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buf[0]))
 		err = windows.GetAdaptersAddresses(windows.AF_UNSPEC, windows.GAA_FLAG_INCLUDE_GATEWAYS, 0, first, &size)
@@ -47,7 +49,7 @@ func DetectActiveLink(_ context.Context) LinkInfo {
 			cur.IfType != windows.IF_TYPE_SOFTWARE_LOOPBACK &&
 			cur.TransmitLinkSpeed > 0 &&
 			cur.TransmitLinkSpeed != ^uint64(0) {
-			mbps := ClampLinkMbps(int(math.Round(float64(cur.TransmitLinkSpeed) / 1_000_000.0)))
+			mbps := ClampDetectedLinkMbps(float64(cur.TransmitLinkSpeed) / 1_000_000.0)
 			name := windows.UTF16PtrToString(cur.FriendlyName)
 			candidate := LinkInfo{
 				Interface: name,

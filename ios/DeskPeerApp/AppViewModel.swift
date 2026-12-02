@@ -32,6 +32,7 @@ final class AppViewModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var sessionObserverTask: Task<Void, Never>?
     private var lastSessionTarget: LastSessionTarget?
+    private var lastAccountPrefs = AccountPreferences()
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
         self.store = store
@@ -111,6 +112,7 @@ final class AppViewModel: ObservableObject {
         await api.logout()
         user = nil
         devices = []
+        lastAccountPrefs = AccountPreferences()
         showToast("已退出账号")
     }
 
@@ -280,21 +282,18 @@ final class AppViewModel: ObservableObject {
 
     private func syncPreferences() async {
         guard user != nil else { return }
-        let req = AccountPreferences(
-            themePreset: "12t",
-            colorMode: colorMode,
-            defaultCodec: preferredCodec,
-            bitrateCapMbps: 24,
-            defaultTurn: defaultTurn,
-            autoLockOnDisconnect: false,
-            defaultAllowClipboard: true,
-            defaultAllowFiles: true,
-            updatedAt: ""
-        )
-        _ = try? await api.updatePreferences(req)
+        var req = lastAccountPrefs
+        req.colorMode = colorMode
+        req.defaultCodec = preferredCodec
+        req.defaultTurn = defaultTurn
+        req.updatedAt = ""
+        if let res = try? await api.updatePreferences(req) {
+            lastAccountPrefs = res.preferences
+        }
     }
 
     private func applyAccountPreferences(_ prefs: AccountPreferences) {
+        lastAccountPrefs = prefs
         if !prefs.colorMode.isEmpty {
             colorMode = prefs.colorMode
             store.setColorMode(prefs.colorMode)

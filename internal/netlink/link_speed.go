@@ -39,6 +39,19 @@ func ClampLinkMbps(mbps int) int {
 	return mbps
 }
 
+// ClampDetectedLinkMbps rounds a positive physical link rate in Mbps and clamps it to [MinLinkMbps, MaxLinkMbps].
+// Returns 0 when mbps <= 0 so sub-0.5 Mbps positive readings do not fall through to DefaultFallbackLinkMbps.
+func ClampDetectedLinkMbps(mbps float64) int {
+	if mbps <= 0 {
+		return 0
+	}
+	rounded := int(math.Round(mbps))
+	if rounded < MinLinkMbps {
+		rounded = MinLinkMbps
+	}
+	return ClampLinkMbps(rounded)
+}
+
 // DefaultBitrateForLink returns the midpoint (50%) bitrate cap for a link speed.
 func DefaultBitrateForLink(linkMbps int) int {
 	mid := ClampLinkMbps(linkMbps) / 2
@@ -89,7 +102,7 @@ func ParseDarwinIfconfigSpeed(output string) int {
 			if strings.EqualFold(m[2], "Gbps") {
 				v *= 1000.0
 			}
-			return ClampLinkMbps(int(math.Round(v)))
+			return ClampDetectedLinkMbps(v)
 		}
 	}
 	if m := reDarwinMediaRate.FindStringSubmatch(output); len(m) == 2 {
@@ -116,7 +129,7 @@ func ParseDarwinAirportTransmitRate(output string) int {
 	if err != nil || v <= 0 {
 		return 0
 	}
-	return ClampLinkMbps(int(math.Round(v)))
+	return ClampDetectedLinkMbps(v)
 }
 
 // ParseLinuxRouteInterface extracts the default route interface name from `/proc/net/route`.
@@ -146,7 +159,7 @@ func ParseLinuxIwBitrate(output string) int {
 	if strings.EqualFold(m[2], "GBit/s") {
 		v *= 1000.0
 	}
-	return ClampLinkMbps(int(math.Round(v)))
+	return ClampDetectedLinkMbps(v)
 }
 
 func firstActiveInterfaceName() string {
