@@ -13,7 +13,7 @@ struct SettingsView: View {
     @State private var sensitivitySlider: Double = 1.0
 
     private var versionString: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.41"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.42"
     }
 
     var body: some View {

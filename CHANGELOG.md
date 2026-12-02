@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.42
+
+- Fix iOS remote control signaling and control channel compatibility across Windows, macOS, and Linux targets: add defensive `decodeIfPresent` parsing for Go `omitempty` JSON fields in `DeskPeerCore`, accept binary SCTP DataChannel control frames from Pion hosts (`WebRTCSessionEngine`), populate controller identity metadata (`controller_name`/`controller_os`/`controller_email`) on session requests, sync live decoded frame resolution/RTT/TURN relay HUD status, and expand cross-platform keyboard shortcut punctuation & macOS platform alias handling (`InputMappings`, `SessionView`, `internal/input/input_windows.go`).
+- Display online Android and iOS mobile devices across Desktop, iOS, and Android clients with smartphone icons and non-controllable notices (`手机/平板暂不支持被远程控制`), and add real-time WebSocket presence/preference sync to `AppViewModel.swift`.
+- Clean up Desktop UI chrome and layout (`cmd/deskpeer`): hide the optical corridor cable and remove duplicate empty-state cards when no remote devices are present, fix the duplicate offline status label on workbench device cards, and remove redundant header/status/inspector/tray badges.
+
 ## 0.0.41
 
 - Add persistent host privacy blackout screen across Windows (capture-excluded overlay), macOS (CoreGraphics hardware Gamma LUT), and Linux X11 (pure-Go XRandR CRTC Gamma LUT), with local `Ctrl+Alt+P` / `Control+Option+P` escape, automatic restore on session end or `SIGINT`/`SIGTERM`, and desktop settings/HUD toggles (`internal/privacycurtain`, `internal/hostsession/policy.go`, `cmd/deskpeer-agent`, `cmd/deskpeer`).
