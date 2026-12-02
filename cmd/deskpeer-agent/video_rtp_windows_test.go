@@ -16,7 +16,6 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	args := videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"-thread_queue_size 4",
 		"libvpx-vp9",
 		"-deadline realtime",
 		"-cpu-used 6",
@@ -48,5 +47,9 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	}
 	if strings.Contains(joined, "fps=") {
 		t.Fatalf("minimal Windows FFmpeg has no fps filter: %s", joined)
+	}
+	// FFmpeg 9.0+ rejects muxer option -thread_queue_size when passed before an input.
+	if strings.Contains(joined, "-thread_queue_size") {
+		t.Fatalf("capture arguments must not pass -thread_queue_size as input option: %s", joined)
 	}
 }

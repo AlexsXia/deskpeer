@@ -25,7 +25,6 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 	args := videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"-thread_queue_size 4",
 		"-f avfoundation",
 		"-pixel_format nv12",
 		"-i Capture screen 2:none",
@@ -59,6 +58,10 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 	if strings.Contains(joined, "fps=") {
 		t.Fatalf("capture arguments must not use the fps filter: %s", joined)
 	}
+	// FFmpeg 9.0+ rejects muxer option -thread_queue_size when passed before an input.
+	if strings.Contains(joined, "-thread_queue_size") {
+		t.Fatalf("capture arguments must not pass -thread_queue_size as input option: %s", joined)
+	}
 }
 
 func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
@@ -69,7 +72,10 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
 	args := videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, false, false, 100)
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "-thread_queue_size 4") || !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 6") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if strings.Contains(joined, "-thread_queue_size") {
+		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
+	}
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 6") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }
