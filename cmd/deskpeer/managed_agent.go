@@ -365,7 +365,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 	}
 	time.Sleep(2 * time.Second)
 	a.update(func() {
-		a.startManagedAgent()
+		a.startManagedAgentWithReplaceMode("")
 	})
 }
 

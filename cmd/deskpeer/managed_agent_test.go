@@ -42,6 +42,15 @@ func TestManagedAgentCommandMarksAnonymousShareMode(t *testing.T) {
 	if !envContains(forced.Env, "DESKPEER_REPLACE_LOCK_MODE=force") {
 		t.Fatal("forced managed agent command missing DESKPEER_REPLACE_LOCK_MODE=force")
 	}
+	respawn, err := a.newManagedAgentCommandWithReplaceMode("deskpeer-agent.exe", "https://deskpeer.test", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range respawn.Env {
+		if strings.HasPrefix(entry, "DESKPEER_REPLACE_LOCK_MODE=") {
+			t.Fatalf("empty replace mode unexpectedly set %q", entry)
+		}
+	}
 }
 
 func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {

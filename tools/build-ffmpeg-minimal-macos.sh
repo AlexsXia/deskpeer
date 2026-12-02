@@ -110,9 +110,9 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-avfoundation \
     --enable-indev=avfoundation \
     --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \
-    --enable-decoder=vp8,vp9,av1,bmp,pcm_s16le \
-    --enable-demuxer=ivf,obu,s16le \
-    --enable-muxer=ivf,yuv4mpegpipe,s16le \
+    --enable-decoder=rawvideo,vp8,vp9,av1,bmp,pcm_s16le,pcm_s32le,pcm_f32le \
+    --enable-demuxer=rawvideo,ivf,obu,pcm_s16le \
+    --enable-muxer=ivf,yuv4mpegpipe,pcm_s16le \
     --enable-parser=vp8,vp9,av1 \
     --enable-filter=scale,format,buffer,buffersink,aresample \
     --enable-protocol=pipe,file \
@@ -148,7 +148,7 @@ FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/$ffmpeg_commit
 FFmpeg source archive SHA-256: $ffmpeg_sha256
 libvpx source: https://github.com/webmproject/libvpx/tree/v1.15.0
 libvpx source archive SHA-256: $libvpx_sha256
-Build: static FFmpeg linked with static libvpx; AVFoundation input, libvpx VP8/VP9 encoders, native VP8/VP9/AV1 decoders, IVF and Y4M
+Build: static FFmpeg linked with static libvpx; AVFoundation video/audio input, rawvideo & PCM decoders, libvpx VP8/VP9 encoders, native VP8/VP9/AV1 decoders, IVF, Y4M, and s16le PCM
 License: FFmpeg LGPL-2.1-or-later; libvpx BSD
 EOF
 
@@ -164,8 +164,17 @@ fi
 "$dest/ffmpeg" -hide_banner -devices | grep -F avfoundation
 "$dest/ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
 "$dest/ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
+"$dest/ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
+"$dest/ffmpeg" -hide_banner -decoders | grep -E ' pcm_f32le '
 "$dest/ffmpeg" -hide_banner -decoders | grep -E ' (vp8|vp9|av1) '
-"$dest/ffmpeg" -hide_banner -muxers | grep -E ' (ivf|yuv4mpegpipe) '
+"$dest/ffmpeg" -hide_banner -muxers | grep -E ' (ivf|yuv4mpegpipe|s16le) '
+smoke_ivf="$(mktemp)"
+trap 'rm -f "$smoke_ivf"' EXIT
+"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 1000000 -f ivf "$smoke_ivf"
+dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 1000000 -f ivf "$smoke_ivf"
+dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+rm -f "$smoke_ivf"
 
 echo "macOS $arch FFmpeg runtime ready: $dest"
 shasum -a 256 "$dest/ffmpeg"

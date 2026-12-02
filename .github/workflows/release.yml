@@ -376,7 +376,6 @@ jobs:
           set -euo pipefail
           go tool mygo build \
             -platform darwin/arm64,darwin/amd64 \
-            -skip-dmg \
             -skip-build-command \
             -sign "$MACOS_SIGNING_IDENTITY" \
             -upload
@@ -402,27 +401,44 @@ jobs:
             vtool -show-build "$app/Contents/MacOS/DeskPeer" | grep -F 'minos 13.0'
             vtool -show-build "$agent/Contents/MacOS/deskpeer-agent" | grep -F 'minos 13.0'
             if [ "$arch" = arm64 ]; then
+              "$ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
+              "$ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
               "$ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
+              smoke_ivf="$(mktemp)"
+              "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 1000000 -f ivf "$smoke_ivf"
+              dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+              rm -f "$smoke_ivf"
             fi
             plutil -extract CFBundleShortVersionString raw "$agent/Contents/Info.plist" | grep -Fx "$VERSION"
-            archive="build/deskpeer-${VERSION}-macos-${arch}.zip"
-            ditto -c -k --keepParent "$app" "$archive"
-            test -s "$archive"
+            built_dmg="build/darwin-$arch/deskpeer-${VERSION}-${arch}.dmg"
+            test -s "$built_dmg"
+            codesign --verify --strict --verbose=2 "$built_dmg"
+            mnt="$(mktemp -d)"
+            hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mnt" "$built_dmg" >/dev/null
+            test -d "$mnt/DeskPeer.app"
+            test -L "$mnt/Applications"
+            test "$(readlink "$mnt/Applications")" = "/Applications"
+            test -f "$mnt/.DS_Store"
+            hdiutil detach "$mnt" >/dev/null
+            rmdir "$mnt"
+            dmg_target="build/deskpeer-${VERSION}-macos-${arch}.dmg"
+            cp "$built_dmg" "$dmg_target"
+            test -s "$dmg_target"
           done
-      - name: Upload macOS zips and migration manifests to the main release
+      - name: Upload macOS installers and migration manifests to the main release
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
           for arch in arm64 amd64; do
-            test -f "build/deskpeer-${VERSION}-macos-${arch}.zip"
+            test -f "build/deskpeer-${VERSION}-macos-${arch}.dmg"
             test -f "build/darwin-${arch}/update-darwin-${arch}.json"
           done
           test -f "build/darwin-arm64/install.sh"
           gh release upload "$tag" \
-            "build/deskpeer-${VERSION}-macos-arm64.zip" \
-            "build/deskpeer-${VERSION}-macos-amd64.zip" \
+            "build/deskpeer-${VERSION}-macos-arm64.dmg" \
+            "build/deskpeer-${VERSION}-macos-amd64.dmg" \
             "build/darwin-arm64/update-darwin-arm64.json" \
             "build/darwin-amd64/update-darwin-amd64.json" \
             "build/darwin-arm64/install.sh" \
@@ -436,7 +452,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: deskpeer-macos-${{ needs.verify.outputs.version }}
-          path: build/deskpeer-${{ needs.verify.outputs.version }}-macos-*.zip
+          path: build/deskpeer-${{ needs.verify.outputs.version }}-macos-*.dmg
           if-no-files-found: error
 
   android:
@@ -523,8 +539,8 @@ jobs:
             "deskpeer-setup-${VERSION}-arm64.exe"
             "update-windows-amd64.json"
             "update-windows-arm64.json"
-            "deskpeer-${VERSION}-macos-arm64.zip"
-            "deskpeer-${VERSION}-macos-amd64.zip"
+            "deskpeer-${VERSION}-macos-arm64.dmg"
+            "deskpeer-${VERSION}-macos-amd64.dmg"
             "update-darwin-arm64.json"
             "update-darwin-amd64.json"
             "install.ps1"
@@ -571,11 +587,11 @@ jobs:
               echo
               echo "Windows ARM64: [DeskPeer ${VERSION} installer](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-setup-${VERSION}-arm64.exe)"
               echo
-              echo "macOS Apple silicon: [DeskPeer ${VERSION} arm64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-macos-arm64.zip)"
+              echo "macOS Apple silicon: [DeskPeer ${VERSION} arm64 DMG](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-macos-arm64.dmg)"
               echo
-              echo "macOS Intel: [DeskPeer ${VERSION} amd64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-macos-amd64.zip)"
+              echo "macOS Intel: [DeskPeer ${VERSION} amd64 DMG](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-macos-amd64.dmg)"
               echo
-              echo "macOS packages use a fixed self-signed certificate and are not notarized. If Gatekeeper blocks the first launch, open System Settings > Privacy & Security and choose Open Anyway."
+              echo "macOS packages use a fixed self-signed certificate and are not notarized. Open the DMG, drag DeskPeer.app into Applications, and launch from Applications (if Gatekeeper blocks the first launch, open System Settings > Privacy & Security and choose Open Anyway)."
               echo
               echo "Android arm64 (recommended): [DeskPeer ${VERSION} arm64-v8a APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-arm64-v8a.apk)"
               echo
