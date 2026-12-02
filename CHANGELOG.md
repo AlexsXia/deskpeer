@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.38
+
+- Switch macOS release installers from `.zip` to signed `.dmg` disk images (`deskpeer-0.0.38-macos-arm64.dmg` / `amd64.dmg`) with a drag-to-Applications Finder layout (`mygo.json`, `.github/workflows/release.yml`, `docs/release.md`), and add in-app detection for DMG/App Translocation/read-only runs with a one-click **Move to Applications** prompt (`cmd/deskpeer/mac_install*.go`, `update_controller.go`, `update_view.go`).
+- Fix macOS release screen-capture failures (`no decoder found for: rawvideo`) by enabling `rawvideo` and `pcm_f32le`/`pcm_s32le`/`s16le` codecs in the minimal static macOS FFmpeg build (`tools/build-ffmpeg-minimal-macos.sh`) and adding an end-to-end `rawvideo -> libvpx/libvpx-vp9 -> ivf` smoke check to both the build script and release workflow.
+- Stop concurrent DeskPeer instances from fighting over the `deskpeer-agent` identity lock every 2 seconds by respawning without lock takeover (`startManagedAgentWithReplaceMode("")`), and keep `go tool mygo dev` attached to the terminal by default while packaged runs still relaunch cleanly via LaunchServices.
+- Refresh Desktop and Android branding with the two-tone Ginkgo mark and updated palette accents.
+
 ## 0.0.37
 
 - Fix AV1 (`libsvtav1`) RTP encoding on macOS and Windows by setting explicit constant frame-rate capture arguments (`-fps_mode cfr -r <fps>`, avoiding SVT-AV1 4.x `> 240 fps` VFR timebase rejection) and low-delay CBR preset tuning (`-preset 9`, `-svtav1-params rc=2:pred-struct=1`), while keeping `libvpx`/`libvpx-vp9` on `-fps_mode vfr`.
