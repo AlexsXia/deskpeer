@@ -111,7 +111,9 @@ $depsLines = @(
     '  done',
     'done'
 )
-& $bash -lc (($depsLines -join "`n")) deps $binMsys
+$depsScript = Join-Path $buildDir 'collect-deps.sh'
+[System.IO.File]::WriteAllText($depsScript, (($depsLines -join "`n") + "`n"), $utf8)
+& $bash (ConvertTo-MsysPath $depsScript) $binMsys
 if ($LASTEXITCODE -ne 0) { throw 'Failed to collect UCRT64 runtime DLL dependencies' }
 
 Copy-Item -LiteralPath (Join-Path $buildDir 'COPYING.LGPLv2.1') -Destination (Join-Path $stage 'LICENSE.txt')

@@ -181,7 +181,7 @@ jobs:
         shell: pwsh
         run: |
           $outZip = Join-Path $env:RUNNER_TEMP 'deskpeer-ffmpeg-win64-minimal.zip'
-          powershell -ExecutionPolicy Bypass -File .\tools\build-ffmpeg-minimal.ps1 -MsysRoot "${{ steps.msys2.outputs.msys2-location }}" -OutputZip $outZip
+          & .\tools\build-ffmpeg-minimal.ps1 -MsysRoot "${{ steps.msys2.outputs.msys2-location }}" -OutputZip $outZip
       - uses: actions/upload-artifact@v4
         with:
           name: deskpeer-ffmpeg-win64
