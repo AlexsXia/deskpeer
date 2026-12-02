@@ -415,9 +415,7 @@ func (s *Server) handleGuestWSMessage(ctx context.Context, c *client, env protoc
 		return s.forwardToTarget(ctx, c, env, false)
 	case protocol.TypeSessionReject, protocol.TypeSessionEnd:
 		err := s.forwardToTarget(ctx, c, env, false)
-		if err == nil {
-			s.hub.removeSession(env.SessionID, c.deviceID)
-		}
+		s.hub.removeSession(env.SessionID, c.deviceID)
 		return err
 	default:
 		return errors.New("unsupported guest message type")

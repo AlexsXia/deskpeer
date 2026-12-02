@@ -40,7 +40,7 @@ type Options struct {
 const (
 	defaultICEMaxBindingRequests  uint16 = 120
 	defaultICEDisconnectedTimeout        = 12 * time.Second
-	defaultICEFailedTimeout              = 25 * time.Second
+	defaultICEFailedTimeout              = 15 * time.Second
 	defaultICEKeepaliveInterval          = 2 * time.Second
 )
 
@@ -97,14 +97,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 					mapper = natmap.Default()
 				}
 			}
-			pn = newPunchNet(baseNet, mapper, options.ForceRelay, options.Logger, func(mapping *natmap.Mapping, internalIP net.IP) {
-				if p == nil {
-					return
-				}
-				if init, ok := buildMappedSRFLXCandidate(mapping, internalIP); ok {
-					p.emitExtraICECandidate(init)
-				}
-			})
+			pn = newPunchNet(baseNet, mapper, options.ForceRelay, options.Logger, nil)
 			settingEngine.SetNet(pn)
 			if !options.DisableNATPunch && !natPunchDisabledByEnv() {
 				cfg := defaultPunchConfig()
@@ -176,6 +169,13 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		punchNet:  pn,
 		puncher:   puncher,
 	}
+	if pn != nil {
+		pn.setOnMapped(func(mapping *natmap.Mapping, internalIP net.IP) {
+			if init, ok := buildMappedSRFLXCandidate(mapping, internalIP); ok {
+				p.emitExtraICECandidate(init)
+			}
+		})
+	}
 	if puncher != nil {
 		puncher.SetOnDiscover(func(ip net.IP, port int) {
 			init, ok := buildDiscoveredSRFLXCandidate(ip, port)
@@ -234,12 +234,48 @@ func filterICEURLs(urls []string, options Options) []string {
 			out = append(out, raw)
 		}
 	}
-	if options.P2POnly && len(out) == 0 {
-		if derived := stunURLFromTURN(urls); derived != "" {
-			out = append(out, derived)
+	if options.P2POnly {
+		hasUDPStun := false
+		var stunsDerived string
+		for _, raw := range out {
+			trimmed := strings.TrimSpace(raw)
+			lower := strings.ToLower(trimmed)
+			if strings.HasPrefix(lower, "stun:") {
+				hasUDPStun = true
+				break
+			}
+			if strings.HasPrefix(lower, "stuns:") && stunsDerived == "" {
+				if host := extractICEURLHost(trimmed[len("stuns:"):]); host != "" {
+					stunsDerived = "stun:" + net.JoinHostPort(host, "3478")
+				}
+			}
+		}
+		if !hasUDPStun && stunsDerived != "" {
+			out = append(out, stunsDerived)
+		}
+		if len(out) == 0 {
+			if derived := stunURLFromTURN(urls); derived != "" {
+				out = append(out, derived)
+			}
 		}
 	}
 	return out
+}
+
+func extractICEURLHost(rest string) string {
+	hostPort, _, _ := strings.Cut(rest, "?")
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(hostPort); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	host := strings.Trim(hostPort, "[]")
+	if strings.Contains(host, ":") {
+		return ""
+	}
+	return host
 }
 
 func stunURLFromTURN(urls []string) string {
@@ -255,13 +291,15 @@ func stunURLFromTURN(urls []string) string {
 		default:
 			continue
 		}
-		hostPort, _, _ := strings.Cut(rest, "?")
-		host, _, err := net.SplitHostPort(hostPort)
-		if err != nil || host == "" {
+		host := extractICEURLHost(rest)
+		if host == "" {
 			continue
 		}
 		if net.ParseIP(host) == nil {
-			host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+			lowerHost := strings.ToLower(host)
+			if !strings.HasPrefix(lowerHost, "stun.") {
+				host = "stun." + strings.TrimPrefix(lowerHost, "turn.")
+			}
 		}
 		return "stun:" + net.JoinHostPort(host, "3478")
 	}
@@ -608,6 +646,9 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 }
 
 func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
 	fields := strings.Fields(raw)
 	if len(fields) >= 5 {
 		if ip := net.ParseIP(strings.Trim(fields[4], "[]")); ip != nil {

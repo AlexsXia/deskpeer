@@ -59,17 +59,46 @@ func (h *hub) add(c *client) *client {
 }
 
 func (h *hub) remove(c *client) bool {
+	type orphanedSession struct {
+		sessionID string
+		peer      *client
+	}
+	var orphaned []orphanedSession
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if current, ok := h.clients[c.deviceID]; ok && current == c {
 		delete(h.clients, c.deviceID)
 		for sessionID, peers := range h.sessions {
-			if peers.controller == c.deviceID || peers.target == c.deviceID {
-				delete(h.sessions, sessionID)
+			var otherID string
+			if peers.controller == c.deviceID {
+				otherID = peers.target
+			} else if peers.target == c.deviceID {
+				otherID = peers.controller
 			}
+			if otherID != "" {
+				delete(h.sessions, sessionID)
+				if peerClient := h.clients[otherID]; peerClient != nil && peerClient != c {
+					orphaned = append(orphaned, orphanedSession{sessionID: sessionID, peer: peerClient})
+				}
+			}
+		}
+		h.mu.Unlock()
+		if len(orphaned) > 0 {
+			fromID := c.deviceID
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				for _, item := range orphaned {
+					if env, err := protocol.NewEnvelope(protocol.TypeSessionEnd, item.sessionID, fromID, item.peer.deviceID, protocol.SessionEndPayload{
+						Reason: "peer disconnected",
+					}); err == nil {
+						_ = item.peer.send(ctx, env)
+					}
+				}
+			}()
 		}
 		return true
 	}
+	h.mu.Unlock()
 	return false
 }
 

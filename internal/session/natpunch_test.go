@@ -1010,3 +1010,45 @@ func TestConfigureUDPConnBuffersFallsBackWhenOSLimitsSize(t *testing.T) {
 		t.Fatalf("unexpected fallback read attempts: %v", capped.readTried)
 	}
 }
+
+func TestPunchNetSetOnMappedReplaysExistingMappings(t *testing.T) {
+	pn := newPunchNet(nil, nil, false, nil, nil)
+	pn.mu.Lock()
+	pn.mappings = append(pn.mappings, &natmap.Mapping{
+		Method:       natmap.MethodUPnP,
+		ExternalIP:   net.IPv4(203, 0, 113, 44),
+		ExternalPort: 54321,
+		InternalPort: 54321,
+	})
+	pn.mu.Unlock()
+
+	var replayed []*natmap.Mapping
+	pn.setOnMapped(func(m *natmap.Mapping, _ net.IP) {
+		replayed = append(replayed, m)
+	})
+	if len(replayed) != 1 || replayed[0].ExternalPort != 54321 {
+		t.Fatalf("replayed = %+v, want 1 mapping with port 54321", replayed)
+	}
+}
+
+func TestHardNATPuncherObserveConcurrentWithStopDoesNotPanic(t *testing.T) {
+	pn := newPunchNet(nil, nil, false, nil, nil)
+	for i := 0; i < 40; i++ {
+		cfg := PunchConfig{
+			InitialDelay:   time.Millisecond,
+			PacketInterval: time.Millisecond,
+		}
+		h := newHardNATPuncher(pn, cfg, NATHint{}, nil)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			h.ObserveRemoteSrflx(net.IPv4(203, 0, 113, 10), 40000+i)
+		}()
+		go func() {
+			defer wg.Done()
+			h.Stop()
+		}()
+		wg.Wait()
+	}
+}

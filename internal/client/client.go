@@ -753,7 +753,15 @@ func parsePlainICEURL(raw string) (scheme, host, port, query string, ok bool) {
 	}
 	hostPort, rawQuery, hasQuery := strings.Cut(rest, "?")
 	host, port, err := net.SplitHostPort(hostPort)
-	if err != nil || host == "" || port == "" {
+	if err != nil {
+		cleanHost := strings.TrimSpace(strings.Trim(hostPort, "[]"))
+		if cleanHost == "" || strings.ContainsAny(cleanHost, ":/") {
+			return "", "", "", "", false
+		}
+		host = cleanHost
+		port = "3478"
+	}
+	if host == "" || port == "" {
 		return "", "", "", "", false
 	}
 	if hasQuery {

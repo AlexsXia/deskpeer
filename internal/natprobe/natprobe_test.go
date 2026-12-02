@@ -344,9 +344,98 @@ func TestProbeFallsBackWhenSecondaryUnresponsive(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		start := time.Now()
 		res := Probe(ctx, s1.addr, silentConn.LocalAddr().String())
+		elapsed := time.Since(start)
 		if res.Type != TypeSymmetricSequential || res.PortStep != 1 {
 			t.Fatalf("got %+v, want symmetric-sequential step 1 via fallback", res)
 		}
+		if elapsed > 250*time.Millisecond {
+			t.Fatalf("parallel fallback took %s, expected < 250ms", elapsed)
+		}
 	})
+}
+
+func TestResolveSTUNPairAvoidsDoubleStunAndSupportsPortlessTurn(t *testing.T) {
+	t.Setenv("DESKPEER_STUN_ALT_ADDR", "")
+	p, s, ok := ResolveSTUNPair([]string{"turn:stun.example.com:3478"})
+	if !ok || p != "stun.example.com:3478" || s != "stun.example.com:3479" {
+		t.Fatalf("got (%q, %q, %v), want stun.example.com:3478/3479", p, s, ok)
+	}
+	p, s, ok = ResolveSTUNPair([]string{"turn:turn.example.com?transport=udp"})
+	if !ok || p != "stun.example.com:3478" || s != "stun.example.com:3479" {
+		t.Fatalf("portless TURN got (%q, %q, %v), want stun.example.com:3478/3479", p, s, ok)
+	}
+}
+
+func TestProberPreservesLastGoodAndInvalidateForcesReprobe(t *testing.T) {
+	var calls atomic.Int32
+	var returnUnknown atomic.Bool
+	prober := NewProber(func(_ context.Context, _, _ string) Result {
+		calls.Add(1)
+		if returnUnknown.Load() {
+			return Result{Type: TypeUnknown, ProbedAt: time.Now()}
+		}
+		return Result{Type: TypeCone, PublicIP: "198.51.100.88", ProbedAt: time.Now()}
+	})
+
+	urls := []string{"stun:stun.syngnat.top:3478"}
+	first := prober.WarmUp(context.Background(), urls)
+	if first.Type != TypeCone || calls.Load() != 1 {
+		t.Fatalf("first = %+v, calls = %d", first, calls.Load())
+	}
+
+	// Simulate expired cache + transient failure: lastGood should still be kept across repeated calls.
+	prober.mu.Lock()
+	prober.cached.ProbedAt = time.Now().Add(-positiveCacheTTL - time.Minute)
+	prober.mu.Unlock()
+	returnUnknown.Store(true)
+	res := prober.WaitOrCached(context.Background(), urls, 200*time.Millisecond)
+	if res.Type != TypeCone || calls.Load() != 2 {
+		t.Fatalf("expected stale lastGood fallback Cone after failed refresh, got %+v calls=%d", res, calls.Load())
+	}
+	resRepeat := prober.WaitOrCached(context.Background(), urls, 200*time.Millisecond)
+	if resRepeat.Type != TypeCone || calls.Load() != 2 {
+		t.Fatalf("expected repeated stale lastGood fallback during negative cache window, got %+v calls=%d", resRepeat, calls.Load())
+	}
+
+	returnUnknown.Store(false)
+	prober.Invalidate()
+	afterInvalidate := prober.WaitOrCached(context.Background(), urls, 200*time.Millisecond)
+	if afterInvalidate.Type != TypeCone || calls.Load() != 3 {
+		t.Fatalf("expected fresh probe after Invalidate, got %+v calls=%d", afterInvalidate, calls.Load())
+	}
+}
+
+func TestProberInvalidatePreventsInflightOverwrite(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var callNum atomic.Int32
+	prober := NewProber(func(_ context.Context, _, _ string) Result {
+		if callNum.Add(1) == 1 {
+			close(started)
+			<-release
+			return Result{Type: TypeSymmetricRandom, PublicIP: "198.51.100.10", ProbedAt: time.Now()}
+		}
+		return Result{Type: TypeCone, PublicIP: "198.51.100.20", ProbedAt: time.Now()}
+	})
+
+	urls := []string{"stun:stun.syngnat.top:3478"}
+	doneFirst := make(chan Result, 1)
+	go func() {
+		doneFirst <- prober.WarmUp(context.Background(), urls)
+	}()
+	<-started
+	prober.Invalidate()
+
+	fresh := prober.WarmUp(context.Background(), urls)
+	if fresh.Type != TypeCone {
+		t.Fatalf("fresh WarmUp = %+v, want cone", fresh)
+	}
+	close(release)
+	<-doneFirst
+
+	if cached := prober.Cached(); cached.Type != TypeCone || cached.PublicIP != "198.51.100.20" {
+		t.Fatalf("stale inflight overwrote cache after Invalidate: %+v", cached)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,7 +59,9 @@ type gatewayBackend struct {
 // Mapper discovers and caches LAN router port-mapping capabilities and allocates temporary UDP mappings.
 type Mapper struct {
 	mu           sync.Mutex
+	gen          uint64
 	backend      *gatewayBackend
+	fingerprint  string
 	discoveredAt time.Time
 	warming      bool
 	warmDone     chan struct{}
@@ -88,6 +91,21 @@ func NewMapper() *Mapper {
 	return &Mapper{}
 }
 
+// Invalidate clears the cached gateway discovery state so the next WarmUp re-discovers.
+func (m *Mapper) Invalidate() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.gen++
+	m.backend = nil
+	m.fingerprint = ""
+	m.discoveredAt = time.Time{}
+	m.warming = false
+	m.warmDone = nil
+	m.mu.Unlock()
+}
+
 // WarmUp probes the local network gateway once (cached for 10 minutes) for NAT-PMP, PCP, and UPnP IGD.
 func (m *Mapper) WarmUp(ctx context.Context) {
 	if m == nil {
@@ -96,8 +114,9 @@ func (m *Mapper) WarmUp(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	fp := localIPv4Fingerprint()
 	m.mu.Lock()
-	if !m.discoveredAt.IsZero() && time.Since(m.discoveredAt) < cacheTTL {
+	if !m.discoveredAt.IsZero() && m.fingerprint == fp && time.Since(m.discoveredAt) < cacheTTL {
 		m.mu.Unlock()
 		return
 	}
@@ -113,6 +132,7 @@ func (m *Mapper) WarmUp(ctx context.Context) {
 		return
 	}
 	m.warming = true
+	curGen := m.gen
 	ch := make(chan struct{})
 	m.warmDone = ch
 	m.mu.Unlock()
@@ -122,11 +142,16 @@ func (m *Mapper) WarmUp(ctx context.Context) {
 	backend := m.discoverBackend(probeCtx)
 
 	m.mu.Lock()
-	m.backend = backend
-	m.discoveredAt = time.Now()
-	m.warming = false
-	close(ch)
-	m.warmDone = nil
+	if m.gen == curGen {
+		m.backend = backend
+		m.fingerprint = fp
+		m.discoveredAt = time.Now()
+	}
+	if m.warmDone == ch {
+		m.warming = false
+		close(ch)
+		m.warmDone = nil
+	}
 	m.mu.Unlock()
 }
 
@@ -135,9 +160,10 @@ func (m *Mapper) GatewayMethod() string {
 	if m == nil {
 		return ""
 	}
+	fp := localIPv4Fingerprint()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.backend == nil || m.discoveredAt.IsZero() || time.Since(m.discoveredAt) >= cacheTTL {
+	if m.backend == nil || m.discoveredAt.IsZero() || m.fingerprint != fp || time.Since(m.discoveredAt) >= cacheTTL {
 		return ""
 	}
 	return string(m.backend.method)
@@ -149,8 +175,9 @@ func (m *Mapper) MapUDPQuick(ctx context.Context, internalIP net.IP, internalPor
 	if m == nil || internalPort <= 0 || internalPort > 65535 {
 		return nil, ErrNoGateway
 	}
+	fp := localIPv4Fingerprint()
 	m.mu.Lock()
-	fresh := !m.discoveredAt.IsZero() && time.Since(m.discoveredAt) < cacheTTL
+	fresh := !m.discoveredAt.IsZero() && m.fingerprint == fp && time.Since(m.discoveredAt) < cacheTTL
 	backend := m.backend
 	m.mu.Unlock()
 	if !fresh || backend == nil {
@@ -164,7 +191,7 @@ func (m *Mapper) MapUDPQuick(ctx context.Context, internalIP net.IP, internalPor
 	if lease <= 0 {
 		lease = 10 * time.Minute
 	}
-	if internalIP == nil || internalIP.To4() == nil {
+	if internalIP == nil || internalIP.To4() == nil || internalIP.IsUnspecified() {
 		internalIP = backend.localIP
 	}
 	switch backend.method {
@@ -177,6 +204,42 @@ func (m *Mapper) MapUDPQuick(ctx context.Context, internalIP net.IP, internalPor
 	default:
 		return nil, ErrNoGateway
 	}
+}
+
+func localIPv4Fingerprint() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var addrs []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		ifAddrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range ifAddrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+				continue
+			}
+			if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+				continue
+			}
+			addrs = append(addrs, ip4.String())
+		}
+	}
+	sort.Strings(addrs)
+	return strings.Join(addrs, ",")
 }
 
 func (m *Mapper) discoverBackend(ctx context.Context) *gatewayBackend {

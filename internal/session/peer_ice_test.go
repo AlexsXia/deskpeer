@@ -33,6 +33,18 @@ func TestFilterICEURLs(t *testing.T) {
 	if got := filterICEURLs(ipTurnURLs, Options{P2POnly: true}); !reflect.DeepEqual(got, []string{"stun:23.132.252.108:3478"}) {
 		t.Fatalf("derived IP STUN URLs = %v", got)
 	}
+	portlessTurn := []string{"turn:turn.example.com?transport=udp"}
+	if got := filterICEURLs(portlessTurn, Options{P2POnly: true}); !reflect.DeepEqual(got, []string{"stun:stun.example.com:3478"}) {
+		t.Fatalf("portless TURN URLs = %v", got)
+	}
+	doubleStun := []string{"turn:stun.example.com:3478?transport=udp"}
+	if got := filterICEURLs(doubleStun, Options{P2POnly: true}); !reflect.DeepEqual(got, []string{"stun:stun.example.com:3478"}) {
+		t.Fatalf("double-stun TURN URLs = %v", got)
+	}
+	stunsOnly := []string{" stuns:stun.example.com:5349 "}
+	if got := filterICEURLs(stunsOnly, Options{P2POnly: true}); !reflect.DeepEqual(got, []string{" stuns:stun.example.com:5349 ", "stun:stun.example.com:3478"}) {
+		t.Fatalf("stuns-only URLs = %v", got)
+	}
 }
 
 func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
@@ -81,6 +93,9 @@ func TestCandidateAllowedFollowsTransportMode(t *testing.T) {
 	}
 	if !candidateAllowed(host, false, false) || !candidateAllowed(relay, false, false) {
 		t.Fatal("auto mode rejected a candidate")
+	}
+	if !candidateAllowed("", false, true) || !candidateAllowed("", true, false) {
+		t.Fatal("end-of-candidates (empty candidate) should be allowed in all transport modes")
 	}
 }
 

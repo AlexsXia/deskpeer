@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,14 +49,23 @@ type Result struct {
 type Prober struct {
 	probeFn func(ctx context.Context, primary, secondary string) Result
 
-	mu       sync.Mutex
-	cached   Result
-	hasCache bool
-	inflight *probeWait
+	mu                  sync.Mutex
+	gen                 uint64
+	cacheKey            string
+	cacheFingerprint    string
+	cacheHasFingerprint bool
+	cached              Result
+	hasCache            bool
+	lastGoodKey         string
+	lastGood            Result
+	hasLastGood         bool
+	inflight            *probeWait
 }
 
 type probeWait struct {
 	done chan struct{}
+	key  string
+	gen  uint64
 	res  Result
 }
 
@@ -90,12 +100,72 @@ func (p *Prober) Cached() Result {
 	if p == nil {
 		return Result{Type: TypeUnknown}
 	}
+	fp := localIPv4Fingerprint()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.hasCache || cacheExpired(p.cached, time.Now()) {
+	if !p.hasCache || (p.cacheHasFingerprint && p.cacheFingerprint != fp) || cacheExpired(p.cached, time.Now()) {
 		return Result{Type: TypeUnknown}
 	}
 	return p.cached
+}
+
+// Invalidate clears cached probe results and detaches any in-flight probe so the next WaitOrCached/WarmUp re-probes.
+func (p *Prober) Invalidate() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.gen++
+	p.inflight = nil
+	p.cacheKey = ""
+	p.cacheFingerprint = ""
+	p.cacheHasFingerprint = false
+	p.cached = Result{}
+	p.hasCache = false
+	p.lastGoodKey = ""
+	p.lastGood = Result{}
+	p.hasLastGood = false
+	p.mu.Unlock()
+}
+
+func probeCacheKey(primary, secondary, fingerprint string) string {
+	return primary + "|" + secondary + "|" + fingerprint
+}
+
+func localIPv4Fingerprint() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var addrs []string
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		ifAddrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range ifAddrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			ip4 := ip.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+				continue
+			}
+			if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+				continue
+			}
+			addrs = append(addrs, ip4.String())
+		}
+	}
+	sort.Strings(addrs)
+	return strings.Join(addrs, ",")
 }
 
 // DefaultSTUNURLFromServer derives a default UDP STUN URL from a DeskPeer signaling URL.
@@ -139,16 +209,32 @@ func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait tim
 	now := time.Now()
 	var staleFallback Result
 	var hasStale bool
+	primary, secondary, hasPair := ResolveSTUNPair(iceURLs)
+	fp := localIPv4Fingerprint()
+	wantKey := ""
+	if hasPair {
+		wantKey = probeCacheKey(primary, secondary, fp)
+	}
 
 	p.mu.Lock()
-	if p.hasCache && !cacheExpired(p.cached, now) {
-		res := p.cached
-		p.mu.Unlock()
-		return res
-	}
-	if p.hasCache && p.cached.Type != "" && p.cached.Type != TypeUnknown && !p.cached.ProbedAt.IsZero() && now.Sub(p.cached.ProbedAt) < staleCacheTTL {
+	keyMatches := !hasPair || p.cacheKey == "" || p.cacheKey == wantKey
+	if p.hasLastGood && (!hasPair || p.lastGoodKey == "" || p.lastGoodKey == wantKey) &&
+		p.lastGood.Type != "" && p.lastGood.Type != TypeUnknown &&
+		!p.lastGood.ProbedAt.IsZero() && now.Sub(p.lastGood.ProbedAt) < staleCacheTTL {
+		staleFallback = p.lastGood
+		hasStale = true
+	} else if p.hasCache && keyMatches && p.cached.Type != "" && p.cached.Type != TypeUnknown &&
+		!p.cached.ProbedAt.IsZero() && now.Sub(p.cached.ProbedAt) < staleCacheTTL {
 		staleFallback = p.cached
 		hasStale = true
+	}
+	if p.hasCache && keyMatches && !cacheExpired(p.cached, now) {
+		res := p.cached
+		p.mu.Unlock()
+		if (res.Type == "" || res.Type == TypeUnknown) && hasStale {
+			return staleFallback
+		}
+		return res
 	}
 	p.mu.Unlock()
 
@@ -184,7 +270,7 @@ func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait tim
 	}
 }
 
-// WarmUp runs or returns a cached dual-port STUN probe bounded to 1.5s.
+// WarmUp runs or returns a cached dual-port STUN probe.
 func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 	if p == nil {
 		return Result{Type: TypeUnknown}
@@ -192,14 +278,21 @@ func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	primary, secondary, ok := ResolveSTUNPair(iceURLs)
+	if !ok {
+		return Result{Type: TypeUnknown}
+	}
+	fp := localIPv4Fingerprint()
+	wantKey := probeCacheKey(primary, secondary, fp)
 	now := time.Now()
 	p.mu.Lock()
-	if p.hasCache && !cacheExpired(p.cached, now) {
+	if p.hasCache && (p.cacheKey == "" || p.cacheKey == wantKey) && !cacheExpired(p.cached, now) {
 		res := p.cached
 		p.mu.Unlock()
 		return res
 	}
-	if p.inflight != nil {
+	curGen := p.gen
+	if p.inflight != nil && p.inflight.gen == curGen && p.inflight.key == wantKey {
 		wait := p.inflight
 		p.mu.Unlock()
 		select {
@@ -209,12 +302,7 @@ func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 			return Result{Type: TypeUnknown}
 		}
 	}
-	primary, secondary, ok := ResolveSTUNPair(iceURLs)
-	if !ok {
-		p.mu.Unlock()
-		return Result{Type: TypeUnknown}
-	}
-	wait := &probeWait{done: make(chan struct{})}
+	wait := &probeWait{done: make(chan struct{}), key: wantKey, gen: curGen}
 	p.inflight = wait
 	p.mu.Unlock()
 
@@ -230,8 +318,18 @@ func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 	}
 
 	p.mu.Lock()
-	p.cached = res
-	p.hasCache = true
+	if p.gen == curGen {
+		p.cacheKey = wantKey
+		p.cacheFingerprint = fp
+		p.cacheHasFingerprint = true
+		p.cached = res
+		p.hasCache = true
+		if res.Type != TypeUnknown {
+			p.lastGoodKey = wantKey
+			p.lastGood = res
+			p.hasLastGood = true
+		}
+	}
 	if p.inflight == wait {
 		p.inflight = nil
 	}
@@ -290,7 +388,10 @@ func ResolveSTUNPair(iceURLs []string) (primary, secondary string, ok bool) {
 				rest := trimmed[strings.IndexByte(trimmed, ':')+1:]
 				if host, _, valid := splitICEHostPort(rest, defaultSTUNPort); valid {
 					if net.ParseIP(host) == nil {
-						host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+						lowerHost := strings.ToLower(host)
+						if !strings.HasPrefix(lowerHost, "stun.") {
+							host = "stun." + strings.TrimPrefix(lowerHost, "turn.")
+						}
 					}
 					fallbackHost = host
 				}
@@ -344,9 +445,18 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 	if err != nil {
 		return Result{Type: TypeUnknown, ProbedAt: now}
 	}
-	sAddr, err := resolveUDP4(ctx, secondaryAddr)
-	if err != nil {
-		return Result{Type: TypeUnknown, ProbedAt: now}
+	var sAddr *net.UDPAddr
+	if pHost, _, err1 := net.SplitHostPort(strings.TrimSpace(primaryAddr)); err1 == nil {
+		if sHost, sPortStr, err2 := net.SplitHostPort(strings.TrimSpace(secondaryAddr)); err2 == nil && strings.EqualFold(strings.Trim(pHost, "[]"), strings.Trim(sHost, "[]")) {
+			if sPort, err3 := strconv.Atoi(sPortStr); err3 == nil && sPort > 0 && sPort <= 65535 {
+				sAddr = &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: sPort}
+			}
+		}
+	}
+	if sAddr == nil {
+		if resolved, err := resolveUDP4(ctx, secondaryAddr); err == nil {
+			sAddr = resolved
+		}
 	}
 
 	conn1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
@@ -359,17 +469,29 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 	if !ok1 {
 		return Result{Type: TypeUnknown, ProbedAt: time.Now()}
 	}
-	ip2, port2, ok2 := querySTUN(ctx, conn1, sAddr)
+
+	// Query secondary STUN port first with a tight budget before resolving any external
+	// fallback STUN hosts, avoiding slow DNS stalls and extra NAT allocations on working pairs.
+	var ip2 string
+	var port2 int
+	var ok2 bool
+	if sAddr != nil && !(sAddr.IP.Equal(pAddr.IP) && sAddr.Port == pAddr.Port) {
+		ip2, port2, ok2 = querySTUNWithBudget(ctx, conn1, sAddr, 160*time.Millisecond)
+	}
 	if !ok2 {
 		for _, fallbackAddr := range defaultFallbackSTUNAddrs {
 			if ctx.Err() != nil {
 				break
 			}
-			candCtx, candCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			if pAddr.IP.IsLoopback() && !isLoopbackTarget(fallbackAddr) {
+				continue
+			}
+			candCtx, candCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 			candAddr, candErr := resolveUDP4(candCtx, fallbackAddr)
 			if candErr == nil &&
 				!(candAddr.IP.Equal(pAddr.IP) && candAddr.Port == pAddr.Port) &&
-				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) {
+				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) &&
+				(sAddr == nil || !(candAddr.IP.Equal(sAddr.IP) && candAddr.Port == sAddr.Port)) {
 				ip2, port2, ok2 = querySTUN(candCtx, conn1, candAddr)
 			}
 			candCancel()
@@ -424,6 +546,19 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 	}
 }
 
+func isLoopbackTarget(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func classifySymmetric(ip1 string, port1, port2 int, ip3 string, port3 int, ok3 bool) (string, int) {
 	d1 := port2 - port1
 	if ok3 && ip3 == ip1 {
@@ -471,7 +606,24 @@ func resolveUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	return nil, &net.AddrError{Err: "no ipv4 address", Addr: addr}
 }
 
+func querySTUNWithBudget(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr, totalBudget time.Duration) (string, int, bool) {
+	if totalBudget <= 0 {
+		return querySTUN(ctx, conn, dst)
+	}
+	subCtx, cancel := context.WithTimeout(ctx, totalBudget)
+	defer cancel()
+	perAttempt := totalBudget / 2
+	if perAttempt < 60*time.Millisecond {
+		perAttempt = totalBudget
+	}
+	return querySTUNWithSlice(subCtx, conn, dst, perAttempt)
+}
+
 func querySTUN(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr) (string, int, bool) {
+	return querySTUNWithSlice(ctx, conn, dst, singleQueryTimeout)
+}
+
+func querySTUNWithSlice(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr, slice time.Duration) (string, int, bool) {
 	req, txID, err := buildBindingRequest()
 	if err != nil {
 		return "", 0, false
@@ -481,7 +633,7 @@ func querySTUN(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr) (string
 		if ctx.Err() != nil {
 			return "", 0, false
 		}
-		deadline := time.Now().Add(singleQueryTimeout)
+		deadline := time.Now().Add(slice)
 		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 			deadline = ctxDeadline
 		}

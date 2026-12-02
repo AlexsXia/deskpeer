@@ -138,11 +138,13 @@ type punchNet struct {
 
 	onMapped func(*natmap.Mapping, net.IP)
 
-	mu       sync.Mutex
-	onPacket func([]byte, net.Addr) bool
-	conns    map[int]*trackedUDPConn
-	mappings []*natmap.Mapping
-	mapped   map[int]bool
+	mu              sync.Mutex
+	closed          bool
+	pendingMappings int
+	onPacket        func([]byte, net.Addr) bool
+	conns           map[int]*trackedUDPConn
+	mappings        []*natmap.Mapping
+	mapped          map[int]bool
 }
 
 func newPunchNet(base transport.Net, mapper *natmap.Mapper, relayOnly bool, logger *slog.Logger, onMapped func(*natmap.Mapping, net.IP)) *punchNet {
@@ -239,19 +241,48 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	shouldTryMap := false
 	n.mu.Lock()
 	n.conns[ua.Port] = tc
-	if !n.relayOnly && n.mapper != nil && !n.mapped[ua.Port] && len(n.mappings) < maxNATMappingsPerNet {
+	if !n.closed && !n.relayOnly && n.mapper != nil && !n.mapped[ua.Port] && (len(n.mappings)+n.pendingMappings) < maxNATMappingsPerNet {
 		n.mapped[ua.Port] = true
+		n.pendingMappings++
 		shouldTryMap = true
 	}
 	n.mu.Unlock()
 
 	if shouldTryMap {
-		n.tryMapPort(tc)
+		go n.tryMapPort(tc)
 	}
 	return tc, nil
 }
 
+func (n *punchNet) setOnMapped(fn func(*natmap.Mapping, net.IP)) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
+	n.onMapped = fn
+	existing := append([]*natmap.Mapping(nil), n.mappings...)
+	n.mu.Unlock()
+	if fn != nil {
+		for _, m := range existing {
+			if m != nil {
+				fn(m, nil)
+			}
+		}
+	}
+}
+
 func (n *punchNet) tryMapPort(tc *trackedUDPConn) {
+	defer func() {
+		n.mu.Lock()
+		if n.pendingMappings > 0 {
+			n.pendingMappings--
+		}
+		n.mu.Unlock()
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	mapping, err := n.mapper.MapUDPQuick(ctx, tc.ip, tc.port, 10*time.Minute)
@@ -259,13 +290,23 @@ func (n *punchNet) tryMapPort(tc *trackedUDPConn) {
 		return
 	}
 	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		if mapping != nil && mapping.Release != nil {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			mapping.Release(relCtx)
+			relCancel()
+		}
+		return
+	}
 	n.mappings = append(n.mappings, mapping)
+	cb := n.onMapped
 	n.mu.Unlock()
 	if n.log != nil {
 		n.log.Info("natmap port mapped", "method", mapping.Method, "external_ip", mapping.ExternalIP.String(), "external_port", mapping.ExternalPort, "internal_port", mapping.InternalPort)
 	}
-	if n.onMapped != nil {
-		n.onMapped(mapping, tc.ip)
+	if cb != nil {
+		cb(mapping, tc.ip)
 	}
 }
 
@@ -294,6 +335,8 @@ func (n *punchNet) punchSockets(preferredPort int) []*trackedUDPConn {
 
 func (n *punchNet) closeMappings() {
 	n.mu.Lock()
+	n.closed = true
+	n.onMapped = nil
 	mappings := append([]*natmap.Mapping(nil), n.mappings...)
 	n.mappings = nil
 	n.mu.Unlock()
@@ -335,6 +378,7 @@ type hardNATPuncher struct {
 	wg     sync.WaitGroup
 
 	mu                sync.Mutex
+	stopped           bool
 	hint              NATHint
 	localSrflxPort    int
 	localSrflxReady   chan struct{}
@@ -511,22 +555,20 @@ func (h *hardNATPuncher) ObserveRemoteSrflx(ip net.IP, port int) {
 	if h == nil || h.net == nil || !isPublicUnicastIPv4(ip) || port <= 0 || port > 65535 {
 		return
 	}
-	select {
-	case <-h.ctx.Done():
-		return
-	default:
-	}
-
 	key := net.JoinHostPort(ip.String(), strconv.Itoa(port))
 	h.mu.Lock()
+	if h.stopped || h.ctx.Err() != nil {
+		h.mu.Unlock()
+		return
+	}
 	if _, exists := h.seenTargets[key]; exists || len(h.seenTargets) >= maxPunchTargets {
 		h.mu.Unlock()
 		return
 	}
 	h.seenTargets[key] = struct{}{}
+	h.wg.Add(1)
 	h.mu.Unlock()
 
-	h.wg.Add(1)
 	go h.runTarget(append(net.IP(nil), ip.To4()...), port)
 }
 
@@ -608,7 +650,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 
 		sockets := h.net.punchSockets(preferred)
 		if len(sockets) == 0 {
-			return
+			continue
 		}
 		ports := buildPunchPortsForHint(basePort, w.num, hint)
 		if stunReady {
@@ -666,7 +708,10 @@ func (h *hardNATPuncher) Stop() {
 	if h == nil {
 		return
 	}
+	h.mu.Lock()
+	h.stopped = true
 	h.cancel()
+	h.mu.Unlock()
 	h.wg.Wait()
 	h.clearPendingTx()
 }
