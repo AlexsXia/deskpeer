@@ -1,0 +1,440 @@
+import Foundation
+
+public struct ApiException: Error, LocalizedError, Equatable, Sendable {
+    public let status: Int
+    public let code: String
+    public let message: String
+
+    public init(status: Int, code: String, message: String) {
+        self.status = status
+        self.code = code
+        self.message = message
+    }
+
+    public var errorDescription: String? {
+        message
+    }
+}
+
+public struct GuestSession: Equatable, Sendable {
+    public let deviceId: String
+    public let token: String
+    public let target: Device
+
+    public init(deviceId: String, token: String, target: Device) {
+        self.deviceId = deviceId
+        self.token = token
+        self.target = target
+    }
+}
+
+public actor ApiClient {
+    public static let defaultServerURL = "https://signal.syngnat.top:8443"
+
+    private let secureStore: SecureStoreProtocol
+    private let session: URLSession
+    private var baseURL: String
+    private var accessToken: String?
+    private var refreshToken: String?
+    private var accessExpiresAtMs: Int64 = 0
+    private var guestSession: GuestSession?
+    private var authEpoch: Int64 = 0
+
+    public init(secureStore: SecureStoreProtocol, defaultServerURL: String = ApiClient.defaultServerURL, urlSession: URLSession? = nil) {
+        self.secureStore = secureStore
+        if let urlSession {
+            self.session = urlSession
+        } else {
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 12
+            cfg.timeoutIntervalForResource = 20
+            self.session = URLSession(configuration: cfg)
+        }
+        let stored = secureStore.serverUrl(defaultURL: defaultServerURL)
+        self.baseURL = (try? Self.validateAndNormalizeBaseURL(stored)) ?? defaultServerURL
+    }
+
+    public func currentBaseUrl() -> String { baseURL }
+    public func currentUser() -> User? { secureStore.loadSession()?.user }
+    public func currentControllerId() -> String? { secureStore.loadSession()?.controllerDeviceId }
+    public func hasGuestSession() -> Bool { guestSession != nil }
+    public func guestTarget() -> Device? { guestSession?.target }
+
+    public func configure(baseUrl: String) throws {
+        let normalized = try Self.validateAndNormalizeBaseURL(baseUrl)
+        self.baseURL = normalized
+        secureStore.setServerUrl(normalized)
+    }
+
+    public func saveControllerId(_ deviceId: String) {
+        secureStore.setControllerDeviceId(deviceId)
+    }
+
+    public func clearGuest() {
+        guestSession = nil
+    }
+
+    public func login(email: String, password: String) async throws -> User {
+        let resp: AuthResponse = try await request(
+            method: "POST",
+            path: "/api/v1/auth/login",
+            body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password],
+            authenticated: false
+        )
+        applyAuth(resp)
+        secureStore.setLastEmail(resp.user.email)
+        return resp.user
+    }
+
+    public func register(email: String, password: String) async throws -> User {
+        let resp: AuthResponse = try await request(
+            method: "POST",
+            path: "/api/v1/auth/register",
+            body: ["email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password],
+            authenticated: false
+        )
+        applyAuth(resp)
+        secureStore.setLastEmail(resp.user.email)
+        return resp.user
+    }
+
+    public func restoreAccount() async throws -> User? {
+        if refreshToken == nil {
+            refreshToken = secureStore.loadSession()?.refreshToken
+        }
+        guard refreshToken != nil else { return nil }
+        if hasFreshAccessToken() {
+            return secureStore.loadSession()?.user
+        }
+        return try await refreshLocked()
+    }
+
+    public func logout() async {
+        let token = refreshToken ?? secureStore.loadSession()?.refreshToken
+        clearAccount()
+        if let token {
+            let _: EmptyResponse? = try? await request(
+                method: "POST",
+                path: "/api/v1/auth/logout",
+                body: ["refresh_token": token],
+                authenticated: false,
+                allowRefresh: false
+            )
+        }
+    }
+
+    public func listDevices() async throws -> [Device] {
+        let resp: DeviceListResponse = try await request(
+            method: "GET",
+            path: "/api/v1/devices",
+            body: EmptyBody?.none,
+            authenticated: true
+        )
+        return resp.devices
+    }
+
+    public func getDevice(id: String) async throws -> Device {
+        try await request(
+            method: "GET",
+            path: "/api/v1/devices/\(id)",
+            body: EmptyBody?.none,
+            authenticated: true
+        )
+    }
+
+    public func createControllerDevice(name: String, platform: String = "ios", publicKey: String) async throws -> Device {
+        try await request(
+            method: "POST",
+            path: "/api/v1/devices",
+            body: CreateDeviceRequest(name: name, platform: platform, publicKey: publicKey, role: "controller"),
+            authenticated: true
+        )
+    }
+
+    public func updateDevice(id: String, patch: DevicePatch) async throws -> Device {
+        try await request(
+            method: "PATCH",
+            path: "/api/v1/devices/\(id)",
+            body: patch,
+            authenticated: true
+        )
+    }
+
+    public func ice() async throws -> IceCredentials {
+        try await request(
+            method: "GET",
+            path: guestSession != nil ? "/api/v1/guest/ice" : "/api/v1/ice",
+            body: EmptyBody?.none,
+            authenticated: true,
+            useGuest: guestSession != nil
+        )
+    }
+
+    public func joinGuest(code: String) async throws -> GuestJoinResponse {
+        let normalized = RemoteCodeFormatter.normalize(code)
+        let resp: GuestJoinResponse = try await request(
+            method: "POST",
+            path: "/api/v1/guest/join",
+            body: ["code": normalized],
+            authenticated: false
+        )
+        guestSession = GuestSession(deviceId: resp.deviceId, token: resp.token, target: resp.target)
+        return resp
+    }
+
+    public func pingHealth() async throws -> Int {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let _: [String: String] = try await request(
+            method: "GET",
+            path: "/healthz",
+            body: EmptyBody?.none,
+            authenticated: false
+        )
+        let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+        return max(1, elapsedMs)
+    }
+
+    public func getPreferences() async throws -> PreferencesResponse {
+        try await request(
+            method: "GET",
+            path: "/api/v1/account/preferences",
+            body: EmptyBody?.none,
+            authenticated: true
+        )
+    }
+
+    public func updatePreferences(_ prefs: AccountPreferences) async throws -> PreferencesResponse {
+        try await request(
+            method: "PUT",
+            path: "/api/v1/account/preferences",
+            body: prefs,
+            authenticated: true
+        )
+    }
+
+    public func approveQrAuth(qrIdOrUri: String) async throws -> QrApproveResponse {
+        let raw = qrIdOrUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        let qrId: String
+        if let url = URL(string: raw),
+           let comp = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let idVal = comp.queryItems?.first(where: { $0.name == "id" })?.value {
+            qrId = idVal.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if raw.contains("id=") {
+            qrId = raw.components(separatedBy: "id=").last?.components(separatedBy: "&").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } else {
+            qrId = raw
+        }
+        guard Self.isValidQrId(qrId) else {
+            throw ApiException(status: 400, code: "invalid_qr_id", message: "Invalid QR session ID")
+        }
+        let encoded = qrId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? qrId
+        return try await request(
+            method: "POST",
+            path: "/api/v1/auth/qr/\(encoded)/approve",
+            body: [String: String](),
+            authenticated: true
+        )
+    }
+
+    public func signalToken() async throws -> String {
+        if let guest = guestSession { return guest.token }
+        try await ensureAccountAccess()
+        guard let token = accessToken else {
+            throw ApiException(status: 401, code: "unauthorized", message: "missing access token")
+        }
+        return token
+    }
+
+    public func forceRefreshSignalToken() async throws -> String {
+        if let guest = guestSession { return guest.token }
+        accessToken = nil
+        accessExpiresAtMs = 0
+        _ = try await refreshLocked()
+        guard let token = accessToken else {
+            throw ApiException(status: 401, code: "unauthorized", message: "missing access token")
+        }
+        return token
+    }
+
+    public func signalUrl() throws -> URL {
+        guard var comps = URLComponents(string: baseURL) else {
+            throw ApiException(status: 400, code: "invalid_url", message: "Invalid server URL")
+        }
+        if comps.scheme?.lowercased() == "https" {
+            comps.scheme = "wss"
+        } else if comps.scheme?.lowercased() == "http" {
+            comps.scheme = "ws"
+        }
+        comps.path = guestSession != nil ? "/ws/guest" : "/ws"
+        comps.query = nil
+        comps.fragment = nil
+        guard let url = comps.url else {
+            throw ApiException(status: 400, code: "invalid_url", message: "Invalid WebSocket URL")
+        }
+        return url
+    }
+
+    public func signalDeviceId() throws -> String {
+        if let guest = guestSession { return guest.deviceId }
+        if let id = secureStore.loadSession()?.controllerDeviceId { return id }
+        throw ApiException(status: 409, code: "controller_missing", message: "controller device is not ready")
+    }
+
+    public static func validateAndNormalizeBaseURL(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            throw ApiException(status: 400, code: "invalid_server_url", message: "Invalid server URL")
+        }
+        let isLocal = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+        if scheme != "https" && !(scheme == "http" && isLocal) {
+            throw ApiException(status: 400, code: "insecure_server_url", message: "HTTPS is required for non-local signaling servers")
+        }
+        var result = trimmed
+        while result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
+    }
+
+    private static func isValidQrId(_ id: String) -> Bool {
+        let regex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{8,128}$")
+        let range = NSRange(location: 0, length: id.utf16.count)
+        return regex?.firstMatch(in: id, range: range) != nil
+    }
+
+    private func applyAuth(_ response: AuthResponse) {
+        authEpoch += 1
+        accessToken = response.accessToken
+        refreshToken = response.refreshToken
+        accessExpiresAtMs = nowMs() + response.expiresIn * 1000
+        guestSession = nil
+        let existing = secureStore.loadSession()
+        let controllerId = existing?.user.id == response.user.id ? existing?.controllerDeviceId : nil
+        secureStore.saveSession(StoredSession(refreshToken: response.refreshToken, user: response.user, controllerDeviceId: controllerId))
+    }
+
+    private func clearAccount() {
+        authEpoch += 1
+        accessToken = nil
+        refreshToken = nil
+        accessExpiresAtMs = 0
+        guestSession = nil
+        secureStore.clearAuth()
+    }
+
+    private func hasFreshAccessToken() -> Bool {
+        guard let token = accessToken, !token.isEmpty else { return false }
+        return accessExpiresAtMs > nowMs() + 60_000
+    }
+
+    private func ensureAccountAccess() async throws {
+        if hasFreshAccessToken() { return }
+        _ = try await refreshLocked()
+    }
+
+    private func refreshLocked() async throws -> User? {
+        let epoch = authEpoch
+        guard let token = refreshToken ?? secureStore.loadSession()?.refreshToken else {
+            throw ApiException(status: 401, code: "invalid_refresh_token", message: "session expired")
+        }
+        let response: AuthResponse
+        do {
+            response = try await request(
+                method: "POST",
+                path: "/api/v1/auth/refresh",
+                body: ["refresh_token": token],
+                authenticated: false,
+                allowRefresh: false
+            )
+        } catch let error as ApiException {
+            if error.status == 401 && epoch == authEpoch {
+                clearAccount()
+            }
+            throw error
+        }
+        guard epoch == authEpoch else {
+            throw ApiException(status: 401, code: "session_changed", message: "session changed")
+        }
+        accessToken = response.accessToken
+        refreshToken = response.refreshToken
+        accessExpiresAtMs = nowMs() + response.expiresIn * 1000
+        let controllerId = secureStore.loadSession()?.controllerDeviceId
+        secureStore.saveSession(StoredSession(refreshToken: response.refreshToken, user: response.user, controllerDeviceId: controllerId))
+        return response.user
+    }
+
+    private func request<Body: Encodable, Resp: Decodable>(
+        method: String,
+        path: String,
+        body: Body?,
+        authenticated: Bool,
+        allowRefresh: Bool = true,
+        useGuest: Bool = false
+    ) async throws -> Resp {
+        var refreshed = false
+        while true {
+            let guest = useGuest ? guestSession : nil
+            if authenticated && guest == nil {
+                try await ensureAccountAccess()
+            }
+            let token: String? = !authenticated ? nil : (guest?.token ?? accessToken)
+            guard let url = URL(string: baseURL + path) else {
+                throw ApiException(status: 400, code: "invalid_url", message: "Invalid request URL")
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = method
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let token {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            if let body {
+                req.httpBody = try Wire.encoder.encode(body)
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            }
+
+            let (data, urlResp) = try await session.data(for: req)
+            guard let http = urlResp as? HTTPURLResponse else {
+                throw ApiException(status: 0, code: "network_error", message: "Invalid HTTP response")
+            }
+            if http.statusCode == 401 && authenticated && guest == nil && allowRefresh && !refreshed {
+                refreshed = true
+                _ = try await refreshLocked()
+                continue
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw parseError(status: http.statusCode, data: data)
+            }
+            if Resp.self == EmptyResponse.self {
+                return EmptyResponse() as! Resp
+            }
+            return try Wire.decoder.decode(Resp.self, from: data)
+        }
+    }
+
+    private func parseError(status: Int, data: Data) -> ApiException {
+        if let decoded = try? Wire.decoder.decode(ServerErrorWrapper.self, from: data) {
+            if let err = decoded.error {
+                return ApiException(status: status, code: err.code ?? "http_\(status)", message: err.message)
+            }
+            if let msg = decoded.message, !msg.isEmpty {
+                return ApiException(status: status, code: decoded.code ?? "http_\(status)", message: msg)
+            }
+        }
+        let fallback = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return ApiException(status: status, code: "http_\(status)", message: fallback.isEmpty ? "HTTP \(status)" : fallback)
+    }
+
+    private func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000.0)
+    }
+}
+
+private struct EmptyBody: Encodable {}
+private struct EmptyResponse: Decodable {}
+private struct ServerErrorWrapper: Decodable {
+    let error: ErrorPayload?
+    let code: String?
+    let message: String?
+}

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+IOS_DIR="${ROOT_DIR}/ios"
+OUT_DIR="${OUT_DIR:-${ROOT_DIR}/out}"
+
+VERSION="${IOS_VERSION:-$(python3 -c 'import json; print(json.load(open("'"${ROOT_DIR}"'/mygo.json"))["version"])')}"
+BUILD_NUMBER="${IOS_BUILD_NUMBER:-$(sed -n 's/.*versionCode = \([0-9][0-9]*\).*/\1/p' "${ROOT_DIR}/android/app/build.gradle.kts" | head -n1)}"
+if [ -z "${BUILD_NUMBER}" ]; then
+  BUILD_NUMBER="${VERSION##*.}"
+fi
+DERIVED_DIR="${IOS_DIR}/.build/xcode-derived"
+
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "xcodegen is required (brew install xcodegen)" >&2
+  exit 1
+fi
+
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "Xcode.app with iOS SDK is required to build .ipa packages" >&2
+  exit 1
+fi
+
+cd "${IOS_DIR}"
+xcodegen generate
+
+rm -rf "${DERIVED_DIR}" "${OUT_DIR}/Payload"
+mkdir -p "${OUT_DIR}/Payload"
+
+xcodebuild \
+  -project DeskPeer.xcodeproj \
+  -scheme DeskPeer \
+  -configuration Release \
+  -sdk iphoneos \
+  -derivedDataPath "${DERIVED_DIR}" \
+  CODE_SIGNING_ALLOWED=NO \
+  CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" \
+  MARKETING_VERSION="${VERSION}" \
+  CURRENT_PROJECT_VERSION="${BUILD_NUMBER}" \
+  build
+
+APP_PATH="${DERIVED_DIR}/Build/Products/Release-iphoneos/DeskPeer.app"
+if [ ! -d "${APP_PATH}" ] || [ ! -f "${APP_PATH}/DeskPeer" ] || [ ! -f "${APP_PATH}/Info.plist" ]; then
+  echo "Missing or incomplete built app at ${APP_PATH}" >&2
+  exit 1
+fi
+
+cp -R "${APP_PATH}" "${OUT_DIR}/Payload/DeskPeer.app"
+rm -rf "${OUT_DIR}/Payload/DeskPeer.app/_CodeSignature"
+
+IPA_PATH="${OUT_DIR}/deskpeer-ios-${VERSION}-unsigned.ipa"
+rm -f "${IPA_PATH}"
+(cd "${OUT_DIR}" && zip -qry "${IPA_PATH}" Payload)
+rm -rf "${OUT_DIR}/Payload"
+
+shasum -a 256 "${IPA_PATH}"
+echo "Unsigned IPA ready: ${IPA_PATH}"

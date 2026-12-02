@@ -1,0 +1,766 @@
+import CryptoKit
+import Foundation
+
+public enum Wire {
+    public static let version = 1
+    public static let subprotocol = "deskpeer.v1"
+
+    public static let typeClientHello = "client.hello"
+    public static let typeSessionRequest = "session.request"
+    public static let typeSessionAccept = "session.accept"
+    public static let typeSessionReject = "session.reject"
+    public static let typeSignalOffer = "signal.offer"
+    public static let typeSignalAnswer = "signal.answer"
+    public static let typeSignalIce = "signal.ice"
+    public static let typeSessionEnd = "session.end"
+    public static let typePresenceUpdate = "presence.update"
+    public static let typePreferencesUpdate = "preferences.update"
+    public static let typePing = "ping"
+    public static let typePong = "pong"
+    public static let typeError = "error"
+
+    public static let modeAttended = "attended"
+    public static let modeUnattended = "unattended"
+    public static let modeTrusted = "trusted"
+
+    public static let channelControl = "control"
+    public static let channelInput = "input"
+    public static let channelPointer = "pointer"
+    public static let channelClipboard = "clipboard"
+    public static let channelFiles = "files"
+    public static let channelAudioSystem = "audio-system"
+    public static let channelAudioMic = "audio-mic"
+
+    public static func newId() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func nowSeconds() -> Int64 {
+        Int64(Date().timeIntervalSince1970)
+    }
+
+    public static let encoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        return enc
+    }()
+
+    public static let decoder: JSONDecoder = {
+        let dec = JSONDecoder()
+        return dec
+    }()
+}
+
+public struct Envelope: Codable, Sendable {
+    public var v: Int
+    public var id: String
+    public var type: String
+    public var ts: Int64
+    public var sessionId: String?
+    public var deviceId: String?
+    public var targetDeviceId: String?
+    public var payload: JSONValue?
+
+    enum CodingKeys: String, CodingKey {
+        case v, id, type, ts, payload
+        case sessionId = "session_id"
+        case deviceId = "device_id"
+        case targetDeviceId = "target_device_id"
+    }
+
+    public init(
+        v: Int = Wire.version,
+        id: String = Wire.newId(),
+        type: String,
+        ts: Int64 = Wire.nowSeconds(),
+        sessionId: String? = nil,
+        deviceId: String? = nil,
+        targetDeviceId: String? = nil,
+        payload: JSONValue? = nil
+    ) {
+        self.v = v
+        self.id = id
+        self.type = type
+        self.ts = ts
+        self.sessionId = sessionId
+        self.deviceId = deviceId
+        self.targetDeviceId = targetDeviceId
+        self.payload = payload
+    }
+
+    public func decodePayload<T: Decodable>(_ asType: T.Type) throws -> T? {
+        guard let payload else { return nil }
+        let data = try Wire.encoder.encode(payload)
+        return try Wire.decoder.decode(T.self, from: data)
+    }
+
+    public static func make<T: Encodable>(
+        type: String,
+        sessionId: String? = nil,
+        deviceId: String? = nil,
+        targetDeviceId: String? = nil,
+        payloadObject: T
+    ) throws -> Envelope {
+        let data = try Wire.encoder.encode(payloadObject)
+        let jsonValue = try Wire.decoder.decode(JSONValue.self, from: data)
+        return Envelope(
+            type: type,
+            sessionId: sessionId,
+            deviceId: deviceId,
+            targetDeviceId: targetDeviceId,
+            payload: jsonValue
+        )
+    }
+}
+
+public enum JSONValue: Codable, Equatable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let b = try? container.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? container.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? container.decode(String.self) {
+            self = .string(s)
+        } else if let arr = try? container.decode([JSONValue].self) {
+            self = .array(arr)
+        } else if let obj = try? container.decode([String: JSONValue].self) {
+            self = .object(obj)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null:
+            try container.encodeNil()
+        case .bool(let b):
+            try container.encode(b)
+        case .number(let n):
+            try container.encode(n)
+        case .string(let s):
+            try container.encode(s)
+        case .array(let arr):
+            try container.encode(arr)
+        case .object(let obj):
+            try container.encode(obj)
+        }
+    }
+}
+
+public struct User: Codable, Equatable, Sendable {
+    public var id: String
+    public var email: String
+    public var role: String
+    public var createdAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, email, role
+        case createdAt = "created_at"
+    }
+
+    public init(id: String, email: String, role: String = "user", createdAt: String? = nil) {
+        self.id = id
+        self.email = email
+        self.role = role
+        self.createdAt = createdAt
+    }
+}
+
+public struct Device: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var platform: String
+    public var publicKey: String?
+    public var role: String
+    public var createdAt: String?
+    public var lastSeenAt: String?
+    public var online: Bool
+    public var groupName: String
+    public var favorite: Bool
+    public var authPolicy: String
+    public var macAddress: String
+    public var lastIp: String
+    public var preferredCodec: String
+    public var tags: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, platform, role, online, favorite, tags
+        case publicKey = "public_key"
+        case createdAt = "created_at"
+        case lastSeenAt = "last_seen_at"
+        case groupName = "group_name"
+        case authPolicy = "auth_policy"
+        case macAddress = "mac_address"
+        case lastIp = "last_ip"
+        case preferredCodec = "preferred_codec"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        platform: String = "unknown",
+        publicKey: String? = nil,
+        role: String = "target",
+        createdAt: String? = nil,
+        lastSeenAt: String? = nil,
+        online: Bool = false,
+        groupName: String = "",
+        favorite: Bool = false,
+        authPolicy: String = "trusted",
+        macAddress: String = "",
+        lastIp: String = "",
+        preferredCodec: String = "auto",
+        tags: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.publicKey = publicKey
+        self.role = role
+        self.createdAt = createdAt
+        self.lastSeenAt = lastSeenAt
+        self.online = online
+        self.groupName = groupName
+        self.favorite = favorite
+        self.authPolicy = authPolicy
+        self.macAddress = macAddress
+        self.lastIp = lastIp
+        self.preferredCodec = preferredCodec
+        self.tags = tags
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? "unknown"
+        publicKey = try c.decodeIfPresent(String.self, forKey: .publicKey)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "target"
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        lastSeenAt = try c.decodeIfPresent(String.self, forKey: .lastSeenAt)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        groupName = try c.decodeIfPresent(String.self, forKey: .groupName) ?? ""
+        favorite = try c.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
+        authPolicy = try c.decodeIfPresent(String.self, forKey: .authPolicy) ?? "trusted"
+        macAddress = try c.decodeIfPresent(String.self, forKey: .macAddress) ?? ""
+        lastIp = try c.decodeIfPresent(String.self, forKey: .lastIp) ?? ""
+        preferredCodec = try c.decodeIfPresent(String.self, forKey: .preferredCodec) ?? "auto"
+        tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
+    }
+
+    public func fingerprintShort() -> String {
+        let raw = (publicKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return "UNVERIFIED" }
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        let hex = digest.prefix(8).map { String(format: "%02X", $0) }.joined()
+        return "\(hex.prefix(4))·\(hex.dropFirst(4).prefix(4))·\(hex.dropFirst(8).prefix(4))·\(hex.dropFirst(12).prefix(4))"
+    }
+}
+
+public struct AccountPreferences: Codable, Equatable, Sendable {
+    public var themePreset: String
+    public var colorMode: String
+    public var language: String
+    public var defaultCodec: String
+    public var bitrateCapMbps: Int
+    public var defaultTurn: Bool
+    public var autoLockOnDisconnect: Bool
+    public var defaultAllowClipboard: Bool
+    public var defaultAllowFiles: Bool
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case themePreset = "theme_preset"
+        case colorMode = "color_mode"
+        case language
+        case defaultCodec = "default_codec"
+        case bitrateCapMbps = "bitrate_cap_mbps"
+        case defaultTurn = "default_turn"
+        case autoLockOnDisconnect = "auto_lock_on_disconnect"
+        case defaultAllowClipboard = "default_allow_clipboard"
+        case defaultAllowFiles = "default_allow_files"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        themePreset: String = "12t",
+        colorMode: String = "dark",
+        language: String = "system",
+        defaultCodec: String = "auto",
+        bitrateCapMbps: Int = 24,
+        defaultTurn: Bool = false,
+        autoLockOnDisconnect: Bool = false,
+        defaultAllowClipboard: Bool = true,
+        defaultAllowFiles: Bool = true,
+        updatedAt: String = ""
+    ) {
+        self.themePreset = themePreset
+        self.colorMode = colorMode
+        self.language = language
+        self.defaultCodec = defaultCodec
+        self.bitrateCapMbps = bitrateCapMbps
+        self.defaultTurn = defaultTurn
+        self.autoLockOnDisconnect = autoLockOnDisconnect
+        self.defaultAllowClipboard = defaultAllowClipboard
+        self.defaultAllowFiles = defaultAllowFiles
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        themePreset = try c.decodeIfPresent(String.self, forKey: .themePreset) ?? "12t"
+        colorMode = try c.decodeIfPresent(String.self, forKey: .colorMode) ?? "dark"
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? "system"
+        defaultCodec = try c.decodeIfPresent(String.self, forKey: .defaultCodec) ?? "auto"
+        bitrateCapMbps = try c.decodeIfPresent(Int.self, forKey: .bitrateCapMbps) ?? 24
+        defaultTurn = try c.decodeIfPresent(Bool.self, forKey: .defaultTurn) ?? false
+        autoLockOnDisconnect = try c.decodeIfPresent(Bool.self, forKey: .autoLockOnDisconnect) ?? false
+        defaultAllowClipboard = try c.decodeIfPresent(Bool.self, forKey: .defaultAllowClipboard) ?? true
+        defaultAllowFiles = try c.decodeIfPresent(Bool.self, forKey: .defaultAllowFiles) ?? true
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+    }
+}
+
+public struct ThemePresetDescriptor: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var layout: String?
+    public var `default`: Bool?
+}
+
+public struct PreferencesResponse: Codable, Sendable {
+    public var preferences: AccountPreferences
+    public var availablePresets: [ThemePresetDescriptor]?
+
+    enum CodingKeys: String, CodingKey {
+        case preferences
+        case availablePresets = "available_presets"
+    }
+}
+
+public struct DevicePatch: Codable, Sendable {
+    public var name: String?
+    public var groupName: String?
+    public var favorite: Bool?
+    public var authPolicy: String?
+    public var macAddress: String?
+    public var lastIp: String?
+    public var preferredCodec: String?
+    public var tags: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name, favorite, tags
+        case groupName = "group_name"
+        case authPolicy = "auth_policy"
+        case macAddress = "mac_address"
+        case lastIp = "last_ip"
+        case preferredCodec = "preferred_codec"
+    }
+
+    public init(
+        name: String? = nil,
+        groupName: String? = nil,
+        favorite: Bool? = nil,
+        authPolicy: String? = nil,
+        macAddress: String? = nil,
+        lastIp: String? = nil,
+        preferredCodec: String? = nil,
+        tags: String? = nil
+    ) {
+        self.name = name
+        self.groupName = groupName
+        self.favorite = favorite
+        self.authPolicy = authPolicy
+        self.macAddress = macAddress
+        self.lastIp = lastIp
+        self.preferredCodec = preferredCodec
+        self.tags = tags
+    }
+}
+
+public struct PresencePayload: Codable, Sendable {
+    public var deviceId: String
+    public var online: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case deviceId = "device_id"
+        case online
+    }
+}
+
+public struct QrApproveResponse: Codable, Sendable {
+    public var approved: Bool
+    public var qrId: String
+    public var status: String
+
+    enum CodingKeys: String, CodingKey {
+        case approved, status
+        case qrId = "qr_id"
+    }
+}
+
+public struct AuthResponse: Codable, Sendable {
+    public var accessToken: String
+    public var refreshToken: String
+    public var tokenType: String?
+    public var expiresIn: Int64
+    public var user: User
+
+    enum CodingKeys: String, CodingKey {
+        case user
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+        case tokenType = "token_type"
+        case expiresIn = "expires_in"
+    }
+}
+
+public struct DeviceListResponse: Codable, Sendable {
+    public var devices: [Device]
+}
+
+public struct IceCredentials: Codable, Sendable {
+    public var urls: [String]
+    public var username: String
+    public var credential: String
+    public var expiresAt: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case urls, username, credential
+        case expiresAt = "expires_at"
+    }
+}
+
+public struct GuestJoinResponse: Codable, Sendable {
+    public var deviceId: String
+    public var token: String
+    public var expiresAt: Int64
+    public var target: Device
+
+    enum CodingKeys: String, CodingKey {
+        case token, target
+        case deviceId = "device_id"
+        case expiresAt = "expires_at"
+    }
+}
+
+public struct CreateDeviceRequest: Codable, Sendable {
+    public var name: String
+    public var platform: String
+    public var publicKey: String
+    public var role: String
+
+    enum CodingKeys: String, CodingKey {
+        case name, platform, role
+        case publicKey = "public_key"
+    }
+
+    public init(name: String, platform: String, publicKey: String, role: String) {
+        self.name = name
+        self.platform = platform
+        self.publicKey = publicKey
+        self.role = role
+    }
+}
+
+public struct ClientHelloPayload: Codable, Sendable {
+    public var platform: String
+    public var deviceName: String
+    public var capabilities: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case platform, capabilities
+        case deviceName = "device_name"
+    }
+
+    public init(platform: String, deviceName: String, capabilities: [String]) {
+        self.platform = platform
+        self.deviceName = deviceName
+        self.capabilities = capabilities
+    }
+}
+
+public struct Permissions: Codable, Equatable, Sendable {
+    public var screen: Bool
+    public var mouse: Bool
+    public var keyboard: Bool
+    public var clipboard: Bool
+    public var clipboardFiles: Bool
+    public var files: Bool
+    public var audioSystem: Bool
+    public var audioMic: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case screen, mouse, keyboard, clipboard, files
+        case clipboardFiles = "clipboard_files"
+        case audioSystem = "audio_system"
+        case audioMic = "audio_mic"
+    }
+
+    public init(
+        screen: Bool = true,
+        mouse: Bool = true,
+        keyboard: Bool = true,
+        clipboard: Bool = false,
+        clipboardFiles: Bool = false,
+        files: Bool = false,
+        audioSystem: Bool = false,
+        audioMic: Bool = false
+    ) {
+        self.screen = screen
+        self.mouse = mouse
+        self.keyboard = keyboard
+        self.clipboard = clipboard
+        self.clipboardFiles = clipboardFiles
+        self.files = files
+        self.audioSystem = audioSystem
+        self.audioMic = audioMic
+    }
+}
+
+public struct SessionRequestPayload: Codable, Sendable {
+    public var mode: String
+    public var unattended: String?
+    public var capabilities: [String]
+    public var videoCodecs: [String]?
+    public var videoCodec: String?
+    public var transport: String?
+    public var requestedPermissions: Permissions?
+
+    enum CodingKeys: String, CodingKey {
+        case mode, unattended, capabilities, transport
+        case videoCodecs = "video_codecs"
+        case videoCodec = "video_codec"
+        case requestedPermissions = "requested_permissions"
+    }
+
+    public init(
+        mode: String,
+        unattended: String? = nil,
+        capabilities: [String],
+        videoCodecs: [String]? = nil,
+        videoCodec: String? = nil,
+        transport: String? = nil,
+        requestedPermissions: Permissions? = nil
+    ) {
+        self.mode = mode
+        self.unattended = unattended
+        self.capabilities = capabilities
+        self.videoCodecs = videoCodecs
+        self.videoCodec = videoCodec
+        self.transport = transport
+        self.requestedPermissions = requestedPermissions
+    }
+}
+
+public struct SessionAcceptPayload: Codable, Sendable {
+    public var accepted: Bool
+    public var reason: String?
+    public var videoCodecs: [String]?
+    public var videoCodec: String?
+
+    enum CodingKeys: String, CodingKey {
+        case accepted, reason
+        case videoCodecs = "video_codecs"
+        case videoCodec = "video_codec"
+    }
+}
+
+public struct SignalPayload: Codable, Sendable {
+    public var type: String
+    public var sdp: String
+    public var fingerprintSignature: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, sdp
+        case fingerprintSignature = "fingerprint_signature"
+    }
+
+    public init(type: String, sdp: String, fingerprintSignature: String? = nil) {
+        self.type = type
+        self.sdp = sdp
+        self.fingerprintSignature = fingerprintSignature
+    }
+}
+
+public struct IcePayload: Codable, Sendable {
+    public var candidate: String
+    public var sdpMid: String?
+    public var sdpMLineIndex: Int32
+
+    enum CodingKeys: String, CodingKey {
+        case candidate
+        case sdpMid = "sdp_mid"
+        case sdpMLineIndex = "sdp_mline_index"
+    }
+
+    public init(candidate: String, sdpMid: String? = nil, sdpMLineIndex: Int32 = 0) {
+        self.candidate = candidate
+        self.sdpMid = sdpMid
+        self.sdpMLineIndex = sdpMLineIndex
+    }
+}
+
+public struct SessionEndPayload: Codable, Sendable {
+    public var reason: String?
+}
+
+public struct ErrorPayload: Codable, Sendable {
+    public var code: String?
+    public var message: String
+}
+
+public struct PublicKeyBundle: Codable, Equatable, Sendable {
+    public var ed25519: String
+    public var x25519: String
+
+    public init(ed25519: String, x25519: String) {
+        self.ed25519 = ed25519
+        self.x25519 = x25519
+    }
+}
+
+public struct EncryptedMessage: Codable, Equatable, Sendable {
+    public var version: Int
+    public var ephemeral: String
+    public var nonce: String
+    public var ciphertext: String
+
+    public init(version: Int = 1, ephemeral: String, nonce: String, ciphertext: String) {
+        self.version = version
+        self.ephemeral = ephemeral
+        self.nonce = nonce
+        self.ciphertext = ciphertext
+    }
+}
+
+public struct MonitorInfo: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var name: String
+    public var width: Int
+    public var height: Int
+    public var refreshRate: Int?
+    public var primary: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, width, height, primary
+        case refreshRate = "refresh_rate"
+    }
+}
+
+public struct VideoSettings: Codable, Sendable {
+    public var fps: Int
+    public var width: Int
+    public var height: Int
+    public var codec: String?
+
+    public init(fps: Int, width: Int, height: Int, codec: String? = nil) {
+        self.fps = fps
+        self.width = width
+        self.height = height
+        self.codec = codec
+    }
+}
+
+public struct ControlMessage: Codable, Sendable {
+    public var type: String
+    public var monitors: [MonitorInfo]?
+    public var monitorId: Int?
+    public var enabled: Bool?
+    public var video: VideoSettings?
+    public var transport: String?
+    public var codec: String?
+    public var codecs: [String]?
+    public var message: String?
+    public var code: String?
+    public var permissions: Permissions?
+
+    enum CodingKeys: String, CodingKey {
+        case type, monitors, enabled, video, transport, codec, codecs, message, code, permissions
+        case monitorId = "monitor_id"
+    }
+
+    public init(
+        type: String,
+        monitors: [MonitorInfo]? = nil,
+        monitorId: Int? = nil,
+        enabled: Bool? = nil,
+        video: VideoSettings? = nil,
+        transport: String? = nil,
+        codec: String? = nil,
+        codecs: [String]? = nil,
+        message: String? = nil,
+        code: String? = nil,
+        permissions: Permissions? = nil
+    ) {
+        self.type = type
+        self.monitors = monitors
+        self.monitorId = monitorId
+        self.enabled = enabled
+        self.video = video
+        self.transport = transport
+        self.codec = codec
+        self.codecs = codecs
+        self.message = message
+        self.code = code
+        self.permissions = permissions
+    }
+}
+
+public struct InputEvent: Codable, Sendable {
+    public var type: String
+    public var action: String?
+    public var x: Double?
+    public var y: Double?
+    public var button: String?
+    public var key: String?
+    public var code: Int64?
+    public var text: String?
+    public var delta: Int?
+    public var deltaX: Int?
+    public var seq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case type, action, x, y, button, key, code, text, delta, seq
+        case deltaX = "delta_x"
+    }
+
+    public init(
+        type: String,
+        action: String? = nil,
+        x: Double? = nil,
+        y: Double? = nil,
+        button: String? = nil,
+        key: String? = nil,
+        code: Int64? = nil,
+        text: String? = nil,
+        delta: Int? = nil,
+        deltaX: Int? = nil,
+        seq: Int64? = nil
+    ) {
+        self.type = type
+        self.action = action
+        self.x = x
+        self.y = y
+        self.button = button
+        self.key = key
+        self.code = code
+        self.text = text
+        self.delta = delta
+        self.deltaX = deltaX
+        self.seq = seq
+    }
+}

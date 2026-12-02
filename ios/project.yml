@@ -1,0 +1,40 @@
+name: DeskPeer
+options:
+  bundleIdPrefix: top.syngnat.deskpeer
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+packages:
+  DeskPeerCore:
+    path: DeskPeerCore
+  WebRTC:
+    url: https://github.com/stasel/WebRTC
+    from: 137.0.0
+targets:
+  DeskPeer:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: DeskPeerApp
+        excludes:
+          - "**/*.md"
+    dependencies:
+      - package: DeskPeerCore
+      - package: WebRTC
+        product: WebRTC
+    settings:
+      base:
+        PRODUCT_NAME: DeskPeer
+        PRODUCT_BUNDLE_IDENTIFIER: top.syngnat.deskpeer.ios
+        INFOPLIST_FILE: DeskPeerApp/Resources/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "0.0.39"
+        CURRENT_PROJECT_VERSION: "39"
+        SWIFT_VERSION: "5.0"
+        SUPPORTS_MACCATALYST: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: NO

@@ -75,3 +75,16 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify DeskPeerCore Swift package
+        run: |
+          cd ios/DeskPeerCore
+          swift test
+      - name: Verify unsigned iOS app build
+        run: |
+          chmod +x ios/scripts/build-unsigned-ipa.sh
+          brew install xcodegen
+          ./ios/scripts/build-unsigned-ipa.sh

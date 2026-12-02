@@ -33,3 +33,11 @@ Thumbs.db
 /android/*.keystore
 /android/.idea/
 /android/**/*.iml
+/ios/DeskPeerCore/.build/
+/ios/.build/
+/ios/build/
+/ios/DerivedData/
+/ios/DeskPeer.xcodeproj/
+/ios/dist/
+*.ipa
+*.xcarchive

@@ -1,0 +1,65 @@
+name: ios-release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve DeskPeer version
+        run: |
+          VERSION="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
+          echo "IOS_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "DeskPeer iOS version ${VERSION}"
+
+      - name: Run DeskPeerCore unit tests
+        run: |
+          cd ios/DeskPeerCore
+          swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build unsigned iOS IPA
+        run: |
+          chmod +x ios/scripts/build-unsigned-ipa.sh
+          ./ios/scripts/build-unsigned-ipa.sh
+          unzip -l "out/deskpeer-ios-${IOS_VERSION}-unsigned.ipa" | grep -F "Payload/DeskPeer.app/DeskPeer"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deskpeer-ios-${{ env.IOS_VERSION }}-unsigned-ipa
+          path: out/deskpeer-ios-${{ env.IOS_VERSION }}-unsigned.ipa
+
+      - name: Upload to unified GitHub Release if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${IOS_VERSION}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG not found yet; skipping release asset upload."
+            exit 0
+          fi
+          IPA_NAME="deskpeer-ios-${IOS_VERSION}-unsigned.ipa"
+          gh release upload "$TAG" "out/${IPA_NAME}" --clobber
+          rm -rf release-assets
+          mkdir -p release-assets
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "SHA256SUMS"; then
+            gh release download "$TAG" --pattern SHA256SUMS --dir release-assets
+            grep -v -E '^[0-9a-fA-F]{64}[[:space:]]+\*?deskpeer-ios-.*-unsigned\.ipa$' release-assets/SHA256SUMS > out/SHA256SUMS || true
+          else
+            : > out/SHA256SUMS
+          fi
+          (cd out && shasum -a 256 "$IPA_NAME") >> out/SHA256SUMS
+          sort -k2 -u out/SHA256SUMS -o out/SHA256SUMS
+          gh release upload "$TAG" out/SHA256SUMS --clobber

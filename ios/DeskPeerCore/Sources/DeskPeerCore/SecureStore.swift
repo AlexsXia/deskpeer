@@ -1,0 +1,303 @@
+import Foundation
+import Security
+
+public struct StoredSession: Codable, Equatable, Sendable {
+    public var refreshToken: String
+    public var user: User
+    public var controllerDeviceId: String?
+
+    public init(refreshToken: String, user: User, controllerDeviceId: String? = nil) {
+        self.refreshToken = refreshToken
+        self.user = user
+        self.controllerDeviceId = controllerDeviceId
+    }
+}
+
+public protocol SecureStoreProtocol: Sendable {
+    func serverUrl(defaultURL: String) -> String
+    func setServerUrl(_ url: String)
+    func lastEmail() -> String
+    func setLastEmail(_ email: String)
+    func loadSession() -> StoredSession?
+    func saveSession(_ session: StoredSession)
+    func setControllerDeviceId(_ deviceId: String)
+    func clearAuth()
+    func loadOrCreateIdentity() -> GeneratedIdentity
+    func loadRecentCodes() -> [String]
+    func pushRecentCode(_ code: String)
+    func preferredCodec(defaultCodec: String) -> String
+    func setPreferredCodec(_ codec: String)
+    func colorMode(defaultMode: String) -> String
+    func setColorMode(_ mode: String)
+    func defaultTurn() -> Bool
+    func setDefaultTurn(_ enabled: Bool)
+}
+
+public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var serverURLValue: String?
+    private var lastEmailValue: String = ""
+    private var sessionValue: StoredSession?
+    private var identityValue: GeneratedIdentity?
+    private var recentCodesValue: [String] = []
+    private var codecValue: String?
+    private var colorModeValue: String?
+    private var turnValue: Bool = false
+
+    public init() {}
+
+    public func serverUrl(defaultURL: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return serverURLValue ?? defaultURL
+    }
+
+    public func setServerUrl(_ url: String) {
+        lock.lock(); defer { lock.unlock() }
+        serverURLValue = url
+    }
+
+    public func lastEmail() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return lastEmailValue
+    }
+
+    public func setLastEmail(_ email: String) {
+        lock.lock(); defer { lock.unlock() }
+        lastEmailValue = email
+    }
+
+    public func loadSession() -> StoredSession? {
+        lock.lock(); defer { lock.unlock() }
+        return sessionValue
+    }
+
+    public func saveSession(_ session: StoredSession) {
+        lock.lock(); defer { lock.unlock() }
+        sessionValue = session
+    }
+
+    public func setControllerDeviceId(_ deviceId: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard var current = sessionValue else { return }
+        current.controllerDeviceId = deviceId
+        sessionValue = current
+    }
+
+    public func clearAuth() {
+        lock.lock(); defer { lock.unlock() }
+        sessionValue = nil
+    }
+
+    public func loadOrCreateIdentity() -> GeneratedIdentity {
+        lock.lock(); defer { lock.unlock() }
+        if let existing = identityValue { return existing }
+        let created = SecureMessageCrypto.generateIdentity()
+        identityValue = created
+        return created
+    }
+
+    public func loadRecentCodes() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return recentCodesValue
+    }
+
+    public func pushRecentCode(_ code: String) {
+        lock.lock(); defer { lock.unlock() }
+        let clean = RemoteCodeFormatter.normalize(code)
+        guard clean.count == 9 else { return }
+        recentCodesValue = ([clean] + recentCodesValue.filter { $0 != clean }).prefix(8).map { $0 }
+    }
+
+    public func preferredCodec(defaultCodec: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return codecValue ?? defaultCodec
+    }
+
+    public func setPreferredCodec(_ codec: String) {
+        lock.lock(); defer { lock.unlock() }
+        codecValue = codec
+    }
+
+    public func colorMode(defaultMode: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        return colorModeValue ?? defaultMode
+    }
+
+    public func setColorMode(_ mode: String) {
+        lock.lock(); defer { lock.unlock() }
+        colorModeValue = mode
+    }
+
+    public func defaultTurn() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return turnValue
+    }
+
+    public func setDefaultTurn(_ enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        turnValue = enabled
+    }
+}
+
+public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable {
+    private let service: String
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    private enum Keys {
+        static let serverURL = "deskpeer.server_url"
+        static let lastEmail = "deskpeer.last_email"
+        static let recentCodes = "deskpeer.recent_codes"
+        static let preferredCodec = "deskpeer.preferred_codec"
+        static let colorMode = "deskpeer.color_mode"
+        static let defaultTurn = "deskpeer.default_turn"
+        static let sessionAccount = "session.v1"
+        static let identityAccount = "identity.v1"
+    }
+
+    public init(service: String = "top.syngnat.deskpeer.ios", defaults: UserDefaults = .standard) {
+        self.service = service
+        self.defaults = defaults
+    }
+
+    public func serverUrl(defaultURL: String) -> String {
+        defaults.string(forKey: Keys.serverURL)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? defaultURL
+    }
+
+    public func setServerUrl(_ url: String) {
+        defaults.set(url, forKey: Keys.serverURL)
+    }
+
+    public func lastEmail() -> String {
+        defaults.string(forKey: Keys.lastEmail) ?? ""
+    }
+
+    public func setLastEmail(_ email: String) {
+        defaults.set(email, forKey: Keys.lastEmail)
+    }
+
+    public func loadSession() -> StoredSession? {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = readKeychain(account: Keys.sessionAccount) else { return nil }
+        return try? Wire.decoder.decode(StoredSession.self, from: data)
+    }
+
+    public func saveSession(_ session: StoredSession) {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = try? Wire.encoder.encode(session) else { return }
+        writeKeychain(account: Keys.sessionAccount, data: data)
+    }
+
+    public func setControllerDeviceId(_ deviceId: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = readKeychain(account: Keys.sessionAccount),
+              var current = try? Wire.decoder.decode(StoredSession.self, from: data) else {
+            return
+        }
+        current.controllerDeviceId = deviceId
+        if let updated = try? Wire.encoder.encode(current) {
+            writeKeychain(account: Keys.sessionAccount, data: updated)
+        }
+    }
+
+    public func clearAuth() {
+        lock.lock(); defer { lock.unlock() }
+        deleteKeychain(account: Keys.sessionAccount)
+    }
+
+    public func loadOrCreateIdentity() -> GeneratedIdentity {
+        lock.lock(); defer { lock.unlock() }
+        if let data = readKeychain(account: Keys.identityAccount),
+           let existing = try? Wire.decoder.decode(GeneratedIdentity.self, from: data) {
+            return existing
+        }
+        let created = SecureMessageCrypto.generateIdentity()
+        if let encoded = try? Wire.encoder.encode(created) {
+            writeKeychain(account: Keys.identityAccount, data: encoded)
+        }
+        return created
+    }
+
+    public func loadRecentCodes() -> [String] {
+        defaults.stringArray(forKey: Keys.recentCodes) ?? []
+    }
+
+    public func pushRecentCode(_ code: String) {
+        let clean = RemoteCodeFormatter.normalize(code)
+        guard clean.count == 9 else { return }
+        let updated = ([clean] + loadRecentCodes().filter { $0 != clean }).prefix(8)
+        defaults.set(Array(updated), forKey: Keys.recentCodes)
+    }
+
+    public func preferredCodec(defaultCodec: String) -> String {
+        defaults.string(forKey: Keys.preferredCodec) ?? defaultCodec
+    }
+
+    public func setPreferredCodec(_ codec: String) {
+        defaults.set(codec, forKey: Keys.preferredCodec)
+    }
+
+    public func colorMode(defaultMode: String) -> String {
+        defaults.string(forKey: Keys.colorMode) ?? defaultMode
+    }
+
+    public func setColorMode(_ mode: String) {
+        defaults.set(mode, forKey: Keys.colorMode)
+    }
+
+    public func defaultTurn() -> Bool {
+        defaults.bool(forKey: Keys.defaultTurn)
+    }
+
+    public func setDefaultTurn(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Keys.defaultTurn)
+    }
+
+    private func readKeychain(account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess else { return nil }
+        return item as? Data
+    }
+
+    private func writeKeychain(account: String, data: Data) {
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let status = SecItemUpdate(baseQuery as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    private func deleteKeychain(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
+
+private extension String {
+    var nonEmptyOrNil: String? {
+        isEmpty ? nil : self
+    }
+}

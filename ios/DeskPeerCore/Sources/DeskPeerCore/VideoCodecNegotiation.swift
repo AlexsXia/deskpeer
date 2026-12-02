@@ -1,0 +1,384 @@
+import Foundation
+
+public enum VideoCodec: String, CaseIterable, Sendable {
+    case auto = "auto"
+    case av1 = "av1"
+    case vp9 = "vp9"
+    case vp8 = "vp8"
+
+    public var transport: String {
+        switch self {
+        case .auto: return ""
+        case .av1: return "av1-rtp"
+        case .vp9: return "vp9-rtp"
+        case .vp8: return "vp8-rtp"
+        }
+    }
+
+    public var isRtp: Bool {
+        self != .auto
+    }
+
+    public var hudLabel: String {
+        self == .auto ? "—" : rawValue.uppercased()
+    }
+
+    public static func fromWire(_ value: String?) -> VideoCodec? {
+        guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !v.isEmpty else {
+            return nil
+        }
+        return VideoCodec(rawValue: v)
+    }
+
+    public static func fromTransport(_ value: String?) -> VideoCodec? {
+        guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !v.isEmpty else {
+            return nil
+        }
+        return allCases.first { !$0.transport.isEmpty && $0.transport == v }
+    }
+
+    public static func fromRtpName(_ value: String?) -> VideoCodec? {
+        switch value?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "AV1": return .av1
+        case "VP9": return .vp9
+        case "VP8": return .vp8
+        default: return nil
+        }
+    }
+}
+
+public enum VideoCodecNegotiation {
+    public static func negotiationOrder(local: [VideoCodec], remote: [VideoCodec]) -> [VideoCodec] {
+        let localSet = Set(local)
+        let remoteSet = Set(remote)
+        return [VideoCodec.av1, .vp9, .vp8].filter { localSet.contains($0) && remoteSet.contains($0) }
+    }
+
+    public static func automaticCodec(negotiated: [VideoCodec]) -> VideoCodec? {
+        if negotiated.contains(.av1) { return .av1 }
+        if negotiated.contains(.vp9) { return .vp9 }
+        if negotiated.contains(.vp8) { return .vp8 }
+        return nil
+    }
+
+    public static func nextFallback(active: VideoCodec, negotiated: [VideoCodec]) -> VideoCodec? {
+        switch active {
+        case .av1:
+            if negotiated.contains(.vp9) { return .vp9 }
+            if negotiated.contains(.vp8) { return .vp8 }
+            return nil
+        case .vp9:
+            return negotiated.contains(.vp8) ? .vp8 : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Pins each `m=video` section in an SDP offer to the corresponding codec in `codecs`
+    /// plus its associated `RTX` (`apt=<pt>`) payload types, preserving line endings.
+    public static func pinVideoOfferSdp(sdp: String, codecs: [VideoCodec]) -> String {
+        guard !codecs.isEmpty else { return sdp }
+        let lineBreak = sdp.contains("\r\n") ? "\r\n" : "\n"
+        let hasTrailingNewline = sdp.hasSuffix("\n")
+        var rawLines = sdp.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if hasTrailingNewline && rawLines.last == "" {
+            rawLines.removeLast()
+        }
+
+        var sections: [[String]] = []
+        var current: [String] = []
+        for line in rawLines {
+            if line.hasPrefix("m=") && !current.isEmpty {
+                sections.append(current)
+                current = [line]
+            } else {
+                current.append(line)
+            }
+        }
+        if !current.isEmpty {
+            sections.append(current)
+        }
+
+        var videoIndex = 0
+        for idx in sections.indices {
+            guard let first = sections[idx].first, first.lowercased().hasPrefix("m=video ") else {
+                continue
+            }
+            if videoIndex < codecs.count {
+                sections[idx] = pinVideoSection(lines: sections[idx], target: codecs[videoIndex])
+            }
+            videoIndex += 1
+        }
+
+        let joined = sections.flatMap { $0 }.joined(separator: lineBreak)
+        return hasTrailingNewline ? joined + lineBreak : joined
+    }
+
+    private static func pinVideoSection(lines: [String], target: VideoCodec) -> [String] {
+        guard let mLine = lines.first else { return lines }
+        let mParts = mLine.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard mParts.count >= 4 else { return lines }
+
+        var primaryPts: [String] = []
+        var rtxPtsByApt: [String: String] = [:]
+
+        for line in lines.dropFirst() {
+            let lower = line.lowercased()
+            if lower.hasPrefix("a=rtpmap:") {
+                let rest = String(line.dropFirst("a=rtpmap:".count))
+                let fields = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+                guard fields.count == 2 else { continue }
+                let pt = fields[0]
+                let encoding = fields[1].split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+                if VideoCodec.fromRtpName(encoding) == target {
+                    primaryPts.append(pt)
+                } else if encoding.caseInsensitiveCompare("rtx") == .orderedSame {
+                    rtxPtsByApt[pt] = rtxPtsByApt[pt] ?? ""
+                }
+            }
+        }
+        guard !primaryPts.isEmpty else { return lines }
+
+        var keptPts = primaryPts
+        let primarySet = Set(primaryPts)
+        for line in lines.dropFirst() {
+            let lower = line.lowercased()
+            guard lower.hasPrefix("a=fmtp:") else { continue }
+            let rest = String(line.dropFirst("a=fmtp:".count))
+            let fields = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).map(String.init)
+            guard fields.count == 2 else { continue }
+            let pt = fields[0]
+            guard rtxPtsByApt[pt] != nil else { continue }
+            if let apt = extractAptParameter(fields[1]), primarySet.contains(apt), !keptPts.contains(pt) {
+                keptPts.append(pt)
+            }
+        }
+
+        let keptSet = Set(keptPts)
+        var out: [String] = [(mParts.prefix(3) + keptPts).joined(separator: " ")]
+        for line in lines.dropFirst() {
+            if let pt = payloadTypeAttributePrefix(line), !keptSet.contains(pt) {
+                continue
+            }
+            out.append(line)
+        }
+        return out
+    }
+
+    private static func extractAptParameter(_ params: String) -> String? {
+        for part in params.split(separator: ";") {
+            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            if trimmed.lowercased().hasPrefix("apt=") {
+                return String(trimmed.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func payloadTypeAttributePrefix(_ line: String) -> String? {
+        let lower = line.lowercased()
+        for prefix in ["a=rtpmap:", "a=fmtp:", "a=rtcp-fb:"] {
+            if lower.hasPrefix(prefix) {
+                let rest = line.dropFirst(prefix.count)
+                if let pt = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true).first {
+                    return String(pt)
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func selectIceUrls(urls: [String], forceTurn: Bool) -> [String] {
+        let selected = urls.filter { raw in
+            let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return forceTurn
+                ? (v.hasPrefix("turn:") || v.hasPrefix("turns:"))
+                : (v.hasPrefix("stun:") || v.hasPrefix("stuns:"))
+        }
+        if !forceTurn && selected.isEmpty, let derived = stunUrlFromTurn(urls: urls) {
+            return [derived]
+        }
+        return selected
+    }
+
+    private static func stunUrlFromTurn(urls: [String]) -> String? {
+        for raw in urls {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = value.lowercased()
+            let rest: String
+            if lower.hasPrefix("turns:") {
+                rest = String(value.dropFirst("turns:".count))
+            } else if lower.hasPrefix("turn:") {
+                rest = String(value.dropFirst("turn:".count))
+            } else {
+                continue
+            }
+            let hostPort = String(rest.split(separator: "?", maxSplits: 1).first ?? "")
+            guard let host = extractIceHost(hostPort), !host.isEmpty else { continue }
+            let stunHost: String
+            if isIpLiteral(host) {
+                stunHost = host
+            } else {
+                let lowerHost = host.lowercased()
+                let stripped = lowerHost.hasPrefix("turn.") ? String(lowerHost.dropFirst("turn.".count)) : lowerHost
+                stunHost = "stun.\(stripped)"
+            }
+            return "stun:\(stunHost):3478"
+        }
+        return nil
+    }
+
+    private static func extractIceHost(_ hostPort: String) -> String? {
+        let trimmed = hostPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("["), let end = trimmed.firstIndex(of: "]") {
+            return String(trimmed[trimmed.startIndex...end])
+        }
+        guard let colon = trimmed.lastIndex(of: ":"), colon > trimmed.startIndex else {
+            return nil
+        }
+        return String(trimmed[..<colon])
+    }
+
+    private static func isIpLiteral(_ host: String) -> Bool {
+        if (host.hasPrefix("[") && host.hasSuffix("]")) || host.contains(":") {
+            return true
+        }
+        let parts = host.split(separator: ".")
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { p in
+            if let v = Int(p), v >= 0 && v <= 255 { return true }
+            return false
+        }
+    }
+
+    public static func isIceCandidateAllowed(_ candidate: String, forceTurn: Bool) -> Bool {
+        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) {
+            return false
+        }
+        let isRelay = candidate.lowercased().contains(" typ relay")
+        return forceTurn ? isRelay : !isRelay
+    }
+
+    public static func isFakeIpIceCandidate(_ candidate: String) -> Bool {
+        let tokens = candidate.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
+        guard tokens.count > 4 else { return false }
+        let parts = tokens[4].split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        return parts[0] == 198 && (parts[1] == 18 || parts[1] == 19)
+    }
+
+    public static func isLoopbackOrUnspecifiedIceCandidate(_ candidate: String) -> Bool {
+        let tokens = candidate.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
+        guard tokens.count > 4 else { return false }
+        let host = String(tokens[4])
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            .lowercased()
+        if ["::1", "::", "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0"].contains(host) {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) }) else { return false }
+        return parts[0] == 127 || parts.allSatisfy { $0 == 0 }
+    }
+}
+
+public enum TouchGestureMath {
+    public static let minZoom: Double = 1.0
+    public static let maxZoom: Double = 4.0
+    public static let zoomSnapThreshold: Double = 1.03
+
+    public struct WheelStepResult: Equatable, Sendable {
+        public let deltaY: Int
+        public let deltaX: Int
+        public let remainderX: Double
+        public let remainderY: Double
+    }
+
+    public struct ViewportTransform: Equatable, Sendable {
+        public let zoomScale: Double
+        public let panX: Double
+        public let panY: Double
+    }
+
+    public static func naturalWheelSteps(
+        accumX: Double,
+        accumY: Double,
+        stepPx: Double,
+        deltaPerStep: Int = 60
+    ) -> WheelStepResult {
+        guard stepPx > 0, deltaPerStep > 0 else {
+            return WheelStepResult(deltaY: 0, deltaX: 0, remainderX: accumX, remainderY: accumY)
+        }
+        let absX = abs(accumX)
+        let absY = abs(accumY)
+        let suppressX = absY >= stepPx && absY > absX * 2.0
+        let suppressY = absX >= stepPx && absX > absY * 2.0
+
+        var remY = suppressY ? 0.0 : accumY
+        var remX = suppressX ? 0.0 : accumX
+
+        let stepsY = abs(remY) >= stepPx ? Int(trunc(remY / stepPx)) : 0
+        if stepsY != 0 {
+            remY -= Double(stepsY) * stepPx
+        }
+        let stepsX = abs(remX) >= stepPx ? Int(trunc(remX / stepPx)) : 0
+        if stepsX != 0 {
+            remX -= Double(stepsX) * stepPx
+        }
+        return WheelStepResult(
+            deltaY: stepsY * deltaPerStep,
+            deltaX: -stepsX * deltaPerStep,
+            remainderX: remX,
+            remainderY: remY
+        )
+    }
+
+    public static func clampViewportPan(
+        zoom: Double,
+        panX: Double,
+        panY: Double,
+        viewWidth: Double,
+        viewHeight: Double
+    ) -> (Double, Double) {
+        guard zoom > zoomSnapThreshold, viewWidth > 0, viewHeight > 0 else {
+            return (0, 0)
+        }
+        let maxPanX = ((zoom - 1.0) * viewWidth) / 2.0
+        let maxPanY = ((zoom - 1.0) * viewHeight) / 2.0
+        return (min(max(panX, -maxPanX), maxPanX), min(max(panY, -maxPanY), maxPanY))
+    }
+
+    public static func computeZoomPan(
+        oldZoom: Double,
+        oldPanX: Double,
+        oldPanY: Double,
+        scaleFactor: Double,
+        centroidDeltaX: Double,
+        centroidDeltaY: Double,
+        focalX: Double,
+        focalY: Double,
+        viewWidth: Double,
+        viewHeight: Double
+    ) -> ViewportTransform {
+        let clampedOldZoom = max(minZoom, oldZoom)
+        let safeFactor = scaleFactor.isFinite && scaleFactor > 0 ? scaleFactor : 1.0
+        let nextZoom = min(max(clampedOldZoom * safeFactor, minZoom), maxZoom)
+        if nextZoom <= zoomSnapThreshold {
+            return ViewportTransform(zoomScale: minZoom, panX: 0, panY: 0)
+        }
+        let cx = viewWidth / 2.0
+        let cy = viewHeight / 2.0
+        let ratio = nextZoom / clampedOldZoom
+        let rawPanX = centroidDeltaX + (focalX - cx) * (1.0 - ratio) + oldPanX * ratio
+        let rawPanY = centroidDeltaY + (focalY - cy) * (1.0 - ratio) + oldPanY * ratio
+        let (clampedX, clampedY) = clampViewportPan(
+            zoom: nextZoom,
+            panX: rawPanX,
+            panY: rawPanY,
+            viewWidth: viewWidth,
+            viewHeight: viewHeight
+        )
+        return ViewportTransform(zoomScale: nextZoom, panX: clampedX, panY: clampedY)
+    }
+}
