@@ -912,6 +912,24 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	writeEnvelope(t, connMobile, protocol.TypeClientHello, "", ctrl.ID, "", protocol.ClientHelloPayload{
 		Platform: "android", DeviceName: "Pixel-9",
 	})
+	// Wait until the server processes client.hello and registers connMobile in the hub.
+	writeEnvelope(t, connMobile, protocol.TypePing, "", ctrl.ID, "", nil)
+	for {
+		mt, data, err := connMobile.Read(ctx)
+		if err != nil {
+			t.Fatalf("wait for client.hello pong: %v", err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var msg protocol.Envelope
+		if err := json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.Type == protocol.TypePong {
+			break
+		}
+	}
 
 	// Update preferences via real client.UpdatePreferences with non-empty UpdatedAt
 	api := dpclient.New(env.http.URL)
