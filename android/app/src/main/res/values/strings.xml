@@ -147,7 +147,7 @@
     <string name="session_codec_stalled">%1$s produced no frame; switching to %2$s.</string>
     <string name="session_codec_fallback_notice">%1$s is unavailable on the host; switched back to %2$s.</string>
     <string name="session_error_video_codec_stopped">%1$s produced no frame. Screen streaming stopped.</string>
-    <string name="session_error_no_rtp_codec">No compatible RTP video codec (VP9/VP8/AV1) is available.</string>
+    <string name="session_error_no_rtp_codec">No compatible RTP video codec (AV1/VP9/VP8) is available.</string>
     <string name="session_error_unsupported_video_transport">The remote PC reported an unsupported screen transport. Screen streaming stopped.</string>
     <string name="session_stat_format">%1$d fps · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d fps</string>
@@ -176,10 +176,10 @@
     <string name="quality_resolution">Resolution</string>
     <string name="quality_codec">Encoding format</string>
     <string name="quality_codec_active">Active: %1$s</string>
-    <string name="quality_codec_auto">Auto (VP9/VP8)</string>
+    <string name="quality_codec_auto">Auto (AV1/VP9/VP8)</string>
     <string name="quality_codec_vp9">VP9</string>
     <string name="quality_codec_vp8">VP8</string>
-    <string name="quality_codec_av1">AV1 (experimental)</string>
+    <string name="quality_codec_av1">AV1</string>
     <string name="quality_30">30 fps</string>
     <string name="quality_60">60 fps</string>
     <string name="quality_720">720p</string>

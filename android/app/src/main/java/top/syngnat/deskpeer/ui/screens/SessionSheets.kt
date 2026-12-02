@@ -307,6 +307,11 @@ fun QualitySheet(
                         quality.codec == VideoCodec.AUTO,
                     ) { onCodec(VideoCodec.AUTO) }
                     SheetChip(
+                        stringResource(R.string.quality_codec_av1),
+                        quality.codec == VideoCodec.AV1,
+                        enabled = VideoCodec.AV1 in availableCodecs,
+                    ) { onCodec(VideoCodec.AV1) }
+                    SheetChip(
                         stringResource(R.string.quality_codec_vp9),
                         quality.codec == VideoCodec.VP9,
                         enabled = VideoCodec.VP9 in availableCodecs,
@@ -316,11 +321,6 @@ fun QualitySheet(
                         quality.codec == VideoCodec.VP8,
                         enabled = VideoCodec.VP8 in availableCodecs,
                     ) { onCodec(VideoCodec.VP8) }
-                    SheetChip(
-                        stringResource(R.string.quality_codec_av1),
-                        quality.codec == VideoCodec.AV1,
-                        enabled = VideoCodec.AV1 in availableCodecs,
-                    ) { onCodec(VideoCodec.AV1) }
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(stringResource(R.string.quality_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)

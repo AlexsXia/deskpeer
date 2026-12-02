@@ -11,9 +11,9 @@ class VideoCodecNegotiationTest {
     private val local = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)
     private val agent = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)
 
-    @Test fun negotiationAdvertisesAllCommonCodecsInVp9Vp8Av1Order() {
+    @Test fun negotiationAdvertisesAllCommonCodecsInAv1Vp9Vp8Order() {
         assertEquals(
-            listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1),
+            listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8),
             videoCodecNegotiationOrder(local, agent),
         )
     }
@@ -29,32 +29,27 @@ class VideoCodecNegotiationTest {
         )
     }
 
-    @Test fun negotiationDoesNotOfferAv1AsTheOnlyCodec() {
+    @Test fun negotiationAllowsAv1AsOnlyCodec() {
         assertEquals(
-            emptyList<VideoCodec>(),
+            listOf(VideoCodec.AV1),
             videoCodecNegotiationOrder(listOf(VideoCodec.AV1), listOf(VideoCodec.AV1)),
         )
     }
 
-    @Test fun automaticCodecNeverSelectsAv1() {
-        assertEquals(VideoCodec.VP8, automaticVideoCodec(listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)))
-        assertEquals(VideoCodec.VP9, automaticVideoCodec(listOf(VideoCodec.VP9)))
-        assertEquals(VideoCodec.VP8, automaticVideoCodec(listOf(VideoCodec.VP8, VideoCodec.AV1)))
-        assertNull(automaticVideoCodec(listOf(VideoCodec.AV1)))
+    @Test fun automaticCodecPrefersAv1ThenVp9ThenVp8() {
+        assertEquals(VideoCodec.AV1, automaticVideoCodec(listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)))
+        assertEquals(VideoCodec.VP9, automaticVideoCodec(listOf(VideoCodec.VP9, VideoCodec.VP8)))
+        assertEquals(VideoCodec.VP8, automaticVideoCodec(listOf(VideoCodec.VP8)))
+        assertEquals(VideoCodec.AV1, automaticVideoCodec(listOf(VideoCodec.AV1)))
         assertNull(automaticVideoCodec(emptyList()))
     }
 
-    @Test fun fallbackMovesVp9OrAv1ToVp8ThenStops() {
-        val negotiated = listOf(VideoCodec.VP9, VideoCodec.VP8)
-        assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.VP9, negotiated))
-        assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.AV1, negotiated))
-        assertNull(nextVideoCodecFallback(VideoCodec.AV1, listOf(VideoCodec.VP9, VideoCodec.AV1)))
-        assertNull(nextVideoCodecFallback(VideoCodec.VP8, negotiated))
-    }
-
-    @Test fun av1IsNeverAnAutomaticFallbackTarget() {
-        val all = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1)
+    @Test fun fallbackMovesAv1ToVp9ToVp8ThenStops() {
+        val all = listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8)
+        assertEquals(VideoCodec.VP9, nextVideoCodecFallback(VideoCodec.AV1, all))
+        assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.AV1, listOf(VideoCodec.VP8, VideoCodec.AV1)))
         assertEquals(VideoCodec.VP8, nextVideoCodecFallback(VideoCodec.VP9, all))
+        assertNull(nextVideoCodecFallback(VideoCodec.VP9, listOf(VideoCodec.AV1, VideoCodec.VP9)))
         assertNull(nextVideoCodecFallback(VideoCodec.VP8, all))
     }
 

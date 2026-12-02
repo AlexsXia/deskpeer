@@ -13,12 +13,16 @@ data class ConnectionStats(
     val jitterMs: Double? = null,
     val relay: Boolean = false,
     val selectedCandidatePair: String? = null,
+    val decoderImplementation: String? = null,
 ) {
     val pathLabel: String get() = if (relay) "TURN" else "P2P"
 }
 
 object WebRtcStatsParser {
-    fun parse(stats: Map<String, Map<String, Any?>>): ConnectionStats {
+    fun parse(
+        stats: Map<String, Map<String, Any?>>,
+        preferredTrackId: String? = null,
+    ): ConnectionStats {
         val candidateTypes = stats.mapValues { (_, members) ->
             (members["candidateType"] ?: members["candidate_type"])?.toString()
         }
@@ -40,11 +44,29 @@ object WebRtcStatsParser {
         val rttSeconds = (selectedPair?.get("currentRoundTripTime")
             ?: selectedPair?.get("current_round_trip_time")) as? Number
 
-        val inbound = stats.values
+        val videoInboundReports = stats.values
             .asSequence()
             .filter { it["type"]?.toString() == "inbound-rtp" }
             .filter { it["kind"]?.toString() == "video" || it["mediaType"]?.toString() == "video" }
-            .maxWithOrNull(
+            .toList()
+
+        val normalizedPreferredTrackId = preferredTrackId?.trim()?.takeIf { it.isNotEmpty() }
+        val preferredInbound = normalizedPreferredTrackId?.let { targetTrackId ->
+            videoInboundReports.firstOrNull { report ->
+                val trackId = (report["trackIdentifier"]
+                    ?: report["track_identifier"]
+                    ?: report["trackId"]
+                    ?: report["track_id"])?.toString()?.trim()
+                val packets = (report["packetsReceived"] ?: report["packets_received"])?.asNumber()?.toLong() ?: 0L
+                val framesRx = (report["framesReceived"] ?: report["frames_received"])?.asNumber()?.toLong() ?: 0L
+                val framesDec = (report["framesDecoded"] ?: report["frames_decoded"])?.asNumber()?.toLong() ?: 0L
+                val fps = (report["framesPerSecond"] ?: report["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0
+                trackId == targetTrackId && (packets > 0L || framesRx > 0L || framesDec > 0L || fps > 0.0)
+            }
+        }
+
+        val inbound = preferredInbound
+            ?: videoInboundReports.maxWithOrNull(
                 compareBy<Map<String, Any?>>(
                     { ((it["framesPerSecond"] ?: it["frames_per_second"])?.asNumber()?.toDouble() ?: 0.0) > 0.0 },
                     { (it["framesDecoded"] ?: it["frames_decoded"])?.asNumber()?.toLong() ?: -1L },
@@ -53,6 +75,11 @@ object WebRtcStatsParser {
                 ),
             )
             ?: stats.values.firstOrNull { it["type"]?.toString() == "inbound-rtp" }
+
+        val decoderImpl = (inbound?.get("decoderImplementation") ?: inbound?.get("decoder_implementation"))
+            ?.toString()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
 
         return ConnectionStats(
             fps = (inbound?.get("framesPerSecond") ?: inbound?.get("frames_per_second"))?.asNumber()?.toInt(),
@@ -67,6 +94,7 @@ object WebRtcStatsParser {
             jitterMs = ((inbound?.get("jitter"))?.asNumber()?.toDouble())?.let { it * 1000.0 },
             relay = relay,
             selectedCandidatePair = selectedId,
+            decoderImplementation = decoderImpl,
         )
     }
 

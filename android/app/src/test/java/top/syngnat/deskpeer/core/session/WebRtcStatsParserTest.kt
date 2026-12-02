@@ -84,4 +84,37 @@ class WebRtcStatsParserTest {
         assertEquals(800L, parsed.packetsReceived)
         assertEquals(90L, parsed.framesDecoded)
     }
+
+    @Test fun prefersRequestedActiveTrackAfterCodecSwitch() {
+        val stats = linkedMapOf(
+            "previous_vp8" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "trackIdentifier" to "screen-vp8",
+                "framesPerSecond" to 5.0,
+                "frameWidth" to 1920,
+                "frameHeight" to 1080,
+                "packetsReceived" to 4000,
+                "framesDecoded" to 300,
+                "decoderImplementation" to "libvpx",
+            ),
+            "active_av1" to mapOf(
+                "type" to "inbound-rtp",
+                "kind" to "video",
+                "trackIdentifier" to "screen-av1",
+                "framesPerSecond" to 58.0,
+                "frameWidth" to 2048,
+                "frameHeight" to 1152,
+                "packetsReceived" to 500,
+                "framesDecoded" to 40,
+                "decoderImplementation" to "libdav1d",
+            ),
+        )
+        val parsed = WebRtcStatsParser.parse(stats, preferredTrackId = "screen-av1")
+        assertEquals(58, parsed.fps)
+        assertEquals(2048, parsed.width)
+        assertEquals(1152, parsed.height)
+        assertEquals(40L, parsed.framesDecoded)
+        assertEquals("libdav1d", parsed.decoderImplementation)
+    }
 }

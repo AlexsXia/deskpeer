@@ -147,7 +147,7 @@
     <string name="session_codec_stalled">%1$s 未产生画面，正在切换到 %2$s。</string>
     <string name="session_codec_fallback_notice">%1$s 在被控端不可用，已自动回退到 %2$s。</string>
     <string name="session_error_video_codec_stopped">%1$s 未产生画面，屏幕视频已停止。</string>
-    <string name="session_error_no_rtp_codec">没有可用的 RTP 视频编码（VP9/VP8/AV1）。</string>
+    <string name="session_error_no_rtp_codec">没有可用的 RTP 视频编码（AV1/VP9/VP8）。</string>
     <string name="session_error_unsupported_video_transport">远程电脑报告了不受支持的屏幕传输方式，屏幕视频已停止。</string>
     <string name="session_stat_format">%1$d 帧 · %2$d×%3$d</string>
     <string name="session_fps_value">%1$d 帧</string>
@@ -176,10 +176,10 @@
     <string name="quality_resolution">分辨率</string>
     <string name="quality_codec">编码格式</string>
     <string name="quality_codec_active">当前生效：%1$s</string>
-    <string name="quality_codec_auto">自动（VP9/VP8）</string>
+    <string name="quality_codec_auto">自动（AV1/VP9/VP8）</string>
     <string name="quality_codec_vp9">VP9</string>
     <string name="quality_codec_vp8">VP8</string>
-    <string name="quality_codec_av1">AV1（实验）</string>
+    <string name="quality_codec_av1">AV1</string>
     <string name="quality_30">30 帧</string>
     <string name="quality_60">60 帧</string>
     <string name="quality_720">720p</string>

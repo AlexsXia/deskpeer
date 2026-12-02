@@ -202,7 +202,12 @@ class SessionEngine(
     private var activeRendererSink: RendererFrameSink? = null
     @Volatile
     private var activeVideoCodec = VideoCodec.AUTO
+    @Volatile
+    private var lastLoggedDecoder: String? = null
     private var autoCodecRequested = true
+    private var autoCodecPromoted = false
+    @Volatile
+    private var lastReportedVideoCodec: VideoCodec? = null
     @Volatile
     private var pendingCodecSwitch: VideoCodec? = null
     @Volatile
@@ -447,6 +452,10 @@ class SessionEngine(
         }
         if (codec != null) {
             autoCodecRequested = codec == VideoCodec.AUTO
+            if (codec == VideoCodec.AUTO) {
+                autoCodecPromoted = false
+                lastReportedVideoCodec = null
+            }
         }
         val next = current.copy(
             fps = fps ?: current.fps,
@@ -613,6 +622,8 @@ class SessionEngine(
             remoteVideoTracks.clear()
             activeVideoTrack = null
             activeVideoCodec = VideoCodec.AUTO
+            autoCodecPromoted = false
+            lastReportedVideoCodec = null
             disposeWebRtcResources()
         }
     }
@@ -1022,7 +1033,7 @@ class SessionEngine(
             grouped.getOrPut(codec) { mutableListOf() }.add(capability)
         }
         localVideoCapabilities = grouped
-        localVideoCodecs = listOf(VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AV1).filter { codec ->
+        localVideoCodecs = listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8).filter { codec ->
             grouped[codec].orEmpty().isNotEmpty()
         }
         Log.i(
@@ -1426,13 +1437,22 @@ class SessionEngine(
                                     put("id", stats.id)
                                 }
                             }
-                            val parsed = WebRtcStatsParser.parse(flattened)
+                            val currentTrackId = activeVideoTrack?.id()
+                            val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
+                            val decoderLabel = parsed.decoderImplementation
+                            if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
+                                lastLoggedDecoder = decoderLabel
+                                Log.i(
+                                    "DeskPeerSession",
+                                    "video decoder active codec=${activeVideoCodec.wireValue} track=$currentTrackId decoder=$decoderLabel",
+                                )
+                            }
                             if (!stateFlow.value.videoFrameSeen) {
                                 Log.i(
                                     "DeskPeerSession",
                                     "video stats packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
                                         "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
-                                        "dropped=${parsed.framesDropped} fps=${parsed.fps}",
+                                        "dropped=${parsed.framesDropped} fps=${parsed.fps} decoder=${parsed.decoderImplementation}",
                                 )
                             }
                             stateFlow.update {
@@ -1524,18 +1544,47 @@ class SessionEngine(
         if (reported != null) {
             if (autoCodecRequested) {
                 val autoCodec = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
-                if (autoCodec != null) {
-                    activateVideoCodec(
-                        autoCodec,
-                        forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
-                    )
-                    if (reported != autoCodec) {
+                if (autoCodec == null) {
+                    failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
+                    return
+                }
+                val previousReported = lastReportedVideoCodec
+                lastReportedVideoCodec = reported
+                val pending = pendingCodecSwitch
+                val ignoringStaleStatus = pending == autoCodec &&
+                    reported == pendingCodecSwitchPrevious &&
+                    (SystemClock.uptimeMillis() - pendingCodecSwitchAtMs) in 0L..1_500L
+                when {
+                    reported == autoCodec -> {
+                        autoCodecPromoted = true
+                        pendingCodecSwitch = null
+                        pendingCodecSwitchPrevious = null
+                        activateVideoCodec(
+                            autoCodec,
+                            forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
+                        )
+                    }
+                    ignoringStaleStatus -> return
+                    !autoCodecPromoted && previousReported == null -> {
+                        autoCodecPromoted = true
+                        pendingCodecSwitch = autoCodec
+                        pendingCodecSwitchPrevious = reported
+                        pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
+                        activateVideoCodec(
+                            autoCodec,
+                            forceNewGeneration = autoCodec != activeVideoCodec || (autoCodec.isRtp && activeVideoTrack == null),
+                        )
                         sendVideoSettings(codecOverride = autoCodec)
                     }
-                } else {
-                    failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
+                    else -> {
+                        autoCodecRequested = false
+                        pendingCodecSwitch = null
+                        pendingCodecSwitchPrevious = null
+                        applyReportedVideoCodec(reported)
+                    }
                 }
             } else {
+                lastReportedVideoCodec = reported
                 val pending = pendingCodecSwitch
                 if (pending != null) {
                     if (reported == pending) {
@@ -1551,37 +1600,39 @@ class SessionEngine(
                         pendingCodecSwitchPrevious = null
                     }
                 }
-                val previous = activeVideoCodec
-                val changed = reported != previous
-                activateVideoCodec(
-                    reported,
-                    forceNewGeneration = changed || (reported.isRtp && activeVideoTrack == null),
-                )
-                if (changed) {
-                    stateFlow.update {
-                        val fallbackNotice = if (previous.isRtp) {
-                            stickyWarning = true
-                            appContext.getString(
-                                R.string.session_codec_fallback_notice,
-                                previous.hudLabel,
-                                reported.hudLabel,
-                            )
-                        } else {
-                            it.warning
-                        }
-                        it.copy(
-                            quality = it.quality.copy(codec = reported),
-                            warning = fallbackNotice,
-                        )
-                    }
-                }
+                applyReportedVideoCodec(reported)
             }
+        }
+    }
+
+    private fun applyReportedVideoCodec(reported: VideoCodec) {
+        val previous = activeVideoCodec
+        val changed = reported != previous
+        activateVideoCodec(
+            reported,
+            forceNewGeneration = changed || (reported.isRtp && activeVideoTrack == null),
+        )
+        if (!changed) return
+        stateFlow.update {
+            val fallbackNotice = if (previous.isRtp) {
+                stickyWarning = true
+                appContext.getString(
+                    R.string.session_codec_fallback_notice,
+                    previous.hudLabel,
+                    reported.hudLabel,
+                )
+            } else {
+                it.warning
+            }
+            it.copy(
+                quality = it.quality.copy(codec = reported),
+                warning = fallbackNotice,
+            )
         }
     }
 
     private fun activateVideoCodec(codec: VideoCodec, forceNewGeneration: Boolean = false) {
         if (closed.get()) return
-        if (codec == VideoCodec.AV1 && autoCodecRequested) return
         val shouldRearm = codec != activeVideoCodec ||
             forceNewGeneration ||
             (codec.isRtp && activeVideoTrack == null && videoWatchdog == null)
@@ -1602,6 +1653,7 @@ class SessionEngine(
             it.copy(
                 videoCodec = codec,
                 transport = codec.transport.ifEmpty { null },
+                fps = null,
                 videoFrameSeen = false,
             )
         }
@@ -1745,6 +1797,10 @@ class SessionEngine(
                 return@Runnable
             }
             fallbackRequestedGeneration = generation
+            autoCodecRequested = false
+            pendingCodecSwitch = target
+            pendingCodecSwitchPrevious = codec
+            pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
             Log.w(
                 "DeskPeerSession",
                 "${codec.wireValue} produced no first frame; requesting ${target.wireValue}",
