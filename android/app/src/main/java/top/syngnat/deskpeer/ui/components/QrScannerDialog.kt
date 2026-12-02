@@ -83,6 +83,7 @@ fun QrScannerDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val p = LocalDeskPeerPalette.current
+    val cameraErrorFallback = stringResource(R.string.qr_scanner_camera_error)
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -185,7 +186,7 @@ fun QrScannerDialog(
                             boundCamera = camera
                             hasFlash = camera.cameraInfo.hasFlashUnit()
                         }.onFailure { err ->
-                            cameraError = err.message ?: context.getString(R.string.qr_scanner_camera_error)
+                            cameraError = err.message ?: cameraErrorFallback
                         }
                     }
 
