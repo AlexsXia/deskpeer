@@ -176,9 +176,9 @@ fun SystemImeHost(
         factory = { ctx ->
             RemoteImeEditText(ctx).apply {
                 editTextRef[0] = this
-                hasActiveModifiers = { latestHasMods() }
-                onLiveAction = { latestOnLiveAction(it) }
-                onSpecialKey = { latestOnSpecialKey(it) }
+                this.hasActiveModifiers = { latestHasMods() }
+                this.onLiveAction = { latestOnLiveAction(it) }
+                this.onSpecialKey = { latestOnSpecialKey(it) }
                 showSystemIme()
             }
         },

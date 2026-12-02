@@ -14,7 +14,6 @@ func TestPrivacyCurtainLifecycleAndSupport(t *testing.T) {
 		t.Fatal("New() returned nil")
 	}
 	ctrl.Disable()
-	ctrl.Close()
 	if ctrl.Active() {
 		t.Fatal("expected inactive curtain before Enable")
 	}
@@ -23,6 +22,10 @@ func TestPrivacyCurtainLifecycleAndSupport(t *testing.T) {
 		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("Enable() err = %v, want ErrUnsupported", err)
 		}
+	}
+	ctrl.Close()
+	if ctrl.Active() {
+		t.Fatal("expected inactive curtain after Close")
 	}
 }
 
