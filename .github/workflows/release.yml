@@ -151,8 +151,42 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Releasing DeskPeer $version from $GITHUB_SHA"
 
-  windows:
+  windows-media:
     needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make
+            diffutils
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-libvpx
+            mingw-w64-ucrt-x86_64-svt-av1
+            mingw-w64-ucrt-x86_64-dav1d
+      - name: Build minimal Windows FFmpeg with AV1, VP9, and VP8
+        shell: pwsh
+        run: |
+          $outZip = Join-Path $env:RUNNER_TEMP 'deskpeer-ffmpeg-win64-minimal.zip'
+          powershell -ExecutionPolicy Bypass -File .\tools\build-ffmpeg-minimal.ps1 -MsysRoot 'C:\msys64' -OutputZip $outZip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-win64
+          path: |
+            ${{ runner.temp }}/deskpeer-ffmpeg-win64-minimal.zip
+            ${{ runner.temp }}/deskpeer-ffmpeg-win64-minimal.zip.sha256
+          if-no-files-found: error
+
+  windows:
+    needs: [verify, windows-media]
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -167,12 +201,20 @@ jobs:
         with:
           go-version: '1.27.3'
       - run: go mod download
+      - uses: actions/download-artifact@v4
+        with:
+          name: deskpeer-ffmpeg-win64
+          path: ${{ runner.temp }}/windows-ffmpeg
       - name: Test and vet
         run: |
           go test ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
           go vet ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
       - name: Prepare Windows Agent resources
-        run: go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'windows-ffmpeg\deskpeer-ffmpeg-win64-minimal.zip'
+          $sha = ((Get-Content -LiteralPath ($zip + '.sha256') -TotalCount 1).Trim().Split()[0])
+          go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha
       - name: Build signed Windows assets and upload the update feed
         env:
           GH_TOKEN: ${{ secrets.UPDATES_REPO_TOKEN }}
@@ -192,8 +234,10 @@ jobs:
           done
           for arch in amd64 arm64; do
             ffmpeg="build/windows-$arch/ffmpeg/ffmpeg.exe"
+            "$ffmpeg" -hide_banner -encoders | grep -F "libsvtav1"
             "$ffmpeg" -hide_banner -encoders | grep -F "libvpx-vp9"
             "$ffmpeg" -hide_banner -encoders | grep -F "libvpx VP8"
+            "$ffmpeg" -hide_banner -decoders | grep -E " libdav1d "
             "$ffmpeg" -hide_banner -decoders | grep -E " (vp8|vp9|av1) "
             "$ffmpeg" -hide_banner -muxers | grep -F "ivf"
           done
@@ -207,8 +251,10 @@ jobs:
             grep -Fx "ffmpeg/ffmpeg.exe" "$contents"
             unpacked="$(mktemp -d)"
             tar -xzf "$archive" -C "$unpacked" ffmpeg/
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libsvtav1"
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx-vp9"
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libvpx VP8"
+            "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -decoders | grep -E " libdav1d "
           done
       - name: Upload Windows installers and migration manifests to the main release
         shell: bash
@@ -270,8 +316,8 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
       - name: Install FFmpeg build dependencies
-        run: brew install pkg-config nasm
-      - name: Build minimal static FFmpeg with libvpx
+        run: brew install pkg-config nasm cmake meson ninja
+      - name: Build minimal static FFmpeg with AV1, VP9, and VP8
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}"
@@ -402,10 +448,14 @@ jobs:
             vtool -show-build "$agent/Contents/MacOS/deskpeer-agent" | grep -F 'minos 13.0'
             if [ "$arch" = arm64 ]; then
               "$ffmpeg" -hide_banner -decoders | grep -E ' rawvideo '
+              "$ffmpeg" -hide_banner -decoders | grep -E ' libdav1d '
+              "$ffmpeg" -hide_banner -encoders | grep -F 'libsvtav1'
               "$ffmpeg" -hide_banner -encoders | grep -F 'libvpx VP8'
               "$ffmpeg" -hide_banner -encoders | grep -F libvpx-vp9
               smoke_ivf="$(mktemp)"
-              "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 6 -b:v 1000000 -f ivf "$smoke_ivf"
+              "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
+              dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
+              "$ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format nv12 -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p" -fps_mode cfr -r 30 -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0 -b:v 1000000 -f ivf "$smoke_ivf"
               dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
               rm -f "$smoke_ivf"
             fi

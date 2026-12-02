@@ -207,6 +207,9 @@ func extractFFmpeg(archivePath, destination string) error {
 		case strings.EqualFold(name, prefix+"LICENSE.txt"),
 			strings.EqualFold(name, prefix+"FFMPEG-LICENSE.md"),
 			strings.EqualFold(name, prefix+"LIBVPX-LICENSE.txt"),
+			strings.EqualFold(name, prefix+"SVT-AV1-LICENSE.md"),
+			strings.EqualFold(name, prefix+"SVT-AV1-LICENSE.txt"),
+			strings.EqualFold(name, prefix+"DAV1D-LICENSE.txt"),
 			strings.EqualFold(name, prefix+"libwinpthread-COPYING.txt"),
 			strings.EqualFold(name, prefix+"BUILD.txt"):
 			if err := copyZipEntry(entry, filepath.Join(destination, base), 0o644); err != nil {

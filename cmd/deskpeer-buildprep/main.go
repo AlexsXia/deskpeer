@@ -17,12 +17,14 @@ import (
 func main() {
 	rawTargets := flag.String("targets", "native", "native, all architectures of the host OS, or comma-separated GOOS/GOARCH targets")
 	macOSFFmpegRoot := flag.String("macos-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_MACOS_FFMPEG_ROOT")), "directory containing per-architecture macOS FFmpeg runtimes to embed in DeskPeerAgent.app")
+	windowsFFmpegArchive := flag.String("windows-ffmpeg-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_ARCHIVE")), "optional Windows FFmpeg zip archive passed to deskpeer-mediaprep")
+	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
 	flag.Parse()
 	targets, err := buildTargets(runtime.GOOS, runtime.GOARCH, *rawTargets)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := prepareTargets(targets, *macOSFFmpegRoot); err != nil {
+	if err := prepareTargets(targets, *macOSFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -60,11 +62,18 @@ func buildTargets(hostOS, hostArch, raw string) ([]buildTarget, error) {
 	return targets, nil
 }
 
-func prepareTargets(targets []buildTarget, macOSFFmpegRoot string) error {
+func prepareTargets(targets []buildTarget, macOSFFmpegRoot, windowsFFmpegArchive, windowsFFmpegSHA256 string) error {
 	windowsMedia := false
 	for _, target := range targets {
 		if target.goos == "windows" && !windowsMedia {
-			if err := run("go", "run", "./cmd/deskpeer-mediaprep"); err != nil {
+			args := []string{"run", "./cmd/deskpeer-mediaprep"}
+			if strings.TrimSpace(windowsFFmpegArchive) != "" {
+				args = append(args, "-archive", strings.TrimSpace(windowsFFmpegArchive))
+			}
+			if strings.TrimSpace(windowsFFmpegSHA256) != "" {
+				args = append(args, "-sha256", strings.TrimSpace(windowsFFmpegSHA256))
+			}
+			if err := run("go", args...); err != nil {
 				return err
 			}
 			windowsMedia = true

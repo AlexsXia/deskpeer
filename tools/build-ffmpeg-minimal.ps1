@@ -70,9 +70,9 @@ $configureLines = @(
     '  --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect \',
     '  --disable-static --enable-shared --disable-ffplay --disable-ffprobe \',
     '  --pkg-config-flags=--static \',
-    '  --enable-libvpx \',
-    '  --enable-indev=gdigrab --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \',
-    '  --enable-decoder=vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=ivf,obu,s16le \',
+    '  --enable-libvpx --enable-libsvtav1 --enable-libdav1d \',
+    '  --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \',
+    '  --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le \',
     '  --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 \',
     '  --enable-filter=scale,format,buffer,buffersink,aresample \',
     '  --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma \',
@@ -89,40 +89,79 @@ $bin = Join-Path $stage 'bin'
 New-Item -ItemType Directory -Path $bin | Out-Null
 Copy-Item -LiteralPath (Join-Path $outDir 'bin\ffmpeg.exe') -Destination $bin
 Copy-Item -Path (Join-Path $outDir 'bin\*.dll') -Destination $bin
-Get-ChildItem -Path (Join-Path $MsysRoot 'ucrt64\bin') -Filter 'libvpx*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $bin
-Copy-Item -LiteralPath (Join-Path $MsysRoot 'ucrt64\bin\libwinpthread-1.dll') -Destination $bin
+foreach ($pattern in @('libvpx*.dll', 'libSvtAv1Enc*.dll', 'libdav1d*.dll', 'libwinpthread-1.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll')) {
+    Get-ChildItem -Path (Join-Path $MsysRoot 'ucrt64\bin') -Filter $pattern -ErrorAction SilentlyContinue | Copy-Item -Destination $bin -Force
+}
+# Ensure any other transitive MSYS2 UCRT64 DLL dependencies (if any) are also copied.
+$binMsys = ConvertTo-MsysPath $bin
+& $bash -lc 'set -e; export PATH=/ucrt64/bin:/usr/bin:$PATH; cd "$1"; for f in ffmpeg.exe *.dll; do ldd "$f" 2>/dev/null || true; done | awk '\''/\/ucrt64\/bin\// {print $3}'\'' | sort -u | while read -r dll; do [ -f "$dll" ] && cp -u "$dll" .; done' deps $binMsys
+if ($LASTEXITCODE -ne 0) { throw 'Failed to collect UCRT64 runtime DLL dependencies' }
+
 Copy-Item -LiteralPath (Join-Path $buildDir 'COPYING.LGPLv2.1') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $buildDir 'LICENSE.md') -Destination (Join-Path $stage 'FFMPEG-LICENSE.md')
 Copy-Item -LiteralPath (Join-Path $MsysRoot 'ucrt64\share\licenses\libwinpthread\COPYING') -Destination (Join-Path $stage 'libwinpthread-COPYING.txt')
 $libvpxLicense = Join-Path $MsysRoot 'ucrt64\share\licenses\libvpx\COPYING'
 if (-not (Test-Path -LiteralPath $libvpxLicense)) { throw "libvpx license not found: $libvpxLicense" }
 Copy-Item -LiteralPath $libvpxLicense -Destination (Join-Path $stage 'LIBVPX-LICENSE.txt')
+foreach ($lic in @(
+    @{ Dir = 'svt-av1'; Files = @('LICENSE.md', 'LICENSE-BSD2.md', 'COPYING', 'LICENSE'); Dest = 'SVT-AV1-LICENSE.md' },
+    @{ Dir = 'dav1d'; Files = @('COPYING', 'LICENSE'); Dest = 'DAV1D-LICENSE.txt' }
+)) {
+    foreach ($candidate in $lic.Files) {
+        $p = Join-Path (Join-Path $MsysRoot ("ucrt64\share\licenses\" + $lic.Dir)) $candidate
+        if (Test-Path -LiteralPath $p) {
+            Copy-Item -LiteralPath $p -Destination (Join-Path $stage $lic.Dest) -Force
+            break
+        }
+    }
+}
 $buildLines = @(
     'DeskPeer minimal FFmpeg runtime',
     "Source: https://github.com/FFmpeg/FFmpeg/tree/$ffmpegCommit",
     "Source archive SHA-256: $sourceSHA256",
     'License: LGPL-2.1-or-later',
-    'Toolchain: MSYS2 UCRT64, GCC 16.1.0, NASM 3.01',
-    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-indev=gdigrab --enable-encoder=libvpx_vp8,libvpx_vp9,wrapped_avframe --enable-decoder=vp8,vp9,av1,bmp --enable-demuxer=ivf,obu --enable-muxer=ivf,yuv4mpegpipe --enable-parser=vp8,vp9,av1 --enable-filter=scale,format,buffer,buffersink --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
+    'Toolchain: MSYS2 UCRT64, libvpx + SVT-AV1 + dav1d',
+    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 --enable-filter=scale,format,buffer,buffersink,aresample --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
 )
 [System.IO.File]::WriteAllText((Join-Path $stage 'BUILD.txt'), (($buildLines -join "`n") + "`n"), $utf8)
 
 $ffmpeg = Join-Path $bin 'ffmpeg.exe'
 $checks = @(
     [pscustomobject]@{ Args = @('-devices'); Pattern = 'gdigrab' },
+    [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libsvtav1' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx-vp9' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'libvpx VP8' },
     [pscustomobject]@{ Args = @('-encoders'); Pattern = 'wrapped_avframe' },
+    [pscustomobject]@{ Args = @('-decoders'); Pattern = 'libdav1d' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp9' },
+    [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp8' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'ivf' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'yuv4mpegpipe' }
 )
-foreach ($check in $checks) {
-    $arguments = @('-hide_banner') + @($check.Args)
-    $featureOutput = (& $ffmpeg @arguments 2>&1 | Out-String)
-    if ($LASTEXITCODE -ne 0 -or -not $featureOutput.Contains($check.Pattern)) {
-        throw "FFmpeg feature check failed: $($check.Pattern)"
+$origPath = $env:PATH
+try {
+    $env:PATH = "$bin;$env:SystemRoot\System32"
+    foreach ($check in $checks) {
+        $arguments = @('-hide_banner') + @($check.Args)
+        $featureOutput = (& $ffmpeg @arguments 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0 -or -not $featureOutput.Contains($check.Pattern)) {
+            throw "FFmpeg feature check failed: $($check.Pattern)"
+        }
     }
+    $smokeRaw = Join-Path $buildDir 'smoke.yuv'
+    $smokeIvf = Join-Path $buildDir 'smoke.ivf'
+    $smokeY4m = Join-Path $buildDir 'smoke.y4m'
+    [System.IO.File]::WriteAllBytes($smokeRaw, (New-Object byte[] (320 * 180 * 3 / 2 * 2)))
+    & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf $smokeIvf
+    if ($LASTEXITCODE -ne 0) { throw 'VP8 smoke encode failed' }
+    & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf $smokeIvf
+    if ($LASTEXITCODE -ne 0) { throw 'VP9 smoke encode failed' }
+    & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode cfr -r 30 -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0 -b:v 1000000 -f ivf $smokeIvf
+    if ($LASTEXITCODE -ne 0) { throw 'SVT-AV1 smoke encode failed' }
+    & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -f yuv4mpegpipe -pix_fmt yuv420p $smokeY4m
+    if ($LASTEXITCODE -ne 0) { throw 'libdav1d smoke decode failed' }
+} finally {
+    $env:PATH = $origPath
 }
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $OutputZip) | Out-Null
