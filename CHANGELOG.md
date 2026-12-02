@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.43
+
+- Fix cross-platform privacy blackout curtain restoration on session disconnect and race conditions: ensure `endSession` / `sessionClosed` disables the curtain reliably when no live session remains, guard `Enable()` against concurrent teardown, allow empty-session disable commands, skip saving all-zero Gamma LUTs on macOS/Linux (falling back to `CGDisplayRestoreColorSyncSettings` or linear XRandR gamma), and guard Windows overlay window creation (`internal/privacycurtain`, `cmd/deskpeer-agent`, `cmd/deskpeer`).
+- Add Windows lock screen & UAC remote control plus same-account trusted automatic unlock: upgrade `DeskPeerService` to `LocalSystem` console session launching (`SoftwareSASGeneration`, config hot-restart, NSIS/buildprep packaging), support `OpenInputDesktop`/`SetThreadDesktop` & `SendSAS` in `internal/input`, support cross-desktop capture & 300ms desktop-switch video reconfiguration (`winsta0\Winlogon` / `winsta0\Default`), and add local DPAPI-encrypted Windows sign-in password/PIN storage (`internal/winlock`) with Windows Settings UI toggles.
+- Optimize Mac-to-Windows 60 FPS video streaming: tune desktop RTP reorder buffering, IVF decode delivery, cross-platform codec negotiation, and per-codec RTCP/PLI & bitrate adaptation (`cmd/deskpeer`, `cmd/deskpeer-agent`).
+- Improve P2P connection stability across Desktop, Android, and iOS: enhance NAT type probing & symmetric NAT predictive port punching, refine ICE gathering & negotiation timeout handling, and add single silent P2P auto-retry before surfacing manual TURN retry (`internal/natprobe`, `internal/session`, `cmd/deskpeer`, Android, iOS).
+- Add CI Gate verification and repository engineering guardrails (`ci.yml`, `release.yml`, `internal/repoguard`, `LESSONS.md`, `docs/code-standards.md`).
+
 ## 0.0.42
 
 - Fix iOS remote control signaling and control channel compatibility across Windows, macOS, and Linux targets: add defensive `decodeIfPresent` parsing for Go `omitempty` JSON fields in `DeskPeerCore`, accept binary SCTP DataChannel control frames from Pion hosts (`WebRTCSessionEngine`), populate controller identity metadata (`controller_name`/`controller_os`/`controller_email`) on session requests, sync live decoded frame resolution/RTT/TURN relay HUD status, and expand cross-platform keyboard shortcut punctuation & macOS platform alias handling (`InputMappings`, `SessionView`, `internal/input/input_windows.go`).
