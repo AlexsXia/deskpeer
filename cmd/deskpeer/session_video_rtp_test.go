@@ -193,3 +193,12 @@ func TestComputeStreamFPSNormalizesElapsedWindow(t *testing.T) {
 		t.Fatalf("computeStreamFPS(10, 0s) = %d, want 0", got)
 	}
 }
+
+func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
+	if got := videoReorderTimeout(false); got != 120*time.Millisecond {
+		t.Fatalf("videoReorderTimeout(false) = %s, want 120ms", got)
+	}
+	if got := videoReorderTimeout(true); got != 200*time.Millisecond {
+		t.Fatalf("videoReorderTimeout(true) = %s, want 200ms", got)
+	}
+}

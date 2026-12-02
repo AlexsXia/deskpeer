@@ -32,8 +32,8 @@ func TestRTPReordererFlushesGapAndLargeGap(t *testing.T) {
 	if len(ready) != 1 || !gap || ready[0].SequenceNumber != 12 {
 		t.Fatalf("flush ready=%v gap=%v", ready, gap)
 	}
-	ready, gap = reorderer.push(packet(500))
-	if len(ready) != 1 || !gap || ready[0].SequenceNumber != 500 {
+	ready, gap = reorderer.push(packet(uint16(13 + rtpReorderWindow + 100)))
+	if len(ready) != 1 || !gap || ready[0].SequenceNumber != uint16(13+rtpReorderWindow+100) {
 		t.Fatalf("large gap ready=%v gap=%v", ready, gap)
 	}
 }
@@ -89,5 +89,22 @@ func TestRTPReordererFlushExpiredOnlyFlushesTimedOutGaps(t *testing.T) {
 	}
 	if !reorderer.hasPending() {
 		t.Fatal("expected packet 14 arriving later to stay buffered")
+	}
+}
+
+func TestRTPReordererNextDeadlineTracksLowestPendingSequence(t *testing.T) {
+	reorderer := newRTPReorderer()
+	t0 := time.Unix(1_700_000_000, 0)
+	timeout := 120 * time.Millisecond
+	_, _ = reorderer.pushAt(packet(10), t0)
+	// Future packet 14 arrives before packet 12; deadline must follow packet 12
+	// because flushNext waits for the lowest pending sequence number.
+	_, _ = reorderer.pushAt(packet(14), t0)
+	_, _ = reorderer.pushAt(packet(12), t0.Add(50*time.Millisecond))
+
+	deadline, ok := reorderer.nextDeadline(timeout)
+	want := t0.Add(50*time.Millisecond + timeout)
+	if !ok || !deadline.Equal(want) {
+		t.Fatalf("nextDeadline = (%v, %v), want (%v, true)", deadline, ok, want)
 	}
 }

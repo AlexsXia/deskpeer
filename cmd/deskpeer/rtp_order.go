@@ -6,7 +6,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-const rtpReorderWindow = 384
+const rtpReorderWindow = 1024
 
 type rtpPending struct {
 	packet  *rtp.Packet
@@ -82,19 +82,23 @@ func (r *rtpReorderer) nextDeadline(timeout time.Duration) (time.Time, bool) {
 	if len(r.pending) == 0 || timeout <= 0 {
 		return time.Time{}, false
 	}
-	var earliest time.Time
-	for _, entry := range r.pending {
-		if entry.addedAt.IsZero() {
-			continue
-		}
-		if earliest.IsZero() || entry.addedAt.Before(earliest) {
-			earliest = entry.addedAt
+	var bestSeq uint16
+	bestDelta := uint16(1<<15 - 1)
+	for sequence := range r.pending {
+		delta := uint16(sequence - r.next)
+		if delta > 0 && delta < bestDelta {
+			bestDelta = delta
+			bestSeq = sequence
 		}
 	}
-	if earliest.IsZero() {
+	if bestDelta == 1<<15-1 {
 		return time.Time{}, false
 	}
-	return earliest.Add(timeout), true
+	entry := r.pending[bestSeq]
+	if entry.addedAt.IsZero() {
+		return time.Time{}, false
+	}
+	return entry.addedAt.Add(timeout), true
 }
 
 func (r *rtpReorderer) flushNext(now time.Time, timeout time.Duration, force bool) ([]*rtp.Packet, bool) {

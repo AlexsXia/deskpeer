@@ -16,6 +16,7 @@ var (
 	desktopVideoCodecsMu     sync.Mutex
 	desktopVideoCodecsLoaded bool
 	desktopVideoCodecsList   []protocol.VideoCodec
+	desktopHasLibdav1d       bool
 )
 
 func desktopVideoCodecs() []protocol.VideoCodec {
@@ -53,9 +54,25 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	}
 	if len(list) > 0 {
 		desktopVideoCodecsList = list
+		desktopHasLibdav1d = strings.Contains(text, " libdav1d ")
 		desktopVideoCodecsLoaded = true
 	}
 	return append([]protocol.VideoCodec(nil), list...)
+}
+
+func desktopSupportsLibdav1d() bool {
+	desktopVideoCodecsMu.Lock()
+	loaded := desktopVideoCodecsLoaded
+	has := desktopHasLibdav1d
+	desktopVideoCodecsMu.Unlock()
+	if loaded {
+		return has
+	}
+	_ = desktopVideoCodecs()
+	desktopVideoCodecsMu.Lock()
+	has = desktopHasLibdav1d
+	desktopVideoCodecsMu.Unlock()
+	return has
 }
 
 func hasAV1Decoder(decoderList string) bool {

@@ -86,6 +86,18 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 			t.Fatalf("videoDecoderArgs() = %s, unexpectedly contains %q", joined, unwanted)
 		}
 	}
+	if !strings.Contains(joined, "-threads ") {
+		t.Fatalf("videoDecoderArgs() = %s, missing -threads", joined)
+	}
+
+	av1Dav1d := strings.Join(videoDecoderArgsForCodec(protocol.VideoCodecAV1, true), " ")
+	if !strings.Contains(av1Dav1d, "-c:v libdav1d -f ivf") {
+		t.Fatalf("videoDecoderArgsForCodec(AV1, true) = %s, want -c:v libdav1d before -f ivf", av1Dav1d)
+	}
+	vp9 := strings.Join(videoDecoderArgsForCodec(protocol.VideoCodecVP9, true), " ")
+	if strings.Contains(vp9, "libdav1d") {
+		t.Fatalf("videoDecoderArgsForCodec(VP9, true) unexpectedly contains libdav1d: %s", vp9)
+	}
 }
 
 func TestVideoDecoderDoesNotDuplicateFramesWith90kIVFTimebase(t *testing.T) {

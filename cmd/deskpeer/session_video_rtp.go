@@ -10,6 +10,8 @@ import (
 	"log"
 	"math"
 	"os/exec"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -213,7 +215,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
-	args := videoDecoderArgs()
+	args := videoDecoderArgsForCodec(codec, desktopSupportsLibdav1d())
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -322,10 +324,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		if cs.videoRelayActive.Load() {
-			return 180 * time.Millisecond
-		}
-		return 70 * time.Millisecond
+		return videoReorderTimeout(cs.videoRelayActive.Load())
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -397,6 +396,13 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	}
 }
 
+func videoReorderTimeout(relay bool) time.Duration {
+	if relay {
+		return 200 * time.Millisecond
+	}
+	return 120 * time.Millisecond
+}
+
 func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height int) (*ivfwriter.IVFWriter, error) {
 	return ivfwriter.NewWith(
 		dst,
@@ -407,17 +413,31 @@ func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height i
 	)
 }
 
+func decoderThreads() int {
+	return min(max(runtime.NumCPU()/2, 2), 4)
+}
+
 func videoDecoderArgs() []string {
-	return []string{
+	return videoDecoderArgsForCodec(protocol.VideoCodecAuto, false)
+}
+
+func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []string {
+	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-probesize", "32768", "-analyzeduration", "0", "-fpsprobesize", "0", "-max_error_rate", "1", "-flags", "low_delay",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
+		"-threads", strconv.Itoa(decoderThreads()),
+	}
+	if codec == protocol.VideoCodecAV1 && useLibdav1d {
+		args = append(args, "-c:v", "libdav1d")
+	}
+	return append(args,
 		"-f", "ivf", "-i", "pipe:0",
 		// Keep 1:1 input-to-output frames; otherwise a 90 kHz IVF timebase with a
 		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
 		"-fps_mode", "passthrough",
 		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
-	}
+	)
 }
 
 type rtpFrameAssembler struct {
@@ -564,7 +584,7 @@ type decodedVideoFrame struct {
 }
 
 func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) error {
-	reader := bufio.NewReaderSize(src, 1<<20)
+	reader := bufio.NewReaderSize(src, 4<<20)
 	header, err := reader.ReadString('\n')
 	if err != nil {
 		return err
