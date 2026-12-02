@@ -14,6 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/natmap"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -36,6 +37,7 @@ func runShareOnly(baseURL string) error {
 	defer releaseLock()
 	logger.Info("starting share agent", "url", baseURL)
 	go natmap.Default().WarmUp(context.Background())
+	go warmVideoCodecSupport(logger)
 	writeStartupPermissionReport(logger)
 
 	c := client.New(baseURL)
@@ -50,9 +52,13 @@ func runShareOnly(baseURL string) error {
 	a := &agent{
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
 		gate: unattended.NewGate(), statePath: unattendedPath(),
-		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
+		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(), hostPolicyPath: hostsession.PolicyPath(),
+		curtain:  privacycurtain.New(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 	}
+	defer a.closePrivacyCurtain()
+	stopSignals := a.installShutdownCleanup()
+	defer stopSignals()
 
 	var shareMu sync.Mutex
 	guestRefresh := make(chan struct{}, 1)

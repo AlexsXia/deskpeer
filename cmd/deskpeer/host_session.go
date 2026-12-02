@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -53,7 +54,6 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		a.hostSessionDisconnecting = false
 		a.hostSessionOverlayHiddenID = ""
 		a.hostShieldExpanded = false
-		a.syncPrivacyCurtainWindow(false)
 		if a.hostSessionWin != nil {
 			a.resizeHostSessionOverlay()
 			a.hideHostSessionOverlay()
@@ -63,62 +63,46 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		if !wasActive {
 			a.showHostSessionNotification()
 		}
-		if a.hostSessionOverlayHiddenID != state.SessionID {
+		if state.PrivacyCurtain {
+			a.hideHostSessionOverlay()
+		} else if a.hostSessionOverlayHiddenID != state.SessionID {
 			a.showHostSessionOverlay()
 		}
-		a.syncPrivacyCurtainWindow(false)
 	}
 	if !active && wasActive && wasDisconnecting {
 		a.status = tr("Remote session ended")
 	}
-	if active && a.hostSessionWin != nil {
+	if active && !state.PrivacyCurtain && a.hostSessionWin != nil {
 		a.hostSessionWin.Update(func() {})
 	}
 }
 
-func (a *app) syncPrivacyCurtainWindow(enabled bool) {
-	if !enabled {
-		if a.privacyCurtainWin != nil {
-			a.privacyCurtainWin.Hide()
-		}
+func (a *app) loadLocalHostPolicy() {
+	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+	if err != nil {
+		log.Printf("load host policy: %v", err)
 		return
 	}
-	if a.privacyCurtainWin == nil {
-		opts := mygo.WindowOptions{
-			Title:             "DeskPeer Privacy Curtain",
-			Frameless:         true,
-			AlwaysOnTop:       true,
-			SkipTaskbar:       true,
-			DisableMinimize:   true,
-			DisableFullScreen: true,
-			BackgroundColor:   "#0B090D",
-			Content:           ui.View(a.privacyCurtainView),
-		}
-		if display := mygo.Screen.PrimaryDisplay(); display.Bounds.Width > 0 {
-			opts.X = display.Bounds.X
-			opts.Y = display.Bounds.Y
-			opts.Width = display.Bounds.Width
-			opts.Height = display.Bounds.Height
-		} else {
-			opts.Width = 1440
-			opts.Height = 900
-		}
-		a.privacyCurtainWin = mygo.NewWindow(opts)
-	}
-	a.privacyCurtainWin.ShowInactive()
+	a.hostPrivacyCurtain = policy.PrivacyCurtain
 }
 
-func (a *app) privacyCurtainView(c *ui.Context) {
-	p := a.resolvePalette(c, false)
-	ui.Column(c).Fill().Background(ui.Hex("#0B090D")).Center().Gap(14).Children(func() {
-		deskpeerMark(c, p, 48)
-		tText(c, "Privacy Curtain").FontSize(22).FontWeight(700).TextColor(ui.Hex("#F6EFFA"))
-		tText(c, "Remote controller is viewing this desktop. Local display is shielded.").FontSize(12.5).TextColor(ui.Hex("#9E93A8"))
-		ui.Box(c).Height(8)
-		secondaryButton(c, p, "Disable Privacy Curtain", eyeOffSVG, false, func() {
-			a.toggleHostPrivacyCurtain(false)
-		})
-	})
+func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
+	if err := hostsession.SavePolicy(hostsession.PolicyPath(), hostsession.Policy{PrivacyCurtain: enable}); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.hostPrivacyCurtain = enable
+	if a.hostSessionActive && a.hostSession.SessionID != "" {
+		if err := hostsession.EnqueueSetPrivacyCurtain(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
+			a.showToast(readableError(err), badgeDanger)
+			return
+		}
+	}
+	if enable {
+		a.showToast(tr("Host privacy screen enabled"), badgeSuccess)
+	} else {
+		a.showToast(tr("Host privacy screen disabled"), badgeNeutral)
+	}
 }
 
 func (a *app) hostSessionBanner(c *ui.Context, p palette) {
@@ -215,6 +199,12 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 				ui.Row(c).Grow(1).WidthPercent(100).Padding(12, 14).Gap(14).Children(func() {
 					ui.Column(c).Grow(1).Gap(8).Children(func() {
+						if privacycurtain.Supported() {
+							curtainOn := a.hostSession.PrivacyCurtain
+							compactToggleRow(c, p, "Privacy Curtain", "Cover local displays in black while controlled (Ctrl+Alt+P to exit).", &curtainOn, func(v bool) {
+								a.toggleHostPrivacyCurtain(v)
+							})
+						}
 						prioOn := a.hostSession.LocalInputPriority
 						compactToggleRow(c, p, "Local Input Priority", "Yield remote pointer whenever local mouse/keys move.", &prioOn, func(v bool) {
 							a.toggleHostLocalPriority(v)
@@ -302,7 +292,12 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
-	a.syncPrivacyCurtainWindow(false)
+	if !a.hostSessionActive || a.hostSession.SessionID == "" {
+		return
+	}
+	if err := hostsession.EnqueueSetPrivacyCurtain(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+	}
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
@@ -500,7 +495,6 @@ func (a *app) clearHostSessionUI() {
 	a.hostSessionDisconnecting = false
 	a.hostSessionOverlayHiddenID = ""
 	a.hostShieldExpanded = false
-	a.syncPrivacyCurtainWindow(false)
 	a.hideHostSessionOverlay()
 	a.closeHostSessionNotification()
 }

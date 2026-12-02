@@ -85,8 +85,11 @@ type ApprovalState struct {
 }
 
 func (s ApprovalState) Live(now time.Time) bool {
-	if strings.TrimSpace(s.SessionID) == "" || s.ExpiresAt <= 0 {
+	if strings.TrimSpace(s.SessionID) == "" {
 		return false
+	}
+	if s.ExpiresAt <= 0 {
+		return true
 	}
 	return now.UTC().Before(time.Unix(s.ExpiresAt, 0).UTC())
 }

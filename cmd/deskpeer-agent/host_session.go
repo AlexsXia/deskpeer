@@ -103,20 +103,29 @@ func (a *agent) sendSessionEnd(s *liveSession, reason string) {
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt = time.Now().UTC()
-		s.publishHostPresence()
-		go func() {
-			ticker := time.NewTicker(3 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-s.done:
-					return
-				case <-ticker.C:
-					s.publishHostPresence()
-				}
+		if s.agent != nil && s.agent.hostPolicyPath != "" {
+			if policy, err := hostsession.LoadPolicy(s.agent.hostPolicyPath); err == nil && policy.PrivacyCurtain {
+				s.agent.applyPrivacyCurtain(s, true, true)
+				go s.runHostPresenceLoop()
+				return
 			}
-		}()
+		}
+		s.publishHostPresence()
+		go s.runHostPresenceLoop()
 	})
+}
+
+func (s *liveSession) runHostPresenceLoop() {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-ticker.C:
+			s.publishHostPresence()
+		}
+	}
 }
 
 func (a *agent) setHostInputPaused(sessionID string, paused bool) {
@@ -142,13 +151,85 @@ func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 	if current == nil || current.id != sessionID {
 		return
 	}
-	current.privacyCurtain.Store(enabled)
-	if enabled {
-		current.addHostAudit("curtain", "已开启本机防窥隐私黑屏")
-	} else {
-		current.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
+	a.applyPrivacyCurtain(current, enabled, false)
+}
+
+func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
+	if a == nil || s == nil {
+		return
 	}
+	if enabled {
+		a.curtainMu.Lock()
+		ctrl := a.curtain
+		a.curtainMu.Unlock()
+		if ctrl == nil {
+			s.privacyCurtain.Store(false)
+			s.addHostAudit("curtain", "本机隐私黑屏控制器未初始化")
+			s.publishHostPresence()
+			return
+		}
+		if err := ctrl.Enable(func() { a.handleLocalPrivacyCurtainEscape(s.id) }); err != nil {
+			if a.log != nil {
+				a.log.Warn("enable privacy curtain failed", "session_id", s.id, "err", err)
+			}
+			s.privacyCurtain.Store(false)
+			s.addHostAudit("curtain", "本机隐私黑屏开启失败："+err.Error())
+			s.publishHostPresence()
+			return
+		}
+		s.privacyCurtain.Store(true)
+		if auto {
+			s.addHostAudit("curtain", "已自动开启本机防窥隐私黑屏")
+		} else {
+			s.addHostAudit("curtain", "已开启本机防窥隐私黑屏")
+		}
+		s.publishHostPresence()
+		return
+	}
+	a.disablePrivacyCurtain()
+	s.privacyCurtain.Store(false)
+	s.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
+	s.publishHostPresence()
+}
+
+func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	current := a.current
+	a.mu.Unlock()
+	if current == nil || current.id != sessionID {
+		return
+	}
+	current.privacyCurtain.Store(false)
+	current.addHostAudit("curtain", "本机快捷键已临时退出隐私黑屏")
 	current.publishHostPresence()
+}
+
+func (a *agent) disablePrivacyCurtain() {
+	if a == nil {
+		return
+	}
+	a.curtainMu.Lock()
+	ctrl := a.curtain
+	a.curtainMu.Unlock()
+	if ctrl != nil {
+		ctrl.Disable()
+	}
+}
+
+func (a *agent) closePrivacyCurtain() {
+	if a == nil {
+		return
+	}
+	a.curtainMu.Lock()
+	ctrl := a.curtain
+	a.curtain = nil
+	a.curtainMu.Unlock()
+	if ctrl != nil {
+		ctrl.Close()
+	}
 }
 
 func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
@@ -255,11 +336,16 @@ func (s *liveSession) publishHostPresence() {
 }
 
 func (a *agent) sessionClosed(s *liveSession) {
+	closedCurrent := false
 	a.mu.Lock()
 	if a.current == s {
 		a.current = nil
+		closedCurrent = true
 	}
 	a.mu.Unlock()
+	if closedCurrent {
+		a.disablePrivacyCurtain()
+	}
 	if a.hostStatePath == "" {
 		return
 	}

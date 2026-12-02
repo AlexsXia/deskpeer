@@ -14,6 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/netlink"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -420,6 +421,15 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 							primaryButton(c, p, "Enable unattended access", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
 							secondaryButton(c, p, "Disable", nil, a.busy || !a.localUnattendedEnabled, a.disableUnattended).Height(32).PaddingX(14)
+						})
+
+						curtainOn := a.hostPrivacyCurtain
+						curtainDesc := "Cover local screens in pure black while controlled; remote view and input stay normal (Ctrl+Alt+P to exit locally)."
+						if !privacycurtain.Supported() {
+							curtainDesc = "Supported on Windows 10 2004+, macOS, and Linux X11 controlled hosts (Linux Wayland is not supported)."
+						}
+						compactToggleRow(c, p, "Host privacy blackout screen", curtainDesc, &curtainOn, func(v bool) {
+							a.setPersistentHostPrivacyCurtain(v)
 						})
 
 						autoLock := a.accountPrefs.AutoLockOnDisconnect

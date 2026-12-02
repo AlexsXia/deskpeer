@@ -101,7 +101,6 @@ type app struct {
 	hostSessionNote            *mygo.Notification
 	hostApproval             hostsession.ApprovalState
 	hostApprovalOpen         bool
-	hostApprovalRemaining    int
 	hostApprovalSubmitting   bool
 	hostApprovalError        string
 	hostApprovalPermissions  protocol.Permissions
@@ -159,7 +158,7 @@ type app struct {
 	localLinkLoaded        bool
 	bitrateSliderDirty     bool
 	hostShieldExpanded     bool
-	privacyCurtainWin      *mygo.Window
+	hostPrivacyCurtain     bool
 	macInstallPromptOpen   bool
 	macInstallBusy         bool
 	macInstallError        string
@@ -234,6 +233,7 @@ func main() {
 	}
 
 	app.loadLocalUnattended()
+	app.loadLocalHostPolicy()
 	app.refreshLocalAgentState()
 
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting.Store(true) })

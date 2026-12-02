@@ -30,10 +30,10 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
-	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/permission"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
@@ -58,6 +58,9 @@ type agent struct {
 	statePath       string
 	hostStatePath   string
 	hostCommandPath string
+	hostPolicyPath  string
+	curtainMu       sync.Mutex
+	curtain         privacycurtain.Controller
 	prompter        consent.Prompter
 	ensureAuth      func(context.Context) error
 	refreshAuth     func(context.Context, bool) error
@@ -367,6 +370,7 @@ func run() error {
 	defer releaseLock()
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
 	go natmap.Default().WarmUp(context.Background())
+	go warmVideoCodecSupport(logger)
 	writeStartupPermissionReport(logger)
 	c := client.New(baseURL)
 	persistSession := func() {
@@ -427,11 +431,15 @@ func run() error {
 	a := &agent{
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),
 		gate: unattended.NewGate(), statePath: unattendedPath(),
-		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(),
+		hostStatePath: hostsession.StatePath(), hostCommandPath: hostsession.CommandPath(), hostPolicyPath: hostsession.PolicyPath(),
+		curtain:  privacycurtain.New(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 		ensureAuth: ensureAuth, refreshAuth: refreshAuth,
 		unattendedSem: make(chan struct{}, 2),
 	}
+	defer a.closePrivacyCurtain()
+	stopSignals := a.installShutdownCleanup()
+	defer stopSignals()
 	logger.Info("turn settings", "force_turn", a.forceRelay, "turn_ip", os.Getenv("DESKPEER_TURN_IP"))
 	deviceID, err := a.ensureDevice(context.Background())
 	if err != nil {
@@ -1122,12 +1130,17 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	ls.markRemoteOfferReady(pendingICE)
 	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
-		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
+		support := detectVideoCodecSupportWithLogger(a.log)
+		ffmpeg := support.ffmpegPath
+		if ffmpeg == "" {
+			ffmpeg = a.videoFFmpegPath()
+		}
+		if ffmpeg != "" {
 			offered, parseErr := session.VideoCodecsFromSDP(payload.SDP)
 			if parseErr != nil {
 				a.log.Warn("parse video codecs from offer", "err", parseErr)
 			}
-			supported := a.videoCodecCapabilities()
+			supported := append([]protocol.VideoCodec(nil), support.codecs...)
 			ls.videoTracks = make(map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP)
 			ls.videoSenders = make(map[protocol.VideoCodec]*webrtc.RTPSender)
 			ls.videoPacketizers = make(map[protocol.VideoCodec]*videostream.Packetizer)
@@ -1152,10 +1165,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 				ls.videoRTP.Store(true)
 				a.log.Info("video tracks ready", "codecs", ls.videoCodecs, "ffmpeg", ffmpeg)
 			} else {
-				a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported)
+				a.log.Warn("video disabled: no common RTP codec", "offered", offered, "supported", supported, "reason", support.probeErr)
 			}
 		} else {
-			a.log.Warn("video disabled: ffmpeg unavailable", "err", ffmpegErr)
+			a.log.Warn("video disabled: ffmpeg unavailable", "reason", support.probeErr)
 		}
 	}
 	answer, err := peer.CreateAnswer(context.Background())

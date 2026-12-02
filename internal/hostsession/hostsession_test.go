@@ -108,6 +108,19 @@ func TestApprovalStateAndDecision(t *testing.T) {
 	if got.Live(now.Add(31 * time.Second)) {
 		t.Fatal("expired approval is still live")
 	}
+	noExpiry := ApprovalState{
+		SessionID:    "session-no-expiry",
+		ControllerID: "controller-2",
+		TargetID:     "target-2",
+		RequestedAt:  now.Unix(),
+		ExpiresAt:    0,
+	}
+	if !noExpiry.Live(now.Add(2 * time.Hour)) {
+		t.Fatal("manual approval without expiry should stay live")
+	}
+	if (ApprovalState{SessionID: "   ", ExpiresAt: 0}).Live(now) {
+		t.Fatal("empty session id should not be live")
+	}
 	if err := RequestApprovalDecision(commandPath, state.SessionID, ActionAllow); err != nil {
 		t.Fatal(err)
 	}
