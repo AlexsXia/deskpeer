@@ -8,7 +8,7 @@ import (
 )
 
 func (a *app) connectGuestCode() {
-	if a.busy {
+	if a.busy || a.session != nil {
 		return
 	}
 	code := guestCodeDigits(a.guestCodeInput)
@@ -31,16 +31,20 @@ func (a *app) connectGuestCode() {
 			return
 		}
 		a.update(func() {
-			a.finishGuestJoin(result, a.startSession)
+			a.finishGuestJoinWithCode(code, result, a.startSession)
 		})
 	}()
 }
 
 func (a *app) finishGuestJoin(result client.GuestJoin, start func()) {
+	a.finishGuestJoinWithCode(a.guestCodeInput, result, start)
+}
+
+func (a *app) finishGuestJoinWithCode(dialedCode string, result client.GuestJoin, start func()) {
 	a.guestMode = true
 	a.guestLocalID = result.DeviceID
 	a.guestTarget = result.Target
-	if digits := guestCodeDigits(a.guestCodeInput); len(digits) == 9 {
+	if digits := guestCodeDigits(dialedCode); len(digits) == 9 {
 		mode := "full"
 		if a.quickPermissionMode == 1 {
 			mode = "view"
@@ -48,7 +52,9 @@ func (a *app) finishGuestJoin(result client.GuestJoin, start func()) {
 			mode = "files"
 		}
 		a.localPrefs.RecentDialCodes = recordRecentDial(a.localPrefs.RecentDialCodes, digits, result.Target.Name, mode)
-		_ = saveLocalPrefs(a.localPrefs)
+		if err := saveLocalPrefs(a.localPrefs); err != nil {
+			a.showToast(readableError(err), badgeDanger)
+		}
 	}
 	a.guestCodeInput = ""
 	a.guestCodeSelection = textInputSelection{}

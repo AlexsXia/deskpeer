@@ -28,6 +28,7 @@ import top.syngnat.deskpeer.core.model.GuestJoinResponse
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.PreferencesResponse
 import top.syngnat.deskpeer.core.model.QrApproveResponse
+import top.syngnat.deskpeer.core.model.UpdatePreferencesRequest
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.security.SecureStore
@@ -47,7 +48,11 @@ data class GuestSession(
 )
 
 class ApiClient(private val secureStore: SecureStore) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val refreshMutex = Mutex()
 
@@ -224,6 +229,16 @@ class ApiClient(private val secureStore: SecureStore) {
         return accessToken ?: throw ApiException(401, "unauthorized", "missing access token")
     }
 
+    suspend fun forceRefreshSignalToken(): String {
+        guestSession?.let { return it.token }
+        refreshMutex.withLock {
+            accessToken = null
+            accessExpiresAt = 0L
+            refreshLocked()
+        }
+        return accessToken ?: throw ApiException(401, "unauthorized", "missing access token")
+    }
+
     fun signalUrl(): String {
         val builder = baseUrl.toHttpUrl().newBuilder()
         builder.encodedPath(if (guestSession != null) "/ws/guest" else "/ws")
@@ -262,7 +277,7 @@ class ApiClient(private val secureStore: SecureStore) {
         return request(
             method = "PUT",
             path = "/api/v1/account/preferences",
-            body = prefs,
+            body = prefs.toUpdateRequest(),
             authenticated = true,
         )
     }
@@ -278,15 +293,17 @@ class ApiClient(private val secureStore: SecureStore) {
 
     suspend fun approveQrAuth(qrIdOrUri: String): QrApproveResponse {
         val raw = qrIdOrUri.trim()
-        val qrId = if (raw.contains("id=")) {
-            raw.substringAfter("id=").substringBefore("&").trim()
-        } else {
-            raw
+        val parsedUri = raw.toHttpUrlOrNull()
+        val qrId = when {
+            parsedUri != null -> parsedUri.queryParameter("id").orEmpty().trim()
+            raw.contains("id=") -> raw.substringAfter("id=").substringBefore("&").trim()
+            else -> raw
         }
-        require(qrId.isNotBlank()) { "QR ID is required" }
+        require(QR_ID_REGEX.matches(qrId)) { "Invalid QR session ID" }
+        val encodedId = java.net.URLEncoder.encode(qrId, "UTF-8")
         return request(
             method = "POST",
-            path = "/api/v1/auth/qr/$qrId/approve",
+            path = "/api/v1/auth/qr/$encodedId/approve",
             body = emptyMap<String, String>(),
             authenticated = true,
         )
@@ -425,6 +442,7 @@ class ApiClient(private val secureStore: SecureStore) {
     private fun serializeBody(body: Any): String = when (body) {
         is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
         is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
+        is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)
         is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)
         is Map<*, *> -> buildJsonObject {
             body.forEach { (key, value) ->
@@ -449,6 +467,8 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     companion object {
+        private val QR_ID_REGEX = Regex("^[A-Za-z0-9._-]{4,128}$")
+
         fun normalizeRemoteCode(raw: String): String = raw.filter(Char::isDigit).take(9)
 
         fun displayRemoteCode(raw: String): String {

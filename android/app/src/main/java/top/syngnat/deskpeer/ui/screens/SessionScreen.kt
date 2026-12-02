@@ -263,7 +263,7 @@ fun SessionScreen(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(end = 16.dp, bottom = if (controlsVisible) 88.dp else 18.dp)
+                        .padding(end = 16.dp, bottom = if (controlsVisible) 124.dp else 18.dp)
                         .clip(CircleShape)
                         .background(StageSurface.copy(alpha = 0.92f))
                         .border(1.dp, StageBorder, CircleShape)
@@ -358,17 +358,18 @@ fun SessionScreen(
                     if (engine != null && state.permissions.keyboard) {
                         Row(
                             modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                                 .padding(horizontal = 14.dp, vertical = 2.dp)
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ShortcutKeyPill("Esc") { engine.sendSpecialKey("Escape") }
-                            ShortcutKeyPill("Tab") { engine.sendSpecialKey("Tab") }
+                            ShortcutKeyPill("Esc") { engine.sendSpecialKey("escape") }
+                            ShortcutKeyPill("Tab") { engine.sendSpecialKey("tab") }
                             ShortcutKeyPill("Ctrl+C") { engine.sendShortcut(listOf("ctrl"), "c") }
                             ShortcutKeyPill("Ctrl+V") { engine.sendShortcut(listOf("ctrl"), "v") }
-                            ShortcutKeyPill("Alt+Tab") { engine.sendShortcut(listOf("alt"), "Tab") }
-                            ShortcutKeyPill("Win") { engine.sendSpecialKey("MetaLeft") }
-                            ShortcutKeyPill("Ctrl+Alt+Del") { engine.sendShortcut(listOf("ctrl", "alt"), "Delete") }
+                            ShortcutKeyPill("Alt+Tab") { engine.sendShortcut(listOf("alt"), "tab") }
+                            ShortcutKeyPill("Win") { engine.sendSpecialKey("win") }
+                            ShortcutKeyPill("Ctrl+Alt+Del") { engine.sendShortcut(listOf("ctrl", "alt"), "delete") }
                         }
                     }
                     SessionToolRail(

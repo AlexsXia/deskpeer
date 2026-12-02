@@ -5,10 +5,12 @@ import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.updateAndGet
@@ -21,6 +23,7 @@ import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.PresencePayload
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
@@ -128,13 +131,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _sessionChromeState.value = state?.toChromeState()
     }
 
+    @Volatile
     private var sessionEngine: SessionEngine? = null
     private var sessionJob: Job? = null
     private var deviceRefreshJob: Job? = null
     private var accountSyncJob: Job? = null
+    @Volatile
+    private var accountSyncSocket: SignalSocket? = null
+    private var prefsUpdateJob: Job? = null
+    private var lastSyncedAccountPrefs: AccountPreferences = initialAccountPrefs
     private var lastSessionTarget: Device? = null
     private var lastSessionPin: String? = null
     private var lastSessionGuest: Boolean = false
+    private var lastSessionPermissions: Permissions? = null
 
     init {
         viewModelScope.launch {
@@ -301,13 +310,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectGuest(onStarted: () -> Unit) {
+    fun connectGuest(permissionMode: Int = 0, onStarted: () -> Unit) {
         val target = api.guestTarget()
         if (target == null) {
             updateUi { it.copy(error = app.getString(R.string.error_guest_session_missing)) }
             return
         }
-        launchEngine(target, pin = null, guest = true)
+        val perms = guestPermissionsForMode(permissionMode)
+        launchEngine(target, pin = null, guest = true, requestedPermissions = perms)
         onStarted()
     }
 
@@ -353,6 +363,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun logout(onDone: () -> Unit) {
         accountSyncJob?.cancel()
         accountSyncJob = null
+        runCatching { accountSyncSocket?.close() }
+        accountSyncSocket = null
+        prefsUpdateJob?.cancel()
+        prefsUpdateJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
         sessionJob?.cancel()
@@ -365,6 +379,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             lastSessionTarget = null
             lastSessionPin = null
             lastSessionGuest = false
+            lastSessionPermissions = null
             publishSessionState(null)
             SessionForegroundService.stop(app)
             updateUi {
@@ -390,6 +405,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             updateUi { it.copy(error = app.getString(R.string.error_https_required)) }
             return
         }
+        accountSyncJob?.cancel()
+        accountSyncJob = null
+        runCatching { accountSyncSocket?.close() }
+        accountSyncSocket = null
+        prefsUpdateJob?.cancel()
+        prefsUpdateJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
         sessionEngine?.close()
@@ -397,11 +418,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionTarget = null
         lastSessionPin = null
         lastSessionGuest = false
+        lastSessionPermissions = null
         publishSessionState(null)
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
-        updateUi { it.copy(busy = true, error = null, notice = null) }
+        updateUi { it.copy(busy = true, error = null, notice = null, signalRttMs = null) }
         viewModelScope.launch {
             runCatching { api.logout() }
             withContext(Dispatchers.IO) {
@@ -417,8 +439,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     error = null,
                     notice = app.getString(R.string.server_saved_relogin),
                     busy = false,
+                    signalRttMs = null,
                 )
             }
+            pingSignaling()
             onDone()
         }
     }
@@ -458,23 +482,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateAccountPreferences(prefs: AccountPreferences) {
+        val rawPreset = prefs.themePreset.trim().lowercase()
         val normalized = prefs.copy(
-            themePreset = prefs.themePreset.trim().lowercase().ifBlank { "12t" },
-            colorMode = prefs.colorMode.trim().lowercase().ifBlank { "dark" },
+            themePreset = if (rawPreset == "classic") "classic" else "12t",
+            colorMode = prefs.colorMode.trim().lowercase().let { if (it == "light" || it == "dark" || it == "system") it else "dark" },
             defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
             bitrateCapMbps = prefs.bitrateCapMbps.coerceIn(4, 50),
         )
-        applyAccountPreferences(normalized)
-        if (!_uiState.value.loggedIn) return
-        viewModelScope.launch {
-            runCatching { api.updatePreferences(normalized) }
-                .onSuccess { res ->
-                    applyAccountPreferences(res.preferences)
-                    updateUi { it.copy(notice = app.getString(R.string.notice_preferences_synced)) }
-                }
-                .onFailure { err ->
-                    updateUi { it.copy(error = humanError(err)) }
-                }
+        applyAccountPreferences(normalized, fromServer = false)
+        if (!_uiState.value.loggedIn) {
+            lastSyncedAccountPrefs = normalized
+            return
+        }
+        prefsUpdateJob?.cancel()
+        prefsUpdateJob = viewModelScope.launch {
+            try {
+                val res = api.updatePreferences(normalized)
+                lastSyncedAccountPrefs = res.preferences
+                applyAccountPreferences(res.preferences, fromServer = true)
+                updateUi { it.copy(notice = app.getString(R.string.notice_preferences_synced)) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                applyAccountPreferences(lastSyncedAccountPrefs, fromServer = false)
+                updateUi { it.copy(error = humanError(error)) }
+            }
         }
     }
 
@@ -524,10 +556,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyAccountPreferences(prefs: AccountPreferences) {
+    private fun applyAccountPreferences(prefs: AccountPreferences, fromServer: Boolean = false) {
         secureStore.saveAccountPreferences(prefs)
         _accountPreferences.value = prefs
-        updateUi { it.copy(accountPreferences = prefs) }
+        if (fromServer) {
+            lastSyncedAccountPrefs = prefs
+            preferences.edit().putBoolean("force_turn", prefs.defaultTurn).apply()
+            updateUi { it.copy(accountPreferences = prefs, forceTurn = prefs.defaultTurn) }
+        } else {
+            updateUi { it.copy(accountPreferences = prefs) }
+        }
     }
 
     private suspend fun completeAccountLogin(user: User) {
@@ -535,7 +573,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val devices = loadTargetDevices()
         val syncedPrefs = runCatching { api.getPreferences().preferences }.getOrNull()
         if (syncedPrefs != null) {
-            applyAccountPreferences(syncedPrefs)
+            applyAccountPreferences(syncedPrefs, fromServer = true)
         }
         updateUi {
             it.copy(
@@ -559,6 +597,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         accountSyncJob = viewModelScope.launch(Dispatchers.IO) {
             var backoffMs = 2_000L
             while (isActive) {
+                ensureActive()
                 val state = _uiState.value
                 if (!state.loggedIn || state.guestMode || sessionEngine != null) {
                     delay(1_500)
@@ -572,7 +611,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 var socket: SignalSocket? = null
                 try {
                     val token = api.signalToken()
-                    socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+                    ensureActive()
+                    val connected = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+                    socket = connected
+                    accountSyncSocket = connected
+                    ensureActive()
                     val hello = protocolEnvelope(
                         type = Wire.TYPE_CLIENT_HELLO,
                         deviceId = deviceId,
@@ -584,20 +627,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             ),
                         ),
                     )
-                    if (!socket.send(hello)) {
-                        socket.close()
+                    if (!connected.send(hello)) {
+                        connected.close()
                         delay(backoffMs)
+                        backoffMs = minOf(backoffMs * 2L, 30_000L)
                         continue
                     }
                     backoffMs = 2_000L
-                    for (ev in socket.events) {
+                    for (ev in connected.events) {
                         when (ev) {
                             is SignalEvent.Message -> handleAccountSyncMessage(ev.envelope)
                             is SignalEvent.Closed, is SignalEvent.Failed -> break
                         }
                     }
-                } catch (_: Throwable) {
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    if (error is ApiException && error.status == 401) {
+                        runCatching { api.forceRefreshSignalToken() }
+                    }
                 } finally {
+                    if (accountSyncSocket == socket) {
+                        accountSyncSocket = null
+                    }
                     runCatching { socket?.close() }
                 }
                 delay(backoffMs)
@@ -613,7 +665,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = runCatching {
                     Wire.json.decodeFromJsonElement<AccountPreferences>(elem)
                 }.getOrNull() ?: return
-                applyAccountPreferences(updated)
+                applyAccountPreferences(updated, fromServer = true)
             }
             Wire.TYPE_PRESENCE_UPDATE -> {
                 val elem = envelope.payload ?: return
@@ -675,7 +727,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retrySessionWithTurn() {
         val target = lastSessionTarget ?: return
-        launchEngine(target, lastSessionPin, lastSessionGuest, forceTurnOverride = true)
+        launchEngine(
+            target = target,
+            pin = lastSessionPin,
+            guest = lastSessionGuest,
+            forceTurnOverride = true,
+            requestedPermissions = lastSessionPermissions,
+        )
+    }
+
+    private fun guestPermissionsForMode(mode: Int): Permissions = when (mode) {
+        1 -> Permissions(screen = true, mouse = false, keyboard = false)
+        2 -> Permissions(screen = true, mouse = false, keyboard = false, files = true)
+        else -> Permissions(
+            screen = true,
+            mouse = true,
+            keyboard = true,
+            clipboard = true,
+            clipboardFiles = true,
+            files = true,
+            audioSystem = true,
+        )
     }
 
     private fun launchEngine(
@@ -683,13 +755,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pin: String?,
         guest: Boolean,
         forceTurnOverride: Boolean? = null,
+        requestedPermissions: Permissions? = null,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
+        runCatching { accountSyncSocket?.close() }
+        accountSyncSocket = null
         sessionEngine?.close()
         lastSessionTarget = target
         lastSessionPin = pin
         lastSessionGuest = guest
+        lastSessionPermissions = requestedPermissions
         SessionForegroundService.start(app, target.name)
         val engine = SessionEngine(
             context = app,
@@ -701,6 +777,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             guest = guest,
             forceTurn = forceTurnOverride ?: _uiState.value.forceTurn,
             forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
+            requestedPermissions = requestedPermissions,
         )
         sessionEngine = engine
         sessionJob?.cancel()
@@ -740,6 +817,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "unauthorized", "invalid_refresh_token" -> app.getString(R.string.error_session_expired)
                 "registration_disabled" -> app.getString(R.string.error_registration_disabled)
                 "rate_limited" -> app.getString(R.string.error_rate_limited)
+                "qr_expired", "qr_not_found" -> app.getString(R.string.error_qr_expired)
                 else -> app.getString(R.string.error_generic)
             }
         }

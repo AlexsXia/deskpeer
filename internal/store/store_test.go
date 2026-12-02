@@ -373,4 +373,22 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	if patched.GroupName != grp || !patched.Favorite || patched.AuthPolicy != "pin" || patched.MACAddress != mac || patched.LastIP != ip || patched.PreferredCodec != "vp9" || patched.Tags != tags {
 		t.Fatalf("patched device = %+v", patched)
 	}
+
+	light := "light"
+	if _, err := s.PatchUserPreferences(ctx, u.ID, func(p *AccountPreferences) error {
+		p.ColorMode = light
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	patchedPrefs, err := s.PatchUserPreferences(ctx, u.ID, func(p *AccountPreferences) error {
+		p.BitrateCapMbps = 32
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patchedPrefs.ColorMode != "light" || patchedPrefs.BitrateCapMbps != 32 {
+		t.Fatalf("PatchUserPreferences lost prior color_mode: %+v", patchedPrefs)
+	}
 }

@@ -407,6 +407,14 @@ func LoadQueuedCommands(commandDir string) ([]QueuedCommand, error) {
 		fullPath := filepath.Join(commandDir, name)
 		cmd, err := LoadCommand(fullPath)
 		if err != nil {
+			// Discard malformed command files so the agent poll loop does not re-parse them indefinitely.
+			if !errors.Is(err, os.ErrNotExist) {
+				var synErr *json.SyntaxError
+				var typeErr *json.UnmarshalTypeError
+				if errors.As(err, &synErr) || errors.As(err, &typeErr) {
+					_ = removeIfPresent(fullPath)
+				}
+			}
 			continue
 		}
 		commands = append(commands, QueuedCommand{Path: fullPath, Command: cmd})
@@ -466,6 +474,23 @@ func LoadApproval(path string) (ApprovalState, error) {
 
 func ClearApproval(path string) error {
 	return removeIfPresent(path)
+}
+
+func ClearApprovalIfMatch(path, sessionID string) error {
+	if path == "" || strings.TrimSpace(sessionID) == "" {
+		return ClearApproval(path)
+	}
+	existing, err := LoadApproval(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return ClearApproval(path)
+	}
+	if existing.SessionID == "" || existing.SessionID == sessionID {
+		return ClearApproval(path)
+	}
+	return nil
 }
 
 func RequestApprovalDecision(path, sessionID, action string) error {

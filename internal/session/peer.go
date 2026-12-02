@@ -3,29 +3,52 @@ package session
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type Options struct {
-	ForceRelay bool
-	P2POnly    bool
+	ForceRelay      bool
+	P2POnly         bool
+	Logger          *slog.Logger
+	Net             transport.Net
+	NATMapper       *natmap.Mapper
+	DisableNATPunch bool
+	DisableNATMap   bool
+	PunchConfig     *PunchConfig
+	LocalNATType    string
+	PeerNATType     string
+	PeerNATPortStep int
 }
 
 type Peer struct {
 	pc        *webrtc.PeerConnection
 	p2pOnly   bool
 	relayOnly bool
+	punchNet  *punchNet
+	puncher   *hardNATPuncher
+
+	cbMu        sync.Mutex
+	iceCandFn   func(*webrtc.ICECandidate)
+	extraCandFn func(webrtc.ICECandidateInit)
+	extraCands  []webrtc.ICECandidateInit
+	connStateFn func(webrtc.PeerConnectionState)
+	iceStateFn  func(webrtc.ICEConnectionState)
 }
 
 func New(creds client.ICECredentials) (*Peer, error) {
@@ -39,6 +62,52 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
 	settingEngine.SetIPFilter(allowICEIP)
+
+	var pn *punchNet
+	var puncher *hardNATPuncher
+	var p *Peer
+	if !options.ForceRelay {
+		baseNet := options.Net
+		if baseNet == nil {
+			stdNet, err := stdnet.NewNet()
+			if err == nil {
+				baseNet = stdNet
+			}
+		}
+		if baseNet != nil {
+			var mapper *natmap.Mapper
+			if !options.DisableNATMap && !natMapDisabledByEnv() {
+				mapper = options.NATMapper
+				if mapper == nil {
+					mapper = natmap.Default()
+				}
+			}
+			pn = newPunchNet(baseNet, mapper, options.ForceRelay, options.Logger, func(mapping *natmap.Mapping, internalIP net.IP) {
+				if p == nil {
+					return
+				}
+				if init, ok := buildMappedSRFLXCandidate(mapping, internalIP); ok {
+					p.emitExtraICECandidate(init)
+				}
+			})
+			settingEngine.SetNet(pn)
+			if !options.DisableNATPunch && !natPunchDisabledByEnv() {
+				cfg := defaultPunchConfig()
+				if options.PunchConfig != nil {
+					cfg = *options.PunchConfig
+				}
+				hint := NATHint{
+					LocalType:    options.LocalNATType,
+					PeerType:     options.PeerNATType,
+					PeerPortStep: options.PeerNATPortStep,
+				}
+				puncher = newHardNATPuncher(pn, cfg, hint, options.Logger)
+			}
+		}
+	} else if options.Net != nil {
+		settingEngine.SetNet(options.Net)
+	}
+
 	mediaEngine, err := newVideoMediaEngine()
 	if err != nil {
 		return nil, err
@@ -65,9 +134,20 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	}
 	pc, err := api.NewPeerConnection(configuration)
 	if err != nil {
+		if pn != nil {
+			pn.closeMappings()
+		}
 		return nil, fmt.Errorf("create peer connection: %w", err)
 	}
-	return &Peer{pc: pc, p2pOnly: options.P2POnly && !options.ForceRelay, relayOnly: options.ForceRelay}, nil
+	p = &Peer{
+		pc:        pc,
+		p2pOnly:   options.P2POnly && !options.ForceRelay,
+		relayOnly: options.ForceRelay,
+		punchNet:  pn,
+		puncher:   puncher,
+	}
+	p.installPeerHooks()
+	return p, nil
 }
 
 func buildICEServers(creds client.ICECredentials, options Options) []webrtc.ICEServer {
@@ -156,6 +236,23 @@ func allowICEIP(ip net.IP) bool {
 	return true
 }
 
+func envBoolTrue(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func natPunchDisabledByEnv() bool {
+	return envBoolTrue("DESKPEER_DISABLE_NAT_PUNCH")
+}
+
+func natMapDisabledByEnv() bool {
+	return envBoolTrue("DESKPEER_DISABLE_NAT_MAP")
+}
+
 func relayAcceptanceMinWait() time.Duration {
 	const defaultWait = time.Second
 	raw := strings.TrimSpace(os.Getenv("DESKPEER_RELAY_ACCEPTANCE_MS"))
@@ -169,16 +266,90 @@ func relayAcceptanceMinWait() time.Duration {
 	return time.Duration(milliseconds) * time.Millisecond
 }
 
+func (p *Peer) installPeerHooks() {
+	p.pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c != nil && c.Typ == webrtc.ICECandidateTypeSrflx && c.RelatedPort > 0 && p.puncher != nil {
+			p.puncher.RecordLocalSrflx(int(c.RelatedPort))
+		}
+		p.cbMu.Lock()
+		fn := p.iceCandFn
+		p.cbMu.Unlock()
+		if fn != nil {
+			fn(c)
+		}
+	})
+	p.pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		if p.puncher != nil {
+			switch state {
+			case webrtc.PeerConnectionStateConnected, webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+				p.puncher.Cancel()
+			}
+		}
+		p.cbMu.Lock()
+		fn := p.connStateFn
+		p.cbMu.Unlock()
+		if fn != nil {
+			fn(state)
+		}
+	})
+	p.pc.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
+		if p.puncher != nil {
+			switch state {
+			case webrtc.ICEConnectionStateConnected, webrtc.ICEConnectionStateCompleted, webrtc.ICEConnectionStateFailed, webrtc.ICEConnectionStateClosed:
+				p.puncher.Cancel()
+			}
+		}
+		p.cbMu.Lock()
+		fn := p.iceStateFn
+		p.cbMu.Unlock()
+		if fn != nil {
+			fn(state)
+		}
+	})
+}
+
+func (p *Peer) emitExtraICECandidate(init webrtc.ICECandidateInit) {
+	p.cbMu.Lock()
+	fn := p.extraCandFn
+	if fn == nil {
+		p.extraCands = append(p.extraCands, init)
+		p.cbMu.Unlock()
+		return
+	}
+	p.cbMu.Unlock()
+	fn(init)
+}
+
 func (p *Peer) OnICECandidate(fn func(*webrtc.ICECandidate)) {
-	p.pc.OnICECandidate(fn)
+	p.cbMu.Lock()
+	p.iceCandFn = fn
+	p.cbMu.Unlock()
+}
+
+// OnExtraICECandidate registers a callback for supplementary candidates (such as UPnP/NAT-PMP mapped srflx).
+func (p *Peer) OnExtraICECandidate(fn func(webrtc.ICECandidateInit)) {
+	p.cbMu.Lock()
+	p.extraCandFn = fn
+	pending := append([]webrtc.ICECandidateInit(nil), p.extraCands...)
+	p.extraCands = nil
+	p.cbMu.Unlock()
+	if fn != nil {
+		for _, cand := range pending {
+			fn(cand)
+		}
+	}
 }
 
 func (p *Peer) OnConnectionStateChange(fn func(webrtc.PeerConnectionState)) {
-	p.pc.OnConnectionStateChange(fn)
+	p.cbMu.Lock()
+	p.connStateFn = fn
+	p.cbMu.Unlock()
 }
 
 func (p *Peer) OnICEConnectionStateChange(fn func(webrtc.ICEConnectionState)) {
-	p.pc.OnICEConnectionStateChange(fn)
+	p.cbMu.Lock()
+	p.iceStateFn = fn
+	p.cbMu.Unlock()
 }
 
 // SummarizeICECandidate extracts non-sensitive transport metadata (type, protocol,
@@ -317,6 +488,11 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 	if !candidateAllowed(candidate.Candidate, p.p2pOnly, p.relayOnly) {
 		return nil
 	}
+	if p.puncher != nil {
+		if typ, proto, ip, port, ok := parseCandidateEndpoint(candidate.Candidate); ok && typ == "srflx" && proto == "udp" {
+			p.puncher.ObserveRemoteSrflx(ip, port)
+		}
+	}
 	if err := p.pc.AddICECandidate(candidate); err != nil {
 		return fmt.Errorf("add ICE candidate: %w", err)
 	}
@@ -358,6 +534,13 @@ func (p *Peer) ConnectionState() webrtc.PeerConnectionState {
 	return p.pc.ConnectionState()
 }
 
+func (p *Peer) SetPeerNAT(natType string, portStep int) {
+	if p == nil || p.puncher == nil {
+		return
+	}
+	p.puncher.SetPeerNAT(natType, portStep)
+}
+
 func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
 	sctp := p.pc.SCTP()
 	if sctp == nil {
@@ -371,7 +554,14 @@ func (p *Peer) SelectedCandidatePair() (*webrtc.ICECandidatePair, error) {
 }
 
 func (p *Peer) Close() error {
-	return p.pc.Close()
+	if p.puncher != nil {
+		p.puncher.Stop()
+	}
+	err := p.pc.Close()
+	if p.punchNet != nil {
+		p.punchNet.closeMappings()
+	}
+	return err
 }
 
 // TelemetrySnapshot holds live WebRTC transport and inbound video statistics for diagnostics.
@@ -396,43 +586,69 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 	}
 	out.State = p.pc.ConnectionState().String()
 	stats := p.pc.GetStats()
+	var (
+		hasVideoStream  bool
+		bestVideoStream webrtc.InboundRTPStreamStats
+		selectedID      string
+		selectedPairRTT float64
+		fallbackRTT     float64
+	)
+	selectedPair, selErr := p.SelectedCandidatePair()
 	for _, stat := range stats {
 		switch s := stat.(type) {
 		case webrtc.ICECandidatePairStats:
 			if s.Nominated || s.State == webrtc.StatsICECandidatePairStateSucceeded {
-				if s.CurrentRoundTripTime > 0 && (out.RTTMs == 0 || s.Nominated) {
-					out.RTTMs = s.CurrentRoundTripTime * 1000.0
+				rtt := s.CurrentRoundTripTime * 1000.0
+				if selectedPair != nil && s.Nominated && s.BytesReceived+s.BytesSent > 0 {
+					selectedID = s.ID
+					if rtt > 0 {
+						selectedPairRTT = rtt
+					}
+				} else if rtt > 0 && (fallbackRTT == 0 || s.Nominated) {
+					fallbackRTT = rtt
 				}
 			}
 		case webrtc.InboundRTPStreamStats:
-			if strings.EqualFold(s.Kind, "video") || s.BytesReceived > out.BytesReceived {
-				if s.Jitter > 0 {
-					out.JitterMs = s.Jitter * 1000.0
-				}
-				if s.PacketsLost > 0 {
-					out.PacketsLost = uint32(s.PacketsLost)
-				}
-				out.PacketsReceived = s.PacketsReceived
-				out.BytesReceived = s.BytesReceived
+			if !strings.EqualFold(s.Kind, "video") {
+				continue
+			}
+			if !hasVideoStream || s.BytesReceived > bestVideoStream.BytesReceived {
+				hasVideoStream = true
+				bestVideoStream = s
 			}
 		}
 	}
-	if pair, err := p.SelectedCandidatePair(); err == nil && pair != nil {
-		if pair.Local != nil {
-			out.LocalCandidate = fmt.Sprintf("%s %s:%d", pair.Local.Typ.String(), pair.Local.Address, pair.Local.Port)
-			if pair.Local.Typ == webrtc.ICECandidateTypeRelay {
+	if selectedPairRTT > 0 {
+		out.RTTMs = selectedPairRTT
+	} else {
+		out.RTTMs = fallbackRTT
+	}
+	if hasVideoStream {
+		if bestVideoStream.Jitter > 0 {
+			out.JitterMs = bestVideoStream.Jitter * 1000.0
+		}
+		if bestVideoStream.PacketsLost > 0 {
+			out.PacketsLost = uint32(bestVideoStream.PacketsLost)
+		}
+		out.PacketsReceived = bestVideoStream.PacketsReceived
+		out.BytesReceived = bestVideoStream.BytesReceived
+	}
+	if selErr == nil && selectedPair != nil {
+		if selectedPair.Local != nil {
+			out.LocalCandidate = fmt.Sprintf("%s %s:%d", selectedPair.Local.Typ.String(), selectedPair.Local.Address, selectedPair.Local.Port)
+			if selectedPair.Local.Typ == webrtc.ICECandidateTypeRelay {
 				out.RelayActive = true
 			}
 		}
-		if pair.Remote != nil {
-			out.RemoteCandidate = fmt.Sprintf("%s %s:%d", pair.Remote.Typ.String(), pair.Remote.Address, pair.Remote.Port)
-			if pair.Remote.Typ == webrtc.ICECandidateTypeRelay {
+		if selectedPair.Remote != nil {
+			out.RemoteCandidate = fmt.Sprintf("%s %s:%d", selectedPair.Remote.Typ.String(), selectedPair.Remote.Address, selectedPair.Remote.Port)
+			if selectedPair.Remote.Typ == webrtc.ICECandidateTypeRelay {
 				out.RelayActive = true
 			}
 		}
 		if out.RelayActive {
 			for _, stat := range stats {
-				if cp, ok := stat.(webrtc.ICECandidatePairStats); ok && cp.Nominated {
+				if cp, ok := stat.(webrtc.ICECandidatePairStats); ok && cp.Nominated && (selectedID == "" || cp.ID == selectedID) {
 					out.TURNRelayBytes = cp.BytesReceived + cp.BytesSent
 					break
 				}

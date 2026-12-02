@@ -13,6 +13,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
@@ -34,6 +35,7 @@ func runShareOnly(baseURL string) error {
 	}
 	defer releaseLock()
 	logger.Info("starting share agent", "url", baseURL)
+	go natmap.Default().WarmUp(context.Background())
 	writeStartupPermissionReport(logger)
 
 	c := client.New(baseURL)

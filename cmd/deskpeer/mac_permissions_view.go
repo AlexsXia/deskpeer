@@ -15,15 +15,18 @@ func (a *app) macPermissionsGuideView(c *ui.Context, p palette) {
 		a.macScreenStatus(),
 		a.macInputStatus(),
 		a.macPermissions.InputMonitoring,
-		a.macPermissions.FullDiskAccess,
 	}
 	for _, s := range statuses {
 		if s == permission.StatusGranted {
 			grantedCount++
 		}
 	}
-	score := float32(grantedCount) / 4.0
-	scoreText := fmt.Sprintf("%d/4", grantedCount)
+	score := float32(grantedCount) / 3.0
+	scoreText := fmt.Sprintf("%d/3", grantedCount)
+	if a.macLaunchHost != "" {
+		score = 0
+		scoreText = "—"
+	}
 
 	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
 		// LEFT COLUMN (300px): Score Ring + Hardware Telemetry + Troubleshooting
@@ -31,58 +34,59 @@ func (a *app) macPermissionsGuideView(c *ui.Context, p palette) {
 			Width(300).
 			HeightPercent(100).
 			Shrink(0).
-			Padding(18, 16).
-			Gap(12).
 			Background(p.SidebarBG).
 			Border(1, p.Border).
 			Children(func() {
-				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-					secondaryButton(c, p, "← Back", nil, false, func() {
-						a.showMacPermissions = false
-					}).Height(28)
-					tText(c, "macOS permissions").FontSize(14).FontWeight(700).TextColor(p.Text)
-				})
+				ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+					ui.Column(c).WidthPercent(100).Padding(18, 16).Gap(12).Children(func() {
+						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+							secondaryButton(c, p, "← Back", nil, false, func() {
+								a.showMacPermissions = false
+							}).Height(28)
+							tText(c, "macOS permissions").FontSize(14).FontWeight(700).TextColor(p.Text)
+						})
 
-				elevatedCard(c, p, 14, 14, 10, func() {
-					ui.Column(c).WidthPercent(100).Center().Gap(8).Children(func() {
-						circularProgressRing(c, p, 112, score, p.Accent, scoreText, "TCC")
-						tText(c, "Permission Readiness").FontSize(12.5).FontWeight(700).TextColor(p.Text)
+						elevatedCard(c, p, 14, 14, 10, func() {
+							ui.Column(c).WidthPercent(100).Center().Gap(8).Children(func() {
+								circularProgressRing(c, p, 112, score, p.Accent, scoreText, "TCC")
+								tText(c, "Permission Readiness").FontSize(12.5).FontWeight(700).TextColor(p.Text)
+							})
+							ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+							captureVal := tr("Probe pending")
+							if a.macPermissions.CaptureOK {
+								captureVal = trf("OK (%dx%d)", a.macPermissions.CaptureWidth, a.macPermissions.CaptureHeight)
+							} else if a.macPermissions.CaptureError != "" {
+								captureVal = tr("Failed")
+							}
+							inputVal := tr("Probe pending")
+							if a.macPermissions.InputOK {
+								inputVal = tr("EventTap OK")
+							} else if a.macPermissions.InputError != "" {
+								inputVal = tr("Blocked")
+							}
+							inspectorMeta(c, p, "Screen Capture", captureVal)
+							inspectorMeta(c, p, "Input Injection", inputVal)
+							if a.macPermissions.VideoEncoders != "" {
+								inspectorMeta(c, p, "Encoders", a.macPermissions.VideoEncoders)
+							}
+						})
+
+						elevatedCard(c, p, 12, 14, 6, func() {
+							tText(c, "3-Step Troubleshooting").FontSize(11).FontWeight(700).TextColor(p.Accent)
+							tText(c, "1. Launch DeskPeer from Finder (not terminal).").FontSize(10.5).TextColor(p.TextMuted)
+							tText(c, "2. Enable Screen Recording, Accessibility & Input Monitoring.").FontSize(10.5).TextColor(p.TextMuted)
+							tText(c, "3. Use Request access to repair stale TCC entries.").FontSize(10.5).TextColor(p.TextMuted)
+						})
+
+						disabled := a.macPermissionsBusy || a.macLaunchHost != ""
+						primaryButton(c, p, "Request access", shieldSVG, disabled, func() {
+							a.checkMacPermissions(true)
+						}).WidthPercent(100).Height(34)
+						secondaryButton(c, p, "Check again", refreshSVG, disabled, func() {
+							a.checkMacPermissions(false)
+						}).WidthPercent(100).Height(32)
 					})
-					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-					captureVal := "Probe pending"
-					if a.macPermissions.CaptureOK {
-						captureVal = fmt.Sprintf("OK (%dx%d)", a.macPermissions.CaptureWidth, a.macPermissions.CaptureHeight)
-					} else if a.macPermissions.CaptureError != "" {
-						captureVal = "Failed"
-					}
-					inputVal := "Probe pending"
-					if a.macPermissions.InputOK {
-						inputVal = "EventTap OK"
-					} else if a.macPermissions.InputError != "" {
-						inputVal = "Blocked"
-					}
-					inspectorMeta(c, p, "Screen Capture", captureVal)
-					inspectorMeta(c, p, "Input Injection", inputVal)
-					if a.macPermissions.VideoEncoders != "" {
-						inspectorMeta(c, p, "Encoders", a.macPermissions.VideoEncoders)
-					}
 				})
-
-				elevatedCard(c, p, 12, 14, 6, func() {
-					tText(c, "3-Step Troubleshooting").FontSize(11).FontWeight(700).TextColor(p.Accent)
-					tText(c, "1. Launch DeskPeer from Finder (not terminal).").FontSize(10.5).TextColor(p.TextMuted)
-					tText(c, "2. Enable Screen Recording, Accessibility & Input Monitoring.").FontSize(10.5).TextColor(p.TextMuted)
-					tText(c, "3. Use Request access to repair stale TCC entries.").FontSize(10.5).TextColor(p.TextMuted)
-				})
-
-				ui.Box(c).Grow(1)
-				disabled := a.macPermissionsBusy || a.macLaunchHost != ""
-				primaryButton(c, p, "Request access", shieldSVG, disabled, func() {
-					a.checkMacPermissions(true)
-				}).WidthPercent(100).Height(34)
-				secondaryButton(c, p, "Check again", refreshSVG, disabled, func() {
-					a.checkMacPermissions(false)
-				}).WidthPercent(100).Height(32)
 			})
 
 		// RIGHT COLUMN: 4 Core TCC Cards + Errors
@@ -127,10 +131,6 @@ func (a *app) macPermissionsCard(c *ui.Context, p palette) {
 		})
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-		if a.macLaunchHost != "" {
-			macTerminalLaunchWarning(c, p, a.macLaunchHost)
-		}
 
 		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 			macPermissionRow(c, a, p, "Screen Recording", "Required to share this Mac's screen.", a.macScreenStatus(), permission.KindScreenRecording)

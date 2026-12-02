@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -37,7 +38,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -135,16 +138,25 @@ fun SettingsScreen(
                         Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset != "classic", Modifier.weight(1f)) {
+                        onUpdatePreferences(prefs.copy(themePreset = "12t"))
+                    }
+                    ThemeOptionChip(stringResource(R.string.settings_preset_classic), prefs.themePreset == "classic", Modifier.weight(1f)) {
+                        onUpdatePreferences(prefs.copy(themePreset = "classic"))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ThemeOptionChip(stringResource(R.string.settings_color_dark), prefs.colorMode == "dark", Modifier.weight(1f)) {
-                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "dark"))
+                        onUpdatePreferences(prefs.copy(colorMode = "dark"))
                     }
                     ThemeOptionChip(stringResource(R.string.settings_color_light), prefs.colorMode == "light", Modifier.weight(1f)) {
-                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "light"))
+                        onUpdatePreferences(prefs.copy(colorMode = "light"))
                     }
                     ThemeOptionChip(stringResource(R.string.settings_color_system), prefs.colorMode == "system", Modifier.weight(1f)) {
-                        onUpdatePreferences(prefs.copy(themePreset = "12t", colorMode = "system"))
+                        onUpdatePreferences(prefs.copy(colorMode = "system"))
                     }
                 }
             }
@@ -181,15 +193,17 @@ fun SettingsScreen(
             Spacer(Modifier.height(18.dp))
             SectionLabel(stringResource(R.string.settings_touch_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
+                var sliderValue by remember(uiState.trackpadSensitivity) { mutableFloatStateOf(uiState.trackpadSensitivity) }
                 Text(
-                    stringResource(R.string.settings_trackpad_sensitivity, uiState.trackpadSensitivity),
+                    stringResource(R.string.settings_trackpad_sensitivity, sliderValue),
                     color = p.textPrimary,
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Slider(
-                    value = uiState.trackpadSensitivity,
-                    onValueChange = { next ->
-                        onUpdateTouchSettings(next, uiState.hapticFeedback, uiState.biometricLock)
+                    value = sliderValue,
+                    onValueChange = { next -> sliderValue = next },
+                    onValueChangeFinished = {
+                        onUpdateTouchSettings(sliderValue, uiState.hapticFeedback, uiState.biometricLock)
                     },
                     valueRange = 0.5f..2.5f,
                     colors = SliderDefaults.colors(
@@ -231,7 +245,7 @@ fun SettingsScreen(
                     Spacer(Modifier.size(9.dp))
                     Text(stringResource(R.string.settings_server_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     uiState.signalRttMs?.let { rtt ->
-                        StatusPill(text = "${rtt}ms", color = p.success)
+                        StatusPill(text = stringResource(R.string.settings_rtt_ms, rtt), color = p.success)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -328,11 +342,12 @@ private fun ThemeOptionChip(label: String, selected: Boolean, modifier: Modifier
     val p = LocalDeskPeerPalette.current
     Box(
         modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
             .clip(CircleShape)
             .background(if (selected) p.accent else p.surface)
             .border(1.dp, if (selected) p.accent else p.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(

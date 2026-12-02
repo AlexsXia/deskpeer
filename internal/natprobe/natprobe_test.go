@@ -1,0 +1,235 @@
+package natprobe
+
+import (
+	"context"
+	"encoding/binary"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type mockSTUNServer struct {
+	conn *net.UDPConn
+	addr string
+	stop chan struct{}
+}
+
+func startMockSTUNServer(t *testing.T, mapper func(src *net.UDPAddr, call int) (net.IP, int), useMappedAttr bool) *mockSTUNServer {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &mockSTUNServer{
+		conn: conn,
+		addr: conn.LocalAddr().String(),
+		stop: make(chan struct{}),
+	}
+	var calls atomic.Int32
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			select {
+			case <-s.stop:
+				return
+			default:
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			n, src, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				continue
+			}
+			if n < stunHeaderSize || binary.BigEndian.Uint16(buf[0:2]) != stunBindingRequest {
+				continue
+			}
+			call := int(calls.Add(1))
+			ip, port := mapper(src, call)
+			if ip == nil || port <= 0 {
+				continue
+			}
+			resp := encodeMockBindingResponse(buf[8:20], ip.To4(), port, useMappedAttr)
+			_, _ = conn.WriteToUDP(resp, src)
+		}
+	}()
+	t.Cleanup(func() {
+		close(s.stop)
+		_ = conn.Close()
+	})
+	return s
+}
+
+func encodeMockBindingResponse(txID []byte, ip4 net.IP, port int, useMappedAttr bool) []byte {
+	pkt := make([]byte, stunHeaderSize+12)
+	binary.BigEndian.PutUint16(pkt[0:2], stunBindingSuccess)
+	binary.BigEndian.PutUint16(pkt[2:4], 12)
+	binary.BigEndian.PutUint32(pkt[4:8], stunMagicCookie)
+	copy(pkt[8:20], txID)
+	pkt[24] = 0x00
+	pkt[25] = 0x01
+	if useMappedAttr {
+		binary.BigEndian.PutUint16(pkt[20:22], attrMappedAddress)
+		binary.BigEndian.PutUint16(pkt[22:24], 8)
+		binary.BigEndian.PutUint16(pkt[26:28], uint16(port))
+		copy(pkt[28:32], ip4)
+	} else {
+		binary.BigEndian.PutUint16(pkt[20:22], attrXORMappedAddress)
+		binary.BigEndian.PutUint16(pkt[22:24], 8)
+		binary.BigEndian.PutUint16(pkt[26:28], uint16(port)^uint16(stunMagicCookie>>16))
+		pkt[28] = ip4[0] ^ 0x21
+		pkt[29] = ip4[1] ^ 0x12
+		pkt[30] = ip4[2] ^ 0xa4
+		pkt[31] = ip4[3] ^ 0x42
+	}
+	return pkt
+}
+
+func TestProbeCone(t *testing.T) {
+	pub := net.IPv4(198, 51, 100, 10)
+	s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 40001 }, false)
+	s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 40001 }, true)
+
+	res := Probe(context.Background(), s1.addr, s2.addr)
+	if res.Type != TypeCone || res.PortStep != 0 || res.PublicIP != pub.String() || res.PrimaryPort != 40001 || res.SecondaryPort != 40001 {
+		t.Fatalf("got %+v, want cone 40001", res)
+	}
+}
+
+func TestProbeSymmetricSequential(t *testing.T) {
+	cases := []struct {
+		name     string
+		p1       int
+		p2       int
+		p3       int
+		wantStep int
+	}{
+		{name: "plus1", p1: 35000, p2: 35001, p3: 35002, wantStep: 1},
+		{name: "plus4", p1: 35000, p2: 35004, p3: 35008, wantStep: 4},
+		{name: "minus2", p1: 35010, p2: 35008, p3: 35006, wantStep: -2},
+		{name: "noisy_plus2_plus1", p1: 35000, p2: 35002, p3: 35003, wantStep: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pub := net.IPv4(198, 51, 100, 20)
+			s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, call int) (net.IP, int) {
+				if call == 1 {
+					return pub, tc.p1
+				}
+				return pub, tc.p3
+			}, false)
+			s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, tc.p2 }, false)
+
+			res := Probe(context.Background(), s1.addr, s2.addr)
+			if res.Type != TypeSymmetricSequential || res.PortStep != tc.wantStep {
+				t.Fatalf("got %+v, want sequential step %d", res, tc.wantStep)
+			}
+		})
+	}
+}
+
+func TestProbeSymmetricRandom(t *testing.T) {
+	t.Run("large_jumps", func(t *testing.T) {
+		pub := net.IPv4(198, 51, 100, 30)
+		s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, call int) (net.IP, int) {
+			if call == 1 {
+				return pub, 15000
+			}
+			return pub, 49123
+		}, false)
+		s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 28765 }, false)
+
+		res := Probe(context.Background(), s1.addr, s2.addr)
+		if res.Type != TypeSymmetricRandom || res.PortStep != 0 {
+			t.Fatalf("got %+v, want symmetric-random", res)
+		}
+	})
+
+	t.Run("different_public_ips", func(t *testing.T) {
+		s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return net.IPv4(198, 51, 100, 31), 30001 }, false)
+		s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return net.IPv4(198, 51, 100, 32), 30002 }, false)
+
+		res := Probe(context.Background(), s1.addr, s2.addr)
+		if res.Type != TypeSymmetricRandom || res.PortStep != 0 {
+			t.Fatalf("got %+v, want symmetric-random", res)
+		}
+	})
+}
+
+func TestProbeSecondaryTimeoutReturnsUnknown(t *testing.T) {
+	pub := net.IPv4(198, 51, 100, 40)
+	s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 41000 }, false)
+	silentConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentConn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	res := Probe(ctx, s1.addr, silentConn.LocalAddr().String())
+	if res.Type != TypeUnknown {
+		t.Fatalf("got %+v, want unknown on secondary timeout", res)
+	}
+}
+
+func TestResolveSTUNPair(t *testing.T) {
+	t.Setenv("DESKPEER_STUN_ALT_ADDR", "")
+	p, s, ok := ResolveSTUNPair([]string{"stun:stun.syngnat.top:3478?transport=udp", "turn:turn.syngnat.top:3478"})
+	if !ok || p != "stun.syngnat.top:3478" || s != "stun.syngnat.top:3479" {
+		t.Fatalf("stun URL pair = %q, %q, %v", p, s, ok)
+	}
+
+	p, s, ok = ResolveSTUNPair([]string{"turn:turn.syngnat.top:3478?transport=tcp"})
+	if !ok || p != "stun.syngnat.top:3478" || s != "stun.syngnat.top:3479" {
+		t.Fatalf("derived turn URL pair = %q, %q, %v", p, s, ok)
+	}
+
+	t.Setenv("DESKPEER_STUN_ALT_ADDR", "127.0.0.1:9999")
+	p, s, ok = ResolveSTUNPair([]string{"stun:example.com"})
+	if !ok || p != "example.com:3478" || s != "127.0.0.1:9999" {
+		t.Fatalf("override alt pair = %q, %q, %v", p, s, ok)
+	}
+
+	if _, _, ok := ResolveSTUNPair(nil); ok {
+		t.Fatal("expected false for empty ICE URLs")
+	}
+}
+
+func TestProberCachingAndConcurrency(t *testing.T) {
+	var calls atomic.Int32
+	prober := NewProber(func(_ context.Context, _, _ string) Result {
+		calls.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		return Result{
+			Type:     TypeSymmetricSequential,
+			PortStep: 2,
+			PublicIP: "198.51.100.55",
+			ProbedAt: time.Now(),
+		}
+	})
+
+	if got := prober.Cached(); got.Type != TypeUnknown {
+		t.Fatalf("initial Cached() = %+v, want unknown", got)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res := prober.WarmUp(context.Background(), []string{"stun:stun.syngnat.top:3478"})
+			if res.Type != TypeSymmetricSequential || res.PortStep != 2 {
+				t.Errorf("unexpected result %+v", res)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if calls.Load() != 1 {
+		t.Fatalf("probe calls = %d, want 1 deduplicated call", calls.Load())
+	}
+	if got := prober.Cached(); got.Type != TypeSymmetricSequential || got.PortStep != 2 {
+		t.Fatalf("Cached() = %+v", got)
+	}
+}

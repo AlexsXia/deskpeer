@@ -36,9 +36,7 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 	reduceMotion := c.Preferences().ReduceMotion
 	turnOn := a.transportMode == 1
 	rttMs := a.signalRTTMs
-	if rttMs <= 0 {
-		rttMs = 18
-	}
+	online := a.signalOnline && rttMs > 0
 
 	col := ui.Column(c).Width(width).HeightPercent(100).Shrink(0).AlignItems(ui.Center).Children(func() {
 		canvasBox := ui.Box(c).WidthPercent(100).Grow(1).MinHeight(220)
@@ -136,15 +134,27 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 
 		// Center telemetry badge & manual ONIE TURN switch dock
 		ui.Column(c).WidthPercent(100).Padding(0, 12, 16, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-			routeLabel := fmt.Sprintf("P2P · %d ms", rttMs)
-			routeBG := p.SuccessSoft
-			routeFG := p.Success
-			routeBorder := p.SuccessBorder
-			if turnOn {
-				routeLabel = fmt.Sprintf("ONIE TURN · %d ms", rttMs+14)
+			var routeLabel string
+			var routeBG, routeFG, routeBorder ui.Color
+			switch {
+			case !online:
+				routeLabel = tr("Offline")
+				if turnOn {
+					routeLabel = tr("ONIE TURN · Offline")
+				}
+				routeBG = p.NeutralBadgeBG
+				routeFG = p.TextMuted
+				routeBorder = p.NeutralBadgeBorder
+			case turnOn:
+				routeLabel = fmt.Sprintf("ONIE TURN · %d ms", rttMs)
 				routeBG = p.WarningSoft
 				routeFG = p.Warning
 				routeBorder = p.WarningBorder
+			default:
+				routeLabel = fmt.Sprintf("P2P · %d ms", rttMs)
+				routeBG = p.SuccessSoft
+				routeFG = p.Success
+				routeBorder = p.SuccessBorder
 			}
 			ui.Row(c).Background(routeBG).Border(1, routeBorder).Radius(999).Padding(4, 10).Gap(5).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Width(6).Height(6).Radius(3).Background(routeFG)
@@ -248,34 +258,33 @@ func miniOpticalBridge(c *ui.Context, p palette, height float32, label string) {
 
 // circularProgressRing renders a trimmed circular progress arc with center readout.
 func circularProgressRing(c *ui.Context, p palette, size float32, progress float32, ringColor ui.Color, centerText, subText string) {
-	progress = clampF32(progress, 0, 1)
-	if ringColor == (ui.Color{}) {
-		ringColor = p.Accent
-	}
-	ui.Column(c).Width(size).Height(size).Center().Children(func() {
-		ui.Box(c).Fill().Draw(func(painter *ui.Painter, rect ui.Rect) {
-			cx := rect.X + rect.W*0.5
-			cy := rect.Y + rect.H*0.5
-			r := min(rect.W, rect.H)*0.5 - 6
-			if r <= 4 {
-				return
-			}
-			track := &ui.Path{}
-			track.Circle(cx, cy, r)
-			painter.StrokePath(track, 5, p.FlatTrackBG)
+	circularProgressRingStyled(c, p, size, progress, ringColor, p.FlatTrackBG, p.Text, p.TextMuted, centerText, subText)
+}
 
-			if progress > 0.001 {
-				arc := &ui.Path{}
-				arc.Circle(cx, cy, r)
-				arc.Trim(0, progress).Cap(ui.RoundCap)
-				painter.StrokePath(arc, 5.5, ringColor)
-			}
-		})
-		ui.Column(c).Center().Gap(1).Children(func() {
-			ui.Text(c, centerText).FontSize(size * 0.21).FontWeight(700).TextColor(p.Text)
-			if subText != "" {
-				tText(c, subText).FontSize(max(9.5, size*0.095)).TextColor(p.TextMuted)
-			}
-		})
+func circularProgressRingStyled(c *ui.Context, _ palette, size float32, progress float32, ringColor, trackColor, textColor, subColor ui.Color, centerText, subText string) {
+	progress = clampF32(progress, 0, 1)
+	col := ui.Column(c).Width(size).Height(size).Shrink(0).Center().Gap(1).Draw(func(painter *ui.Painter, rect ui.Rect) {
+		cx := rect.X + rect.W*0.5
+		cy := rect.Y + rect.H*0.5
+		r := min(rect.W, rect.H)*0.5 - 6
+		if r <= 4 {
+			return
+		}
+		track := &ui.Path{}
+		track.Circle(cx, cy, r)
+		painter.StrokePath(track, 5, trackColor)
+
+		if progress > 0.001 {
+			arc := &ui.Path{}
+			arc.Circle(cx, cy, r)
+			arc.Trim(0, progress).Cap(ui.RoundCap)
+			painter.StrokePath(arc, 5.5, ringColor)
+		}
+	})
+	col.Children(func() {
+		ui.Text(c, centerText).FontSize(size * 0.21).FontWeight(700).TextColor(textColor)
+		if subText != "" {
+			tText(c, subText).FontSize(max(9.5, size*0.095)).TextColor(subColor)
+		}
 	})
 }

@@ -27,6 +27,7 @@ import (
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
@@ -159,13 +160,16 @@ type controllerSession struct {
 	permissionsMu sync.RWMutex
 	permissions   protocol.Permissions
 
-	telemetryMu     sync.Mutex
-	telemetry       session.TelemetrySnapshot
-	rttHistory      []float64
-	bitrateMbps     float64
-	prevBytes       uint64
-	prevSampleAt    time.Time
-	diagnosticsOpen bool
+	telemetryMu      sync.Mutex
+	telemetry        session.TelemetrySnapshot
+	rttHistory       []float64
+	bitrateMbps      float64
+	prevBytes        uint64
+	prevSampleAt     time.Time
+	diagnosticsOpen  atomic.Bool
+	sessionToastText string
+	sessionToastTone badgeTone
+	sessionToastSeq  uint64
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -250,6 +254,36 @@ func (a *app) startSession() {
 	guestLocalID := a.guestLocalID
 	sessionClient := a.sessionClient()
 	userID := a.user.ID
+	requestedChannels := a.preConnectChannels
+	quickPermMode := a.quickPermissionMode
+	requestedMonitor := a.selectedMonitorIdx
+	preferredCodec := protocol.NormalizeVideoCodec(protocol.VideoCodec(strings.ToLower(strings.TrimSpace(a.accountPrefs.DefaultCodec))))
+	requestedPerms := protocol.AllPermissions()
+	if !requestedChannels.Input {
+		requestedPerms.Mouse = false
+		requestedPerms.Keyboard = false
+	}
+	if !requestedChannels.Clipboard {
+		requestedPerms.Clipboard = false
+		requestedPerms.ClipboardFiles = false
+	}
+	if !requestedChannels.FileTransfer {
+		requestedPerms.Files = false
+		requestedPerms.ClipboardFiles = false
+	}
+	if !requestedChannels.Audio {
+		requestedPerms.AudioSystem = false
+		requestedPerms.AudioMic = false
+	}
+	if guestMode {
+		switch quickPermMode {
+		case 1: // View only
+			requestedPerms = protocol.Permissions{Screen: true}
+		case 2: // Files only
+			requestedPerms = protocol.Permissions{Screen: true, Files: true}
+		}
+	}
+	requestedPerms.Screen = true
 	seq, ctx, cancel := a.beginStartSession(45 * time.Second)
 	failIfCurrent := func(err error) {
 		if a.isCurrentStart(seq) {
@@ -294,6 +328,9 @@ func (a *app) startSession() {
 			return
 		}
 		log.Printf("session %s ICE credentials ready after %s (urls=%d force_turn=%t p2p_only=%t ice_urls=%v)", sessionID, time.Since(started), len(creds.URLs), forceRelay, p2pOnly, creds.URLs)
+		if !forceRelay {
+			go natprobe.Default().WarmUp(context.Background(), creds.URLs)
+		}
 		a.stopAccountSync()
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
@@ -323,7 +360,8 @@ func (a *app) startSession() {
 			return
 		}
 
-		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly})
+		localNAT := natprobe.Default().Cached()
+		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, LocalNATType: localNAT.Type})
 		if err != nil {
 			_ = ws.Close()
 			failIfCurrent(err)
@@ -341,15 +379,23 @@ func (a *app) startSession() {
 			_ = ws.Close()
 			return
 		}
+		initialCodec := preferredCodec
+		if initialCodec == "" {
+			initialCodec = protocol.VideoCodecAuto
+		}
+		initialMonitor := -1
+		if requestedMonitor > 0 {
+			initialMonitor = requestedMonitor
+		}
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			selectedMonitor: -1, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: protocol.VideoCodecAuto, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
-		cs.audioSystemOn.Store(true)
+		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
 		cs.audioMicOn.Store(false)
-		cs.permissions = protocol.AllPermissions()
+		cs.permissions = requestedPerms
 		cs.bindChannels()
 		peer.OnTrack(cs.attachVideoTrack)
 		peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
@@ -405,6 +451,7 @@ func (a *app) startSession() {
 			log.Printf("session %s ICE state: %s", cs.id, state)
 		})
 		peer.OnICECandidate(cs.onLocalICECandidate)
+		peer.OnExtraICECandidate(cs.onExtraICECandidate)
 
 		requestPayload, err := buildSessionRequestPayload(device, cs.id, cs.localID, pin, !guestMode && userID != "")
 		if err != nil {
@@ -413,15 +460,24 @@ func (a *app) startSession() {
 			return
 		}
 		requestPayload.VideoCodecs = desktopVideoCodecs()
-		requestPayload.VideoCodec = protocol.VideoCodecAuto
+		requestPayload.VideoCodec = initialCodec
+		requestPayload.RequestedPermissions = &requestedPerms
+		if initialMonitor >= 0 {
+			monCopy := initialMonitor
+			requestPayload.MonitorIndex = &monCopy
+		}
 		if name := localHostName(); name != "" {
 			requestPayload.ControllerName = name
 		}
 		requestPayload.ControllerOS = runtime.GOOS
-		requestPayload.ControllerEmail = a.user.Email
+		requestPayload.ControllerEmail = previewOwner
 		requestPayload.Transport = protocol.SessionTransportP2P
 		if forceRelay {
 			requestPayload.Transport = protocol.SessionTransportTURN
+		}
+		if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
+			requestPayload.NATType = localNAT.Type
+			requestPayload.NATPortStep = localNAT.PortStep
 		}
 		switch requestPayload.Mode {
 		case protocol.SessionModeUnattended:
@@ -1051,6 +1107,9 @@ func (a *app) failSession(err error) {
 		a.busy = false
 		a.status = "Session failed"
 		a.err = readableError(err)
+		if a.user.ID != "" && a.session == nil {
+			a.startAccountSync()
+		}
 	})
 }
 
@@ -1215,8 +1274,8 @@ func (a *app) sessionView(c *ui.Context) {
 					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
 					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
 					sessionToolButton(c, p, "Send Ctrl+Alt+Del", false, false, !access.Keyboard, cs.sendCtrlAltDel)
-					sessionToolButton(c, p, "Diagnostics / PIN", cs.diagnosticsOpen, false, false, func() {
-						cs.diagnosticsOpen = !cs.diagnosticsOpen
+					sessionToolButton(c, p, "Diagnostics / PIN", cs.diagnosticsOpen.Load(), false, false, func() {
+						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
 					})
 				}
 				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
@@ -1310,6 +1369,15 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 			})
 		})
+		if cs != nil && strings.TrimSpace(cs.sessionToastText) != "" {
+			bg, fg, border := badgeColors(p, cs.sessionToastTone)
+			ui.Column(c).Absolute().Bottom(18).Left(0).Right(0).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Background(bg).Border(1, border).Radius(999).Padding(7, 14).Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(7).Height(7).Radius(3.5).Background(fg)
+					ui.Text(c, cs.sessionToastText).FontSize(11.5).FontWeight(600).TextColor(fg)
+				})
+			})
+		}
 	})
 }
 func (cs *controllerSession) selectMonitor(id int) {
@@ -1983,6 +2051,9 @@ func (a *app) closeSession() {
 		if cancelledStart {
 			a.busy = false
 			a.status = "Disconnected"
+			if a.user.ID != "" {
+				a.startAccountSync()
+			}
 		}
 		return
 	}
@@ -2233,6 +2304,10 @@ func (cs *controllerSession) receiveLoop() {
 		case protocol.TypeSessionAccept:
 			var payload protocol.SessionAcceptPayload
 			_ = env.DecodePayload(&payload)
+			if payload.NATType != "" || payload.NATPortStep != 0 {
+				log.Printf("session %s peer NAT hint: type=%s step=%d", cs.id, payload.NATType, payload.NATPortStep)
+				cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
+			}
 			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
 			cs.stopRequestTimeout()
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
@@ -2727,7 +2802,16 @@ func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate)
 		return
 	}
 	log.Printf("session %s local ICE candidate: type=%s protocol=%s addr=%s:%d", cs.id, candidate.Typ, candidate.Protocol, candidate.Address, candidate.Port)
-	init := candidate.ToJSON()
+	cs.enqueueLocalICE(candidate.ToJSON())
+}
+
+func (cs *controllerSession) onExtraICECandidate(init webrtc.ICECandidateInit) {
+	typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
+	log.Printf("session %s extra ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
+	cs.enqueueLocalICE(init)
+}
+
+func (cs *controllerSession) enqueueLocalICE(init webrtc.ICECandidateInit) {
 	cs.mu.Lock()
 	if !cs.localICEReady {
 		cs.pendingLocalICE = append(cs.pendingLocalICE, init)

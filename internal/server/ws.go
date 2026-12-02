@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -205,7 +206,7 @@ func (s *Server) forwardToTarget(ctx context.Context, c *client, env protocol.En
 	if !ok {
 		return errors.New("target device is offline")
 	}
-	if err := validateTrustedTarget(c, target, env); err != nil {
+	if err := s.prepareAndValidateSessionRequest(ctx, c, target, &env); err != nil {
 		return err
 	}
 	switch {
@@ -246,7 +247,7 @@ func (s *Server) forwardToTarget(ctx context.Context, c *client, env protocol.En
 	return nil
 }
 
-func validateTrustedTarget(controller, target *client, env protocol.Envelope) error {
+func (s *Server) prepareAndValidateSessionRequest(ctx context.Context, controller, target *client, env *protocol.Envelope) error {
 	if env.Type != protocol.TypeSessionRequest || len(env.Payload) == 0 {
 		return nil
 	}
@@ -254,15 +255,52 @@ func validateTrustedTarget(controller, target *client, env protocol.Envelope) er
 	if err := env.DecodePayload(&payload); err != nil {
 		return err
 	}
-	if payload.Mode != protocol.SessionModeTrusted {
-		return nil
+	if payload.Mode == protocol.SessionModeTrusted {
+		if controller.guest != nil || controller.share != nil || target.guest != nil || target.share != nil {
+			return errors.New("trusted sessions require signed-in devices")
+		}
+		if controller.user.ID == "" || target.user.ID != controller.user.ID {
+			return errors.New("trusted sessions require the same account")
+		}
 	}
-	if controller.guest != nil || controller.share != nil || target.guest != nil || target.share != nil {
-		return errors.New("trusted sessions require signed-in devices")
+
+	// Enforce target device's persisted auth_policy when targeting an account device.
+	if s.store != nil && target.share == nil && target.guest == nil && target.deviceID != "" {
+		if targetDev, err := s.store.GetDevice(ctx, target.deviceID); err == nil {
+			switch targetDev.AuthPolicy {
+			case "pin":
+				if payload.Mode == protocol.SessionModeTrusted {
+					return errors.New("target device requires PIN or local approval")
+				}
+			case "attended":
+				if payload.Mode == protocol.SessionModeTrusted || payload.Mode == protocol.SessionModeUnattended {
+					return errors.New("target device requires local attended approval")
+				}
+			}
+		}
 	}
-	if controller.user.ID == "" || target.user.ID != controller.user.ID {
-		return errors.New("trusted sessions require the same account")
+
+	// Overwrite controller identity fields from server-authenticated state so spoofed
+	// SessionRequestPayload metadata cannot impersonate another device or account.
+	if controller.guest != nil {
+		payload.ControllerEmail = ""
+		payload.ControllerPublicKey = ""
+	} else if controller.user.ID != "" {
+		payload.ControllerEmail = controller.user.Email
+		payload.ControllerPublicKey = ""
+		if s.store != nil && controller.deviceID != "" {
+			if ctrlDev, err := s.store.GetDevice(ctx, controller.deviceID); err == nil {
+				payload.ControllerName = ctrlDev.Name
+				payload.ControllerOS = ctrlDev.Platform
+				payload.ControllerPublicKey = ctrlDev.PublicKey
+			}
+		}
 	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	env.Payload = raw
 	return nil
 }
 
@@ -284,7 +322,7 @@ func (s *Server) forwardPresence(ctx context.Context, c *client, env protocol.En
 	return nil
 }
 
-func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string, online bool) {
+func (s *Server) broadcastPresence(_ context.Context, userID, deviceID string, online bool) {
 	if userID == "" {
 		return
 	}
@@ -299,13 +337,7 @@ func (s *Server) broadcastPresence(ctx context.Context, userID, deviceID string,
 	if len(peers) == 0 {
 		return
 	}
-	s.wsWG.Add(1)
-	go func() {
-		defer s.wsWG.Done()
-		for _, peer := range peers {
-			_ = peer.send(s.lifecycleCtx, env)
-		}
-	}()
+	s.fanoutUserEnvelope(peers, env)
 }
 
 func (s *Server) broadcastPreferences(_ context.Context, userID string, prefs store.AccountPreferences) {
@@ -330,11 +362,19 @@ func (s *Server) broadcastPreferences(_ context.Context, userID string, prefs st
 	if len(peers) == 0 {
 		return
 	}
-	s.wsWG.Add(1)
-	go func() {
-		defer s.wsWG.Done()
+	s.fanoutUserEnvelope(peers, env)
+}
+
+func (s *Server) fanoutUserEnvelope(peers []*client, env protocol.Envelope) {
+	s.spawnBackground(func() {
+		var wg sync.WaitGroup
 		for _, peer := range peers {
-			_ = peer.send(s.lifecycleCtx, env)
+			wg.Add(1)
+			go func(p *client) {
+				defer wg.Done()
+				_ = p.send(s.lifecycleCtx, env)
+			}(peer)
 		}
-	}()
+		wg.Wait()
+	})
 }

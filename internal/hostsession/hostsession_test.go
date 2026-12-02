@@ -195,4 +195,31 @@ func TestShieldCommandsAndTrustApproval(t *testing.T) {
 	if err != nil || !gotApp.TrustController || !gotApp.Permissions.Mouse {
 		t.Fatalf("got approval = %#v err=%v", gotApp, err)
 	}
+
+	// ClearApprovalIfMatch must not delete another session's approval file.
+	statePath := filepath.Join(dir, "host-approval.json")
+	if err := SaveApproval(statePath, ApprovalState{SessionID: "sess-b", ControllerID: "c", TargetID: "t", RequestedAt: 1, ExpiresAt: 9999999999}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClearApprovalIfMatch(statePath, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadApproval(statePath); err != nil {
+		t.Fatalf("ClearApprovalIfMatch deleted mismatching session: %v", err)
+	}
+	if err := ClearApprovalIfMatch(statePath, "sess-b"); err != nil {
+		t.Fatal(err)
+	}
+
+	// LoadQueuedCommands discards malformed JSON command files cleanly.
+	corruptPath := filepath.Join(cmdDir, "999-corrupt.json")
+	if err := os.WriteFile(corruptPath, []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadQueuedCommands(cmdDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(corruptPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected corrupt command file to be removed, stat err = %v", err)
+	}
 }

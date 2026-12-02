@@ -64,11 +64,25 @@ func DefaultSharePolicy() SharePolicy {
 }
 
 func PolicyPath() string {
-	return filepath.Join(filepath.Dir(Path()), "guest-share-policy.json")
+	return PolicyPathFor(Path())
+}
+
+func PolicyPathFor(codePath string) string {
+	if strings.TrimSpace(codePath) == "" {
+		codePath = Path()
+	}
+	return filepath.Join(filepath.Dir(codePath), "guest-share-policy.json")
 }
 
 func RotateRequestPath() string {
-	return filepath.Join(filepath.Dir(Path()), "guest-code-rotate.req")
+	return RotateRequestPathFor(Path())
+}
+
+func RotateRequestPathFor(codePath string) string {
+	if strings.TrimSpace(codePath) == "" {
+		codePath = Path()
+	}
+	return filepath.Join(filepath.Dir(codePath), "guest-code-rotate.req")
 }
 
 func LoadPolicy(path string) (SharePolicy, error) {
@@ -118,11 +132,21 @@ func ConsumeRotateRequest(path string) bool {
 	if path == "" {
 		return false
 	}
-	if _, err := os.Stat(path); err != nil {
-		return false
+	return os.Remove(path) == nil
+}
+
+func renameWithRetry(src, dst string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
-	_ = os.Remove(path)
-	return true
+	return err
 }
 
 func writeAtomicJSON(path, pattern string, value any) error {
@@ -154,7 +178,7 @@ func writeAtomicJSON(path, pattern string, value any) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return renameWithRetry(tmpName, path)
 }
 
 func (s State) Expired(now time.Time) bool {
@@ -207,7 +231,7 @@ func Save(path string, state State) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close guest code: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameWithRetry(tmpName, path); err != nil {
 		return fmt.Errorf("replace guest code: %w", err)
 	}
 	return nil

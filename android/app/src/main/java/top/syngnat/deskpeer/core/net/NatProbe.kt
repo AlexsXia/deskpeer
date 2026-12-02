@@ -1,0 +1,320 @@
+package top.syngnat.deskpeer.core.net
+
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.SecureRandom
+import kotlin.math.abs
+
+data class NatProbeResult(
+    val type: String = TYPE_UNKNOWN,
+    val portStep: Int = 0,
+    val publicIp: String = "",
+    val primaryPort: Int = 0,
+    val secondaryPort: Int = 0,
+) {
+    companion object {
+        const val TYPE_UNKNOWN = "unknown"
+        const val TYPE_CONE = "cone"
+        const val TYPE_SYMMETRIC_SEQUENTIAL = "symmetric-sequential"
+        const val TYPE_SYMMETRIC_RANDOM = "symmetric-random"
+    }
+}
+
+data class StunEndpoint(val host: String, val port: Int)
+
+object NatProbe {
+    private const val DEFAULT_STUN_PORT = 3478
+    private const val STUN_HEADER_SIZE = 20
+    private const val STUN_BINDING_REQUEST = 0x0001
+    private const val STUN_BINDING_SUCCESS = 0x0101
+    private const val STUN_MAGIC_COOKIE = 0x2112A442
+    private const val ATTR_MAPPED_ADDRESS = 0x0001
+    private const val ATTR_XOR_MAPPED_ADDRESS = 0x0020
+    private const val POSITIVE_TTL_MS = 5 * 60 * 1000L
+    private const val NEGATIVE_TTL_MS = 60 * 1000L
+
+    private val random = SecureRandom()
+    private val cacheLock = Any()
+    private var cachedKey: String? = null
+    private var cachedAtMs: Long = 0L
+    private var cachedResult: NatProbeResult? = null
+
+    fun resolveStunPair(iceUrls: List<String>): Pair<StunEndpoint, StunEndpoint>? {
+        var primary: StunEndpoint? = null
+        var fallbackHost: String? = null
+        for (raw in iceUrls) {
+            val trimmed = raw.trim()
+            val lower = trimmed.lowercase()
+            when {
+                lower.startsWith("stun:") -> {
+                    val ep = parseIceEndpoint(trimmed.substring(5), DEFAULT_STUN_PORT)
+                    if (ep != null) {
+                        primary = ep
+                        break
+                    }
+                }
+                lower.startsWith("stuns:") -> {
+                    if (primary == null) {
+                        val ep = parseIceEndpoint(trimmed.substring(6), DEFAULT_STUN_PORT)
+                        if (ep != null) {
+                            val udpPort = if (ep.port == 5349) DEFAULT_STUN_PORT else ep.port
+                            primary = StunEndpoint(ep.host, udpPort)
+                        }
+                    }
+                }
+                lower.startsWith("turn:") || lower.startsWith("turns:") -> {
+                    if (fallbackHost == null) {
+                        val idx = trimmed.indexOf(':')
+                        val ep = if (idx >= 0) parseIceEndpoint(trimmed.substring(idx + 1), DEFAULT_STUN_PORT) else null
+                        if (ep != null) {
+                            fallbackHost = deriveStunHost(ep.host)
+                        }
+                    }
+                }
+            }
+        }
+        val first = primary ?: fallbackHost?.let { StunEndpoint(it, DEFAULT_STUN_PORT) } ?: return null
+        if (first.port >= 65535) return null
+        val second = StunEndpoint(first.host, first.port + 1)
+        return first to second
+    }
+
+    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 450L): NatProbeResult {
+        val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
+        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}"
+        val now = System.currentTimeMillis()
+        synchronized(cacheLock) {
+            val prev = cachedResult
+            if (prev != null && cachedKey == key) {
+                val ttl = if (prev.type == NatProbeResult.TYPE_UNKNOWN) NEGATIVE_TTL_MS else POSITIVE_TTL_MS
+                if (now - cachedAtMs < ttl) {
+                    return prev
+                }
+            }
+        }
+        val result = runCatching {
+            probeEndpoints(pair.first, pair.second, timeoutMs)
+        }.getOrDefault(NatProbeResult())
+        synchronized(cacheLock) {
+            cachedKey = key
+            cachedAtMs = System.currentTimeMillis()
+            cachedResult = result
+        }
+        return result
+    }
+
+    internal fun clearCacheForTest() {
+        synchronized(cacheLock) {
+            cachedKey = null
+            cachedAtMs = 0L
+            cachedResult = null
+        }
+    }
+
+    internal fun probeEndpoints(
+        primary: StunEndpoint,
+        secondary: StunEndpoint,
+        timeoutMs: Long = 450L,
+    ): NatProbeResult {
+        val pAddr = resolveUdp4(primary) ?: return NatProbeResult()
+        val sAddr = resolveUdp4(secondary) ?: return NatProbeResult()
+        val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
+
+        DatagramSocket(0).use { sock1 ->
+            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 180)) ?: return NatProbeResult()
+            val r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 180))
+                ?: return NatProbeResult(publicIp = r1.first, primaryPort = r1.second)
+
+            if (r1.first == r2.first && r1.second == r2.second) {
+                return NatProbeResult(
+                    type = NatProbeResult.TYPE_CONE,
+                    portStep = 0,
+                    publicIp = r1.first,
+                    primaryPort = r1.second,
+                    secondaryPort = r2.second,
+                )
+            }
+            if (r1.first != r2.first) {
+                return NatProbeResult(
+                    type = NatProbeResult.TYPE_SYMMETRIC_RANDOM,
+                    portStep = 0,
+                    publicIp = r1.first,
+                    primaryPort = r1.second,
+                    secondaryPort = r2.second,
+                )
+            }
+
+            val r3 = if (deadlineMs - System.currentTimeMillis() >= 90L) {
+                runCatching {
+                    DatagramSocket(0).use { sock2 ->
+                        queryStun(sock2, pAddr, remainingSlice(deadlineMs, 150))
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            val (type, step) = classifySymmetric(r1.first, r1.second, r2.second, r3?.first, r3?.second ?: 0, r3 != null)
+            return NatProbeResult(
+                type = type,
+                portStep = step,
+                publicIp = r1.first,
+                primaryPort = r1.second,
+                secondaryPort = r2.second,
+            )
+        }
+    }
+
+    internal fun classifySymmetric(
+        ip1: String,
+        port1: Int,
+        port2: Int,
+        ip3: String?,
+        port3: Int,
+        hasThird: Boolean,
+    ): Pair<String, Int> {
+        val d1 = port2 - port1
+        if (hasThird && ip3 == ip1) {
+            val d2 = port3 - port2
+            val sameSign = (d1 > 0 && d2 > 0) || (d1 < 0 && d2 < 0)
+            if (sameSign && abs(d1) <= 16 && abs(d2) <= 16) {
+                val chosen = if (abs(d1) <= abs(d2)) d1 else d2
+                return NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL to chosen
+            }
+            if (sameSign && abs(d1) <= 16 && abs(d2) <= 32) {
+                return NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL to d1
+            }
+            return NatProbeResult.TYPE_SYMMETRIC_RANDOM to 0
+        }
+        return if (d1 != 0 && abs(d1) <= 16) {
+            NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL to d1
+        } else {
+            NatProbeResult.TYPE_SYMMETRIC_RANDOM to 0
+        }
+    }
+
+    internal fun buildBindingRequest(): Pair<ByteArray, ByteArray> {
+        val txId = ByteArray(12)
+        random.nextBytes(txId)
+        val pkt = ByteBuffer.allocate(STUN_HEADER_SIZE).order(ByteOrder.BIG_ENDIAN).apply {
+            putShort(STUN_BINDING_REQUEST.toShort())
+            putShort(0)
+            putInt(STUN_MAGIC_COOKIE)
+            put(txId)
+        }.array()
+        return pkt to txId
+    }
+
+    internal fun parseBindingResponse(pkt: ByteArray, len: Int, txId: ByteArray): Pair<String, Int>? {
+        if (len < STUN_HEADER_SIZE || len > pkt.size || txId.size != 12) return null
+        val buf = ByteBuffer.wrap(pkt, 0, len).order(ByteOrder.BIG_ENDIAN)
+        val msgType = buf.short.toInt() and 0xffff
+        val msgLen = buf.short.toInt() and 0xffff
+        val cookie = buf.int
+        if (msgType != STUN_BINDING_SUCCESS || cookie != STUN_MAGIC_COOKIE) return null
+        if (STUN_HEADER_SIZE + msgLen > len) return null
+        val gotTx = ByteArray(12)
+        buf.get(gotTx)
+        if (!gotTx.contentEquals(txId)) return null
+
+        var fallback: Pair<String, Int>? = null
+        val end = STUN_HEADER_SIZE + msgLen
+        var off = STUN_HEADER_SIZE
+        while (off + 4 <= end) {
+            val attrType = ((pkt[off].toInt() and 0xff) shl 8) or (pkt[off + 1].toInt() and 0xff)
+            val attrLen = ((pkt[off + 2].toInt() and 0xff) shl 8) or (pkt[off + 3].toInt() and 0xff)
+            val valStart = off + 4
+            val valEnd = valStart + attrLen
+            if (valEnd > end) break
+
+            if (attrLen >= 8 && (pkt[valStart + 1].toInt() and 0xff) == 0x01) {
+                if (attrType == ATTR_XOR_MAPPED_ADDRESS) {
+                    val xPort = ((pkt[valStart + 2].toInt() and 0xff) shl 8) or (pkt[valStart + 3].toInt() and 0xff)
+                    val port = xPort xor (STUN_MAGIC_COOKIE ushr 16)
+                    val b0 = (pkt[valStart + 4].toInt() and 0xff) xor 0x21
+                    val b1 = (pkt[valStart + 5].toInt() and 0xff) xor 0x12
+                    val b2 = (pkt[valStart + 6].toInt() and 0xff) xor 0xa4
+                    val b3 = (pkt[valStart + 7].toInt() and 0xff) xor 0x42
+                    if (port in 1..65535) return "$b0.$b1.$b2.$b3" to port
+                } else if (attrType == ATTR_MAPPED_ADDRESS) {
+                    val port = ((pkt[valStart + 2].toInt() and 0xff) shl 8) or (pkt[valStart + 3].toInt() and 0xff)
+                    val b0 = pkt[valStart + 4].toInt() and 0xff
+                    val b1 = pkt[valStart + 5].toInt() and 0xff
+                    val b2 = pkt[valStart + 6].toInt() and 0xff
+                    val b3 = pkt[valStart + 7].toInt() and 0xff
+                    if (port in 1..65535) fallback = "$b0.$b1.$b2.$b3" to port
+                }
+            }
+            off = valStart + ((attrLen + 3) and 3.inv())
+        }
+        return fallback
+    }
+
+    private fun queryStun(socket: DatagramSocket, dst: InetSocketAddress, sliceMs: Int): Pair<String, Int>? {
+        if (sliceMs <= 0) return null
+        val (req, txId) = buildBindingRequest()
+        val buf = ByteArray(512)
+        return runCatching {
+            socket.send(DatagramPacket(req, req.size, dst))
+            val recv = DatagramPacket(buf, buf.size)
+            val until = System.currentTimeMillis() + sliceMs
+            while (System.currentTimeMillis() < until) {
+                val left = (until - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                socket.soTimeout = left
+                socket.receive(recv)
+                val parsed = parseBindingResponse(buf, recv.length, txId)
+                if (parsed != null) return@runCatching parsed
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun remainingSlice(deadlineMs: Long, maxSliceMs: Int): Int {
+        val left = (deadlineMs - System.currentTimeMillis()).toInt()
+        return left.coerceAtMost(maxSliceMs).coerceAtLeast(0)
+    }
+
+    private fun resolveUdp4(ep: StunEndpoint): InetSocketAddress? {
+        return runCatching {
+            val addr = InetAddress.getAllByName(ep.host).firstOrNull { it is Inet4Address } ?: return null
+            InetSocketAddress(addr, ep.port)
+        }.getOrNull()
+    }
+
+    private fun parseIceEndpoint(raw: String, fallbackPort: Int): StunEndpoint? {
+        val hostPort = raw.substringBefore('?').trim()
+        if (hostPort.isEmpty()) return null
+        if (hostPort.startsWith("[")) {
+            val closeIdx = hostPort.indexOf(']')
+            if (closeIdx <= 1) return null
+            val host = hostPort.substring(1, closeIdx)
+            val rest = hostPort.substring(closeIdx + 1)
+            val port = if (rest.startsWith(":")) rest.substring(1).toIntOrNull() else fallbackPort
+            if (port == null || port !in 1..65535) return null
+            return StunEndpoint(host, port)
+        }
+        val colonIdx = hostPort.indexOf(':')
+        if (colonIdx < 0) {
+            return StunEndpoint(hostPort, fallbackPort)
+        }
+        if (hostPort.indexOf(':', colonIdx + 1) >= 0) {
+            return null
+        }
+        val host = hostPort.substring(0, colonIdx).trim()
+        val port = hostPort.substring(colonIdx + 1).trim().toIntOrNull()
+        if (host.isEmpty() || port == null || port !in 1..65535) return null
+        return StunEndpoint(host, port)
+    }
+
+    private fun deriveStunHost(host: String): String {
+        val isIp = host.all { it.isDigit() || it == '.' } || host.contains(':')
+        if (isIp) return host
+        val lower = host.lowercase()
+        val stripped = if (lower.startsWith("turn.")) host.substring(5) else host
+        return "stun.$stripped"
+    }
+}

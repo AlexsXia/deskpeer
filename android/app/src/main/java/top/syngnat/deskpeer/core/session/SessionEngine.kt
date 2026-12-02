@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import org.webrtc.DataChannel
@@ -62,6 +64,8 @@ import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.model.payloadOf
 import top.syngnat.deskpeer.core.model.protocolEnvelope
 import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.net.NatProbe
+import top.syngnat.deskpeer.core.net.NatProbeResult
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.security.IdentityManager
@@ -154,6 +158,7 @@ class SessionEngine(
     private val guest: Boolean,
     private val forceTurn: Boolean = false,
     private val forceSoftwareDecode: Boolean = false,
+    private val requestedPermissions: Permissions? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -165,7 +170,12 @@ class SessionEngine(
     private val fatalHandled = AtomicBoolean(false)
     private val factoryDisposed = AtomicBoolean(false)
     private val sessionId = Wire.newId()
-    private val stateFlow = MutableStateFlow(SessionUiState(targetName = target.name))
+    private val stateFlow = MutableStateFlow(
+        SessionUiState(
+            targetName = target.name,
+            permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true),
+        ),
+    )
     val state: StateFlow<SessionUiState> = stateFlow
 
     @Volatile
@@ -251,46 +261,57 @@ class SessionEngine(
             if (closed.get()) return
             val creds = api.ice()
             if (closed.get()) return
-            val token = api.signalToken()
-            if (closed.get()) return
+            val natDeferred = scope.async {
+                if (forceTurn) NatProbeResult() else NatProbe.probeCached(creds.urls)
+            }
+            try {
+                val token = api.signalToken()
+                if (closed.get()) return
 
-            val socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
-            val accepted = synchronized(lock) {
-                if (closed.get()) {
-                    false
-                } else {
-                    signal = socket
-                    true
+                val socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+                val accepted = synchronized(lock) {
+                    if (closed.get()) {
+                        false
+                    } else {
+                        signal = socket
+                        true
+                    }
                 }
-            }
-            if (!accepted) {
-                runCatching { socket.close() }
-                return
-            }
-            socket.send(
-                protocolEnvelope(
-                    Wire.TYPE_CLIENT_HELLO,
-                    deviceId = localDeviceId,
-                    payload = payloadOf(
-                        ClientHelloPayload(
-                            platform = "android",
-                            deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
-                            capabilities = InputMappings.keyboardCapabilities,
+                if (!accepted) {
+                    runCatching { socket.close() }
+                    return
+                }
+                socket.send(
+                    protocolEnvelope(
+                        Wire.TYPE_CLIENT_HELLO,
+                        deviceId = localDeviceId,
+                        payload = payloadOf(
+                            ClientHelloPayload(
+                                platform = "android",
+                                deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
+                                capabilities = InputMappings.keyboardCapabilities,
+                            ),
                         ),
                     ),
-                ),
-            )
-            if (closed.get()) return
+                )
+                if (closed.get()) return
 
-            runWebRtc {
-                createPeer(creds)
-                probeVideoCapabilities()
+                runWebRtc {
+                    createPeer(creds)
+                    probeVideoCapabilities()
+                }
+                if (closed.get()) return
+                scope.launch { receiveSignals(socket) }
+                scope.launch { collectStats() }
+                if (closed.get()) return
+                val natResult = withTimeoutOrNull(300L) { natDeferred.await() } ?: NatProbeResult()
+                Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep}")
+                sendSessionRequest(buildRequestPayload(natResult))
+            } finally {
+                if (!natDeferred.isCompleted) {
+                    natDeferred.cancel()
+                }
             }
-            if (closed.get()) return
-            scope.launch { receiveSignals(socket) }
-            scope.launch { collectStats() }
-            if (closed.get()) return
-            sendSessionRequest(buildRequestPayload())
         } catch (error: CancellationException) {
             if (closed.get()) return
             throw error
@@ -1116,12 +1137,14 @@ class SessionEngine(
         return added
     }
 
-    private fun buildRequestPayload(): SessionRequestPayload {
+    private fun buildRequestPayload(natResult: NatProbeResult = NatProbeResult()): SessionRequestPayload {
         val capabilities = InputMappings.keyboardCapabilities
         val videoCodecs = localVideoCodecs.map { it.wireValue }
         val requestedCodec = stateFlow.value.quality.codec.takeIf {
             it != VideoCodec.AUTO && it in localVideoCodecs
         } ?: VideoCodec.AUTO
+        val hintType = natResult.type.takeIf { it != NatProbeResult.TYPE_UNKNOWN }
+        val hintStep = natResult.portStep.takeIf { it != 0 && hintType == NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL }
         val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { !guest && pin.isNotBlank() }
         if (guest) {
             return SessionRequestPayload(
@@ -1130,6 +1153,9 @@ class SessionEngine(
                 videoCodecs = videoCodecs,
                 videoCodec = requestedCodec.wireValue,
                 transport = if (forceTurn) "turn" else "p2p",
+                natType = hintType,
+                natPortStep = hintStep,
+                requestedPermissions = requestedPermissions,
             )
         }
         if (normalizedPin.isNullOrBlank()) {
@@ -1139,6 +1165,9 @@ class SessionEngine(
                 videoCodecs = videoCodecs,
                 videoCodec = requestedCodec.wireValue,
                 transport = if (forceTurn) "turn" else "p2p",
+                natType = hintType,
+                natPortStep = hintStep,
+                requestedPermissions = requestedPermissions,
             )
         }
         if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
@@ -1153,6 +1182,9 @@ class SessionEngine(
             videoCodecs = videoCodecs,
             videoCodec = requestedCodec.wireValue,
             transport = if (forceTurn) "turn" else "p2p",
+            natType = hintType,
+            natPortStep = hintStep,
+            requestedPermissions = requestedPermissions,
         )
     }
 

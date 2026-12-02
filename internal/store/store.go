@@ -176,6 +176,13 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			platform TEXT NOT NULL,
 			public_key TEXT NOT NULL DEFAULT '',
 			role TEXT NOT NULL DEFAULT 'target',
+			group_name TEXT NOT NULL DEFAULT '',
+			favorite INTEGER NOT NULL DEFAULT 0,
+			auth_policy TEXT NOT NULL DEFAULT 'trusted',
+			mac_address TEXT NOT NULL DEFAULT '',
+			last_ip TEXT NOT NULL DEFAULT '',
+			preferred_codec TEXT NOT NULL DEFAULT '',
+			tags TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL,
 			last_seen_at INTEGER
 		)`,
@@ -346,10 +353,7 @@ func (s *Store) GetUserPreferences(ctx context.Context, userID string) (AccountP
 	return prefs, nil
 }
 
-func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferences) (AccountPreferences, error) {
-	if strings.TrimSpace(prefs.UserID) == "" {
-		return AccountPreferences{}, errors.New("user id is required")
-	}
+func normalizePreferences(prefs AccountPreferences) AccountPreferences {
 	if strings.TrimSpace(prefs.ThemePreset) == "" {
 		prefs.ThemePreset = "12t"
 	}
@@ -364,6 +368,14 @@ func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferen
 	} else if prefs.BitrateCapMbps > 50 {
 		prefs.BitrateCapMbps = 50
 	}
+	return prefs
+}
+
+func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferences) (AccountPreferences, error) {
+	if strings.TrimSpace(prefs.UserID) == "" {
+		return AccountPreferences{}, errors.New("user id is required")
+	}
+	prefs = normalizePreferences(prefs)
 	now := time.Now().UTC()
 	prefs.UpdatedAt = now
 	_, err := s.db.ExecContext(ctx, `INSERT INTO user_preferences(
@@ -384,6 +396,69 @@ func (s *Store) UpsertUserPreferences(ctx context.Context, prefs AccountPreferen
 		boolToInt(prefs.DefaultAllowClipboard), boolToInt(prefs.DefaultAllowFiles), now.Unix())
 	if err != nil {
 		return AccountPreferences{}, fmt.Errorf("upsert user preferences: %w", err)
+	}
+	return prefs, nil
+}
+
+// PatchUserPreferences atomically reads, mutates, and persists preferences inside a single transaction
+// so concurrent partial updates cannot clobber each other.
+func (s *Store) PatchUserPreferences(ctx context.Context, userID string, mutate func(*AccountPreferences) error) (AccountPreferences, error) {
+	if strings.TrimSpace(userID) == "" {
+		return AccountPreferences{}, errors.New("user id is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return AccountPreferences{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	prefs := DefaultAccountPreferences(userID)
+	var (
+		defTurn, autoLock, allowClip, allowFiles int
+		updatedAt                                int64
+	)
+	row := tx.QueryRowContext(ctx, `SELECT theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+		FROM user_preferences WHERE user_id = ?`, userID)
+	err = row.Scan(&prefs.ThemePreset, &prefs.ColorMode, &prefs.DefaultCodec, &prefs.BitrateCapMbps,
+		&defTurn, &autoLock, &allowClip, &allowFiles, &updatedAt)
+	if err == nil {
+		prefs.DefaultTurn = defTurn != 0
+		prefs.AutoLockOnDisconnect = autoLock != 0
+		prefs.DefaultAllowClipboard = allowClip != 0
+		prefs.DefaultAllowFiles = allowFiles != 0
+		prefs.UpdatedAt = time.Unix(updatedAt, 0).UTC()
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return AccountPreferences{}, fmt.Errorf("get user preferences: %w", err)
+	}
+
+	if mutate != nil {
+		if err := mutate(&prefs); err != nil {
+			return AccountPreferences{}, err
+		}
+	}
+	prefs = normalizePreferences(prefs)
+	now := time.Now().UTC()
+	prefs.UpdatedAt = now
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_preferences(
+		user_id,theme_preset,color_mode,default_codec,bitrate_cap_mbps,default_turn,auto_lock_on_disconnect,default_allow_clipboard,default_allow_files,updated_at
+	) VALUES(?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(user_id) DO UPDATE SET
+		theme_preset = excluded.theme_preset,
+		color_mode = excluded.color_mode,
+		default_codec = excluded.default_codec,
+		bitrate_cap_mbps = excluded.bitrate_cap_mbps,
+		default_turn = excluded.default_turn,
+		auto_lock_on_disconnect = excluded.auto_lock_on_disconnect,
+		default_allow_clipboard = excluded.default_allow_clipboard,
+		default_allow_files = excluded.default_allow_files,
+		updated_at = excluded.updated_at`,
+		prefs.UserID, prefs.ThemePreset, prefs.ColorMode, prefs.DefaultCodec, prefs.BitrateCapMbps,
+		boolToInt(prefs.DefaultTurn), boolToInt(prefs.AutoLockOnDisconnect),
+		boolToInt(prefs.DefaultAllowClipboard), boolToInt(prefs.DefaultAllowFiles), now.Unix()); err != nil {
+		return AccountPreferences{}, fmt.Errorf("upsert user preferences: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return AccountPreferences{}, err
 	}
 	return prefs, nil
 }
@@ -572,8 +647,18 @@ func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
 }
 
 func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID string, patch DevicePatch) (Device, error) {
-	device, err := s.GetDevice(ctx, deviceID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return Device{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRowContext(ctx, `SELECT `+deviceSelectColumns+` FROM devices WHERE id = ?`, deviceID)
+	device, err := scanDevice(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Device{}, ErrNotFound
+		}
 		return Device{}, err
 	}
 	if device.UserID != userID {
@@ -611,10 +696,13 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID strin
 	if patch.Tags != nil {
 		device.Tags = strings.TrimSpace(*patch.Tags)
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE devices SET name=?, group_name=?, favorite=?, auth_policy=?, mac_address=?, last_ip=?, preferred_codec=?, tags=? WHERE id=? AND user_id=?`,
+	_, err = tx.ExecContext(ctx, `UPDATE devices SET name=?, group_name=?, favorite=?, auth_policy=?, mac_address=?, last_ip=?, preferred_codec=?, tags=? WHERE id=? AND user_id=?`,
 		device.Name, device.GroupName, boolToInt(device.Favorite), device.AuthPolicy, device.MACAddress, device.LastIP, device.PreferredCodec, device.Tags, deviceID, userID)
 	if err != nil {
 		return Device{}, fmt.Errorf("update device metadata: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Device{}, err
 	}
 	return device, nil
 }

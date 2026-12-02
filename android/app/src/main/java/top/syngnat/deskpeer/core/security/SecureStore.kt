@@ -35,7 +35,10 @@ class SecureStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("deskpeer_secure_v1", Context.MODE_PRIVATE)
     private val plainPrefs = appContext.getSharedPreferences("deskpeer_preferences_v1", Context.MODE_PRIVATE)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     val serverUrl: String
         get() = plainPrefs.getString(KEY_SERVER_URL, null)?.takeIf { it.isNotBlank() }

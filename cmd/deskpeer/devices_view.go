@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"sort"
@@ -89,13 +90,14 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 
 	// Filter by group & query
 	filtered := filterDevices(allRemote, a.deviceQuery)
+	groupFilter := strings.TrimSpace(a.fleetGroupFilter)
 	gridDevices := make([]client.Device, 0, len(filtered))
 	for _, d := range filtered {
-		if a.fleetGroupFilter == "__fav" && !d.Favorite {
+		if groupFilter == "__fav" && !d.Favorite {
 			continue
-		} else if a.fleetGroupFilter == "__ungrouped" && strings.TrimSpace(d.GroupName) != "" {
+		} else if groupFilter == "__ungrouped" && strings.TrimSpace(d.GroupName) != "" {
 			continue
-		} else if a.fleetGroupFilter != "" && a.fleetGroupFilter != "__fav" && a.fleetGroupFilter != "__ungrouped" && d.GroupName != a.fleetGroupFilter {
+		} else if groupFilter != "" && groupFilter != "__fav" && groupFilter != "__ungrouped" && strings.TrimSpace(d.GroupName) != groupFilter {
 			continue
 		}
 		gridDevices = append(gridDevices, d)
@@ -123,12 +125,14 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 		a.fleetInspectorMAC = selectedDev.MACAddress
 		a.fleetInspectorPolicy = selectedDev.AuthPolicy
 		if a.fleetInspectorPolicy == "" {
-			a.fleetInspectorPolicy = "attended"
+			a.fleetInspectorPolicy = "trusted"
 		}
 		a.fleetInspectorCodec = selectedDev.PreferredCodec
 		if a.fleetInspectorCodec == "" {
 			a.fleetInspectorCodec = "auto"
 		}
+		a.unattendedPassword = ""
+		a.sessionAuthErr = ""
 	}
 
 	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
@@ -137,54 +141,59 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 			Width(218).
 			HeightPercent(100).
 			Shrink(0).
-			Padding(12, 10).
-			Gap(5).
 			Background(p.SidebarBG).
 			Border(1, p.Border).
 			Children(func() {
-				tText(c, "Group").FontSize(10).FontWeight(700).LetterSpacing(0.5).TextColor(p.TextMuted).Padding(2, 8)
-				fleetGroupRow(c, p, "All", fmt.Sprintf("%d", len(allRemote)), a.fleetGroupFilter == "", func() { a.fleetGroupFilter = "" })
-				favCount := 0
-				onlineCount := 0
-				for _, d := range allRemote {
-					if d.Favorite {
-						favCount++
-					}
-					if d.Online {
-						onlineCount++
-					}
-				}
-				fleetGroupRow(c, p, "Favorites", fmt.Sprintf("%d", favCount), a.fleetGroupFilter == "__fav", func() { a.fleetGroupFilter = "__fav" })
-				for _, g := range groups {
-					gName := g.Name
-					fleetGroupRow(c, p, gName, fmt.Sprintf("%d", g.Count), a.fleetGroupFilter == gName, func() { a.fleetGroupFilter = gName })
-				}
-				fleetGroupRow(c, p, "Ungrouped", "", a.fleetGroupFilter == "__ungrouped", func() { a.fleetGroupFilter = "__ungrouped" })
+				ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+					ui.Column(c).WidthPercent(100).Padding(12, 10).Gap(5).Children(func() {
+						tText(c, "Group").FontSize(10).FontWeight(700).LetterSpacing(0.5).TextColor(p.TextMuted).Padding(2, 8)
+						fleetGroupRow(c, p, "All", fmt.Sprintf("%d", len(allRemote)), a.fleetGroupFilter == "", func() { a.fleetGroupFilter = "" })
+						favCount := 0
+						onlineCount := 0
+						ungroupedCount := 0
+						for _, d := range allRemote {
+							if d.Favorite {
+								favCount++
+							}
+							if d.Online {
+								onlineCount++
+							}
+							if strings.TrimSpace(d.GroupName) == "" {
+								ungroupedCount++
+							}
+						}
+						fleetGroupRow(c, p, "Favorites", fmt.Sprintf("%d", favCount), a.fleetGroupFilter == "__fav", func() { a.fleetGroupFilter = "__fav" })
+						for _, g := range groups {
+							gName := g.Name
+							fleetGroupRowRaw(c, p, gName, fmt.Sprintf("%d", g.Count), a.fleetGroupFilter == gName, func() { a.fleetGroupFilter = gName })
+						}
+						fleetGroupRow(c, p, "Ungrouped", fmt.Sprintf("%d", ungroupedCount), a.fleetGroupFilter == "__ungrouped", func() { a.fleetGroupFilter = "__ungrouped" })
 
-				ui.Box(c).Grow(1)
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Margin(6, 4)
+						ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Margin(6, 4)
 
-				// Trust Posture Stats
-				ui.Column(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.CardBG).Border(1, p.Border).Gap(4).Children(func() {
-					ui.Row(c).WidthPercent(100).Children(func() {
-						tText(c, "Online").FontSize(10.5).TextColor(p.TextMuted)
-						ui.Box(c).Grow(1)
-						ui.Text(c, fmt.Sprintf("%d / %d", onlineCount, len(allRemote))).FontSize(10.5).FontWeight(700).TextColor(p.Success)
-					})
-					ui.Row(c).WidthPercent(100).Children(func() {
-						tText(c, "Security").FontSize(10.5).TextColor(p.TextMuted)
-						ui.Box(c).Grow(1)
-						ui.Text(c, "Ed25519").FontSize(10.5).FontWeight(650).TextColor(p.Accent)
+						// Trust Posture Stats
+						ui.Column(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.CardBG).Border(1, p.Border).Gap(4).Children(func() {
+							ui.Row(c).WidthPercent(100).Children(func() {
+								tText(c, "Online").FontSize(10.5).TextColor(p.TextMuted)
+								ui.Box(c).Grow(1)
+								ui.Text(c, fmt.Sprintf("%d / %d", onlineCount, len(allRemote))).FontSize(10.5).FontWeight(700).TextColor(p.Success)
+							})
+							ui.Row(c).WidthPercent(100).Children(func() {
+								tText(c, "Security").FontSize(10.5).TextColor(p.TextMuted)
+								ui.Box(c).Grow(1)
+								ui.Text(c, "Ed25519").FontSize(10.5).FontWeight(650).TextColor(p.Accent)
+							})
+						})
+
+						secondaryButton(c, p, "Batch Wake-on-LAN", playSVG, false, func() {
+							a.batchWakeOnLAN(gridDevices)
+						}).WidthPercent(100).Height(31)
+
+						secondaryButton(c, p, "Export Ed25519 Fingerprints", copySVG, false, func() {
+							a.exportFingerprintsJSON(gridDevices)
+						}).WidthPercent(100).Height(31)
 					})
 				})
-
-				secondaryButton(c, p, "Batch Wake-on-LAN", playSVG, false, func() {
-					a.batchWakeOnLAN(gridDevices)
-				}).WidthPercent(100).Height(31)
-
-				secondaryButton(c, p, "Export Ed25519 Fingerprints", copySVG, false, func() {
-					a.exportFingerprintsJSON(gridDevices)
-				}).WidthPercent(100).Height(31)
 			})
 
 		// CENTER MATRIX GRID
@@ -208,6 +217,9 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 
 			ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
 				ui.Column(c).WidthPercent(100).Padding(14, 16, 20, 16).Gap(10).Children(func() {
+					if a.err != "" && a.err != a.sessionAuthErr {
+						errorBanner(c, p, "", a.err)
+					}
 					if len(gridDevices) == 0 {
 						if len(allRemote) == 0 {
 							deviceEmptyCard(c, a, p)
@@ -240,10 +252,19 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 		// RIGHT INSPECTOR (336px)
 		a.fleetInspectorPanel(c, p, selectedDev, hasSelected)
 	})
+	a.confirmDeleteDeviceModal(c, p)
 }
 
 func fleetGroupRow(c *ui.Context, p palette, label, count string, active bool, onClick func()) {
-	btn := ui.ButtonBase(c).Label(tr(label)).WidthPercent(100).Height(31).Padding(0, 10).Radius(8).AlignItems(ui.Center)
+	fleetGroupRowText(c, p, tr(label), count, active, onClick)
+}
+
+func fleetGroupRowRaw(c *ui.Context, p palette, label, count string, active bool, onClick func()) {
+	fleetGroupRowText(c, p, label, count, active, onClick)
+}
+
+func fleetGroupRowText(c *ui.Context, p palette, displayLabel, count string, active bool, onClick func()) {
+	btn := ui.ButtonBase(c).Label(displayLabel).WidthPercent(100).Height(31).Padding(0, 10).Radius(8).AlignItems(ui.Center)
 	fg := p.TextMuted
 	if active {
 		btn.Background(p.FlatNavActiveBG)
@@ -254,7 +275,7 @@ func fleetGroupRow(c *ui.Context, p palette, label, count string, active bool, o
 	}
 	btn.Children(func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			tText(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
+			ui.Text(c, displayLabel).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().Grow(1)
 			if count != "" {
 				ui.Text(c, count).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted)
 			}
@@ -301,11 +322,11 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 			})
 			ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
 				if strings.TrimSpace(device.GroupName) != "" {
-					pillBadge(c, p, device.GroupName, badgeAccent)
+					rawPillBadge(c, p, strings.TrimSpace(device.GroupName), badgeAccent)
 				}
 				policy := device.AuthPolicy
 				if policy == "" {
-					policy = "attended"
+					policy = "trusted"
 				}
 				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
 				ui.Box(c).Grow(1)
@@ -316,6 +337,8 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 	if card.Clicked() {
 		a.selected = device.ID
 		a.fleetInspectorEditing = ""
+		a.unattendedPassword = ""
+		a.sessionAuthErr = ""
 	}
 }
 
@@ -441,10 +464,11 @@ func (a *app) toggleDeviceFavorite(device client.Device) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		updated, err := a.client.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
+		c := a.apiClient()
+		updated, err := c.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
 		if err != nil && sessionInvalid(err) {
 			if refErr := a.refreshAccessToken(ctx); refErr == nil {
-				updated, err = a.client.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
+				updated, err = c.UpdateDevice(ctx, device.ID, client.DevicePatch{Favorite: &next})
 			}
 		}
 		a.update(func() {
@@ -468,18 +492,31 @@ func (a *app) saveDeviceMetadata(deviceID string) {
 	}
 	group := strings.TrimSpace(a.fleetInspectorGroup)
 	mac := strings.TrimSpace(a.fleetInspectorMAC)
+	if mac != "" {
+		if _, err := net.ParseMAC(mac); err != nil {
+			a.showToast(tr("Enter a valid MAC address (e.g. AA:BB:CC:DD:EE:FF)"), badgeDanger)
+			return
+		}
+	}
 	policy := strings.TrimSpace(a.fleetInspectorPolicy)
 	codec := strings.TrimSpace(a.fleetInspectorCodec)
 	a.fleetInspectorSaving = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		updated, err := a.client.UpdateDevice(ctx, deviceID, client.DevicePatch{
+		c := a.apiClient()
+		patch := client.DevicePatch{
 			GroupName:      &group,
 			MACAddress:     &mac,
 			AuthPolicy:     &policy,
 			PreferredCodec: &codec,
-		})
+		}
+		updated, err := c.UpdateDevice(ctx, deviceID, patch)
+		if err != nil && sessionInvalid(err) {
+			if refErr := a.refreshAccessToken(ctx); refErr == nil {
+				updated, err = c.UpdateDevice(ctx, deviceID, patch)
+			}
+		}
 		a.update(func() {
 			a.fleetInspectorSaving = false
 			if err != nil {
@@ -526,6 +563,10 @@ func (a *app) batchWakeOnLAN(devices []client.Device) {
 			}
 		}
 		a.update(func() {
+			if sent == 0 {
+				a.showToast(tr("Wake-on-LAN failed"), badgeDanger)
+				return
+			}
 			a.showToast(fmt.Sprintf("%s (%d)", tr("Wake-on-LAN sent"), sent), badgeSuccess)
 		})
 	}()
@@ -725,9 +766,53 @@ func deviceMoreButton(c *ui.Context, a *app, p palette, device client.Device) {
 			a.selectNav(navSettings)
 		}
 		if m.Item(tr("Remove device")).Chosen() {
-			a.deleteDevice(device.ID)
+			a.confirmDeleteDeviceID = device.ID
 		}
 	})
+}
+
+func (a *app) confirmDeleteDeviceModal(c *ui.Context, p palette) {
+	if a.confirmDeleteDeviceID == "" {
+		return
+	}
+	open := true
+	deviceName := a.confirmDeleteDeviceID
+	for _, d := range a.devices {
+		if d.ID == a.confirmDeleteDeviceID {
+			deviceName = d.Name
+			break
+		}
+	}
+	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		panel.
+			Width(400).
+			MaxWidthPercent(92).
+			Padding(20).
+			Gap(12).
+			Background(p.CardBG).
+			Border(1, p.Border).
+			Radius(16).
+			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.42)).
+			Children(func() {
+				tText(c, "Remove device").FontSize(16).FontWeight(700).TextColor(p.Text)
+				tText(c, trf("Remove %s from your account? Unattended sessions from this host will require re-enrollment.", deviceName)).FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
+				ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+					secondaryButton(c, p, "Cancel", nil, false, func() {
+						a.confirmDeleteDeviceID = ""
+					}).Height(32)
+					dangerButton(c, p, "Remove device", nil, a.busy, func() {
+						id := a.confirmDeleteDeviceID
+						a.confirmDeleteDeviceID = ""
+						a.deleteDevice(id)
+					}).Height(32)
+				})
+			})
+	})
+	modal.Label(tr("Remove device"))
+	if !open || modal.Dismissed() {
+		a.confirmDeleteDeviceID = ""
+	}
 }
 
 func inspectorMeta(c *ui.Context, p palette, label, value string) {

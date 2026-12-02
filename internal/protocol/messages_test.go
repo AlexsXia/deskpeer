@@ -83,12 +83,16 @@ func TestPreferencesUpdateEnvelopeAndCallerMetadata(t *testing.T) {
 		t.Fatalf("decoded prefs = %+v", got)
 	}
 
+	monIdx := 1
+	reqPerms := Permissions{Screen: true, Mouse: false, Keyboard: false, Files: true}
 	reqEnv, err := NewEnvelope(TypeSessionRequest, "sess-1", "ctrl-1", "tgt-1", SessionRequestPayload{
-		Mode:                SessionModeAttended,
-		ControllerName:      "MacBook-Pro-14",
-		ControllerOS:        "darwin",
-		ControllerEmail:     "linus@example.com",
-		ControllerPublicKey: "pk-123",
+		Mode:                 SessionModeAttended,
+		RequestedPermissions: &reqPerms,
+		MonitorIndex:         &monIdx,
+		ControllerName:       "MacBook-Pro-14",
+		ControllerOS:         "darwin",
+		ControllerEmail:      "linus@example.com",
+		ControllerPublicKey:  "pk-123",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -99,5 +103,55 @@ func TestPreferencesUpdateEnvelopeAndCallerMetadata(t *testing.T) {
 	}
 	if req.ControllerName != "MacBook-Pro-14" || req.ControllerPublicKey != "pk-123" {
 		t.Fatalf("decoded session request = %+v", req)
+	}
+	if req.RequestedPermissions == nil || !req.RequestedPermissions.Files || req.RequestedPermissions.Mouse {
+		t.Fatalf("decoded requested_permissions = %+v", req.RequestedPermissions)
+	}
+	if req.MonitorIndex == nil || *req.MonitorIndex != 1 {
+		t.Fatalf("decoded monitor_index = %v", req.MonitorIndex)
+	}
+}
+
+func TestSessionNATHintsNormalizationAndJSON(t *testing.T) {
+	if got := NormalizeNATType(" Symmetric-Sequential "); got != NATTypeSymmetricSequential {
+		t.Fatalf("NormalizeNATType = %q", got)
+	}
+	if got := NormalizeNATType("evil-type"); got != "" {
+		t.Fatalf("NormalizeNATType unexpected = %q", got)
+	}
+	if got := ClampNATPortStep(4); got != 4 {
+		t.Fatalf("ClampNATPortStep(4) = %d", got)
+	}
+	if got := ClampNATPortStep(-40); got != 0 {
+		t.Fatalf("ClampNATPortStep(-40) = %d", got)
+	}
+	if got := ClampNATPortStep(100); got != 0 {
+		t.Fatalf("ClampNATPortStep(100) = %d", got)
+	}
+
+	// Backward compatibility: zero NAT hints are omitted on wire.
+	emptyReq, err := json.Marshal(SessionRequestPayload{Mode: SessionModeTrusted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(emptyReq) != `{"mode":"trusted"}` {
+		t.Fatalf("empty NAT hint JSON = %s", emptyReq)
+	}
+
+	// Round-trip populated NAT hints.
+	env, err := NewEnvelope(TypeSessionAccept, "sess-2", "tgt-1", "ctrl-1", SessionAcceptPayload{
+		Accepted:    true,
+		NATType:     NATTypeSymmetricSequential,
+		NATPortStep: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var acc SessionAcceptPayload
+	if err := env.DecodePayload(&acc); err != nil {
+		t.Fatal(err)
+	}
+	if acc.NATType != NATTypeSymmetricSequential || acc.NATPortStep != 4 {
+		t.Fatalf("decoded accept = %+v", acc)
 	}
 }

@@ -2,7 +2,10 @@ package main
 
 import "strings"
 
-const PresetID12T = "12t"
+const (
+	PresetID12T     = "12t"
+	PresetIDClassic = "classic"
+)
 
 // ThemePreset describes an account-synced UI theme, layout, and interaction preset.
 type ThemePreset struct {
@@ -21,6 +24,14 @@ var registeredThemePresets = []ThemePreset{
 		NameEN:            "12T Optical Workbench",
 		DescriptionZH:     "Obsidian Plum 暗夜梅紫与玫金光线跳线交互设计（当前默认，并随账号同步至 Android）",
 		DescriptionEN:     "Obsidian Plum & Rose-Gold optical workbench layout (active default, synced to Android)",
+		DefaultAppearance: "dark",
+	},
+	{
+		ID:                PresetIDClassic,
+		NameZH:            "Classic 经典精简面板",
+		NameEN:            "Classic Slate Workbench",
+		DescriptionZH:     "紧凑直观的经典双栏设备管理视图（随账号偏好同步切换）",
+		DescriptionEN:     "Compact classic workbench layout (synced via account preferences)",
 		DefaultAppearance: "dark",
 	},
 }

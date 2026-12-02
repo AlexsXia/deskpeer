@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"syngnat.top/deskpeer/internal/auth"
+	dpclient "syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/config"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/store"
@@ -891,7 +893,7 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if err := json.Unmarshal(prefBody, &prefOut); err != nil {
 		t.Fatal(err)
 	}
-	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) != 1 {
+	if prefOut.Preferences.ThemePreset != "12t" || len(prefOut.AvailablePresets) < 2 {
 		t.Fatalf("unexpected default preferences: %+v", prefOut)
 	}
 
@@ -911,19 +913,22 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 		Platform: "android", DeviceName: "Pixel-9",
 	})
 
-	// Update preferences via PUT
-	nextColor := "light"
-	nextCodec := "vp9"
-	nextCap := 36
-	autoLock := true
-	status, putBody := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{
-		ColorMode:            &nextColor,
-		DefaultCodec:         &nextCodec,
-		BitrateCapMbps:       &nextCap,
-		AutoLockOnDisconnect: &autoLock,
-	})
-	if status != http.StatusOK {
-		t.Fatalf("put prefs status = %d body=%s", status, putBody)
+	// Update preferences via real client.UpdatePreferences with non-empty UpdatedAt
+	api := dpclient.New(env.http.URL)
+	api.SetTokens(tok, "")
+	roundTripPrefs := dpclient.AccountPreferences{
+		ThemePreset:           "12t",
+		ColorMode:             "light",
+		DefaultCodec:          "vp9",
+		BitrateCapMbps:        36,
+		DefaultTurn:           true,
+		AutoLockOnDisconnect:  true,
+		DefaultAllowClipboard: true,
+		DefaultAllowFiles:     false,
+		UpdatedAt:             time.Now().UTC().Format(time.RFC3339),
+	}
+	if _, err := api.UpdatePreferences(ctx, roundTripPrefs); err != nil {
+		t.Fatalf("client.UpdatePreferences failed: %v", err)
 	}
 
 	gotPush := false
@@ -944,7 +949,7 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 			if err := msg.DecodePayload(&p); err != nil {
 				t.Fatal(err)
 			}
-			if p.ThemePreset != "12t" || p.ColorMode != "light" || p.DefaultCodec != "vp9" || p.BitrateCapMbps != 36 || !p.AutoLockOnDisconnect {
+			if p.ThemePreset != "12t" || p.ColorMode != "light" || p.DefaultCodec != "vp9" || p.BitrateCapMbps != 36 || !p.AutoLockOnDisconnect || p.DefaultAllowFiles {
 				t.Fatalf("unexpected pushed prefs payload: %+v", p)
 			}
 			gotPush = true
@@ -956,8 +961,13 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &badPreset}); st != http.StatusBadRequest {
 		t.Fatalf("unknown preset status = %d, want 400", st)
 	}
+	// Reject invalid MAC address on device PATCH
+	badMAC := "not-a-mac"
+	if st, _ := env.request(http.MethodPatch, "/api/v1/devices/"+tgt.ID, tok, updateDeviceRequest{MACAddress: &badMAC}); st != http.StatusBadRequest {
+		t.Fatalf("invalid MAC status = %d, want 400", st)
+	}
 
-	// PATCH device metadata
+	// PATCH device metadata & verify auth_policy=pin rejects SessionModeTrusted
 	grp := "深圳机房"
 	fav := true
 	pol := "pin"
@@ -977,31 +987,84 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 		t.Fatalf("patched device = %+v", patched)
 	}
 
-	// QR mobile approval flow
-	status, qrStartBody := env.request(http.MethodPost, "/api/v1/auth/qr/start", "", map[string]string{})
-	if status != http.StatusCreated {
-		t.Fatalf("qr start status = %d body=%s", status, qrStartBody)
+	// Online target with auth_policy=pin must reject trusted session request
+	connTarget, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Authorization": []string{"Bearer " + tok}},
+		Subprotocols: []string{"deskpeer.v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var qrStart struct {
-		QRID   string `json:"qr_id"`
-		Status string `json:"status"`
+	defer connTarget.Close(websocket.StatusNormalClosure, "")
+	writeEnvelope(t, connTarget, protocol.TypeClientHello, "", tgt.ID, "", protocol.ClientHelloPayload{
+		Platform: "windows", DeviceName: "Office-PC",
+	})
+	// Wait until target hello registers in hub
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := env.server.hub.get(tgt.ID); ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if err := json.Unmarshal(qrStartBody, &qrStart); err != nil || qrStart.QRID == "" || qrStart.Status != "pending" {
-		t.Fatalf("unexpected qr start: %s err=%v", string(qrStartBody), err)
+	writeEnvelope(t, connMobile, protocol.TypeSessionRequest, "sess-pin-block", ctrl.ID, tgt.ID, protocol.SessionRequestPayload{
+		Mode: protocol.SessionModeTrusted,
+	})
+	gotRejectErr := false
+	for !gotRejectErr {
+		mt, data, err := connMobile.Read(ctx)
+		if err != nil {
+			t.Fatalf("read error frame: %v", err)
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		var msg protocol.Envelope
+		if err := json.Unmarshal(data, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.Type == protocol.TypeError {
+			gotRejectErr = true
+		}
 	}
 
-	if st, body := env.request(http.MethodPost, "/api/v1/auth/qr/"+qrStart.QRID+"/approve", tok, map[string]string{}); st != http.StatusOK {
+	// QR mobile approval flow with challenge verification
+	qrStarted, err := api.StartQRAuth(ctx)
+	if err != nil || qrStarted.QRID == "" || qrStarted.Challenge == "" {
+		t.Fatalf("StartQRAuth failed: %+v err=%v", qrStarted, err)
+	}
+	// Wrong challenge must fail with 403
+	if st, _ := env.request(http.MethodPost, "/api/v1/auth/qr/"+qrStarted.QRID+"/poll", "", qrPollRequest{Challenge: "wrong-challenge"}); st != http.StatusForbidden {
+		t.Fatalf("qr poll wrong challenge status = %d, want 403", st)
+	}
+	// Approving invalid ID returns 410 and must not leak DB tokens
+	beforeTokCount := countAuthTokenRows(t, env.server.cfg.DatabasePath)
+	if st, _ := env.request(http.MethodPost, "/api/v1/auth/qr/nonexistent-qr/approve", tok, map[string]string{}); st != http.StatusGone {
+		t.Fatalf("qr approve nonexistent status = %d, want 410", st)
+	}
+	if afterTokCount := countAuthTokenRows(t, env.server.cfg.DatabasePath); afterTokCount != beforeTokCount {
+		t.Fatalf("auth_tokens leaked on failed qr approve: before=%d after=%d", beforeTokCount, afterTokCount)
+	}
+
+	if st, body := env.request(http.MethodPost, "/api/v1/auth/qr/"+qrStarted.QRID+"/approve", tok, map[string]string{}); st != http.StatusOK {
 		t.Fatalf("qr approve status = %d body=%s", st, body)
 	}
-	status, pollBody := env.request(http.MethodGet, "/api/v1/auth/qr/"+qrStart.QRID, "", nil)
-	if status != http.StatusOK {
-		t.Fatalf("qr poll status = %d body=%s", status, pollBody)
+	pollResp, err := api.PollQRAuth(ctx, qrStarted.QRID, qrStarted.Challenge)
+	if err != nil || pollResp.Status != "approved" || pollResp.AccessToken == "" {
+		t.Fatalf("PollQRAuth = %+v err=%v", pollResp, err)
 	}
-	var pollResp struct {
-		Status      string `json:"status"`
-		AccessToken string `json:"access_token"`
+}
+
+func countAuthTokenRows(t *testing.T, dbPath string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(pollBody, &pollResp); err != nil || pollResp.Status != "approved" || pollResp.AccessToken == "" {
-		t.Fatalf("unexpected qr poll response: %s err=%v", string(pollBody), err)
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM auth_tokens`).Scan(&n); err != nil {
+		t.Fatal(err)
 	}
+	return n
 }

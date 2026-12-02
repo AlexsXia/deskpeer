@@ -18,6 +18,7 @@ type Config struct {
 	TLSKey           string
 	TURNSecret       string
 	STUNURLs         []string
+	STUNAltListen    string
 	TURNURLs         []string
 	AccessTTL        time.Duration
 	RefreshTTL       time.Duration
@@ -36,6 +37,7 @@ func Load() (Config, error) {
 		TLSKey:           envString("DESKPEER_TLS_KEY", ""),
 		TURNSecret:       envString("DESKPEER_TURN_SECRET", ""),
 		STUNURLs:         splitList(envString("DESKPEER_STUN_URLS", "stun:stun.syngnat.top:3478")),
+		STUNAltListen:    envString("DESKPEER_STUN_ALT_LISTEN", ""),
 		TURNURLs:         splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
 		AccessTTL:        envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
 		RefreshTTL:       envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),

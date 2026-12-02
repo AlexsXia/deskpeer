@@ -292,7 +292,7 @@ func updateBadgeButton(c *ui.Context, p palette, label string, highlight bool, o
 
 func sessionToolButton(c *ui.Context, p palette, label string, active, danger, disabled bool, onClick func()) ui.Element {
 	translated := tr(label)
-	btn := ui.ButtonBase(c).Label(translated).Height(26).PaddingX(9).Radius(7).AlignItems(ui.Center).Disabled(disabled)
+	btn := ui.ButtonBase(c).Label(translated).Height(26).PaddingX(9).Radius(7).AlignItems(ui.Center).Shrink(0).Disabled(disabled)
 	bg := p.FlatButtonBG
 	border := p.ControlBorder
 	fg := p.Text
@@ -326,10 +326,10 @@ func sessionToolButton(c *ui.Context, p palette, label string, active, danger, d
 	return btn
 }
 
-func pillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
-	bg := p.NeutralBadgeBG
-	border := p.NeutralBadgeBorder
-	fg := p.TextMuted
+func badgeColors(p palette, tone badgeTone) (bg, fg, border ui.Color) {
+	bg = p.NeutralBadgeBG
+	border = p.NeutralBadgeBorder
+	fg = p.TextMuted
 	switch tone {
 	case badgeSuccess:
 		bg = p.SuccessSoft
@@ -344,6 +344,11 @@ func pillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 		border = p.DangerBorder
 		fg = p.Danger
 	}
+	return bg, fg, border
+}
+
+func pillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
+	bg, fg, border := badgeColors(p, tone)
 	badge := ui.Row(c).
 		Gap(5).
 		AlignItems(ui.Center).
@@ -356,6 +361,23 @@ func pillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
 	}
 	badge.Children(func() {
 		tText(c, text).FontSize(11).FontWeight(600).TextColor(fg)
+	})
+}
+
+func rawPillBadge(c *ui.Context, p palette, text string, tone badgeTone) {
+	bg, fg, border := badgeColors(p, tone)
+	badge := ui.Row(c).
+		Gap(5).
+		AlignItems(ui.Center).
+		Background(bg).
+		Radius(999).
+		Padding(3, 9).
+		Shrink(0)
+	if c.Preferences().HighContrast {
+		badge.Border(1, border)
+	}
+	badge.Children(func() {
+		ui.Text(c, text).FontSize(11).FontWeight(600).TextColor(fg).SingleLine().TruncateMiddle().MaxWidth(120)
 	})
 }
 
@@ -724,7 +746,7 @@ func craftedSearchFieldFocus(c *ui.Context, p palette, query *string, label, pla
 			FocusRing(false).
 			PlaceholderColor(p.TextMuted)
 		if autoFocus {
-			in.AutoFocus()
+			in.Focus()
 		}
 
 		if *query != "" {
@@ -835,7 +857,7 @@ func compactToggleRow(c *ui.Context, p palette, title, subtitle string, on *bool
 	}
 	btn.Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				tText(c, title).FontSize(12).FontWeight(600).TextColor(p.Text)
 				if subtitle != "" {
 					tText(c, subtitle).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)

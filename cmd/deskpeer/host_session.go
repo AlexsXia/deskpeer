@@ -24,15 +24,18 @@ const (
 func (a *app) watchHostSession() {
 	lastActive := false
 	var lastState hostsession.State
-	for {
+	lastTick := time.Now().Unix()
+	for !a.quitting.Load() {
 		state, err := hostsession.LoadState(hostsession.StatePath())
 		active := err == nil && state.Live(time.Now())
 		if !active {
 			state = hostsession.State{}
 		}
-		if active != lastActive || !reflect.DeepEqual(state, lastState) {
+		secTick := time.Now().Unix()
+		if active != lastActive || !reflect.DeepEqual(state, lastState) || (active && secTick != lastTick) {
 			lastActive = active
 			lastState = state
+			lastTick = secTick
 			a.update(func() {
 				a.applyHostSessionState(state, active)
 			})
@@ -51,6 +54,11 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		a.hostSessionOverlayHiddenID = ""
 		a.hostShieldExpanded = false
 		a.syncPrivacyCurtainWindow(false)
+		if a.hostSessionWin != nil {
+			a.resizeHostSessionOverlay()
+			a.hideHostSessionOverlay()
+		}
+		a.closeHostSessionNotification()
 	} else {
 		if !wasActive {
 			a.showHostSessionNotification()
@@ -58,12 +66,12 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		if a.hostSessionOverlayHiddenID != state.SessionID {
 			a.showHostSessionOverlay()
 		}
-		a.syncPrivacyCurtainWindow(state.PrivacyCurtain)
+		a.syncPrivacyCurtainWindow(false)
 	}
 	if !active && wasActive && wasDisconnecting {
 		a.status = tr("Remote session ended")
 	}
-	if a.hostSessionWin != nil {
+	if active && a.hostSessionWin != nil {
 		a.hostSessionWin.Update(func() {})
 	}
 }
@@ -202,15 +210,11 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 				sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(30)
 			})
 
-			// Expanded Shield Panel (Privacy Curtain, Local Input Priority, Live Channels, Audit Feed)
+			// Expanded Shield Panel (Local Input Priority, Live Channels, Audit Feed)
 			if a.hostShieldExpanded {
 				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 				ui.Row(c).Grow(1).WidthPercent(100).Padding(12, 14).Gap(14).Children(func() {
 					ui.Column(c).Grow(1).Gap(8).Children(func() {
-						curtainOn := a.hostSession.PrivacyCurtain
-						compactToggleRow(c, p, "Privacy Curtain", "Conceal local display while controller is active.", &curtainOn, func(v bool) {
-							a.toggleHostPrivacyCurtain(v)
-						})
 						prioOn := a.hostSession.LocalInputPriority
 						compactToggleRow(c, p, "Local Input Priority", "Yield remote pointer whenever local mouse/keys move.", &prioOn, func(v bool) {
 							a.toggleHostLocalPriority(v)
@@ -248,7 +252,7 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 						if len(a.hostSession.AuditEvents) == 0 {
 							tText(c, "Session monitored · E2EE active").FontSize(10).TextColor(p.TextMuted)
 						} else {
-							ev := a.hostSession.AuditEvents[len(a.hostSession.AuditEvents)-1]
+							ev := a.hostSession.AuditEvents[0]
 							ui.Text(c, time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")+" · "+ev.Kind+" · "+ev.Summary).FontSize(10).TextColor(p.Accent).SingleLine()
 						}
 					})
@@ -298,15 +302,7 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" {
-		a.syncPrivacyCurtainWindow(false)
-		return
-	}
-	if err := hostsession.EnqueueSetPrivacyCurtain(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
-		a.showToast(readableError(err), badgeDanger)
-		return
-	}
-	a.syncPrivacyCurtainWindow(enable)
+	a.syncPrivacyCurtainWindow(false)
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
@@ -338,7 +334,7 @@ func hostSessionTransport(transport string) string {
 	switch transport {
 	case "p2p":
 		return "Direct P2P"
-	case "relay":
+	case "turn", "relay":
 		return "TURN relay"
 	default:
 		return ""

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -14,7 +15,7 @@ func (a *app) watchHostApproval() {
 	lastOpen := false
 	lastSession := ""
 	lastRemaining := -1
-	for {
+	for !a.quitting.Load() {
 		state, err := hostsession.LoadApproval(hostsession.ApprovalStatePath())
 		open := err == nil && state.Live(time.Now())
 		remaining := 0
@@ -137,14 +138,14 @@ func approvalBrandPanel(c *ui.Context, p palette, remaining int) {
 			ui.Box(c).Height(26).Shrink(0)
 
 			ui.Column(c).Gap(7).Children(func() {
-				ui.Text(c, "ZERO-TRUST ENCLAVE").FontSize(9).FontWeight(700).LetterSpacing(1.4).TextColor(rose)
+				ui.Text(c, tr("ZERO-TRUST ENCLAVE")).FontSize(9).FontWeight(700).LetterSpacing(1.4).TextColor(rose)
 				tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
 				tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
 			})
 
 			ui.Column(c).WidthPercent(100).Grow(1).Center().Children(func() {
 				progress := float32(remaining) / float32(consent.PromptTimeout/time.Second)
-				circularProgressRing(c, p, 120, progress, rose, trf("%ds", remaining), "Auto decline")
+				circularProgressRingStyled(c, p, 120, progress, rose, ui.Hex("#281F30"), textPrimary, textMuted, trf("%ds", remaining), "Auto decline")
 			})
 
 			ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
@@ -208,7 +209,7 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submi
 					})
 					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, keySVG).Size(12, 12).TextColor(p.Accent)
-						ui.Text(c, "Fingerprint: "+fp).FontSize(10).FontWeight(600).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+						ui.Text(c, tr("Fingerprint: ")+fp).FontSize(10).FontWeight(600).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 					})
 				})
 
@@ -232,7 +233,9 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submi
 			})
 
 			ui.Box(c).Height(8).Shrink(0)
-			tCheckbox(c, &a.hostApprovalTrust, "Trust this controller")
+			if !strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
+				tCheckbox(c, &a.hostApprovalTrust, "Trust this controller")
+			}
 
 			ui.Box(c).Grow(1)
 
@@ -248,9 +251,7 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, remaining int, submi
 				}).Height(36)
 				ui.Box(c).Grow(1)
 				secondaryButton(c, p, "Allow View Only", eyeSVG, submitting, func() {
-					a.hostApprovalPermissions.Mouse = false
-					a.hostApprovalPermissions.Keyboard = false
-					a.decideHostApproval(true)
+					a.decideHostApprovalWith(true, protocol.Permissions{Screen: true}, false)
 				}).Height(36)
 				primaryButton(c, p, "Approve & Connect", arrowRightSVG, submitting, func() {
 					a.decideHostApproval(true)
@@ -312,6 +313,10 @@ func approvalPermissionToggle(c *ui.Context, p palette, value *bool, label, desc
 }
 
 func (a *app) decideHostApproval(allow bool) {
+	a.decideHostApprovalWith(allow, a.hostApprovalPermissions.Normalized(), a.hostApprovalTrust)
+}
+
+func (a *app) decideHostApprovalWith(allow bool, perms protocol.Permissions, trust bool) {
 	if a.hostApprovalSubmitting || a.hostApproval.SessionID == "" {
 		return
 	}
@@ -319,12 +324,15 @@ func (a *app) decideHostApproval(allow bool) {
 	if allow {
 		action = hostsession.ActionAllow
 	}
+	if strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
+		trust = false
+	}
 	if err := hostsession.RequestApprovalDecisionFull(
 		hostsession.ApprovalCommandPath(),
 		a.hostApproval.SessionID,
 		action,
-		a.hostApprovalPermissions.Normalized(),
-		a.hostApprovalTrust,
+		perms.Normalized(),
+		trust,
 	); err != nil {
 		a.hostApprovalError = "Could not send the approval decision."
 		a.hostApprovalOpen = true

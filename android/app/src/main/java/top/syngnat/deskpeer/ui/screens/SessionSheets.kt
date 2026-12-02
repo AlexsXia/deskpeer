@@ -33,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +56,7 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -75,72 +77,74 @@ fun KeyboardSheet(
         contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(horizontal = 22.dp),
-        ) {
-            SheetTitle(Icons.Outlined.Keyboard, stringResource(R.string.keyboard_title))
-            Spacer(Modifier.height(16.dp))
-            DeskPeerTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = stringResource(R.string.keyboard_label),
-                minLines = 3,
-                maxLines = 5,
-            )
-            Spacer(Modifier.height(10.dp))
-            PrimaryActionButton(
-                text = stringResource(R.string.keyboard_send),
-                onClick = {
-                    engine.sendText(text)
-                    text = ""
-                },
-                enabled = text.isNotEmpty(),
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(stringResource(R.string.keyboard_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(20.dp))
-
-            SectionLabel(stringResource(R.string.keyboard_modifiers))
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InputMappings.modifiers.forEach { (label, name) ->
-                    val selected = name in activeModifiers
-                    SheetChip(label, selected) {
-                        activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
-            SectionLabel(stringResource(R.string.keyboard_shortcuts))
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                InputMappings.shortcuts.forEach { shortcut ->
-                    SheetChip(shortcut.label, false) {
-                        engine.sendShortcut(shortcut.modifiers, shortcut.key)
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
-            SectionLabel(stringResource(R.string.keyboard_special))
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(horizontal = 22.dp),
             ) {
-                InputMappings.specialKeys.forEach { (label, key) ->
-                    SheetChip(label, false) {
-                        if (activeModifiers.isEmpty()) engine.sendSpecialKey(key)
-                        else engine.sendShortcut(activeModifiers.toList(), key)
+                SheetTitle(Icons.Outlined.Keyboard, stringResource(R.string.keyboard_title))
+                Spacer(Modifier.height(16.dp))
+                DeskPeerTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = stringResource(R.string.keyboard_label),
+                    minLines = 3,
+                    maxLines = 5,
+                )
+                Spacer(Modifier.height(10.dp))
+                PrimaryActionButton(
+                    text = stringResource(R.string.keyboard_send),
+                    onClick = {
+                        engine.sendText(text)
+                        text = ""
+                    },
+                    enabled = text.isNotEmpty(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(stringResource(R.string.keyboard_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(20.dp))
+
+                SectionLabel(stringResource(R.string.keyboard_modifiers))
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InputMappings.modifiers.forEach { (label, name) ->
+                        val selected = name in activeModifiers
+                        SheetChip(label, selected) {
+                            activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
+                        }
                     }
                 }
+
+                Spacer(Modifier.height(20.dp))
+                SectionLabel(stringResource(R.string.keyboard_shortcuts))
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InputMappings.shortcuts.forEach { shortcut ->
+                        SheetChip(shortcut.label, false) {
+                            engine.sendShortcut(shortcut.modifiers, shortcut.key)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+                SectionLabel(stringResource(R.string.keyboard_special))
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    InputMappings.specialKeys.forEach { (label, key) ->
+                        SheetChip(label, false) {
+                            if (activeModifiers.isEmpty()) engine.sendSpecialKey(key)
+                            else engine.sendShortcut(activeModifiers.toList(), key)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(32.dp))
             }
-            Spacer(Modifier.height(32.dp))
         }
     }
 }
@@ -162,58 +166,60 @@ fun MonitorSheet(
         contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(horizontal = 22.dp),
-        ) {
-            SheetTitle(Icons.Outlined.Monitor, stringResource(R.string.monitors_title))
-            Spacer(Modifier.height(16.dp))
-            monitors.forEach { monitor ->
-                val selected = monitor.id == selectedMonitor
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selected) p.accentSoft else p.stageRaised)
-                        .border(1.dp, if (selected) p.accentBorder else p.stageBorder, RoundedCornerShape(16.dp))
-                        .clickable { onSelected(monitor.id) }
-                        .padding(15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(p.stageSurface),
-                        contentAlignment = Alignment.Center,
+        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(horizontal = 22.dp),
+            ) {
+                SheetTitle(Icons.Outlined.Monitor, stringResource(R.string.monitors_title))
+                Spacer(Modifier.height(16.dp))
+                monitors.forEach { monitor ->
+                    val selected = monitor.id == selectedMonitor
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (selected) p.accentSoft else p.stageRaised)
+                            .border(1.dp, if (selected) p.accentBorder else p.stageBorder, RoundedCornerShape(16.dp))
+                            .clickable { onSelected(monitor.id) }
+                            .padding(15.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("${monitor.id + 1}", color = p.stageAccent, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.size(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) },
-                            color = p.stageText,
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "${monitor.width}×${monitor.height}" + if (monitor.refreshRate > 0) " · ${monitor.refreshRate} Hz" else "",
-                            color = p.stageMuted,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        if (monitor.primary) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(stringResource(R.string.monitor_primary), color = p.stageAccent, style = MaterialTheme.typography.labelMedium)
+                        Box(
+                            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(p.stageSurface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("${monitor.id + 1}", color = p.stageAccent, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                monitor.name.ifBlank { stringResource(R.string.monitor_display_name, monitor.id + 1) },
+                                color = p.stageText,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "${monitor.width}×${monitor.height}" + if (monitor.refreshRate > 0) " · ${monitor.refreshRate} Hz" else "",
+                                color = p.stageMuted,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            if (monitor.primary) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(stringResource(R.string.monitor_primary), color = p.stageAccent, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        if (selected) {
+                            Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = p.stageAccent)
                         }
                     }
-                    if (selected) {
-                        Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.monitor_selected), tint = p.stageAccent)
-                    }
                 }
+                Spacer(Modifier.height(26.dp))
             }
-            Spacer(Modifier.height(26.dp))
         }
     }
 }
@@ -237,64 +243,66 @@ fun QualitySheet(
         contentColor = p.stageText,
         dragHandle = { SheetHandle() },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp),
-        ) {
-            SheetTitle(Icons.Outlined.Tune, stringResource(R.string.quality_title))
-            Spacer(Modifier.height(16.dp))
-            SectionLabel(stringResource(R.string.quality_fps))
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SheetChip(stringResource(R.string.quality_30), quality.fps == 30) { onFps(30) }
-                SheetChip(stringResource(R.string.quality_60), quality.fps == 60) { onFps(60) }
-            }
-            Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.quality_resolution))
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SheetChip(stringResource(R.string.quality_720), quality.resolution == ResolutionPreset.P720) {
-                    onResolution(ResolutionPreset.P720)
-                }
-                SheetChip(stringResource(R.string.quality_1080), quality.resolution == ResolutionPreset.P1080) {
-                    onResolution(ResolutionPreset.P1080)
-                }
-                SheetChip(stringResource(R.string.quality_native), quality.resolution == ResolutionPreset.NATIVE) {
-                    onResolution(ResolutionPreset.NATIVE)
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            SectionLabel(stringResource(R.string.quality_codec))
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp),
             ) {
-                SheetChip(
-                    stringResource(R.string.quality_codec_auto),
-                    quality.codec == VideoCodec.AUTO,
-                ) { onCodec(VideoCodec.AUTO) }
-                SheetChip(
-                    stringResource(R.string.quality_codec_vp9),
-                    quality.codec == VideoCodec.VP9,
-                    enabled = VideoCodec.VP9 in availableCodecs,
-                ) { onCodec(VideoCodec.VP9) }
-                SheetChip(
-                    stringResource(R.string.quality_codec_vp8),
-                    quality.codec == VideoCodec.VP8,
-                    enabled = VideoCodec.VP8 in availableCodecs,
-                ) { onCodec(VideoCodec.VP8) }
-                SheetChip(
-                    stringResource(R.string.quality_codec_av1),
-                    quality.codec == VideoCodec.AV1,
-                    enabled = VideoCodec.AV1 in availableCodecs,
-                ) { onCodec(VideoCodec.AV1) }
+                SheetTitle(Icons.Outlined.Tune, stringResource(R.string.quality_title))
+                Spacer(Modifier.height(16.dp))
+                SectionLabel(stringResource(R.string.quality_fps))
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SheetChip(stringResource(R.string.quality_30), quality.fps == 30) { onFps(30) }
+                    SheetChip(stringResource(R.string.quality_60), quality.fps == 60) { onFps(60) }
+                }
+                Spacer(Modifier.height(18.dp))
+                SectionLabel(stringResource(R.string.quality_resolution))
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SheetChip(stringResource(R.string.quality_720), quality.resolution == ResolutionPreset.P720) {
+                        onResolution(ResolutionPreset.P720)
+                    }
+                    SheetChip(stringResource(R.string.quality_1080), quality.resolution == ResolutionPreset.P1080) {
+                        onResolution(ResolutionPreset.P1080)
+                    }
+                    SheetChip(stringResource(R.string.quality_native), quality.resolution == ResolutionPreset.NATIVE) {
+                        onResolution(ResolutionPreset.NATIVE)
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+                SectionLabel(stringResource(R.string.quality_codec))
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SheetChip(
+                        stringResource(R.string.quality_codec_auto),
+                        quality.codec == VideoCodec.AUTO,
+                    ) { onCodec(VideoCodec.AUTO) }
+                    SheetChip(
+                        stringResource(R.string.quality_codec_vp9),
+                        quality.codec == VideoCodec.VP9,
+                        enabled = VideoCodec.VP9 in availableCodecs,
+                    ) { onCodec(VideoCodec.VP9) }
+                    SheetChip(
+                        stringResource(R.string.quality_codec_vp8),
+                        quality.codec == VideoCodec.VP8,
+                        enabled = VideoCodec.VP8 in availableCodecs,
+                    ) { onCodec(VideoCodec.VP8) }
+                    SheetChip(
+                        stringResource(R.string.quality_codec_av1),
+                        quality.codec == VideoCodec.AV1,
+                        enabled = VideoCodec.AV1 in availableCodecs,
+                    ) { onCodec(VideoCodec.AV1) }
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(stringResource(R.string.quality_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(32.dp))
             }
-            Spacer(Modifier.height(18.dp))
-            Text(stringResource(R.string.quality_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(32.dp))
         }
     }
 }
@@ -324,7 +332,7 @@ private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, 
     val p = LocalDeskPeerPalette.current
     Box(
         Modifier
-            .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(if (selected) p.accentSoft else p.stageRaised)

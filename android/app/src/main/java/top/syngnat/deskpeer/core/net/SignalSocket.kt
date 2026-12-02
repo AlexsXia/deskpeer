@@ -98,9 +98,14 @@ class SignalSocket private constructor(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    events.trySend(SignalEvent.Failed(t))
+                    val failure = if (response?.code == 401) {
+                        ApiException(401, "unauthorized", "WebSocket unauthorized")
+                    } else {
+                        t
+                    }
+                    events.trySend(SignalEvent.Failed(failure))
                     events.close()
-                    if (!opened.isCompleted) opened.completeExceptionally(t)
+                    if (!opened.isCompleted) opened.completeExceptionally(failure)
                 }
             }
 

@@ -97,10 +97,10 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 		a.connectMode = 1
 	}
 
+	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
 	remote := a.filteredWorkbenchDevices()
 	selectedDev, hasSelected := selectedRemoteDevice(remote, a.selected)
 	if !hasSelected {
-		allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
 		selectedDev, hasSelected = selectedRemoteDevice(allRemote, a.selected)
 	}
 
@@ -140,7 +140,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 							Selection:   &a.guestCodeSelection,
 							OnSubmit:    a.connectGuestCode,
 						}).Grow(1)
-						primaryButton(c, p, "Connect", arrowRightSVG, a.busy || len(guestCodeDigits(a.guestCodeInput)) != 9, a.connectGuestCode).Height(32).PaddingX(11)
+						primaryButton(c, p, "Connect", arrowRightSVG, a.busy || a.session != nil || len(guestCodeDigits(a.guestCodeInput)) != 9, a.connectGuestCode).Height(32).PaddingX(11)
 					})
 
 					autoFocus := a.searchFocusRequested
@@ -171,7 +171,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				scroll.Children(func() {
 					ui.Column(c).WidthPercent(100).Padding(8, 10, 14, 10).Gap(6).Children(func() {
 						if len(remote) == 0 {
-							if len(a.visibleDevices()) == 0 {
+							if len(allRemote) == 0 {
 								deviceEmptyCard(c, a, p)
 							} else {
 								filteredEmptyCard(c, a, p)
@@ -187,6 +187,8 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 							if row.Clicked() {
 								a.selected = d.ID
 								a.expandedDeviceID = ""
+								a.unattendedPassword = ""
+								a.sessionAuthErr = ""
 							}
 						}
 					})
@@ -213,6 +215,7 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 			})
 		})
 	})
+	a.confirmDeleteDeviceModal(c, p)
 }
 
 func (a *app) workbenchLocalOriginCard(c *ui.Context, p palette) {
@@ -233,14 +236,28 @@ func (a *app) workbenchLocalOriginCard(c *ui.Context, p palette) {
 			ui.Text(c, codeDisplay).FontSize(19).FontWeight(700).LetterSpacing(1.2).TextColor(p.Accent)
 			ui.Box(c).Grow(1)
 			headerIconButton(c, p, copySVG, "Copy code", func() {
-				if active {
-					_ = clipboard.New().Write(clipboard.KindText, []byte(state.Code))
-					a.guestCodeCopied = state.Code
-					a.showToast(tr("Remote code copied"), badgeSuccess)
+				if !active {
+					return
 				}
+				if err := clipboard.New().Write(clipboard.KindText, []byte(state.Code)); err != nil {
+					a.showToast(tr("Copy failed"), badgeDanger)
+					return
+				}
+				a.guestCodeCopySeq++
+				seq := a.guestCodeCopySeq
+				a.guestCodeCopied = state.Code
+				a.showToast(tr("Remote code copied"), badgeSuccess)
+				go func() {
+					time.Sleep(2 * time.Second)
+					a.update(func() {
+						if a.guestCodeCopySeq == seq {
+							a.guestCodeCopied = ""
+						}
+					})
+				}()
 			})
 			headerIconButton(c, p, refreshSVG, "Rotate Code Now", func() {
-				if err := guestcode.RequestRotate(guestcode.RotateRequestPath()); err != nil {
+				if err := guestcode.RequestRotate(guestcode.RotateRequestPathFor(managedAgentGuestCodePath())); err != nil {
 					a.showToast(readableError(err), badgeDanger)
 				} else {
 					a.showToast(tr("Rotation requested"), badgeAccent)
@@ -300,7 +317,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 				ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, device.Name).FontSize(16).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
 					if strings.TrimSpace(device.GroupName) != "" {
-						pillBadge(c, p, device.GroupName, badgeAccent)
+						rawPillBadge(c, p, strings.TrimSpace(device.GroupName), badgeAccent)
 					}
 				})
 				ui.Text(c, devicePlatformLabel(device.Platform)+" · Ed25519 "+device.Fingerprint()).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
@@ -316,7 +333,11 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 			filterChip(c, p, "Display 1 (Primary)", a.selectedMonitorIdx == 0, func() { a.selectedMonitorIdx = 0 })
 			filterChip(c, p, "All Displays", a.selectedMonitorIdx == 1, func() { a.selectedMonitorIdx = 1 })
 			ui.Box(c).Grow(1)
-			pillBadge(c, p, strings.ToUpper(a.localPrefs.AccountPrefs.DefaultCodec), badgeNeutral)
+			codecBadge := strings.ToUpper(strings.TrimSpace(a.accountPrefs.DefaultCodec))
+			if codecBadge == "" {
+				codecBadge = "AUTO"
+			}
+			pillBadge(c, p, codecBadge, badgeNeutral)
 			if a.signalRTTMs > 0 {
 				pillBadge(c, p, fmt.Sprintf("%dms RTT", a.signalRTTMs), badgeSuccess)
 			}
@@ -365,6 +386,8 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
 			if !device.Online {
 				tText(c, "Device is offline").FontSize(11).TextColor(p.Warning)
+			} else if a.transportMode == 1 {
+				tText(c, "TURN relay enabled for next session").FontSize(11).TextColor(p.Warning)
 			} else {
 				ui.Text(c, tr("P2P direct · TURN manual")).FontSize(11).TextColor(p.TextMuted)
 			}

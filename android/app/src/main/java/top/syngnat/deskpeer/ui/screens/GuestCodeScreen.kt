@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +40,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -63,7 +67,7 @@ fun GuestCodeScreen(
     uiState: AppUiState,
     onBack: () -> Unit,
     onSetForceTurn: (Boolean) -> Unit = {},
-    onConnect: (String) -> Unit,
+    onConnect: (String, Int) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     val haptic = LocalHapticFeedback.current
@@ -87,6 +91,7 @@ fun GuestCodeScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(horizontal = 20.dp),
         ) {
             Spacer(Modifier.height(6.dp))
@@ -167,6 +172,7 @@ fun GuestCodeScreen(
                                     else -> key
                                 }
                                 val isAction = key == "CLEAR" || key == "DEL"
+                                val backspaceDesc = stringResource(R.string.accessibility_backspace)
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -174,7 +180,10 @@ fun GuestCodeScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (isAction) p.surface else p.surfaceAlt)
                                         .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                        .clickable(enabled = !uiState.busy) { pressKey(key) },
+                                        .clickable(enabled = !uiState.busy) { pressKey(key) }
+                                        .semantics {
+                                            if (key == "DEL") contentDescription = backspaceDesc
+                                        },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -220,7 +229,7 @@ fun GuestCodeScreen(
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
                     text = stringResource(R.string.button_connect_now),
-                    onClick = { onConnect(digits) },
+                    onClick = { onConnect(digits, permissionMode) },
                     enabled = !uiState.busy && digits.length == 9,
                     loading = uiState.busy,
                     icon = Icons.Outlined.ArrowForward,
@@ -278,11 +287,13 @@ private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     Box(
         Modifier
+            .defaultMinSize(minHeight = 48.dp)
             .clip(CircleShape)
             .background(if (selected) p.accentSoft else p.surface)
             .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(text, color = if (selected) p.accent else p.textSecondary, style = MaterialTheme.typography.labelMedium)
     }

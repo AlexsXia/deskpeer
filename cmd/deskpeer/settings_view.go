@@ -30,8 +30,8 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 	}
 	a.settingsCodecIdx = codecIndex(a.accountPrefs.DefaultCodec)
 
-	autoStatus, autoErr := autostart.Status()
-	autostartOn := autoErr == nil && strings.Contains(strings.ToLower(autoStatus), "installed")
+	autoStatus, autoErr := a.autostartSnapshot()
+	autostartOn := autoErr == nil && strings.TrimSpace(autoStatus) != ""
 
 	fp := "UNVERIFIED"
 	if a.identity != nil {
@@ -115,7 +115,22 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 							tText(c, "Theme Preset & Account Sync").FontSize(13).FontWeight(700).TextColor(p.Text)
 							ui.Box(c).Grow(1)
-							pillBadge(c, p, "12T Active", badgeAccent)
+							pillBadge(c, p, trf("%s Active", strings.ToUpper(preset.ID)), badgeAccent)
+						})
+						presets := RegisteredThemePresets()
+						ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+							for _, opt := range presets {
+								selected := opt.ID == preset.ID
+								chip := filterChip(c, p, opt.DisplayName(appLocale()), selected, func() {
+									if selected {
+										return
+									}
+									next := a.accountPrefs
+									next.ThemePreset = opt.ID
+									a.saveAccountPreferencesToServer(next)
+								})
+								chip.Grow(1)
+							}
 						})
 						ui.Column(c).WidthPercent(100).Padding(10, 12).Radius(9).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Gap(3).Children(func() {
 							ui.Text(c, preset.DisplayName(appLocale())).FontSize(12.5).FontWeight(700).TextColor(p.Text)
@@ -126,7 +141,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						tText(c, "Appearance").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 						if craftedSegmented(c, p, &a.appearance, tr("Appearance"), "Follow system", "Light", "Dark") {
 							a.setAppearance(a.appearance)
-							next := a.currentEditedAccountPrefs()
+							next := a.accountPrefs
 							next.ColorMode = appearanceModeToString(a.appearance)
 							a.saveAccountPreferencesToServer(next)
 						}
@@ -137,7 +152,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 							a.localPrefs.Language = languageIdxToString(a.languageIdx)
 							_ = saveLocalPrefs(a.localPrefs)
 						}
-					}).Grow(1)
+					}).Grow(1).MinWidth(0)
 
 					// CARD 2: Video & Bitrate Pipeline
 					elevatedCard(c, p, 14, 16, 10, func() {
@@ -164,7 +179,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						tText(c, "Pre-connect Channels").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 						tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
 						tCheckbox(c, &a.preConnectChannels.FileTransfer, "File transfer")
-					}).Grow(1)
+					}).Grow(1).MinWidth(0)
 				})
 
 				// Row 2: Signaling/TURN + Security/Unattended/Autostart
@@ -199,14 +214,13 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 								a.transportMode = 0
 							}
 						})
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
 							tText(c, "When closing DeskPeer").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-							ui.Box(c).Grow(1)
 							if craftedSegmented(c, p, &a.closeBehavior, tr("Window close behavior"), "Minimize to tray", "Exit directly") {
 								a.setCloseBehavior(a.closeBehavior)
 							}
 						})
-					}).Grow(1)
+					}).Grow(1).MinWidth(0)
 
 					// CARD 4: Security, Identity & Autostart
 					elevatedCard(c, p, 14, 16, 10, func() {
@@ -222,9 +236,15 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 
 						ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Text(c, "Ed25519 "+fp).FontSize(11).FontWeight(650).TextColor(p.Accent).Grow(1).SingleLine().TruncateMiddle()
-							secondaryButton(c, p, "Copy", copySVG, false, func() {
-								_ = clipboard.New().Write(clipboard.KindText, []byte(fp))
-								a.showToast(tr("Copied"), badgeSuccess)
+							secondaryButton(c, p, "Copy", copySVG, fp == "UNVERIFIED", func() {
+								if fp == "UNVERIFIED" {
+									return
+								}
+								if err := clipboard.New().Write(clipboard.KindText, []byte(fp)); err != nil {
+									a.showToast(tr("Copy failed"), badgeDanger)
+								} else {
+									a.showToast(tr("Copied"), badgeSuccess)
+								}
 							}).Height(26)
 						})
 
@@ -259,7 +279,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 								a.toggleOSAutostart(enable)
 							})
 						}
-					}).Grow(1)
+					}).Grow(1).MinWidth(0)
 				})
 			})
 		})
@@ -281,16 +301,30 @@ func (a *app) toggleOSAutostart(enable bool) {
 	go func() {
 		var err error
 		if enable {
-			exe, e := os.Executable()
+			exe, e := managedAgentExecutable()
+			if e != nil {
+				exe, e = os.Executable()
+			}
 			if e != nil {
 				err = e
 			} else {
 				dir, _ := os.UserConfigDir()
-				err = autostart.Install(exe, filepath.Join(dir, "DeskPeer", "agent.json"))
+				cfgPath := filepath.Join(dir, "DeskPeer", "agent.json")
+				if _, statErr := os.Stat(cfgPath); os.IsNotExist(statErr) {
+					if mkErr := os.MkdirAll(filepath.Dir(cfgPath), 0o700); mkErr != nil {
+						err = mkErr
+					} else {
+						err = os.WriteFile(cfgPath, []byte("{}\n"), 0o600)
+					}
+				}
+				if err == nil {
+					err = autostart.Install(exe, cfgPath)
+				}
 			}
 		} else {
 			err = autostart.Uninstall()
 		}
+		a.refreshAutostartStatusAsync()
 		a.update(func() {
 			if err != nil {
 				a.showToast(readableError(err), badgeDanger)

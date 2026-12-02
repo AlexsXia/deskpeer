@@ -43,7 +43,7 @@ func (cs *controllerSession) telemetryLoop() {
 					cs.rttHistory = cs.rttHistory[len(cs.rttHistory)-maxRTTHistoryPoints:]
 				}
 			}
-			open := cs.diagnosticsOpen
+			open := cs.diagnosticsOpen.Load()
 			cs.telemetryMu.Unlock()
 			if open {
 				cs.updateSessionUI(func() {})
@@ -60,6 +60,27 @@ func (cs *controllerSession) telemetrySnapshot() (session.TelemetrySnapshot, []f
 	return cs.telemetry, hist, cs.bitrateMbps
 }
 
+func (cs *controllerSession) showSessionToast(msg string, tone badgeTone) {
+	msg = strings.TrimSpace(msg)
+	if cs == nil || msg == "" {
+		return
+	}
+	cs.updateSessionUI(func() {
+		cs.sessionToastSeq++
+		seq := cs.sessionToastSeq
+		cs.sessionToastText = msg
+		cs.sessionToastTone = tone
+		go func() {
+			time.Sleep(3200 * time.Millisecond)
+			cs.updateSessionUI(func() {
+				if cs.sessionToastSeq == seq {
+					cs.sessionToastText = ""
+				}
+			})
+		}()
+	})
+}
+
 func (cs *controllerSession) sendCtrlAltDel() {
 	if cs == nil {
 		return
@@ -69,12 +90,12 @@ func (cs *controllerSession) sendCtrlAltDel() {
 		key    string
 		code   uint32
 	}{
-		{"down", "Control", 0x1D},
-		{"down", "Alt", 0x38},
-		{"down", "Delete", 0x53},
-		{"up", "Delete", 0x53},
-		{"up", "Alt", 0x38},
-		{"up", "Control", 0x1D},
+		{"down", "control", uint32(ui.CodeControlLeft)},
+		{"down", "alt", uint32(ui.CodeAltLeft)},
+		{"down", "delete", uint32(ui.CodeDelete)},
+		{"up", "delete", uint32(ui.CodeDelete)},
+		{"up", "alt", uint32(ui.CodeAltLeft)},
+		{"up", "control", uint32(ui.CodeControlLeft)},
 	}
 	for _, ev := range seq {
 		cs.sendInput(input.Event{
@@ -84,13 +105,14 @@ func (cs *controllerSession) sendCtrlAltDel() {
 			Code:   ev.code,
 		})
 	}
-	if cs.app != nil {
-		cs.app.showToast(tr("Sent Ctrl+Alt+Del"), badgeAccent)
-	}
+	cs.showSessionToast(tr("Sent Ctrl+Alt+Del"), badgeAccent)
 }
 
 func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	snap, _, mbps := cs.telemetrySnapshot()
+	cs.mu.Lock()
+	activeCodec := cs.activeVideoCodec
+	cs.mu.Unlock()
 	lossPct := 0.0
 	totalPkts := float64(snap.PacketsReceived) + float64(snap.PacketsLost)
 	if totalPkts > 0 {
@@ -112,7 +134,7 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	b.WriteString(fmt.Sprintf("- **Target**: %s (`%s`, `%s`)\n", targetName, cs.targetID, cs.targetPlatform))
 	b.WriteString(fmt.Sprintf("- **Remote Ed25519 Fingerprint**: `%s`\n", fp))
 	b.WriteString(fmt.Sprintf("- **Transport**: %s\n", mode))
-	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", strings.ToUpper(string(cs.activeVideoCodec))))
+	b.WriteString(fmt.Sprintf("- **Active Codec**: `%s`\n", strings.ToUpper(string(activeCodec))))
 	b.WriteString(fmt.Sprintf("- **RTT / Jitter / Loss**: %.1f ms / %.2f ms / %.2f%%\n", snap.RTTMs, snap.JitterMs, lossPct))
 	b.WriteString(fmt.Sprintf("- **Inbound Video Bitrate**: %.2f Mbps\n", mbps))
 	if snap.LocalCandidate != "" || snap.RemoteCandidate != "" {
@@ -127,7 +149,7 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 
 // diagnosticsDrawer renders D11: collapsible 368px live WebRTC telemetry, 60s RTT sparkline, fingerprint & export.
 func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
-	if cs == nil || !cs.diagnosticsOpen {
+	if cs == nil || !cs.diagnosticsOpen.Load() {
 		return
 	}
 	snap, hist, mbps := cs.telemetrySnapshot()
@@ -216,14 +238,10 @@ func (cs *controllerSession) diagnosticsDrawer(c *ui.Context, p palette) {
 			primaryButton(c, p, "Export Markdown Diagnostics", copySVG, false, func() {
 				report := cs.diagnosticsMarkdownReport()
 				if err := clipboard.New().Write(clipboard.KindText, []byte(report)); err != nil {
-					if cs.app != nil {
-						cs.app.showToast(tr("Copy failed"), badgeDanger)
-					}
+					cs.showSessionToast(tr("Copy failed"), badgeDanger)
 					return
 				}
-				if cs.app != nil {
-					cs.app.showToast(tr("Diagnostics copied to clipboard"), badgeSuccess)
-				}
+				cs.showSessionToast(tr("Diagnostics copied to clipboard"), badgeSuccess)
 			}).WidthPercent(100).Height(34)
 		})
 }

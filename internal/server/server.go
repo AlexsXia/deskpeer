@@ -27,6 +27,8 @@ type Server struct {
 	hub                  *hub
 	lifecycleCtx         context.Context
 	lifecycleCancel      context.CancelFunc
+	shutdownMu           sync.Mutex
+	closing              bool
 	wsWG                 sync.WaitGroup
 	argonSem             chan struct{}
 	dummyHashOnce        sync.Once
@@ -42,6 +44,7 @@ type Server struct {
 	qrAuth               *qrAuthRegistry
 	qrStartLimiter       *attemptLimiter
 	qrPollLimiter        *attemptLimiter
+	qrApproveLimiter     *attemptLimiter
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -68,6 +71,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		qrAuth:               newQRAuthRegistry(),
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
 		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
+		qrApproveLimiter:     newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
 	}
 	s.startPruneLoop()
 	return s
@@ -104,9 +108,26 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
+	s.shutdownMu.Lock()
+	s.closing = true
+	s.shutdownMu.Unlock()
 	s.lifecycleCancel()
 	s.hub.closeAll()
 	s.wsWG.Wait()
+}
+
+func (s *Server) spawnBackground(fn func()) {
+	s.shutdownMu.Lock()
+	if s.closing {
+		s.shutdownMu.Unlock()
+		return
+	}
+	s.wsWG.Add(1)
+	s.shutdownMu.Unlock()
+	go func() {
+		defer s.wsWG.Done()
+		fn()
+	}()
 }
 
 func (s *Server) stunOnlyURLs() []string {
@@ -141,7 +162,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/v1/auth/qr/start", s.handleQRAuthStart)
-	mux.HandleFunc("GET /api/v1/auth/qr/{id}", s.handleQRAuthPoll)
+	mux.HandleFunc("POST /api/v1/auth/qr/{id}/poll", s.handleQRAuthPoll)
 	mux.Handle("POST /api/v1/auth/qr/{id}/approve", s.requireUser(http.HandlerFunc(s.handleQRAuthApprove)))
 	mux.Handle("POST /api/v1/guest/codes", s.requireUser(http.HandlerFunc(s.handleGuestCode)))
 	mux.HandleFunc("POST /api/v1/guest/join", s.handleGuestJoin)

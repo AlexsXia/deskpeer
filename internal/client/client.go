@@ -401,9 +401,30 @@ func (c *Client) GetPreferences(ctx context.Context) (PreferencesResponse, error
 	return resp, err
 }
 
+type updatePreferencesBody struct {
+	ThemePreset           string `json:"theme_preset"`
+	ColorMode             string `json:"color_mode"`
+	DefaultCodec          string `json:"default_codec"`
+	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
+	DefaultTurn           bool   `json:"default_turn"`
+	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
+	DefaultAllowFiles     bool   `json:"default_allow_files"`
+}
+
 func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences) (PreferencesResponse, error) {
+	body := updatePreferencesBody{
+		ThemePreset:           prefs.ThemePreset,
+		ColorMode:             prefs.ColorMode,
+		DefaultCodec:          prefs.DefaultCodec,
+		BitrateCapMbps:        prefs.BitrateCapMbps,
+		DefaultTurn:           prefs.DefaultTurn,
+		AutoLockOnDisconnect:  prefs.AutoLockOnDisconnect,
+		DefaultAllowClipboard: prefs.DefaultAllowClipboard,
+		DefaultAllowFiles:     prefs.DefaultAllowFiles,
+	}
 	var resp PreferencesResponse
-	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), prefs, &resp)
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), body, &resp)
 	return resp, err
 }
 
@@ -424,13 +445,19 @@ func (c *Client) StartQRAuth(ctx context.Context) (QRAuthStart, error) {
 	return out, err
 }
 
-func (c *Client) PollQRAuth(ctx context.Context, qrID string) (QRAuthPoll, error) {
+func (c *Client) PollQRAuth(ctx context.Context, qrID, challenge string) (QRAuthPoll, error) {
 	qrID = strings.TrimSpace(qrID)
+	challenge = strings.TrimSpace(challenge)
 	if qrID == "" {
 		return QRAuthPoll{}, errors.New("qr id is required")
 	}
+	if challenge == "" {
+		return QRAuthPoll{}, errors.New("qr challenge is required")
+	}
 	var out QRAuthPoll
-	err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/qr/"+url.PathEscape(qrID), "", nil, &out)
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/auth/qr/"+url.PathEscape(qrID)+"/poll", "", map[string]string{
+		"challenge": challenge,
+	}, &out)
 	if err == nil && out.Status == "approved" && out.AccessToken != "" {
 		c.clearSignalMode()
 		c.setAuthTokens(out.AccessToken, out.RefreshToken, out.ExpiresIn)

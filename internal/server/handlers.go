@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/mail"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -42,6 +44,10 @@ const (
 	maxDeviceNameLength   = 128
 	maxDevicePlatformLen  = 64
 	maxDevicePublicKeyLen = 4096
+	maxDeviceGroupLen     = 64
+	maxDeviceTagsLen      = 256
+	maxDeviceMACLen       = 32
+	maxDeviceIPLen        = 64
 	maxDevicesPerUser     = 128
 )
 
@@ -285,10 +291,16 @@ var registeredThemePresets = []map[string]any{
 		"layout":  "workbench_12t",
 		"default": true,
 	},
+	{
+		"id":      "classic",
+		"name":    "Classic Slate Workbench",
+		"layout":  "workbench_classic",
+		"default": false,
+	},
 }
 
 func isValidThemePreset(id string) bool {
-	return id == "12t"
+	return id == "12t" || id == "classic"
 }
 
 func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {
@@ -317,7 +329,10 @@ type updatePreferencesRequest struct {
 	AutoLockOnDisconnect  *bool   `json:"auto_lock_on_disconnect"`
 	DefaultAllowClipboard *bool   `json:"default_allow_clipboard"`
 	DefaultAllowFiles     *bool   `json:"default_allow_files"`
+	UpdatedAt             *string `json:"updated_at"` // accepted & ignored for client compatibility
 }
+
+var errInvalidPreferenceField = errors.New("invalid preference value")
 
 func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromContext(r.Context())
@@ -330,57 +345,62 @@ func (s *Server) handleUpdatePreferences(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	current, err := s.store.GetUserPreferences(r.Context(), user.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not load account preferences")
-		return
-	}
-	if req.ThemePreset != nil {
-		preset := strings.ToLower(strings.TrimSpace(*req.ThemePreset))
-		if preset == "" {
-			preset = "12t"
+	var badCode, badMsg string
+	saved, err := s.store.PatchUserPreferences(r.Context(), user.ID, func(current *store.AccountPreferences) error {
+		if req.ThemePreset != nil {
+			preset := strings.ToLower(strings.TrimSpace(*req.ThemePreset))
+			if preset == "" {
+				preset = "12t"
+			}
+			if !isValidThemePreset(preset) {
+				badCode, badMsg = "invalid_theme_preset", "unsupported theme preset"
+				return errInvalidPreferenceField
+			}
+			current.ThemePreset = preset
 		}
-		if !isValidThemePreset(preset) {
-			writeError(w, http.StatusBadRequest, "invalid_theme_preset", "unsupported theme preset")
-			return
-		}
-		current.ThemePreset = preset
-	}
-	if req.ColorMode != nil {
-		cm := strings.ToLower(strings.TrimSpace(*req.ColorMode))
-		if cm == "dark" || cm == "light" || cm == "system" {
+		if req.ColorMode != nil {
+			cm := strings.ToLower(strings.TrimSpace(*req.ColorMode))
+			if cm != "dark" && cm != "light" && cm != "system" {
+				badCode, badMsg = "invalid_color_mode", "unsupported color mode"
+				return errInvalidPreferenceField
+			}
 			current.ColorMode = cm
 		}
-	}
-	if req.DefaultCodec != nil {
-		dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
-		if dc == "auto" || dc == "vp8" || dc == "vp9" || dc == "av1" {
+		if req.DefaultCodec != nil {
+			dc := strings.ToLower(strings.TrimSpace(*req.DefaultCodec))
+			if dc != "auto" && dc != "vp8" && dc != "vp9" && dc != "av1" {
+				badCode, badMsg = "invalid_default_codec", "unsupported default video codec"
+				return errInvalidPreferenceField
+			}
 			current.DefaultCodec = dc
 		}
-	}
-	if req.BitrateCapMbps != nil {
-		capMbps := *req.BitrateCapMbps
-		if capMbps < 4 {
-			capMbps = 4
-		} else if capMbps > 50 {
-			capMbps = 50
+		if req.BitrateCapMbps != nil {
+			capMbps := *req.BitrateCapMbps
+			if capMbps < 4 || capMbps > 50 {
+				badCode, badMsg = "invalid_bitrate_cap", "bitrate_cap_mbps must be between 4 and 50"
+				return errInvalidPreferenceField
+			}
+			current.BitrateCapMbps = capMbps
 		}
-		current.BitrateCapMbps = capMbps
-	}
-	if req.DefaultTurn != nil {
-		current.DefaultTurn = *req.DefaultTurn
-	}
-	if req.AutoLockOnDisconnect != nil {
-		current.AutoLockOnDisconnect = *req.AutoLockOnDisconnect
-	}
-	if req.DefaultAllowClipboard != nil {
-		current.DefaultAllowClipboard = *req.DefaultAllowClipboard
-	}
-	if req.DefaultAllowFiles != nil {
-		current.DefaultAllowFiles = *req.DefaultAllowFiles
-	}
-	saved, err := s.store.UpsertUserPreferences(r.Context(), current)
+		if req.DefaultTurn != nil {
+			current.DefaultTurn = *req.DefaultTurn
+		}
+		if req.AutoLockOnDisconnect != nil {
+			current.AutoLockOnDisconnect = *req.AutoLockOnDisconnect
+		}
+		if req.DefaultAllowClipboard != nil {
+			current.DefaultAllowClipboard = *req.DefaultAllowClipboard
+		}
+		if req.DefaultAllowFiles != nil {
+			current.DefaultAllowFiles = *req.DefaultAllowFiles
+		}
+		return nil
+	})
 	if err != nil {
+		if errors.Is(err, errInvalidPreferenceField) {
+			writeError(w, http.StatusBadRequest, badCode, badMsg)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not save account preferences")
 		return
 	}
@@ -459,6 +479,54 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "device name exceeds maximum length")
 		return
 	}
+	if req.GroupName != nil && len(strings.TrimSpace(*req.GroupName)) > maxDeviceGroupLen {
+		writeError(w, http.StatusBadRequest, "invalid_request", "group_name exceeds maximum length")
+		return
+	}
+	if req.Tags != nil && len(strings.TrimSpace(*req.Tags)) > maxDeviceTagsLen {
+		writeError(w, http.StatusBadRequest, "invalid_request", "tags exceed maximum length")
+		return
+	}
+	if req.AuthPolicy != nil {
+		pol := strings.ToLower(strings.TrimSpace(*req.AuthPolicy))
+		if pol != "trusted" && pol != "pin" && pol != "attended" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "auth_policy must be trusted, pin, or attended")
+			return
+		}
+	}
+	if req.PreferredCodec != nil {
+		c := strings.ToLower(strings.TrimSpace(*req.PreferredCodec))
+		if c != "" && c != "auto" && c != "vp8" && c != "vp9" && c != "av1" {
+			writeError(w, http.StatusBadRequest, "invalid_request", "preferred_codec must be auto, vp8, vp9, or av1")
+			return
+		}
+	}
+	if req.MACAddress != nil {
+		mac := strings.TrimSpace(*req.MACAddress)
+		if len(mac) > maxDeviceMACLen {
+			writeError(w, http.StatusBadRequest, "invalid_request", "mac_address exceeds maximum length")
+			return
+		}
+		if mac != "" {
+			if hw, err := net.ParseMAC(mac); err != nil || len(hw) != 6 {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid MAC address format")
+				return
+			}
+		}
+	}
+	if req.LastIP != nil {
+		ipStr := strings.TrimSpace(*req.LastIP)
+		if len(ipStr) > maxDeviceIPLen {
+			writeError(w, http.StatusBadRequest, "invalid_request", "last_ip exceeds maximum length")
+			return
+		}
+		if ipStr != "" {
+			if _, err := netip.ParseAddr(ipStr); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_request", "invalid IP address format")
+				return
+			}
+		}
+	}
 	updated, err := s.store.UpdateDeviceMetadata(r.Context(), user.ID, deviceID, store.DevicePatch{
 		Name:           req.Name,
 		GroupName:      req.GroupName,
@@ -477,6 +545,7 @@ func (s *Server) handleUpdateDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not update device")
 		return
 	}
+	s.audit(r, user.ID, updated.ID, "device.updated", `{"auth_policy":"`+updated.AuthPolicy+`"}`)
 	item := toDeviceJSON(updated)
 	if _, online := s.hub.get(updated.ID); online {
 		item.Online = true

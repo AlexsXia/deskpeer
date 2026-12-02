@@ -300,7 +300,14 @@ private fun ServerConnectionSheet(
         sheetState = sheetState,
         containerColor = p.surface,
         contentColor = p.textPrimary,
-        dragHandle = { SheetHandle() },
+        dragHandle = {
+            Box(
+                Modifier.padding(top = 10.dp, bottom = 8.dp)
+                    .size(width = 40.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(p.border),
+            )
+        },
     ) {
         Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

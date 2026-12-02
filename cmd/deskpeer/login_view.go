@@ -199,8 +199,11 @@ func (a *app) qrLoginTabContent(c *ui.Context, p palette) {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 				pillBadge(c, p, "ID: "+shortID(a.qrAuthStart.QRID), badgeAccent)
 				secondaryButton(c, p, "Copy", copySVG, false, func() {
-					_ = clipboard.New().Write(clipboard.KindText, []byte(a.qrAuthStart.QRID))
-					a.showToast(tr("Copied"), badgeSuccess)
+					if err := clipboard.New().Write(clipboard.KindText, []byte(a.qrAuthStart.QRID)); err != nil {
+						a.showToast(tr("Copy failed"), badgeDanger)
+					} else {
+						a.showToast(tr("Copied"), badgeSuccess)
+					}
 				}).Height(26)
 			})
 		} else {
@@ -226,16 +229,28 @@ func (a *app) startQRAuthFlow() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.qrAuthPollingCancel = cancel
 	go func() {
+		c := a.apiClient()
 		reqCtx, reqCancel := context.WithTimeout(ctx, 10*time.Second)
-		started, err := a.client.StartQRAuth(reqCtx)
+		started, err := c.StartQRAuth(reqCtx)
 		reqCancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			a.update(func() {
 				a.qrAuthBusy = false
 				a.qrAuthErr = readableError(err)
 			})
 			return
 		}
+		if strings.TrimSpace(started.Challenge) == "" {
+			a.update(func() {
+				a.qrAuthBusy = false
+				a.qrAuthErr = tr("QR login session is invalid. Generate a new one.")
+			})
+			return
+		}
+		expiresAt, parseErr := time.Parse(time.RFC3339, started.ExpiresAt)
 		a.update(func() {
 			a.qrAuthBusy = false
 			a.qrAuthStart = started
@@ -243,27 +258,49 @@ func (a *app) startQRAuthFlow() {
 
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
+		consecutiveErrs := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if parseErr == nil && time.Now().After(expiresAt) {
+					a.update(func() {
+						a.qrAuthStart.QRID = ""
+						a.qrAuthErr = tr("QR login session expired. Generate a new one.")
+					})
+					return
+				}
 				pollCtx, pollCancel := context.WithTimeout(ctx, 8*time.Second)
-				res, err := a.client.PollQRAuth(pollCtx, started.QRID)
+				res, err := c.PollQRAuth(pollCtx, started.QRID, started.Challenge)
 				pollCancel()
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					consecutiveErrs++
+					if consecutiveErrs >= 5 {
+						a.update(func() {
+							a.qrAuthStart.QRID = ""
+							a.qrAuthErr = readableError(err)
+						})
+						return
+					}
 					continue
 				}
+				consecutiveErrs = 0
 				switch strings.ToLower(res.Status) {
 				case "approved":
-					if res.AccessToken != "" {
+					if res.AccessToken != "" && res.User.ID != "" {
 						exp := time.Now().Add(time.Duration(max(res.ExpiresIn, 900)) * time.Second)
-						a.client.SetSession(res.AccessToken, res.RefreshToken, exp)
+						c.SetSession(res.AccessToken, res.RefreshToken, exp)
 						a.update(func() {
 							a.qrAuthStart.QRID = ""
 							a.cancelQRPolling()
 						})
-						a.finishAuth(context.Background(), res.User)
+						authCtx, authCancel := context.WithTimeout(context.Background(), 20*time.Second)
+						a.finishAuth(authCtx, res.User)
+						authCancel()
 					}
 					return
 				case "expired":

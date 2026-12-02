@@ -60,6 +60,7 @@ DESKPEER_TLS_CERT=/etc/deskpeer/tls/fullchain.pem
 DESKPEER_TLS_KEY=/etc/deskpeer/tls/privkey.pem
 DESKPEER_TURN_URLS=turn:${TURN_HOST}:3478?transport=udp,turn:${TURN_HOST}:3478?transport=tcp,turns:${TURN_HOST}:5349?transport=tcp
 DESKPEER_TURN_SECRET=${TURN_SECRET}
+DESKPEER_STUN_ALT_LISTEN=0.0.0.0:3479
 DESKPEER_ACCESS_TTL=15m
 DESKPEER_REFRESH_TTL=720h
 DESKPEER_ENROLLMENT_TTL=10m
@@ -122,6 +123,7 @@ if ufw status | grep -qE '^80/tcp'; then
 fi
 ufw allow 8443/tcp comment 'deskpeer signal'
 ufw allow 3478/udp comment 'deskpeer stun turn udp'
+ufw allow 3479/udp comment 'deskpeer stun alt udp'
 ufw allow 3478/tcp comment 'deskpeer stun turn tcp'
 ufw allow 5349/tcp comment 'deskpeer turn tls'
 ufw allow 50000:60000/udp comment 'deskpeer turn relay'
@@ -134,7 +136,7 @@ import pathlib
 path = pathlib.Path("/etc/portspoof/firewall.json")
 data = json.loads(path.read_text())
 ports = set(data.get("preserve_ports", []))
-ports.update({8443, 3478, 5349})
+ports.update({8443, 3478, 3479, 5349})
 data["preserve_ports"] = sorted(ports)
 path.write_text(json.dumps(data, indent=2) + "\n")
 PY

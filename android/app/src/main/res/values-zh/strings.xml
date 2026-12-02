@@ -185,6 +185,8 @@
     <string name="quality_hint">较高帧率和分辨率会使用可用的硬件视频解码能力。</string>
 
     <string name="accessibility_back">返回</string>
+    <string name="accessibility_backspace">退格</string>
+    <string name="accessibility_toggle_favorite">收藏或取消收藏</string>
     <string name="accessibility_settings">打开设置</string>
     <string name="accessibility_change_server">修改服务器地址</string>
     <string name="accessibility_connect">连接这台电脑</string>
@@ -274,9 +276,15 @@
     <string name="settings_theme_sync_title">主题与布局预设（跟随账号同步）</string>
     <string name="settings_theme_sync_hint">在桌面端或此处切换并保存后，同账号各端自动同步生效。</string>
     <string name="settings_preset_12t">12T 光学跳线台（当前默认）</string>
+    <string name="settings_preset_classic">经典蓝石面板</string>
     <string name="settings_color_dark">暗色 Obsidian</string>
     <string name="settings_color_light">浅色 Pearl</string>
     <string name="settings_color_system">跟随系统</string>
+    <string name="settings_rtt_ms">%1$d 毫秒</string>
+    <string name="error_qr_expired">二维码授权已过期或无效，请在桌面端重新生成。</string>
+    <string name="lock_screen_title">解锁 DeskPeer</string>
+    <string name="lock_screen_body">需要验证设备锁屏密码以访问已保存设备。</string>
+    <string name="lock_screen_unlock">立即解锁</string>
     <string name="settings_qr_approve_title">桌面端扫码授权登录</string>
     <string name="settings_qr_approve_body">输入或粘贴桌面端登录页生成的二维码链接或授权 ID，即可一键授权登录。</string>
     <string name="settings_qr_approve_hint">deskpeer://qr-approve?id=…</string>

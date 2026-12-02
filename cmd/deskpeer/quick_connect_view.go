@@ -77,15 +77,26 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						{"1", "2", "3"},
 						{"4", "5", "6"},
 						{"7", "8", "9"},
-						{"清空", "0", "⌫"},
+						{"clear", "0", "backspace"},
 					}
 					ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 						for _, rowKeys := range keys {
 							ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
 								for _, k := range rowKeys {
 									key := k
+									display := key
+									ariaLabel := key
+									switch key {
+									case "clear":
+										display = tr("Clear")
+										ariaLabel = tr("Clear")
+									case "backspace":
+										display = "⌫"
+										ariaLabel = tr("Backspace")
+									}
 									btn := ui.ButtonBase(c).
-										Label(key).
+										Label(ariaLabel).
+										Tooltip(ariaLabel).
 										Grow(1).
 										Height(40).
 										Radius(9).
@@ -96,19 +107,19 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 										btn.Background(p.FlatButtonHoverBG)
 									}
 									fg := p.Text
-									if key == "清空" || key == "⌫" {
+									if key == "clear" || key == "backspace" {
 										fg = p.TextMuted
 									}
 									btn.Children(func() {
-										ui.Text(c, key).FontSize(15).FontWeight(650).TextColor(fg)
+										ui.Text(c, display).FontSize(15).FontWeight(650).TextColor(fg)
 									})
 									if btn.Clicked() {
 										a.err = ""
 										cur := guestCodeDigits(a.guestCodeInput)
 										switch key {
-										case "清空":
+										case "clear":
 											cur = ""
-										case "⌫":
+										case "backspace":
 											if len(cur) > 0 {
 												cur = cur[:len(cur)-1]
 											}
@@ -125,7 +136,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 					})
 
 					ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-						craftedSegmented(c, p, &a.quickPermissionMode, "Permissions", permModes...)
+						craftedSegmented(c, p, &a.quickPermissionMode, tr("Permissions"), permModes...)
 						ui.Box(c).Grow(1)
 						craftedSegmented(c, p, &a.transportMode, tr("Transport"), "P2P", "TURN relay")
 					})
@@ -134,7 +145,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 					if a.busy {
 						connectLabel = "Connecting…"
 					}
-					primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || len(digits) != 9, a.connectGuestCode).WidthPercent(100).Height(42)
+					primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || a.session != nil || len(digits) != 9, a.connectGuestCode).WidthPercent(100).Height(42)
 				})
 			})
 		})
@@ -151,64 +162,68 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 			Shrink(0).
 			Background(p.SidebarBG).
 			Border(1, p.Border).
-			Padding(16, 14).
-			Gap(12).
 			Children(func() {
-				elevatedCard(c, p, 12, 14, 8, func() {
-					tText(c, "STUN / NAT Preflight").FontSize(11).FontWeight(700).TextColor(p.Accent)
-					rttStr := tr("Checking…")
-					if a.signalOnline {
-						rttStr = fmt.Sprintf("P2P Ready · %d ms", max(a.signalRTTMs, 1))
-					}
-					inspectorMeta(c, p, "Signaling", signalingHostLabel(a.client.BaseURL()))
-					inspectorMeta(c, p, "Status", rttStr)
-					inspectorMeta(c, p, "Security", "E2EE · 3-Step Handshake")
-					ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-					tText(c, "1. Query guest code -> 2. Remote consent -> 3. DTLS-SRTP P2P").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
-				})
-
-				elevatedCard(c, p, 12, 14, 8, func() {
-					ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-						tText(c, "Recent Dial History").FontSize(11).FontWeight(700).TextColor(p.Text)
-						ui.Box(c).Grow(1)
-						if len(a.localPrefs.RecentDialCodes) > 0 {
-							pillBadge(c, p, fmt.Sprintf("%d", len(a.localPrefs.RecentDialCodes)), badgeNeutral)
-						}
-					})
-					if len(a.localPrefs.RecentDialCodes) == 0 {
-						tText(c, "No recent remote codes on this device.").FontSize(10.5).TextColor(p.TextMuted)
-						return
-					}
-					for _, item := range a.localPrefs.RecentDialCodes {
-						entry := item
-						btn := ui.ButtonBase(c).
-							Label(formatRemoteCode(entry.Code)).
-							WidthPercent(100).
-							Padding(8, 10).
-							Radius(8).
-							Background(p.SurfaceSubtle).
-							Border(1, p.Border)
-						if btn.Hovered() {
-							btn.Background(p.SurfaceHover)
-						}
-						btn.Children(func() {
-							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-								ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-									ui.Text(c, formatRemoteCode(entry.Code)).FontSize(12.5).FontWeight(700).TextColor(p.Accent)
-									sub := entry.TargetName
-									if sub == "" {
-										sub = time.Unix(entry.LastUsedUnix, 0).Local().Format("01-02 15:04")
-									}
-									ui.Text(c, sub).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-								})
-								ui.Icon(c, chevronRightSVG).Size(14, 14).TextColor(p.TextMuted)
-							})
+				ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
+					ui.Column(c).WidthPercent(100).Padding(16, 14).Gap(12).Children(func() {
+						elevatedCard(c, p, 12, 14, 8, func() {
+							tText(c, "STUN / NAT Preflight").FontSize(11).FontWeight(700).TextColor(p.Accent)
+							rttStr := tr("Checking…")
+							if a.signalOnline {
+								rttStr = trf("P2P Ready · %d ms", max(a.signalRTTMs, 1))
+							} else if a.signalingPinged {
+								rttStr = tr("Offline")
+							}
+							inspectorMeta(c, p, "Signaling", signalingHostLabel(a.apiClient().BaseURL()))
+							inspectorMeta(c, p, "Status", rttStr)
+							inspectorMeta(c, p, "Security", tr("E2EE · 3-Step Handshake"))
+							ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+							tText(c, "1. Query guest code -> 2. Remote consent -> 3. DTLS-SRTP P2P").FontSize(10.5).LineHeight(1.4).TextColor(p.TextMuted)
 						})
-						if btn.Clicked() {
-							a.guestCodeInput = formatRemoteCode(entry.Code)
-							a.err = ""
-						}
-					}
+
+						elevatedCard(c, p, 12, 14, 8, func() {
+							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+								tText(c, "Recent Dial History").FontSize(11).FontWeight(700).TextColor(p.Text)
+								ui.Box(c).Grow(1)
+								if len(a.localPrefs.RecentDialCodes) > 0 {
+									pillBadge(c, p, fmt.Sprintf("%d", len(a.localPrefs.RecentDialCodes)), badgeNeutral)
+								}
+							})
+							if len(a.localPrefs.RecentDialCodes) == 0 {
+								tText(c, "No recent remote codes on this device.").FontSize(10.5).TextColor(p.TextMuted)
+								return
+							}
+							for _, item := range a.localPrefs.RecentDialCodes {
+								entry := item
+								btn := ui.ButtonBase(c).
+									Label(formatRemoteCode(entry.Code)).
+									WidthPercent(100).
+									Padding(8, 10).
+									Radius(8).
+									Background(p.SurfaceSubtle).
+									Border(1, p.Border)
+								if btn.Hovered() {
+									btn.Background(p.SurfaceHover)
+								}
+								btn.Children(func() {
+									ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+										ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+											ui.Text(c, formatRemoteCode(entry.Code)).FontSize(12.5).FontWeight(700).TextColor(p.Accent)
+											sub := entry.TargetName
+											if sub == "" {
+												sub = time.Unix(entry.LastUsedUnix, 0).Local().Format("01-02 15:04")
+											}
+											ui.Text(c, sub).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+										})
+										ui.Icon(c, chevronRightSVG).Size(14, 14).TextColor(p.TextMuted)
+									})
+								})
+								if btn.Clicked() {
+									a.guestCodeInput = formatRemoteCode(entry.Code)
+									a.err = ""
+								}
+							}
+						})
+					})
 				})
 			})
 	})

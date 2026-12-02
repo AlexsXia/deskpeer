@@ -87,7 +87,7 @@ data class Device(
     val online: Boolean = false,
     @SerialName("group_name") val groupName: String = "",
     val favorite: Boolean = false,
-    @SerialName("auth_policy") val authPolicy: String = "attended",
+    @SerialName("auth_policy") val authPolicy: String = "trusted",
     @SerialName("mac_address") val macAddress: String = "",
     @SerialName("last_ip") val lastIp: String = "",
     @SerialName("preferred_codec") val preferredCodec: String = "auto",
@@ -113,6 +113,29 @@ data class AccountPreferences(
     @SerialName("default_allow_clipboard") val defaultAllowClipboard: Boolean = true,
     @SerialName("default_allow_files") val defaultAllowFiles: Boolean = true,
     @SerialName("updated_at") val updatedAt: String = "",
+) {
+    fun toUpdateRequest() = UpdatePreferencesRequest(
+        themePreset = themePreset,
+        colorMode = colorMode,
+        defaultCodec = defaultCodec,
+        bitrateCapMbps = bitrateCapMbps,
+        defaultTurn = defaultTurn,
+        autoLockOnDisconnect = autoLockOnDisconnect,
+        defaultAllowClipboard = defaultAllowClipboard,
+        defaultAllowFiles = defaultAllowFiles,
+    )
+}
+
+@Serializable
+data class UpdatePreferencesRequest(
+    @SerialName("theme_preset") val themePreset: String = "12t",
+    @SerialName("color_mode") val colorMode: String = "dark",
+    @SerialName("default_codec") val defaultCodec: String = "auto",
+    @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 24,
+    @SerialName("default_turn") val defaultTurn: Boolean = false,
+    @SerialName("auto_lock_on_disconnect") val autoLockOnDisconnect: Boolean = false,
+    @SerialName("default_allow_clipboard") val defaultAllowClipboard: Boolean = true,
+    @SerialName("default_allow_files") val defaultAllowFiles: Boolean = true,
 )
 
 @Serializable
@@ -205,6 +228,9 @@ data class SessionRequestPayload(
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     val transport: String? = null,
+    @SerialName("nat_type") val natType: String? = null,
+    @SerialName("nat_port_step") val natPortStep: Int? = null,
+    @SerialName("requested_permissions") val requestedPermissions: Permissions? = null,
 )
 
 @Serializable
@@ -213,6 +239,8 @@ data class SessionAcceptPayload(
     val reason: String? = null,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
+    @SerialName("nat_type") val natType: String? = null,
+    @SerialName("nat_port_step") val natPortStep: Int? = null,
 )
 
 @Serializable

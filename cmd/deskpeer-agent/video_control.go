@@ -107,7 +107,16 @@ func (s *liveSession) detectRelayTransport(peer *session.Peer) {
 		if err == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
 			relay := pair.Local.Typ == webrtc.ICECandidateTypeRelay || pair.Remote.Typ == webrtc.ICECandidateTypeRelay
 			changed := s.relayTransport.Swap(relay) != relay
-			s.agent.log.Info("selected transport", "relay", relay)
+			s.agent.log.Info(
+				"selected transport",
+				"relay", relay,
+				"local_type", pair.Local.Typ.String(),
+				"local_addr", pair.Local.Address,
+				"local_port", pair.Local.Port,
+				"remote_type", pair.Remote.Typ.String(),
+				"remote_addr", pair.Remote.Address,
+				"remote_port", pair.Remote.Port,
+			)
 			if changed {
 				s.requestVideoReconfigure()
 				s.sendVideoPolicy()

@@ -18,24 +18,36 @@ func (q qrMatrix) At(row, col int) bool {
 	return q.Dark[row*q.Size+col]
 }
 
-// encodeQRMatrix encodes text into a Version 3-L (29x29, 53 bytes) or Version 4-L (33x33, 78 bytes) QR matrix.
+// encodeQRMatrix encodes text into an ISO/IEC 18004 ECC-L byte-mode QR matrix (Version 3..5, up to 106 bytes).
 func encodeQRMatrix(text string) qrMatrix {
 	raw := []byte(text)
-	// Choose Version 3-L (29x29, 55 data bytes, 15 EC bytes -> total 70 bytes, max 53 payload bytes)
-	// or Version 4-L (33x33, 80 data bytes, 20 EC bytes -> total 100 bytes, max 78 payload bytes).
+	// Single-block ECC-L tables:
+	// V3-L: 29x29, 55 data, 15 EC (max 53 payload bytes), align at (22)
+	// V4-L: 33x33, 80 data, 20 EC (max 78 payload bytes), align at (26)
+	// V5-L: 37x37, 108 data, 26 EC (max 106 payload bytes), align at (30)
 	ver := 3
 	size := 29
 	dataCap := 55
 	ecCount := 15
-	if len(raw) > 53 {
+	alignPos := 22
+	switch {
+	case len(raw) > 106:
+		// Refuse to emit a silently truncated QR payload.
+		return qrMatrix{}
+	case len(raw) > 78:
+		ver = 5
+		size = 37
+		dataCap = 108
+		ecCount = 26
+		alignPos = 30
+	case len(raw) > 53:
 		ver = 4
 		size = 33
 		dataCap = 80
 		ecCount = 20
+		alignPos = 26
 	}
-	if len(raw) > dataCap-2 {
-		raw = raw[:dataCap-2]
-	}
+	_ = ver
 
 	// Build bit stream: Byte mode (0100), 8-bit length, payload, terminator 0000, pad bytes 0xEC/0x11.
 	bits := make([]byte, 0, dataCap*8)
@@ -101,11 +113,7 @@ func encodeQRMatrix(text string) qrMatrix {
 	drawFinder(0, size-7)
 	drawFinder(size-7, 0)
 
-	// Alignment pattern at (22, 22) for v3 or (26, 26) for v4
-	alignPos := 22
-	if ver == 4 {
-		alignPos = 26
-	}
+	// Alignment pattern at alignPos for v3..v5
 	for dr := -2; dr <= 2; dr++ {
 		for dc := -2; dc <= 2; dc++ {
 			dark := dr == -2 || dr == 2 || dc == -2 || dc == 2 || (dr == 0 && dc == 0)
@@ -137,7 +145,7 @@ func encodeQRMatrix(text string) qrMatrix {
 		if modules[8*size+i] == 0 {
 			setFunc(8, i, false)
 		}
-		if i < size-1 && modules[i*size+8] == 0 {
+		if modules[i*size+8] == 0 {
 			setFunc(i, 8, false)
 		}
 	}
@@ -248,23 +256,25 @@ func qrReedSolomon(data []byte, ecLen int) []byte {
 	return rem[len(data):]
 }
 
-// qrCodeWidget renders a crisp vector QR matrix on a light card background for instant scanning.
+// qrCodeWidget renders a crisp vector QR matrix with a full ISO/IEC 18004 4-module quiet zone.
 func qrCodeWidget(c *ui.Context, p palette, payload string, boxSize float32) {
 	mat := encodeQRMatrix(payload)
 	ui.Column(c).
 		Width(boxSize).
 		Height(boxSize).
-		Radius(12).
+		Radius(8).
 		Background(ui.Hex("#FFFFFF")).
 		Border(1, p.AccentSoftBorder).
-		Padding(10).
+		Padding(2).
 		Center().
 		Children(func() {
 			ui.Box(c).Fill().Draw(func(painter *ui.Painter, rect ui.Rect) {
 				if mat.Size <= 0 {
 					return
 				}
-				cell := min(rect.W, rect.H) / float32(mat.Size)
+				const quietModules = 4
+				totalModules := float32(mat.Size + quietModules*2)
+				cell := min(rect.W, rect.H) / totalModules
 				ox := rect.X + (rect.W-cell*float32(mat.Size))*0.5
 				oy := rect.Y + (rect.H-cell*float32(mat.Size))*0.5
 				fg := ui.Hex("#141117")

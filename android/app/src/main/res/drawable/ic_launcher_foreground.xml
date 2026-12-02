@@ -5,10 +5,10 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:translateX="5.4375"
-        android:translateY="6.0000"
-        android:scaleX="0.093750"
-        android:scaleY="0.093750">
+        android:translateX="9.9600"
+        android:translateY="10.0000"
+        android:scaleX="0.086000"
+        android:scaleY="0.086000">
         <path
             android:fillColor="#F0A66D"
             android:pathData="M 340,824 C 295,824 252,782 227,716 C 202,649 208,572 242,506 C 271,449 294,408 292,374 C 291,353 277,341 256,342 C 245,342 236,346 227,351 C 210,359 193,341 205,324 C 218,307 242,302 266,305 C 304,310 328,339 327,382 C 326,427 298,475 272,530 C 244,590 239,652 260,708 C 279,760 309,795 347,813 L 340,824 Z" />

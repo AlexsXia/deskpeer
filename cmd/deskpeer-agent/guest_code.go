@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"runtime"
+	"strings"
 	"time"
 
 	"syngnat.top/deskpeer/internal/client"
@@ -10,11 +11,77 @@ import (
 )
 
 const (
-	guestCodeRefreshInterval = 8 * time.Minute
-	guestCodePollInterval    = 1 * time.Second
+	guestCodeDefaultMinutes = 8
+	guestCodePollInterval   = 1 * time.Second
 )
 
+func (a *agent) guestCodePathOrDefault() string {
+	if a != nil && strings.TrimSpace(a.guestCodePath) != "" {
+		return a.guestCodePath
+	}
+	return guestcode.Path()
+}
+
+func (a *agent) currentGuestPolicy() guestcode.SharePolicy {
+	p, err := guestcode.LoadPolicy(guestcode.PolicyPathFor(a.guestCodePathOrDefault()))
+	if err != nil {
+		return guestcode.DefaultSharePolicy()
+	}
+	return p
+}
+
+func (a *agent) isGuestCodeLocked() bool {
+	if a == nil {
+		return false
+	}
+	a.guestCodeMu.Lock()
+	defer a.guestCodeMu.Unlock()
+	st, err := guestcode.Load(a.guestCodePathOrDefault())
+	if err != nil {
+		return false
+	}
+	return st.Locked
+}
+
+func (a *agent) markGuestCodeLockedIfNeeded() {
+	if a == nil {
+		return
+	}
+	pol := a.currentGuestPolicy()
+	if !pol.LockOnJoin && !pol.SingleUse {
+		return
+	}
+	codePath := a.guestCodePathOrDefault()
+	a.guestCodeMu.Lock()
+	defer a.guestCodeMu.Unlock()
+	st, err := guestcode.Load(codePath)
+	if err != nil || st.Locked {
+		return
+	}
+	st.Locked = true
+	reason := "访客已接入，已开启接入后锁定"
+	if pol.SingleUse {
+		reason = "访客单次码已使用并锁定"
+	}
+	guestcode.AppendAuditEvent(&st, "lock", reason)
+	if err := guestcode.Save(codePath, st); err != nil && a.log != nil {
+		a.log.Warn("save locked guest code state", "err", err)
+	}
+}
+
+func guestCodeAutoInterval(pol guestcode.SharePolicy) time.Duration {
+	mins := pol.AutoRotateMinutes
+	if mins < 1 {
+		mins = guestCodeDefaultMinutes
+	} else if mins > 30 {
+		mins = 30
+	}
+	return time.Duration(mins) * time.Minute
+}
+
 func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create func(context.Context) (client.GuestCode, error), triggers ...<-chan struct{}) {
+	codePath := a.guestCodePathOrDefault()
+	rotatePath := guestcode.RotateRequestPathFor(codePath)
 	var auditLog []guestcode.AuditEvent
 	refresh := func(reason string) {
 		codeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -33,6 +100,7 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		if targetID == "" {
 			targetID = deviceID
 		}
+		a.guestCodeMu.Lock()
 		state := guestcode.State{
 			Code:           result.Code,
 			ExpiresAt:      result.ExpiresAt,
@@ -40,6 +108,7 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 			TargetName:     deviceName(),
 			TargetPlatform: runtime.GOOS,
 			UpdatedAt:      time.Now().UTC().Unix(),
+			Locked:         false,
 			AuditEvents:    append([]guestcode.AuditEvent(nil), auditLog...),
 		}
 		if reason == "" {
@@ -47,31 +116,44 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		}
 		guestcode.AppendAuditEvent(&state, "rotate", reason)
 		auditLog = state.AuditEvents
-		if err := guestcode.Save(guestcode.Path(), state); err != nil {
+		if err := guestcode.Save(codePath, state); err != nil {
 			a.log.Warn("save guest code", "err", err)
 		}
+		a.guestCodeMu.Unlock()
 	}
 	var trigger <-chan struct{}
 	if len(triggers) > 0 {
 		trigger = triggers[0]
 	}
 	refresh("初始化 9 位访客共享码")
-	ticker := time.NewTicker(guestCodeRefreshInterval)
-	defer ticker.Stop()
+	interval := guestCodeAutoInterval(a.currentGuestPolicy())
+	rotateTimer := time.NewTimer(interval)
+	defer rotateTimer.Stop()
 	poll := time.NewTicker(guestCodePollInterval)
 	defer poll.Stop()
-	rotatePath := guestcode.RotateRequestPath()
+	resetTimer := func() {
+		if !rotateTimer.Stop() {
+			select {
+			case <-rotateTimer.C:
+			default:
+			}
+		}
+		rotateTimer.Reset(guestCodeAutoInterval(a.currentGuestPolicy()))
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-trigger:
 			refresh("信令重连刷新访客码")
-		case <-ticker.C:
-			refresh("8 分钟自动轮转")
+			resetTimer()
+		case <-rotateTimer.C:
+			refresh("定时自动轮转新码")
+			resetTimer()
 		case <-poll.C:
 			if guestcode.ConsumeRotateRequest(rotatePath) {
 				refresh("手动立即轮转新码")
+				resetTimer()
 			}
 		}
 	}

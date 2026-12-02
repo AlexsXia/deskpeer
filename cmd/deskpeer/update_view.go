@@ -61,23 +61,10 @@ func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
 		Children(func() {
 			a.updateDrawerHeader(c, p)
 
-			// Channel selector (Stable / Canary) + Signed Ed25519 Release Key badge
-			chIdx := 0
-			if strings.EqualFold(a.localPrefs.ReleaseChannel, "canary") {
-				chIdx = 1
-			}
+			// Release Channel & Signed Ed25519 Release Key badges
 			ui.Row(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 				tText(c, "Release Channel").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-				if craftedSegmented(c, p, &chIdx, "Release Channel", "Stable", "Canary") {
-					if chIdx == 1 {
-						a.localPrefs.ReleaseChannel = "canary"
-					} else {
-						a.localPrefs.ReleaseChannel = "stable"
-					}
-					a.releaseChannel = a.localPrefs.ReleaseChannel
-					_ = saveLocalPrefs(a.localPrefs)
-					a.showToast(tr("Release Channel")+": "+strings.ToUpper(a.localPrefs.ReleaseChannel), badgeAccent)
-				}
+				pillBadge(c, p, "Stable", badgeAccent)
 				ui.Box(c).Grow(1)
 				pillBadge(c, p, "Ed25519 Key", badgeSuccess)
 			})
@@ -184,9 +171,9 @@ func (a *app) updateVersionCard(c *ui.Context, p palette) {
 				}
 			})
 			if a.updates.total > 0 {
-				ui.Text(c, "Archive Size: "+updateSize(a.updates.total)+" · Signed Manifest Verified").FontSize(10).TextColor(p.TextMuted)
+				ui.Text(c, trf("Archive Size: %s · Signed Manifest Verified", updateSize(a.updates.total))).FontSize(10).TextColor(p.TextMuted)
 			} else if a.updates.release != nil && !a.updates.release.Date.IsZero() {
-				ui.Text(c, "Released "+a.updates.release.Date.Local().Format("2006-01-02")+" · Signed Manifest Verified").FontSize(10).TextColor(p.TextMuted)
+				ui.Text(c, trf("Released %s · Signed Manifest Verified", a.updates.release.Date.Local().Format("2006-01-02"))).FontSize(10).TextColor(p.TextMuted)
 			}
 		})
 }

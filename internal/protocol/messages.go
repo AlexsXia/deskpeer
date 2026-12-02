@@ -165,17 +165,50 @@ type PreferencesUpdatePayload struct {
 	UpdatedAt             string `json:"updated_at,omitempty"`
 }
 
+const (
+	NATTypeUnknown             = "unknown"
+	NATTypeCone                = "cone"
+	NATTypeSymmetricSequential = "symmetric-sequential"
+	NATTypeSymmetricRandom     = "symmetric-random"
+)
+
+// NormalizeNATType validates optional peer-reported NAT classification hints.
+func NormalizeNATType(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case NATTypeCone:
+		return NATTypeCone
+	case NATTypeSymmetricSequential:
+		return NATTypeSymmetricSequential
+	case NATTypeSymmetricRandom:
+		return NATTypeSymmetricRandom
+	default:
+		return ""
+	}
+}
+
+// ClampNATPortStep validates peer-reported NAT port allocation strides within [-32, 32].
+func ClampNATPortStep(step int) int {
+	if step == 0 || step < -32 || step > 32 {
+		return 0
+	}
+	return step
+}
+
 type SessionRequestPayload struct {
-	Mode                string       `json:"mode"`
-	Unattended          string       `json:"unattended,omitempty"`
-	Capabilities        []string     `json:"capabilities,omitempty"`
-	VideoCodecs         []VideoCodec `json:"video_codecs,omitempty"`
-	VideoCodec          VideoCodec   `json:"video_codec,omitempty"`
-	Transport           string       `json:"transport,omitempty"`
-	ControllerName      string       `json:"controller_name,omitempty"`
-	ControllerOS        string       `json:"controller_os,omitempty"`
-	ControllerEmail     string       `json:"controller_email,omitempty"`
-	ControllerPublicKey string       `json:"controller_public_key,omitempty"`
+	Mode                 string       `json:"mode"`
+	Unattended           string       `json:"unattended,omitempty"`
+	Capabilities         []string     `json:"capabilities,omitempty"`
+	RequestedPermissions *Permissions `json:"requested_permissions,omitempty"`
+	MonitorIndex         *int         `json:"monitor_index,omitempty"`
+	VideoCodecs          []VideoCodec `json:"video_codecs,omitempty"`
+	VideoCodec           VideoCodec   `json:"video_codec,omitempty"`
+	Transport            string       `json:"transport,omitempty"`
+	NATType              string       `json:"nat_type,omitempty"`
+	NATPortStep          int          `json:"nat_port_step,omitempty"`
+	ControllerName       string       `json:"controller_name,omitempty"`
+	ControllerOS         string       `json:"controller_os,omitempty"`
+	ControllerEmail      string       `json:"controller_email,omitempty"`
+	ControllerPublicKey  string       `json:"controller_public_key,omitempty"`
 }
 
 type SessionAcceptPayload struct {
@@ -183,6 +216,8 @@ type SessionAcceptPayload struct {
 	Reason      string       `json:"reason,omitempty"`
 	VideoCodecs []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec  VideoCodec   `json:"video_codec,omitempty"`
+	NATType     string       `json:"nat_type,omitempty"`
+	NATPortStep int          `json:"nat_port_step,omitempty"`
 }
 
 type SignalPayload struct {

@@ -19,6 +19,9 @@ func TestThemePresetResolution(t *testing.T) {
 			t.Fatalf("ResolveThemePreset(%q).ID = %q, want %q", input, got.ID, PresetID12T)
 		}
 	}
+	if got := ResolveThemePreset("classic"); got.ID != PresetIDClassic {
+		t.Fatalf("ResolveThemePreset(classic).ID = %q, want %q", got.ID, PresetIDClassic)
+	}
 	if name := ResolveThemePreset(PresetID12T).DisplayName("zh-Hans"); name == "" {
 		t.Fatal("expected non-empty zh-Hans display name")
 	}

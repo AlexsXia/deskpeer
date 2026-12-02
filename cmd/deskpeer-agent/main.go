@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,8 @@ import (
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/natmap"
+	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/securemsg"
@@ -68,9 +71,15 @@ type agent struct {
 	icePrefetch     map[string]*icePrefetch
 	transportMu     sync.Mutex
 	transports      map[string]string
-	peerKeysMu      sync.RWMutex
-	peerKeys        map[string]string
-	unattendedSem   chan struct{}
+	peerNATs        map[string]peerNATHint
+	peerKeysMu         sync.RWMutex
+	peerKeys           map[string]string
+	trustedMu          sync.RWMutex
+	trustedControllers map[string]bool
+	hostStateMu        sync.Mutex
+	guestCodeMu        sync.Mutex
+	guestCodePath      string
+	unattendedSem      chan struct{}
 
 	mu      sync.Mutex
 	current *liveSession
@@ -250,6 +259,12 @@ type liveSession struct {
 	ffmpegPath          string
 	lastInputError      atomic.Int64
 	lastPointerSeq      atomic.Uint64
+	localPreemptUntil   atomic.Int64
+	lastRemoteMouseAt   atomic.Int64
+	cursorTrackMu       sync.Mutex
+	lastCursorX         float64
+	lastCursorY         float64
+	hasLastCursor       bool
 	inputQueueOnce      sync.Once
 	inputQueue          *inputQueue
 }
@@ -351,6 +366,7 @@ func run() error {
 	}
 	defer releaseLock()
 	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
+	go natmap.Default().WarmUp(context.Background())
 	writeStartupPermissionReport(logger)
 	c := client.New(baseURL)
 	persistSession := func() {
@@ -422,6 +438,17 @@ func run() error {
 		return err
 	}
 	logger.Info("device ready", "device_id", deviceID, "name", deviceName())
+	if !a.forceRelay {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if creds, err := a.iceCredentials(ctx); err == nil {
+				creds = client.RepairFakeTurnDNS(creds)
+				res := natprobe.Default().WarmUp(ctx, creds.URLs)
+				logger.Info("nat probe ready", "type", res.Type, "step", res.PortStep)
+			}
+		}()
+	}
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
@@ -642,7 +669,8 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	}
 	transport := protocol.NormalizeSessionTransport(payload.Transport)
 	a.setSessionTransport(env.SessionID, transport)
-	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport)
+	a.setSessionPeerNAT(env.SessionID, payload.NATType, payload.NATPortStep)
+	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport, "peer_nat", payload.NATType, "peer_step", payload.NATPortStep)
 	mode := payload.Mode
 	if mode == "" {
 		mode = protocol.SessionModeAttended
@@ -845,6 +873,9 @@ func (a *agent) startICEPrefetch(sessionID string) {
 		if prefetch.err == nil {
 			prefetch.creds = client.OverrideTurnIP(prefetch.creds, os.Getenv("DESKPEER_TURN_IP"))
 			prefetch.creds = client.RepairFakeTurnDNS(prefetch.creds)
+			if !a.forceRelay {
+				go natprobe.Default().WarmUp(context.Background(), prefetch.creds.URLs)
+			}
 			if a.log != nil {
 				a.log.Info("ice credentials prefetched", "session_id", sessionID, "duration", time.Since(started), "urls", len(prefetch.creds.URLs))
 			}
@@ -975,6 +1006,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err == nil {
 		creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 		creds = client.RepairFakeTurnDNS(creds)
+		if !forceRelay {
+			go natprobe.Default().WarmUp(context.Background(), creds.URLs)
+		}
 		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", forceRelay, "transport", transport, "prefetched", prefetched)
 		a.log.Info("ice urls", "urls", creds.URLs)
 	}
@@ -982,11 +1016,22 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(nil, fmt.Errorf("get ICE credentials: %w", err))
 	}
-	peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly})
+	localNAT := natprobe.Default().Cached()
+	peerNATType, peerNATStep := a.takeSessionPeerNAT(env.SessionID)
+	a.log.Info("session nat hints", "session_id", env.SessionID, "local_nat", localNAT.Type, "local_step", localNAT.PortStep, "peer_nat", peerNATType, "peer_step", peerNATStep)
+	peer, err := session.NewWithOptions(creds, session.Options{
+		ForceRelay:      forceRelay,
+		P2POnly:         p2pOnly,
+		Logger:          a.log,
+		LocalNATType:    localNAT.Type,
+		PeerNATType:     peerNATType,
+		PeerNATPortStep: peerNATStep,
+	})
 	if err != nil {
 		return failOffer(nil, err)
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
+	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
 	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	ls := &liveSession{
@@ -1009,7 +1054,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	ls.clipboardEnabled.Store(permissions.Clipboard)
 	ls.audioSystemEnabled.Store(permissions.AudioSystem)
 	ls.audioMicEnabled.Store(permissions.AudioMic)
-	ls.monitorID.Store(-1)
+	ls.monitorID.Store(int32(monitorIdx))
 	ls.videoBitrateScale.Store(100)
 	a.mu.Lock()
 	old := a.current
@@ -1032,12 +1077,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
 		a.log.Info("ice state", "state", state.String())
 	})
-	peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-		if candidate == nil {
-			return
-		}
-		a.log.Info("ice candidate", "type", candidate.Typ.String(), "protocol", candidate.Protocol.String(), "addr", candidate.Address, "port", candidate.Port)
-		init := candidate.ToJSON()
+	sendICEInit := func(init webrtc.ICECandidateInit) {
 		payload := protocol.ICEPayload{Candidate: init.Candidate}
 		if init.SDPMid != nil {
 			payload.SDPMid = *init.SDPMid
@@ -1049,6 +1089,18 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		if err == nil {
 			_ = a.sendSignal(ice)
 		}
+	}
+	peer.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+		if candidate == nil {
+			return
+		}
+		a.log.Info("ice candidate", "type", candidate.Typ.String(), "protocol", candidate.Protocol.String(), "addr", candidate.Address, "port", candidate.Port)
+		sendICEInit(candidate.ToJSON())
+	})
+	peer.OnExtraICECandidate(func(init webrtc.ICECandidateInit) {
+		typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
+		a.log.Info("extra ice candidate", "type", typ, "protocol", proto, "addr", addr)
+		sendICEInit(init)
 	})
 	peer.OnDataChannel(ls.attachDataChannel)
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
@@ -1255,11 +1307,8 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Lock()
 		s.channels.Input = dc
 		s.channelsMu.Unlock()
-		s.agent.log.Info("input channel attached", "mouse", s.permissions.Mouse, "keyboard", s.permissions.Keyboard)
-		if !s.permissions.Mouse && !s.permissions.Keyboard {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
+		perms := s.currentPermissions()
+		s.agent.log.Info("input channel attached", "mouse", perms.Mouse, "keyboard", perms.Keyboard)
 		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			var event input.Event
@@ -1275,10 +1324,6 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Lock()
 		s.channels.Pointer = dc
 		s.channelsMu.Unlock()
-		if !s.permissions.Mouse {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
 		s.ensureInputQueue()
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			var event input.Event
@@ -1297,12 +1342,11 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Lock()
 		s.channels.Clipboard = dc
 		s.channelsMu.Unlock()
-		if !s.permissions.Clipboard && !s.permissions.ClipboardFiles {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
 		dc.OnOpen(func() {
-			s.clipboardOnce.Do(s.startClipboard)
+			perms := s.currentPermissions()
+			if perms.Clipboard || perms.ClipboardFiles {
+				s.clipboardOnce.Do(s.startClipboard)
+			}
 		})
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleClipboard(msg.Data)
@@ -1311,10 +1355,6 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Lock()
 		s.channels.Files = dc
 		s.channelsMu.Unlock()
-		if !s.permissions.Files {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
 		dc.OnOpen(func() { s.filesReady.Store(true) })
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleFile(msg.Data)
@@ -1323,20 +1363,20 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Lock()
 		s.channels.AudioSystem = dc
 		s.channelsMu.Unlock()
-		if !s.permissions.AudioSystem {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
-		dc.OnOpen(func() { s.startAudio(audio.SourceSystem) })
+		dc.OnOpen(func() {
+			if s.currentPermissions().AudioSystem {
+				s.startAudio(audio.SourceSystem)
+			}
+		})
 	case protocol.DataChannelAudioMic:
 		s.channelsMu.Lock()
 		s.channels.AudioMic = dc
 		s.channelsMu.Unlock()
-		if !s.permissions.AudioMic {
-			dc.OnOpen(func() { _ = dc.Close() })
-			return
-		}
-		dc.OnOpen(func() { s.startAudio(audio.SourceMicrophone) })
+		dc.OnOpen(func() {
+			if s.currentPermissions().AudioMic {
+				s.startAudio(audio.SourceMicrophone)
+			}
+		})
 	}
 }
 
@@ -1389,8 +1429,35 @@ func (s *liveSession) addHostAudit(kind, summary string) {
 	}
 }
 
+func (s *liveSession) localPreemptActive() bool {
+	if !s.localPriority.Load() {
+		return false
+	}
+	nowMs := time.Now().UnixMilli()
+	if nowMs < s.localPreemptUntil.Load() {
+		return true
+	}
+	// If local OS cursor moved independently while no remote mouse injection was active recently,
+	// yield control to the local operator for 1500ms.
+	if nowMs-s.lastRemoteMouseAt.Load() > 150 {
+		if cx, cy, ok := input.CurrentCursorPosition(); ok {
+			s.cursorTrackMu.Lock()
+			moved := s.hasLastCursor && (math.Abs(cx-s.lastCursorX) > 12 || math.Abs(cy-s.lastCursorY) > 12)
+			s.lastCursorX = cx
+			s.lastCursorY = cy
+			s.hasLastCursor = true
+			s.cursorTrackMu.Unlock()
+			if moved {
+				s.localPreemptUntil.Store(nowMs + 1500)
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *liveSession) inputAllowed(eventType string) bool {
-	if s.paused.Load() {
+	if s.paused.Load() || s.localPreemptActive() {
 		return false
 	}
 	perms := s.currentPermissions()
@@ -1467,12 +1534,12 @@ func (s *liveSession) handleControl(data []byte) {
 			s.startOnce.Do(s.startVideo)
 		}
 	case protocol.ControlClipboardState:
-		if message.Enabled != nil && s.permissions.Clipboard {
+		if message.Enabled != nil && s.currentPermissions().Clipboard {
 			s.clipboardEnabled.Store(*message.Enabled)
 		}
 	case protocol.ControlAudioSystem:
 		if message.Enabled != nil {
-			enabled := *message.Enabled && s.permissions.AudioSystem
+			enabled := *message.Enabled && s.currentPermissions().AudioSystem
 			s.audioSystemEnabled.Store(enabled)
 			if enabled {
 				s.startAudio(audio.SourceSystem)
@@ -1482,7 +1549,7 @@ func (s *liveSession) handleControl(data []byte) {
 		}
 	case protocol.ControlAudioMic:
 		if message.Enabled != nil {
-			enabled := *message.Enabled && s.permissions.AudioMic
+			enabled := *message.Enabled && s.currentPermissions().AudioMic
 			s.audioMicEnabled.Store(enabled)
 			if enabled {
 				s.startAudio(audio.SourceMicrophone)
@@ -1505,7 +1572,8 @@ func (s *liveSession) handleControl(data []byte) {
 }
 
 func (s *liveSession) startAudio(source audio.Source) {
-	if (source == audio.SourceSystem && (!s.permissions.AudioSystem || !s.audioSystemEnabled.Load())) || (source == audio.SourceMicrophone && (!s.permissions.AudioMic || !s.audioMicEnabled.Load())) {
+	perms := s.currentPermissions()
+	if (source == audio.SourceSystem && (!perms.AudioSystem || !s.audioSystemEnabled.Load())) || (source == audio.SourceMicrophone && (!perms.AudioMic || !s.audioMicEnabled.Load())) {
 		return
 	}
 	s.audioMu.Lock()
@@ -1573,7 +1641,7 @@ func (s *liveSession) getOrCreateFileReceiver() *filetransfer.Receiver {
 }
 
 func (s *liveSession) handleFile(data []byte) {
-	if !s.permissions.Files {
+	if !s.currentPermissions().Files {
 		return
 	}
 	receiver := s.getOrCreateFileReceiver()
@@ -1600,7 +1668,8 @@ func (s *liveSession) handleFile(data []byte) {
 		if event.Type == "complete" {
 			s.setIncomingFileActive(false)
 			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path)
-			if event.Manifest.Purpose == filetransfer.PurposeClipboard && s.permissions.ClipboardFiles && s.permissions.Files {
+			perms := s.currentPermissions()
+			if event.Manifest.Purpose == filetransfer.PurposeClipboard && perms.ClipboardFiles && perms.Files {
 				if paths, ready := s.clipboardBatch.Add(event); ready {
 					s.setClipboardFiles(paths)
 				}
@@ -1665,7 +1734,8 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 	s.sendFilesMu.Lock()
 	defer s.sendFilesMu.Unlock()
 	filesCh := s.filesChannel()
-	if ctx.Err() != nil || !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || filesCh == nil {
+	perms := s.currentPermissions()
+	if ctx.Err() != nil || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.setOutgoingFileActive(true)
@@ -1680,7 +1750,7 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 
 func (s *liveSession) sendFileToController(path string) {
 	filesCh := s.filesChannel()
-	if !s.permissions.Files || !s.filesReady.Load() || filesCh == nil {
+	if !s.currentPermissions().Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.sendFilesMu.Lock()
@@ -1734,7 +1804,8 @@ func (s *liveSession) clipboardLoop() {
 		case <-ticker.C:
 		}
 		clipboardCh := s.clipboardChannel()
-		if (!s.permissions.Clipboard && !s.permissions.ClipboardFiles) || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
+		perms := s.currentPermissions()
+		if (!perms.Clipboard && !perms.ClipboardFiles) || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
 			continue
 		}
 		var seq uint64
@@ -1772,8 +1843,9 @@ func (s *liveSession) clipboardLoop() {
 		if same {
 			continue
 		}
+		perms = s.currentPermissions()
 		if kind == clipboard.KindFiles {
-			if !s.permissions.ClipboardFiles || !s.permissions.Files || !s.filesReady.Load() || s.filesChannel() == nil {
+			if !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || s.filesChannel() == nil {
 				continue
 			}
 			s.clipboardMu.Lock()
@@ -1782,7 +1854,7 @@ func (s *liveSession) clipboardLoop() {
 			s.startClipboardFiles(paths)
 			continue
 		}
-		if !s.permissions.Clipboard || !s.clipboardEnabled.Load() {
+		if !perms.Clipboard || !s.clipboardEnabled.Load() {
 			continue
 		}
 		if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
@@ -1795,7 +1867,7 @@ func (s *liveSession) clipboardLoop() {
 }
 
 func (s *liveSession) handleClipboard(data []byte) {
-	if !s.permissions.Clipboard || !s.clipboardEnabled.Load() {
+	if !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
 	rawKind, payload, err := session.DecodeFrame(data)
@@ -2111,13 +2183,27 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 		q := newInputQueue(s.done)
 		s.inputQueue = q
 		go q.run(func(event input.Event) {
+			if !s.inputAllowed(event.Type) {
+				return
+			}
 			mapped, mapErr := s.mapInput(event)
 			if mapErr != nil {
 				s.reportInputError(mapErr)
 				return
 			}
+			if mapped.Type == "mouse" {
+				s.lastRemoteMouseAt.Store(time.Now().UnixMilli())
+			}
 			if err := s.agent.injector.Inject(mapped); err != nil {
 				s.reportInputError(err)
+			} else if mapped.Type == "mouse" && s.localPriority.Load() {
+				if cx, cy, ok := input.CurrentCursorPosition(); ok {
+					s.cursorTrackMu.Lock()
+					s.lastCursorX = cx
+					s.lastCursorY = cy
+					s.hasLastCursor = true
+					s.cursorTrackMu.Unlock()
+				}
 			}
 		}, func() {
 			if resetter, ok := s.agent.injector.(input.Resetter); ok {

@@ -19,6 +19,8 @@ import (
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/mediaexec"
+	"syngnat.top/deskpeer/internal/natmap"
+	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/permission"
 )
 
@@ -29,6 +31,7 @@ type doctorOptions struct {
 	capture    bool
 	captureCLI bool
 	input      bool
+	nat        bool
 	statusPath string
 	framePath  string
 }
@@ -43,6 +46,7 @@ func runDoctor(args []string) error {
 	flags.BoolVar(&options.capture, "capture", true, "capture the primary display to verify screen access")
 	flags.BoolVar(&options.captureCLI, "capture-cli", false, "capture with /usr/sbin/screencapture instead of ScreenCaptureKit")
 	flags.BoolVar(&options.input, "input", false, "move and restore the pointer to verify Accessibility")
+	flags.BoolVar(&options.nat, "nat", false, "probe STUN NAT type/port stride and router UPnP/NAT-PMP gateway")
 	flags.StringVar(&options.statusPath, "write-status", permission.StatusPath(), "write the report to this file")
 	flags.StringVar(&options.framePath, "capture-file", "", "optional PNG path for the captured frame")
 	if err := flags.Parse(args); err != nil {
@@ -88,7 +92,30 @@ func runDoctor(args []string) error {
 		return nil
 	}
 	printDoctorReport(report, options.statusPath)
+	if options.nat {
+		printDoctorNATReport()
+	}
 	return nil
+}
+
+func printDoctorNATReport() {
+	stunURL := strings.TrimSpace(os.Getenv("DESKPEER_STUN_ADDR"))
+	if stunURL == "" {
+		stunURL = "stun:stun.syngnat.top:3478"
+	} else if !strings.Contains(stunURL, ":") || (!strings.HasPrefix(strings.ToLower(stunURL), "stun:") && !strings.HasPrefix(strings.ToLower(stunURL), "stuns:")) {
+		stunURL = "stun:" + stunURL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	probe := natprobe.NewProber(nil).WarmUp(ctx, []string{stunURL})
+	natmap.Default().WarmUp(ctx)
+	gwMethod := natmap.Default().GatewayMethod()
+	if gwMethod == "" {
+		gwMethod = "none"
+	}
+	fmt.Printf("NAT type:        %s (step=%d, public=%s, p1=%d, p2=%d)\n",
+		probe.Type, probe.PortStep, probe.PublicIP, probe.PrimaryPort, probe.SecondaryPort)
+	fmt.Printf("Port map GW:     %s\n", gwMethod)
 }
 
 func shouldResetScreenRecording(snapshot permission.Snapshot, checkCapture bool) bool {

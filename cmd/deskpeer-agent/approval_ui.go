@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"syngnat.top/deskpeer/internal/consent"
@@ -14,6 +15,7 @@ import (
 type uiApprovalPrompter struct {
 	statePath   string
 	commandPath string
+	fileMu      sync.Mutex
 }
 
 func newApprovalPrompter() consent.Prompter {
@@ -35,6 +37,7 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 	if err := ctx.Err(); err != nil {
 		return consent.Decision{}, err
 	}
+	p.fileMu.Lock()
 	_ = hostsession.ClearApprovalCommand(p.commandPath)
 	now := time.Now()
 	state := hostsession.ApprovalState{
@@ -50,10 +53,16 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 		RequestedAt:           now.Unix(),
 		ExpiresAt:             now.Add(consent.PromptTimeout).Unix(),
 	}
-	if err := hostsession.SaveApproval(p.statePath, state); err != nil {
+	err := hostsession.SaveApproval(p.statePath, state)
+	p.fileMu.Unlock()
+	if err != nil {
 		return consent.Decision{}, err
 	}
-	defer hostsession.ClearApproval(p.statePath)
+	defer func() {
+		p.fileMu.Lock()
+		_ = hostsession.ClearApprovalIfMatch(p.statePath, state.SessionID)
+		p.fileMu.Unlock()
+	}()
 
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()

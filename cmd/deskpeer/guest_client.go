@@ -11,8 +11,9 @@ const (
 )
 
 func (a *app) guestAPI() *client.Client {
-	if a.guestClient == nil {
-		a.guestClient = client.New(a.client.BaseURL())
+	base := a.apiClient().BaseURL()
+	if a.guestClient == nil || a.guestClient.BaseURL() != base {
+		a.guestClient = client.New(base)
 	}
 	return a.guestClient
 }
@@ -21,10 +22,11 @@ func (a *app) sessionClient() *client.Client {
 	if a.guestMode && a.guestClient != nil {
 		return a.guestClient
 	}
-	return a.client
+	return a.apiClient()
 }
 
 func (a *app) selectNav(nav int) {
+	a.cancelQRPolling()
 	if nav != navQuickConnect {
 		a.guestMode = false
 		a.guestLocalID = ""
@@ -33,6 +35,9 @@ func (a *app) selectNav(nav int) {
 	a.activeNav = nav
 	if nav != navSettings {
 		a.showMacPermissions = false
+	}
+	if nav == navSettings {
+		a.refreshAutostartStatusAsync()
 	}
 	if nav == navLocalHost || nav == navSettings {
 		a.loadMacPermissionReport()

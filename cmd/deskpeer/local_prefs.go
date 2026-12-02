@@ -75,7 +75,7 @@ func loadLocalPrefsFromPath(path string) LocalUIPrefs {
 	if err != nil {
 		return def
 	}
-	var loaded LocalUIPrefs
+	loaded := def
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return def
 	}
@@ -88,14 +88,46 @@ func saveLocalPrefs(prefs LocalUIPrefs) error {
 
 func saveLocalPrefsToPath(path string, prefs LocalUIPrefs) error {
 	prefs = normalizeLocalPrefs(prefs)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(prefs, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp, err := os.CreateTemp(dir, ".ui-prefs-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmpName, path)
+		if renameErr == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return renameErr
 }
 
 func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {

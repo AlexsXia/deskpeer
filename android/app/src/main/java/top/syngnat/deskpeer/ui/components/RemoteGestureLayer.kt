@@ -93,6 +93,7 @@ fun RemoteGestureLayer(
                             val remaining = 450L - (SystemClock.uptimeMillis() - down.uptimeMillis)
                             if (remaining <= 0L) {
                                 longPressTriggered = true
+                                if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 normalize(start)?.let {
                                     engine.clickAt(it.x, it.y, "right")
                                     currentOnCursorChange(it.x.toFloat(), it.y.toFloat())

@@ -242,6 +242,10 @@ func ResetAccess(kind Kind) error {
 		service = "Accessibility"
 	case KindMicrophone:
 		service = "Microphone"
+	case KindInputMonitoring:
+		service = "ListenEvent"
+	case KindFullDiskAccess:
+		service = "SystemPolicyAllFiles"
 	default:
 		return ErrSettingsUnavailable
 	}
@@ -297,5 +301,10 @@ func openSettings(kind Kind) error {
 	default:
 		return ErrSettingsUnavailable
 	}
-	return exec.Command("open", url).Start()
+	cmd := exec.Command("open", url)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

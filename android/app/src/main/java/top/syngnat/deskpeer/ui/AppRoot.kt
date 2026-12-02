@@ -168,9 +168,9 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 uiState = uiState,
                 onBack = { navController.popBackStack() },
                 onSetForceTurn = viewModel::setForceTurn,
-                onConnect = { code ->
+                onConnect = { code, permissionMode ->
                     viewModel.joinGuest(code) {
-                        viewModel.connectGuest {
+                        viewModel.connectGuest(permissionMode) {
                             navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
                         }
                     }

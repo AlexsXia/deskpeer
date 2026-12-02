@@ -34,7 +34,7 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 		if right == nil {
 			// Primary single-row 12T navigation tabs
 			ui.Box(c).Width(1).Height(16).Background(p.Border).Margin(0, 2)
-			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+			ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
 				workLabel := "Sign in & workspace"
 				if a.user.ID != "" {
 					workLabel = "Workbench"
@@ -75,8 +75,8 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 		}
 
 		// Live signaling RTT pill (clickable to ping)
-		hostLabel := signalingHostLabel(a.client.BaseURL())
-		rttLabel := hostLabel + " · offline"
+		hostLabel := signalingHostLabel(a.apiClient().BaseURL())
+		rttLabel := hostLabel + tr(" · offline")
 		dotColor := p.Warning
 		pillBG := p.WarningSoft
 		pillBorder := p.WarningBorder
@@ -98,10 +98,11 @@ func windowTitleBar(c *ui.Context, a *app, p palette, contextLabel string, right
 			AlignItems(ui.Center).
 			Background(pillBG).
 			Border(1, pillBorder).
-			Shrink(0)
+			Shrink(1).
+			MinWidth(0)
 		pingPill.Children(func() {
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor)
-			ui.Text(c, rttLabel).FontSize(10.5).FontWeight(600).TextColor(pillFG)
+			ui.Box(c).Width(6).Height(6).Radius(3).Background(dotColor).Shrink(0)
+			ui.Text(c, rttLabel).FontSize(10.5).FontWeight(600).TextColor(pillFG).SingleLine().TruncateMiddle().MaxWidth(150)
 		})
 		if pingPill.Clicked() {
 			a.pingSignalingNow()
@@ -170,7 +171,7 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 		if runtime.GOOS == "darwin" {
 			ui.Box(c).Width(1).Height(11).Background(p.Border)
 			permBtn := ui.ButtonBase(c).Label(tr("macOS permissions")).Height(20).Padding(0, 6).Radius(5).AlignItems(ui.Center)
-			permReady := a.macPermissions.ScreenRecording == "granted" && a.macPermissions.Accessibility == "granted"
+			permReady := a.macPermissionsReady()
 			permColor := p.Warning
 			if permReady {
 				permColor = p.Success

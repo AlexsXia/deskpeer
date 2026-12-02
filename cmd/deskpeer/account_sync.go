@@ -8,9 +8,50 @@ import (
 	"strings"
 	"time"
 
+	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func (a *app) apiClient() *client.Client {
+	a.clientMu.RLock()
+	c := a.client
+	a.clientMu.RUnlock()
+	return c
+}
+
+func (a *app) setAPIClient(c *client.Client) {
+	a.clientMu.Lock()
+	a.client = c
+	a.clientMu.Unlock()
+}
+
+func (a *app) autostartSnapshot() (string, error) {
+	a.autostartMu.Lock()
+	loaded := a.autostartLoaded
+	if !loaded {
+		a.autostartLoaded = true
+	}
+	status := a.autostartStatus
+	err := a.autostartErr
+	a.autostartMu.Unlock()
+	if !loaded {
+		a.refreshAutostartStatusAsync()
+	}
+	return status, err
+}
+
+func (a *app) refreshAutostartStatusAsync() {
+	go func() {
+		status, err := autostart.Status()
+		a.autostartMu.Lock()
+		a.autostartStatus = status
+		a.autostartErr = err
+		a.autostartLoaded = true
+		a.autostartMu.Unlock()
+		a.update(func() {})
+	}()
+}
 
 func (a *app) initLocalUIPrefs(envURL string) {
 	prefs := loadLocalPrefs()
@@ -21,14 +62,18 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	a.accountPrefs = prefs.AccountPrefs
 	a.releaseChannel = prefs.ReleaseChannel
 	a.preConnectChannels = prefs.DefaultChannels
+	a.settingsCodecIdx = codecIndex(prefs.AccountPrefs.DefaultCodec)
+	a.settingsBitrateMbps = clampInt(prefs.AccountPrefs.BitrateCapMbps, 4, 50)
 	if !prefs.AccountPrefs.DefaultTurn {
 		a.transportMode = 0
 	} else {
 		a.transportMode = 1
 	}
+	a.languageIdx = languageStringToIdx(prefs.Language)
+	setLanguageByIndex(a.languageIdx)
 	a.serverURLInput = prefs.ServerURL
 	if strings.TrimSpace(prefs.ServerURL) != "" && strings.TrimSpace(envURL) == "" {
-		a.client = client.New(prefs.ServerURL)
+		a.setAPIClient(client.New(prefs.ServerURL))
 	}
 }
 
@@ -37,18 +82,20 @@ func (a *app) showToast(msg string, tone badgeTone) {
 	if msg == "" {
 		return
 	}
-	a.toastSeq++
-	seq := a.toastSeq
-	a.toastText = msg
-	a.toastTone = tone
-	go func() {
-		time.Sleep(3200 * time.Millisecond)
-		a.update(func() {
-			if a.toastSeq == seq {
-				a.toastText = ""
-			}
-		})
-	}()
+	a.update(func() {
+		a.toastSeq++
+		seq := a.toastSeq
+		a.toastText = msg
+		a.toastTone = tone
+		go func() {
+			time.Sleep(3200 * time.Millisecond)
+			a.update(func() {
+				if a.toastSeq == seq {
+					a.toastText = ""
+				}
+			})
+		}()
+	})
 }
 
 func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist bool) {
@@ -65,6 +112,8 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	}
 
 	a.accountPrefs = prefs
+	a.settingsBitrateMbps = prefs.BitrateCapMbps
+	a.settingsCodecIdx = codecIndex(prefs.DefaultCodec)
 	a.localPrefs.AccountPrefs = prefs
 	a.localPrefs.AutoLockOnDisconnect = prefs.AutoLockOnDisconnect
 	a.localPrefs.DefaultChannels.Clipboard = prefs.DefaultAllowClipboard
@@ -83,19 +132,24 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	}
 
 	if persist {
-		_ = saveLocalPrefs(a.localPrefs)
+		if err := saveLocalPrefs(a.localPrefs); err != nil {
+			log.Printf("save local prefs: %v", err)
+		}
 	}
 }
 
-func (a *app) syncAccountPreferences(ctx context.Context) {
-	if a.user.ID == "" {
+func (a *app) syncAccountPreferences(expectedUserID string) {
+	if expectedUserID == "" {
 		return
 	}
-	resp, err := a.client.GetPreferences(ctx)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	c := a.apiClient()
+	resp, err := c.GetPreferences(ctx)
 	if err != nil {
 		if sessionInvalid(err) {
 			if refErr := a.refreshAccessToken(ctx); refErr == nil {
-				resp, err = a.client.GetPreferences(ctx)
+				resp, err = c.GetPreferences(ctx)
 			}
 		}
 	}
@@ -104,6 +158,9 @@ func (a *app) syncAccountPreferences(ctx context.Context) {
 		return
 	}
 	a.update(func() {
+		if a.user.ID != expectedUserID {
+			return
+		}
 		a.availablePresets = resp.AvailablePresets
 		a.applyAccountPreferences(resp.Preferences, true)
 	})
@@ -115,16 +172,27 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 		a.showToast(tr("Saved locally (sign in to sync across devices)"), badgeAccent)
 		return
 	}
+	a.prefsSaveMu.Lock()
+	a.prefsSaveSeq++
+	seq := a.prefsSaveSeq
+	a.prefsSaveMu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		resp, err := a.client.UpdatePreferences(ctx, prefs)
+		c := a.apiClient()
+		resp, err := c.UpdatePreferences(ctx, prefs)
 		if err != nil && sessionInvalid(err) {
 			if refErr := a.refreshAccessToken(ctx); refErr == nil {
-				resp, err = a.client.UpdatePreferences(ctx, prefs)
+				resp, err = c.UpdatePreferences(ctx, prefs)
 			}
 		}
 		a.update(func() {
+			a.prefsSaveMu.Lock()
+			stale := seq != a.prefsSaveSeq
+			a.prefsSaveMu.Unlock()
+			if stale {
+				return
+			}
 			if err != nil {
 				a.showToast(tr("Saved locally; server sync failed"), badgeDanger)
 				return
@@ -137,11 +205,16 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 }
 
 func (a *app) pingSignalingNow() {
+	c := a.apiClient()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		rtt, err := a.client.PingHealth(ctx)
+		rtt, err := c.PingHealth(ctx)
 		a.update(func() {
+			if a.apiClient() != c {
+				return
+			}
+			a.signalingPinged = true
 			if err != nil {
 				a.signalOnline = false
 				a.signalRTTMs = 0
@@ -185,32 +258,43 @@ func (a *app) startAccountSync() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	a.accountSyncGen++
+	gen := a.accountSyncGen
 	a.accountSyncCancel = cancel
 	a.accountSyncMu.Unlock()
 
-	go a.runAccountSyncLoop(ctx, deviceID)
+	go a.runAccountSyncLoop(ctx, gen, deviceID)
 }
 
 func (a *app) stopAccountSync() {
 	a.accountSyncMu.Lock()
 	cancel := a.accountSyncCancel
 	a.accountSyncCancel = nil
+	a.accountSyncGen++
 	a.accountSyncMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 }
 
-func (a *app) runAccountSyncLoop(ctx context.Context, deviceID string) {
+func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID string) {
+	defer func() {
+		a.accountSyncMu.Lock()
+		if a.accountSyncGen == gen {
+			a.accountSyncCancel = nil
+		}
+		a.accountSyncMu.Unlock()
+	}()
 	backoff := 2 * time.Second
 	for ctx.Err() == nil && !a.quitting.Load() {
-		if a.user.ID == "" || a.session != nil {
+		c := a.apiClient()
+		if c == nil || c.AccessToken() == "" {
 			return
 		}
-		if !a.client.AccessValid(time.Now(), sessionAccessMargin) {
+		if !c.AccessValid(time.Now(), sessionAccessMargin) {
 			_ = a.refreshAccessToken(ctx)
 		}
-		ws, err := a.client.DialSignal(ctx)
+		ws, err := c.DialSignal(ctx)
 		if err != nil {
 			select {
 			case <-ctx.Done():
@@ -234,30 +318,56 @@ func (a *app) runAccountSyncLoop(ctx context.Context, deviceID string) {
 				return
 			case <-time.After(backoff):
 			}
+			if backoff < 30*time.Second {
+				backoff *= 2
+			}
 			continue
 		}
-		backoff = 2 * time.Second
+		connStart := time.Now()
+		connCtx, connCancel := context.WithCancel(ctx)
 		doneRead := make(chan struct{})
 		go func() {
-			<-ctx.Done()
+			<-connCtx.Done()
 			_ = ws.Close()
 			close(doneRead)
 		}()
+		gotFrame := false
 		for ctx.Err() == nil {
-			env, err := ws.Receive(ctx)
+			env, err := ws.Receive(connCtx)
 			if err != nil {
 				break
 			}
+			if !gotFrame {
+				gotFrame = true
+				backoff = 2 * time.Second
+			}
 			a.handleAccountSyncEnvelope(env)
 		}
+		connCancel()
 		_ = ws.Close()
 		<-doneRead
+		if time.Since(connStart) >= 10*time.Second {
+			backoff = 2 * time.Second
+		} else if backoff < 30*time.Second {
+			backoff *= 2
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(backoff):
 		}
 	}
+}
+
+func samePreferencesContent(a, b client.AccountPreferences) bool {
+	return a.ThemePreset == b.ThemePreset &&
+		a.ColorMode == b.ColorMode &&
+		a.DefaultCodec == b.DefaultCodec &&
+		a.BitrateCapMbps == b.BitrateCapMbps &&
+		a.DefaultTurn == b.DefaultTurn &&
+		a.AutoLockOnDisconnect == b.AutoLockOnDisconnect &&
+		a.DefaultAllowClipboard == b.DefaultAllowClipboard &&
+		a.DefaultAllowFiles == b.DefaultAllowFiles
 }
 
 func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
@@ -279,6 +389,11 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			UpdatedAt:             payload.UpdatedAt,
 		}
 		a.update(func() {
+			if samePreferencesContent(a.accountPrefs, prefs) {
+				a.accountPrefs.UpdatedAt = prefs.UpdatedAt
+				a.localPrefs.AccountPrefs.UpdatedAt = prefs.UpdatedAt
+				return
+			}
 			a.applyAccountPreferences(prefs, true)
 			a.showToast(tr("Account theme preferences updated"), badgeAccent)
 		})
@@ -311,11 +426,25 @@ func (a *app) applyServerURL(raw string) {
 		a.showToast(tr("Enter a valid http:// or https:// server URL"), badgeDanger)
 		return
 	}
+	if a.apiClient().BaseURL() == trimmed {
+		a.pingSignalingNow()
+		a.showToast(tr("Testing signaling latency…"), badgeNeutral)
+		return
+	}
+	if a.user.ID != "" {
+		a.signOut()
+	}
 	a.stopAccountSync()
-	a.client = client.New(trimmed)
+	a.setAPIClient(client.New(trimmed))
+	a.guestClient = nil
+	a.signalOnline = false
+	a.signalRTTMs = 0
+	a.signalingPinged = false
 	a.localPrefs.ServerURL = trimmed
 	a.serverURLInput = trimmed
-	_ = saveLocalPrefs(a.localPrefs)
+	if err := saveLocalPrefs(a.localPrefs); err != nil {
+		log.Printf("save server URL: %v", err)
+	}
 	a.pingSignalingNow()
 	a.showToast(tr("Signaling endpoint updated"), badgeSuccess)
 }

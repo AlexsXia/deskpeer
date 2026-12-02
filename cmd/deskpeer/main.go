@@ -22,6 +22,7 @@ import (
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/natmap"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
@@ -30,6 +31,7 @@ import (
 const defaultServerURL = "https://signal.syngnat.top:8443"
 
 type app struct {
+	clientMu             sync.RWMutex
 	client               *client.Client
 	refreshMu            sync.Mutex
 	identityMu           sync.Mutex
@@ -109,10 +111,21 @@ type app struct {
 	availablePresets       []client.ThemePresetDescriptor
 	accountSyncMu          sync.Mutex
 	accountSyncCancel      context.CancelFunc
+	accountSyncGen         uint64
+	prefsSaveMu            sync.Mutex
+	prefsSaveSeq           uint64
 	signalRTTMs            int
 	signalOnline           bool
+	signalingPinged        bool
 	serverURLInput         string
 	releaseChannel         string
+	autostartMu            sync.RWMutex
+	autostartLoaded        bool
+	autostartStatus        string
+	autostartErr           error
+	guestPolicyLoaded      bool
+	guestPolicy            guestcode.SharePolicy
+	confirmDeleteDeviceID  string
 	fleetScroll            ui.ScrollState
 	hoveredDeviceID        string
 	fleetGroupFilter       string
@@ -249,6 +262,7 @@ func main() {
 		})
 		app.startUpdateChecks()
 		app.startHealthMonitor()
+		go natmap.Default().WarmUp(context.Background())
 		go app.watchGuestShare()
 		go app.watchHostSession()
 		go app.watchHostApproval()
@@ -377,7 +391,8 @@ func (a *app) signUp() {
 func (a *app) finishAuth(ctx context.Context, user client.User) {
 	a.stopManagedAgentAndWait()
 	a.persistSession()
-	devices, err := a.client.ListDevices(ctx)
+	c := a.apiClient()
+	devices, err := c.ListDevices(ctx)
 	controllerID := a.currentIdentityDeviceID()
 	if err == nil {
 		var registerErr error
@@ -385,7 +400,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		if registerErr != nil {
 			log.Printf("register controller device: %v", registerErr)
 		}
-		if refreshed, listErr := a.client.ListDevices(ctx); listErr == nil {
+		if refreshed, listErr := c.ListDevices(ctx); listErr == nil {
 			devices = refreshed
 		}
 	}
@@ -414,9 +429,9 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 			a.status = fmt.Sprintf(tr("Signed in as %s"), user.Email)
 		}
 		a.startManagedAgent()
+		a.startAccountSync()
+		go a.syncAccountPreferences(user.ID)
 	})
-	go a.syncAccountPreferences(ctx)
-	a.startAccountSync()
 	a.preloadDevicePreviews(user.Email, visible)
 }
 
@@ -514,20 +529,21 @@ func (a *app) deleteDevice(id string) {
 }
 
 func (a *app) signOut() {
-	a.stopAccountSync()
 	a.cancelQRPolling()
-	a.closeSession()
-	a.stopManagedAgent()
-	a.clearSession()
-	_, refresh := a.client.Tokens()
-	a.client.SetTokens("", "")
+	_, refresh := a.apiClient().Tokens()
+	c := a.apiClient()
+	c.SetTokens("", "")
 	a.clearLocalDeviceIdentity()
-	go func(token string) {
+	go func(api *client.Client, token string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_ = a.client.LogoutWithToken(ctx, token)
-	}(refresh)
+		_ = api.LogoutWithToken(ctx, token)
+	}(c, refresh)
 	a.user = client.User{}
+	a.closeSession()
+	a.stopAccountSync()
+	a.stopManagedAgent()
+	a.clearSession()
 	a.localAgent = localAgentState{}
 	a.devices = nil
 	a.devicePreviews = nil
@@ -537,6 +553,7 @@ func (a *app) signOut() {
 	a.guestClient = nil
 	a.guestTarget = client.Device{}
 	a.guestCodeInput = ""
+	a.guestCodeSelection = textInputSelection{}
 	a.guestCodeCopied = ""
 	a.guestCodeCopySeq++
 	a.copiedDeviceID = ""
@@ -545,6 +562,16 @@ func (a *app) signOut() {
 	a.deviceQuery = ""
 	a.deviceSortByName = false
 	a.expandedDeviceID = ""
+	a.pinPopoverOpen = false
+	a.fleetGroupFilter = ""
+	a.fleetStatusFilter = 0
+	a.fleetInspectorGroup = ""
+	a.fleetInspectorMAC = ""
+	a.fleetInspectorPolicy = ""
+	a.fleetInspectorCodec = ""
+	a.fleetInspectorEditing = ""
+	a.fleetInspectorSaving = false
+	a.confirmDeleteDeviceID = ""
 	a.activeNav = navWorkspace
 	a.connectMode = 0
 	a.email = ""

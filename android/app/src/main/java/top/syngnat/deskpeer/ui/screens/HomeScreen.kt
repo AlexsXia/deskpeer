@@ -53,6 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,10 +116,19 @@ fun HomeScreen(
         ) {
             BrandLockup(compact = true)
             Spacer(Modifier.weight(1f))
-            uiState.signalRttMs?.let { rtt ->
-                StatusPill(text = "${rtt}ms · 12T", color = p.success)
-                Spacer(Modifier.size(6.dp))
+            val rtt = uiState.signalRttMs
+            if (rtt != null) {
+                StatusPill(
+                    text = stringResource(R.string.signal_rtt_format, uiState.accountPreferences.themePreset.uppercase(), rtt),
+                    color = p.success,
+                )
+            } else {
+                StatusPill(
+                    text = stringResource(R.string.signal_offline),
+                    color = p.textMuted,
+                )
             }
+            Spacer(Modifier.size(4.dp))
             IconButton(onClick = onRefresh, enabled = !uiState.busy) {
                 Icon(
                     Icons.Outlined.Refresh,
@@ -124,21 +136,30 @@ fun HomeScreen(
                     tint = p.textSecondary,
                 )
             }
+            val openSettingsDesc = stringResource(R.string.accessibility_settings)
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(p.accentSoft)
-                    .border(1.dp, p.accentBorder, CircleShape)
-                    .clickable(onClick = onOpenSettings),
+                    .clickable(role = Role.Button, onClick = onOpenSettings)
+                    .semantics { contentDescription = openSettingsDesc },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    uiState.user?.email?.firstOrNull()?.uppercase() ?: "G",
-                    color = p.accent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(p.accentSoft)
+                        .border(1.dp, p.accentBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        uiState.user?.email?.firstOrNull()?.uppercase() ?: "G",
+                        color = p.accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                }
             }
         }
         if (uiState.busy) {
@@ -336,6 +357,7 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (device.groupName.isNotBlank()) {
                     Spacer(Modifier.size(6.dp))
@@ -343,6 +365,8 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                         device.groupName,
                         color = p.amethyst,
                         style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(p.amethystSoft)
@@ -361,15 +385,17 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
                     color = if (online) p.success else p.textMuted,
                     style = MaterialTheme.typography.labelMedium,
                 )
-                Text(" · $platform · ${device.fingerprintShort().take(9)}", color = p.textMuted, style = MaterialTheme.typography.labelMedium)
+                val fp = device.fingerprintShort()
+                val fpDisplay = if (fp == "UNVERIFIED") fp else fp.take(9)
+                Text(" · $platform · $fpDisplay", color = p.textMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
             Icon(
                 if (device.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
-                contentDescription = null,
+                contentDescription = stringResource(R.string.accessibility_toggle_favorite),
                 tint = if (device.favorite) p.accent else p.textMuted,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
         Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))

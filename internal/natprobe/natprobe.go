@@ -1,0 +1,487 @@
+package natprobe
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	TypeUnknown             = "unknown"
+	TypeCone                = "cone"
+	TypeSymmetricSequential = "symmetric-sequential"
+	TypeSymmetricRandom     = "symmetric-random"
+
+	defaultSTUNPort      = 3478
+	defaultProbeTimeout  = 1500 * time.Millisecond
+	singleQueryTimeout   = 350 * time.Millisecond
+	positiveCacheTTL     = 10 * time.Minute
+	negativeCacheTTL     = 2 * time.Minute
+	stunHeaderSize       = 20
+	stunBindingRequest   = 0x0001
+	stunBindingSuccess   = 0x0101
+	stunMagicCookie      = uint32(0x2112A442)
+	attrMappedAddress    = 0x0001
+	attrXORMappedAddress = 0x0020
+)
+
+// Result describes the detected NAT mapping behavior and sequential port stride.
+type Result struct {
+	Type          string
+	PortStep      int
+	PublicIP      string
+	PrimaryPort   int
+	SecondaryPort int
+	ProbedAt      time.Time
+}
+
+// Prober performs and caches dual-port STUN NAT classification.
+type Prober struct {
+	probeFn func(ctx context.Context, primary, secondary string) Result
+
+	mu       sync.Mutex
+	cached   Result
+	hasCache bool
+	inflight *probeWait
+}
+
+type probeWait struct {
+	done chan struct{}
+	res  Result
+}
+
+var (
+	defaultOnce   sync.Once
+	defaultProber *Prober
+)
+
+// Default returns the process-wide cached STUN NAT prober.
+func Default() *Prober {
+	defaultOnce.Do(func() {
+		defaultProber = NewProber(nil)
+	})
+	return defaultProber
+}
+
+// NewProber constructs a Prober, optionally overriding the low-level probe function for tests.
+func NewProber(probeFn func(ctx context.Context, primary, secondary string) Result) *Prober {
+	if probeFn == nil {
+		probeFn = Probe
+	}
+	return &Prober{probeFn: probeFn}
+}
+
+// Cached returns the most recent non-expired Result without network I/O.
+func (p *Prober) Cached() Result {
+	if p == nil {
+		return Result{Type: TypeUnknown}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.hasCache || cacheExpired(p.cached, time.Now()) {
+		return Result{Type: TypeUnknown}
+	}
+	return p.cached
+}
+
+// WarmUp runs or returns a cached dual-port STUN probe bounded to 1.5s.
+func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
+	if p == nil {
+		return Result{Type: TypeUnknown}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
+	p.mu.Lock()
+	if p.hasCache && !cacheExpired(p.cached, now) {
+		res := p.cached
+		p.mu.Unlock()
+		return res
+	}
+	if p.inflight != nil {
+		wait := p.inflight
+		p.mu.Unlock()
+		select {
+		case <-wait.done:
+			return wait.res
+		case <-ctx.Done():
+			return Result{Type: TypeUnknown}
+		}
+	}
+	primary, secondary, ok := ResolveSTUNPair(iceURLs)
+	if !ok {
+		p.mu.Unlock()
+		return Result{Type: TypeUnknown}
+	}
+	wait := &probeWait{done: make(chan struct{})}
+	p.inflight = wait
+	p.mu.Unlock()
+
+	probeCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
+	res := p.probeFn(probeCtx, primary, secondary)
+	cancel()
+
+	if res.Type == "" {
+		res.Type = TypeUnknown
+	}
+	if res.ProbedAt.IsZero() {
+		res.ProbedAt = time.Now()
+	}
+
+	p.mu.Lock()
+	p.cached = res
+	p.hasCache = true
+	if p.inflight == wait {
+		p.inflight = nil
+	}
+	wait.res = res
+	close(wait.done)
+	p.mu.Unlock()
+	return res
+}
+
+func cacheExpired(res Result, now time.Time) bool {
+	if res.ProbedAt.IsZero() {
+		return true
+	}
+	ttl := positiveCacheTTL
+	if res.Type == "" || res.Type == TypeUnknown {
+		ttl = negativeCacheTTL
+	}
+	return now.Sub(res.ProbedAt) >= ttl
+}
+
+// ResolveSTUNPair extracts primary and secondary (port+1 or DESKPEER_STUN_ALT_ADDR) STUN UDP endpoints.
+func ResolveSTUNPair(iceURLs []string) (primary, secondary string, ok bool) {
+	altOverride := strings.TrimSpace(os.Getenv("DESKPEER_STUN_ALT_ADDR"))
+	var fallbackHost string
+	for _, raw := range iceURLs {
+		trimmed := strings.TrimSpace(raw)
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.HasPrefix(lower, "stun:"):
+			host, port, valid := splitICEHostPort(trimmed[len("stun:"):], defaultSTUNPort)
+			if valid {
+				primary = net.JoinHostPort(host, strconv.Itoa(port))
+				if altOverride != "" {
+					secondary = altOverride
+				} else if port < 65535 {
+					secondary = net.JoinHostPort(host, strconv.Itoa(port+1))
+				}
+				return primary, secondary, primary != "" && secondary != ""
+			}
+		case strings.HasPrefix(lower, "stuns:"):
+			host, port, valid := splitICEHostPort(trimmed[len("stuns:"):], defaultSTUNPort)
+			if valid && primary == "" {
+				// STUN over UDP uses standard port 3478 even if stuns URL is present.
+				if port == 5349 {
+					port = defaultSTUNPort
+				}
+				primary = net.JoinHostPort(host, strconv.Itoa(port))
+				if altOverride != "" {
+					secondary = altOverride
+				} else if port < 65535 {
+					secondary = net.JoinHostPort(host, strconv.Itoa(port+1))
+				}
+			}
+		case strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:"):
+			if fallbackHost == "" {
+				rest := trimmed[strings.IndexByte(trimmed, ':')+1:]
+				if host, _, valid := splitICEHostPort(rest, defaultSTUNPort); valid {
+					if net.ParseIP(host) == nil {
+						host = "stun." + strings.TrimPrefix(strings.ToLower(host), "turn.")
+					}
+					fallbackHost = host
+				}
+			}
+		}
+	}
+	if primary != "" && secondary != "" {
+		return primary, secondary, true
+	}
+	if fallbackHost == "" {
+		return "", "", false
+	}
+	primary = net.JoinHostPort(fallbackHost, strconv.Itoa(defaultSTUNPort))
+	if altOverride != "" {
+		secondary = altOverride
+	} else {
+		secondary = net.JoinHostPort(fallbackHost, strconv.Itoa(defaultSTUNPort+1))
+	}
+	return primary, secondary, true
+}
+
+func splitICEHostPort(raw string, fallbackPort int) (string, int, bool) {
+	hostPort, _, _ := strings.Cut(raw, "?")
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return "", 0, false
+	}
+	if host, portStr, err := net.SplitHostPort(hostPort); err == nil {
+		host = strings.Trim(host, "[]")
+		p, err := strconv.Atoi(portStr)
+		if host == "" || err != nil || p <= 0 || p > 65535 {
+			return "", 0, false
+		}
+		return host, p, true
+	}
+	host := strings.Trim(hostPort, "[]")
+	if host == "" || strings.Contains(host, ":") {
+		return "", 0, false
+	}
+	return host, fallbackPort, true
+}
+
+// Probe sends RFC 5389 STUN Binding requests to primaryAddr and secondaryAddr from the same UDP socket
+// and classifies Cone vs. Sequential Symmetric (with PortStep) vs. Random Symmetric NAT.
+func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now()
+	pAddr, err := resolveUDP4(ctx, primaryAddr)
+	if err != nil {
+		return Result{Type: TypeUnknown, ProbedAt: now}
+	}
+	sAddr, err := resolveUDP4(ctx, secondaryAddr)
+	if err != nil {
+		return Result{Type: TypeUnknown, ProbedAt: now}
+	}
+
+	conn1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		return Result{Type: TypeUnknown, ProbedAt: now}
+	}
+	defer conn1.Close()
+
+	ip1, port1, ok1 := querySTUN(ctx, conn1, pAddr)
+	if !ok1 {
+		return Result{Type: TypeUnknown, ProbedAt: time.Now()}
+	}
+	ip2, port2, ok2 := querySTUN(ctx, conn1, sAddr)
+	if !ok2 {
+		return Result{Type: TypeUnknown, PublicIP: ip1, PrimaryPort: port1, ProbedAt: time.Now()}
+	}
+
+	if ip1 == ip2 && port1 == port2 {
+		return Result{
+			Type:          TypeCone,
+			PortStep:      0,
+			PublicIP:      ip1,
+			PrimaryPort:   port1,
+			SecondaryPort: port2,
+			ProbedAt:      time.Now(),
+		}
+	}
+	if ip1 != ip2 {
+		return Result{
+			Type:          TypeSymmetricRandom,
+			PortStep:      0,
+			PublicIP:      ip1,
+			PrimaryPort:   port1,
+			SecondaryPort: port2,
+			ProbedAt:      time.Now(),
+		}
+	}
+
+	// Same public IP, different mapped ports across two destinations from the same local socket:
+	// Symmetric NAT. Open a second local socket to measure consecutive allocation stride.
+	var ip3 string
+	var port3 int
+	var ok3 bool
+	if conn2, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0}); err == nil {
+		ip3, port3, ok3 = querySTUN(ctx, conn2, pAddr)
+		_ = conn2.Close()
+	}
+
+	typ, step := classifySymmetric(ip1, port1, port2, ip3, port3, ok3)
+	return Result{
+		Type:          typ,
+		PortStep:      step,
+		PublicIP:      ip1,
+		PrimaryPort:   port1,
+		SecondaryPort: port2,
+		ProbedAt:      time.Now(),
+	}
+}
+
+func classifySymmetric(ip1 string, port1, port2 int, ip3 string, port3 int, ok3 bool) (string, int) {
+	d1 := port2 - port1
+	if ok3 && ip3 == ip1 {
+		d2 := port3 - port2
+		if d1 != 0 && d2 != 0 && sameSign(d1, d2) && absInt(d1) <= 16 && absInt(d2) <= 16 {
+			return TypeSymmetricSequential, minAbsPreservingSign(d1, d2)
+		}
+		if d1 != 0 && sameSign(d1, d2) && absInt(d1) <= 16 && absInt(d2) <= 32 {
+			return TypeSymmetricSequential, d1
+		}
+		return TypeSymmetricRandom, 0
+	}
+	if d1 != 0 && absInt(d1) <= 16 {
+		return TypeSymmetricSequential, d1
+	}
+	return TypeSymmetricRandom, 0
+}
+
+func resolveUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return nil, err
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return nil, &net.AddrError{Err: "invalid port", Addr: addr}
+	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		ip4 := ip.To4()
+		if ip4 == nil {
+			return nil, &net.AddrError{Err: "non-ipv4 address", Addr: addr}
+		}
+		return &net.UDPAddr{IP: ip4, Port: port}, nil
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if ip4 := ip.To4(); ip4 != nil {
+			return &net.UDPAddr{IP: ip4, Port: port}, nil
+		}
+	}
+	return nil, &net.AddrError{Err: "no ipv4 address", Addr: addr}
+}
+
+func querySTUN(ctx context.Context, conn *net.UDPConn, dst *net.UDPAddr) (string, int, bool) {
+	req, txID, err := buildBindingRequest()
+	if err != nil {
+		return "", 0, false
+	}
+	buf := make([]byte, 512)
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return "", 0, false
+		}
+		deadline := time.Now().Add(singleQueryTimeout)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		if !deadline.After(time.Now()) {
+			return "", 0, false
+		}
+		if _, err := conn.WriteToUDP(req, dst); err != nil {
+			return "", 0, false
+		}
+		_ = conn.SetReadDeadline(deadline)
+		for {
+			n, _, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				break
+			}
+			if ip, port, ok := parseBindingResponse(buf[:n], txID); ok {
+				return ip.String(), port, true
+			}
+		}
+	}
+	return "", 0, false
+}
+
+func buildBindingRequest() ([]byte, [12]byte, error) {
+	var txID [12]byte
+	if _, err := rand.Read(txID[:]); err != nil {
+		return nil, txID, err
+	}
+	pkt := make([]byte, stunHeaderSize)
+	binary.BigEndian.PutUint16(pkt[0:2], stunBindingRequest)
+	binary.BigEndian.PutUint16(pkt[2:4], 0)
+	binary.BigEndian.PutUint32(pkt[4:8], stunMagicCookie)
+	copy(pkt[8:20], txID[:])
+	return pkt, txID, nil
+}
+
+func parseBindingResponse(pkt []byte, txID [12]byte) (net.IP, int, bool) {
+	if len(pkt) < stunHeaderSize {
+		return nil, 0, false
+	}
+	if binary.BigEndian.Uint16(pkt[0:2]) != stunBindingSuccess {
+		return nil, 0, false
+	}
+	msgLen := int(binary.BigEndian.Uint16(pkt[2:4]))
+	if stunHeaderSize+msgLen > len(pkt) {
+		return nil, 0, false
+	}
+	if binary.BigEndian.Uint32(pkt[4:8]) != stunMagicCookie {
+		return nil, 0, false
+	}
+	if !bytes.Equal(pkt[8:20], txID[:]) {
+		return nil, 0, false
+	}
+
+	var fallbackIP net.IP
+	var fallbackPort int
+	end := stunHeaderSize + msgLen
+	for off := stunHeaderSize; off+4 <= end; {
+		attrType := binary.BigEndian.Uint16(pkt[off : off+2])
+		attrLen := int(binary.BigEndian.Uint16(pkt[off+2 : off+4]))
+		valStart := off + 4
+		valEnd := valStart + attrLen
+		if valEnd > end {
+			break
+		}
+		switch attrType {
+		case attrXORMappedAddress:
+			if attrLen >= 8 && pkt[valStart+1] == 0x01 {
+				port := int(binary.BigEndian.Uint16(pkt[valStart+2:valStart+4]) ^ uint16(stunMagicCookie>>16))
+				ip := net.IPv4(
+					pkt[valStart+4]^0x21,
+					pkt[valStart+5]^0x12,
+					pkt[valStart+6]^0xa4,
+					pkt[valStart+7]^0x42,
+				)
+				if port > 0 && port <= 65535 {
+					return ip, port, true
+				}
+			}
+		case attrMappedAddress:
+			if attrLen >= 8 && pkt[valStart+1] == 0x01 {
+				port := int(binary.BigEndian.Uint16(pkt[valStart+2 : valStart+4]))
+				ip := net.IPv4(pkt[valStart+4], pkt[valStart+5], pkt[valStart+6], pkt[valStart+7])
+				if port > 0 && port <= 65535 {
+					fallbackIP = ip
+					fallbackPort = port
+				}
+			}
+		}
+		off = valStart + ((attrLen + 3) &^ 3)
+	}
+	if fallbackIP != nil {
+		return fallbackIP, fallbackPort, true
+	}
+	return nil, 0, false
+}
+
+func sameSign(a, b int) bool {
+	return (a > 0 && b > 0) || (a < 0 && b < 0)
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func minAbsPreservingSign(a, b int) int {
+	if absInt(a) <= absInt(b) {
+		return a
+	}
+	return b
+}

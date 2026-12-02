@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -176,19 +177,53 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	normalized := perms.Normalized()
 	normalized.Screen = true
 	current.permsMu.Lock()
+	prev := current.permissions
 	current.permissions = normalized
 	current.permsMu.Unlock()
 	current.clipboardEnabled.Store(normalized.Clipboard)
 	current.audioSystemEnabled.Store(normalized.AudioSystem)
 	current.audioMicEnabled.Store(normalized.AudioMic)
+
+	if normalized.Clipboard && !prev.Clipboard {
+		current.clipboardOnce.Do(current.startClipboard)
+	}
+	if !normalized.Files || !normalized.ClipboardFiles {
+		current.cancelClipboardFiles()
+	}
+	if normalized.AudioSystem && !prev.AudioSystem {
+		current.startAudio(audio.SourceSystem)
+	} else if !normalized.AudioSystem && prev.AudioSystem {
+		current.stopAudio(audio.SourceSystem)
+	}
+	if normalized.AudioMic && !prev.AudioMic {
+		current.startAudio(audio.SourceMicrophone)
+	} else if !normalized.AudioMic && prev.AudioMic {
+		current.stopAudio(audio.SourceMicrophone)
+	}
+
 	current.sendPermissions()
 	current.addHostAudit("permissions", "已实时更新远控通道权限")
 	current.publishHostPresence()
 }
 
 func (s *liveSession) publishHostPresence() {
-	if s.agent.hostStatePath == "" {
+	if s == nil || s.agent == nil || s.agent.hostStatePath == "" {
 		return
+	}
+	s.agent.hostStateMu.Lock()
+	defer s.agent.hostStateMu.Unlock()
+	s.agent.mu.Lock()
+	cur := s.agent.current
+	s.agent.mu.Unlock()
+	if cur != nil && cur != s {
+		return
+	}
+	if s.done != nil {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
 	}
 	transport := "p2p"
 	if s.relayTransport.Load() {
@@ -228,6 +263,8 @@ func (a *agent) sessionClosed(s *liveSession) {
 	if a.hostStatePath == "" {
 		return
 	}
+	a.hostStateMu.Lock()
+	defer a.hostStateMu.Unlock()
 	state, err := hostsession.LoadState(a.hostStatePath)
 	if err == nil && state.SessionID == s.id {
 		if err := hostsession.ClearState(a.hostStatePath); err != nil {

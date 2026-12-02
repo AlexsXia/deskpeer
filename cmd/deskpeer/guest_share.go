@@ -16,35 +16,57 @@ import (
 
 func (a *app) watchGuestShare() {
 	var last guestcode.State
+	var lastPolicy guestcode.SharePolicy
 	var lastActive bool
-	for {
-		state, err := guestcode.Load(managedAgentGuestCodePath())
+	var lastTick int64
+	for !a.quitting.Load() {
+		codePath := managedAgentGuestCodePath()
+		state, err := guestcode.Load(codePath)
 		if err != nil {
 			state = guestcode.State{}
 		}
-		active := !state.Expired(time.Now())
-		if !reflect.DeepEqual(state, last) || active != lastActive {
+		policy, policyErr := guestcode.LoadPolicy(guestcode.PolicyPathFor(codePath))
+		if policyErr != nil {
+			policy = guestcode.DefaultSharePolicy()
+		}
+		now := time.Now()
+		active := state.Code != "" && !state.Expired(now)
+		secTick := now.Unix()
+		changed := !reflect.DeepEqual(state, last) || !reflect.DeepEqual(policy, lastPolicy) || active != lastActive || !a.guestPolicyLoaded
+		tickChanged := active && secTick != lastTick && a.activeNav == navLocalHost
+		if changed || tickChanged {
 			last = state
+			lastPolicy = policy
 			lastActive = active
+			lastTick = secTick
 			a.update(func() {
 				a.guestShare = state
+				a.guestPolicy = policy
+				a.guestPolicyLoaded = true
 				if !active {
 					a.guestCodeCopied = ""
 					a.guestCodeCopySeq++
 				}
 			})
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(1 * time.Second)
 	}
 }
 
 // guestShareConsoleView implements D04: Dedicated 3-column Guest Share Security Console.
 func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
+	codePath := managedAgentGuestCodePath()
+	policyPath := guestcode.PolicyPathFor(codePath)
 	state := a.guestShare
 	active := state.Code != "" && !state.Expired(time.Now())
-	policy, _ := guestcode.LoadPolicy(guestcode.PolicyPath())
+	policy := guestcode.DefaultSharePolicy()
+	if a.guestPolicyLoaded {
+		policy = a.guestPolicy
+	}
 	savePolicy := func(next guestcode.SharePolicy) {
-		if err := guestcode.SavePolicy(guestcode.PolicyPath(), next); err != nil {
+		a.guestPolicy = next
+		a.guestPolicyLoaded = true
+		if err := guestcode.SavePolicy(policyPath, next); err != nil {
 			a.showToast(readableError(err), badgeDanger)
 		} else {
 			a.showToast(tr("Pre-connection guest policy updated"), badgeSuccess)
@@ -65,13 +87,18 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 				elevatedCard(c, p, 18, 20, 14, func() {
 					remainingSec := int64(0)
 					progress := float32(0)
+					ttlSec := state.ExpiresAt - state.UpdatedAt
+					if ttlSec <= 0 {
+						ttlSec = 600
+					}
 					if active {
 						remainingSec = state.ExpiresAt - time.Now().Unix()
 						if remainingSec < 0 {
 							remainingSec = 0
 						}
-						progress = float32(remainingSec) / 480.0
+						progress = float32(remainingSec) / float32(ttlSec)
 					}
+					ttlMins := max(1, int((ttlSec+30)/60))
 					mins := remainingSec / 60
 					secs := remainingSec % 60
 					ringLabel := fmt.Sprintf("%d:%02d", mins, secs)
@@ -80,7 +107,7 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 					}
 
 					ui.Row(c).WidthPercent(100).Gap(16).AlignItems(ui.Center).Children(func() {
-						circularProgressRing(c, p, 84, progress, p.Accent, ringLabel, "TTL 8m")
+						circularProgressRing(c, p, 84, progress, p.Accent, ringLabel, trf("TTL %dm", ttlMins))
 						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 							tText(c, "Share this PC").FontSize(18).FontWeight(700).TextColor(p.Text)
 							codeText := "••• ••• •••"
@@ -89,7 +116,7 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 							}
 							ui.Text(c, codeText).FontSize(26).FontWeight(700).LetterSpacing(2).TextColor(p.Accent)
 							ui.Row(c).Gap(6).Children(func() {
-								pillBadge(c, p, "8m TTL", badgeAccent)
+								pillBadge(c, p, trf("%dm TTL", ttlMins), badgeAccent)
 								pillBadge(c, p, "One-time session", badgeNeutral)
 								if state.Locked {
 									pillBadge(c, p, "Locked", badgeDanger)
@@ -127,21 +154,10 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 							}()
 						})
 						secondaryButton(c, p, "Rotate Code Now", refreshSVG, false, func() {
-							if err := guestcode.RequestRotate(guestcode.RotateRequestPath()); err != nil {
+							if err := guestcode.RequestRotate(guestcode.RotateRequestPathFor(codePath)); err != nil {
 								a.showToast(readableError(err), badgeDanger)
 							} else {
 								a.showToast(tr("Rotation requested"), badgeAccent)
-							}
-						})
-						secondaryButton(c, p, "Copy Deep Link", linkSVG, !active, func() {
-							if !active {
-								return
-							}
-							deepLink := "deskpeer://connect?code=" + state.Code
-							if err := clipboard.New().Write(clipboard.KindText, []byte(deepLink)); err != nil {
-								a.showToast(tr("Copy failed"), badgeDanger)
-							} else {
-								a.showToast(tr("Share Link copied"), badgeSuccess)
 							}
 						})
 					})
@@ -167,7 +183,11 @@ func (a *app) guestShareConsoleView(c *ui.Context, p palette) {
 					if len(state.AuditEvents) == 0 {
 						tText(c, "No guest connection events recorded yet.").FontSize(11).TextColor(p.TextMuted)
 					} else {
-						for i := len(state.AuditEvents) - 1; i >= 0 && i >= len(state.AuditEvents)-6; i-- {
+						limit := len(state.AuditEvents)
+						if limit > 6 {
+							limit = 6
+						}
+						for i := 0; i < limit; i++ {
 							ev := state.AuditEvents[i]
 							ts := time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")
 							ui.Row(c).WidthPercent(100).Padding(6, 9).Radius(7).Background(p.SurfaceSubtle).Gap(8).AlignItems(ui.Center).Children(func() {

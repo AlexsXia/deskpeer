@@ -185,6 +185,8 @@
     <string name="quality_hint">Higher frame rates and resolutions use hardware video decoding when available.</string>
 
     <string name="accessibility_back">Go back</string>
+    <string name="accessibility_backspace">Backspace</string>
+    <string name="accessibility_toggle_favorite">Toggle favorite</string>
     <string name="accessibility_settings">Open settings</string>
     <string name="accessibility_change_server">Change server address</string>
     <string name="accessibility_connect">Connect to this computer</string>
@@ -274,9 +276,15 @@
     <string name="settings_theme_sync_title">Theme &amp; layout preset</string>
     <string name="settings_theme_sync_hint">Synced across Desktop and Android automatically.</string>
     <string name="settings_preset_12t">12T Optical Workbench (Default)</string>
+    <string name="settings_preset_classic">Classic Slate</string>
     <string name="settings_color_dark">Obsidian Dark</string>
     <string name="settings_color_light">Daylight Pearl</string>
     <string name="settings_color_system">Follow System</string>
+    <string name="settings_rtt_ms">%1$d ms</string>
+    <string name="error_qr_expired">QR session expired or invalid. Generate a new QR code on Desktop.</string>
+    <string name="lock_screen_title">Unlock DeskPeer</string>
+    <string name="lock_screen_body">Confirm your device lock to view saved computers.</string>
+    <string name="lock_screen_unlock">Unlock</string>
     <string name="settings_qr_approve_title">Desktop QR sign-in</string>
     <string name="settings_qr_approve_body">Paste the QR session link or ID shown on Desktop to authorize sign-in.</string>
     <string name="settings_qr_approve_hint">deskpeer://qr-approve?id=…</string>

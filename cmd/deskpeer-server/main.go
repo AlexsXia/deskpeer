@@ -16,6 +16,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/auth"
 	"syngnat.top/deskpeer/internal/config"
+	"syngnat.top/deskpeer/internal/natprobe"
 	"syngnat.top/deskpeer/internal/server"
 	"syngnat.top/deskpeer/internal/store"
 )
@@ -87,6 +88,16 @@ func serve() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if cfg.STUNAltListen != "" {
+		stunAlt, stunErr := natprobe.StartSTUNServer(ctx, cfg.STUNAltListen, logger)
+		if stunErr != nil {
+			logger.Warn("alt stun responder failed to start; dual-port NAT probing disabled", "addr", cfg.STUNAltListen, "err", stunErr)
+		} else {
+			defer stunAlt.Close()
+			logger.Info("alt stun responder listening", "addr", stunAlt.Addr().String())
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
