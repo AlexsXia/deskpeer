@@ -29,8 +29,9 @@ func darwinAudioInputSpec(source Source) (string, error) {
 func darwinFFmpegCaptureArgs(inputSpec string) []string {
 	return []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-fflags", "nobuffer",
 		"-f", "avfoundation", "-i", inputSpec,
-		"-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "-",
+		"-vn", "-ac", "2", "-ar", "48000", "-flush_packets", "1", "-f", "s16le", "-",
 	}
 }
 

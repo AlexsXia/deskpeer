@@ -310,6 +310,16 @@ func (a *agent) peekPendingMeta(sessionID, controllerID string) (name, osName, e
 	return pending.controllerName, pending.controllerOS, pending.controllerEmail, pending.controllerFingerprint
 }
 
+func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.Permissions {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return protocol.AllPermissions()
+	}
+	return pending.permissions.OrAllWhenEmpty()
+}
+
 func (a *agent) peekPendingMonitor(sessionID, controllerID string) int {
 	a.approvalMu.Lock()
 	defer a.approvalMu.Unlock()

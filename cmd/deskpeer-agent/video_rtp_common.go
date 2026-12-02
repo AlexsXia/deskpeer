@@ -76,7 +76,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		s.sendVideoPolicy()
 
-		args := videoCaptureArgs(codec, encoder, monitor, width, height, fps, relay, fileActive, scale)
+		args := videoCaptureArgsWithCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
 		proc, err := startCaptureProcess(procCtx, s.ffmpegPath, args, stderr)
@@ -158,6 +158,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			return errVideoReconfigure
 		case err := <-done:
 			firstFrameTimer.Stop()
+			wasCancelled := procCtx.Err() != nil
 			cancel()
 			<-readerDone
 			waitErr := proc.Wait()
@@ -174,7 +175,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			if err == nil {
 				err = waitErr
 			}
-			if firstFrameSeen.Load() && procCtx.Err() == nil {
+			if firstFrameSeen.Load() && !wasCancelled {
 				return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)
 			}
 			if isTransientCaptureStderr(stderrText) {

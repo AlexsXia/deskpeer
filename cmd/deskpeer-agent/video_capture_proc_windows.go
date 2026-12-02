@@ -50,15 +50,16 @@ func (p *winDesktopCaptureProcess) Desktop() string       { return p.desktop }
 
 func (p *winDesktopCaptureProcess) Wait() error {
 	p.waitOnce.Do(func() {
-		defer func() {
-			if p.stopCancel != nil {
-				p.stopCancel()
-			}
-		}()
 		_, err := windows.WaitForSingleObject(p.handle, windows.INFINITE)
+		if p.stopCancel != nil {
+			p.stopCancel()
+		}
 		var code uint32
 		codeErr := windows.GetExitCodeProcess(p.handle, &code)
 		_ = windows.CloseHandle(p.handle)
+		if p.stdout != nil {
+			_ = p.stdout.Close()
+		}
 		if p.stderrDone != nil {
 			<-p.stderrDone
 		}

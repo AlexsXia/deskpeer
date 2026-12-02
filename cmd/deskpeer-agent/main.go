@@ -174,6 +174,11 @@ func (a *agent) setLocalDeviceID(id string) {
 	a.identityMu.Unlock()
 }
 
+type audioCaptureHandle struct {
+	id     uint64
+	cancel context.CancelFunc
+}
+
 type icePrefetch struct {
 	ready chan struct{}
 	creds client.ICECredentials
@@ -233,7 +238,8 @@ type liveSession struct {
 	audioSystemEnabled  atomic.Bool
 	audioMicEnabled     atomic.Bool
 	audioMu             sync.Mutex
-	audioCancels        map[audio.Source]context.CancelFunc
+	audioSeq            atomic.Uint64
+	audioCancels        map[audio.Source]audioCaptureHandle
 
 	fileMu              sync.Mutex
 	fileClosed          bool
@@ -563,6 +569,29 @@ func (a *agent) dispatchRequest(env protocol.Envelope) {
 }
 
 func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
+	controlQueue := make(chan protocol.Envelope, 32)
+	stopWorker := make(chan struct{})
+	defer close(stopWorker)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopWorker:
+				return
+			case env := <-controlQueue:
+				switch env.Type {
+				case protocol.TypeSignalOffer:
+					if err := a.handleOffer(env); err != nil {
+						a.log.Error("handle offer", "err", err)
+					}
+				case protocol.TypeSessionEnd:
+					a.endSession(env.SessionID)
+				}
+			}
+		}
+	}()
+
 	for {
 		env, err := ws.Receive(ctx)
 		if err != nil {
@@ -571,16 +600,16 @@ func (a *agent) listen(ctx context.Context, ws *client.SignalConn) error {
 		switch env.Type {
 		case protocol.TypeSessionRequest:
 			a.dispatchRequest(env)
-		case protocol.TypeSignalOffer:
-			if err := a.handleOffer(env); err != nil {
-				a.log.Error("handle offer", "err", err)
+		case protocol.TypeSignalOffer, protocol.TypeSessionEnd:
+			select {
+			case controlQueue <- env:
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		case protocol.TypeSignalICE:
 			if err := a.handleICE(env); err != nil {
 				a.log.Debug("handle ICE", "err", err)
 			}
-		case protocol.TypeSessionEnd:
-			a.endSession(env.SessionID)
 		}
 	}
 }
@@ -673,6 +702,7 @@ func (a *agent) warmUpNATProbeAsync() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if creds, err := a.iceCredentials(ctx); err == nil {
+			creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 			creds = client.RepairFakeTurnDNS(creds)
 			res := natprobe.Default().WarmUp(ctx, creds.URLs)
 			if a.log != nil {
@@ -718,7 +748,37 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		a.gate.SucceededAttempt()
 		a.gate.Approve(env.SessionID, env.DeviceID)
 		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
-		return a.acceptApprovedRequest(env, mode)
+		monitorIdx := -1
+		if payload.MonitorIndex != nil {
+			monitorIdx = *payload.MonitorIndex
+		}
+		perms := protocol.AllPermissions()
+		if payload.RequestedPermissions != nil {
+			perms = payload.RequestedPermissions.OrAllWhenEmpty()
+		}
+		a.approvalMu.Lock()
+		if a.pending == nil {
+			a.pending = make(map[string]*pendingApproval)
+		}
+		a.pending[env.SessionID] = &pendingApproval{
+			controllerID:    env.DeviceID,
+			controllerName:  strings.TrimSpace(payload.ControllerName),
+			controllerOS:    strings.TrimSpace(payload.ControllerOS),
+			controllerEmail: strings.TrimSpace(payload.ControllerEmail),
+			transportHint:   transport,
+			monitorIndex:    monitorIdx,
+			permissions:     perms,
+			trusted:         !strings.HasPrefix(env.DeviceID, "guest-"),
+			approved:        true,
+			expiresAt:       time.Now().Add(30 * time.Second),
+		}
+		a.approvalMu.Unlock()
+		if err := a.acceptApprovedRequest(env, mode); err != nil {
+			a.gate.Revoke(env.SessionID)
+			a.cancelApproval(env.SessionID)
+			return err
+		}
+		return nil
 	default:
 		a.sendReject(env, "unsupported session mode")
 		return errors.New("unsupported session mode")
@@ -1059,8 +1119,8 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
+	permissions := a.peekPendingPermissions(env.SessionID, env.DeviceID)
 	trusted := a.takeSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
-	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	ls := &liveSession{
 		agent:                 a,
@@ -1077,7 +1137,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		cancel:                lsCancel,
 		done:                  make(chan struct{}),
 		videoChanged:          make(chan struct{}, 1),
-		audioCancels:          make(map[audio.Source]context.CancelFunc),
+		audioCancels:          make(map[audio.Source]audioCaptureHandle),
 	}
 	ls.addHostAudit("session", "已建立端到端加密远程控制会话")
 	ls.clipboardEnabled.Store(permissions.Clipboard)
@@ -1085,13 +1145,6 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	ls.audioMicEnabled.Store(permissions.AudioMic)
 	ls.monitorID.Store(int32(monitorIdx))
 	ls.videoBitrateScale.Store(100)
-	a.mu.Lock()
-	old := a.current
-	a.current = ls
-	a.mu.Unlock()
-	if old != nil {
-		old.close()
-	}
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())
@@ -1135,7 +1188,6 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
 		return failOffer(ls, err)
 	}
-	ls.markRemoteOfferReady(pendingICE)
 	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
 		support := detectVideoCodecSupportWithLogger(a.log)
 		ffmpeg := support.ffmpegPath
@@ -1178,7 +1230,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 			a.log.Warn("video disabled: ffmpeg unavailable", "reason", support.probeErr)
 		}
 	}
-	answer, err := peer.CreateAnswer(context.Background())
+	answerCtx, answerCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	answer, err := peer.CreateAnswer(answerCtx)
+	answerCancel()
 	if err != nil {
 		return failOffer(ls, err)
 	}
@@ -1194,6 +1248,15 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err != nil {
 		return failOffer(ls, err)
 	}
+	a.mu.Lock()
+	old := a.current
+	a.current = ls
+	a.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	pendingICE, _ := a.takePendingForOffer(env.SessionID, env.DeviceID)
+	ls.markRemoteOfferReady(pendingICE)
 	if err := a.sendSignal(reply); err != nil {
 		return failOffer(ls, err)
 	}
@@ -1352,6 +1415,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			if !s.inputAllowed(event.Type) {
 				return
 			}
+			if event.Type == "mouse" && event.Seq > 0 {
+				s.advancePointerSeq(event.Seq)
+			}
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelPointer:
@@ -1443,6 +1509,18 @@ func (s *liveSession) acceptPointerSeq(seq uint64) bool {
 	}
 }
 
+func (s *liveSession) advancePointerSeq(seq uint64) {
+	for {
+		prev := s.lastPointerSeq.Load()
+		if seq <= prev {
+			return
+		}
+		if s.lastPointerSeq.CompareAndSwap(prev, seq) {
+			return
+		}
+	}
+}
+
 func (s *liveSession) currentPermissions() protocol.Permissions {
 	s.permsMu.RLock()
 	defer s.permsMu.RUnlock()
@@ -1519,6 +1597,7 @@ func (s *liveSession) sendVideoPolicy() {
 	if control == nil {
 		return
 	}
+	codecs := s.snapshotVideoCodecs()
 	s.videoPolicyMu.Lock()
 	defer s.videoPolicyMu.Unlock()
 	if !s.videoRTP.Load() {
@@ -1535,7 +1614,7 @@ func (s *liveSession) sendVideoPolicy() {
 		fps = min(fps, 15)
 	}
 	_ = session.SendControl(control, protocol.ControlMessage{
-		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: s.videoCodecs,
+		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
 		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height, Codec: codec},
 	})
 }
@@ -1553,8 +1632,9 @@ func (s *liveSession) handleControl(data []byte) {
 			var preserved *protocol.VideoSettings
 			if prev := s.videoSettings.Load(); prev != nil {
 				preserved = &protocol.VideoSettings{
-					FPS:   prev.FPS,
-					Codec: prev.Codec,
+					FPS:            prev.FPS,
+					Codec:          prev.Codec,
+					MaxBitrateKbps: prev.MaxBitrateKbps,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
 				preserved = &protocol.VideoSettings{Codec: codec}
@@ -1611,7 +1691,7 @@ func (s *liveSession) startAudio(source audio.Source) {
 		return
 	}
 	s.audioMu.Lock()
-	if (s.ctx != nil && s.ctx.Err() != nil) || s.audioCancels[source] != nil {
+	if (s.ctx != nil && s.ctx.Err() != nil) || s.audioCancels[source].cancel != nil {
 		s.audioMu.Unlock()
 		return
 	}
@@ -1621,9 +1701,10 @@ func (s *liveSession) startAudio(source audio.Source) {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	if s.audioCancels == nil {
-		s.audioCancels = make(map[audio.Source]context.CancelFunc)
+		s.audioCancels = make(map[audio.Source]audioCaptureHandle)
 	}
-	s.audioCancels[source] = cancel
+	handleID := s.audioSeq.Add(1)
+	s.audioCancels[source] = audioCaptureHandle{id: handleID, cancel: cancel}
 	s.audioMu.Unlock()
 	go func() {
 		err := audio.NewCapture().Run(ctx.Done(), source, func(pcm audio.PCM) error {
@@ -1638,7 +1719,9 @@ func (s *liveSession) startAudio(source audio.Source) {
 			return channel.Send(audio.EncodePacket(pcm))
 		})
 		s.audioMu.Lock()
-		delete(s.audioCancels, source)
+		if cur, ok := s.audioCancels[source]; ok && cur.id == handleID {
+			delete(s.audioCancels, source)
+		}
 		s.audioMu.Unlock()
 		if err != nil && ctx.Err() == nil {
 			s.agent.log.Warn("audio capture stopped", "source", source, "err", err)
@@ -1649,11 +1732,11 @@ func (s *liveSession) startAudio(source audio.Source) {
 
 func (s *liveSession) stopAudio(source audio.Source) {
 	s.audioMu.Lock()
-	cancel := s.audioCancels[source]
+	handle := s.audioCancels[source]
 	delete(s.audioCancels, source)
 	s.audioMu.Unlock()
-	if cancel != nil {
-		cancel()
+	if handle.cancel != nil {
+		handle.cancel()
 	}
 }
 

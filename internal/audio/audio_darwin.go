@@ -282,7 +282,54 @@ func (p *darwinPlayer) writePCM(pcm PCM) error {
 	}
 	p.mu.Unlock()
 	if _, err := stdin.Write(pcm.Data); err != nil {
-		return fmt.Errorf("ffplay write: %w", err)
+		// ffplay can exit transiently on CoreAudio route changes; tear down once and retry on a fresh process.
+		p.mu.Lock()
+		if p.closed.Load() {
+			p.mu.Unlock()
+			return nil
+		}
+		if p.stdin == stdin {
+			oldStdin := p.stdin
+			oldCmd := p.cmd
+			p.stdin = nil
+			p.cmd = nil
+			p.mu.Unlock()
+			_ = oldStdin.Close()
+			if oldCmd != nil {
+				if oldCmd.Process != nil {
+					_ = oldCmd.Process.Kill()
+				}
+				_ = oldCmd.Wait()
+			}
+			p.mu.Lock()
+		}
+		if p.closed.Load() {
+			p.mu.Unlock()
+			return nil
+		}
+		ffplayPath, findErr := findDarwinFFplay()
+		if findErr != nil {
+			p.mu.Unlock()
+			return findErr
+		}
+		cmd := exec.CommandContext(p.ctx, ffplayPath, darwinFFplayArgs(pcm.SampleRate, pcm.Channels)...)
+		pipe, pipeErr := cmd.StdinPipe()
+		if pipeErr != nil {
+			p.mu.Unlock()
+			return pipeErr
+		}
+		if startErr := cmd.Start(); startErr != nil {
+			p.mu.Unlock()
+			return fmt.Errorf("ffplay write (%v); restart failed: %w", err, startErr)
+		}
+		p.cmd = cmd
+		p.stdin = pipe
+		p.sampleRate = pcm.SampleRate
+		p.channels = pcm.Channels
+		p.mu.Unlock()
+		if _, retryErr := pipe.Write(pcm.Data); retryErr != nil {
+			return fmt.Errorf("ffplay write: %w", retryErr)
+		}
 	}
 	return nil
 }

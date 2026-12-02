@@ -83,20 +83,48 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 
 func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	vp9 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 60), " ")
-	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 7") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 60") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
+	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 7") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 30") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
 		t.Fatalf("VP9 encoder args = %s", vp9)
 	}
 	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 12_000_000, 60), " ")
-	if !strings.Contains(vp8, "-cpu-used 8") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 60") || !strings.Contains(vp8, "-bufsize 12000000") {
+	if !strings.Contains(vp8, "-cpu-used 8") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 30") || !strings.Contains(vp8, "-bufsize 12000000") {
 		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")
-	if !strings.Contains(vp8At30, "-g 30") {
+	if !strings.Contains(vp8At30, "-g 15") {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
 	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
+	}
+	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
+	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") {
+		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
+	}
+}
+
+func TestEffectiveVideoBitrateHonorsMaxCapAndRelayBounds(t *testing.T) {
+	// Upper cap below resolution default caps bitrate down.
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 5_000); got != 5_000_000 {
+		t.Fatalf("P2P capped bitrate = %d, want 5000000", got)
+	}
+	// High link-speed cap does NOT force 1080p above its resolution default (12 Mbps).
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 12_000_000 {
+		t.Fatalf("P2P high-cap bitrate = %d, want 12000000", got)
+	}
+	// TURN high-cap does NOT inflate above relay default (4 Mbps), while lower cap caps down.
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 4_000_000 {
+		t.Fatalf("TURN high-cap bitrate = %d, want 4000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 2_000); got != 2_000_000 {
+		t.Fatalf("TURN lower-cap bitrate = %d, want 2000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, false, true, 100, 35_000); got != 4_000_000 {
+		t.Fatalf("file-active bitrate = %d, want 4000000", got)
+	}
+	if got := videoCapturePixelFormat("av1_qsv"); got != "nv12" {
+		t.Fatalf("av1_qsv capture pixel format = %q, want nv12", got)
 	}
 }
 

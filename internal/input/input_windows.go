@@ -55,17 +55,26 @@ func (w *windowsInjector) startWorker() {
 		defer runtime.UnlockOSThread()
 		var attachedDesk uintptr
 		var attachedName string
+		var lastDesktopCheck time.Time
 		defer func() {
 			if attachedDesk != 0 {
 				_, _, _ = procCloseDesktop.Call(attachedDesk)
 			}
 		}()
 		for task := range w.tasks {
-			if err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
-				task.done <- err
-				continue
+			if attachedDesk == 0 || time.Since(lastDesktopCheck) >= 200*time.Millisecond {
+				if err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
+					lastDesktopCheck = time.Time{}
+					task.done <- err
+					continue
+				}
+				lastDesktopCheck = time.Now()
 			}
-			task.done <- task.fn()
+			err := task.fn()
+			if err != nil {
+				lastDesktopCheck = time.Time{}
+			}
+			task.done <- err
 		}
 	}()
 }
@@ -472,25 +481,45 @@ func queryProcessElevated(pid uint32) bool {
 	return token.IsElevated()
 }
 
+var (
+	fgElevatedMu       sync.Mutex
+	fgElevatedChecked  time.Time
+	fgElevatedCached   bool
+	fgElevatedRectCached winRect
+)
+
 func foregroundElevatedRect() (bool, winRect) {
 	if currentProcessElevated() {
 		return false, winRect{}
 	}
+	fgElevatedMu.Lock()
+	if !fgElevatedChecked.IsZero() && time.Since(fgElevatedChecked) < 200*time.Millisecond {
+		elevated := fgElevatedCached
+		rect := fgElevatedRectCached
+		fgElevatedMu.Unlock()
+		return elevated, rect
+	}
+	fgElevatedMu.Unlock()
+
 	hwnd, _, _ := procGetForegroundWindow.Call()
-	if hwnd == 0 {
-		return false, winRect{}
-	}
-	var pid uint32
-	_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if !isProcessElevated(pid) {
-		return false, winRect{}
-	}
+	var elevated bool
 	var rect winRect
-	ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect)))
-	if ok == 0 {
-		return true, winRect{}
+	if hwnd != 0 {
+		var pid uint32
+		_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		if isProcessElevated(pid) {
+			elevated = true
+			if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rect))); ok == 0 {
+				rect = winRect{}
+			}
+		}
 	}
-	return true, rect
+	fgElevatedMu.Lock()
+	fgElevatedChecked = time.Now()
+	fgElevatedCached = elevated
+	fgElevatedRectCached = rect
+	fgElevatedMu.Unlock()
+	return elevated, rect
 }
 
 func checkNonMouseUIPI() error {

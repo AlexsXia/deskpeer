@@ -168,3 +168,10 @@ func TestVideoCodecSupportSkipsRetryOnDeadlineExceededAndUsesNegativeTTL(t *test
 		t.Fatalf("recovered codecs = %+v, want [vp8]", recovered.codecs)
 	}
 }
+
+func TestParseVideoEncoderSupportPrefersHardwareAV1OverLibaom(t *testing.T) {
+	parsed := parseVideoEncoderSupport(" V..... libaom-av1 AOMedia AV1\n V..... av1_nvenc NVIDIA NVENC AV1\n V..... libvpx-vp9 VP9\n")
+	if got := parsed.encoders[protocol.VideoCodecAV1]; got != "av1_nvenc" {
+		t.Fatalf("AV1 encoder = %q, want av1_nvenc", got)
+	}
+}

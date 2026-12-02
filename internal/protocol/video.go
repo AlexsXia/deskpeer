@@ -17,10 +17,11 @@ const (
 )
 
 type VideoSettings struct {
-	FPS    int        `json:"fps"`
-	Width  int        `json:"width"`
-	Height int        `json:"height"`
-	Codec  VideoCodec `json:"codec,omitempty"`
+	FPS            int        `json:"fps"`
+	Width          int        `json:"width"`
+	Height         int        `json:"height"`
+	Codec          VideoCodec `json:"codec,omitempty"`
+	MaxBitrateKbps int        `json:"max_bitrate_kbps,omitempty"`
 }
 
 type ResolutionPreset struct {
@@ -201,6 +202,9 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 	}
 	if out.Height <= 0 {
 		out.Height = nativeHeight
+	}
+	if settings.MaxBitrateKbps > 0 {
+		out.MaxBitrateKbps = min(settings.MaxBitrateKbps, 100_000)
 	}
 	return out
 }

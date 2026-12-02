@@ -85,7 +85,7 @@ func freeWaveBuffer(buffer *waveBuffer) {
 
 func newPlatformPlayer() Player {
 	p := &pcmPlayer{
-		queue:   make(chan PCM, 16),
+		queue:   make(chan PCM, 6),
 		done:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
@@ -146,22 +146,36 @@ func (p *pcmPlayer) Close() error {
 
 func (p *pcmPlayer) run() {
 	defer close(p.stopped)
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
+	var ticker *time.Ticker
+	var tickC <-chan time.Time
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
 	for {
 		var queueCh <-chan PCM
 		p.mu.Lock()
 		if p.err == nil && len(p.outstanding) < 4 {
 			queueCh = p.queue
 		}
+		needTicker := len(p.outstanding) > 0
 		p.mu.Unlock()
+		if needTicker && ticker == nil {
+			ticker = time.NewTicker(5 * time.Millisecond)
+			tickC = ticker.C
+		} else if !needTicker && ticker != nil {
+			ticker.Stop()
+			ticker = nil
+			tickC = nil
+		}
 		select {
 		case <-p.done:
 			p.shutdown()
 			return
 		case pcm := <-queueCh:
 			p.prepareDevice(pcm)
-		case <-ticker.C:
+		case <-tickC:
 			p.reap()
 			p.pump()
 		}
@@ -174,16 +188,36 @@ func (p *pcmPlayer) prepareDevice(pcm PCM) {
 	p.enqueueLocked(pcm)
 }
 
+func (p *pcmPlayer) resetDeviceLocked() {
+	if p.handle != 0 {
+		_, _, _ = procWaveOutReset.Call(p.handle)
+		for _, buffer := range p.outstanding {
+			if buffer.hdr != nil {
+				_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
+			}
+			freeWaveBuffer(buffer)
+		}
+		_, _, _ = procWaveOutClose.Call(p.handle)
+		p.handle = 0
+	} else {
+		for _, buffer := range p.outstanding {
+			freeWaveBuffer(buffer)
+		}
+	}
+	p.outstanding = nil
+	p.deviceReady = false
+}
+
 func (p *pcmPlayer) enqueueLocked(pcm PCM) {
 	if p.err != nil {
 		return
 	}
 	if p.deviceReady {
-		if pcm.SampleRate != p.format.SamplesPerSec || pcm.Channels != uint8(p.format.Channels) {
+		if pcm.SampleRate == p.format.SamplesPerSec && pcm.Channels == uint8(p.format.Channels) {
+			p.pendingLocked(pcm)
 			return
 		}
-		p.pendingLocked(pcm)
-		return
+		p.resetDeviceLocked()
 	}
 	format := waveFormatEx{
 		FormatTag:     1,

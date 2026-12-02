@@ -42,6 +42,29 @@ func scaledVideoBitrate(base, scale int) int {
 	return base * scale / 100
 }
 
+func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, maxBitrateKbps int) int {
+	base := videoBitrate(width, height, relay, fileActive)
+	if maxBitrateKbps > 0 {
+		capBps := maxBitrateKbps * 1000
+		if relay {
+			capBps = max(1_000_000, min(capBps, 8_000_000))
+		} else {
+			capBps = max(1_000_000, min(capBps, 50_000_000))
+		}
+		if capBps < base {
+			base = capBps
+		}
+	}
+	return scaledVideoBitrate(base, scale)
+}
+
+func videoCapturePixelFormat(encoder string) string {
+	if encoder == "av1_qsv" {
+		return "nv12"
+	}
+	return "yuv420p"
+}
+
 func videoBitrate(width, height int, relay, fileActive bool) int {
 	bitrate := 0
 	if relay {
@@ -90,7 +113,7 @@ func videoCaptureFPSArgs(encoder string, fps int) []string {
 
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
-	keyframe := min(max(fps, 30), 60)
+	keyframe := min(max(fps/2, 15), 30)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	switch encoder {
@@ -144,6 +167,20 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-pix_fmt", "yuv420p",
 			"-scenario", "display_remoting",
 			"-quality", "80",
+		)
+	case "av1_nvenc":
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-rc", "cbr",
+			"-zerolatency", "1",
+		)
+	case "av1_qsv":
+		args = append(args,
+			"-pix_fmt", "nv12",
+			"-preset", "veryfast",
+			"-low_power", "1",
 		)
 	default:
 		args = append(args, "-pix_fmt", "yuv420p")

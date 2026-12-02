@@ -13,7 +13,11 @@ import (
 var avfoundationScreenIndex = capture.AVFoundationScreenIndex
 
 func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
-	bitrate := scaledVideoBitrate(videoBitrate(width, height, relay, fileActive), scale)
+	return videoCaptureArgsWithCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, 0)
+}
+
+func videoCaptureArgsWithCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int) []string {
+	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
@@ -25,7 +29,7 @@ func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture
 		"-drop_late_frames", "1",
 		"-i", fmt.Sprintf("Capture screen %d:none", screenIdx),
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p", width, height),
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, videoCapturePixelFormat(encoder)),
 	}
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)

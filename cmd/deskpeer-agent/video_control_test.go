@@ -19,6 +19,9 @@ func TestVideoFallbackGoesAV1ToVP9ToVP8ThenStops(t *testing.T) {
 	if session.currentVideoCodec() != protocol.VideoCodecVP9 || !session.videoRTP.Load() {
 		t.Fatalf("AV1 fallback = %q, want vp9", session.currentVideoCodec())
 	}
+	if protocol.VideoCodecSupported(protocol.VideoCodecAV1, session.videoCodecs) {
+		t.Fatalf("failed AV1 should be removed from active session videoCodecs: %v", session.videoCodecs)
+	}
 	if !session.fallbackVideo("vp9 encoder failed", protocol.VideoCodecAuto) {
 		t.Fatal("VP9 did not fall back to VP8")
 	}
@@ -64,6 +67,22 @@ func TestFallbackVideoFromConcurrentSwitchReturnsTrue(t *testing.T) {
 	// Stale VP9 failure after control already switched to VP8 must reconfigure, not terminate video.
 	if !session.fallbackVideoFrom(protocol.VideoCodecVP9, "vp9 stopped", protocol.VideoCodecAuto) {
 		t.Fatal("stale VP9 failure terminated active VP8 video")
+	}
+}
+
+func TestStaleRequestedFallbackDoesNotTerminateActiveVP8(t *testing.T) {
+	session := &liveSession{
+		videoChanged: make(chan struct{}, 1),
+		videoCodecs:  []protocol.VideoCodec{protocol.VideoCodecVP8},
+	}
+	session.videoRTP.Store(true)
+	session.setVideoCodec(protocol.VideoCodecVP8)
+	// Stale controller fallback asking to fall back to VP9 (already removed after AV1->VP9->VP8).
+	if !session.fallbackVideo("controller stale vp9 fallback", protocol.VideoCodecVP9) {
+		t.Fatal("stale ControlVideoFallback(vp9) terminated active VP8 video")
+	}
+	if session.currentVideoCodec() != protocol.VideoCodecVP8 {
+		t.Fatalf("codec = %q, want vp8", session.currentVideoCodec())
 	}
 }
 func TestFileTransferActiveTracksBothDirections(t *testing.T) {

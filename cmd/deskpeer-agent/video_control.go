@@ -36,6 +36,16 @@ func (s *liveSession) currentVideoCodec() protocol.VideoCodec {
 	return protocol.VideoCodecAuto
 }
 
+func (s *liveSession) snapshotVideoCodecs() []protocol.VideoCodec {
+	if s == nil {
+		return nil
+	}
+	s.videoCodecMu.Lock()
+	out := append([]protocol.VideoCodec(nil), s.videoCodecs...)
+	s.videoCodecMu.Unlock()
+	return out
+}
+
 func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
 	s.videoCodec.Store(codec)
 }
@@ -53,6 +63,16 @@ func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason 
 		return true
 	}
 	next := protocol.NormalizeVideoCodec(requested)
+	if next != "" && next != protocol.VideoCodecAuto && !protocol.VideoCodecSupported(next, s.videoCodecs) {
+		if next != current && len(s.videoCodecs) > 0 && protocol.VideoCodecSupported(current, s.videoCodecs) {
+			s.videoCodecMu.Unlock()
+			s.sendVideoPolicy()
+			return true
+		}
+		s.videoCodecMu.Unlock()
+		s.reportVideoFailure(errors.New(reason))
+		return false
+	}
 	if next == protocol.VideoCodecAuto {
 		next = protocol.NextVideoFallback(current, s.videoCodecs)
 	}
@@ -65,6 +85,17 @@ func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason 
 		s.videoCodecMu.Unlock()
 		s.sendVideoPolicy()
 		return true
+	}
+	if len(s.videoCodecs) > 1 {
+		filtered := make([]protocol.VideoCodec, 0, len(s.videoCodecs)-1)
+		for _, c := range s.videoCodecs {
+			if c != current {
+				filtered = append(filtered, c)
+			}
+		}
+		if len(filtered) > 0 {
+			s.videoCodecs = filtered
+		}
 	}
 	s.setVideoCodec(next)
 	if prev := s.videoSettings.Load(); prev != nil {

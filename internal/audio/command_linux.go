@@ -30,6 +30,7 @@ func paPlaybackArgs(sampleRate uint32, channels uint8) []string {
 	return []string{
 		"--raw",
 		"--format=s16le",
+		"--latency-msec=20",
 		"--rate=" + strconv.FormatUint(uint64(sampleRate), 10),
 		"--channels=" + strconv.FormatUint(uint64(channels), 10),
 	}
