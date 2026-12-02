@@ -15,7 +15,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("DeskPeer for iOS")
                             .font(.headline.bold())
-                        Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.39") · P2P-first")
+                        Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.40") · P2P-first")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

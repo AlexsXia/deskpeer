@@ -25,7 +25,7 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
         super.init()
     }
 
-    public static func connect(url: URL, token: String, userAgent: String = "DeskPeer-iOS/0.0.39") async throws -> SignalSocket {
+    public static func connect(url: URL, token: String, userAgent: String = "DeskPeer-iOS/0.0.40") async throws -> SignalSocket {
         let socket = SignalSocket()
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.40
+
+- Switch default automatic video codec preference, pre-negotiation order, and fallback chain across Desktop, Agent, Android, and iOS to **AV1 → VP9 → VP8** (`internal/protocol/video.go`, `cmd/deskpeer-agent/video_codecs.go`, `cmd/deskpeer/video_capabilities.go`, Android `VideoCodecNegotiation.kt`, iOS `VideoCodecNegotiation.swift`).
+- Unlock P2P 60 FPS up to `2560×1440` (including macOS `2048×1152`) across AV1/VP9/VP8, tune SVT-AV1 low-latency multi-tile decode (`fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0`), optimize VP8/VP9 speed presets (`cpu-used 8/7`) and macOS `bilinear` downscaling, and enable Linux `x11grab` RTP capture (`cmd/deskpeer-agent/video_rtp_linux.go`).
+- Bundle static **SVT-AV1 4.3.0** and **dav1d 1.5.5** alongside libvpx across macOS, Windows (`windows-media` job in `release.yml`), and Linux minimal FFmpeg build scripts (`tools/build-ffmpeg-minimal*.sh`, `tools/build-ffmpeg-minimal.ps1`).
+- Fix Android active-track `inbound-rtp` FPS stats tracking after codec switches (`WebRtcStatsParser.kt`), clear stale track FPS on codec switches, and prevent automatic codec promotion/fallback bounce (`SessionEngine.kt`).
+- Add native iOS controller client (`ios/`, `DeskPeerCore`) and unsigned IPA release workflow (`ios-release.yml`) with full AV1/VP9/VP8 multi-mline negotiation, SDP pinning, runtime codec switcher HUD, Turn retry, wheel/text input fixes, and Xcode compile/Swift 6 lock fixes.
+- Align 12T desktop UI theme presets, persisted account preferences, bandwidth-adaptive bitrate scaling, and HD device previews.
+
 ## 0.0.39
 
 - Fix cross-network P2P direct connection timeouts by raising Pion ICE `MaxBindingRequests` from 7 (~1.4s) to 60 (~12s) and upgrading `internal/session/natpunch.go` from raw `DPNP` probes to authenticated RFC 8445 STUN Binding Requests across 6 waves (covering larger CGNAT port offsets, re-probing `basePort` to revive legacy `v0.0.37` peers, and intercepting matching `BindingSuccess` responses in `trackedUDPConn` to inject discovered remote endpoints immediately).
