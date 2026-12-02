@@ -195,10 +195,47 @@ func TestComputeStreamFPSNormalizesElapsedWindow(t *testing.T) {
 }
 
 func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
-	if got := videoReorderTimeout(false); got != 120*time.Millisecond {
-		t.Fatalf("videoReorderTimeout(false) = %s, want 120ms", got)
+	if got := videoReorderTimeout(false); got != 100*time.Millisecond {
+		t.Fatalf("videoReorderTimeout(false) = %s, want 100ms", got)
 	}
-	if got := videoReorderTimeout(true); got != 200*time.Millisecond {
-		t.Fatalf("videoReorderTimeout(true) = %s, want 200ms", got)
+	if got := videoReorderTimeout(true); got != 180*time.Millisecond {
+		t.Fatalf("videoReorderTimeout(true) = %s, want 180ms", got)
 	}
+}
+
+func TestRTPFrameAssemblerAV1MultiOBUAndMidBatchGap(t *testing.T) {
+	t.Run("av1_multi_obu_same_timestamp_kept", func(t *testing.T) {
+		assembler := newRTPFrameAssembler(protocol.VideoCodecAV1)
+		var emitted [][]*rtp.Packet
+		write := func(pkts []*rtp.Packet) error {
+			emitted = append(emitted, append([]*rtp.Packet(nil), pkts...))
+			return nil
+		}
+		// AV1 aggregation header: N=1 (0x08), Z=0 (new OBU start), W=1 -> 0x18; second packet Z=0 (0x10) same Timestamp.
+		p1 := &rtp.Packet{Header: rtp.Header{SequenceNumber: 100, Timestamp: 9000, Marker: false}, Payload: []byte{0x18, 0x0a, 0x01}}
+		p2 := &rtp.Packet{Header: rtp.Header{SequenceNumber: 101, Timestamp: 9000, Marker: true}, Payload: []byte{0x10, 0x32, 0x02}}
+		if !assembler.pushBatch([]*rtp.Packet{p1, p2}, false, write) {
+			t.Fatal("pushBatch failed")
+		}
+		if len(emitted) != 1 || len(emitted[0]) != 2 {
+			t.Fatalf("AV1 multi-OBU frame should emit as 2 packets, got %+v", emitted)
+		}
+	})
+
+	t.Run("mid_batch_seq_gap_discards_corrupt_frame", func(t *testing.T) {
+		assembler := newRTPFrameAssembler(protocol.VideoCodecVP8)
+		var emitted [][]*rtp.Packet
+		write := func(pkts []*rtp.Packet) error {
+			emitted = append(emitted, append([]*rtp.Packet(nil), pkts...))
+			return nil
+		}
+		keyStart := &rtp.Packet{Header: rtp.Header{SequenceNumber: 101, Timestamp: 1000, Marker: false}, Payload: []byte{0x10, 0x00}}
+		keyTailAfterGap := &rtp.Packet{Header: rtp.Header{SequenceNumber: 103, Timestamp: 1000, Marker: true}, Payload: []byte{0x00, 0x02}}
+		if !assembler.pushBatch([]*rtp.Packet{keyStart, keyTailAfterGap}, false, write) {
+			t.Fatal("pushBatch failed")
+		}
+		if len(emitted) != 0 {
+			t.Fatalf("mid-batch seq gap should drop corrupt frame, got %+v", emitted)
+		}
+	})
 }

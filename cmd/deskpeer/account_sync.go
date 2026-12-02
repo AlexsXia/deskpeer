@@ -369,32 +369,57 @@ func (a *app) startAccountSync() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	a.accountSyncGen++
 	gen := a.accountSyncGen
 	a.accountSyncCancel = cancel
+	a.accountSyncDone = done
 	a.accountSyncMu.Unlock()
 
-	go a.runAccountSyncLoop(ctx, gen, deviceID)
+	go a.runAccountSyncLoop(ctx, gen, deviceID, done)
 }
 
 func (a *app) stopAccountSync() {
+	_ = a.stopAccountSyncAsync()
+}
+
+func (a *app) stopAccountSyncAsync() chan struct{} {
 	a.accountSyncMu.Lock()
 	cancel := a.accountSyncCancel
+	done := a.accountSyncDone
 	a.accountSyncCancel = nil
 	a.accountSyncGen++
 	a.accountSyncMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	return done
 }
 
-func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID string) {
+func (a *app) stopAccountSyncAndWait(timeout time.Duration) {
+	done := a.stopAccountSyncAsync()
+	if done == nil || timeout <= 0 {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+}
+
+func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID string, done chan struct{}) {
 	defer func() {
 		a.accountSyncMu.Lock()
 		if a.accountSyncGen == gen {
 			a.accountSyncCancel = nil
+			if a.accountSyncDone == done {
+				a.accountSyncDone = nil
+			}
 		}
 		a.accountSyncMu.Unlock()
+		close(done)
 	}()
 	backoff := 2 * time.Second
 	for ctx.Err() == nil && !a.quitting.Load() {

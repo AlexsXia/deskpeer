@@ -249,52 +249,56 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		}
 	}
 
-	feedDone := make(chan struct{})
+	feedDone := make(chan error, 1)
 	go func() {
-		defer close(feedDone)
-		cs.feedVideoRTP(ctx, track, stdin, codec, width, height)
+		feedDone <- cs.feedVideoRTP(ctx, track, stdin, codec, width, height)
 	}()
 	err = cs.readY4MFrames(ctx, stdout)
 	_ = stdin.Close()
 	_ = track.SetReadDeadline(time.Now())
 	_ = cmd.Process.Kill()
 	waitErr := cmd.Wait()
-	<-feedDone
+	feedErr := <-feedDone
 	if ctx.Err() != nil {
 		return
+	}
+	if err == nil && feedErr != nil {
+		err = feedErr
 	}
 	if err == nil && waitErr != nil {
 		err = waitErr
 	}
-	if err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		cs.reportVideoDecoderFailure(generation, detail)
+	if err == nil {
+		err = errors.New("video decoder exited unexpectedly")
 	}
+	detail := strings.TrimSpace(stderr.String())
+	if detail == "" {
+		detail = err.Error()
+	}
+	cs.reportVideoDecoderFailure(generation, detail)
 }
 
-func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int) {
+func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int) error {
 	writer, err := newVideoIVFWriter(dst, codec, width, height)
 	if err != nil {
 		cs.setVideoStatus(fmt.Sprintf(tr("Could not prepare the %s stream."), strings.ToUpper(string(codec))) + ": " + err.Error())
-		return
+		return err
 	}
 	defer func() { _ = writer.Close() }()
 	packets := make(chan *rtp.Packet, 1024)
-	readerDone := make(chan struct{})
+	readerDone := make(chan error, 1)
 	readerCtx, readerCancel := context.WithCancel(ctx)
 	go func() {
-		defer close(readerDone)
 		for {
 			packet, _, err := track.ReadRTP()
 			if err != nil {
+				readerDone <- err
 				return
 			}
 			select {
 			case packets <- packet:
 			case <-readerCtx.Done():
+				readerDone <- nil
 				return
 			}
 		}
@@ -311,6 +315,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	var lastGapLog time.Time
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	var timerDeadline time.Time
 	stopTimer := func() {
 		if timer != nil {
 			if !timer.Stop() {
@@ -321,6 +326,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 			}
 			timer = nil
 			timerC = nil
+			timerDeadline = time.Time{}
 		}
 	}
 	reorderTimeout := func() time.Duration {
@@ -333,10 +339,14 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 			stopTimer()
 			return
 		}
+		if timer != nil && !timerDeadline.IsZero() && absDuration(deadline.Sub(timerDeadline)) <= 2*time.Millisecond {
+			return
+		}
 		wait := time.Until(deadline)
 		if wait < time.Millisecond {
 			wait = time.Millisecond
 		}
+		timerDeadline = deadline
 		if timer == nil {
 			timer = time.NewTimer(wait)
 			timerC = timer.C
@@ -351,9 +361,11 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		timer.Reset(wait)
 		timerC = timer.C
 	}
+	var writeErr error
 	writeFrame := func(packets []*rtp.Packet) error {
 		for _, framePacket := range packets {
 			if err := writer.WriteRTP(framePacket); err != nil {
+				writeErr = err
 				return err
 			}
 		}
@@ -373,34 +385,51 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		select {
 		case <-ctx.Done():
 			stopTimer()
-			return
-		case <-readerDone:
+			return ctx.Err()
+		case readErr := <-readerDone:
 			stopTimer()
-			return
+			if readErr != nil {
+				return readErr
+			}
+			return errors.New("video RTP track ended")
 		case packet := <-packets:
 			ready, gap := reorderer.push(packet)
 			if len(ready) > 0 && !writePackets(ready, gap) {
 				stopTimer()
-				return
+				if writeErr != nil {
+					return writeErr
+				}
+				return errors.New("video IVF write failed")
 			}
 			syncTimer()
 		case <-timerC:
 			timer = nil
 			timerC = nil
+			timerDeadline = time.Time{}
 			ready, gap := reorderer.flushExpired(time.Now(), reorderTimeout())
 			if len(ready) > 0 && !writePackets(ready, gap) {
-				return
+				if writeErr != nil {
+					return writeErr
+				}
+				return errors.New("video IVF write failed")
 			}
 			syncTimer()
 		}
 	}
 }
 
+func absDuration(d time.Duration) time.Duration {
+	if d < 0 {
+		return -d
+	}
+	return d
+}
+
 func videoReorderTimeout(relay bool) time.Duration {
 	if relay {
-		return 200 * time.Millisecond
+		return 180 * time.Millisecond
 	}
-	return 120 * time.Millisecond
+	return 100 * time.Millisecond
 }
 
 func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height int) (*ivfwriter.IVFWriter, error) {
@@ -461,9 +490,19 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 		a.dropUntilKeyframe = true
 		a.framePackets = a.framePackets[:0]
 	}
+	var lastSeq uint16
+	hasLastSeq := false
 	for _, packet := range batch {
 		if packet == nil || len(packet.Payload) == 0 {
 			continue
+		}
+		midBatchGap := hasLastSeq && packet.SequenceNumber != uint16(lastSeq+1)
+		lastSeq = packet.SequenceNumber
+		hasLastSeq = true
+		if midBatchGap {
+			a.framePackets = a.framePackets[:0]
+			a.dropUntilKeyframe = true
+			a.dropUntilMarker = true
 		}
 		if a.dropUntilMarker {
 			if isFrameStart(a.codec, packet) {
@@ -477,7 +516,8 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 				continue
 			}
 		}
-		if len(a.framePackets) > 0 && (packet.Timestamp != a.framePackets[0].Timestamp || isFrameStart(a.codec, packet)) {
+		sameTimestampStart := a.codec != protocol.VideoCodecAV1 && isFrameStart(a.codec, packet)
+		if len(a.framePackets) > 0 && (packet.Timestamp != a.framePackets[0].Timestamp || sameTimestampStart) {
 			// Previous frame was truncated before its Marker (e.g. during encoder
 			// restart). Never concatenate it with the next frame; discard and wait
 			// for a complete keyframe.
@@ -546,8 +586,14 @@ func isKeyframeFrame(codec protocol.VideoCodec, packets []*rtp.Packet) bool {
 		return err == nil && packet.B && !packet.P
 	case protocol.VideoCodecAV1:
 		packet := &codecs.AV1Depacketizer{}
-		_, err := packet.Unmarshal(packets[0].Payload)
-		return err == nil && packet.N
+		payload, err := packet.Unmarshal(packets[0].Payload)
+		if err != nil {
+			return false
+		}
+		if packet.N {
+			return true
+		}
+		return !packet.Z && len(payload) > 0 && ((payload[0]>>3)&0x0f) == 1
 	default:
 		return false
 	}

@@ -113,6 +113,7 @@ type app struct {
 	availablePresets       []client.ThemePresetDescriptor
 	accountSyncMu          sync.Mutex
 	accountSyncCancel      context.CancelFunc
+	accountSyncDone        chan struct{}
 	accountSyncGen         uint64
 	prefsSaveMu            sync.Mutex
 	prefsSaveSeq           uint64
@@ -624,11 +625,15 @@ func (a *app) signOut() {
 }
 
 func (a *app) selectedDevice() (client.Device, bool) {
+	return a.selectedDeviceByID(a.selected)
+}
+
+func (a *app) selectedDeviceByID(id string) (client.Device, bool) {
 	if a.guestMode && a.guestTarget.ID != "" {
 		return a.guestTarget, true
 	}
 	for _, device := range a.visibleDevices() {
-		if device.ID == a.selected {
+		if device.ID == id {
 			return device, true
 		}
 	}

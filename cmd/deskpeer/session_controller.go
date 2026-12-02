@@ -54,10 +54,12 @@ type controllerSession struct {
 	p2pRetryAttempt int
 	requestMode     string
 	unattendedPIN   string
+	userID          string
 	retrying        atomic.Bool
 	peer            *session.Peer
-	channels  session.Channels
-	ws        *client.SignalConn
+	channels        session.Channels
+	ws              *client.SignalConn
+	wsCloseOnce     sync.Once
 	bitmap             *ui.Bitmap
 	screen             ui.Handle
 	status             string
@@ -165,11 +167,18 @@ type controllerSession struct {
 	pendingPointerY  float64
 	lastPointerSent  time.Time
 	pointerTimer     *time.Timer
+	pendingScroll    bool
+	pendingScrollPosX float64
+	pendingScrollPosY float64
+	pendingScrollDX  int32
+	pendingScrollDY  int32
+	scrollTimer      *time.Timer
 	lastInputSendErr atomic.Int64
 
-	audioSystemOn atomic.Bool
-	audioMicOn    atomic.Bool
-	systemPlayer  audio.Player
+	audioSystemOn  atomic.Bool
+	audioMicOn     atomic.Bool
+	lastAudioErrAt atomic.Int64
+	systemPlayer   audio.Player
 	micPlayer     audio.Player
 	permissionsMu sync.RWMutex
 	permissions   protocol.Permissions
@@ -227,14 +236,18 @@ func (a *app) cancelPendingStart() bool {
 }
 
 func (a *app) startSession() {
-	a.startSessionWithAttempt(0, "", false)
+	a.startSessionWithAttempt(0, "", "", "", false)
 }
 
-func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattendedOverride bool) {
+func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride, initialStatusOverride string, unattendedOverride bool) {
 	if a.session != nil || a.busy || (a.user.ID == "" && !a.guestMode) {
 		return
 	}
-	device, ok := a.selectedDevice()
+	targetID := a.selected
+	if targetIDOverride != "" {
+		targetID = targetIDOverride
+	}
+	device, ok := a.selectedDeviceByID(targetID)
 	if !ok {
 		a.err = tr("Select a device first.")
 		return
@@ -273,7 +286,11 @@ func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattende
 	}
 	a.busy = true
 	a.err = ""
-	a.status = "Preparing session…"
+	if initialStatusOverride != "" {
+		a.status = initialStatusOverride
+	} else {
+		a.status = "Preparing session…"
+	}
 	forceRelay := envFlag("DESKPEER_FORCE_TURN") || a.transportMode == 1
 	p2pOnly := !forceRelay
 	previewOwner := a.user.Email
@@ -358,7 +375,7 @@ func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattende
 		if !forceRelay {
 			go natprobe.Default().WarmUp(context.Background(), creds.URLs)
 		}
-		a.stopAccountSync()
+		a.stopAccountSyncAndWait(500 * time.Millisecond)
 		ws, err := sessionClient.DialSignal(ctx)
 		if err != nil {
 			failIfCurrent(err)
@@ -419,7 +436,7 @@ func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattende
 			initialMonitor = requestedMonitor
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
 			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
@@ -446,7 +463,7 @@ func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattende
 				go func() {
 					for attempt := 0; attempt < 10; attempt++ {
 						pair, pairErr := peer.SelectedCandidatePair()
-						if pairErr == nil && pair != nil {
+						if pairErr == nil && pair != nil && pair.Local != nil && pair.Remote != nil {
 							label := pair.Local.Typ.String() + " ↔ " + pair.Remote.Typ.String()
 							cs.mu.Lock()
 							cs.pathLabel = label
@@ -569,26 +586,33 @@ func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattende
 			a.busy = false
 			a.status = "Session connecting"
 			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
-			win := mygo.NewWindow(mygo.WindowOptions{
-				Title:                "DeskPeer — " + device.Name,
-				StateKey:             "deskpeer-session",
-				TitleBarStyle:        mygo.TitleBarHidden,
-				TitleBarHeight:       40,
-				TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
-				BackgroundColor:      "#090B0E",
-				Width:                1440, Height: 900, MinWidth: 720, MinHeight: 480,
-				Content: ui.View(a.sessionView),
-			})
-			win.SetWindowButtonsTheme(mygo.ThemeDark)
-			win.OnClosed(func() {
-				if a.session == cs {
-					a.closeSession()
-				}
-			})
-			win.OnBlur(func() {
-				cs.releaseAll()
-			})
-			a.sessionWin.Store(win)
+			if existing := a.sessionWin.Load(); existing != nil {
+				existing.SetTitle("DeskPeer — " + device.Name)
+				existing.Update(func() {})
+			} else {
+				win := mygo.NewWindow(mygo.WindowOptions{
+					Title:                "DeskPeer — " + device.Name,
+					StateKey:             "deskpeer-session",
+					TitleBarStyle:        mygo.TitleBarHidden,
+					TitleBarHeight:       40,
+					TrafficLightPosition: &mygo.Point{X: 16, Y: 13},
+					BackgroundColor:      "#090B0E",
+					Width:                1440, Height: 900, MinWidth: 720, MinHeight: 480,
+					Content: ui.View(a.sessionView),
+				})
+				win.SetWindowButtonsTheme(mygo.ThemeDark)
+				win.OnClosed(func() {
+					if a.sessionWin.CompareAndSwap(win, nil) {
+						a.closeSession()
+					}
+				})
+				win.OnBlur(func() {
+					if cur := a.session; cur != nil {
+						cur.releaseAll()
+					}
+				})
+				a.sessionWin.Store(win)
+			}
 		})
 		go cs.videoDisplayLoop()
 		go cs.receiveLoop()
@@ -715,9 +739,14 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 		return
 	}
 	if err := player.Write(pcm); err != nil {
-		cs.updateSessionUI(func() {
-			cs.status = tr("Audio playback: ") + err.Error()
-		})
+		now := time.Now().Unix()
+		prev := cs.lastAudioErrAt.Load()
+		if now-prev >= 5 && cs.lastAudioErrAt.CompareAndSwap(prev, now) {
+			msg := err.Error()
+			cs.updateSessionUI(func() {
+				cs.status = tr("Audio playback: ") + msg
+			})
+		}
 	}
 }
 func (cs *controllerSession) chooseAndSendFile() {
@@ -1085,6 +1114,12 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
 		}
+		if len(message.Codecs) > 0 {
+			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
+			if len(negotiated) > 0 {
+				cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+			}
+		}
 		newWidth, newHeight := cs.videoSettings.Width, cs.videoSettings.Height
 		activeCodec := cs.activeVideoCodec
 		cs.mu.Unlock()
@@ -1146,6 +1181,11 @@ func (a *app) failSession(err error) {
 		a.busy = false
 		a.status = "Session failed"
 		a.err = readableError(err)
+		if a.session == nil {
+			if window := a.sessionWin.Swap(nil); window != nil {
+				window.Close()
+			}
+		}
 		if a.user.ID != "" && a.session == nil {
 			a.startAccountSync()
 		}
@@ -1458,11 +1498,16 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		return protocol.VideoSettings{}, false
 	}
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
+	maxBitrateKbps := 0
+	if cs.app != nil && cs.app.accountPrefs.BitrateCapMbps > 0 {
+		maxBitrateKbps = cs.app.accountPrefs.BitrateCapMbps * 1000
+	}
 	return protocol.VideoSettings{
-		FPS:    protocol.VideoFPSOptions[cs.videoFPSIndex],
-		Width:  preset.Width,
-		Height: preset.Height,
-		Codec:  cs.currentVideoCodecPreference(),
+		FPS:            protocol.VideoFPSOptions[cs.videoFPSIndex],
+		Width:          preset.Width,
+		Height:         preset.Height,
+		Codec:          cs.currentVideoCodecPreference(),
+		MaxBitrateKbps: maxBitrateKbps,
 	}, true
 }
 
@@ -1596,6 +1641,60 @@ func (cs *controllerSession) cancelPendingPointerMove() {
 	if cs.pointerTimer != nil {
 		cs.pointerTimer.Stop()
 		cs.pointerTimer = nil
+	}
+	cs.pointerMu.Unlock()
+}
+
+func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
+	cs.pointerMu.Lock()
+	if cs.closed.Load() {
+		cs.pointerMu.Unlock()
+		return
+	}
+	cs.pendingScroll = true
+	cs.pendingScrollPosX = x
+	cs.pendingScrollPosY = y
+	cs.pendingScrollDX = clampScrollDelta(cs.pendingScrollDX + deltaX)
+	cs.pendingScrollDY = clampScrollDelta(cs.pendingScrollDY + deltaY)
+	if cs.scrollTimer == nil {
+		cs.scrollTimer = time.AfterFunc(16*time.Millisecond, cs.flushScroll)
+	}
+	cs.pointerMu.Unlock()
+}
+
+func (cs *controllerSession) flushScroll() {
+	cs.pointerMu.Lock()
+	if cs.scrollTimer != nil {
+		cs.scrollTimer.Stop()
+		cs.scrollTimer = nil
+	}
+	if cs.closed.Load() || !cs.pendingScroll {
+		cs.pendingScroll = false
+		cs.pendingScrollDX = 0
+		cs.pendingScrollDY = 0
+		cs.pointerMu.Unlock()
+		return
+	}
+	x, y := cs.pendingScrollPosX, cs.pendingScrollPosY
+	dx, dy := cs.pendingScrollDX, cs.pendingScrollDY
+	cs.pendingScroll = false
+	cs.pendingScrollDX = 0
+	cs.pendingScrollDY = 0
+	cs.pointerMu.Unlock()
+	if dx == 0 && dy == 0 {
+		return
+	}
+	cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: dy, DeltaX: dx})
+}
+
+func (cs *controllerSession) cancelPendingScroll() {
+	cs.pointerMu.Lock()
+	cs.pendingScroll = false
+	cs.pendingScrollDX = 0
+	cs.pendingScrollDY = 0
+	if cs.scrollTimer != nil {
+		cs.scrollTimer.Stop()
+		cs.scrollTimer = nil
 	}
 	cs.pointerMu.Unlock()
 }
@@ -1764,6 +1863,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			return false
 		}
 		cs.cancelPendingPointerMove()
+		cs.flushScroll()
 		button := mouseButton(ev.Button)
 		cs.inputMu.Lock()
 		if cs.heldButtons == nil {
@@ -1777,6 +1877,7 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	case ui.InputPointerUp:
 		button := mouseButton(ev.Button)
 		cs.cancelPendingPointerMove()
+		cs.flushScroll()
 		x, y, _, ok := cs.normalizedBounds(c, ev.X, ev.Y)
 		cs.inputMu.Lock()
 		if ok {
@@ -1837,9 +1938,15 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 			return false
 		}
 		cs.cancelPendingPointerMove()
-		cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX})
+		if ev.Precise {
+			cs.queueScroll(x, y, deltaX, deltaY)
+		} else {
+			cs.flushScroll()
+			cs.sendInput(input.Event{Type: "mouse", Action: "wheel", X: x, Y: y, Delta: deltaY, DeltaX: deltaX})
+		}
 		return true
 	case ui.InputKeyDown, ui.InputKeyUp:
+		cs.flushScroll()
 		return cs.handleKey(ev)
 	case ui.InputCompose:
 		composing := ev.Text != ""
@@ -2004,10 +2111,12 @@ func (cs *controllerSession) sendInput(event input.Event) {
 		return
 	}
 	target := cs.channels.Input
-	if event.Type == "mouse" && event.Action == "move" {
-		if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
-			event.Seq = cs.pointerSeq.Add(1)
-			target = ch
+	if event.Type == "mouse" {
+		event.Seq = cs.pointerSeq.Add(1)
+		if event.Action == "move" {
+			if ch, usePointer := cs.pointerMoveChannel(); usePointer && ch != nil {
+				target = ch
+			}
 		}
 	}
 	data, err := json.Marshal(event)
@@ -2091,6 +2200,9 @@ func (a *app) closeSession() {
 	cancelledStart := a.cancelPendingStart()
 	cs := a.session
 	if cs == nil {
+		if window := a.sessionWin.Swap(nil); window != nil {
+			window.Close()
+		}
 		if cancelledStart {
 			a.busy = false
 			a.status = "Disconnected"
@@ -2111,7 +2223,7 @@ func (a *app) closeSession() {
 
 const (
 	sessionRequestTimeout     = 20 * time.Second
-	sessionNegotiationTimeout = 30 * time.Second
+	sessionNegotiationTimeout = 20 * time.Second
 	sessionWSPingInterval     = 25 * time.Second
 	sessionWSPingTimeout      = 10 * time.Second
 )
@@ -2258,8 +2370,36 @@ func (cs *controllerSession) handleNegotiationTimeout() {
 	cs.failActiveSession(reason, "Session failed")
 }
 
+func (cs *controllerSession) getUnattendedPIN() string {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.unattendedPIN
+}
+
+func (cs *controllerSession) closeSignalingSync(timeout time.Duration) {
+	if cs == nil || cs.ws == nil {
+		return
+	}
+	cs.wsCloseOnce.Do(func() {
+		end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, cs.localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			_ = cs.ws.Send(ctx, end)
+			cancel()
+		}
+		_ = cs.ws.Close()
+	})
+}
+
 func (cs *controllerSession) eligibleForSilentP2PRetry() bool {
-	if cs == nil || cs.app == nil || cs.app.user.ID == "" || !cs.p2pOnly || cs.guestMode || cs.p2pRetryAttempt != 0 || cs.mediaConnected.Load() {
+	if cs == nil || cs.app == nil || !cs.p2pOnly || cs.guestMode || cs.p2pRetryAttempt != 0 || cs.mediaConnected.Load() {
+		return false
+	}
+	uid := cs.userID
+	if uid == "" {
+		uid = cs.app.user.ID
+	}
+	if uid == "" {
 		return false
 	}
 	cs.mu.Lock()
@@ -2277,20 +2417,25 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 		return false
 	}
 	if !cs.retrying.CompareAndSwap(false, true) {
-		return false
+		return true
 	}
-	retryPIN := cs.unattendedPIN
+	retryTargetID := cs.targetID
+	retryPIN := cs.getUnattendedPIN()
 	retryUnattended := retryPIN != ""
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
+	natprobe.Default().Invalidate()
+	cs.closeSignalingSync(400 * time.Millisecond)
 	cs.app.update(func() {
 		if cs.app.session != cs {
 			return
 		}
-		cs.app.closeSession()
+		cs.app.session = nil
+		cs.close()
 		cs.app.busy = false
 		cs.app.err = ""
-		cs.app.status = tr("P2P direct connection blocked; retrying once automatically…")
-		cs.app.startSessionWithAttempt(1, retryPIN, retryUnattended)
+		retryStatus := tr("P2P direct connection blocked; retrying once automatically…")
+		cs.app.status = retryStatus
+		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended)
 	})
 	return true
 }
@@ -2497,10 +2642,16 @@ func (cs *controllerSession) sendSignal(messageType protocol.Type, payload any) 
 }
 
 func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
-	if cs == nil || cs.offerSent {
+	if cs == nil {
+		return
+	}
+	cs.mu.Lock()
+	if cs.offerSent {
+		cs.mu.Unlock()
 		return
 	}
 	cs.offerSent = true
+	cs.mu.Unlock()
 	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
 	negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), agentCodecs)
 	if len(negotiated) > 0 {
@@ -2566,9 +2717,10 @@ func (cs *controllerSession) close() {
 	}
 	cs.mu.Lock()
 	cs.inputReady = false
-	cs.mu.Unlock()
 	cs.unattendedPIN = ""
+	cs.mu.Unlock()
 	cs.cancelPendingPointerMove()
+	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
 	cs.releaseAll()
@@ -2581,15 +2733,7 @@ func (cs *controllerSession) close() {
 		if cs.micPlayer != nil {
 			_ = cs.micPlayer.Close()
 		}
-		if cs.ws != nil {
-			end, err := protocol.NewEnvelope(protocol.TypeSessionEnd, cs.id, cs.localID, cs.targetID, protocol.SessionEndPayload{Reason: "controller closed"})
-			if err == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				_ = cs.ws.Send(ctx, end)
-				cancel()
-			}
-			_ = cs.ws.Close()
-		}
+		cs.closeSignalingSync(time.Second)
 		if cs.peer != nil {
 			_ = cs.peer.Close()
 		}
