@@ -18,7 +18,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	for _, want := range []string{
 		"libvpx-vp9",
 		"-deadline realtime",
-		"-cpu-used 6",
+		"-cpu-used 7",
 		"-qmin 2",
 		"-qmax 36",
 		"-undershoot-pct 95",
@@ -63,7 +63,7 @@ func TestAV1CaptureArgsUseCFRAndExplicitRate(t *testing.T) {
 		"-r 30",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
 		"-f ivf",
 		"pipe:1",
 	} {

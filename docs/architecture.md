@@ -135,7 +135,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 4.5 Android 控制端
 
 - 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
-- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 VP9/VP8/AV1 RTP；自动模式优先 VP8 以兼容更多硬件解码器，VP9/AV1 可显式选择。`SurfaceViewRenderer` 优先硬件解码、失败时软件解码；VP8 再失败会显示明确视频错误，不再回退 JPEG。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/VP9/VP8 RTP；自动模式按 AV1 → VP9 → VP8 优先级自动选择并回退。`SurfaceViewRenderer` 优先硬件解码、失败时软件解码；VP8 再失败会显示明确视频错误，不再回退 JPEG。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
 - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
 - DataChannel 与桌面对齐：`control`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；屏幕只走 RTP。
 - refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。
@@ -256,11 +256,11 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-屏幕主链路在自动模式下默认使用 VP8 RTP，VP9 作为手动选择的高压缩率选项，AV1 仅作为双方能力都支持时的实验选项。VP9/AV1 失败最多降到 VP8；VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libvpx` / `libvpx-vp9`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 只有平台 FFmpeg 暴露 `libsvtav1`、`libaom-av1`、`av1_mf` 等编码器时才广告和启用，绝不进入自动回退链。
+屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libsvtav1`/`libaom-av1`/`av1_mf`、`libvpx-vp9`、`libvpx`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
 
-控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 VP9、VP8、AV1），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 VP9 运行中失败可以切到已经预协商的 VP8，AV1 只在用户显式选择时激活。P2P 路径目标最高 60 fps，1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
+控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径目标最高 60 fps（最高到 1440p），1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
-键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。VP9/AV1 编码失败时 Agent 先把 `video.status.codec` 切到 VP8；VP8 再失败时发送明确的视频错误并停止编码，不再建立 JPEG 屏幕通道。控制端解码器连续失败 3 次后通过 `video.fallback.codec` 请求 VP8，收到新的 `video.status` 后切换解码器；VP8 解码也失败时停止视频并显示错误。
+键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。AV1 编码失败时 Agent 先把 `video.status.codec` 切到 VP9（无 VP9 时切 VP8），VP9 失败再切 VP8；VP8 再失败时发送明确的视频错误并停止编码，不再建立 JPEG 屏幕通道。控制端解码器连续失败后通过 `video.fallback.codec` 请求下一档编码（AV1 → VP9 → VP8），收到新的 `video.status` 后切换解码器；VP8 解码也失败时停止视频并显示错误。
 
 Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-later shared runtime，包含 libvpx VP8/VP9 编码、VP8/VP9/AV1 解码和 IVF 容器；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。H.264 不再协商、编码或解码。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
 
@@ -270,9 +270,9 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 
 | 通道 | 类型 | 用途 |
 |---|---|---|
-| `video-vp9` | RTP VP9 | 手动选择的高压缩率主链路；libvpx 软件编码，profile 0 |
-| `video-vp8` | RTP VP8 | 自动模式默认主链路和 VP9 的兼容回退 |
-| `video-av1` | RTP AV1 | 双方能力都支持且用户显式选择时的实验链路 |
+| `video-av1` | RTP AV1 | 双方能力都支持时的自动模式默认首选 |
+| `video-vp9` | RTP VP9 | 无 AV1 时的首选或 AV1 失败回退链路；libvpx 软件编码，profile 0 |
+| `video-vp8` | RTP VP8 | 通用兼容兜底主链路（AV1/VP9 不可用或失败时回退） |
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
 | `clipboard` | DataChannel reliable | 文本和图片剪贴板；文件列表先转为 `files` 批次 |
@@ -289,7 +289,7 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `audio-system`、`audio-mic` | RTP Opus | 降低带宽并支持 AEC/NS/AGC |
 | `metrics` | DataChannel unreliable | 延迟、丢包、码率、编码耗时 |
 
-VP9/VP8/AV1 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕主链路。模式切换时先让目标编码器产生关键帧，再切换渲染源，避免黑屏；AV1 不参与自动回退。
+AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕主链路。模式切换时先让目标编码器产生关键帧，再切换渲染源，避免黑屏；自动模式和回退链均按 `AV1 → VP9 → VP8` 顺延。
 
 ### 7.2 编码策略
 
@@ -297,7 +297,7 @@ VP9/VP8/AV1 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 - P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/24 Mbps，不会直接以 4K/36 Mbps 出流。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps，实际值由峰值约束 VBR 控制。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
 - VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 锁定 profile 0。
-- 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 VP9/AV1→VP8 回退；VP8 仍失败则停止视频并上报 `video_failed`，不再生成 JPEG 帧。控制端显示明确错误，不会停留在“等待画面”或静默降级。
+- 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 AV1→VP9→VP8 回退；VP8 仍失败则停止视频并上报 `video_failed`，不再生成 JPEG 帧。控制端显示明确错误，不会停留在“等待画面”或静默降级。
 - 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 3 Mbps；控制端读取 RTCP Receiver Report 的 `FractionLost`，把视频码率缩放在 40%–100% 之间自适应。
 - 控制端把 RTP 包交给 Pion `ivfwriter` 重建 IVF，再让 FFmpeg 以 `-f ivf` 解码为 I420；RTP 接收端使用 30 ms 重排窗口，缺口时丢弃残缺帧并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
@@ -600,8 +600,8 @@ ONIE 实测资源：
 - 免登录远控码与访客令牌只保存在服务端内存，`deskpeer-server` 重启后必须重新输入远控码；服务端集成测试已覆盖配对与路由，跨账号双机真实画面验收尚未执行。
 - 托管 Agent 是客户端子进程；正常退出会立即回收，客户端崩溃时父进程看门狗最多需要 5 秒发现并结束 Agent。
 - MyGo 会话窗口已构建通过，但逐按钮的人工交互回归仍未完成。
-- VP9/VP8 使用 BSD 许可的 libvpx，不依赖 H.264 专利授权；AV1 仅在平台编码器可用时作为实验选项。
-- Windows/macOS VP9/VP8 RTP 依赖外部 FFmpeg 子进程和 libvpx；初始化或运行失败会按 VP9/AV1→VP8 回退，VP8 再失败则停止视频并报错。
+- AV1 在双方编解码能力同时满足时作为默认首选；VP9/VP8 使用 BSD 许可的 libvpx，不依赖 H.264 专利授权。
+- Windows/macOS AV1/VP9/VP8 RTP 依赖外部 FFmpeg 子进程；初始化或运行失败会按 AV1→VP9→VP8 回退，VP8 再失败则停止视频并报错。
 - VP9/VP8 的本机编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 P2P/TURN 的 1080p30/60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
 - Windows 采集当前使用 FFmpeg `gdigrab`；4K 或高运动场景的采集开销可能成为瓶颈，DXGI Desktop Duplication 尚未接入。
 - VP9 4:4:4 文字增强模式仍未默认启用；默认锁定 profile 0（4:2:0），4:4:4 需要单独验证。

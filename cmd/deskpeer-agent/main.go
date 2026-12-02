@@ -1121,7 +1121,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		return failOffer(ls, err)
 	}
 	ls.markRemoteOfferReady(pendingICE)
-	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && strings.Contains(payload.SDP, "m=video") {
+	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
 		if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 			offered, parseErr := session.VideoCodecsFromSDP(payload.SDP)
 			if parseErr != nil {

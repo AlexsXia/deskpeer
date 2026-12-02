@@ -72,12 +72,12 @@ func VideoCodecFallbackOrder(requested VideoCodec) []VideoCodec {
 	switch NormalizeVideoCodec(requested) {
 	case VideoCodecVP8:
 		return []VideoCodec{VideoCodecVP8}
-	case VideoCodecAV1:
-		return []VideoCodec{VideoCodecAV1, VideoCodecVP8}
 	case VideoCodecVP9:
 		return []VideoCodec{VideoCodecVP9, VideoCodecVP8}
+	case VideoCodecAV1:
+		return []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
 	default:
-		return []VideoCodec{VideoCodecVP9, VideoCodecVP8}
+		return []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
 	}
 }
 
@@ -90,14 +90,13 @@ func VideoCodecSupported(codec VideoCodec, available []VideoCodec) bool {
 	return false
 }
 
-// AutoVideoCodec keeps automatic mode on the cheaper, more widely decodable
-// VP8 path. VP9 remains available when the controller explicitly selects it.
+// AutoVideoCodec selects the highest-priority mutually supported codec in
+// AV1 -> VP9 -> VP8 order.
 func AutoVideoCodec(available []VideoCodec) VideoCodec {
-	if VideoCodecSupported(VideoCodecVP8, available) {
-		return VideoCodecVP8
-	}
-	if VideoCodecSupported(VideoCodecVP9, available) {
-		return VideoCodecVP9
+	for _, codec := range []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8} {
+		if VideoCodecSupported(codec, available) {
+			return codec
+		}
 	}
 	return VideoCodecAuto
 }
@@ -109,7 +108,7 @@ func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) 
 			available[codec] = true
 		}
 	}
-	out := make([]VideoCodec, 0, 2)
+	out := make([]VideoCodec, 0, 3)
 	for _, codec := range VideoCodecFallbackOrder(requested) {
 		if available[codec] {
 			out = append(out, codec)
@@ -118,24 +117,29 @@ func NegotiateVideoCodecs(requested VideoCodec, controller, agent []VideoCodec) 
 	return out
 }
 
-// VideoCodecNegotiationOrder advertises every codec both peers can handle.
-// The active codec is still selected separately, so AV1 remains opt-in.
+// VideoCodecNegotiationOrder advertises every codec both peers can handle in
+// AV1 -> VP9 -> VP8 order.
 func VideoCodecNegotiationOrder(controller, agent []VideoCodec) []VideoCodec {
 	out := make([]VideoCodec, 0, 3)
-	for _, codec := range []VideoCodec{VideoCodecVP9, VideoCodecVP8} {
+	for _, codec := range []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8} {
 		if VideoCodecSupported(codec, controller) && VideoCodecSupported(codec, agent) {
 			out = append(out, codec)
 		}
-	}
-	if len(out) > 0 && VideoCodecSupported(VideoCodecAV1, controller) && VideoCodecSupported(VideoCodecAV1, agent) {
-		out = append(out, VideoCodecAV1)
 	}
 	return out
 }
 
 func NextVideoFallback(codec VideoCodec, available []VideoCodec) VideoCodec {
 	switch codec {
-	case VideoCodecVP9, VideoCodecAV1:
+	case VideoCodecAV1:
+		if VideoCodecSupported(VideoCodecVP9, available) {
+			return VideoCodecVP9
+		}
+		if VideoCodecSupported(VideoCodecVP8, available) {
+			return VideoCodecVP8
+		}
+		return VideoCodecAuto
+	case VideoCodecVP9:
 		if VideoCodecSupported(VideoCodecVP8, available) {
 			return VideoCodecVP8
 		}

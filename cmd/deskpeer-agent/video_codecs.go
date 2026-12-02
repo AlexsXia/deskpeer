@@ -30,7 +30,7 @@ func detectVideoCodecSupport() videoCodecSupport {
 		return videoCodecSupportData
 	}
 	support := loadVideoCodecSupport()
-	if len(support.codecs) > 0 || (runtime.GOOS != "windows" && runtime.GOOS != "darwin") {
+	if len(support.codecs) > 0 || (runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 		videoCodecSupportData = support
 		videoCodecSupportLoaded = true
 	}
@@ -38,7 +38,7 @@ func detectVideoCodecSupport() videoCodecSupport {
 }
 
 func loadVideoCodecSupport() videoCodecSupport {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
 	}
 	ffmpeg, err := mediaexec.FindFFmpeg()
@@ -55,6 +55,13 @@ func loadVideoCodecSupport() videoCodecSupport {
 	}
 	text := string(output)
 	support := videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
+	for _, name := range []string{"libsvtav1", "libaom-av1", "av1_mf", "av1_nvenc", "av1_qsv"} {
+		if hasEncoder(text, name) {
+			support.codecs = append(support.codecs, protocol.VideoCodecAV1)
+			support.encoders[protocol.VideoCodecAV1] = name
+			break
+		}
+	}
 	if hasEncoder(text, "libvpx-vp9") {
 		support.codecs = append(support.codecs, protocol.VideoCodecVP9)
 		support.encoders[protocol.VideoCodecVP9] = "libvpx-vp9"
@@ -62,13 +69,6 @@ func loadVideoCodecSupport() videoCodecSupport {
 	if hasEncoder(text, "libvpx") {
 		support.codecs = append(support.codecs, protocol.VideoCodecVP8)
 		support.encoders[protocol.VideoCodecVP8] = "libvpx"
-	}
-	for _, name := range []string{"libsvtav1", "libaom-av1", "av1_mf", "av1_nvenc", "av1_qsv"} {
-		if hasEncoder(text, name) {
-			support.codecs = append(support.codecs, protocol.VideoCodecAV1)
-			support.encoders[protocol.VideoCodecAV1] = name
-			break
-		}
 	}
 	return support
 }

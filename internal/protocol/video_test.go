@@ -61,65 +61,71 @@ func TestNormalizeVideoSettings(t *testing.T) {
 	}
 }
 
-func TestNegotiateVideoCodecsUsesVP9ThenVP8(t *testing.T) {
+func TestNegotiateVideoCodecsUsesAV1ThenVP9ThenVP8(t *testing.T) {
 	controller := []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
 	agent := []VideoCodec{VideoCodecVP9, VideoCodecVP8}
 
 	if got := NegotiateVideoCodecs(VideoCodecAuto, controller, agent); len(got) != 2 || got[0] != VideoCodecVP9 || got[1] != VideoCodecVP8 {
-		t.Fatalf("auto negotiation = %v", got)
+		t.Fatalf("auto negotiation without av1 = %v", got)
 	}
 	if got := NegotiateVideoCodecs(VideoCodecVP8, controller, agent); len(got) != 1 || got[0] != VideoCodecVP8 {
 		t.Fatalf("VP8 negotiation = %v", got)
 	}
-	if got := NegotiateVideoCodecs(VideoCodecAV1, controller, agent); len(got) != 1 || got[0] != VideoCodecVP8 {
+	if got := NegotiateVideoCodecs(VideoCodecAV1, controller, agent); len(got) != 2 || got[0] != VideoCodecVP9 || got[1] != VideoCodecVP8 {
 		t.Fatalf("AV1 without agent support = %v", got)
 	}
 
 	agent = append(agent, VideoCodecAV1)
-	if got := NegotiateVideoCodecs(VideoCodecAV1, controller, agent); len(got) != 2 || got[0] != VideoCodecAV1 || got[1] != VideoCodecVP8 {
+	if got := NegotiateVideoCodecs(VideoCodecAuto, controller, agent); len(got) != 3 || got[0] != VideoCodecAV1 || got[1] != VideoCodecVP9 || got[2] != VideoCodecVP8 {
+		t.Fatalf("auto negotiation = %v", got)
+	}
+	if got := NegotiateVideoCodecs(VideoCodecAV1, controller, agent); len(got) != 3 || got[0] != VideoCodecAV1 || got[1] != VideoCodecVP9 || got[2] != VideoCodecVP8 {
 		t.Fatalf("AV1 negotiation = %v", got)
 	}
 }
 
-func TestVideoFallbackNeverUsesAV1(t *testing.T) {
-	available := []VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}
+func TestVideoFallbackFollowsAV1ToVP9ToVP8(t *testing.T) {
+	available := []VideoCodec{VideoCodecAV1, VideoCodecVP9, VideoCodecVP8}
+	if got := NextVideoFallback(VideoCodecAV1, available); got != VideoCodecVP9 {
+		t.Fatalf("AV1 fallback = %q, want vp9", got)
+	}
+	if got := NextVideoFallback(VideoCodecAV1, []VideoCodec{VideoCodecAV1, VideoCodecVP8}); got != VideoCodecVP8 {
+		t.Fatalf("AV1 fallback without vp9 = %q, want vp8", got)
+	}
 	if got := NextVideoFallback(VideoCodecVP9, available); got != VideoCodecVP8 {
 		t.Fatalf("VP9 fallback = %q, want vp8", got)
-	}
-	if got := NextVideoFallback(VideoCodecAV1, available); got != VideoCodecVP8 {
-		t.Fatalf("AV1 fallback = %q, want vp8", got)
 	}
 	if got := NextVideoFallback(VideoCodecVP8, available); got != VideoCodecAuto {
 		t.Fatalf("VP8 fallback = %q, want no fallback", got)
 	}
 }
 
-func TestAutoVideoCodecPrefersVP8(t *testing.T) {
-	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}); got != VideoCodecVP8 {
-		t.Fatalf("auto codec = %q, want vp8", got)
+func TestAutoVideoCodecPrefersAV1ThenVP9ThenVP8(t *testing.T) {
+	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}); got != VideoCodecAV1 {
+		t.Fatalf("auto codec = %q, want av1", got)
 	}
-	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9}); got != VideoCodecVP9 {
-		t.Fatalf("auto codec without vp8 = %q, want vp9", got)
+	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP9, VideoCodecVP8}); got != VideoCodecVP9 {
+		t.Fatalf("auto codec without av1 = %q, want vp9", got)
+	}
+	if got := AutoVideoCodec([]VideoCodec{VideoCodecVP8}); got != VideoCodecVP8 {
+		t.Fatalf("auto codec with vp8 only = %q, want vp8", got)
 	}
 	if got := AutoVideoCodec(nil); got != VideoCodecAuto {
 		t.Fatalf("auto codec without video = %q, want auto", got)
 	}
 }
 
-func TestVideoCodecNegotiationAdvertisesAV1WithoutAutoFallback(t *testing.T) {
+func TestVideoCodecNegotiationOrderUsesAV1VP9VP8(t *testing.T) {
 	controller := []VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}
 	agent := []VideoCodec{VideoCodecVP9, VideoCodecVP8, VideoCodecAV1}
 	advertised := VideoCodecNegotiationOrder(controller, agent)
-	if len(advertised) != 3 || advertised[0] != VideoCodecVP9 || advertised[1] != VideoCodecVP8 || advertised[2] != VideoCodecAV1 {
+	if len(advertised) != 3 || advertised[0] != VideoCodecAV1 || advertised[1] != VideoCodecVP9 || advertised[2] != VideoCodecVP8 {
 		t.Fatalf("negotiation order = %v", advertised)
 	}
-	if got := NegotiateVideoCodecs(VideoCodecAuto, controller, agent); len(got) != 2 || got[0] != VideoCodecVP9 || got[1] != VideoCodecVP8 {
-		t.Fatalf("auto active order = %v", got)
+	if got := VideoCodecNegotiationOrder(controller, []VideoCodec{VideoCodecVP9, VideoCodecVP8}); len(got) != 2 || got[0] != VideoCodecVP9 || got[1] != VideoCodecVP8 {
+		t.Fatalf("negotiation order without av1 = %v", got)
 	}
-}
-
-func TestVideoCodecNegotiationDoesNotOfferAV1AsTheOnlyCodec(t *testing.T) {
-	if got := VideoCodecNegotiationOrder([]VideoCodec{VideoCodecAV1}, []VideoCodec{VideoCodecAV1}); len(got) != 0 {
-		t.Fatalf("AV1-only negotiation = %v, want no automatic RTP codec", got)
+	if got := VideoCodecNegotiationOrder([]VideoCodec{VideoCodecAV1}, []VideoCodec{VideoCodecAV1}); len(got) != 1 || got[0] != VideoCodecAV1 {
+		t.Fatalf("AV1-only negotiation = %v, want [av1]", got)
 	}
 }

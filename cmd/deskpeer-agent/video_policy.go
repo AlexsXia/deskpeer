@@ -23,7 +23,7 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 		requested = 60
 	}
 	maxFPS := 60
-	if relay || codec == protocol.VideoCodecAV1 || width*height > 1920*1080 {
+	if relay || width*height > 2560*1440 {
 		maxFPS = 30
 	}
 	if requested > maxFPS {
@@ -99,7 +99,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-profile:v", "0",
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "6",
+			"-cpu-used", "7",
 			"-qmin", "2",
 			"-qmax", "36",
 			"-undershoot-pct", "95",
@@ -115,7 +115,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "6",
+			"-cpu-used", "8",
 			"-qmin", "2",
 			"-qmax", "36",
 			"-undershoot-pct", "95",
@@ -130,7 +130,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", "rc=2:pred-struct=1",
+			"-svtav1-params", "rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
 		)
 	case "libaom-av1":
 		args = append(args,

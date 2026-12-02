@@ -30,7 +30,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-i Capture screen 2:none",
 		"libvpx-vp9",
 		"-deadline realtime",
-		"-cpu-used 6",
+		"-cpu-used 7",
 		"-qmin 2",
 		"-qmax 36",
 		"-undershoot-pct 95",
@@ -43,7 +43,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-b:v 12000000",
 		"-threads",
 		"-g 120",
-		"scale=1920:1080:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
+		"scale=1920:1080:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -75,7 +75,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 6") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 8") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }
@@ -93,7 +93,7 @@ func TestAV1CaptureArgsUseCFRAndExplicitRate(t *testing.T) {
 		"-r 30",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
 		"-f ivf",
 		"pipe:1",
 	} {

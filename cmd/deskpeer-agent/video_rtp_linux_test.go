@@ -1,0 +1,65 @@
+//go:build linux
+
+package main
+
+import (
+	"image"
+	"strings"
+	"testing"
+
+	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
+	monitor := capture.Monitor{Bounds: image.Rect(100, 200, 2020, 1280), RefreshRate: 60}
+
+	t.Setenv("DISPLAY", ":1")
+	av1Args := strings.Join(videoCaptureArgs(protocol.VideoCodecAV1, "libsvtav1", monitor, 1920, 1080, 60, false, false, 100), " ")
+	for _, want := range []string{
+		"-f x11grab",
+		"-framerate 60",
+		"-video_size 1920x1080",
+		"-i :1+100,200",
+		"-fps_mode cfr",
+		"-r 60",
+		"-c:v libsvtav1",
+		"-preset 9",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
+		"-f ivf",
+		"pipe:1",
+	} {
+		if !strings.Contains(av1Args, want) {
+			t.Errorf("Linux AV1 args missing %q: %s", want, av1Args)
+		}
+	}
+
+	t.Setenv("DISPLAY", "")
+	vp9Args := strings.Join(videoCaptureArgs(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100), " ")
+	for _, want := range []string{
+		"-f x11grab",
+		"-video_size 1920x1080",
+		"-i :0.0+100,200",
+		"-c:v libvpx-vp9",
+		"-fps_mode vfr",
+		"-f ivf",
+	} {
+		if !strings.Contains(vp9Args, want) {
+			t.Errorf("Linux VP9 args missing %q: %s", want, vp9Args)
+		}
+	}
+
+	vp8Args := strings.Join(videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, true, false, 100), " ")
+	for _, want := range []string{
+		"-f x11grab",
+		"-video_size 1920x1080",
+		"-i :0.0+100,200",
+		"-c:v libvpx",
+		"-fps_mode vfr",
+		"-f ivf",
+	} {
+		if !strings.Contains(vp8Args, want) {
+			t.Errorf("Linux VP8 args missing %q: %s", want, vp8Args)
+		}
+	}
+}

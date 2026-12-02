@@ -281,14 +281,8 @@ func ffmpegReport() (string, string, error) {
 	out, _ := exec.Command(path, "-hide_banner", "-encoders").Output()
 	text := string(out)
 	var encoders []string
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
-		for _, name := range []string{"libvpx-vp9", "libvpx", "libsvtav1", "libaom-av1", "av1_mf"} {
-			if strings.Contains(text, name) {
-				encoders = append(encoders, name)
-			}
-		}
-	} else if runtime.GOOS == "linux" {
-		for _, name := range []string{"libvpx-vp9", "libvpx"} {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		for _, name := range []string{"libsvtav1", "libaom-av1", "av1_mf", "av1_nvenc", "av1_qsv", "libvpx-vp9", "libvpx"} {
 			if strings.Contains(text, name) {
 				encoders = append(encoders, name)
 			}

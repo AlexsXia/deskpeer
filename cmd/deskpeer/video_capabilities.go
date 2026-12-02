@@ -24,7 +24,7 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	if desktopVideoCodecsLoaded {
 		return append([]protocol.VideoCodec(nil), desktopVideoCodecsList...)
 	}
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		desktopVideoCodecsLoaded = true
 		return nil
 	}
@@ -42,20 +42,26 @@ func desktopVideoCodecs() []protocol.VideoCodec {
 	}
 	text := string(output)
 	var list []protocol.VideoCodec
+	if hasAV1Decoder(text) {
+		list = append(list, protocol.VideoCodecAV1)
+	}
 	if strings.Contains(text, " vp9 ") {
 		list = append(list, protocol.VideoCodecVP9)
 	}
 	if strings.Contains(text, " vp8 ") {
 		list = append(list, protocol.VideoCodecVP8)
 	}
-	if hasHardwareAV1Decoder(text) {
-		list = append(list, protocol.VideoCodecAV1)
-	}
 	if len(list) > 0 {
 		desktopVideoCodecsList = list
 		desktopVideoCodecsLoaded = true
 	}
 	return append([]protocol.VideoCodec(nil), list...)
+}
+
+func hasAV1Decoder(decoderList string) bool {
+	return strings.Contains(decoderList, " libdav1d ") ||
+		strings.Contains(decoderList, " libaom-av1 ") ||
+		hasHardwareAV1Decoder(decoderList)
 }
 
 func hasHardwareAV1Decoder(decoderList string) bool {
