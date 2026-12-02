@@ -119,8 +119,12 @@ if ($LASTEXITCODE -ne 0) { throw 'Failed to collect UCRT64 runtime DLL dependenc
 Copy-Item -LiteralPath (Join-Path $buildDir 'COPYING.LGPLv2.1') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $buildDir 'LICENSE.md') -Destination (Join-Path $stage 'FFMPEG-LICENSE.md')
 Copy-Item -LiteralPath (Join-Path $MsysRoot 'ucrt64\share\licenses\libwinpthread\COPYING') -Destination (Join-Path $stage 'libwinpthread-COPYING.txt')
-$libvpxLicense = Join-Path $MsysRoot 'ucrt64\share\licenses\libvpx\COPYING'
-if (-not (Test-Path -LiteralPath $libvpxLicense)) { throw "libvpx license not found: $libvpxLicense" }
+$libvpxLicense = @(
+    (Join-Path $MsysRoot 'ucrt64\share\licenses\libvpx\COPYING'),
+    (Join-Path $MsysRoot 'ucrt64\share\licenses\libvpx\LICENSE'),
+    (Join-Path $repo 'third_party\ffmpeg\LIBVPX-LICENSE.txt')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $libvpxLicense) { throw 'libvpx license not found in MSYS2 UCRT64 or third_party/ffmpeg/LIBVPX-LICENSE.txt' }
 Copy-Item -LiteralPath $libvpxLicense -Destination (Join-Path $stage 'LIBVPX-LICENSE.txt')
 foreach ($lic in @(
     @{ Dir = 'svt-av1'; Files = @('LICENSE.md', 'LICENSE-BSD2.md', 'COPYING', 'LICENSE'); Dest = 'SVT-AV1-LICENSE.md' },
