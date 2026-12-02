@@ -170,13 +170,6 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				scroll.Children(func() {
 					ui.Column(c).WidthPercent(100).Gap(0).Children(func() {
 						if len(remote) == 0 {
-							ui.Column(c).WidthPercent(100).Padding(12).Children(func() {
-								if len(allRemote) == 0 {
-									deviceEmptyCard(c, a, p)
-								} else {
-									filteredEmptyCard(c, a, p)
-								}
-							})
 							return
 						}
 						for _, d := range remote {
@@ -209,18 +202,29 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 				})
 			})
 
-		// CENTER COLUMN: Compact Native GPU Optical Corridor
-		a.opticalCorridor(c, p, corridorWidth)
+		// CENTER COLUMN: Compact Native GPU Optical Corridor (only when a remote device is present/selected)
+		rightLeftPad := float32(0)
+		if hasSelected {
+			a.opticalCorridor(c, p, corridorWidth)
+		} else {
+			rightLeftPad = 10
+		}
 
 		// RIGHT COLUMN: Edge-to-Edge Full-Height Target Stage (Stitch D01)
-		ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Padding(8, 10, 8, 0).Children(func() {
+		ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Padding(8, 10, 8, rightLeftPad).Children(func() {
 			if a.err != "" && a.err != a.sessionAuthErr {
 				errorBanner(c, p, "", a.err)
 				ui.Box(c).Height(8)
 			}
 			if !hasSelected {
 				ui.Column(c).Fill().Center().Children(func() {
-					deviceEmptyCard(c, a, p)
+					ui.Column(c).WidthPercent(100).MaxWidth(420).Children(func() {
+						if len(allRemote) == 0 {
+							deviceEmptyCard(c, a, p)
+						} else {
+							filteredEmptyCard(c, a, p)
+						}
+					})
 				})
 				return
 			}
@@ -230,26 +234,57 @@ func (a *app) workbenchView(c *ui.Context, p palette) {
 	a.confirmDeleteDeviceModal(c, p)
 }
 
+func (a *app) workbenchMobileStage(c *ui.Context, p palette, device client.Device) {
+	ui.Column(c).
+		Fill().
+		Background(p.CardBG).
+		Border(1, p.Border).
+		Radius(10).
+		Clip().
+		Children(func() {
+			ui.Row(c).WidthPercent(100).Height(48).Padding(0, 12).Gap(8).AlignItems(ui.Center).Background(p.CardBG).Shrink(0).Children(func() {
+				dot := p.TextMuted
+				if device.Online {
+					dot = p.Success
+				}
+				ui.Box(c).Width(8).Height(8).Radius(4).Background(dot).Shrink(0)
+				ui.Column(c).Gap(1).MinWidth(0).Shrink(1).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, device.Name).FontSize(13.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle()
+						if strings.TrimSpace(device.GroupName) != "" {
+							rawPillBadge(c, p, strings.TrimSpace(device.GroupName), badgeAccent)
+						}
+					})
+					ui.Text(c, devicePlatformLabel(device.Platform)).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+				})
+				ui.Box(c).Grow(1)
+				if device.Online {
+					pillBadge(c, p, "Online", badgeSuccess)
+				} else {
+					pillBadge(c, p, "Offline", badgeNeutral)
+				}
+				deviceMoreButton(c, a, p, device)
+			})
+			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+			ui.Column(c).WidthPercent(100).Grow(1).Center().Padding(24).Gap(12).Children(func() {
+				iconWell(c, p, smartphoneSVG, 48, device.Online)
+				ui.Text(c, device.Name+" · "+devicePlatformLabel(device.Platform)).FontSize(15).FontWeight(700).TextColor(p.Text)
+				ui.Row(c).Padding(8, 14).Radius(8).Gap(8).AlignItems(ui.Center).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+					ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
+					tText(c, "Phone / tablet remote control is not supported yet").FontSize(12).TextColor(p.TextMuted)
+				})
+			})
+		})
+}
+
 func (a *app) workbenchLocalOriginCard(c *ui.Context, p palette) {
 	state := a.guestShare
 	active := state.Code != "" && !state.Expired(time.Now())
-	fp := "UNVERIFIED"
-	if a.identity != nil {
-		if pub, err := a.identity.PublicBundle(); err == nil && pub != "" {
-			fp = client.FormatPublicKeyFingerprint(pub)
-		}
-	}
 	ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(6).Background(p.CardBG).Children(func() {
-		// Row 1: Origin Host Identity & Ready Badge
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 			ui.Box(c).Width(7).Height(7).Radius(4).Background(localAgentDot(p, active)).Shrink(0)
 			ui.Text(c, trf("Local · %s", localHostName())).FontSize(11.5).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle().Grow(1)
-			pillBadge(c, p, "Ed25519 Ready", badgeSuccess)
-		})
-
-		// Row 2: Fingerprint + Shortcut to D03 Remote Code view (no duplicate dialer)
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Text(c, "Ed25519 "+fp).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
 			secondaryButton(c, p, "Remote code", linkSVG, false, func() {
 				a.selectNav(navQuickConnect)
 			}).Height(24).PaddingX(8)
@@ -289,11 +324,12 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 							dot = p.Success
 						}
 						ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
+						ui.Icon(c, deviceIcon(device.Platform)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 						ui.Text(c, device.Name).FontSize(12).FontWeight(700).TextColor(p.Text).SingleLine().TruncateMiddle().Tooltip(device.Name)
 						if device.Favorite {
 							ui.Text(c, "★").FontSize(10.5).TextColor(p.Accent)
 						}
-						if selected {
+						if selected && isRemoteControllableDevice(device) {
 							ui.Box(c).Padding(1, 5).Radius(4).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
 								tText(c, "Active").FontSize(8.5).FontWeight(700).TextColor(p.Accent)
 							})
@@ -304,14 +340,21 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						}
 						ui.Box(c).Grow(1)
 						if selected {
-							if device.Online {
-								ui.Text(c, tr("P2P Direct")).FontSize(9).FontWeight(650).TextColor(p.Accent)
-							} else {
+							if !device.Online {
 								ui.Text(c, tr("Offline")).FontSize(9).FontWeight(600).TextColor(p.TextMuted)
+							} else if !isRemoteControllableDevice(device) {
+								ui.Text(c, tr("Online")).FontSize(9).FontWeight(650).TextColor(p.Success)
+							} else {
+								ui.Text(c, tr("P2P Direct")).FontSize(9).FontWeight(650).TextColor(p.Accent)
 							}
 							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Accent).Background(p.CardBG)
-						} else if hovered {
-							ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Amethyst).Background(p.CardBG)
+						} else {
+							if !device.Online {
+								tText(c, "Offline").FontSize(9).TextColor(p.TextMuted)
+							}
+							if hovered {
+								ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.Amethyst).Background(p.CardBG)
+							}
 						}
 					})
 
@@ -325,8 +368,6 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 						ui.Text(c, meta).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
 						if strings.TrimSpace(device.GroupName) != "" {
 							ui.Text(c, strings.TrimSpace(device.GroupName)).FontSize(9.5).TextColor(p.TextMuted).SingleLine().MaxWidth(78)
-						} else if !device.Online {
-							tText(c, "Offline").FontSize(9.5).TextColor(p.TextMuted)
 						}
 					})
 				})
@@ -338,6 +379,10 @@ func workbenchDeviceCard(c *ui.Context, p palette, device client.Device, selecte
 }
 
 func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Device) {
+	if !isRemoteControllableDevice(device) {
+		a.workbenchMobileStage(c, p, device)
+		return
+	}
 	codecBadge := strings.ToUpper(strings.TrimSpace(device.PreferredCodec))
 	if codecBadge == "" || codecBadge == "AUTO" {
 		codecBadge = strings.ToUpper(strings.TrimSpace(a.accountPrefs.DefaultCodec))
@@ -383,7 +428,6 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 				})
 
 				ui.Box(c).Width(1).Height(20).Background(p.Border).Margin(0, 2)
-				pillBadge(c, p, "Ed25519 Verified", badgeSuccess)
 				pillBadge(c, p, codecBadge+" 60fps", badgeNeutral)
 				if live && sessionRTTMs > 0 {
 					pillBadge(c, p, fmt.Sprintf("%d ms", sessionRTTMs), badgeAccent)

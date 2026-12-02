@@ -41,25 +41,6 @@ func workspaceNavLabel(guest bool, nav int) string {
 	return workspaceLabel(nav)
 }
 
-func accountHeaderChip(c *ui.Context, p palette, email string) {
-	ui.Row(c).
-		Height(24).
-		Padding(0, 9, 0, 5).
-		Radius(999).
-		Background(p.AccentSoft).
-		Border(1, p.AccentSoftBorder).
-		Gap(5).
-		AlignItems(ui.Center).
-		Shrink(0).
-		Tooltip(email).
-		Children(func() {
-			ui.Column(c).Width(16).Height(16).Radius(8).Background(p.Accent).Center().Children(func() {
-				ui.Text(c, deviceInitial(email)).FontSize(9).FontWeight(700).TextColor(p.AccentText)
-			})
-			ui.Text(c, email).FontSize(10.5).FontWeight(600).TextColor(p.Text).MaxWidth(135).SingleLine().TruncateMiddle()
-		})
-}
-
 func headerIconButton(c *ui.Context, p palette, icon *ui.SVG, label string, onClick func()) {
 	translated := tr(label)
 	btn := ui.ButtonBase(c).
@@ -237,10 +218,6 @@ func (a *app) fleetMatrixView(c *ui.Context, p palette) {
 						a.deviceSortByName = !a.deviceSortByName
 					}
 					ui.Box(c).Grow(1)
-					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Success)
-						tText(c, "P2P Direct ICE · Ed25519").FontSize(10.5).FontWeight(600).TextColor(p.Success)
-					})
 				})
 
 				ui.Scroll(c).Grow(1).WidthPercent(100).Children(func() {
@@ -389,7 +366,9 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 				}
 				pillBadge(c, p, strings.ToUpper(policy), badgeNeutral)
 				ui.Box(c).Grow(1)
-				if device.Online {
+				if !isRemoteControllableDevice(device) {
+					tText(c, "Mobile device").FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
+				} else if device.Online {
 					connectBtn := ui.ButtonBase(c).Label(tr("Connect Desktop")).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
 					if selected {
 						connectBtn.Background(p.Accent).Border(1, p.AccentBorder)
@@ -445,7 +424,9 @@ func fleetListRow(c *ui.Context, a *app, p palette, device client.Device, select
 			ui.Text(c, groupStr).FontSize(10.5).TextColor(p.TextMuted).Width(90).SingleLine().TruncateMiddle()
 			ui.Text(c, "Ed25519 "+device.Fingerprint()).FontSize(10).TextColor(p.Amethyst).Grow(1).SingleLine().TruncateMiddle()
 			deviceOnlineStatus(c, p, device.Online)
-			if device.Online {
+			if !isRemoteControllableDevice(device) {
+				tText(c, "Mobile device").FontSize(10).TextColor(p.TextMuted)
+			} else if device.Online {
 				primaryButton(c, p, "Connect", playSVG, a.busy || a.session != nil, func() {
 					a.selected = device.ID
 					a.startSession()
@@ -474,7 +455,6 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 				ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent)
 				tText(c, "Device Inspector").FontSize(10.5).FontWeight(700).TextColor(p.Accent)
 				ui.Box(c).Grow(1)
-				ui.Text(c, "D02-FLEET").FontSize(9.5).FontWeight(650).TextColor(p.TextMuted)
 			})
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 
@@ -526,13 +506,6 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 							Height:      32,
 						})
 					})
-					tField(c, "MAC Address", func() {
-						textInputField(c, p, &a.fleetInspectorMAC, textInputOptions{
-							Label:       "MAC Address",
-							Placeholder: "AA:BB:CC:DD:EE:FF",
-							Height:      32,
-						})
-					})
 
 					tText(c, "Auth Policy").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
 					ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
@@ -552,22 +525,6 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 						}
 					})
 
-					// Recessed Ed25519 Fingerprint Box (Stitch D02)
-					fpBoxBG := p.StageBG
-					if !p.Dark {
-						fpBoxBG = p.SurfaceSubtle
-					}
-					ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(4).Radius(8).Background(fpBoxBG).Border(1, p.Border).Children(func() {
-						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-							tText(c, "Full Fingerprint").FontSize(10).FontWeight(650).TextColor(p.TextMuted)
-							ui.Box(c).Grow(1)
-							headerIconButton(c, p, copySVG, "Copy Device ID", func() {
-								a.copyDeviceID(device.Fingerprint())
-							})
-						})
-						ui.Text(c, device.Fingerprint()).FontSize(11.5).FontWeight(650).TextColor(p.Amethyst).SingleLine().TruncateMiddle()
-					})
-
 					// Hardware Telemetry Summary Box
 					ui.Column(c).WidthPercent(100).Padding(9, 10).Gap(5).Radius(8).Background(p.CardBG).Border(1, p.Border).Children(func() {
 						codecLabel := strings.ToUpper(strings.TrimSpace(a.fleetInspectorCodec))
@@ -584,10 +541,17 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			ui.Column(c).WidthPercent(100).Padding(10, 14).Gap(8).Children(func() {
-				primaryButton(c, p, "Connect Desktop", playSVG, a.busy || a.session != nil || !device.Online, func() {
-					a.selected = device.ID
-					a.startSession()
-				}).WidthPercent(100).Height(36)
+				if !isRemoteControllableDevice(device) {
+					ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Gap(6).AlignItems(ui.Center).Background(p.CardBG).Border(1, p.Border).Children(func() {
+						ui.Icon(c, smartphoneSVG).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
+						tText(c, "Phone / tablet remote control is not supported yet").FontSize(11).TextColor(p.TextMuted)
+					})
+				} else {
+					primaryButton(c, p, "Connect Desktop", playSVG, a.busy || a.session != nil || !device.Online, func() {
+						a.selected = device.ID
+						a.startSession()
+					}).WidthPercent(100).Height(36)
+				}
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					secondaryButton(c, p, "Copy Device ID", copySVG, false, func() {
 						a.copyDeviceID(device.ID)
@@ -1001,6 +965,8 @@ func selectedRemoteDevice(devices []client.Device, selected string) (client.Devi
 
 func deviceIcon(platform string) *ui.SVG {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "android", "ios":
+		return smartphoneSVG
 	case "darwin", "macos":
 		return laptopSVG
 	default:
@@ -1016,6 +982,10 @@ func devicePlatformLabel(platform string) string {
 		return "macOS"
 	case "linux":
 		return "Linux"
+	case "android":
+		return "Android"
+	case "ios":
+		return "iOS"
 	default:
 		if strings.TrimSpace(platform) == "" {
 			return tr("Desktop")

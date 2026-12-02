@@ -60,23 +60,6 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 			Children(func() {
 				tText(c, "Settings").FontSize(13).FontWeight(700).TextColor(p.Text).Padding(2, 6)
 
-				// FE01 Dark / Light Tray Preview Card
-				ui.Column(c).WidthPercent(100).Padding(10).Radius(10).Background(p.CardBG).Border(1, p.Border).Gap(6).Children(func() {
-					ui.Text(c, "FE01 · TRAY PREVIEW").FontSize(9).FontWeight(700).LetterSpacing(0.8).TextColor(p.TextMuted)
-					ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Column(c).Width(32).Height(32).Radius(8).Background(ui.Hex("#141117")).Border(1, ui.Hex("#322938")).Center().Children(func() {
-							ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(ui.Hex("#FDF9EE"))
-						})
-						ui.Column(c).Width(32).Height(32).Radius(8).Background(ui.Hex("#FDF9EE")).Border(1, ui.Hex("#D5CCB9")).Center().Children(func() {
-							ui.Icon(c, deskpeerLogoSVG).Size(20, 20).TextColor(ui.Hex("#303030"))
-						})
-						ui.Column(c).Grow(1).Children(func() {
-							ui.Text(c, "12T Synced").FontSize(10.5).FontWeight(650).TextColor(p.Accent)
-							ui.Text(c, "v"+currentVersion()).FontSize(9.5).TextColor(p.TextMuted)
-						})
-					})
-				})
-
 				// Account & Node Status Card
 				ui.Column(c).WidthPercent(100).Padding(10).Radius(10).Background(p.CardBG).Border(1, p.Border).Gap(5).Children(func() {
 					tText(c, "Account & Node").FontSize(9.5).FontWeight(700).TextColor(p.TextMuted)

@@ -80,12 +80,8 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 			}
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(meshDot)
 			ui.Text(c, meshLabel).FontSize(10).FontWeight(700).TextColor(meshDot)
-			ui.Box(c).Width(1).Height(11).Background(p.Border)
-			ui.Text(c, tr("Signaling")+": "+signalingDisplayHost(a.apiClient().BaseURL())).FontSize(10).TextColor(p.TextMuted)
 			ui.Box(c).Grow(1)
 			ui.Text(c, tr("X25519 Ephemeral Key Valid")).FontSize(10).FontWeight(600).TextColor(p.Accent)
-			ui.Box(c).Width(1).Height(11).Background(p.Border)
-			ui.Text(c, "D03-STAGE // DUAL-WING INTERCONNECT").FontSize(9.5).FontWeight(650).TextColor(p.TextMuted)
 		})
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 

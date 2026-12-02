@@ -105,6 +105,9 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 		// Center Flush Edge-to-Edge Optical Canvas
 		canvasBox := ui.Box(c).WidthPercent(100).Grow(1).MinHeight(180)
 		canvasBox.Draw(func(painter *ui.Painter, rect ui.Rect) {
+			if !hasSelected || totalVisible <= 0 {
+				return
+			}
 			// Subtle architectural dot matrix
 			dotColor := ui.RGBA(246, 239, 250, 0.04)
 			if !p.Dark {
