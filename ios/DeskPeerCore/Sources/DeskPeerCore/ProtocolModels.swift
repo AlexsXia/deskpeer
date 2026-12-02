@@ -89,6 +89,18 @@ public struct Envelope: Codable, Sendable {
         self.payload = payload
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decodeIfPresent(Int.self, forKey: .v) ?? Wire.version
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        ts = try c.decodeIfPresent(Int64.self, forKey: .ts) ?? 0
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        targetDeviceId = try c.decodeIfPresent(String.self, forKey: .targetDeviceId)
+        payload = try c.decodeIfPresent(JSONValue.self, forKey: .payload)
+    }
+
     public func decodePayload<T: Decodable>(_ asType: T.Type) throws -> T? {
         guard let payload else { return nil }
         let data = try Wire.encoder.encode(payload)
@@ -176,6 +188,14 @@ public struct User: Codable, Equatable, Sendable {
         self.email = email
         self.role = role
         self.createdAt = createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "user"
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
     }
 }
 
@@ -267,6 +287,15 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         let digest = SHA256.hash(data: Data(raw.utf8))
         let hex = digest.prefix(8).map { String(format: "%02X", $0) }.joined()
         return "\(hex.prefix(4))·\(hex.dropFirst(4).prefix(4))·\(hex.dropFirst(8).prefix(4))·\(hex.dropFirst(12).prefix(4))"
+    }
+
+    public var isMobilePlatform: Bool {
+        let normalized = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "android" || normalized == "ios"
+    }
+
+    public var isRemoteControllable: Bool {
+        role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "controller" && !isMobilePlatform
     }
 }
 
@@ -399,6 +428,17 @@ public struct PresencePayload: Codable, Sendable {
         case deviceId = "device_id"
         case online
     }
+
+    public init(deviceId: String, online: Bool) {
+        self.deviceId = deviceId
+        self.online = online
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        online = try c.decodeIfPresent(Bool.self, forKey: .online) ?? false
+    }
 }
 
 public struct QrApproveResponse: Codable, Sendable {
@@ -409,6 +449,13 @@ public struct QrApproveResponse: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case approved, status
         case qrId = "qr_id"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        approved = try c.decodeIfPresent(Bool.self, forKey: .approved) ?? false
+        qrId = try c.decodeIfPresent(String.self, forKey: .qrId) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
     }
 }
 
@@ -430,6 +477,15 @@ public struct AuthResponse: Codable, Sendable {
 
 public struct DeviceListResponse: Codable, Sendable {
     public var devices: [Device]
+
+    public init(devices: [Device] = []) {
+        self.devices = devices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        devices = try c.decodeIfPresent([Device].self, forKey: .devices) ?? []
+    }
 }
 
 public struct IceCredentials: Codable, Sendable {
@@ -441,6 +497,21 @@ public struct IceCredentials: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case urls, username, credential
         case expiresAt = "expires_at"
+    }
+
+    public init(urls: [String], username: String = "", credential: String = "", expiresAt: Int64 = 0) {
+        self.urls = urls
+        self.username = username
+        self.credential = credential
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        credential = try c.decodeIfPresent(String.self, forKey: .credential) ?? ""
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
     }
 }
 
@@ -529,6 +600,18 @@ public struct Permissions: Codable, Equatable, Sendable {
         self.audioSystem = audioSystem
         self.audioMic = audioMic
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        screen = try c.decodeIfPresent(Bool.self, forKey: .screen) ?? false
+        mouse = try c.decodeIfPresent(Bool.self, forKey: .mouse) ?? false
+        keyboard = try c.decodeIfPresent(Bool.self, forKey: .keyboard) ?? false
+        clipboard = try c.decodeIfPresent(Bool.self, forKey: .clipboard) ?? false
+        clipboardFiles = try c.decodeIfPresent(Bool.self, forKey: .clipboardFiles) ?? false
+        files = try c.decodeIfPresent(Bool.self, forKey: .files) ?? false
+        audioSystem = try c.decodeIfPresent(Bool.self, forKey: .audioSystem) ?? false
+        audioMic = try c.decodeIfPresent(Bool.self, forKey: .audioMic) ?? false
+    }
 }
 
 public struct SessionRequestPayload: Codable, Sendable {
@@ -539,12 +622,18 @@ public struct SessionRequestPayload: Codable, Sendable {
     public var videoCodec: String?
     public var transport: String?
     public var requestedPermissions: Permissions?
+    public var controllerName: String?
+    public var controllerOS: String?
+    public var controllerEmail: String?
 
     enum CodingKeys: String, CodingKey {
         case mode, unattended, capabilities, transport
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
         case requestedPermissions = "requested_permissions"
+        case controllerName = "controller_name"
+        case controllerOS = "controller_os"
+        case controllerEmail = "controller_email"
     }
 
     public init(
@@ -554,7 +643,10 @@ public struct SessionRequestPayload: Codable, Sendable {
         videoCodecs: [String]? = nil,
         videoCodec: String? = nil,
         transport: String? = nil,
-        requestedPermissions: Permissions? = nil
+        requestedPermissions: Permissions? = nil,
+        controllerName: String? = nil,
+        controllerOS: String? = nil,
+        controllerEmail: String? = nil
     ) {
         self.mode = mode
         self.unattended = unattended
@@ -563,6 +655,23 @@ public struct SessionRequestPayload: Codable, Sendable {
         self.videoCodec = videoCodec
         self.transport = transport
         self.requestedPermissions = requestedPermissions
+        self.controllerName = controllerName
+        self.controllerOS = controllerOS
+        self.controllerEmail = controllerEmail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        unattended = try c.decodeIfPresent(String.self, forKey: .unattended)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+        videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
+        videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
+        transport = try c.decodeIfPresent(String.self, forKey: .transport)
+        requestedPermissions = try c.decodeIfPresent(Permissions.self, forKey: .requestedPermissions)
+        controllerName = try c.decodeIfPresent(String.self, forKey: .controllerName)
+        controllerOS = try c.decodeIfPresent(String.self, forKey: .controllerOS)
+        controllerEmail = try c.decodeIfPresent(String.self, forKey: .controllerEmail)
     }
 }
 
@@ -576,6 +685,21 @@ public struct SessionAcceptPayload: Codable, Sendable {
         case accepted, reason
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
+    }
+
+    public init(accepted: Bool, reason: String? = nil, videoCodecs: [String]? = nil, videoCodec: String? = nil) {
+        self.accepted = accepted
+        self.reason = reason
+        self.videoCodecs = videoCodecs
+        self.videoCodec = videoCodec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accepted = try c.decodeIfPresent(Bool.self, forKey: .accepted) ?? false
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
+        videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
     }
 }
 
@@ -593,6 +717,13 @@ public struct SignalPayload: Codable, Sendable {
         self.type = type
         self.sdp = sdp
         self.fingerprintSignature = fingerprintSignature
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        sdp = try c.decodeIfPresent(String.self, forKey: .sdp) ?? ""
+        fingerprintSignature = try c.decodeIfPresent(String.self, forKey: .fingerprintSignature)
     }
 }
 
@@ -612,6 +743,13 @@ public struct IcePayload: Codable, Sendable {
         self.sdpMid = sdpMid
         self.sdpMLineIndex = sdpMLineIndex
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        candidate = try c.decodeIfPresent(String.self, forKey: .candidate) ?? ""
+        sdpMid = try c.decodeIfPresent(String.self, forKey: .sdpMid)
+        sdpMLineIndex = try c.decodeIfPresent(Int32.self, forKey: .sdpMLineIndex) ?? 0
+    }
 }
 
 public struct SessionEndPayload: Codable, Sendable {
@@ -625,6 +763,21 @@ public struct SessionEndPayload: Codable, Sendable {
 public struct ErrorPayload: Codable, Sendable {
     public var code: String?
     public var message: String
+
+    enum CodingKeys: String, CodingKey {
+        case code, message
+    }
+
+    public init(code: String? = nil, message: String) {
+        self.code = code
+        self.message = message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        code = try c.decodeIfPresent(String.self, forKey: .code)
+        message = try c.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
 }
 
 public struct PublicKeyBundle: Codable, Equatable, Sendable {
@@ -663,6 +816,25 @@ public struct MonitorInfo: Codable, Identifiable, Equatable, Sendable {
         case id, name, width, height, primary
         case refreshRate = "refresh_rate"
     }
+
+    public init(id: Int, name: String, width: Int, height: Int, refreshRate: Int? = nil, primary: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.width = width
+        self.height = height
+        self.refreshRate = refreshRate
+        self.primary = primary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(Int.self, forKey: .id) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        refreshRate = try c.decodeIfPresent(Int.self, forKey: .refreshRate)
+        primary = try c.decodeIfPresent(Bool.self, forKey: .primary)
+    }
 }
 
 public struct VideoSettings: Codable, Sendable {
@@ -671,11 +843,23 @@ public struct VideoSettings: Codable, Sendable {
     public var height: Int
     public var codec: String?
 
+    enum CodingKeys: String, CodingKey {
+        case fps, width, height, codec
+    }
+
     public init(fps: Int, width: Int, height: Int, codec: String? = nil) {
         self.fps = fps
         self.width = width
         self.height = height
         self.codec = codec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 0
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
     }
 }
 
@@ -686,6 +870,7 @@ public struct ControlMessage: Codable, Sendable {
     public var enabled: Bool?
     public var video: VideoSettings?
     public var transport: String?
+    public var relay: Bool?
     public var codec: String?
     public var codecs: [String]?
     public var message: String?
@@ -693,7 +878,7 @@ public struct ControlMessage: Codable, Sendable {
     public var permissions: Permissions?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, video, transport, codec, codecs, message, code, permissions
+        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, permissions
         case monitorId = "monitor_id"
     }
 
@@ -704,6 +889,7 @@ public struct ControlMessage: Codable, Sendable {
         enabled: Bool? = nil,
         video: VideoSettings? = nil,
         transport: String? = nil,
+        relay: Bool? = nil,
         codec: String? = nil,
         codecs: [String]? = nil,
         message: String? = nil,
@@ -716,11 +902,28 @@ public struct ControlMessage: Codable, Sendable {
         self.enabled = enabled
         self.video = video
         self.transport = transport
+        self.relay = relay
         self.codec = codec
         self.codecs = codecs
         self.message = message
         self.code = code
         self.permissions = permissions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        monitors = try c.decodeIfPresent([MonitorInfo].self, forKey: .monitors)
+        monitorId = try c.decodeIfPresent(Int.self, forKey: .monitorId)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+        video = try c.decodeIfPresent(VideoSettings.self, forKey: .video)
+        transport = try c.decodeIfPresent(String.self, forKey: .transport)
+        relay = try c.decodeIfPresent(Bool.self, forKey: .relay)
+        codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        codecs = try c.decodeIfPresent([String].self, forKey: .codecs)
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        code = try c.decodeIfPresent(String.self, forKey: .code)
+        permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
     }
 }
 

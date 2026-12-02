@@ -411,11 +411,30 @@ func sendInput(ptr unsafe.Pointer, size uintptr) error {
 }
 
 func virtualKey(key string) (uint16, bool) {
+	if key == " " {
+		return win.VK_SPACE, true
+	}
 	key = strings.TrimSpace(key)
 	if len([]rune(key)) == 1 {
 		r := unicode.ToUpper([]rune(key)[0])
 		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 			return uint16(r), true
+		}
+		punctuation := map[rune]uint16{
+			'-': 0xBD, // VK_OEM_MINUS
+			'=': 0xBB, // VK_OEM_PLUS
+			'[': 0xDB, // VK_OEM_4
+			']': 0xDD, // VK_OEM_6
+			'\\': 0xDC, // VK_OEM_5
+			';': 0xBA, // VK_OEM_1
+			'\'': 0xDE, // VK_OEM_7
+			'`': 0xC0, // VK_OEM_3
+			',': 0xBC, // VK_OEM_COMMA
+			'.': 0xBE, // VK_OEM_PERIOD
+			'/': 0xBF, // VK_OEM_2
+		}
+		if vk, ok := punctuation[r]; ok {
+			return vk, true
 		}
 	}
 	keys := map[string]uint16{

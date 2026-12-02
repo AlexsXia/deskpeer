@@ -82,6 +82,46 @@ struct DeskPeerCoreVerify {
         let decoded = try env.decodePayload(SessionRequestPayload.self)
         expect(decoded?.mode == Wire.modeTrusted && decoded?.videoCodecs == ["vp9", "vp8"], "envelope payload round-trip")
 
+        // 3b. Defensive Go-omitempty decoding checks
+        let iceData = Data(#"{"candidate":"candidate:1 1 udp 2122 203.0.113.10 50000 typ srflx","sdp_mid":"0"}"#.utf8)
+        let decodedIce = try Wire.decoder.decode(IcePayload.self, from: iceData)
+        expect(decodedIce.sdpMLineIndex == 0 && decodedIce.sdpMid == "0", "IcePayload defaults omitted sdp_mline_index to 0")
+
+        let permsData = Data(#"{"accepted":true,"permissions":{"screen":true,"mouse":true}}"#.utf8)
+        let acceptEnvData = Data(#"{"type":"session.accept","payload":{"accepted":true,"video_codecs":["av1","vp9"]}}"#.utf8)
+        let decodedAcceptEnv = try Wire.decoder.decode(Envelope.self, from: acceptEnvData)
+        let decodedAccept = try decodedAcceptEnv.decodePayload(SessionAcceptPayload.self)
+        expect(decodedAccept?.accepted == true && decodedAccept?.videoCodecs == ["av1", "vp9"], "SessionAcceptPayload decodes without optional fields")
+        _ = permsData
+
+        let partialPerms = try Wire.decoder.decode(Permissions.self, from: Data(#"{"screen":true,"mouse":true}"#.utf8))
+        expect(partialPerms.screen && partialPerms.mouse && !partialPerms.keyboard && !partialPerms.clipboard && !partialPerms.files && !partialPerms.audioSystem, "Permissions defaults omitted Go omitempty bools to false")
+
+        let stunOnlyIce = try Wire.decoder.decode(IceCredentials.self, from: Data(#"{"urls":["stun:stun.example:3478"]}"#.utf8))
+        expect(stunOnlyIce.urls == ["stun:stun.example:3478"] && stunOnlyIce.username.isEmpty && stunOnlyIce.credential.isEmpty && stunOnlyIce.expiresAt == 0, "IceCredentials handles omitted credentials")
+
+        let ctrlMsg = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"monitors","monitors":[{"name":"Display 1","width":1920,"height":1080,"primary":true}]}"#.utf8))
+        expect(ctrlMsg.monitors?.count == 1 && ctrlMsg.monitors?.first?.id == 0 && ctrlMsg.monitors?.first?.name == "Display 1", "MonitorInfo defaults omitted id 0")
+
+        let relayStatusMsg = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"video.status","relay":true,"codec":"vp9"}"#.utf8))
+        expect(relayStatusMsg.relay == true && relayStatusMsg.codec == "vp9", "ControlMessage decodes relay field")
+
+        let reqWithMeta = SessionRequestPayload(
+            mode: Wire.modeTrusted,
+            capabilities: ["screen", "input"],
+            controllerName: "iPhone 16",
+            controllerOS: "iOS",
+            controllerEmail: "user@example.com"
+        )
+        let reqData = try Wire.encoder.encode(reqWithMeta)
+        let decodedReqMeta = try Wire.decoder.decode(SessionRequestPayload.self, from: reqData)
+        expect(decodedReqMeta.controllerName == "iPhone 16" && decodedReqMeta.controllerOS == "iOS" && decodedReqMeta.controllerEmail == "user@example.com", "SessionRequestPayload round-trips controller metadata")
+
+        let iosCtrlDevice = Device(id: "ios-1", name: "iPhone", platform: "ios", role: "controller", online: true)
+        let winTargetDevice = Device(id: "win-1", name: "Workstation", platform: "windows", role: "target", online: true)
+        expect(iosCtrlDevice.isMobilePlatform && !iosCtrlDevice.isRemoteControllable, "iOS controller is mobile & not controllable")
+        expect(!winTargetDevice.isMobilePlatform && winTargetDevice.isRemoteControllable, "Windows target is controllable")
+
         // 4. Remote code formatting, Touch math, Codec negotiation & ICE filtering
         expect(RemoteCodeFormatter.normalize("482-910-374abc") == "482910374", "normalize guest code")
         expect(RemoteCodeFormatter.format("482910374") == "482-910-374", "format guest code")
@@ -125,6 +165,7 @@ struct DeskPeerCoreVerify {
         expect(TextInputHelper.splitCommitEvents("a\r\nb\nc") == [.text("a"), .enter, .text("b"), .enter, .text("c")], "multiline CRLF+LF text splits chunks")
         expect(TextInputHelper.splitCommitEvents("\r\n") == [.enter], "lone CRLF emits enter")
         expect(InputMappings.modifiers(forPlatform: "darwin").first?.label == "Cmd" && InputMappings.modifiers(forPlatform: "darwin").first?.wire == "win", "macOS displays Cmd with win wire")
+        expect(InputMappings.modifiers(forPlatform: "macos").first?.label == "Cmd" && InputMappings.shortcuts(forPlatform: "macos").contains(where: { $0.label == "Cmd+C" }), "macos alias also resolves Cmd shortcuts")
         expect(InputMappings.shortcuts(forPlatform: "darwin").contains(where: { $0.label == "Cmd+C" && $0.modifiers == ["win"] && $0.key == "c" }), "macOS shortcut Cmd+C")
         expect(InputMappings.modifiers(forPlatform: "windows").first?.label == "Ctrl", "Windows displays Ctrl first")
         expect(InputMappings.shortcuts(forPlatform: "linux").contains(where: { $0.label == "Ctrl+C" && $0.modifiers == ["ctrl"] && $0.key == "c" }), "Linux shortcut Ctrl+C")

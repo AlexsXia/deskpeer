@@ -61,6 +61,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let identity: GeneratedIdentity
     private let target: Device
     private let controllerName: String
+    private let controllerEmail: String?
     private let pin: String?
     private let guest: Bool
     private let forceTurn: Bool
@@ -106,6 +107,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private var stateContinuation: AsyncStream<SessionUiState>.Continuation?
     private var runTask: Task<Void, Never>?
+    private var statsTask: Task<Void, Never>?
     private var latestPhase: SessionPhase = .connecting
     private var inputSeq: Int64 = 0
     private var lastPointerSentAt: TimeInterval = 0
@@ -119,6 +121,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         identity: GeneratedIdentity,
         target: Device,
         controllerName: String,
+        controllerEmail: String? = nil,
         pin: String?,
         guest: Bool,
         forceTurn: Bool,
@@ -131,6 +134,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.identity = identity
         self.target = target
         self.controllerName = controllerName
+        self.controllerEmail = controllerEmail
         self.pin = pin
         self.guest = guest
         self.forceTurn = forceTurn
@@ -168,6 +172,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     public func notifyVideoFrameRendered(size: CGSize) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            if size.width > 0 && size.height > 0 {
+                let w = Int(size.width)
+                let h = Int(size.height)
+                if self.state.frameWidth != w || self.state.frameHeight != h {
+                    var next = self.state
+                    next.frameWidth = w
+                    next.frameHeight = h
+                    self.state = next
+                }
+            }
             self.onFirstFrameObservedOnMain(codec: self.activeVideoCodec, generation: self.activeVideoGeneration, size: size)
         }
     }
@@ -186,8 +200,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         next.videoFrameSeen = true
         next.phase = .connected
         if size.width > 0 && size.height > 0 {
-            if next.frameWidth == nil { next.frameWidth = Int(size.width) }
-            if next.frameHeight == nil { next.frameHeight = Int(size.height) }
+            next.frameWidth = Int(size.width)
+            next.frameHeight = Int(size.height)
         }
         state = next
     }
@@ -223,6 +237,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guard !wasClosed else { return }
 
         runTask?.cancel()
+        statsTask?.cancel()
+        statsTask = nil
         if let socket {
             Task {
                 let effectiveId: String
@@ -491,7 +507,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     videoCodecs: reqCodecs,
                     videoCodec: preferredCodec == .auto ? nil : preferredCodec.wireValue,
                     transport: forceTurn ? "turn" : "p2p",
-                    requestedPermissions: requestedPermissions
+                    requestedPermissions: requestedPermissions,
+                    controllerName: guest ? "DeskPeer iOS Guest" : controllerName,
+                    controllerOS: "iOS",
+                    controllerEmail: guest ? nil : controllerEmail
                 )
             )
             try await socket.send(reqEnv)
@@ -531,8 +550,30 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
         } catch {
             if !isClosed() {
-                fail(error.localizedDescription)
+                fail(Self.formatSessionError(error))
             }
+        }
+    }
+
+    private static func formatSessionError(_ error: Error) -> String {
+        guard let decodingError = error as? DecodingError else {
+            return error.localizedDescription
+        }
+        func pathString(_ codingPath: [CodingKey]) -> String {
+            let parts = codingPath.map { $0.stringValue }.filter { !$0.isEmpty }
+            return parts.isEmpty ? "root" : parts.joined(separator: ".")
+        }
+        switch decodingError {
+        case .keyNotFound(let key, let ctx):
+            return "信令或控制消息缺少字段 \(key.stringValue)（\(pathString(ctx.codingPath))）"
+        case .valueNotFound(_, let ctx):
+            return "信令或控制消息字段为空（\(pathString(ctx.codingPath))）"
+        case .typeMismatch(let expected, let ctx):
+            return "信令或控制消息类型不匹配 \(expected)（\(pathString(ctx.codingPath))）"
+        case .dataCorrupted(let ctx):
+            return "信令或控制消息格式损坏（\(pathString(ctx.codingPath))）"
+        @unknown default:
+            return error.localizedDescription
         }
     }
 
@@ -662,12 +703,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
 
         case Wire.typeSignalIce:
-            guard let payload = try env.decodePayload(IcePayload.self),
-                  VideoCodecNegotiation.isIceCandidateAllowed(payload.candidate, forceTurn: forceTurn) else {
+            guard let payload = try env.decodePayload(IcePayload.self) else {
+                return
+            }
+            let trimmedCandidate = payload.candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedCandidate.isEmpty,
+                  VideoCodecNegotiation.isIceCandidateAllowed(trimmedCandidate, forceTurn: forceTurn) else {
                 return
             }
             let candidate = RTCIceCandidate(
-                sdp: payload.candidate,
+                sdp: trimmedCandidate,
                 sdpMLineIndex: payload.sdpMLineIndex,
                 sdpMid: payload.sdpMid
             )
@@ -1010,6 +1055,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             ?? VideoCodec.fromWire(msg.video?.codec)?.takeIfNonAuto
 
         var next = state
+        if let relay = msg.relay {
+            next.pathLabel = relay ? "TURN" : "P2P"
+        }
         if !uniqueStatusCodecs.isEmpty {
             next.negotiatedVideoCodecs = uniqueStatusCodecs
         }
@@ -1133,6 +1181,53 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             self.state = next
         }
     }
+
+    private func startStatsPolling() {
+        let alreadyRunning = withStateLock { () -> Bool in
+            if closed || statsTask != nil { return true }
+            return false
+        }
+        guard !alreadyRunning else { return }
+        let task = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                let pc = self.withStateLock { self.closed ? nil : self.peerConnection }
+                guard let pc else { return }
+                pc.statistics { [weak self] report in
+                    guard let self, !self.isClosed() else { return }
+                    var selectedRttMs: Int?
+                    var fallbackRttMs: Int?
+                    for (_, stat) in report.statistics where stat.type == "candidate-pair" {
+                        let nominated = (stat.values["nominated"] as? NSNumber)?.boolValue ?? false
+                        let succeeded = (stat.values["state"] as? String) == "succeeded"
+                        guard nominated || succeeded,
+                              let rttSeconds = (stat.values["currentRoundTripTime"] as? NSNumber)?.doubleValue,
+                              rttSeconds > 0 else {
+                            continue
+                        }
+                        let ms = max(1, Int((rttSeconds * 1000.0).rounded()))
+                        if nominated {
+                            selectedRttMs = ms
+                            break
+                        } else if fallbackRttMs == nil {
+                            fallbackRttMs = ms
+                        }
+                    }
+                    if let rtt = selectedRttMs ?? fallbackRttMs {
+                        self.updateState { $0.rttMs = rtt }
+                    }
+                }
+            }
+        }
+        withStateLock {
+            if closed {
+                task.cancel()
+            } else {
+                statsTask = task
+            }
+        }
+    }
 }
 
 private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
@@ -1188,6 +1283,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             DispatchQueue.main.async {
                 self.maybeArmVideoWatchdogOnMain()
             }
+            startStatsPolling()
         } else if newState == .failed {
             fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
         }
@@ -1207,6 +1303,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             DispatchQueue.main.async {
                 self.maybeArmVideoWatchdogOnMain()
             }
+            startStatsPolling()
         case .failed:
             fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
         case .closed:
@@ -1275,7 +1372,6 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard dataChannel.label == Wire.channelControl,
-              !buffer.isBinary,
               let msg = try? Wire.decoder.decode(ControlMessage.self, from: buffer.data) else {
             return
         }

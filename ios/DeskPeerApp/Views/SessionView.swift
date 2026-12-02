@@ -479,7 +479,17 @@ struct SessionView: View {
             engine.sendInput(InputEvent(type: "key", action: "down", key: mod))
         }
         if text.count == 1, let scalar = text.unicodeScalars.first, scalar.isASCII {
-            let keyName = String(scalar).lowercased()
+            let keyName: String
+            switch scalar {
+            case " ":
+                keyName = "space"
+            case "\n", "\r":
+                keyName = "enter"
+            case "\t":
+                keyName = "tab"
+            default:
+                keyName = String(scalar).lowercased()
+            }
             engine.sendInput(InputEvent(type: "key", action: "down", key: keyName))
             engine.sendInput(InputEvent(type: "key", action: "up", key: keyName))
         } else {

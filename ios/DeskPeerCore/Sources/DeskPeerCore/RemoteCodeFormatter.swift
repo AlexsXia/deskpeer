@@ -40,8 +40,13 @@ public enum InputMappings {
         ("Win", "win"),
     ]
 
+    public static func isMacPlatform(_ platform: String) -> Bool {
+        let normalized = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return normalized == "darwin" || normalized == "macos"
+    }
+
     public static func modifiers(forPlatform platform: String) -> [(label: String, wire: String)] {
-        if platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "darwin" {
+        if isMacPlatform(platform) {
             return [
                 ("Cmd", "win"),
                 ("Ctrl", "ctrl"),
@@ -93,7 +98,7 @@ public enum InputMappings {
     ]
 
     public static func shortcuts(forPlatform platform: String) -> [Shortcut] {
-        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "darwin" ? macShortcuts : shortcuts
+        isMacPlatform(platform) ? macShortcuts : shortcuts
     }
 
     public static let specialKeys: [(label: String, wire: String)] = [

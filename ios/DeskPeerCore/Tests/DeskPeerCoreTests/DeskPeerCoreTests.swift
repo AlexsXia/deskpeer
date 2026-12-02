@@ -75,6 +75,32 @@ final class DeskPeerCoreTests: XCTestCase {
         let decoded = try env.decodePayload(SessionRequestPayload.self)
         XCTAssertEqual(decoded?.mode, Wire.modeTrusted)
         XCTAssertEqual(decoded?.videoCodecs, ["vp9", "vp8"])
+
+        let ice = try Wire.decoder.decode(
+            IcePayload.self,
+            from: Data(#"{"candidate":"candidate:1 1 udp 2122 203.0.113.10 50000 typ srflx"}"#.utf8)
+        )
+        XCTAssertEqual(ice.sdpMLineIndex, 0)
+
+        let perms = try Wire.decoder.decode(Permissions.self, from: Data(#"{"screen":true,"clipboard":true}"#.utf8))
+        XCTAssertTrue(perms.screen)
+        XCTAssertTrue(perms.clipboard)
+        XCTAssertFalse(perms.mouse)
+        XCTAssertFalse(perms.keyboard)
+        XCTAssertFalse(perms.files)
+
+        let iceCreds = try Wire.decoder.decode(IceCredentials.self, from: Data(#"{"urls":["stun:stun.example:3478"]}"#.utf8))
+        XCTAssertEqual(iceCreds.urls, ["stun:stun.example:3478"])
+        XCTAssertEqual(iceCreds.username, "")
+        XCTAssertEqual(iceCreds.expiresAt, 0)
+
+        let ctrl = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"monitors","monitors":[{"name":"Main","width":2560,"height":1440,"primary":true}],"relay":true}"#.utf8)
+        )
+        XCTAssertEqual(ctrl.monitors?.first?.id, 0)
+        XCTAssertEqual(ctrl.monitors?.first?.name, "Main")
+        XCTAssertEqual(ctrl.relay, true)
     }
 
     func testRemoteCodeFormatterAndTouchMath() {
@@ -162,6 +188,7 @@ final class DeskPeerCoreTests: XCTestCase {
 
         XCTAssertEqual(TextInputHelper.splitCommitEvents("a\r\nb\n"), [.text("a"), .enter, .text("b"), .enter])
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "darwin").first?.label, "Cmd")
+        XCTAssertEqual(InputMappings.modifiers(forPlatform: "macos").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "windows").first?.label, "Ctrl")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
