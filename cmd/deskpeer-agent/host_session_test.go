@@ -193,3 +193,146 @@ func TestPrivacyCurtainEnableFailureKeepsStateFalseAndAudits(t *testing.T) {
 		t.Fatal("expected failure audit event")
 	}
 }
+
+func TestEndSessionDisablesPrivacyCurtain(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	policyPath := filepath.Join(dir, "host-policy.json")
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{PrivacyCurtain: true}); err != nil {
+		t.Fatal(err)
+	}
+	curtain := &fakeCurtain{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath:  statePath,
+		hostPolicyPath: policyPath,
+		curtain:        curtain,
+		log:            logger,
+		gate:           unattended.NewGate(),
+		pending:        make(map[string]*pendingApproval),
+	}
+	s := &liveSession{
+		id:           "session-end-curtain",
+		controllerID: "ctrl-mobile",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+	s.startHostPresence()
+
+	if !curtain.Active() {
+		t.Fatal("expected curtain active before endSession")
+	}
+	// endSession clears a.current before calling s.close() -> sessionClosed(s).
+	// Privacy curtain must still be disabled cleanly.
+	a.endSession(s.id)
+	if curtain.Active() || curtain.disableCalls == 0 {
+		t.Fatalf("expected endSession to disable privacy curtain, active=%v disableCalls=%d", curtain.Active(), curtain.disableCalls)
+	}
+}
+
+type blockingCurtain struct {
+	fakeCurtain
+	entering chan struct{}
+	release  chan struct{}
+}
+
+func (b *blockingCurtain) Enable(onLocalEscape func()) error {
+	if b.entering != nil {
+		close(b.entering)
+	}
+	if b.release != nil {
+		<-b.release
+	}
+	return b.fakeCurtain.Enable(onLocalEscape)
+}
+
+func TestApplyPrivacyCurtainDoesNotStickWhenSessionClosedDuringEnable(t *testing.T) {
+	curtain := &blockingCurtain{
+		entering: make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		curtain: curtain,
+		log:     logger,
+		gate:    unattended.NewGate(),
+		pending: make(map[string]*pendingApproval),
+	}
+	s := &liveSession{
+		id:           "session-race",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.applyPrivacyCurtain(s, true, true)
+	}()
+
+	<-curtain.entering
+	a.endSession(s.id)
+	close(curtain.release)
+	<-done
+
+	if curtain.Active() {
+		t.Fatal("expected privacy curtain not to remain active after session closed during Enable")
+	}
+}
+
+func TestShouldAttemptAutoUnlock(t *testing.T) {
+	if shouldAttemptAutoUnlock(hostsession.Policy{AutoUnlock: false}, true, "ctrl-1") {
+		t.Fatal("should not unlock when policy.AutoUnlock is false")
+	}
+	if shouldAttemptAutoUnlock(hostsession.Policy{AutoUnlock: true}, false, "ctrl-1") {
+		t.Fatal("should not unlock when session is not trusted")
+	}
+	if shouldAttemptAutoUnlock(hostsession.Policy{AutoUnlock: true}, true, "guest-abc") {
+		t.Fatal("should not unlock for guest controller")
+	}
+	if shouldAttemptAutoUnlock(hostsession.Policy{AutoUnlock: true}, true, "") {
+		t.Fatal("should not unlock with empty controller ID")
+	}
+	if !shouldAttemptAutoUnlock(hostsession.Policy{AutoUnlock: true}, true, "dev-iphone-1") {
+		t.Fatal("expected auto-unlock allowed for trusted same-account controller when enabled")
+	}
+}
+
+func TestTakeSessionAutoUnlockTrusted(t *testing.T) {
+	a := &agent{
+		pending: map[string]*pendingApproval{
+			"sess-trusted": {
+				controllerID: "dev-phone-1",
+				trusted:      true,
+			},
+			"sess-guest": {
+				controllerID: "guest-123",
+				trusted:      false,
+			},
+		},
+	}
+	a.markSessionAutoUnlockTrusted("sess-unattended", "dev-mac-1")
+	a.markSessionAutoUnlockTrusted("sess-guest-unattended", "guest-999")
+
+	if !a.takeSessionAutoUnlockTrusted("sess-trusted", "dev-phone-1") {
+		t.Fatal("expected pending trusted session to be recognized")
+	}
+	if a.takeSessionAutoUnlockTrusted("sess-trusted", "wrong-ctrl") {
+		t.Fatal("mismatched controller must not inherit trusted flag")
+	}
+	if a.takeSessionAutoUnlockTrusted("sess-guest", "guest-123") {
+		t.Fatal("guest pending session must never be trusted")
+	}
+	if !a.takeSessionAutoUnlockTrusted("sess-unattended", "dev-mac-1") {
+		t.Fatal("expected same-account unattended session to be trusted for auto-unlock")
+	}
+	if a.takeSessionAutoUnlockTrusted("sess-unattended", "dev-mac-1") {
+		t.Fatal("expected autoUnlockTrusted entry to be consumed on take")
+	}
+	if a.takeSessionAutoUnlockTrusted("sess-guest-unattended", "guest-999") {
+		t.Fatal("guest controller must not be marked auto-unlock trusted")
+	}
+}

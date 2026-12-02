@@ -83,15 +83,15 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 
 func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	vp9 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 60), " ")
-	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 7") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 120") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
+	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 7") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 60") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
 		t.Fatalf("VP9 encoder args = %s", vp9)
 	}
 	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 12_000_000, 60), " ")
-	if !strings.Contains(vp8, "-cpu-used 8") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 120") || !strings.Contains(vp8, "-bufsize 12000000") {
+	if !strings.Contains(vp8, "-cpu-used 8") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 60") || !strings.Contains(vp8, "-bufsize 12000000") {
 		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")
-	if !strings.Contains(vp8At30, "-g 60") {
+	if !strings.Contains(vp8At30, "-g 30") {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -14,6 +15,11 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+const (
+	ffmpegProbeTimeout    = 5 * time.Second
+	videoCodecNegativeTTL = 10 * time.Second
+)
+
 type videoCodecSupport struct {
 	codecs     []protocol.VideoCodec
 	encoders   map[protocol.VideoCodec]string
@@ -22,12 +28,14 @@ type videoCodecSupport struct {
 }
 
 var (
-	videoCodecSupportMu     sync.Mutex
-	videoCodecSupportLoaded bool
-	videoCodecSupportData   videoCodecSupport
+	videoCodecSupportMu       sync.Mutex
+	videoCodecSupportLoaded   bool
+	videoCodecSupportData     videoCodecSupport
+	videoCodecSupportNegUntil time.Time
 
 	findFFmpegCandidates  = mediaexec.FindFFmpegCandidates
 	probeFFmpegEncodersFn = probeFFmpegEncoders
+	videoCodecNow         = time.Now
 )
 
 func detectVideoCodecSupport() videoCodecSupport {
@@ -40,10 +48,18 @@ func detectVideoCodecSupportWithLogger(logger *slog.Logger) videoCodecSupport {
 	if videoCodecSupportLoaded {
 		return videoCodecSupportData
 	}
+	now := videoCodecNow()
+	if !videoCodecSupportNegUntil.IsZero() && now.Before(videoCodecSupportNegUntil) {
+		return videoCodecSupportData
+	}
 	support := loadVideoCodecSupport(logger)
 	if len(support.codecs) > 0 || (runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 		videoCodecSupportData = support
 		videoCodecSupportLoaded = true
+		videoCodecSupportNegUntil = time.Time{}
+	} else {
+		videoCodecSupportData = support
+		videoCodecSupportNegUntil = now.Add(videoCodecNegativeTTL)
 	}
 	return support
 }
@@ -112,12 +128,15 @@ func probeFFmpegEncodersWithRetry(ffmpeg string) (string, error) {
 			return out, nil
 		}
 		lastErr = err
+		if errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
 	}
 	return "", lastErr
 }
 
 func probeFFmpegEncoders(ffmpeg string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), ffmpegProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-encoders")
 	mediaexec.ConfigureProcess(cmd)

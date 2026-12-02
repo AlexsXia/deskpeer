@@ -16,6 +16,9 @@ func (a *agent) watchHostCommands(ctx context.Context) {
 	queueDir := hostsession.CommandQueueDir(a.hostCommandPath)
 	dispatch := func(command hostsession.Command) {
 		if command.SessionID == "" {
+			if command.Action == hostsession.ActionSetPrivacyCurtain && command.Enabled != nil && !*command.Enabled {
+				a.disablePrivacyCurtain()
+			}
 			return
 		}
 		switch command.Action {
@@ -104,10 +107,20 @@ func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt = time.Now().UTC()
 		if s.agent != nil && s.agent.hostPolicyPath != "" {
-			if policy, err := hostsession.LoadPolicy(s.agent.hostPolicyPath); err == nil && policy.PrivacyCurtain {
-				s.agent.applyPrivacyCurtain(s, true, true)
-				go s.runHostPresenceLoop()
-				return
+			if policy, err := hostsession.LoadPolicy(s.agent.hostPolicyPath); err == nil {
+				if policy.AutoUnlock {
+					go s.maybeAutoUnlockLockedScreen(policy)
+				}
+				if policy.PrivacyCurtain {
+					select {
+					case <-s.done:
+						return
+					default:
+					}
+					s.agent.applyPrivacyCurtain(s, true, true)
+					go s.runHostPresenceLoop()
+					return
+				}
 			}
 		}
 		s.publishHostPresence()
@@ -159,6 +172,11 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 		return
 	}
 	if enabled {
+		if !a.isLiveSessionActive(s) {
+			a.disablePrivacyCurtain()
+			s.privacyCurtain.Store(false)
+			return
+		}
 		a.curtainMu.Lock()
 		ctrl := a.curtain
 		a.curtainMu.Unlock()
@@ -177,6 +195,11 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.publishHostPresence()
 			return
 		}
+		if !a.isLiveSessionActive(s) {
+			a.disablePrivacyCurtain()
+			s.privacyCurtain.Store(false)
+			return
+		}
 		s.privacyCurtain.Store(true)
 		if auto {
 			s.addHostAudit("curtain", "已自动开启本机防窥隐私黑屏")
@@ -190,6 +213,23 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 	s.privacyCurtain.Store(false)
 	s.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
 	s.publishHostPresence()
+}
+
+func (a *agent) isLiveSessionActive(s *liveSession) bool {
+	if a == nil || s == nil {
+		return false
+	}
+	if s.done != nil {
+		select {
+		case <-s.done:
+			return false
+		default:
+		}
+	}
+	a.mu.Lock()
+	active := a.current == s
+	a.mu.Unlock()
+	return active
 }
 
 func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
@@ -336,14 +376,13 @@ func (s *liveSession) publishHostPresence() {
 }
 
 func (a *agent) sessionClosed(s *liveSession) {
-	closedCurrent := false
 	a.mu.Lock()
 	if a.current == s {
 		a.current = nil
-		closedCurrent = true
 	}
+	hasActive := a.current != nil
 	a.mu.Unlock()
-	if closedCurrent {
+	if !hasActive {
 		a.disablePrivacyCurtain()
 	}
 	if a.hostStatePath == "" {

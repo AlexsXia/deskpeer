@@ -1,0 +1,17 @@
+//go:build !windows
+
+package main
+
+import "syngnat.top/deskpeer/internal/winlock"
+
+func (a *app) isWindowsServiceRunning() bool { return false }
+
+func (a *app) refreshWindowsServiceStatus() winlock.ServiceStatus {
+	return winlock.ServiceNotInstalled
+}
+
+func (a *app) syncWindowsServiceConfig(_ string, _ bool) error { return nil }
+
+func (a *app) enableWindowsService() {}
+
+func (a *app) uninstallWindowsService() {}

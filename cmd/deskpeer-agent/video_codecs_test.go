@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -14,16 +16,19 @@ func resetVideoCodecSupportCacheForTest(t *testing.T) {
 	t.Helper()
 	origFind := findFFmpegCandidates
 	origProbe := probeFFmpegEncodersFn
+	origNow := videoCodecNow
 	reset := func() {
 		videoCodecSupportMu.Lock()
 		videoCodecSupportLoaded = false
 		videoCodecSupportData = videoCodecSupport{}
+		videoCodecSupportNegUntil = time.Time{}
 		videoCodecSupportMu.Unlock()
 	}
 	reset()
 	t.Cleanup(func() {
 		findFFmpegCandidates = origFind
 		probeFFmpegEncodersFn = origProbe
+		videoCodecNow = origNow
 		reset()
 	})
 }
@@ -105,9 +110,61 @@ func TestVideoCodecSupportDoesNotCacheAllFailedProbe(t *testing.T) {
 		t.Fatalf("first probe = %+v", first)
 	}
 
+	now := videoCodecNegativeTTL
+	base := time.Now()
+	videoCodecNow = func() time.Time { return base.Add(now + time.Second) }
+
 	recovered = true
 	second := detectVideoCodecSupport()
 	if !reflect.DeepEqual(second.codecs, []protocol.VideoCodec{protocol.VideoCodecVP8}) {
 		t.Fatalf("second probe after recovery = %+v", second)
+	}
+}
+
+func TestVideoCodecSupportSkipsRetryOnDeadlineExceededAndUsesNegativeTTL(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("desktop-only video codec detection")
+	}
+	resetVideoCodecSupportCacheForTest(t)
+
+	currentTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	videoCodecNow = func() time.Time { return currentTime }
+
+	attempts := 0
+	findFFmpegCandidates = func() []string { return []string{"/hung/ffmpeg"} }
+	probeFFmpegEncodersFn = func(path string) (string, error) {
+		attempts++
+		if attempts == 1 {
+			return "", context.DeadlineExceeded
+		}
+		return " V..... libvpx libvpx VP8\n", nil
+	}
+
+	first := detectVideoCodecSupport()
+	if attempts != 1 {
+		t.Fatalf("attempts on DeadlineExceeded = %d, want 1", attempts)
+	}
+	if len(first.codecs) != 0 {
+		t.Fatalf("expected empty codecs on first timed-out probe, got %+v", first)
+	}
+
+	// Within negative TTL window, detectVideoCodecSupport should return cached failure without probing.
+	currentTime = currentTime.Add(5 * time.Second)
+	cached := detectVideoCodecSupport()
+	if attempts != 1 {
+		t.Fatalf("attempts inside negative TTL = %d, want 1", attempts)
+	}
+	if len(cached.codecs) != 0 {
+		t.Fatalf("expected cached empty codecs inside TTL, got %+v", cached)
+	}
+
+	// Once TTL expires, it should re-probe and recover cleanly.
+	currentTime = currentTime.Add(videoCodecNegativeTTL)
+	recovered := detectVideoCodecSupport()
+	if attempts != 2 {
+		t.Fatalf("attempts after negative TTL = %d, want 2", attempts)
+	}
+	if !reflect.DeepEqual(recovered.codecs, []protocol.VideoCodec{protocol.VideoCodecVP8}) {
+		t.Fatalf("recovered codecs = %+v, want [vp8]", recovered.codecs)
 	}
 }

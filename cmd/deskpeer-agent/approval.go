@@ -23,6 +23,7 @@ type pendingApproval struct {
 	transportHint         string
 	monitorIndex          int
 	permissions           protocol.Permissions
+	trusted               bool
 	approved              bool
 	expiresAt             time.Time
 	offer                 *protocol.Envelope
@@ -104,22 +105,40 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 			a.gate.Revoke(id)
 		}
 	}
+	var replacedCancel context.CancelFunc
 	if a.approvalBusy {
 		pendingSession := a.approvalSession
+		pending := a.pending[pendingSession]
 		pendingController := ""
-		if pending := a.pending[pendingSession]; pending != nil {
+		if pending != nil {
 			pendingController = pending.controllerID
 		}
-		a.approvalMu.Unlock()
-		cancel()
-		a.log.Warn("session request rejected; another approval is pending",
-			"pending_session_id", pendingSession,
-			"pending_controller_device_id", pendingController,
-			"requested_session_id", env.SessionID,
-			"requested_controller_device_id", env.DeviceID,
-		)
-		a.sendReject(env, "Another remote approval is already pending.")
-		return errors.New("remote approval is already pending")
+		if pending == nil || pendingController == env.DeviceID {
+			replacedCancel = a.approvalCancel
+			if pendingSession != "" {
+				delete(a.pending, pendingSession)
+				a.gate.Revoke(pendingSession)
+			}
+			a.approvalBusy = false
+			a.approvalSession = ""
+			a.approvalCancel = nil
+			a.log.Info("replacing stale or same-controller pending approval",
+				"previous_session_id", pendingSession,
+				"controller_device_id", env.DeviceID,
+				"new_session_id", env.SessionID,
+			)
+		} else {
+			a.approvalMu.Unlock()
+			cancel()
+			a.log.Warn("session request rejected; another approval is pending",
+				"pending_session_id", pendingSession,
+				"pending_controller_device_id", pendingController,
+				"requested_session_id", env.SessionID,
+				"requested_controller_device_id", env.DeviceID,
+			)
+			a.sendReject(env, "Another remote approval is already pending.")
+			return errors.New("remote approval is already pending")
+		}
 	}
 	a.approvalBusy = true
 	a.approvalSession = env.SessionID
@@ -135,6 +154,9 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		permissions:           initialPerms,
 	}
 	a.approvalMu.Unlock()
+	if replacedCancel != nil {
+		replacedCancel()
+	}
 
 	a.log.Info("awaiting local approval", "session_id", env.SessionID, "controller_device_id", env.DeviceID)
 	go func() {
@@ -263,6 +285,7 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
 		monitorIndex:          monitorIdx,
 		permissions:           perms,
+		trusted:               !strings.HasPrefix(env.DeviceID, "guest-"),
 		approved:              true,
 		expiresAt:             time.Now().Add(30 * time.Second),
 	}
@@ -295,6 +318,48 @@ func (a *agent) peekPendingMonitor(sessionID, controllerID string) int {
 		return -1
 	}
 	return pending.monitorIndex
+}
+
+func (a *agent) markSessionAutoUnlockTrusted(sessionID, controllerID string) {
+	if a == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(controllerID) == "" || strings.HasPrefix(controllerID, "guest-") {
+		return
+	}
+	a.approvalMu.Lock()
+	if a.autoUnlockTrusted == nil {
+		a.autoUnlockTrusted = make(map[string]string)
+	}
+	a.autoUnlockTrusted[sessionID] = controllerID
+	a.approvalMu.Unlock()
+}
+
+func (a *agent) clearSessionAutoUnlockTrusted(sessionID string) {
+	if a == nil {
+		return
+	}
+	a.approvalMu.Lock()
+	if sessionID == "" {
+		clear(a.autoUnlockTrusted)
+	} else {
+		delete(a.autoUnlockTrusted, sessionID)
+	}
+	a.approvalMu.Unlock()
+}
+
+func (a *agent) takeSessionAutoUnlockTrusted(sessionID, controllerID string) bool {
+	if a == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(controllerID) == "" || strings.HasPrefix(controllerID, "guest-") {
+		return false
+	}
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	trusted := false
+	if pending := a.pending[sessionID]; pending != nil && pending.controllerID == controllerID && pending.trusted {
+		trusted = true
+	}
+	if a.autoUnlockTrusted[sessionID] == controllerID {
+		trusted = true
+	}
+	delete(a.autoUnlockTrusted, sessionID)
+	return trusted
 }
 
 func (a *agent) isTrustedController(controllerID string) bool {
@@ -412,8 +477,10 @@ func (a *agent) cancelApproval(sessionID string) {
 	}
 	if sessionID == "" {
 		clear(a.pending)
+		clear(a.autoUnlockTrusted)
 	} else {
 		delete(a.pending, sessionID)
+		delete(a.autoUnlockTrusted, sessionID)
 	}
 	a.approvalMu.Unlock()
 	if sessionID != "" {

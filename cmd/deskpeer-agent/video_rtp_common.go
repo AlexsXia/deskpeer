@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/videostream"
 )
@@ -80,20 +78,15 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		args := videoCaptureArgs(codec, encoder, monitor, width, height, fps, relay, fileActive, scale)
 		procCtx, cancel := context.WithCancel(ctx)
-		cmd := exec.CommandContext(procCtx, s.ffmpegPath, args...)
-		mediaexec.ConfigureProcess(cmd)
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			cancel()
-			return fmt.Errorf("open ffmpeg stdout: %w", err)
-		}
 		stderr := &limitedLogBuffer{limit: 16 << 10}
-		cmd.Stderr = stderr
-		if err := cmd.Start(); err != nil {
+		proc, err := startCaptureProcess(procCtx, s.ffmpegPath, args, stderr)
+		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
 		}
-		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive)
+		stdout := proc.Stdout()
+		go watchDesktopSwitch(procCtx, proc.Desktop(), s.requestVideoReconfigure)
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool
@@ -155,19 +148,19 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			firstFrameTimer.Stop()
 			cancel()
 			<-readerDone
-			_ = cmd.Wait()
+			_ = proc.Wait()
 			return nil
 		case <-s.videoChanged:
 			firstFrameTimer.Stop()
 			cancel()
 			<-readerDone
-			_ = cmd.Wait()
+			_ = proc.Wait()
 			return errVideoReconfigure
 		case err := <-done:
 			firstFrameTimer.Stop()
 			cancel()
 			<-readerDone
-			waitErr := cmd.Wait()
+			waitErr := proc.Wait()
 			if ctx.Err() != nil {
 				return nil
 			}

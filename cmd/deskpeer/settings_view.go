@@ -16,6 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 // settingsView implements D08 (Global Settings & Account Theme Sync) and routes to D09 when macOS permissions view is selected.
@@ -424,6 +425,67 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 						if autoErr != autostart.ErrUnsupported {
 							compactToggleRow(c, p, "Launch DeskPeer on system startup", autoStatus, &autostartOn, func(enable bool) {
 								a.toggleOSAutostart(enable)
+							})
+						}
+						if runtime.GOOS == "windows" {
+							ui.Column(c).WidthPercent(100).Gap(8).Padding(10, 12).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+								svcLabel := "Not installed"
+								svcTone := badgeNeutral
+								switch a.winServiceStatus {
+								case winlock.ServiceRunning:
+									svcLabel = "Running"
+									svcTone = badgeSuccess
+								case winlock.ServiceStopped:
+									svcLabel = "Stopped"
+									svcTone = badgeAccent
+								}
+								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+									tText(c, "DeskPeer System Service").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+									pillBadge(c, p, tr(svcLabel), svcTone)
+								})
+								tText(c, "Allows remote control on the Windows lock screen and UAC prompts.").FontSize(11).TextColor(p.TextMuted)
+								ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+									if a.winServiceStatus != winlock.ServiceRunning {
+										primaryButton(c, p, "Enable System Service", shieldSVG, a.winServiceBusy, a.enableWindowsService).Grow(1).Height(31)
+									} else {
+										secondaryButton(c, p, "Reinstall Service", refreshSVG, a.winServiceBusy, a.enableWindowsService).Grow(1).Height(31)
+										secondaryButton(c, p, "Uninstall Service", nil, a.winServiceBusy, a.uninstallWindowsService).Height(31).PaddingX(12)
+									}
+								})
+
+								autoUnlockOn := a.hostAutoUnlock
+								compactToggleRow(
+									c,
+									p,
+									"Auto-unlock Windows lock screen",
+									"Automatically unlock this Windows PC when a same-account trusted device connects (requires DeskPeer System Service and a locally saved Windows password or PIN).",
+									&autoUnlockOn,
+									a.setPersistentHostAutoUnlock,
+								)
+								if a.hostAutoUnlock || a.unlockCredConfigured {
+									credPlaceholder := "Enter Windows password or PIN"
+									if a.unlockCredConfigured {
+										credPlaceholder = "Saved locally (enter to replace)"
+									}
+									tField(c, "Windows sign-in password or PIN", func() {
+										passwordInputField(c, p, &a.unlockPassword, passwordInputOptions{
+											Label:       "Windows sign-in password or PIN",
+											Placeholder: credPlaceholder,
+											Show:        &a.showUnlockPassword,
+											Height:      33,
+											HasError:    a.unlockCredErr != "",
+											OnSubmit:    a.saveWindowsUnlockCredential,
+											OnChange: func() {
+												a.unlockCredErr = ""
+											},
+										})
+									}).Error(tr(a.unlockCredErr))
+									tText(c, "Encrypted locally with Windows DPAPI; never uploaded to the server.").FontSize(11).TextColor(p.TextMuted)
+									ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+										primaryButton(c, p, "Save Unlock Credential", shieldSVG, false, a.saveWindowsUnlockCredential).Grow(1).Height(31)
+										secondaryButton(c, p, "Clear", nil, !a.unlockCredConfigured, a.clearWindowsUnlockCredential).Height(31).PaddingX(14)
+									})
+								}
 							})
 						}
 					}).Grow(1).MinWidth(0)

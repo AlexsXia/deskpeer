@@ -28,6 +28,7 @@ import (
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
@@ -159,6 +160,13 @@ type app struct {
 	bitrateSliderDirty     bool
 	hostShieldExpanded     bool
 	hostPrivacyCurtain     bool
+	hostAutoUnlock         bool
+	unlockPassword         string
+	showUnlockPassword     bool
+	unlockCredConfigured   bool
+	unlockCredErr          string
+	winServiceStatus       winlock.ServiceStatus
+	winServiceBusy         bool
 	macInstallPromptOpen   bool
 	macInstallBusy         bool
 	macInstallError        string
@@ -565,6 +573,9 @@ func (a *app) signOut() {
 	a.closeSession()
 	a.stopAccountSync()
 	a.stopManagedAgent()
+	if a.isWindowsServiceRunning() {
+		_ = a.syncWindowsServiceConfig(a.client.BaseURL(), true)
+	}
 	a.clearSession()
 	a.localAgent = localAgentState{}
 	a.devices = nil

@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/pion/rtcp"
 )
 
 func TestNextVideoBitrateScale(t *testing.T) {
@@ -128,5 +130,37 @@ func TestKeyframeRequestDoesNotRestartEncoderBeforeFirstFrame(t *testing.T) {
 	case <-session.videoChanged:
 		t.Fatal("pre-first-frame PLI restarted the encoder")
 	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestReceiverReportFractionLostFiltersByActiveSSRC(t *testing.T) {
+	packets := []rtcp.Packet{
+		&rtcp.ReceiverReport{
+			Reports: []rtcp.ReceptionReport{
+				{SSRC: 1111, FractionLost: 254},
+				{SSRC: 2222, FractionLost: 4},
+			},
+		},
+		&rtcp.PictureLossIndication{MediaSSRC: 1111},
+	}
+
+	lost, hasLoss, hasPLI := receiverReportFractionLost(packets, 2222)
+	if !hasLoss || lost != 4 {
+		t.Fatalf("filtered report = (%d, %v), want (4, true)", lost, hasLoss)
+	}
+	if hasPLI {
+		t.Fatal("expected PLI for inactive SSRC 1111 to be ignored")
+	}
+
+	// Unknown active SSRC falls back to aggregating all reception reports.
+	allLost, allHasLoss, allHasPLI := receiverReportFractionLost(packets, 0)
+	if !allHasLoss || allLost != (254+4)/2 || !allHasPLI {
+		t.Fatalf("unfiltered report = (%d, %v, %v), want (129, true, true)", allLost, allHasLoss, allHasPLI)
+	}
+
+	// Matching none produces hasLoss=false.
+	_, noneHasLoss, _ := receiverReportFractionLost(packets, 3333)
+	if noneHasLoss {
+		t.Fatal("expected hasLoss=false when no report matches expectedSSRC")
 	}
 }

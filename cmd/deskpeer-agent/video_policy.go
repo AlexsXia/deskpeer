@@ -90,7 +90,7 @@ func videoCaptureFPSArgs(encoder string, fps int) []string {
 
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
-	keyframe := min(max(fps*2, 60), 120)
+	keyframe := min(max(fps, 30), 60)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	switch encoder {

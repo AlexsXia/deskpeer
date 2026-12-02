@@ -5,9 +5,48 @@ import (
 
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func (s *liveSession) readVideoRTCP(sender *webrtc.RTPSender) {
+func senderActiveSSRC(sender *webrtc.RTPSender) uint32 {
+	if sender == nil {
+		return 0
+	}
+	for _, enc := range sender.GetParameters().Encodings {
+		if enc.SSRC != 0 {
+			return uint32(enc.SSRC)
+		}
+	}
+	return 0
+}
+
+func receiverReportFractionLost(packets []rtcp.Packet, expectedSSRC uint32) (uint8, bool, bool) {
+	var lossTotal, lossCount int
+	var pli bool
+	for _, packet := range packets {
+		switch report := packet.(type) {
+		case *rtcp.ReceiverReport:
+			for _, reception := range report.Reports {
+				if expectedSSRC != 0 && reception.SSRC != expectedSSRC {
+					continue
+				}
+				lossTotal += int(reception.FractionLost)
+				lossCount++
+			}
+		case *rtcp.PictureLossIndication:
+			if expectedSSRC == 0 || report.MediaSSRC == 0 || report.MediaSSRC == expectedSSRC {
+				pli = true
+			}
+		}
+	}
+	if lossCount == 0 {
+		return 0, false, pli
+	}
+	return uint8(lossTotal / lossCount), true, pli
+}
+
+func (s *liveSession) readVideoRTCP(codec protocol.VideoCodec, sender *webrtc.RTPSender) {
 	if sender == nil {
 		return
 	}
@@ -17,24 +56,19 @@ func (s *liveSession) readVideoRTCP(sender *webrtc.RTPSender) {
 		if err != nil {
 			return
 		}
+		if s.currentVideoCodec() != codec {
+			continue
+		}
 		packets, err := rtcp.Unmarshal(buffer[:n])
 		if err != nil {
 			continue
 		}
-		var lossTotal, lossCount int
-		for _, packet := range packets {
-			switch report := packet.(type) {
-			case *rtcp.ReceiverReport:
-				for _, reception := range report.Reports {
-					lossTotal += int(reception.FractionLost)
-					lossCount++
-				}
-			case *rtcp.PictureLossIndication:
-				s.requestKeyframe()
-			}
+		fractionLost, hasLoss, hasPLI := receiverReportFractionLost(packets, senderActiveSSRC(sender))
+		if hasPLI {
+			s.requestKeyframe()
 		}
-		if lossCount > 0 {
-			s.adjustVideoBitrate(uint8(lossTotal / lossCount))
+		if hasLoss {
+			s.adjustVideoBitrate(fractionLost)
 		}
 	}
 }

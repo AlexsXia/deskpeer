@@ -67,9 +67,10 @@ type agent struct {
 	offerMu         sync.Mutex
 	approvalMu      sync.Mutex
 	approvalBusy    bool
-	approvalSession string
-	approvalCancel  context.CancelFunc
-	pending         map[string]*pendingApproval
+	approvalSession   string
+	approvalCancel    context.CancelFunc
+	pending           map[string]*pendingApproval
+	autoUnlockTrusted map[string]string
 	icePrefetchMu   sync.Mutex
 	icePrefetch     map[string]*icePrefetch
 	transportMu     sync.Mutex
@@ -212,6 +213,8 @@ type liveSession struct {
 	startOnce        sync.Once
 	videoErrorOnce   sync.Once
 	hostPresenceOnce sync.Once
+	autoUnlockOnce   sync.Once
+	trusted          bool
 	done             chan struct{}
 	hostStartedAt    time.Time
 
@@ -714,6 +717,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 		}
 		a.gate.SucceededAttempt()
 		a.gate.Approve(env.SessionID, env.DeviceID)
+		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 		return a.acceptApprovedRequest(env, mode)
 	default:
 		a.sendReject(env, "unsupported session mode")
@@ -723,6 +727,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 func (a *agent) sendReject(env protocol.Envelope, reason string) {
 	a.discardICEPrefetch(env.SessionID)
 	a.clearSessionTransport(env.SessionID)
+	a.clearSessionAutoUnlockTrusted(env.SessionID)
 	if a.signalConn() == nil {
 		return
 	}
@@ -1037,7 +1042,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 	if !forceRelay {
-		localNAT = natprobe.Default().WaitOrCached(iceCtx, creds.URLs, 300*time.Millisecond)
+		localNAT = natprobe.Default().WaitOrCached(context.Background(), creds.URLs, 300*time.Millisecond)
 	}
 	peerNATType, peerNATStep := a.takeSessionPeerNAT(env.SessionID)
 	a.log.Info("session nat hints", "session_id", env.SessionID, "local_nat", localNAT.Type, "local_step", localNAT.PortStep, "peer_nat", peerNATType, "peer_step", peerNATStep)
@@ -1054,6 +1059,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
+	trusted := a.takeSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	pendingICE, permissions := a.takePendingForOffer(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	ls := &liveSession{
@@ -1064,6 +1070,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		controllerOS:          cOS,
 		controllerEmail:       cEmail,
 		controllerFingerprint: cFP,
+		trusted:               trusted,
 		peer:                  peer,
 		permissions:           permissions,
 		ctx:                   lsCtx,
@@ -1090,7 +1097,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		a.log.Info("peer state", "state", state.String())
 		if state == webrtc.PeerConnectionStateConnected {
 			go ls.detectRelayTransport(peer)
-			ls.startHostPresence()
+			go ls.startHostPresence()
 		}
 		if state == webrtc.PeerConnectionStateFailed || state == webrtc.PeerConnectionStateClosed {
 			go ls.close()
@@ -1157,7 +1164,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 				ls.videoTracks[codec] = track
 				ls.videoSenders[codec] = sender
 				ls.videoCodecs = append(ls.videoCodecs, codec)
-				go ls.readVideoRTCP(sender)
+				go ls.readVideoRTCP(codec, sender)
 			}
 			if len(ls.videoCodecs) > 0 {
 				ls.setVideoCodec(protocol.AutoVideoCodec(ls.videoCodecs))
@@ -2125,7 +2132,10 @@ func (s *liveSession) reportInputError(err error) {
 	s.lastInputError.Store(now)
 	code := protocol.ErrorCodeInput
 	message := "Input injection failed: " + err.Error()
-	if errors.Is(err, input.ErrPrivilegeBlocked) {
+	if errors.Is(err, input.ErrSecureDesktopBlocked) {
+		code = protocol.ErrorCodeInputPrivilege
+		message = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC."
+	} else if errors.Is(err, input.ErrPrivilegeBlocked) {
 		code = protocol.ErrorCodeInputPrivilege
 		message = "Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window."
 	} else if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {

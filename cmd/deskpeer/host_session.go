@@ -13,6 +13,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const (
@@ -81,13 +82,21 @@ func (a *app) loadLocalHostPolicy() {
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
 		log.Printf("load host policy: %v", err)
-		return
+	} else {
+		a.hostPrivacyCurtain = policy.PrivacyCurtain
+		a.hostAutoUnlock = policy.AutoUnlock
 	}
-	a.hostPrivacyCurtain = policy.PrivacyCurtain
+	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
+	a.winServiceStatus = a.refreshWindowsServiceStatus()
 }
 
 func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
-	if err := hostsession.SavePolicy(hostsession.PolicyPath(), hostsession.Policy{PrivacyCurtain: enable}); err != nil {
+	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+	if err != nil {
+		policy = hostsession.Policy{}
+	}
+	policy.PrivacyCurtain = enable
+	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
 		a.showToast(readableError(err), badgeDanger)
 		return
 	}
@@ -97,12 +106,58 @@ func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
 			a.showToast(readableError(err), badgeDanger)
 			return
 		}
+	} else if !enable {
+		_ = hostsession.EnqueueSetPrivacyCurtain(hostsession.CommandQueueDir(hostsession.CommandPath()), "", false)
 	}
 	if enable {
 		a.showToast(tr("Host privacy screen enabled"), badgeSuccess)
 	} else {
 		a.showToast(tr("Host privacy screen disabled"), badgeNeutral)
 	}
+}
+
+func (a *app) setPersistentHostAutoUnlock(enable bool) {
+	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+	if err != nil {
+		policy = hostsession.Policy{}
+	}
+	policy.AutoUnlock = enable
+	if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.hostAutoUnlock = enable
+	if enable {
+		a.showToast(tr("Trusted auto-unlock enabled"), badgeSuccess)
+	} else {
+		a.showToast(tr("Trusted auto-unlock disabled"), badgeNeutral)
+	}
+}
+
+func (a *app) saveWindowsUnlockCredential() {
+	if err := winlock.ValidateCredential(a.unlockPassword); err != nil {
+		a.unlockCredErr = err.Error()
+		return
+	}
+	if err := winlock.SaveCredential(winlock.CredentialPath(), a.unlockPassword); err != nil {
+		a.unlockCredErr = readableError(err)
+		return
+	}
+	a.unlockPassword = ""
+	a.unlockCredErr = ""
+	a.unlockCredConfigured = true
+	a.showToast(tr("Windows unlock credential saved locally"), badgeSuccess)
+}
+
+func (a *app) clearWindowsUnlockCredential() {
+	if err := winlock.DeleteCredential(winlock.CredentialPath()); err != nil {
+		a.showToast(readableError(err), badgeDanger)
+		return
+	}
+	a.unlockCredConfigured = false
+	a.unlockPassword = ""
+	a.unlockCredErr = ""
+	a.showToast(tr("Windows unlock credential cleared"), badgeNeutral)
 }
 
 func (a *app) hostSessionBanner(c *ui.Context, p palette) {
