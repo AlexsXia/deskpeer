@@ -81,6 +81,13 @@ func encoderThreads() int {
 	return threads
 }
 
+func videoCaptureFPSArgs(encoder string, fps int) []string {
+	if encoder == "libsvtav1" {
+		return []string{"-fps_mode", "cfr", "-r", strconv.Itoa(max(fps, 1))}
+	}
+	return []string{"-fps_mode", "vfr"}
+}
+
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
 	maxRate := bitrate * 6 / 5
 	keyframe := min(max(fps*2, 60), 120)
@@ -122,8 +129,8 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 	case "libsvtav1":
 		args = append(args,
 			"-pix_fmt", "yuv420p",
-			"-preset", "12",
-			"-svtav1-params", "rc=1",
+			"-preset", "9",
+			"-svtav1-params", "rc=2:pred-struct=1",
 		)
 	case "libaom-av1":
 		args = append(args,

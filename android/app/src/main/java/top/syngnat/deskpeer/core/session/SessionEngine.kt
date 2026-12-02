@@ -124,6 +124,7 @@ data class SessionChromeState(
     val permissions: Permissions,
     val monitors: List<MonitorInfo>,
     val selectedMonitor: Int?,
+    val videoCodec: VideoCodec,
     val negotiatedVideoCodecs: List<VideoCodec>,
     val frameWidth: Int?,
     val frameHeight: Int?,
@@ -141,6 +142,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     permissions = permissions,
     monitors = monitors,
     selectedMonitor = selectedMonitor,
+    videoCodec = videoCodec,
     negotiatedVideoCodecs = negotiatedVideoCodecs,
     frameWidth = frameWidth,
     frameHeight = frameHeight,
@@ -201,6 +203,14 @@ class SessionEngine(
     @Volatile
     private var activeVideoCodec = VideoCodec.AUTO
     private var autoCodecRequested = true
+    @Volatile
+    private var pendingCodecSwitch: VideoCodec? = null
+    @Volatile
+    private var pendingCodecSwitchPrevious: VideoCodec? = null
+    @Volatile
+    private var pendingCodecSwitchAtMs: Long = 0L
+    @Volatile
+    private var stickyWarning: Boolean = false
     private var activeVideoGeneration = 0L
     private var videoWatchdog: Runnable? = null
     private var videoWatchdogCodec = VideoCodec.AUTO
@@ -321,6 +331,7 @@ class SessionEngine(
     }
 
     fun clearWarning() {
+        stickyWarning = false
         stateFlow.update { it.copy(warning = null) }
     }
 
@@ -442,11 +453,19 @@ class SessionEngine(
             resolution = resolution ?: current.resolution,
             codec = codec ?: current.codec,
         )
-        stateFlow.update { it.copy(quality = next) }
+        if (codec != null) {
+            stickyWarning = false
+            stateFlow.update { it.copy(quality = next, warning = null) }
+        } else {
+            stateFlow.update { it.copy(quality = next) }
+        }
         when (codec) {
             VideoCodec.AUTO -> {
                 val target = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
                 if (target != null) {
+                    pendingCodecSwitch = target
+                    pendingCodecSwitchPrevious = activeVideoCodec
+                    pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
                     mainHandler.post { activateVideoCodec(target, forceNewGeneration = true) }
                     sendVideoSettings(codecOverride = VideoCodec.AUTO)
                 } else {
@@ -455,6 +474,9 @@ class SessionEngine(
             }
             null -> sendVideoSettings()
             else -> {
+                pendingCodecSwitch = codec
+                pendingCodecSwitchPrevious = activeVideoCodec
+                pendingCodecSwitchAtMs = SystemClock.uptimeMillis()
                 mainHandler.post { activateVideoCodec(codec, forceNewGeneration = true) }
                 sendVideoSettings(codecOverride = codec)
             }
@@ -497,6 +519,23 @@ class SessionEngine(
 
     fun wheel(delta: Int, deltaX: Int = 0) {
         if (!canMouse() || (delta == 0 && deltaX == 0)) return
+        sendInput(
+            InputEvent(
+                type = "mouse",
+                action = "wheel",
+                x = lastPointerX,
+                y = lastPointerY,
+                delta = delta.takeIf { it != 0 },
+                deltaX = deltaX.takeIf { it != 0 },
+            ),
+        )
+    }
+
+    fun wheelAt(x: Double, y: Double, delta: Int, deltaX: Int = 0) {
+        if (!canMouse() || (delta == 0 && deltaX == 0)) return
+        lastPointerX = x.coerceIn(0.0, 1.0)
+        lastPointerY = y.coerceIn(0.0, 1.0)
+        cancelPendingPointerMove()
         sendInput(
             InputEvent(
                 type = "mouse",
@@ -1497,10 +1536,45 @@ class SessionEngine(
                     failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
                 }
             } else {
+                val pending = pendingCodecSwitch
+                if (pending != null) {
+                    if (reported == pending) {
+                        pendingCodecSwitch = null
+                        pendingCodecSwitchPrevious = null
+                    } else if (
+                        reported == pendingCodecSwitchPrevious &&
+                        (SystemClock.uptimeMillis() - pendingCodecSwitchAtMs) in 0L..1_500L
+                    ) {
+                        return
+                    } else {
+                        pendingCodecSwitch = null
+                        pendingCodecSwitchPrevious = null
+                    }
+                }
+                val previous = activeVideoCodec
+                val changed = reported != previous
                 activateVideoCodec(
                     reported,
-                    forceNewGeneration = reported != activeVideoCodec || (reported.isRtp && activeVideoTrack == null),
+                    forceNewGeneration = changed || (reported.isRtp && activeVideoTrack == null),
                 )
+                if (changed) {
+                    stateFlow.update {
+                        val fallbackNotice = if (previous.isRtp) {
+                            stickyWarning = true
+                            appContext.getString(
+                                R.string.session_codec_fallback_notice,
+                                previous.hudLabel,
+                                reported.hudLabel,
+                            )
+                        } else {
+                            it.warning
+                        }
+                        it.copy(
+                            quality = it.quality.copy(codec = reported),
+                            warning = fallbackNotice,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1708,9 +1782,10 @@ class SessionEngine(
             if (it.statusDetail.isBlank() && it.warning == null) {
                 it.copy(videoFrameSeen = true)
             } else {
+                val nextWarning = if (stickyWarning) it.warning else null
                 it.copy(
                     statusDetail = appContext.getString(R.string.session_status_connected),
-                    warning = null,
+                    warning = nextWarning,
                     videoFrameSeen = true,
                 )
             }

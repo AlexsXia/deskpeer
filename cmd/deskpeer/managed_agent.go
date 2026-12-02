@@ -141,6 +141,10 @@ func managedAgentExecutable() (string, error) {
 }
 
 func (a *app) newManagedAgentCommand(executable, baseURL string, shareOnly bool) (*exec.Cmd, error) {
+	return a.newManagedAgentCommandWithReplaceMode(executable, baseURL, shareOnly, "stale")
+}
+
+func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, shareOnly bool, replaceLockMode string) (*exec.Cmd, error) {
 	launchExecutable := executable
 	if appIsDev() {
 		if runtime.GOOS != "darwin" {
@@ -192,6 +196,9 @@ func (a *app) newManagedAgentCommand(executable, baseURL string, shareOnly bool)
 	if ffmpeg, ffmpegErr := mediaexec.FindFFmpeg(); ffmpegErr == nil {
 		env = append(env, "DESKPEER_FFMPEG_PATH="+ffmpeg)
 	}
+	if strings.TrimSpace(replaceLockMode) != "" {
+		env = append(env, "DESKPEER_REPLACE_LOCK_MODE="+strings.TrimSpace(replaceLockMode))
+	}
 	if shareOnly {
 		env = append(env, "DESKPEER_SHARE_ONLY=1")
 	}
@@ -203,6 +210,10 @@ func (a *app) newManagedAgentCommand(executable, baseURL string, shareOnly bool)
 }
 
 func (a *app) startManagedAgent() {
+	a.startManagedAgentWithReplaceMode("stale")
+}
+
+func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	if a.guestMode || a.quitting.Load() {
 		return
 	}
@@ -219,10 +230,10 @@ func (a *app) startManagedAgent() {
 	gen := a.managed.gen
 	a.managed.mu.Unlock()
 
-	go a.runManagedAgentStart(gen, baseURL, shareOnly)
+	go a.runManagedAgentStart(gen, baseURL, shareOnly, replaceLockMode)
 }
 
-func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool) {
+func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, replaceLockMode string) {
 	a.managed.opMu.Lock()
 	defer a.managed.opMu.Unlock()
 
@@ -271,7 +282,7 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool) {
 			return
 		}
 	}
-	cmd, err := a.newManagedAgentCommand(executable, baseURL, shareOnly)
+	cmd, err := a.newManagedAgentCommandWithReplaceMode(executable, baseURL, shareOnly, replaceLockMode)
 	if err != nil {
 		fail(err)
 		return
@@ -400,14 +411,17 @@ func (a *app) stopManagedAgentAndWait() {
 }
 
 func (a *app) restartManagedAgent() {
+	if a.guestMode || a.quitting.Load() {
+		return
+	}
 	a.managed.mu.Lock()
 	wanted := a.managed.wanted
 	a.managed.mu.Unlock()
-	if !wanted {
+	if !wanted && a.user.ID == "" {
 		return
 	}
 	a.stopManagedAgent()
-	a.startManagedAgent()
+	a.startManagedAgentWithReplaceMode("force")
 }
 
 func (a *app) watchManagedAgentIdentity() {

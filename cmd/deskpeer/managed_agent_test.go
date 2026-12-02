@@ -32,6 +32,16 @@ func TestManagedAgentCommandMarksAnonymousShareMode(t *testing.T) {
 	if !envContains(share.Env, "DESKPEER_SHARE_ONLY=1") {
 		t.Fatal("share-only managed agent command did not enable share-only mode")
 	}
+	if !envContains(normal.Env, "DESKPEER_REPLACE_LOCK_MODE=stale") {
+		t.Fatal("default managed agent command missing DESKPEER_REPLACE_LOCK_MODE=stale")
+	}
+	forced, err := a.newManagedAgentCommandWithReplaceMode("deskpeer-agent.exe", "https://deskpeer.test", false, "force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !envContains(forced.Env, "DESKPEER_REPLACE_LOCK_MODE=force") {
+		t.Fatal("forced managed agent command missing DESKPEER_REPLACE_LOCK_MODE=force")
+	}
 }
 
 func TestDevelopmentManagedAgentCommandUsesStagedExecutable(t *testing.T) {

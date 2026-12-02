@@ -67,6 +67,11 @@ func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason 
 		return true
 	}
 	s.setVideoCodec(next)
+	if prev := s.videoSettings.Load(); prev != nil {
+		updated := *prev
+		updated.Codec = next
+		s.videoSettings.Store(&updated)
+	}
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
 	s.videoCodecMu.Unlock()

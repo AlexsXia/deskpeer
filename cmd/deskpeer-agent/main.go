@@ -356,7 +356,7 @@ func run() error {
 	}
 	defer closeLog()
 	startParentWatch(logger)
-	releaseLock, err := acquireInstanceLock(identityPath())
+	releaseLock, err := acquireInstanceLockWithLogger(identityPath(), logger)
 	if err != nil {
 		if errors.Is(err, errAgentAlreadyRunning) {
 			logger.Warn("agent already running for identity; exiting", "identity_path", identityPath())
@@ -2045,16 +2045,46 @@ func (s *liveSession) sendControlError(code protocol.ErrorCode, message string) 
 	_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlError, Code: code, Message: message})
 }
 
-func (s *liveSession) reportVideoFailure(err error) {
-	code := protocol.ErrorCodeVideo
-	message := "RTP screen video failed: " + err.Error()
-	if runtime.GOOS == "darwin" && permission.Check().ScreenRecording != permission.StatusGranted {
-		code = protocol.ErrorCodeScreenPermission
-		message = "Screen Recording access for DeskPeer is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
+func isNonPermissionVideoError(errText string) bool {
+	lower := strings.ToLower(errText)
+	for _, needle := range []string{
+		"error parsing options",
+		"unrecognized option",
+		"cannot be applied",
+		"unknown encoder",
+		"encoder is unavailable",
+		"ffmpeg is not configured",
+		"no rtp video track",
+		"no monitor is available",
+		"invalid argument",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
 	}
+	return false
+}
+
+func classifyVideoFailure(goos string, screenStatus permission.Status, err error) (protocol.ErrorCode, string) {
+	errText := "unknown video error"
+	if err != nil {
+		errText = err.Error()
+	}
+	if goos == "darwin" && screenStatus != permission.StatusGranted && !isNonPermissionVideoError(errText) {
+		return protocol.ErrorCodeScreenPermission, "Screen Recording access for DeskPeer is unavailable. In System Settings > Privacy & Security > Screen Recording, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
+	}
+	return protocol.ErrorCodeVideo, "RTP screen video failed: " + errText
+}
+
+func (s *liveSession) reportVideoFailure(err error) {
+	screenStatus := permission.StatusUnknown
+	if runtime.GOOS == "darwin" {
+		screenStatus = permission.Check().ScreenRecording
+	}
+	code, message := classifyVideoFailure(runtime.GOOS, screenStatus, err)
 	s.videoErrorOnce.Do(func() {
 		if s.agent != nil {
-			s.agent.log.Warn("RTP screen video failed", "err", err)
+			s.agent.log.Warn("RTP screen video failed", "code", code, "err", err)
 		}
 		s.sendControlError(code, message)
 	})

@@ -92,8 +92,20 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-svtav1-params rc=1") || strings.Contains(av1, "-maxrate") {
-		t.Fatalf("AV1 VBR encoder args = %s", av1)
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1") || strings.Contains(av1, "-maxrate") {
+		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
+	}
+}
+
+func TestVideoCaptureFPSArgsUseCFRForSVTAV1Only(t *testing.T) {
+	if got := strings.Join(videoCaptureFPSArgs("libsvtav1", 30), " "); got != "-fps_mode cfr -r 30" {
+		t.Fatalf("libsvtav1 capture fps args = %q, want %q", got, "-fps_mode cfr -r 30")
+	}
+	if got := strings.Join(videoCaptureFPSArgs("libvpx-vp9", 60), " "); got != "-fps_mode vfr" {
+		t.Fatalf("libvpx-vp9 capture fps args = %q, want %q", got, "-fps_mode vfr")
+	}
+	if got := strings.Join(videoCaptureFPSArgs("libvpx", 30), " "); got != "-fps_mode vfr" {
+		t.Fatalf("libvpx capture fps args = %q, want %q", got, "-fps_mode vfr")
 	}
 }
 

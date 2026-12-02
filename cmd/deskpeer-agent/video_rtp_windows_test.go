@@ -53,3 +53,27 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		t.Fatalf("capture arguments must not pass -thread_queue_size as input option: %s", joined)
 	}
 }
+
+func TestAV1CaptureArgsUseCFRAndExplicitRate(t *testing.T) {
+	monitor := capture.Monitor{Bounds: image.Rect(0, 0, 2048, 1152), RefreshRate: 60}
+	args := videoCaptureArgs(protocol.VideoCodecAV1, "libsvtav1", monitor, 2048, 1152, 30, false, false, 100)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-fps_mode cfr",
+		"-r 30",
+		"-c:v libsvtav1",
+		"-preset 9",
+		"-svtav1-params rc=2:pred-struct=1",
+		"-f ivf",
+		"pipe:1",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("AV1 args missing %q: %s", want, joined)
+		}
+	}
+	for _, unwanted := range []string{"-fps_mode vfr", "fps=", "-thread_queue_size"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("AV1 args must not contain %q: %s", unwanted, joined)
+		}
+	}
+}

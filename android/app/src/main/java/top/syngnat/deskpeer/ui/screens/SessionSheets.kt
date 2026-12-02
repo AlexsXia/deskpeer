@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -229,6 +230,7 @@ fun MonitorSheet(
 fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
+    activeCodec: VideoCodec = quality.codec,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
@@ -273,7 +275,28 @@ fun QualitySheet(
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-                SectionLabel(stringResource(R.string.quality_codec))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionLabel(stringResource(R.string.quality_codec))
+                    if (activeCodec.isRtp) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(p.accentSoft)
+                                .border(1.dp, p.accentBorder, CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.quality_codec_active, activeCodec.hudLabel),
+                                color = p.stageAccent,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -304,6 +327,86 @@ fun QualitySheet(
                 Spacer(Modifier.height(32.dp))
             }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GestureGuideSheet(
+    trackpad: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalDeskPeerPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = p.stageSurface,
+        contentColor = p.stageText,
+        dragHandle = { SheetHandle() },
+    ) {
+        CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp),
+            ) {
+                SheetTitle(Icons.Outlined.TouchApp, stringResource(R.string.gestures_title))
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(
+                        if (trackpad) R.string.gestures_mode_trackpad else R.string.gestures_mode_direct,
+                    ),
+                    color = p.stageAccent,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(Modifier.height(14.dp))
+                GestureGuideRow(
+                    stringResource(R.string.gestures_scroll_title),
+                    stringResource(R.string.gestures_scroll_body),
+                )
+                GestureGuideRow(
+                    stringResource(R.string.gestures_zoom_title),
+                    stringResource(R.string.gestures_zoom_body),
+                )
+                GestureGuideRow(
+                    stringResource(R.string.gestures_pan_title),
+                    stringResource(R.string.gestures_pan_body),
+                )
+                GestureGuideRow(
+                    stringResource(R.string.gestures_click_title),
+                    stringResource(R.string.gestures_click_body),
+                )
+                GestureGuideRow(
+                    stringResource(R.string.gestures_three_finger_title),
+                    stringResource(R.string.gestures_three_finger_body),
+                )
+                GestureGuideRow(
+                    stringResource(R.string.gestures_trackpad_title),
+                    stringResource(R.string.gestures_trackpad_body),
+                )
+                Spacer(Modifier.height(26.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GestureGuideRow(title: String, body: String) {
+    val p = LocalDeskPeerPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.stageRaised)
+            .border(1.dp, p.stageBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+    ) {
+        Text(title, color = p.stageText, style = MaterialTheme.typography.titleSmall)
+        Spacer(Modifier.height(4.dp))
+        Text(body, color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
     }
 }
 

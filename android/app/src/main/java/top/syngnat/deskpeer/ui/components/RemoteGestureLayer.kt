@@ -16,7 +16,9 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.core.session.NormalizedPoint
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionEngine
-import kotlin.math.abs
+import top.syngnat.deskpeer.core.session.ThreeFingerAction
+import top.syngnat.deskpeer.core.session.TouchGestureMath
+import top.syngnat.deskpeer.core.session.TwoFingerIntent
 import kotlin.math.max
 
 @Composable
@@ -31,6 +33,8 @@ fun RemoteGestureLayer(
     panOffset: Offset = Offset.Zero,
     onTransformChange: (Float, Offset) -> Unit = { _, _ -> },
     onCursorChange: (Float, Float) -> Unit = { _, _ -> },
+    onToggleControls: () -> Unit = {},
+    onOpenKeyboard: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -43,6 +47,8 @@ fun RemoteGestureLayer(
     val currentPanOffset by rememberUpdatedState(panOffset)
     val currentOnTransformChange by rememberUpdatedState(onTransformChange)
     val currentOnCursorChange by rememberUpdatedState(onCursorChange)
+    val currentOnToggleControls by rememberUpdatedState(onToggleControls)
+    val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
 
     Box(
         modifier = modifier.pointerInput(engine) {
@@ -51,32 +57,46 @@ fun RemoteGestureLayer(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val start = down.position
-                val wheelStepPx = 12.dp.toPx()
+                val wheelStepPx = 8.dp.toPx()
+                val scrollSlopPx = 12.dp.toPx()
+                val pinchSlopPx = 18.dp.toPx()
+                val threeFingerThresholdPx = 40.dp.toPx()
                 val doubleTapRadiusPx = 48.dp.toPx()
-                val pinchSlopPx = 4.dp.toPx()
-                val doubleTapCandidate = currentTrackpad &&
-                    (down.uptimeMillis - lastTapUptimeMs) in 0L..300L &&
-                    (start - lastTapPos).getDistance() <= doubleTapRadiusPx
+                val edgeMarginPx = 36.dp.toPx()
+                val doubleTapCandidate =
+                    (down.uptimeMillis - lastTapUptimeMs) in 0L..320L &&
+                        (start - lastTapPos).getDistance() <= doubleTapRadiusPx
+
                 var last = start
                 var total = Offset.Zero
                 var maxPointers = 1
                 var moved = false
                 var longPressTriggered = false
                 var directButtonDown = false
-                var trackpadDragPending = doubleTapCandidate
+                var dragPending = doubleTapCandidate
                 var trackpadDragging = false
+
+                // Track live transform inside a gesture so rapid 120Hz events do not wait for recomposition.
+                var liveZoom = currentZoomScale
+                var livePan = currentPanOffset
+
+                var twoFingerOriginCentroid: Offset? = null
+                var twoFingerOriginSpan: Float? = null
                 var previousCentroid: Offset? = null
                 var previousSpan: Float? = null
-                var pinching = false
+                var twoFingerIntent = TwoFingerIntent.UNDECIDED
                 var wheelAccumX = 0f
                 var wheelAccumY = 0f
-                var multiTravel = 0f
+
+                var threeFingerOriginCentroid: Offset? = null
+                var threeFingerActionFired = false
+
                 var lastUptime = down.uptimeMillis
 
                 fun normalize(position: Offset): NormalizedPoint? {
-                    val scale = max(1f, currentZoomScale)
+                    val scale = max(1f, liveZoom)
                     val center = Offset(size.width / 2f, size.height / 2f)
-                    val unzoomed = (position - center - currentPanOffset) / scale + center
+                    val unzoomed = (position - center - livePan) / scale + center
                     return RemoteViewport.mapLocalToRemote(
                         localX = unzoomed.x,
                         localY = unzoomed.y,
@@ -87,10 +107,26 @@ fun RemoteGestureLayer(
                     )
                 }
 
+                fun releaseHeldButtons() {
+                    if (directButtonDown) {
+                        engine.mouseUp()
+                        directButtonDown = false
+                    }
+                    if (trackpadDragging) {
+                        engine.mouseUp()
+                        trackpadDragging = false
+                    }
+                }
+
                 try {
                     while (true) {
-                        val event = if (!currentTrackpad && !moved && maxPointers == 1 && !longPressTriggered) {
-                            val remaining = 450L - (SystemClock.uptimeMillis() - down.uptimeMillis)
+                        val awaitLongPress = !currentTrackpad &&
+                            !moved &&
+                            maxPointers == 1 &&
+                            !longPressTriggered &&
+                            !doubleTapCandidate
+                        val event = if (awaitLongPress) {
+                            val remaining = 420L - (SystemClock.uptimeMillis() - down.uptimeMillis)
                             if (remaining <= 0L) {
                                 longPressTriggered = true
                                 if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -119,16 +155,53 @@ fun RemoteGestureLayer(
                         maxPointers = max(maxPointers, active.size)
                         lastUptime = event.changes.maxOfOrNull { it.uptimeMillis } ?: lastUptime
 
-                        if (maxPointers >= 2) {
-                            trackpadDragPending = false
-                            if (directButtonDown) {
-                                engine.mouseUp()
-                                directButtonDown = false
+                        if (maxPointers >= 3) {
+                            dragPending = false
+                            releaseHeldButtons()
+                            previousCentroid = null
+                            previousSpan = null
+                            twoFingerOriginCentroid = null
+                            twoFingerOriginSpan = null
+                            if (active.size >= 3) {
+                                var sumX = 0f
+                                var sumY = 0f
+                                active.forEach {
+                                    sumX += it.position.x
+                                    sumY += it.position.y
+                                }
+                                val centroid = Offset(sumX / active.size, sumY / active.size)
+                                val origin = threeFingerOriginCentroid
+                                if (origin == null) {
+                                    threeFingerOriginCentroid = centroid
+                                } else if (!threeFingerActionFired) {
+                                    val delta = centroid - origin
+                                    if (delta.getDistance() > viewConfiguration.touchSlop) {
+                                        moved = true
+                                    }
+                                    when (TouchGestureMath.classifyThreeFingerSwipe(delta.x, delta.y, threeFingerThresholdPx)) {
+                                        ThreeFingerAction.SWIPE_DOWN_HUD -> {
+                                            threeFingerActionFired = true
+                                            moved = true
+                                            if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            currentOnToggleControls()
+                                        }
+                                        ThreeFingerAction.SWIPE_UP_KEYBOARD -> {
+                                            threeFingerActionFired = true
+                                            moved = true
+                                            if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            currentOnOpenKeyboard()
+                                        }
+                                        ThreeFingerAction.NONE -> Unit
+                                    }
+                                }
                             }
-                            if (trackpadDragging) {
-                                engine.mouseUp()
-                                trackpadDragging = false
-                            }
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+
+                        if (maxPointers == 2) {
+                            dragPending = false
+                            releaseHeldButtons()
                             if (active.size >= 2) {
                                 var sumX = 0f
                                 var sumY = 0f
@@ -142,62 +215,78 @@ fun RemoteGestureLayer(
                                     spanSum += (it.position - centroid).getDistance()
                                 }
                                 val span = spanSum / active.size
+                                val originC = twoFingerOriginCentroid
+                                val originS = twoFingerOriginSpan
                                 val prevC = previousCentroid
                                 val prevS = previousSpan
-                                if (prevC != null && prevS != null) {
+                                if (originC == null || originS == null || prevC == null || prevS == null) {
+                                    twoFingerOriginCentroid = centroid
+                                    twoFingerOriginSpan = span
+                                    previousCentroid = centroid
+                                    previousSpan = span
+                                } else {
+                                    val totalCentroidDist = (centroid - originC).getDistance()
+                                    val totalSpanDelta = span - originS
+                                    if (totalCentroidDist > viewConfiguration.touchSlop) {
+                                        moved = true
+                                    }
+                                    if (twoFingerIntent == TwoFingerIntent.UNDECIDED) {
+                                        twoFingerIntent = TouchGestureMath.classifyTwoFingerIntent(
+                                            centroidDistPx = totalCentroidDist,
+                                            spanDeltaPx = totalSpanDelta,
+                                            scrollSlopPx = scrollSlopPx,
+                                            pinchSlopPx = pinchSlopPx,
+                                        )
+                                    }
                                     val deltaPan = centroid - prevC
-                                    multiTravel += deltaPan.getDistance()
-                                    if (multiTravel > viewConfiguration.touchSlop) {
-                                        moved = true
-                                    }
-                                    val spanDelta = span - prevS
-                                    if (!pinching && span > 20f && prevS > 20f && abs(spanDelta) > pinchSlopPx) {
-                                        pinching = true
-                                    }
-                                    if (pinching || currentZoomScale > 1.05f) {
-                                        val oldZoom = max(1f, currentZoomScale)
-                                        val factor = if (pinching && prevS > 20f && span > 20f) span / prevS else 1f
-                                        val nextZoom = (oldZoom * factor).coerceIn(1f, 4f)
-                                        val center = Offset(size.width / 2f, size.height / 2f)
-                                        val zoomRatio = nextZoom / oldZoom
-                                        val rawPan = deltaPan + (prevC - center) * (1f - zoomRatio) + currentPanOffset * zoomRatio
-                                        val maxPanX = ((nextZoom - 1f) * size.width) / 2f
-                                        val maxPanY = ((nextZoom - 1f) * size.height) / 2f
-                                        if (nextZoom <= 1.01f) {
-                                            currentOnTransformChange(1f, Offset.Zero)
-                                        } else {
-                                            currentOnTransformChange(
-                                                nextZoom,
-                                                Offset(
-                                                    rawPan.x.coerceIn(-maxPanX, maxPanX),
-                                                    rawPan.y.coerceIn(-maxPanY, maxPanY),
-                                                ),
+                                    when (twoFingerIntent) {
+                                        TwoFingerIntent.ZOOM -> {
+                                            val factor = if (prevS > 16f && span > 16f) span / prevS else 1f
+                                            val next = TouchGestureMath.computeZoomPan(
+                                                oldZoom = liveZoom,
+                                                oldPanX = livePan.x,
+                                                oldPanY = livePan.y,
+                                                scaleFactor = factor,
+                                                centroidDeltaX = deltaPan.x,
+                                                centroidDeltaY = deltaPan.y,
+                                                focalX = prevC.x,
+                                                focalY = prevC.y,
+                                                viewWidth = size.width.toFloat(),
+                                                viewHeight = size.height.toFloat(),
                                             )
-                                        }
-                                        moved = true
-                                    } else {
-                                        wheelAccumX += deltaPan.x
-                                        wheelAccumY += deltaPan.y
-                                        var stepsY = 0
-                                        var stepsX = 0
-                                        while (abs(wheelAccumY) >= wheelStepPx) {
-                                            val sign = if (wheelAccumY > 0f) -1 else 1
-                                            stepsY += sign * 120
-                                            wheelAccumY -= (if (wheelAccumY > 0f) wheelStepPx else -wheelStepPx)
-                                        }
-                                        while (abs(wheelAccumX) >= wheelStepPx) {
-                                            val sign = if (wheelAccumX > 0f) 1 else -1
-                                            stepsX += sign * 120
-                                            wheelAccumX -= (if (wheelAccumX > 0f) wheelStepPx else -wheelStepPx)
-                                        }
-                                        if (stepsY != 0 || stepsX != 0) {
+                                            liveZoom = next.zoomScale
+                                            livePan = Offset(next.panX, next.panY)
+                                            currentOnTransformChange(liveZoom, livePan)
                                             moved = true
-                                            engine.wheel(stepsY, stepsX)
                                         }
+                                        TwoFingerIntent.SCROLL -> {
+                                            wheelAccumX += deltaPan.x
+                                            wheelAccumY += deltaPan.y
+                                            val step = TouchGestureMath.naturalWheelSteps(
+                                                accumX = wheelAccumX,
+                                                accumY = wheelAccumY,
+                                                stepPx = wheelStepPx,
+                                                deltaPerStep = 60,
+                                            )
+                                            wheelAccumX = step.remainderX
+                                            wheelAccumY = step.remainderY
+                                            if (step.deltaY != 0 || step.deltaX != 0) {
+                                                moved = true
+                                                if (currentTrackpad) {
+                                                    engine.wheel(step.deltaY, step.deltaX)
+                                                } else {
+                                                    normalize(centroid)?.let { pt ->
+                                                        engine.wheelAt(pt.x, pt.y, step.deltaY, step.deltaX)
+                                                        currentOnCursorChange(pt.x.toFloat(), pt.y.toFloat())
+                                                    } ?: engine.wheel(step.deltaY, step.deltaX)
+                                                }
+                                            }
+                                        }
+                                        TwoFingerIntent.UNDECIDED -> Unit
                                     }
+                                    previousCentroid = centroid
+                                    previousSpan = span
                                 }
-                                previousCentroid = centroid
-                                previousSpan = span
                             } else {
                                 previousCentroid = null
                                 previousSpan = null
@@ -220,7 +309,7 @@ fun RemoteGestureLayer(
 
                         if (currentTrackpad) {
                             if (moved) {
-                                if (trackpadDragPending && !trackpadDragging) {
+                                if (dragPending && !trackpadDragging) {
                                     engine.mouseDown("left")
                                     trackpadDragging = true
                                 }
@@ -232,56 +321,102 @@ fun RemoteGestureLayer(
                                 )
                                 val (nx, ny) = engine.currentPointer()
                                 currentOnCursorChange(nx.toFloat(), ny.toFloat())
-                            }
-                        } else if (moved) {
-                            if (!directButtonDown) {
-                                val mappedStart = normalize(start)
-                                if (mappedStart != null) {
-                                    engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
-                                    engine.mouseDown()
-                                    directButtonDown = true
-                                    currentOnCursorChange(mappedStart.x.toFloat(), mappedStart.y.toFloat())
+                                if (liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && size.width > 0 && size.height > 0) {
+                                    val rect = RemoteViewport.fitRect(
+                                        size.width.toFloat(),
+                                        size.height.toFloat(),
+                                        currentRemoteWidth,
+                                        currentRemoteHeight,
+                                    )
+                                    if (rect.width > 0f && rect.height > 0f) {
+                                        val cx = size.width / 2f
+                                        val cy = size.height / 2f
+                                        val unzoomedX = rect.left + nx.toFloat() * rect.width
+                                        val unzoomedY = rect.top + ny.toFloat() * rect.height
+                                        val screenX = cx + livePan.x + (unzoomedX - cx) * liveZoom
+                                        val screenY = cy + livePan.y + (unzoomedY - cy) * liveZoom
+                                        var adjustX = 0f
+                                        var adjustY = 0f
+                                        if (screenX < edgeMarginPx) adjustX = edgeMarginPx - screenX
+                                        else if (screenX > size.width - edgeMarginPx) adjustX = (size.width - edgeMarginPx) - screenX
+                                        if (screenY < edgeMarginPx) adjustY = edgeMarginPx - screenY
+                                        else if (screenY > size.height - edgeMarginPx) adjustY = (size.height - edgeMarginPx) - screenY
+                                        if (adjustX != 0f || adjustY != 0f) {
+                                            val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
+                                                zoom = liveZoom,
+                                                panX = livePan.x + adjustX,
+                                                panY = livePan.y + adjustY,
+                                                viewWidth = size.width.toFloat(),
+                                                viewHeight = size.height.toFloat(),
+                                            )
+                                            livePan = Offset(clampedX, clampedY)
+                                            currentOnTransformChange(liveZoom, livePan)
+                                        }
+                                    }
                                 }
                             }
-                            if (directButtonDown) {
-                                normalize(change.position)?.let {
-                                    engine.movePointerAbsolute(it.x, it.y)
-                                    currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
+                        } else if (moved) {
+                            val zoomPanActive = liveZoom > TouchGestureMath.ZOOM_SNAP_THRESHOLD && !doubleTapCandidate
+                            if (zoomPanActive) {
+                                val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
+                                    zoom = liveZoom,
+                                    panX = livePan.x + delta.x,
+                                    panY = livePan.y + delta.y,
+                                    viewWidth = size.width.toFloat(),
+                                    viewHeight = size.height.toFloat(),
+                                )
+                                livePan = Offset(clampedX, clampedY)
+                                currentOnTransformChange(liveZoom, livePan)
+                            } else {
+                                if (!directButtonDown) {
+                                    val mappedStart = normalize(start)
+                                    if (mappedStart != null) {
+                                        engine.movePointerAbsolute(mappedStart.x, mappedStart.y)
+                                        engine.mouseDown()
+                                        directButtonDown = true
+                                        currentOnCursorChange(mappedStart.x.toFloat(), mappedStart.y.toFloat())
+                                    }
+                                }
+                                if (directButtonDown) {
+                                    normalize(change.position)?.let {
+                                        engine.movePointerAbsolute(it.x, it.y)
+                                        currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
+                                    }
                                 }
                             }
                         }
                         change.consume()
                     }
                 } finally {
-                    if (directButtonDown || trackpadDragging) {
-                        engine.mouseUp()
-                        directButtonDown = false
-                        trackpadDragging = false
-                    }
+                    releaseHeldButtons()
                 }
 
                 val duration = lastUptime - down.uptimeMillis
-                if (!longPressTriggered) {
+                if (!longPressTriggered && !threeFingerActionFired) {
                     if (maxPointers == 1 && !moved) {
                         if (currentTrackpad) {
                             engine.clickLast()
-                            lastTapUptimeMs = lastUptime
-                            lastTapPos = start
                         } else {
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y)
                                 currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                             }
                         }
-                    } else if (maxPointers >= 2 && !moved && duration < 450) {
+                        lastTapUptimeMs = lastUptime
+                        lastTapPos = start
+                    } else if (maxPointers == 2 && twoFingerIntent == TwoFingerIntent.UNDECIDED && !moved && duration < 350) {
+                        if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (currentTrackpad) {
                             engine.clickLast("right")
                         } else {
-                            normalize(start)?.let {
+                            normalize(twoFingerOriginCentroid ?: start)?.let {
                                 engine.clickAt(it.x, it.y, "right")
                                 currentOnCursorChange(it.x.toFloat(), it.y.toFloat())
                             }
                         }
+                    } else if (maxPointers >= 3 && !moved && duration < 350) {
+                        if (currentHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOnToggleControls()
                     }
                 }
             }

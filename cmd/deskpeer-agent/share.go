@@ -25,7 +25,7 @@ func runShareOnly(baseURL string) error {
 	}
 	defer closeLog()
 	startParentWatch(logger)
-	releaseLock, err := acquireInstanceLock(identityPath())
+	releaseLock, err := acquireInstanceLockWithLogger(identityPath(), logger)
 	if err != nil {
 		if errors.Is(err, errAgentAlreadyRunning) {
 			logger.Warn("share agent already running for identity; exiting", "identity_path", identityPath())

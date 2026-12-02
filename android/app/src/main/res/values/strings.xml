@@ -133,7 +133,7 @@
     <string name="session_view_only">View only</string>
     <string name="session_p2p">P2P</string>
     <string name="session_turn">TURN</string>
-    <string name="session_controls_hint">Tap the grip for controls</string>
+    <string name="session_controls_hint">Tap top grip or 3 fingers for controls · 2-finger scroll &amp; pinch</string>
     <string name="session_tool_direct">Touch</string>
     <string name="session_tool_trackpad">Trackpad</string>
     <string name="session_tool_left_click">Left</string>
@@ -142,8 +142,10 @@
     <string name="session_tool_keyboard">Keyboard</string>
     <string name="session_tool_monitor">Display</string>
     <string name="session_tool_quality">Quality</string>
+    <string name="session_tool_gestures">Gestures</string>
     <string name="session_tool_disconnect">End</string>
     <string name="session_codec_stalled">%1$s produced no frame; switching to %2$s.</string>
+    <string name="session_codec_fallback_notice">%1$s is unavailable on the host; switched back to %2$s.</string>
     <string name="session_error_video_codec_stopped">%1$s produced no frame. Screen streaming stopped.</string>
     <string name="session_error_no_rtp_codec">No compatible RTP video codec (VP9/VP8/AV1) is available.</string>
     <string name="session_error_unsupported_video_transport">The remote PC reported an unsupported screen transport. Screen streaming stopped.</string>
@@ -173,6 +175,7 @@
     <string name="quality_fps">Frame rate</string>
     <string name="quality_resolution">Resolution</string>
     <string name="quality_codec">Encoding format</string>
+    <string name="quality_codec_active">Active: %1$s</string>
     <string name="quality_codec_auto">Auto (VP9/VP8)</string>
     <string name="quality_codec_vp9">VP9</string>
     <string name="quality_codec_vp8">VP8</string>
@@ -196,8 +199,25 @@
     <string name="accessibility_controls">Show or hide remote controls</string>
     <string name="accessibility_disconnect">Disconnect remote session</string>
     <string name="accessibility_reset_zoom">Reset screen zoom</string>
+    <string name="accessibility_zoom_in">Zoom in</string>
+    <string name="accessibility_zoom_out">Zoom out</string>
     <string name="accessibility_mark">DeskPeer</string>
     <string name="session_reset_zoom">Reset zoom</string>
+    <string name="gestures_title">Touch &amp; gesture guide</string>
+    <string name="gestures_mode_direct">Current mode: Touch</string>
+    <string name="gestures_mode_trackpad">Current mode: Trackpad</string>
+    <string name="gestures_scroll_title">2-finger drag: Scroll page</string>
+    <string name="gestures_scroll_body">Move 2 fingers together vertically or horizontally to scroll under your fingers, even while zoomed in.</string>
+    <string name="gestures_zoom_title">2-finger pinch: Zoom in / out</string>
+    <string name="gestures_zoom_body">Pinch apart or together to zoom up to 4x around your fingers, or use the - / + zoom pill at the bottom right.</string>
+    <string name="gestures_pan_title">1-finger drag while zoomed: Pan screen</string>
+    <string name="gestures_pan_body">When zoomed in (Touch mode), drag with 1 finger to pan smoothly; double-tap and hold with 1 finger to drag files or windows.</string>
+    <string name="gestures_click_title">Click &amp; right-click</string>
+    <string name="gestures_click_body">1-finger tap = left click; 1-finger long press or 2-finger tap = right click.</string>
+    <string name="gestures_three_finger_title">3-finger quick actions</string>
+    <string name="gestures_three_finger_body">3-finger swipe down or tap toggles the toolbar; 3-finger swipe up opens the keyboard.</string>
+    <string name="gestures_trackpad_title">Trackpad mode</string>
+    <string name="gestures_trackpad_body">Move the cursor precisely with 1 finger, double-tap &amp; drag to select text or grab tiny scrollbars.</string>
     <string name="session_status_preparing">Preparing secure session</string>
     <string name="session_status_waiting_remote">Waiting for approval on the remote PC</string>
     <string name="session_status_remote_answer">Applying remote answer</string>

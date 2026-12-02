@@ -41,10 +41,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -108,6 +111,7 @@ import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
+import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
@@ -141,6 +145,7 @@ fun SessionScreen(
     var showKeyboard by rememberSaveable { mutableStateOf(false) }
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
+    var showGestures by rememberSaveable { mutableStateOf(false) }
     var showGripHint by rememberSaveable { mutableStateOf(true) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -225,6 +230,17 @@ fun SessionScreen(
                 onCursorChange = { nx, ny ->
                     virtualCursor = Offset(nx, ny)
                 },
+                onToggleControls = {
+                    controlsVisible = !controlsVisible
+                    showGripHint = false
+                },
+                onOpenKeyboard = {
+                    if (state.permissions.keyboard) {
+                        showKeyboard = true
+                        controlsVisible = false
+                        showGripHint = false
+                    }
+                },
                 modifier = Modifier.fillMaxSize(),
             )
             if (trackpad && stageSize.width > 0 && stageSize.height > 0) {
@@ -257,29 +273,93 @@ fun SessionScreen(
                     )
                 }
             }
-            if (zoomScale > 1.05f) {
+            if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD || controlsVisible) {
+                val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
+                val zoomOutDescription = stringResource(R.string.accessibility_zoom_out)
                 val resetZoomDescription = stringResource(R.string.accessibility_reset_zoom)
+                val zoomText = "${(zoomScale * 10f).roundToInt() / 10f}x"
+                fun applyStepZoom(targetZoom: Float) {
+                    val clampedZoom = targetZoom.coerceIn(TouchGestureMath.MIN_ZOOM, TouchGestureMath.MAX_ZOOM)
+                    if (clampedZoom <= TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
+                        zoomScale = TouchGestureMath.MIN_ZOOM
+                        panOffset = Offset.Zero
+                    } else {
+                        val (cx, cy) = TouchGestureMath.clampViewportPan(
+                            zoom = clampedZoom,
+                            panX = panOffset.x * (clampedZoom / zoomScale.coerceAtLeast(1f)),
+                            panY = panOffset.y * (clampedZoom / zoomScale.coerceAtLeast(1f)),
+                            viewWidth = stageSize.width.toFloat(),
+                            viewHeight = stageSize.height.toFloat(),
+                        )
+                        zoomScale = clampedZoom
+                        panOffset = Offset(cx, cy)
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(end = 16.dp, bottom = if (controlsVisible) 124.dp else 18.dp)
+                        .padding(end = 14.dp, bottom = if (controlsVisible) 132.dp else 18.dp)
                         .clip(CircleShape)
                         .background(StageSurface.copy(alpha = 0.92f))
                         .border(1.dp, StageBorder, CircleShape)
-                        .clickable {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                        }
-                        .semantics { contentDescription = resetZoomDescription }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.session_reset_zoom),
-                        color = StageText,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
+                                applyStepZoom(zoomScale - 0.5f)
+                            }
+                            .semantics { contentDescription = zoomOutDescription },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Remove,
+                            contentDescription = null,
+                            tint = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageText else StageMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
+                                    applyStepZoom(1f)
+                                } else {
+                                    applyStepZoom(2f)
+                                }
+                            }
+                            .semantics { contentDescription = resetZoomDescription }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = zoomText,
+                            color = if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) StageAccent else StageText,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) {
+                                applyStepZoom(zoomScale + 0.5f)
+                            }
+                            .semantics { contentDescription = zoomInDescription },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = if (zoomScale < TouchGestureMath.MAX_ZOOM - 0.05f) StageText else StageMuted.copy(alpha = 0.45f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                 }
             }
         }
@@ -383,6 +463,7 @@ fun SessionScreen(
                         onKeyboard = { showKeyboard = true },
                         onMonitor = { showMonitors = true },
                         onQuality = { showQuality = true },
+                        onGestures = { showGestures = true },
                         onDisconnect = onExit,
                     )
                 }
@@ -429,10 +510,17 @@ fun SessionScreen(
         QualitySheet(
             quality = state.quality,
             availableCodecs = state.negotiatedVideoCodecs,
+            activeCodec = state.videoCodec,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
             onCodec = { engine.setQuality(codec = it) },
             onDismiss = { showQuality = false },
+        )
+    }
+    if (showGestures) {
+        GestureGuideSheet(
+            trackpad = trackpad,
+            onDismiss = { showGestures = false },
         )
     }
 }
@@ -612,6 +700,7 @@ private fun SessionToolRail(
     onKeyboard: () -> Unit,
     onMonitor: () -> Unit,
     onQuality: () -> Unit,
+    onGestures: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     Row(
@@ -636,6 +725,7 @@ private fun SessionToolRail(
         HudTool(Icons.Outlined.Keyboard, stringResource(R.string.session_tool_keyboard), enabled = state.permissions.keyboard, onClick = onKeyboard)
         HudTool(Icons.Outlined.Monitor, stringResource(R.string.session_tool_monitor), enabled = state.monitors.size > 1, onClick = onMonitor)
         HudTool(Icons.Outlined.Tune, stringResource(R.string.session_tool_quality), onClick = onQuality)
+        HudTool(Icons.Outlined.HelpOutline, stringResource(R.string.session_tool_gestures), onClick = onGestures)
         HudTool(Icons.Outlined.Close, stringResource(R.string.session_tool_disconnect), danger = true, onClick = onDisconnect)
     }
 }
