@@ -1789,8 +1789,6 @@ class SessionEngine(
             } else {
                 if (stickyWarning) stickyWarningMessage else null
             }
-                it.warning
-            }
             it.copy(
                 quality = it.quality.copy(codec = reported),
                 warning = fallbackNotice,

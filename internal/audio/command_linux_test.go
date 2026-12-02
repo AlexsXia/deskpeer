@@ -14,7 +14,7 @@ func TestPulseHelpers(t *testing.T) {
 		t.Fatalf("monitor passthrough = %q", got)
 	}
 	args := paPlaybackArgs(48000, 2)
-	if len(args) != 4 || args[2] != "--rate=48000" || args[3] != "--channels=2" {
+	if len(args) != 5 || args[0] != "--raw" || args[1] != "--format=s16le" || args[2] != "--latency-msec=20" || args[3] != "--rate=48000" || args[4] != "--channels=2" {
 		t.Fatalf("args = %#v", args)
 	}
 }
