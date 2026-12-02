@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.36
+
+- Fix macOS and Windows RTP screen capture failing on FFmpeg 9.0+ by removing the muxer-only `-thread_queue_size` flag from the input arguments (`cmd/deskpeer-agent/video_rtp_darwin.go`, `cmd/deskpeer-agent/video_rtp_windows.go`) and adding regression checks.
+
 ## 0.0.35
 
 - Add `internal/natmap` automatic UPnP IGD v1/v2, NAT-PMP (RFC 6886), and PCP (RFC 6887) UDP port mapping with SSRF private-LAN guards, double-NAT external-IP validation, gateway warm-up caching, and extra `srflx` ICE candidate emission (`Peer.OnExtraICECandidate`).
