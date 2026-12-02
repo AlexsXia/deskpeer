@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.35
+
+- Add `internal/natmap` automatic UPnP IGD v1/v2, NAT-PMP (RFC 6886), and PCP (RFC 6887) UDP port mapping with SSRF private-LAN guards, double-NAT external-IP validation, gateway warm-up caching, and extra `srflx` ICE candidate emission (`Peer.OnExtraICECandidate`).
+- Add dual-port STUN NAT type and port-stride classification (`internal/natprobe` on Go and `NatProbe` on Android) plus a built-in stateless alternate-port RFC 5389 UDP STUN responder (`DESKPEER_STUN_ALT_LISTEN`) in `deskpeer-server` so single-IP self-hosted servers support NAT topology probing out of the box.
+- Enhance multi-wave hard-NAT UDP hole punching (`internal/session/natpunch.go`) using Pion's live `srflx` socket with peer-hinted port-stride prediction, immediate birthday-paradox sampling for random symmetric NAT, Cone↔Cone initial delay backoff, optional `nat_type`/`nat_port_step` signaling hints, `deskpeer-agent doctor --nat`, and `DESKPEER_DISABLE_NAT_PUNCH` / `DESKPEER_DISABLE_NAT_MAP` safety switches while preserving default P2P-only sessions without silent automatic TURN fallback.
+- Include desktop UI, Android client UX/theme, and signaling server hardening refinements.
+
 ## 0.0.34
 
 - Enable `MAXBUNDLE` and `RtcpMuxPolicy.REQUIRE` on Android WebRTC (and `BundlePolicyMaxBundle` in Pion) to eliminate redundant multi-socket STUN/TURN allocations across m-lines.
