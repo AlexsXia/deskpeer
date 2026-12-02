@@ -236,4 +236,41 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNil(ApiClient.extractQrSessionId("https://example.com/nope"))
         XCTAssertNil(ApiClient.extractQrSessionId("deskpeer://qr-approve?id=ab"))
     }
+
+    func testNatProbeAndSessionRequestHints() throws {
+        let txId: [UInt8] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120]
+        let (req, gotTx) = NatProbe.buildBindingRequest(txId: txId)
+        XCTAssertEqual(req.count, 20)
+        XCTAssertEqual(gotTx, txId)
+
+        let xorPort = UInt16(41234 ^ 0x2112)
+        var resp: [UInt8] = [
+            0x01, 0x01, 0x00, 0x0c,
+            0x21, 0x12, 0xa4, 0x42,
+        ] + txId + [
+            0x00, 0x20, 0x00, 0x08,
+            0x00, 0x01, UInt8(xorPort >> 8), UInt8(xorPort & 0xff),
+            198 ^ 0x21, 51 ^ 0x12, 100 ^ 0xa4, 5 ^ 0x42,
+        ]
+        let parsed = NatProbe.parseBindingResponse(resp, expectedTxId: txId)
+        XCTAssertEqual(parsed?.host, "198.51.100.5")
+        XCTAssertEqual(parsed?.port, 41234)
+        resp[19] ^= 0xff
+        XCTAssertNil(NatProbe.parseBindingResponse(resp, expectedTxId: txId))
+
+        let pair = NatProbe.resolveStunPair(iceUrls: ["stun:stun.syngnat.top:3478", "turn:turn.syngnat.top:3478"])
+        XCTAssertEqual(pair?.primary, StunEndpoint(host: "stun.syngnat.top", port: 3478))
+        XCTAssertEqual(pair?.secondary, StunEndpoint(host: "stun.syngnat.top", port: 3479))
+
+        let payload = SessionRequestPayload(
+            mode: Wire.modeTrusted,
+            capabilities: ["screen"],
+            transport: "p2p",
+            natType: NatProbeResult.typeCone
+        )
+        let data = try Wire.encoder.encode(payload)
+        let decoded = try Wire.decoder.decode(SessionRequestPayload.self, from: data)
+        XCTAssertEqual(decoded.natType, NatProbeResult.typeCone)
+        XCTAssertNil(decoded.natPortStep)
+    }
 }

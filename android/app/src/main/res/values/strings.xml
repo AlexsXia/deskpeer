@@ -237,6 +237,7 @@
     <string name="session_status_waiting_remote">Waiting for approval on the remote PC</string>
     <string name="session_status_remote_answer">Applying remote answer</string>
     <string name="session_status_connecting_p2p">Negotiating direct P2P connection…</string>
+    <string name="session_status_retrying_p2p">P2P direct connection blocked, retrying once automatically…</string>
     <string name="session_status_connecting_turn">Connecting via TURN relay…</string>
     <string name="session_status_approved">Approved by remote device</string>
     <string name="session_retry_turn">Retry with TURN relay</string>

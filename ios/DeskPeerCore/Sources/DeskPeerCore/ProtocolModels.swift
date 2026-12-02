@@ -621,6 +621,8 @@ public struct SessionRequestPayload: Codable, Sendable {
     public var videoCodecs: [String]?
     public var videoCodec: String?
     public var transport: String?
+    public var natType: String?
+    public var natPortStep: Int?
     public var requestedPermissions: Permissions?
     public var controllerName: String?
     public var controllerOS: String?
@@ -630,6 +632,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         case mode, unattended, capabilities, transport
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
+        case natType = "nat_type"
+        case natPortStep = "nat_port_step"
         case requestedPermissions = "requested_permissions"
         case controllerName = "controller_name"
         case controllerOS = "controller_os"
@@ -643,6 +647,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         videoCodecs: [String]? = nil,
         videoCodec: String? = nil,
         transport: String? = nil,
+        natType: String? = nil,
+        natPortStep: Int? = nil,
         requestedPermissions: Permissions? = nil,
         controllerName: String? = nil,
         controllerOS: String? = nil,
@@ -654,6 +660,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         self.videoCodecs = videoCodecs
         self.videoCodec = videoCodec
         self.transport = transport
+        self.natType = natType
+        self.natPortStep = natPortStep
         self.requestedPermissions = requestedPermissions
         self.controllerName = controllerName
         self.controllerOS = controllerOS
@@ -668,6 +676,8 @@ public struct SessionRequestPayload: Codable, Sendable {
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
         transport = try c.decodeIfPresent(String.self, forKey: .transport)
+        natType = try c.decodeIfPresent(String.self, forKey: .natType)
+        natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         requestedPermissions = try c.decodeIfPresent(Permissions.self, forKey: .requestedPermissions)
         controllerName = try c.decodeIfPresent(String.self, forKey: .controllerName)
         controllerOS = try c.decodeIfPresent(String.self, forKey: .controllerOS)

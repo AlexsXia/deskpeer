@@ -175,3 +175,55 @@ func TestYUVImageToThumbnailBoxAveragesContrastStripes(t *testing.T) {
 		t.Fatalf("expected box-averaged luma ~150, got R=%d", px.R)
 	}
 }
+
+func TestCloneYUVImageMakesIndependentCopy(t *testing.T) {
+	t.Run("nv12", func(t *testing.T) {
+		y := []byte{10, 20, 30, 40, 99, 50, 60, 70, 80, 99}
+		uv := []byte{11, 22, 33, 44, 99}
+		src := &ui.YUVImage{
+			Format:    ui.NV12,
+			Width:     4,
+			Height:    2,
+			Planes:    [3][]byte{y, uv, nil},
+			Strides:   [3]int{5, 5, 0},
+			Matrix:    ui.BT709,
+			FullRange: true,
+		}
+		cloned := cloneYUVImage(src)
+		if cloned == nil {
+			t.Fatal("cloneYUVImage(NV12) returned nil")
+		}
+		y[0], uv[0] = 255, 255
+		if cloned.Planes[0][0] != 10 || cloned.Planes[0][4] != 50 || cloned.Planes[1][0] != 11 {
+			t.Fatalf("cloned NV12 planes shared or mis-strided memory: Y=%v UV=%v", cloned.Planes[0], cloned.Planes[1])
+		}
+		if cloned.Strides != [3]int{4, 4, 0} || !cloned.FullRange {
+			t.Fatalf("unexpected cloned NV12 metadata: %+v", cloned)
+		}
+	})
+
+	t.Run("i420", func(t *testing.T) {
+		y := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+		u := []byte{20, 30}
+		v := []byte{40, 50}
+		src := &ui.YUVImage{
+			Format:  ui.I420,
+			Width:   4,
+			Height:  2,
+			Planes:  [3][]byte{y, u, v},
+			Strides: [3]int{4, 2, 2},
+			Matrix:  ui.BT601,
+		}
+		cloned := cloneYUVImage(src)
+		if cloned == nil {
+			t.Fatal("cloneYUVImage(I420) returned nil")
+		}
+		y[0], u[0], v[0] = 200, 200, 200
+		if cloned.Planes[0][0] != 1 || cloned.Planes[1][0] != 20 || cloned.Planes[2][0] != 40 {
+			t.Fatalf("cloned I420 planes mutated with source")
+		}
+		if thumb := yuvImageToThumbnail(cloned, 4, 2); thumb == nil {
+			t.Fatal("yuvImageToThumbnail failed on cloned I420 image")
+		}
+	})
+}

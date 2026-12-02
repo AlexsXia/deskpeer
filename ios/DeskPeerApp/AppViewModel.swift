@@ -37,6 +37,7 @@ final class AppViewModel: ObservableObject {
     private var accountSyncSocket: SignalSocket?
     private var sessionObserverTask: Task<Void, Never>?
     private var lastSessionTarget: LastSessionTarget?
+    private var p2pAutoRetryCount = 0
     private var lastAccountPrefs = AccountPreferences()
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
@@ -228,10 +229,13 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil) async {
+    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, isAutoRetry: Bool = false) async {
         guard target.isRemoteControllable else {
             showToast("手机/平板暂不支持被远程控制")
             return
+        }
+        if !isAutoRetry {
+            p2pAutoRetryCount = 0
         }
         errorMessage = nil
         do {
@@ -251,7 +255,7 @@ final class AppViewModel: ObservableObject {
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 requestedPermissions: permissions
             )
-            attachSession(engine, isGuest: false)
+            attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -263,6 +267,7 @@ final class AppViewModel: ObservableObject {
             errorMessage = "请输入 9 位远控码"
             return
         }
+        p2pAutoRetryCount = 0
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -282,7 +287,7 @@ final class AppViewModel: ObservableObject {
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 requestedPermissions: permissions
             )
-            attachSession(engine, isGuest: true)
+            attachSession(engine, isGuest: true, resetAutoRetry: true)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -290,6 +295,7 @@ final class AppViewModel: ObservableObject {
 
     func retrySessionWithTurn() async {
         guard let target = lastSessionTarget else { return }
+        p2pAutoRetryCount = 0
         switch target {
         case .device(let device, let pin, let permissions):
             await connectToDevice(device, pin: pin, forceTurn: true, permissions: permissions)
@@ -298,7 +304,10 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true) {
+    func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true, resetAutoRetry: Bool = true) {
+        if resetAutoRetry {
+            p2pAutoRetryCount = 0
+        }
         sessionObserverTask?.cancel()
         sessionObserverTask = nil
         activeSessionEngine?.close()
@@ -322,13 +331,31 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool) {
+    private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool, resetAutoRetry: Bool = true) {
         stopAccountSyncLoop()
-        disconnectSession(clearGuest: !isGuest, resumeSync: false)
+        disconnectSession(clearGuest: !isGuest, resumeSync: false, resetAutoRetry: resetAutoRetry)
         activeSessionEngine = engine
         activeSessionState = engine.state
-        sessionObserverTask = Task {
+        sessionObserverTask = Task { [weak self] in
+            guard let self else { return }
             for await state in engine.stateStream() {
+                if state.phase == .error,
+                   state.canAutoRetryP2P,
+                   self.p2pAutoRetryCount == 0,
+                   case .device(let target, let pin, let permissions) = self.lastSessionTarget {
+                    self.p2pAutoRetryCount = 1
+                    var retryBanner = state
+                    retryBanner.phase = .connecting
+                    retryBanner.error = nil
+                    retryBanner.canRetryWithTurn = false
+                    retryBanner.canAutoRetryP2P = false
+                    retryBanner.statusDetail = "P2P 直连受阻，正在自动重试一次…"
+                    self.activeSessionState = retryBanner
+                    Task { @MainActor in
+                        await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, isAutoRetry: true)
+                    }
+                    return
+                }
                 self.activeSessionState = state
             }
         }

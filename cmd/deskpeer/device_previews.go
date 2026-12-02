@@ -194,6 +194,67 @@ func (cs *controllerSession) reservePreviewCapture() bool {
 	return true
 }
 
+func cloneYUVImage(src *ui.YUVImage) *ui.YUVImage {
+	if src == nil || src.Width <= 0 || src.Height <= 0 {
+		return nil
+	}
+	sw, sh := src.Width, src.Height
+	chromaW, chromaH := (sw+1)/2, (sh+1)/2
+	if src.Strides[0] < sw || len(src.Planes[0]) < src.Strides[0]*(sh-1)+sw {
+		return nil
+	}
+	ySize := sw * sh
+	cSize := chromaW * chromaH
+	var buf []byte
+	var planes [3][]byte
+	var strides [3]int
+
+	switch src.Format {
+	case ui.NV12:
+		uvStride := 2 * chromaW
+		if src.Strides[1] < uvStride || len(src.Planes[1]) < src.Strides[1]*(chromaH-1)+uvStride {
+			return nil
+		}
+		buf = make([]byte, ySize+2*cSize)
+		uvDst := buf[ySize:]
+		for y := 0; y < chromaH; y++ {
+			copy(uvDst[y*uvStride:y*uvStride+uvStride], src.Planes[1][y*src.Strides[1]:y*src.Strides[1]+uvStride])
+		}
+		planes = [3][]byte{buf[:ySize], uvDst, nil}
+		strides = [3]int{sw, uvStride, 0}
+	case ui.I420:
+		if src.Strides[1] < chromaW || len(src.Planes[1]) < src.Strides[1]*(chromaH-1)+chromaW ||
+			src.Strides[2] < chromaW || len(src.Planes[2]) < src.Strides[2]*(chromaH-1)+chromaW {
+			return nil
+		}
+		buf = make([]byte, ySize+2*cSize)
+		uDst := buf[ySize : ySize+cSize]
+		vDst := buf[ySize+cSize:]
+		for y := 0; y < chromaH; y++ {
+			copy(uDst[y*chromaW:y*chromaW+chromaW], src.Planes[1][y*src.Strides[1]:y*src.Strides[1]+chromaW])
+			copy(vDst[y*chromaW:y*chromaW+chromaW], src.Planes[2][y*src.Strides[2]:y*src.Strides[2]+chromaW])
+		}
+		planes = [3][]byte{buf[:ySize], uDst, vDst}
+		strides = [3]int{sw, chromaW, chromaW}
+	default:
+		return nil
+	}
+
+	yDst := buf[:ySize]
+	for y := 0; y < sh; y++ {
+		copy(yDst[y*sw:y*sw+sw], src.Planes[0][y*src.Strides[0]:y*src.Strides[0]+sw])
+	}
+	return &ui.YUVImage{
+		Format:    src.Format,
+		Width:     sw,
+		Height:    sh,
+		Planes:    planes,
+		Strides:   strides,
+		Matrix:    src.Matrix,
+		FullRange: src.FullRange,
+	}
+}
+
 func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	if src == nil || !cs.reservePreviewCapture() {
 		return
@@ -201,14 +262,18 @@ func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	if !cs.previewBusy.CompareAndSwap(false, true) {
 		return
 	}
-	img := yuvImageToThumbnail(src, devicePreviewMaxWidth, devicePreviewMaxHeight)
-	if img == nil {
+	cloned := cloneYUVImage(src)
+	if cloned == nil {
 		cs.previewBusy.Store(false)
 		return
 	}
 	owner, deviceID := cs.previewOwner, cs.targetID
 	go func() {
 		defer cs.previewBusy.Store(false)
+		img := yuvImageToThumbnail(cloned, devicePreviewMaxWidth, devicePreviewMaxHeight)
+		if img == nil {
+			return
+		}
 		cs.app.storeDevicePreview(owner, deviceID, img)
 	}()
 }

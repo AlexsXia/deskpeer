@@ -20,6 +20,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var error: String?
     public var warning: String?
     public var canRetryWithTurn: Bool = false
+    public var canAutoRetryP2P: Bool = false
     public var permissions: Permissions
     public var monitors: [MonitorInfo] = []
     public var selectedMonitor: Int?
@@ -100,6 +101,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var requestTimeoutWorkItem: DispatchWorkItem?
     private var negotiationTimeoutWorkItem: DispatchWorkItem?
     private var negotiationStarted = false
+    private var requestMode: String = ""
+    private var everConnected = false
     private var offerSent = false
     private var remoteDescriptionSet = false
     private var pendingLocalIceCandidates: [RTCIceCandidate] = []
@@ -435,6 +438,22 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         withStateLock { closed }
     }
 
+    private func awaitNatProbe(_ task: Task<NatProbeResult, Never>?, timeoutNanoseconds: UInt64) async -> NatProbeResult {
+        guard let task else { return NatProbeResult() }
+        return await withTaskGroup(of: NatProbeResult?.self) { group in
+            group.addTask {
+                await task.value
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? NatProbeResult()
+        }
+    }
+
     private func connectAndNegotiate() async {
         do {
             updateState {
@@ -442,6 +461,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 $0.statusDetail = "获取 ICE 凭证与信令连接…"
             }
             let ice = try await api.ice()
+            let natTask: Task<NatProbeResult, Never>? = forceTurn ? nil : Task {
+                await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 700)
+            }
+            defer { natTask?.cancel() }
             let token = try await api.signalToken()
             let wsUrl = try await api.signalUrl()
             let myDeviceId = try await api.signalDeviceId()
@@ -493,6 +516,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 let policy = target.authPolicy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 mode = (policy == "attended" || policy == "pin") ? Wire.modeAttended : Wire.modeTrusted
             }
+            withStateLock {
+                requestMode = mode
+            }
+
+            let natResult = await awaitNatProbe(natTask, timeoutNanoseconds: 450_000_000)
+            let natHintType = (natResult.type.isEmpty || natResult.type == NatProbeResult.typeUnknown) ? nil : natResult.type
+            let natHintStep = natResult.portStep != 0 ? natResult.portStep : nil
 
             let reqCodecs = localVideoCodecs.map { $0.wireValue }
             let reqEnv = try Envelope.make(
@@ -507,6 +537,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     videoCodecs: reqCodecs,
                     videoCodec: preferredCodec == .auto ? nil : preferredCodec.wireValue,
                     transport: forceTurn ? "turn" : "p2p",
+                    natType: natHintType,
+                    natPortStep: natHintStep,
                     requestedPermissions: requestedPermissions,
                     controllerName: guest ? "DeskPeer iOS Guest" : controllerName,
                     controllerOS: "iOS",
@@ -1147,9 +1179,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func fail(_ message: String, canRetryWithTurn: Bool? = nil) {
-        let shouldFail = withStateLock { () -> Bool in
+        let (shouldFail, capturedMode, capturedEverConnected, capturedHasAnswer) = withStateLock { () -> (Bool, String, Bool, Bool) in
             if fatalHandled || closed {
-                return false
+                return (false, "", false, false)
             }
             fatalHandled = true
             latestPhase = .error
@@ -1157,17 +1189,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             requestTimeoutWorkItem = nil
             negotiationTimeoutWorkItem?.cancel()
             negotiationTimeoutWorkItem = nil
-            return true
+            return (true, requestMode, everConnected, remoteDescriptionSet)
         }
         guard shouldFail else { return }
 
         let allowTurnRetry = canRetryWithTurn ?? !forceTurn
+        let allowAutoRetryP2P = allowTurnRetry &&
+            !forceTurn &&
+            !guest &&
+            capturedMode != Wire.modeAttended &&
+            !capturedEverConnected &&
+            capturedHasAnswer
         DispatchQueue.main.async {
             var next = self.state
             next.phase = .error
             next.error = message
             next.statusDetail = message
             next.canRetryWithTurn = allowTurnRetry
+            next.canAutoRetryP2P = allowAutoRetryP2P
             self.state = next
         }
         close()
@@ -1273,6 +1312,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         if newState == .connected || newState == .completed {
             withStateLock {
+                everConnected = true
                 negotiationTimeoutWorkItem?.cancel()
                 negotiationTimeoutWorkItem = nil
             }
@@ -1293,6 +1333,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
         switch newState {
         case .connected:
             withStateLock {
+                everConnected = true
                 negotiationTimeoutWorkItem?.cancel()
                 negotiationTimeoutWorkItem = nil
             }

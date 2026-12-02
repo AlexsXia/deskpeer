@@ -179,11 +179,47 @@ func (n *punchNet) handleInboundPacket(pkt []byte, src net.Addr) bool {
 	return fn(pkt, src)
 }
 
+var udpSocketBufferTargets = []int{4 << 20, 2 << 20, 1 << 20, 512 << 10}
+
+func configureUDPConnBuffers(c transport.UDPConn) {
+	if c == nil {
+		return
+	}
+	if rc, ok := c.(interface{ SetReadBuffer(int) error }); ok {
+		for _, size := range udpSocketBufferTargets {
+			if rc.SetReadBuffer(size) == nil {
+				break
+			}
+		}
+	}
+	if wc, ok := c.(interface{ SetWriteBuffer(int) error }); ok {
+		for _, size := range udpSocketBufferTargets {
+			if wc.SetWriteBuffer(size) == nil {
+				break
+			}
+		}
+	}
+}
+
+type bufferedUDPNet struct {
+	transport.Net
+}
+
+func (n *bufferedUDPNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
+	c, err := n.Net.ListenUDP(network, locAddr)
+	if err != nil {
+		return nil, err
+	}
+	configureUDPConnBuffers(c)
+	return c, nil
+}
+
 func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
 	c, err := n.Net.ListenUDP(network, locAddr)
 	if err != nil {
 		return nil, err
 	}
+	configureUDPConnBuffers(c)
 	ua, ok := c.LocalAddr().(*net.UDPAddr)
 	if !ok || ua.Port <= 0 || ua.IP.To4() == nil {
 		return c, nil

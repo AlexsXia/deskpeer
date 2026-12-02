@@ -106,3 +106,89 @@ func TestFormatNegotiationTimeoutReasonDiagnostics(t *testing.T) {
 		t.Fatalf("with diagnostics = %q, want %q", withDiag, want)
 	}
 }
+
+func TestEligibleForSilentP2PRetry(t *testing.T) {
+	baseApp := func() *app {
+		a := &app{}
+		a.user.ID = "user-1"
+		return a
+	}
+	cases := []struct {
+		name  string
+		setup func() *controllerSession
+		want  bool
+	}{
+		{
+			name: "trusted_first_attempt_with_answer",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}
+			},
+			want: true,
+		},
+		{
+			name: "unattended_first_attempt_with_answer",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeUnattended, remoteDescriptionReady: true}
+			},
+			want: true,
+		},
+		{
+			name: "second_attempt_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true, p2pRetryAttempt: 1}
+			},
+			want: false,
+		},
+		{
+			name: "attended_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeAttended, remoteDescriptionReady: true}
+			},
+			want: false,
+		},
+		{
+			name: "guest_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, guestMode: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}
+			},
+			want: false,
+		},
+		{
+			name: "turn_mode_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: false, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}
+			},
+			want: false,
+		},
+		{
+			name: "no_answer_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: false}
+			},
+			want: false,
+		},
+		{
+			name: "already_connected_blocked",
+			setup: func() *controllerSession {
+				cs := &controllerSession{app: baseApp(), p2pOnly: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}
+				cs.mediaConnected.Store(true)
+				return cs
+			},
+			want: false,
+		},
+		{
+			name: "unauthenticated_test_app_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: &app{}, p2pOnly: true, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}
+			},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.setup().eligibleForSilentP2PRetry(); got != tc.want {
+				t.Fatalf("eligibleForSilentP2PRetry() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

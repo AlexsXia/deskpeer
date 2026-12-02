@@ -306,3 +306,47 @@ func TestWaitOrCachedBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestProbeFallsBackWhenSecondaryUnresponsive(t *testing.T) {
+	origFallbacks := defaultFallbackSTUNAddrs
+	t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+
+	silentConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentConn.Close()
+
+	t.Run("cone_via_fallback", func(t *testing.T) {
+		pub := net.IPv4(198, 51, 100, 77)
+		s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 42001 }, false)
+		sFallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 42001 }, false)
+		defaultFallbackSTUNAddrs = []string{sFallback.addr}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		res := Probe(ctx, s1.addr, silentConn.LocalAddr().String())
+		if res.Type != TypeCone || res.PublicIP != pub.String() || res.PrimaryPort != 42001 || res.SecondaryPort != 42001 {
+			t.Fatalf("got %+v, want cone 42001 via fallback", res)
+		}
+	})
+
+	t.Run("symmetric_via_fallback", func(t *testing.T) {
+		pub := net.IPv4(198, 51, 100, 78)
+		s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, call int) (net.IP, int) {
+			if call == 1 {
+				return pub, 43001
+			}
+			return pub, 43003
+		}, false)
+		sFallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 43002 }, false)
+		defaultFallbackSTUNAddrs = []string{sFallback.addr}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		res := Probe(ctx, s1.addr, silentConn.LocalAddr().String())
+		if res.Type != TypeSymmetricSequential || res.PortStep != 1 {
+			t.Fatalf("got %+v, want symmetric-sequential step 1 via fallback", res)
+		}
+	})
+}

@@ -144,6 +144,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSessionPin: String? = null
     private var lastSessionGuest: Boolean = false
     private var lastSessionPermissions: Permissions? = null
+    private var p2pAutoRetryCount: Int = 0
 
     init {
         viewModelScope.launch {
@@ -348,6 +349,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionTarget = null
         lastSessionPin = null
         lastSessionGuest = false
+        p2pAutoRetryCount = 0
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
@@ -384,6 +386,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             lastSessionPin = null
             lastSessionGuest = false
             lastSessionPermissions = null
+            p2pAutoRetryCount = 0
             publishSessionState(null)
             SessionForegroundService.stop(app)
             updateUi {
@@ -791,12 +794,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         guest: Boolean,
         forceTurnOverride: Boolean? = null,
         requestedPermissions: Permissions? = null,
+        resetRetry: Boolean = true,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
         runCatching { accountSyncSocket?.close() }
         accountSyncSocket = null
         sessionEngine?.close()
+        if (resetRetry) {
+            p2pAutoRetryCount = 0
+        }
         lastSessionTarget = target
         lastSessionPin = pin
         lastSessionGuest = guest
@@ -819,6 +826,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         publishSessionState(engine.state.value)
         sessionJob = viewModelScope.launch {
             engine.state.collect { state ->
+                val retryTarget = lastSessionTarget
+                if (state.phase == SessionPhase.ERROR &&
+                    state.canAutoRetryP2P &&
+                    p2pAutoRetryCount == 0 &&
+                    !lastSessionGuest &&
+                    retryTarget != null
+                ) {
+                    p2pAutoRetryCount = 1
+                    publishSessionState(
+                        state.copy(
+                            phase = SessionPhase.CONNECTING,
+                            error = null,
+                            canRetryWithTurn = false,
+                            canAutoRetryP2P = false,
+                            statusDetail = app.getString(R.string.session_status_retrying_p2p),
+                        ),
+                    )
+                    launchEngine(
+                        target = retryTarget,
+                        pin = lastSessionPin,
+                        guest = false,
+                        forceTurnOverride = false,
+                        requestedPermissions = lastSessionPermissions,
+                        resetRetry = false,
+                    )
+                    return@collect
+                }
                 publishSessionState(state)
                 if (state.phase == SessionPhase.ENDED || state.phase == SessionPhase.ERROR) {
                     SessionForegroundService.stop(app)

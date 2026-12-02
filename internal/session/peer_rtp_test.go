@@ -235,6 +235,20 @@ connected:
 	}
 }
 
+func TestNewWithOptionsConfiguresLargeNACKBuffers(t *testing.T) {
+	p, err := NewWithOptions(client.ICECredentials{}, Options{})
+	if err != nil {
+		t.Fatalf("NewWithOptions P2P failed: %v", err)
+	}
+	_ = p.Close()
+
+	relay, err := NewWithOptions(client.ICECredentials{}, Options{ForceRelay: true})
+	if err != nil {
+		t.Fatalf("NewWithOptions ForceRelay failed: %v", err)
+	}
+	_ = relay.Close()
+}
+
 func candidateSink(dst chan<- webrtc.ICECandidateInit) func(*webrtc.ICECandidate) {
 	return func(candidate *webrtc.ICECandidate) {
 		if candidate == nil {

@@ -966,3 +966,47 @@ func (c *simUDPConn) WriteMsgUDP(b, _ []byte, addr *net.UDPAddr) (int, int, erro
 	n, err := c.WriteToUDP(b, addr)
 	return n, 0, err
 }
+
+type mockBufferUDPConn struct {
+	transport.UDPConn
+	maxAccepted int
+	readTried   []int
+	writeTried  []int
+	readSet     int
+	writeSet    int
+}
+
+func (m *mockBufferUDPConn) SetReadBuffer(bytes int) error {
+	m.readTried = append(m.readTried, bytes)
+	if m.maxAccepted > 0 && bytes > m.maxAccepted {
+		return errors.New("buffer too large")
+	}
+	m.readSet = bytes
+	return nil
+}
+
+func (m *mockBufferUDPConn) SetWriteBuffer(bytes int) error {
+	m.writeTried = append(m.writeTried, bytes)
+	if m.maxAccepted > 0 && bytes > m.maxAccepted {
+		return errors.New("buffer too large")
+	}
+	m.writeSet = bytes
+	return nil
+}
+
+func TestConfigureUDPConnBuffersFallsBackWhenOSLimitsSize(t *testing.T) {
+	full := &mockBufferUDPConn{}
+	configureUDPConnBuffers(full)
+	if full.readSet != 4<<20 || full.writeSet != 4<<20 {
+		t.Fatalf("full read/write = %d/%d, want 4MiB/4MiB", full.readSet, full.writeSet)
+	}
+
+	capped := &mockBufferUDPConn{maxAccepted: 1 << 20}
+	configureUDPConnBuffers(capped)
+	if capped.readSet != 1<<20 || capped.writeSet != 1<<20 {
+		t.Fatalf("capped read/write = %d/%d, want 1MiB/1MiB", capped.readSet, capped.writeSet)
+	}
+	if len(capped.readTried) != 3 || capped.readTried[0] != 4<<20 || capped.readTried[1] != 2<<20 || capped.readTried[2] != 1<<20 {
+		t.Fatalf("unexpected fallback read attempts: %v", capped.readTried)
+	}
+}

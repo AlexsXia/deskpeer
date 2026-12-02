@@ -37,6 +37,10 @@ object NatProbe {
     private const val ATTR_XOR_MAPPED_ADDRESS = 0x0020
     private const val POSITIVE_TTL_MS = 5 * 60 * 1000L
     private const val NEGATIVE_TTL_MS = 60 * 1000L
+    private val FALLBACK_STUN_ENDPOINTS = listOf(
+        StunEndpoint("stun.cloudflare.com", DEFAULT_STUN_PORT),
+        StunEndpoint("stun.miwifi.com", DEFAULT_STUN_PORT),
+    )
 
     private val random = SecureRandom()
     private val cacheLock = Any()
@@ -84,7 +88,7 @@ object NatProbe {
         return first to second
     }
 
-    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 450L): NatProbeResult {
+    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 700L): NatProbeResult {
         val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
         val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}"
         val now = System.currentTimeMillis()
@@ -122,13 +126,26 @@ object NatProbe {
         timeoutMs: Long = 450L,
     ): NatProbeResult {
         val pAddr = resolveUdp4(primary) ?: return NatProbeResult()
-        val sAddr = resolveUdp4(secondary) ?: return NatProbeResult()
+        val sAddr = resolveUdp4(secondary)
         val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
 
         DatagramSocket(0).use { sock1 ->
             val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 180)) ?: return NatProbeResult()
-            val r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 180))
-                ?: return NatProbeResult(publicIp = r1.first, primaryPort = r1.second)
+            var r2 = sAddr?.let { queryStun(sock1, it, remainingSlice(deadlineMs, 180)) }
+            if (r2 == null) {
+                for (cand in FALLBACK_STUN_ENDPOINTS) {
+                    val left = deadlineMs - System.currentTimeMillis()
+                    if (left <= 60L) break
+                    val candAddr = resolveUdp4(cand) ?: continue
+                    if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
+                    if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
+                    r2 = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 220))
+                    if (r2 != null) break
+                }
+            }
+            if (r2 == null) {
+                return NatProbeResult(publicIp = r1.first, primaryPort = r1.second)
+            }
 
             if (r1.first == r2.first && r1.second == r2.second) {
                 return NatProbeResult(

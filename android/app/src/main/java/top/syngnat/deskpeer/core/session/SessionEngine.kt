@@ -94,6 +94,7 @@ data class SessionUiState(
     val warning: String? = null,
     val error: String? = null,
     val canRetryWithTurn: Boolean = false,
+    val canAutoRetryP2P: Boolean = false,
     val permissions: Permissions = Permissions(screen = true, mouse = true, keyboard = true),
     val monitors: List<MonitorInfo> = emptyList(),
     val selectedMonitor: Int? = null,
@@ -248,6 +249,9 @@ class SessionEngine(
     private val pointerSeq = AtomicLong(0L)
     @Volatile
     private var localDeviceId: String = ""
+    @Volatile
+    private var requestMode: String = ""
+    private val everConnected = AtomicBoolean(false)
 
     private val lock = Any()
     private var negotiationStarted = false
@@ -337,7 +341,7 @@ class SessionEngine(
                 scope.launch { receiveSignals(socket) }
                 scope.launch { collectStats() }
                 if (closed.get()) return
-                val natResult = withTimeoutOrNull(300L) { natDeferred.await() } ?: NatProbeResult()
+                val natResult = withTimeoutOrNull(450L) { natDeferred.await() } ?: NatProbeResult()
                 Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep}")
                 sendSessionRequest(buildRequestPayload(natResult))
             } finally {
@@ -1039,6 +1043,7 @@ class SessionEngine(
 
     private suspend fun sendSessionRequest(requestPayload: SessionRequestPayload) {
         val socket = signal ?: throw SessionSetupException(appContext.getString(R.string.session_error_start_generic))
+        requestMode = requestPayload.mode
         stateFlow.update {
             it.copy(
                 phase = SessionPhase.WAITING_APPROVAL,
@@ -2011,7 +2016,9 @@ class SessionEngine(
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             Log.i("DeskPeerSession", "ICE connection state=$state")
-            if (state == PeerConnection.IceConnectionState.FAILED) {
+            if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
+                everConnected.set(true)
+            } else if (state == PeerConnection.IceConnectionState.FAILED) {
                 failMessage(
                     appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
@@ -2049,6 +2056,7 @@ class SessionEngine(
             Log.i("DeskPeerSession", "PeerConnection state=$newState")
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> {
+                    everConnected.set(true)
                     synchronized(lock) {
                         negotiationTimeoutJob?.cancel()
                         negotiationTimeoutJob = null
@@ -2104,12 +2112,20 @@ class SessionEngine(
 
     private fun failMessage(message: String, canRetryWithTurn: Boolean = false) {
         if (closed.get() || !fatalHandled.compareAndSet(false, true)) return
+        val hasAnswer = synchronized(lock) { remoteDescriptionReady }
+        val allowAutoRetryP2P = canRetryWithTurn &&
+            !forceTurn &&
+            !guest &&
+            requestMode != Wire.MODE_ATTENDED &&
+            !everConnected.get() &&
+            hasAnswer
         stateFlow.update {
             it.copy(
                 phase = SessionPhase.ERROR,
                 error = message,
                 statusDetail = message,
                 canRetryWithTurn = canRetryWithTurn,
+                canAutoRetryP2P = allowAutoRetryP2P,
             )
         }
         close(userInitiated = false)

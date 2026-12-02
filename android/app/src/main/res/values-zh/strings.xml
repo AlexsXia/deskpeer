@@ -237,6 +237,7 @@
     <string name="session_status_waiting_remote">等待远程电脑确认</string>
     <string name="session_status_remote_answer">正在应用远程应答</string>
     <string name="session_status_connecting_p2p">正在建立 P2P 直连链路…</string>
+    <string name="session_status_retrying_p2p">P2P 直连受阻，正在自动重试一次…</string>
     <string name="session_status_connecting_turn">正在建立 TURN 中继链路…</string>
     <string name="session_status_approved">远程电脑已同意</string>
     <string name="session_retry_turn">使用 TURN 中继重试</string>

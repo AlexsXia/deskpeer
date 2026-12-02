@@ -51,6 +51,10 @@ type controllerSession struct {
 	guestMode       bool
 	forceRelay      bool
 	p2pOnly         bool
+	p2pRetryAttempt int
+	requestMode     string
+	unattendedPIN   string
+	retrying        atomic.Bool
 	peer            *session.Peer
 	channels  session.Channels
 	ws        *client.SignalConn
@@ -223,6 +227,10 @@ func (a *app) cancelPendingStart() bool {
 }
 
 func (a *app) startSession() {
+	a.startSessionWithAttempt(0, "", false)
+}
+
+func (a *app) startSessionWithAttempt(attempt int, pinOverride string, unattendedOverride bool) {
 	if a.session != nil || a.busy || (a.user.ID == "" && !a.guestMode) {
 		return
 	}
@@ -235,9 +243,14 @@ func (a *app) startSession() {
 		a.showToast(tr("Phone / tablet remote control is not supported yet"), badgeNeutral)
 		return
 	}
-	pin := unattended.NormalizePIN(a.unattendedPassword)
-	a.unattendedPassword = pin
 	useUnattended := a.unattendedConnect
+	pin := unattended.NormalizePIN(a.unattendedPassword)
+	if attempt > 0 {
+		useUnattended = unattendedOverride
+		pin = unattended.NormalizePIN(pinOverride)
+	} else {
+		a.unattendedPassword = pin
+	}
 	a.sessionAuthErr = ""
 	if useUnattended {
 		if pin == "" {
@@ -406,10 +419,10 @@ func (a *app) startSession() {
 			initialMonitor = requestedMonitor
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 3), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -450,6 +463,9 @@ func (a *app) startSession() {
 					}
 				})
 			case webrtc.PeerConnectionStateFailed:
+				if cs.trySilentP2PRetry("peer state failed") {
+					return
+				}
 				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
 				if p2pOnly {
 					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.")
@@ -481,6 +497,9 @@ func (a *app) startSession() {
 			failIfCurrent(err)
 			return
 		}
+		cs.mu.Lock()
+		cs.requestMode = requestPayload.Mode
+		cs.mu.Unlock()
 		requestPayload.VideoCodecs = desktopVideoCodecs()
 		requestPayload.VideoCodec = initialCodec
 		requestPayload.RequestedPermissions = &requestedPerms
@@ -1622,6 +1641,10 @@ func (cs *controllerSession) shouldHideLocalCursor() bool {
 func localizeRemoteError(code protocol.ErrorCode, message string) string {
 	switch code {
 	case protocol.ErrorCodeInputPrivilege:
+		lower := strings.ToLower(message)
+		if strings.Contains(lower, "lock screen") || strings.Contains(lower, "deskpeer system service") {
+			return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
+		}
 		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
 	default:
 		return strings.TrimSpace(message)
@@ -2229,7 +2252,47 @@ func (cs *controllerSession) handleNegotiationTimeout() {
 	reason := formatNegotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay, localNAT, peerNAT, localSrflx, remoteSrflx)
 	log.Printf("session %s negotiation timed out (has_answer=%t ice_state=%s local_nat=%s/%d peer_nat=%s/%d local_cands=host:%d,srflx:%d remote_cands=host:%d,srflx:%d): %s",
 		cs.id, hasAnswer, iceState, localNAT, localStep, peerNAT, peerStep, localHosts, localSrflx, remoteHosts, remoteSrflx, reason)
+	if cs.trySilentP2PRetry("negotiation timed out") {
+		return
+	}
 	cs.failActiveSession(reason, "Session failed")
+}
+
+func (cs *controllerSession) eligibleForSilentP2PRetry() bool {
+	if cs == nil || cs.app == nil || cs.app.user.ID == "" || !cs.p2pOnly || cs.guestMode || cs.p2pRetryAttempt != 0 || cs.mediaConnected.Load() {
+		return false
+	}
+	cs.mu.Lock()
+	hasAnswer := cs.remoteDescriptionReady
+	mode := cs.requestMode
+	cs.mu.Unlock()
+	if !hasAnswer {
+		return false
+	}
+	return mode == protocol.SessionModeTrusted || mode == protocol.SessionModeUnattended
+}
+
+func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
+	if !cs.eligibleForSilentP2PRetry() {
+		return false
+	}
+	if !cs.retrying.CompareAndSwap(false, true) {
+		return false
+	}
+	retryPIN := cs.unattendedPIN
+	retryUnattended := retryPIN != ""
+	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
+	cs.app.update(func() {
+		if cs.app.session != cs {
+			return
+		}
+		cs.app.closeSession()
+		cs.app.busy = false
+		cs.app.err = ""
+		cs.app.status = tr("P2P direct connection blocked; retrying once automatically…")
+		cs.app.startSessionWithAttempt(1, retryPIN, retryUnattended)
+	})
+	return true
 }
 
 func (cs *controllerSession) failActiveSession(reason, appStatus string) {
@@ -2504,6 +2567,7 @@ func (cs *controllerSession) close() {
 	cs.mu.Lock()
 	cs.inputReady = false
 	cs.mu.Unlock()
+	cs.unattendedPIN = ""
 	cs.cancelPendingPointerMove()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()

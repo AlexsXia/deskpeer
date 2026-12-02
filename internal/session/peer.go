@@ -37,7 +37,12 @@ type Options struct {
 	PeerNATPortStep       int
 }
 
-const defaultICEMaxBindingRequests uint16 = 60
+const (
+	defaultICEMaxBindingRequests  uint16 = 120
+	defaultICEDisconnectedTimeout        = 12 * time.Second
+	defaultICEFailedTimeout              = 25 * time.Second
+	defaultICEKeepaliveInterval          = 2 * time.Second
+)
 
 type Peer struct {
 	pc        *webrtc.PeerConnection
@@ -68,7 +73,9 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	if options.ICEMaxBindingRequests > 0 {
 		maxBindingReqs = options.ICEMaxBindingRequests
 	}
+	settingEngine.SetICETimeouts(defaultICEDisconnectedTimeout, defaultICEFailedTimeout, defaultICEKeepaliveInterval)
 	settingEngine.SetICEMaxBindingRequests(maxBindingReqs)
+	settingEngine.SetInterfaceFilter(allowICEInterface)
 	settingEngine.SetIPFilter(allowICEIP)
 
 	var pn *punchNet
@@ -112,8 +119,17 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 				puncher = newHardNATPuncher(pn, cfg, hint, options.Logger)
 			}
 		}
-	} else if options.Net != nil {
-		settingEngine.SetNet(options.Net)
+	} else {
+		baseNet := options.Net
+		if baseNet == nil {
+			stdNet, err := stdnet.NewNet()
+			if err == nil {
+				baseNet = stdNet
+			}
+		}
+		if baseNet != nil {
+			settingEngine.SetNet(&bufferedUDPNet{Net: baseNet})
+		}
 	}
 
 	mediaEngine, err := newVideoMediaEngine()
@@ -124,7 +140,13 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	if err := webrtc.RegisterDefaultInterceptorsWithOptions(
 		mediaEngine,
 		interceptorRegistry,
-		webrtc.WithNackGeneratorOptions(nack.GeneratorInterval(10*time.Millisecond)),
+		webrtc.WithNackGeneratorOptions(
+			nack.GeneratorInterval(10*time.Millisecond),
+			nack.GeneratorSize(4096),
+		),
+		webrtc.WithNackResponderOptions(
+			nack.ResponderSize(4096),
+		),
 	); err != nil {
 		return nil, fmt.Errorf("register interceptors: %w", err)
 	}
@@ -246,8 +268,58 @@ func stunURLFromTURN(urls []string) string {
 	return ""
 }
 
+var ignoredICEInterfacePrefixes = []string{
+	"docker",
+	"veth",
+	"br-",
+	"virbr",
+	"podman",
+	"cni",
+	"flannel",
+	"kube",
+	"utun",
+	"tun",
+	"tap",
+	"tailscale",
+	"zt",
+	"wg",
+	"vmnet",
+	"vboxnet",
+	"clash",
+	"mihomo",
+	"sing-",
+	"wsl",
+	"vethernet",
+	"hyper-v",
+	"npcap",
+	"awdl",
+	"llw",
+	"anpi",
+	"bridge",
+}
+
+func allowICEInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return true
+	}
+	switch lower {
+	case "meta", "clash", "mihomo", "tailscale", "singbox":
+		return false
+	}
+	for _, prefix := range ignoredICEInterfacePrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
 func allowICEIP(ip net.IP) bool {
 	if ip == nil {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return false
 	}
 	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {

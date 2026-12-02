@@ -35,15 +35,30 @@ func TestFilterICEURLs(t *testing.T) {
 	}
 }
 
-func TestAllowICEIPRejectsFakeIPRange(t *testing.T) {
-	for _, raw := range []string{"198.18.0.1", "198.19.255.254"} {
+func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
+	for _, raw := range []string{"198.18.0.1", "198.19.255.254", "169.254.1.2", "fe80::1", "0.0.0.0", "224.0.0.1"} {
 		if allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = true, want false", raw)
 		}
 	}
-	for _, raw := range []string{"192.168.1.142", "14.216.58.66", "198.20.0.1"} {
+	for _, raw := range []string{"192.168.1.142", "14.216.58.66", "198.20.0.1", "10.0.0.5", "127.0.0.1"} {
 		if !allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = false, want true", raw)
+		}
+	}
+}
+
+func TestAllowICEInterfaceFiltersVirtualAndTunnelAdapters(t *testing.T) {
+	rejected := []string{"docker0", "veth123abc", "br-0a1b2c", "virbr0", "utun3", "tun0", "tap0", "tailscale0", "wg0", "vmnet8", "vboxnet0", "Meta", "Clash", "mihomo", "vEthernet (WSL)", "awdl0", "llw0", "bridge0"}
+	for _, name := range rejected {
+		if allowICEInterface(name) {
+			t.Fatalf("allowICEInterface(%q) = true, want false", name)
+		}
+	}
+	allowed := []string{"en0", "en1", "eth0", "wlan0", "Ethernet", "WLAN", "Wi-Fi", "lo0", ""}
+	for _, name := range allowed {
+		if !allowICEInterface(name) {
+			t.Fatalf("allowICEInterface(%q) = false, want true", name)
 		}
 	}
 }

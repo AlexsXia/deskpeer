@@ -21,7 +21,7 @@ const (
 	TypeSymmetricRandom     = "symmetric-random"
 
 	defaultSTUNPort      = 3478
-	defaultProbeTimeout  = 1500 * time.Millisecond
+	defaultProbeTimeout  = 2200 * time.Millisecond
 	singleQueryTimeout   = 350 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
 	staleCacheTTL        = 60 * time.Minute
@@ -62,6 +62,11 @@ type probeWait struct {
 var (
 	defaultOnce   sync.Once
 	defaultProber *Prober
+
+	defaultFallbackSTUNAddrs = []string{
+		"stun.cloudflare.com:3478",
+		"stun.miwifi.com:3478",
+	}
 )
 
 // Default returns the process-wide cached STUN NAT prober.
@@ -355,6 +360,24 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 		return Result{Type: TypeUnknown, ProbedAt: time.Now()}
 	}
 	ip2, port2, ok2 := querySTUN(ctx, conn1, sAddr)
+	if !ok2 {
+		for _, fallbackAddr := range defaultFallbackSTUNAddrs {
+			if ctx.Err() != nil {
+				break
+			}
+			candCtx, candCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			candAddr, candErr := resolveUDP4(candCtx, fallbackAddr)
+			if candErr == nil &&
+				!(candAddr.IP.Equal(pAddr.IP) && candAddr.Port == pAddr.Port) &&
+				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) {
+				ip2, port2, ok2 = querySTUN(candCtx, conn1, candAddr)
+			}
+			candCancel()
+			if ok2 {
+				break
+			}
+		}
+	}
 	if !ok2 {
 		return Result{Type: TypeUnknown, PublicIP: ip1, PrimaryPort: port1, ProbedAt: time.Now()}
 	}

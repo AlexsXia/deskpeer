@@ -219,6 +219,52 @@ struct DeskPeerCoreVerify {
         memStore.setHapticFeedback(false)
         expect(memStore.themePreset(defaultPreset: "12t") == "classic" && memStore.trackpadSensitivity() == 2.5 && !memStore.hapticFeedback(), "store clamps sensitivity & persists preset/haptic")
 
+        // 10. NatProbe STUN packet/parser & SessionRequestPayload NAT hints
+        let txId: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        let (stunReq, gotTx) = NatProbe.buildBindingRequest(txId: txId)
+        expect(stunReq.count == 20 && gotTx == txId, "NatProbe builds 20-byte RFC 5389 binding request")
+        // Build mock XOR-MAPPED-ADDRESS response for 198.51.100.42:40001
+        let xorPort = UInt16(40001 ^ 0x2112)
+        var xorResp: [UInt8] = [
+            0x01, 0x01, 0x00, 0x0c,
+            0x21, 0x12, 0xa4, 0x42,
+        ] + txId + [
+            0x00, 0x20, 0x00, 0x08,
+            0x00, 0x01, UInt8(xorPort >> 8), UInt8(xorPort & 0xff),
+            198 ^ 0x21, 51 ^ 0x12, 100 ^ 0xa4, 42 ^ 0x42,
+        ]
+        let parsedXor = NatProbe.parseBindingResponse(xorResp, expectedTxId: txId)
+        expect(parsedXor?.host == "198.51.100.42" && parsedXor?.port == 40001, "NatProbe decodes XOR-MAPPED-ADDRESS")
+        xorResp[8] = 99
+        expect(NatProbe.parseBindingResponse(xorResp, expectedTxId: txId) == nil, "NatProbe rejects mismatched transaction ID")
+        let mappedResp: [UInt8] = [
+            0x01, 0x01, 0x00, 0x0c,
+            0x21, 0x12, 0xa4, 0x42,
+        ] + txId + [
+            0x00, 0x01, 0x00, 0x08,
+            0x00, 0x01, 0x9c, 0x41, // 40001
+            203, 0, 113, 9,
+        ]
+        let parsedMapped = NatProbe.parseBindingResponse(mappedResp, expectedTxId: txId)
+        expect(parsedMapped?.host == "203.0.113.9" && parsedMapped?.port == 40001, "NatProbe decodes MAPPED-ADDRESS")
+        let stunPair = NatProbe.resolveStunPair(iceUrls: ["turn:turn.syngnat.top:3478?transport=udp"])
+        expect(stunPair?.primary == StunEndpoint(host: "stun.syngnat.top", port: 3478) && stunPair?.secondary == StunEndpoint(host: "stun.syngnat.top", port: 3479), "NatProbe resolves STUN pair from TURN URL")
+        expect(NatProbe.resolveStunPair(iceUrls: []) == nil, "NatProbe returns nil on empty ICE URLs")
+
+        let natReq = SessionRequestPayload(
+            mode: Wire.modeTrusted,
+            capabilities: ["screen"],
+            transport: "p2p",
+            natType: NatProbeResult.typeSymmetricSequential,
+            natPortStep: 2
+        )
+        let natReqData = try Wire.encoder.encode(natReq)
+        let natReqJson = String(data: natReqData, encoding: .utf8) ?? ""
+        expect(natReqJson.contains("\"nat_type\":\"symmetric-sequential\"") && natReqJson.contains("\"nat_port_step\":2"), "SessionRequestPayload encodes NAT hints")
+        let noNatReqData = try Wire.encoder.encode(SessionRequestPayload(mode: Wire.modeTrusted, capabilities: ["screen"]))
+        let noNatReqJson = String(data: noNatReqData, encoding: .utf8) ?? ""
+        expect(!noNatReqJson.contains("nat_type") && !noNatReqJson.contains("nat_port_step"), "SessionRequestPayload omits nil NAT hints")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }
