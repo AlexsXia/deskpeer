@@ -12,12 +12,10 @@ case "$arch" in
   arm64)
     platform_arch="arm64"
     libvpx_target="arm64-darwin22-gcc"
-    svtav1_asm="TRUE"
     ;;
   amd64)
     platform_arch="x86_64"
     libvpx_target="x86_64-darwin22-gcc"
-    svtav1_asm="TRUE"
     ;;
   *) echo "unsupported architecture: $arch" >&2; exit 2 ;;
 esac
@@ -29,7 +27,7 @@ libvpx_url="https://github.com/webmproject/libvpx/archive/refs/tags/v1.15.0.tar.
 libvpx_sha256="e935eded7d81631a538bfae703fd1e293aad1c7fd3407ba00440c95105d2011e"
 svtav1_version="4.3.0"
 svtav1_url="https://gitlab.com/AOMediaCodec/SVT-AV1/-/archive/v${svtav1_version}/SVT-AV1-v${svtav1_version}.tar.bz2"
-svtav1_sha256="9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b955d"
+svtav1_sha256="9223ce06e6172ad41357ed23b3b00f036e03794b86b0e20ea9ccb3f648b8955d"
 dav1d_version="1.5.5"
 dav1d_url="https://code.videolan.org/videolan/dav1d/-/archive/${dav1d_version}/dav1d-${dav1d_version}.tar.bz2"
 dav1d_sha256="afc5378daba30eafd11d7b4f0ec863270d7b175f38393a2e1e0ff76f3a45c8b9"
@@ -121,9 +119,8 @@ tar -xjf "$svtav1_archive" --strip-components=1 -C "$svtav1_build"
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_APPS=OFF \
-    -DBUILD_DEC=OFF \
     -DBUILD_TESTING=OFF \
-    -DENABLE_NASM="$svtav1_asm" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_OSX_ARCHITECTURES="$platform_arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$min_macos" \
     -DCMAKE_INSTALL_PREFIX="$svtav1_prefix" \
@@ -141,6 +138,7 @@ tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
   LDFLAGS="-arch $platform_arch -mmacosx-version-min=$min_macos" \
   meson setup build \
     --prefix="$dav1d_prefix" \
+    --libdir=lib \
     --default-library=static \
     --buildtype=release \
     -Denable_tools=false \

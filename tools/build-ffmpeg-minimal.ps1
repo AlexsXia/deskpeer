@@ -62,9 +62,8 @@ $configureLines = @(
     'export PATH=/ucrt64/bin:/usr/bin:$PATH',
     'export PKG_CONFIG_PATH=/ucrt64/lib/pkgconfig:${PKG_CONFIG_PATH:-}',
     'cd "$1"',
-    'command -v make >/dev/null',
-    'command -v nasm >/dev/null',
-    'command -v pkg-config >/dev/null',
+    'which make nasm pkg-config',
+    'pkg-config --modversion vpx SvtAv1Enc dav1d',
     './configure \',
     '  --prefix="$PWD/out" \',
     '  --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect \',
@@ -92,9 +91,27 @@ Copy-Item -Path (Join-Path $outDir 'bin\*.dll') -Destination $bin
 foreach ($pattern in @('libvpx*.dll', 'libSvtAv1Enc*.dll', 'libdav1d*.dll', 'libwinpthread-1.dll', 'libgcc_s_seh-1.dll', 'libstdc++-6.dll')) {
     Get-ChildItem -Path (Join-Path $MsysRoot 'ucrt64\bin') -Filter $pattern -ErrorAction SilentlyContinue | Copy-Item -Destination $bin -Force
 }
-# Ensure any other transitive MSYS2 UCRT64 DLL dependencies (if any) are also copied.
+# Ensure all transitive MSYS2 UCRT64 DLL dependencies are copied until fixed point.
 $binMsys = ConvertTo-MsysPath $bin
-& $bash -lc 'set -e; export PATH=/ucrt64/bin:/usr/bin:$PATH; cd "$1"; for f in ffmpeg.exe *.dll; do ldd "$f" 2>/dev/null || true; done | awk '\''/\/ucrt64\/bin\// {print $3}'\'' | sort -u | while read -r dll; do [ -f "$dll" ] && cp -u "$dll" .; done' deps $binMsys
+$depsLines = @(
+    'set -e',
+    'export PATH=/ucrt64/bin:/usr/bin:$PATH',
+    'cd "$1"',
+    'changed=1',
+    'while [ "$changed" -eq 1 ]; do',
+    '  changed=0',
+    '  for f in ffmpeg.exe *.dll; do',
+    '    [ -f "$f" ] || continue',
+    '    while read -r dll; do',
+    '      if [ -f "$dll" ] && [ ! -f "./$(basename "$dll")" ]; then',
+    '        cp -u "$dll" .',
+    '        changed=1',
+    '      fi',
+    '    done < <(ldd "$f" 2>/dev/null | awk ''/\/ucrt64\/bin\// {print $3}'' | sort -u)',
+    '  done',
+    'done'
+)
+& $bash -lc (($depsLines -join "`n")) deps $binMsys
 if ($LASTEXITCODE -ne 0) { throw 'Failed to collect UCRT64 runtime DLL dependencies' }
 
 Copy-Item -LiteralPath (Join-Path $buildDir 'COPYING.LGPLv2.1') -Destination (Join-Path $stage 'LICENSE.txt')
