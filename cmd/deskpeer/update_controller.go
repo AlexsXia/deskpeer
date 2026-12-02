@@ -50,6 +50,13 @@ func (a *app) startUpdateChecks() {
 		return
 	}
 	go func() {
+		if canMoveMacAppToApplications() {
+			a.update(func() {
+				if !a.hostApprovalOpen {
+					a.macInstallPromptOpen = true
+				}
+			})
+		}
 		if !mygo.Updater.Enabled() {
 			return
 		}
@@ -114,7 +121,7 @@ func (a *app) applyUpdateCheck(release *mygo.Update, err error) {
 	case errors.Is(err, mygo.ErrUpdatesDisabled):
 		a.updates.phase = updateDisabled
 		a.updates.release = nil
-		a.updates.errorText = tr("This build cannot update itself.")
+		a.updates.errorText = disabledUpdateMessage(currentInstallIssue())
 		a.availableUpdateVersion = ""
 	case err != nil:
 		a.updates.phase = updateError
@@ -286,6 +293,31 @@ func (a *app) restartForUpdate() {
 	a.closeSession()
 	a.stopManagedAgentAndWait()
 	mygo.App.Relaunch()
+}
+
+func (a *app) moveMacAppToApplications() {
+	if a.macInstallBusy || !canMoveMacAppToApplications() {
+		return
+	}
+	a.macInstallBusy = true
+	a.macInstallError = ""
+	go func() {
+		a.closeSession()
+		a.stopManagedAgentAndWait()
+		_, err := installMacAppToApplications()
+		a.update(func() {
+			a.macInstallBusy = false
+			if err != nil {
+				a.macInstallError = err.Error()
+				if a.updates.phase == updateDisabled {
+					a.updates.errorText = disabledUpdateMessage(currentInstallIssue()) + "\n\n" + err.Error()
+				}
+				return
+			}
+			a.macInstallPromptOpen = false
+			a.quitFromTray()
+		})
+	}()
 }
 
 func (a *app) applyUpdatePreview() bool {

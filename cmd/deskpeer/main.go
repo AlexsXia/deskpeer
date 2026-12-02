@@ -153,6 +153,9 @@ type app struct {
 	settingsBitrateMbps    int
 	hostShieldExpanded     bool
 	privacyCurtainWin      *mygo.Window
+	macInstallPromptOpen   bool
+	macInstallBusy         bool
+	macInstallError        string
 	toastText              string
 	toastTone              badgeTone
 	toastSeq               uint64
@@ -202,7 +205,12 @@ func main() {
 		os.Getenv("__CFBundleIdentifier"),
 		os.Getenv("TERM_PROGRAM"),
 	)
-	if app.macLaunchHost != "" && !macLaunchServicesRelaunchRequested() {
+	if shouldRelaunchMacAppFromFinder(
+		app.macLaunchHost,
+		appIsDev(),
+		macLaunchServicesRelaunchRequested(),
+		os.Getenv("DESKPEER_MAC_RELAUNCH"),
+	) {
 		_ = os.Remove(permission.StatusPath())
 		if relaunched, err := relaunchMacAppFromFinder(); err != nil {
 			log.Printf("relaunch through LaunchServices failed: %v", err)
@@ -303,6 +311,7 @@ func (a *app) view(c *ui.Context) {
 			a.devicesView(c, p)
 		}
 		a.hostApprovalModal(c, p)
+		a.macInstallPromptModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)
 	})

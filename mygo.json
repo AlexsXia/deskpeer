@@ -12,6 +12,7 @@
   "resourcesExclude": ["windows-amd64/.gitkeep"],
   "out": "build",
   "macos": {
+    "dmgTitle": "DeskPeer",
     "minimumSystemVersion": "13.0",
     "infoPlist": {
       "NSScreenCaptureUsageDescription": "DeskPeer shares this Mac's screen with your other devices when you approve a remote session.",

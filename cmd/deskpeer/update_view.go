@@ -46,6 +46,100 @@ func (a *app) updateDrawerView(c *ui.Context, p palette) {
 	modal.Label(tr("Updates"))
 }
 
+func (a *app) macInstallPromptModal(c *ui.Context, p palette) {
+	if !a.macInstallPromptOpen {
+		return
+	}
+	issue := currentInstallIssue()
+	detail := disabledUpdateMessage(issue)
+	busy := a.macInstallBusy
+	errText := strings.TrimSpace(a.macInstallError)
+	modal := ui.DialogBase(c, &a.macInstallPromptOpen, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(10, 8, 14, 0.58))
+		panel.
+			Width(500).
+			MaxWidthPercent(94).
+			Padding(22).
+			Gap(14).
+			Background(p.CardBG).
+			Border(1, p.AccentSoftBorder).
+			Radius(18).
+			Shadow(0, 20, 48, 0, ui.RGBA(0, 0, 0, 0.42)).
+			Children(func() {
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Start).Gap(12).Children(func() {
+					iconWell(c, p, alertSVG, 40, true)
+					ui.Column(c).Grow(1).Gap(3).Children(func() {
+						ui.Text(c, "DESKPEER · MACOS INSTALLER").
+							FontSize(8.5).
+							FontWeight(700).
+							LetterSpacing(1.2).
+							TextColor(p.AccentOnSurface)
+						ui.Text(c, tr("Install DeskPeer to Applications")).
+							FontSize(17).
+							FontWeight(700).
+							TextColor(p.Text)
+					})
+					closeBtn := ui.ButtonBase(c).
+						Label(tr("Close")).
+						Width(28).
+						Height(28).
+						Radius(8).
+						Background(p.SurfaceSubtle).
+						Center().
+						Disabled(busy).
+						Shrink(0)
+					if !busy && closeBtn.Hovered() {
+						closeBtn.Background(p.SurfaceHover)
+					}
+					closeBtn.Children(func() {
+						ui.Icon(c, closeSVG).Size(13, 13).TextColor(p.TextMuted)
+					})
+					if closeBtn.Clicked() && !busy {
+						a.macInstallPromptOpen = false
+					}
+				})
+
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(14).
+					Gap(8).
+					Background(p.SurfaceSubtle).
+					Border(1, p.Border).
+					Radius(12).
+					Children(func() {
+						ui.Text(c, detail).
+							FontSize(11.5).
+							LineHeight(1.5).
+							TextColor(p.TextMuted).
+							Selectable()
+						if errText != "" {
+							ui.Text(c, errText).
+								FontSize(10.5).
+								LineHeight(1.4).
+								TextColor(p.Danger).
+								Selectable()
+						}
+					})
+
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Spacer(c)
+					secondaryButton(c, p, "Later", nil, busy, func() {
+						a.macInstallPromptOpen = false
+					}).Height(34)
+					actionLabel := "Move to Applications"
+					if busy {
+						actionLabel = "Moving to Applications…"
+					}
+					primaryButton(c, p, actionLabel, nil, busy, a.moveMacAppToApplications).Height(34)
+				})
+			})
+	})
+	modal.Label(tr("Install DeskPeer to Applications"))
+	if modal.Dismissed() && busy {
+		a.macInstallPromptOpen = true
+	}
+}
+
 func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
 	ui.Column(c).
 		Width(520).
@@ -370,7 +464,18 @@ func (a *app) updateDrawerActions(c *ui.Context, p palette) {
 		case updateError:
 			secondaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
 			primaryButton(c, p, "Retry", nil, false, a.retryUpdate).Height(32)
-		case updateChecking, updateUpToDate, updateDisabled:
+		case updateDisabled:
+			if canMoveMacAppToApplications() {
+				secondaryButton(c, p, "Close", nil, a.macInstallBusy, func() { a.updates.open = false }).Height(32)
+				actionLabel := "Move to Applications"
+				if a.macInstallBusy {
+					actionLabel = "Moving to Applications…"
+				}
+				primaryButton(c, p, actionLabel, nil, a.macInstallBusy, a.moveMacAppToApplications).Height(32)
+			} else {
+				primaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
+			}
+		case updateChecking, updateUpToDate:
 			primaryButton(c, p, "Close", nil, false, func() { a.updates.open = false }).Height(32)
 		case updateInstalling:
 			ui.Progress(c, -1).Width(110).Height(4).Label(tr("Update installation progress"))

@@ -12,8 +12,8 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 | --- | --- |
 | `deskpeer-setup-<version>-amd64.exe` | Windows 安装器，普通 Windows 用户只需要这个文件 |
 | `deskpeer-setup-<version>-arm64.exe` | Windows ARM64 安装器，原生 ARM64 主程序与 Agent |
-| `deskpeer-<version>-macos-arm64.zip` | macOS 13+ Apple silicon 客户端 |
-| `deskpeer-<version>-macos-amd64.zip` | macOS 13+ Intel 客户端 |
+| `deskpeer-<version>-macos-arm64.dmg` | macOS 13+ Apple silicon 安装镜像（打开后将 `DeskPeer.app` 拖入 `Applications`） |
+| `deskpeer-<version>-macos-amd64.dmg` | macOS 13+ Intel 安装镜像（打开后将 `DeskPeer.app` 拖入 `Applications`） |
 | `install.ps1` | Windows 脚本安装备用入口 |
 | `install.sh` | macOS 更新脚本 |
 | `deskpeer-android-<version>-arm64-v8a.apk` | 64 位 ARM Android 推荐包，实体手机优先使用 |
