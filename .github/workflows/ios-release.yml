@@ -10,7 +10,7 @@ jobs:
   release:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Resolve DeskPeer version
         run: |
@@ -33,7 +33,7 @@ jobs:
           unzip -l "out/deskpeer-ios-${IOS_VERSION}-unsigned.ipa" | grep -F "Payload/DeskPeer.app/DeskPeer"
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: deskpeer-ios-${{ env.IOS_VERSION }}-unsigned-ipa
           path: out/deskpeer-ios-${{ env.IOS_VERSION }}-unsigned.ipa
