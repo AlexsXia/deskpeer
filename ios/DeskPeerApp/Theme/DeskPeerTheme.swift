@@ -1,76 +1,191 @@
 import SwiftUI
 
 public struct DeskPeerPalette: Sendable {
+    public let id: String
     public let dark: Bool
     public let bg: Color
     public let surface: Color
     public let surfaceAlt: Color
+    public let surfaceHover: Color
     public let border: Color
+    public let controlBorder: Color
     public let textPrimary: Color
     public let textSecondary: Color
+    public let textMuted: Color
     public let accent: Color
     public let accentSoft: Color
     public let accentBorder: Color
     public let accentText: Color
+    public let amethyst: Color
+    public let amethystSoft: Color
     public let success: Color
     public let successSoft: Color
     public let warning: Color
     public let warningSoft: Color
     public let danger: Color
     public let dangerSoft: Color
-    public let amethyst: Color
-    public let amethystSoft: Color
-    public let stageBg: Color
+    public let stageBlack: Color
+    public let stageSurface: Color
+    public let stageRaised: Color
+    public let stageBorder: Color
+    public let stageText: Color
+    public let stageMuted: Color
+    public let stageAccent: Color
+    public let stageDanger: Color
 
-    public static let obsidianDark = DeskPeerPalette(
+    public var stageBg: Color { stageBlack }
+
+    public static let obsidian12T = DeskPeerPalette(
+        id: "12t",
         dark: true,
         bg: Color(hex: 0x141117),
         surface: Color(hex: 0x1D1821),
         surfaceAlt: Color(hex: 0x241E29),
+        surfaceHover: Color(hex: 0x2C2533),
         border: Color(hex: 0x322938),
+        controlBorder: Color(hex: 0x7E6F8E),
         textPrimary: Color(hex: 0xF6EFFA),
         textSecondary: Color(hex: 0xA498B0),
+        textMuted: Color(hex: 0x8C7FA0),
         accent: Color(hex: 0xF0A66D),
         accentSoft: Color(hex: 0x2F211B),
         accentBorder: Color(hex: 0x6B4429),
         accentText: Color(hex: 0x141117),
+        amethyst: Color(hex: 0xC06CFF),
+        amethystSoft: Color(hex: 0x2B1B3B),
         success: Color(hex: 0x34D399),
         successSoft: Color(hex: 0x142E27),
         warning: Color(hex: 0xFBBF24),
         warningSoft: Color(hex: 0x352814),
         danger: Color(hex: 0xFB7185),
         dangerSoft: Color(hex: 0x381922),
-        amethyst: Color(hex: 0xC06CFF),
-        amethystSoft: Color(hex: 0x2B1B3B),
-        stageBg: Color(hex: 0x0D0B10)
+        stageBlack: Color(hex: 0x0D0B10),
+        stageSurface: Color(hex: 0x1D1821),
+        stageRaised: Color(hex: 0x241E29),
+        stageBorder: Color(hex: 0x322938),
+        stageText: Color(hex: 0xF6EFFA),
+        stageMuted: Color(hex: 0xA498B0),
+        stageAccent: Color(hex: 0xF0A66D),
+        stageDanger: Color(hex: 0xFB7185)
     )
 
-    public static let paperLight = DeskPeerPalette(
+    public static let paper12T = DeskPeerPalette(
+        id: "12t",
         dark: false,
         bg: Color(hex: 0xF6F2F9),
         surface: Color(hex: 0xFFFFFF),
-        surfaceAlt: Color(hex: 0xF2ECF7),
-        border: Color(hex: 0xDDD3E8),
-        textPrimary: Color(hex: 0x1E1826),
-        textSecondary: Color(hex: 0x625673),
-        accent: Color(hex: 0x9E4711),
+        surfaceAlt: Color(hex: 0xEDE6F3),
+        surfaceHover: Color(hex: 0xE5DCF0),
+        border: Color(hex: 0xDFD6E8),
+        controlBorder: Color(hex: 0x7A6C88),
+        textPrimary: Color(hex: 0x141117),
+        textSecondary: Color(hex: 0x5A4E66),
+        textMuted: Color(hex: 0x6E627C),
+        accent: Color(hex: 0xAD5116),
         accentSoft: Color(hex: 0xFCEEE4),
         accentBorder: Color(hex: 0xE8C4AD),
         accentText: Color(hex: 0xFFFFFF),
+        amethyst: Color(hex: 0x7C3AED),
+        amethystSoft: Color(hex: 0xF1E9FE),
         success: Color(hex: 0x047857),
         successSoft: Color(hex: 0xE1F5EE),
         warning: Color(hex: 0x8A5600),
         warningSoft: Color(hex: 0xF5E9D3),
         danger: Color(hex: 0xB4233C),
         dangerSoft: Color(hex: 0xFCE8EC),
-        amethyst: Color(hex: 0x6D28D9),
-        amethystSoft: Color(hex: 0xF1E9FE),
-        stageBg: Color(hex: 0x0D0B10)
+        stageBlack: Color(hex: 0x0D0B10),
+        stageSurface: Color(hex: 0x1D1821),
+        stageRaised: Color(hex: 0x241E29),
+        stageBorder: Color(hex: 0x322938),
+        stageText: Color(hex: 0xF6EFFA),
+        stageMuted: Color(hex: 0xA498B0),
+        stageAccent: Color(hex: 0xF0A66D),
+        stageDanger: Color(hex: 0xFB7185)
     )
+
+    public static let classicDark = DeskPeerPalette(
+        id: "classic",
+        dark: true,
+        bg: Color(hex: 0x0E131A),
+        surface: Color(hex: 0x161D26),
+        surfaceAlt: Color(hex: 0x1D2632),
+        surfaceHover: Color(hex: 0x253141),
+        border: Color(hex: 0x2B384A),
+        controlBorder: Color(hex: 0x6B7F99),
+        textPrimary: Color(hex: 0xF1F5F9),
+        textSecondary: Color(hex: 0xA0AFC2),
+        textMuted: Color(hex: 0x7D8EA3),
+        accent: Color(hex: 0x38BDF8),
+        accentSoft: Color(hex: 0x162C3B),
+        accentBorder: Color(hex: 0x2C6585),
+        accentText: Color(hex: 0x0B1118),
+        amethyst: obsidian12T.amethyst,
+        amethystSoft: obsidian12T.amethystSoft,
+        success: obsidian12T.success,
+        successSoft: obsidian12T.successSoft,
+        warning: obsidian12T.warning,
+        warningSoft: obsidian12T.warningSoft,
+        danger: obsidian12T.danger,
+        dangerSoft: obsidian12T.dangerSoft,
+        stageBlack: obsidian12T.stageBlack,
+        stageSurface: obsidian12T.stageSurface,
+        stageRaised: obsidian12T.stageRaised,
+        stageBorder: obsidian12T.stageBorder,
+        stageText: obsidian12T.stageText,
+        stageMuted: obsidian12T.stageMuted,
+        stageAccent: obsidian12T.stageAccent,
+        stageDanger: obsidian12T.stageDanger
+    )
+
+    public static let classicLight = DeskPeerPalette(
+        id: "classic",
+        dark: false,
+        bg: Color(hex: 0xF3F6FA),
+        surface: Color(hex: 0xFFFFFF),
+        surfaceAlt: Color(hex: 0xE7EDF5),
+        surfaceHover: Color(hex: 0xDBE4F0),
+        border: Color(hex: 0xD0DBE8),
+        controlBorder: Color(hex: 0x6B7E96),
+        textPrimary: Color(hex: 0x0F172A),
+        textSecondary: Color(hex: 0x475569),
+        textMuted: Color(hex: 0x64748B),
+        accent: Color(hex: 0x0369A1),
+        accentSoft: Color(hex: 0xE0F2FE),
+        accentBorder: Color(hex: 0xBAE6FD),
+        accentText: Color(hex: 0xFFFFFF),
+        amethyst: paper12T.amethyst,
+        amethystSoft: paper12T.amethystSoft,
+        success: paper12T.success,
+        successSoft: paper12T.successSoft,
+        warning: paper12T.warning,
+        warningSoft: paper12T.warningSoft,
+        danger: paper12T.danger,
+        dangerSoft: paper12T.dangerSoft,
+        stageBlack: paper12T.stageBlack,
+        stageSurface: paper12T.stageSurface,
+        stageRaised: paper12T.stageRaised,
+        stageBorder: paper12T.stageBorder,
+        stageText: paper12T.stageText,
+        stageMuted: paper12T.stageMuted,
+        stageAccent: paper12T.stageAccent,
+        stageDanger: paper12T.stageDanger
+    )
+
+    public static let obsidianDark = obsidian12T
+    public static let paperLight = paper12T
+
+    public static func resolve(preset: String, dark: Bool) -> DeskPeerPalette {
+        switch preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "classic":
+            return dark ? classicDark : classicLight
+        default:
+            return dark ? obsidian12T : paper12T
+        }
+    }
 }
 
 private struct DeskPeerPaletteKey: EnvironmentKey {
-    static let defaultValue: DeskPeerPalette = .obsidianDark
+    static let defaultValue: DeskPeerPalette = .obsidian12T
 }
 
 public extension EnvironmentValues {
@@ -104,7 +219,7 @@ public struct DeskPeerMark: View {
                 .fill(Color(hex: 0xFDF9EE))
                 .overlay(
                     RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
-                        .stroke(p.dark ? Color(hex: 0xE8DFCE) : Color(hex: 0xD5CCB9), lineWidth: max(1, size * 0.025))
+                        .stroke(p.dark ? Color(hex: 0xE8DFCE) : Color(hex: 0xD5CCB9), lineWidth: max(1, size * 0.028))
                 )
             GinkgoRightLobeShape()
                 .fill(Color(hex: 0xDD5628))

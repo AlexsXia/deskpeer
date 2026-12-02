@@ -5,80 +5,352 @@ struct SettingsView: View {
     @Environment(\.deskPeerPalette) private var p
     @EnvironmentObject private var vm: AppViewModel
 
+    var onBack: (() -> Void)? = nil
+
     @State private var serverInput = ""
+    @State private var qrInput = ""
+    @State private var showQrSheet = false
+    @State private var sensitivitySlider: Double = 1.0
+
+    private var versionString: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.40"
+    }
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 12) {
-                    DeskPeerMark(size: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("DeskPeer for iOS")
-                            .font(.headline.bold())
-                        Text("版本 \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.40") · P2P-first")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    if let onBack {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.left")
+                                .font(.headline)
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 40, height: 44)
+                        }
+                        .buttonStyle(.plain)
                     }
-                }
-            }
-
-            Section("外观与协议（账号同步）") {
-                Picker("主题外观", selection: Binding(
-                    get: { vm.colorMode },
-                    set: { mode in Task { await vm.setColorMode(mode) } }
-                )) {
-                    Text("暗曜玫金 (Dark)").tag("dark")
-                    Text("纸白 (Light)").tag("light")
-                }
-
-                Picker("默认视频编码", selection: Binding(
-                    get: { vm.preferredCodec },
-                    set: { codec in Task { await vm.setPreferredCodec(codec) } }
-                )) {
-                    Text("自动 (AV1/VP9/VP8)").tag("auto")
-                    Text("AV1").tag("av1")
-                    Text("VP9").tag("vp9")
-                    Text("VP8").tag("vp8")
-                }
-
-                Toggle("默认启用 ONIE TURN 中继", isOn: Binding(
-                    get: { vm.defaultTurn },
-                    set: { v in Task { await vm.setDefaultTurn(v) } }
-                ))
-            }
-
-            Section("信令服务器") {
-                TextField("https://signal.syngnat.top:8443", text: $serverInput)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                HStack {
-                    Button("保存并测速") {
-                        Task { await vm.updateServerURL(serverInput) }
-                    }
+                    Text("设置")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
                     Spacer()
-                    if let rtt = vm.signalRTTMs {
-                        Text("\(rtt) ms")
-                            .foregroundStyle(p.success)
+                }
+                .padding(.top, 4)
+
+                Text("连接、账号与应用信息。")
+                    .font(.subheadline)
+                    .foregroundStyle(p.textSecondary)
+
+                if let err = vm.errorMessage, !err.isEmpty {
+                    Spacer().frame(height: 12)
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(p.danger)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.dangerSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                // 1. Account Identity Card
+                Spacer().frame(height: 18)
+                SectionLabel(text: "账号")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(p.accentSoft)
+                            Image(systemName: "person")
+                                .font(.system(size: 20))
+                                .foregroundStyle(p.accent)
+                        }
+                        .frame(width: 44, height: 44)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(vm.user?.email ?? "访客会话")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(roleLabel(vm.user?.role))
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Spacer()
+                        StatusPill(
+                            text: vm.user != nil ? "已登录" : "未登录",
+                            color: vm.user != nil ? p.success : p.textMuted
+                        )
                     }
                 }
-            }
 
-            if let user = vm.user {
-                Section("账号与安全") {
-                    LabeledContent("已登录", value: user.email)
-                    LabeledContent("控制器密钥") {
-                        Text("Ed25519 + X25519 Keychain")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                // 2. Account Theme & Layout Preset Sync Card
+                Spacer().frame(height: 18)
+                SectionLabel(text: "主题与布局预设（跟随账号同步）")
+                Spacer().frame(height: 8)
+                PaperPanel(highlighted: true, padding: 16) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "paintpalette")
+                            .foregroundStyle(p.accent)
+                        Text(vm.themePreset == "classic" ? "经典蓝石面板" : "12T 光学跳线台")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(p.textPrimary)
+                            .lineLimit(1)
                     }
-                    Button("退出账号", role: .destructive) {
+                    Spacer().frame(height: 4)
+                    Text("在桌面端或此处切换并保存后，同账号各端自动同步生效。")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                    Spacer().frame(height: 12)
+                    HStack(spacing: 8) {
+                        OptionPillChip(label: "12T 光学跳线台", selected: vm.themePreset != "classic") {
+                            Task { await vm.setThemePreset("12t") }
+                        }
+                        OptionPillChip(label: "经典蓝石面板", selected: vm.themePreset == "classic") {
+                            Task { await vm.setThemePreset("classic") }
+                        }
+                    }
+                    Spacer().frame(height: 10)
+                    HStack(spacing: 8) {
+                        OptionPillChip(label: "深色", selected: vm.colorMode == "dark") {
+                            Task { await vm.setColorMode("dark") }
+                        }
+                        OptionPillChip(label: "浅色", selected: vm.colorMode == "light") {
+                            Task { await vm.setColorMode("light") }
+                        }
+                        OptionPillChip(label: "跟随系统", selected: vm.colorMode == "system") {
+                            Task { await vm.setColorMode("system") }
+                        }
+                    }
+                }
+
+                // 3. Desktop QR Login Approver
+                if vm.user != nil {
+                    Spacer().frame(height: 18)
+                    SectionLabel(text: "桌面端扫码授权登录")
+                    Spacer().frame(height: 8)
+                    PaperPanel(padding: 16) {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .foregroundStyle(p.accent)
+                                .padding(.top, 2)
+                            Text("使用相机扫描桌面端登录页展示的二维码，或手动粘贴授权链接 / ID 一键批准登录。")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Spacer().frame(height: 12)
+                        PrimaryActionButton(
+                            title: "扫一扫授权登录",
+                            icon: "qrcode.viewfinder",
+                            disabled: vm.isBusy
+                        ) {
+                            showQrSheet = true
+                        }
+                        Spacer().frame(height: 12)
+                        DeskPeerFieldBox(label: "授权链接或 ID") {
+                            TextField("deskpeer://qr-approve?id=...", text: $qrInput)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        Spacer().frame(height: 10)
+                        SecondaryActionButton(
+                            title: "批准桌面端登录",
+                            disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ) {
+                            let target = qrInput
+                            Task {
+                                await vm.approveQr(codeOrUri: target)
+                                if vm.errorMessage == nil {
+                                    qrInput = ""
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Touch Sensitivity & Haptics
+                Spacer().frame(height: 18)
+                SectionLabel(text: "触控板与交互体验")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    Text(String(format: "触控板灵敏度（%.1fx）", sensitivitySlider))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Slider(
+                        value: $sensitivitySlider,
+                        in: 0.5...2.5,
+                        step: 0.1,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                vm.setTrackpadSensitivity(sensitivitySlider)
+                            }
+                        }
+                    )
+                    .tint(p.accent)
+
+                    Spacer().frame(height: 8)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("触感振动反馈")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("拨号键盘与右键/长按交互时提供轻柔震动反馈。")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { vm.hapticFeedback },
+                            set: { vm.setHapticFeedback($0) }
+                        ))
+                        .labelsHidden()
+                        .tint(p.accent)
+                    }
+                }
+
+                // 5. Signaling Server & RTT Ping
+                Spacer().frame(height: 18)
+                SectionLabel(text: "服务器")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: "server.rack")
+                            .foregroundStyle(p.accent)
+                            .padding(.top, 2)
+                        Text("使用 HTTPS 地址，修改后会退出当前账号。")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                        Spacer()
+                        if let rtt = vm.signalRTTMs {
+                            StatusPill(text: "\(rtt) ms", color: p.success)
+                        }
+                    }
+                    Spacer().frame(height: 12)
+                    DeskPeerFieldBox(label: "服务器地址") {
+                        TextField("https://signal.syngnat.top:8443", text: $serverInput)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
+                            .autocorrectionDisabled()
+                    }
+                    Spacer().frame(height: 12)
+                    HStack(spacing: 8) {
+                        SecondaryActionButton(title: "测速", disabled: vm.isBusy) {
+                            Task { await vm.pingServer() }
+                        }
+                        PrimaryActionButton(
+                            title: "保存",
+                            disabled: vm.isBusy || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")) == vm.serverURL
+                        ) {
+                            Task { await vm.updateServerURL(serverInput) }
+                        }
+                    }
+                }
+
+                // 6. Media & P2P/TURN Transport Policy
+                Spacer().frame(height: 18)
+                SectionLabel(text: "连接与视频编码")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("使用 TURN 中继")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { vm.defaultTurn },
+                            set: { v in Task { await vm.setDefaultTurn(v) } }
+                        ))
+                        .labelsHidden()
+                        .tint(p.accent)
+                    }
+
+                    Spacer().frame(height: 14)
+                    Text("默认视频编码（按 AV1 → VP9 → VP8 协商）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(p.textMuted)
+                    Spacer().frame(height: 8)
+                    HStack(spacing: 8) {
+                        OptionPillChip(label: "自动", selected: vm.preferredCodec == "auto") {
+                            Task { await vm.setPreferredCodec("auto") }
+                        }
+                        OptionPillChip(label: "AV1", selected: vm.preferredCodec == "av1") {
+                            Task { await vm.setPreferredCodec("av1") }
+                        }
+                        OptionPillChip(label: "VP9", selected: vm.preferredCodec == "vp9") {
+                            Task { await vm.setPreferredCodec("vp9") }
+                        }
+                        OptionPillChip(label: "VP8", selected: vm.preferredCodec == "vp8") {
+                            Task { await vm.setPreferredCodec("vp8") }
+                        }
+                    }
+                }
+
+                // 7. About & Security
+                Spacer().frame(height: 18)
+                SectionLabel(text: "关于")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    HStack(spacing: 12) {
+                        DeskPeerMark(size: 44)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("DeskPeer iOS \(versionString)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("Ed25519 + X25519 Keychain · P2P-first")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                    }
+                    Spacer().frame(height: 14)
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: "shield")
+                            .foregroundStyle(p.accent)
+                            .padding(.top, 2)
+                        Text("TLS 信令 · DTLS-SRTP 媒体 · 不保存密码")
+                            .font(.caption)
+                            .foregroundStyle(p.textSecondary)
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(p.surfaceAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                if vm.user != nil {
+                    Spacer().frame(height: 18)
+                    SecondaryActionButton(title: "退出登录", icon: "rectangle.portrait.and.arrow.right") {
                         Task { await vm.signOut() }
                     }
                 }
+
+                Spacer().frame(height: 36)
             }
+            .padding(.horizontal, 20)
         }
+        .background(p.bg.ignoresSafeArea())
         .onAppear {
             serverInput = vm.serverURL
+            sensitivitySlider = vm.trackpadSensitivity
+        }
+        .sheet(isPresented: $showQrSheet) {
+            QrScannerSheet { payload in
+                Task { await vm.approveQr(codeOrUri: payload) }
+            }
+            .environment(\.deskPeerPalette, p)
+        }
+    }
+
+    private func roleLabel(_ role: String?) -> String {
+        switch role?.lowercased() {
+        case "admin": return "管理员"
+        case "user": return "用户"
+        case "guest": return "访客"
+        default: return "DeskPeer"
         }
     }
 }

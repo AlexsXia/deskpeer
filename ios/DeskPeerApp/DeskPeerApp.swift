@@ -1,15 +1,31 @@
 import SwiftUI
 
+enum AppTab: Hashable {
+    case devices
+    case guestCode
+    case settings
+}
+
 @main
 struct DeskPeerApp: App {
     @StateObject private var vm = AppViewModel()
+
+    private var overriddenColorScheme: ColorScheme? {
+        switch vm.colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "light":
+            return .light
+        case "dark":
+            return .dark
+        default:
+            return nil
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
             RootContentView()
                 .environmentObject(vm)
-                .environment(\.deskPeerPalette, vm.palette)
-                .preferredColorScheme(vm.colorMode.lowercased() == "light" ? .light : .dark)
+                .preferredColorScheme(overriddenColorScheme)
                 .task {
                     await vm.bootstrap()
                 }
@@ -18,8 +34,22 @@ struct DeskPeerApp: App {
 }
 
 private struct RootContentView: View {
-    @Environment(\.deskPeerPalette) private var p
+    @Environment(\.colorScheme) private var systemColorScheme
     @EnvironmentObject private var vm: AppViewModel
+    @State private var selectedTab: AppTab = .devices
+
+    private var p: DeskPeerPalette {
+        let dark: Bool
+        switch vm.colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "light":
+            dark = false
+        case "dark":
+            dark = true
+        default:
+            dark = (systemColorScheme == .dark)
+        }
+        return DeskPeerPalette.resolve(preset: vm.themePreset, dark: dark)
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -28,34 +58,86 @@ private struct RootContentView: View {
             } else if vm.user == nil {
                 WelcomeView()
             } else {
-                TabView {
-                    HomeView()
-                        .tabItem {
-                            Label("设备", systemImage: "desktopcomputer")
+                VStack(spacing: 0) {
+                    Group {
+                        switch selectedTab {
+                        case .devices:
+                            HomeView(
+                                onOpenGuest: { selectedTab = .guestCode },
+                                onOpenSettings: { selectedTab = .settings }
+                            )
+                        case .guestCode:
+                            GuestCodeView(onBack: { selectedTab = .devices })
+                        case .settings:
+                            SettingsView(onBack: { selectedTab = .devices })
                         }
-                    GuestCodeView()
-                        .tabItem {
-                            Label("远控码", systemImage: "link")
-                        }
-                    SettingsView()
-                        .tabItem {
-                            Label("设置", systemImage: "gearshape")
-                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    DeskPeerBottomBar(selectedTab: $selectedTab)
                 }
-                .tint(p.accent)
+                .background(p.bg.ignoresSafeArea())
             }
 
             if let toast = vm.toastMessage, !toast.isEmpty {
                 Text(toast)
                     .font(.caption.bold())
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
                     .background(p.surface)
                     .foregroundStyle(p.textPrimary)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(p.accentBorder, lineWidth: 1))
-                    .padding(.bottom, 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.accentBorder, lineWidth: 1))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, (vm.user != nil && vm.activeSessionEngine == nil) ? 74 : 24)
+                    .allowsHitTesting(false)
             }
         }
+        .environment(\.deskPeerPalette, p)
+    }
+}
+
+private struct DeskPeerBottomBar: View {
+    @Environment(\.deskPeerPalette) private var p
+    @Binding var selectedTab: AppTab
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(p.border)
+                .frame(height: 1)
+            HStack(spacing: 4) {
+                bottomItem(title: "设备", icon: "desktopcomputer", tab: .devices)
+                bottomItem(title: "远控码", icon: "qrcode.viewfinder", tab: .guestCode)
+                bottomItem(title: "设置", icon: "gearshape", tab: .settings)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(p.surface.ignoresSafeArea(edges: .bottom))
+    }
+
+    private func bottomItem(title: String, icon: String, tab: AppTab) -> some View {
+        let selected = (selectedTab == tab)
+        return Button {
+            selectedTab = tab
+        } label: {
+            VStack(spacing: 3) {
+                Capsule()
+                    .fill(selected ? p.accent : Color.clear)
+                    .frame(width: 20, height: 3)
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? p.accent : p.textMuted)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

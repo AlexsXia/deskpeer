@@ -8,181 +8,303 @@ struct WelcomeView: View {
     @State private var isRegister = false
     @State private var email = ""
     @State private var password = ""
+    @State private var confirmPassword = ""
+    @State private var showPassword = false
+    @State private var emailError: String?
+    @State private var passwordError: String?
+    @State private var confirmError: String?
     @State private var showServerSheet = false
     @State private var showGuestSheet = false
     @State private var serverInput = ""
 
+    private var serverHostDisplay: String {
+        let trimmed = vm.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+        return trimmed.split(separator: "/").first.map(String.init) ?? vm.serverURL
+    }
+
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    DeskPeerMark(size: 48)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("DeskPeer")
-                            .font(.title2.bold())
-                            .foregroundStyle(p.textPrimary)
-                        Text("12T · 零信任 P2P 远程控制")
-                            .font(.caption)
-                            .foregroundStyle(p.textSecondary)
-                    }
+            VStack(alignment: .leading, spacing: 0) {
+                // Header: BrandLockup + compact ServerSelector pill
+                HStack(spacing: 10) {
+                    BrandLockup(compact: false)
                     Spacer()
+                    Button {
+                        serverInput = vm.serverURL
+                        Task { await vm.pingServer() }
+                        showServerSheet = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(vm.signalRTTMs != nil ? p.success : p.warning)
+                                .frame(width: 6, height: 6)
+                            Text(vm.signalRTTMs != nil ? "\(serverHostDisplay) · \(vm.signalRTTMs!)ms" : "服务器")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(p.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "pencil")
+                                .font(.caption2)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 40)
+                        .frame(maxWidth: 195)
+                        .background(p.surface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(.top, 12)
+                .padding(.top, 8)
+
+                Spacer().frame(height: 20)
+                StatusPill(text: "自托管 · P2P 加密", color: p.accent)
+                Spacer().frame(height: 10)
+                Text("欢迎回来")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer().frame(height: 6)
+                Text("登录后管理你的电脑，或使用远控码临时连接。")
+                    .font(.subheadline)
+                    .foregroundStyle(p.textSecondary)
+                Spacer().frame(height: 18)
 
                 // Auth Card
-                VStack(alignment: .leading, spacing: 14) {
-                    Picker("模式", selection: $isRegister) {
-                        Text("账号登录").tag(false)
-                        Text("创建账号").tag(true)
+                PaperPanel(padding: 18) {
+                    HStack(spacing: 0) {
+                        authModeTab(title: "登录", selected: !isRegister) {
+                            isRegister = false
+                            clearErrors()
+                        }
+                        authModeTab(title: "创建账号", selected: isRegister) {
+                            isRegister = true
+                            clearErrors()
+                        }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(4)
+                    .background(p.surfaceAlt)
+                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(p.border, lineWidth: 1))
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("邮箱")
-                            .font(.caption.bold())
-                            .foregroundStyle(p.textSecondary)
+                    Spacer().frame(height: 18)
+
+                    DeskPeerFieldBox(label: "邮箱", error: emailError) {
                         TextField("name@example.com", text: $email)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.emailAddress)
                             .autocorrectionDisabled()
-                            .padding(12)
-                            .background(p.surfaceAlt)
-                            .foregroundStyle(p.textPrimary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                            .onChange(of: email) { _ in emailError = nil }
                     }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("密码")
-                            .font(.caption.bold())
-                            .foregroundStyle(p.textSecondary)
-                        SecureField("至少 8 位密码", text: $password)
-                            .padding(12)
-                            .background(p.surfaceAlt)
-                            .foregroundStyle(p.textPrimary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                    Spacer().frame(height: 12)
+
+                    DeskPeerFieldBox(label: "密码", error: passwordError) {
+                        Group {
+                            if showPassword {
+                                TextField("输入密码", text: $password)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                            } else {
+                                SecureField("输入密码", text: $password)
+                            }
+                        }
+                        .onChange(of: password) { _ in passwordError = nil }
+                        Button {
+                            showPassword.toggle()
+                        } label: {
+                            Image(systemName: showPassword ? "eye.slash" : "eye")
+                                .foregroundStyle(p.textMuted)
+                                .frame(width: 32, height: 32)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if isRegister {
+                        Spacer().frame(height: 8)
+                        Text("至少 10 个字符")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                        Spacer().frame(height: 12)
+                        DeskPeerFieldBox(label: "确认密码", error: confirmError) {
+                            Group {
+                                if showPassword {
+                                    TextField("再次输入密码", text: $confirmPassword)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                } else {
+                                    SecureField("再次输入密码", text: $confirmPassword)
+                                }
+                            }
+                            .onChange(of: confirmPassword) { _ in confirmError = nil }
+                        }
                     }
 
                     if let err = vm.errorMessage, !err.isEmpty {
+                        Spacer().frame(height: 12)
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(p.danger)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(p.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
-                    Button {
-                        Task { await vm.signIn(email: email, password: password, isRegister: isRegister) }
-                    } label: {
-                        HStack {
-                            if vm.isBusy { ProgressView().tint(p.accentText) }
-                            Text(isRegister ? "注册并登录" : "登录控制台")
-                                .fontWeight(.bold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(p.accent)
-                        .foregroundStyle(p.accentText)
-                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                    Spacer().frame(height: 18)
+                    PrimaryActionButton(
+                        title: isRegister ? "创建账号" : "登录",
+                        loading: vm.isBusy,
+                        disabled: vm.isBusy
+                    ) {
+                        submit()
                     }
-                    .disabled(vm.isBusy || email.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
                 }
-                .padding(18)
-                .background(p.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
 
-                // Quick Guest Mode Button
+                Spacer().frame(height: 14)
+
+                // Guest CTA card
                 Button {
                     showGuestSheet = true
                 } label: {
-                    HStack {
-                        Image(systemName: "link")
-                        Text("免登录 · 输入 9 位远控码快速接入")
-                            .fontWeight(.semibold)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                    }
-                    .padding(15)
-                    .background(p.surface)
-                    .foregroundStyle(p.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.accentBorder, lineWidth: 1))
-                }
-
-                // Server Status Row
-                Button {
-                    serverInput = vm.serverURL
-                    showServerSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(vm.signalRTTMs != nil ? p.success : p.warning)
-                            .frame(width: 8, height: 8)
-                        Text(vm.serverURL)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(p.textSecondary)
-                            .lineLimit(1)
-                        Spacer()
-                        if let rtt = vm.signalRTTMs {
-                            Text("\(rtt) ms")
-                                .font(.caption.bold())
-                                .foregroundStyle(p.success)
+                    PaperPanel(padding: 0) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("有远控码？")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(p.textPrimary)
+                                Text("无需账号也能连接，电脑端仍需确认。")
+                                    .font(.caption)
+                                    .foregroundStyle(p.textSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.right")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.accent)
                         }
-                        Text("更改")
-                            .font(.caption.bold())
-                            .foregroundStyle(p.accent)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 15)
                     }
-                    .padding(13)
-                    .background(p.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.border, lineWidth: 1))
                 }
+                .buttonStyle(.plain)
+                .disabled(vm.isBusy)
+
+                Spacer().frame(height: 24)
             }
-            .padding(20)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
         .background(p.bg.ignoresSafeArea())
         .onAppear {
             if email.isEmpty { email = vm.lastEmail }
         }
-        .sheet(isPresented: $showGuestSheet) {
-            NavigationStack {
-                GuestCodeView()
-                    .navigationTitle("远控码接入")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { showGuestSheet = false }
-                        }
-                    }
+        .onChange(of: vm.activeSessionEngine != nil) { hasSession in
+            if hasSession {
+                showGuestSheet = false
+                showServerSheet = false
             }
         }
-        .sheet(isPresented: $showServerSheet) {
+        .sheet(isPresented: $showGuestSheet) {
             NavigationStack {
-                Form {
-                    Section("信令服务器地址") {
-                        TextField("https://signal.syngnat.top:8443", text: $serverInput)
+                GuestCodeView(onBack: { showGuestSheet = false })
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+            .environment(\.deskPeerPalette, p)
+        }
+        .sheet(isPresented: $showServerSheet) {
+            serverSheet
+        }
+    }
+
+    private var serverSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(p.accentSoft)
+                            Image(systemName: "server.rack")
+                                .foregroundStyle(p.accent)
+                        }
+                        .frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("服务器连接")
+                                .font(.headline.bold())
+                                .foregroundStyle(p.textPrimary)
+                            Text("自托管控制面")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                    }
+
+                    Text("填写你的 DeskPeer 控制面地址。切换服务器会退出当前账号；访客远控码仍无需账号。")
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+
+                    DeskPeerFieldBox(label: "服务器地址") {
+                        TextField("https://signal.example.com:8443", text: $serverInput)
                             .textInputAutocapitalization(.never)
+                            .keyboardType(.URL)
                             .autocorrectionDisabled()
                     }
-                }
-                .navigationTitle("服务器配置")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showServerSheet = false }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") {
-                            Task {
-                                await vm.updateServerURL(serverInput)
+
+                    Text("例如：https://signal.syngnat.top:8443")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+
+                    PrimaryActionButton(title: "保存服务器", disabled: vm.isBusy) {
+                        Task {
+                            await vm.updateServerURL(serverInput)
+                            if vm.errorMessage == nil {
                                 showServerSheet = false
                             }
                         }
                     }
+
+                    SecondaryActionButton(title: "取消") {
+                        showServerSheet = false
+                    }
                 }
+                .padding(22)
             }
+            .background(p.surface.ignoresSafeArea())
         }
+        .presentationDetents([.medium, .large])
+        .environment(\.deskPeerPalette, p)
+    }
+
+    private func authModeTab(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(selected ? p.accent : Color.clear)
+                .foregroundStyle(selected ? p.accentText : p.textSecondary)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func clearErrors() {
+        emailError = nil
+        passwordError = nil
+        confirmError = nil
+    }
+
+    private func submit() {
+        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        emailError = trimmedEmail.isEmpty ? "请输入邮箱。" : (!trimmedEmail.contains("@") ? "请输入有效邮箱。" : nil)
+        if password.isEmpty {
+            passwordError = "请输入密码。"
+        } else if isRegister && password.count < 10 {
+            passwordError = "密码至少需要 10 个字符。"
+        } else {
+            passwordError = nil
+        }
+        confirmError = (isRegister && confirmPassword != password) ? "两次密码不一致。" : nil
+        guard emailError == nil, passwordError == nil, confirmError == nil else { return }
+        Task { await vm.signIn(email: trimmedEmail, password: password, isRegister: isRegister) }
     }
 }

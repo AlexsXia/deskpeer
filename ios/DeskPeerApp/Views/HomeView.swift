@@ -5,25 +5,35 @@ struct HomeView: View {
     @Environment(\.deskPeerPalette) private var p
     @EnvironmentObject private var vm: AppViewModel
 
+    let onOpenGuest: () -> Void
+    let onOpenSettings: () -> Void
+
     @State private var query = ""
     @State private var filter = 0 // 0=all, 1=online, 2=favorites
-    @State private var pinTarget: Device?
-    @State private var pinInput = ""
-    @State private var forceTurnOnConnect = false
+    @State private var selectedDevice: Device?
     @State private var showQrSheet = false
-    @State private var qrInput = ""
+
+    private var onlineCount: Int {
+        vm.devices.filter(\.online).count
+    }
 
     private var filteredDevices: [Device] {
-        vm.devices
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return vm.devices
             .filter { dev in
-                if filter == 1 && !dev.online { return false }
-                if filter == 2 && !dev.favorite { return false }
-                let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if q.isEmpty { return true }
-                return dev.name.lowercased().contains(q)
-                    || dev.platform.lowercased().contains(q)
+                let matchesFilter: Bool
+                switch filter {
+                case 1: matchesFilter = dev.online
+                case 2: matchesFilter = dev.favorite
+                default: matchesFilter = true
+                }
+                let matchesQuery = q.isEmpty
+                    || dev.name.lowercased().contains(q)
                     || dev.groupName.lowercased().contains(q)
+                    || dev.platform.lowercased().contains(q)
+                    || dev.id.lowercased().contains(q)
                     || dev.lastIp.lowercased().contains(q)
+                return matchesFilter && matchesQuery
             }
             .sorted { a, b in
                 if a.favorite != b.favorite { return a.favorite }
@@ -33,261 +43,456 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                // Header strip
-                HStack(spacing: 10) {
-                    DeskPeerMark(size: 36)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("我的设备")
-                            .font(.headline.bold())
-                            .foregroundStyle(p.textPrimary)
-                        Text(vm.user?.email ?? "")
-                            .font(.caption)
-                            .foregroundStyle(p.textSecondary)
-                    }
-                    Spacer()
+        VStack(spacing: 0) {
+            // Top bar matching Android 12T HomeScreen
+            HStack(spacing: 6) {
+                BrandLockup(compact: true)
+                Spacer()
+                if let rtt = vm.signalRTTMs {
+                    StatusPill(text: "\(rtt) ms", color: p.success)
+                } else {
+                    StatusPill(text: "未连接", color: p.textMuted)
+                }
+                if vm.user != nil {
                     Button {
                         showQrSheet = true
                     } label: {
-                        Label("扫码授权", systemImage: "qrcode")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(p.surfaceAlt)
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 18))
                             .foregroundStyle(p.accent)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(p.border, lineWidth: 1))
+                            .frame(width: 42, height: 42)
                     }
-                    Button {
-                        Task { await vm.refreshDevicesAndPreferences() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .padding(8)
-                            .background(p.surfaceAlt)
-                            .foregroundStyle(p.textPrimary)
-                            .clipShape(Circle())
-                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.isBusy)
                 }
-
-                // Search & Filters
-                HStack {
-                    Image(systemName: "magnifyingglass")
+                Button {
+                    Task { await vm.refreshDevicesAndPreferences() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 17))
                         .foregroundStyle(p.textSecondary)
-                    TextField("搜索设备名、分组或 IP…", text: $query)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(p.textPrimary)
+                        .frame(width: 42, height: 42)
                 }
-                .padding(10)
-                .background(p.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
-
-                Picker("筛选", selection: $filter) {
-                    Text("全部 \(vm.devices.count)").tag(0)
-                    Text("在线 \(vm.devices.filter(\.online).count)").tag(1)
-                    Text("常用 \(vm.devices.filter(\.favorite).count)").tag(2)
-                }
-                .pickerStyle(.segmented)
-
-                if let err = vm.errorMessage, !err.isEmpty {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(p.danger)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(p.dangerSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-
-                if filteredDevices.isEmpty {
-                    VStack(spacing: 8) {
-                        Image(systemName: "desktopcomputer")
-                            .font(.largeTitle)
-                            .foregroundStyle(p.textSecondary)
-                        Text("暂无匹配受控设备")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(p.textPrimary)
-                        Text("请在被控电脑运行 DeskPeer 并登录同一账号。")
-                            .font(.caption)
-                            .foregroundStyle(p.textSecondary)
+                .buttonStyle(.plain)
+                .disabled(vm.isBusy)
+                Button(action: onOpenSettings) {
+                    ZStack {
+                        Circle()
+                            .fill(p.accentSoft)
+                            .overlay(Circle().stroke(p.accentBorder, lineWidth: 1))
+                        Text(String((vm.user?.email.first ?? "G")).uppercased())
+                            .font(.caption.bold())
+                            .foregroundStyle(p.accent)
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(28)
-                    .background(p.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
-                } else {
-                    ForEach(filteredDevices) { device in
-                        deviceCard(device)
-                    }
+                    .frame(width: 32, height: 32)
+                    .frame(width: 42, height: 42)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            if vm.isBusy {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(p.accent)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("我的设备")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Spacer().frame(height: 4)
+                    Text(vm.devices.isEmpty ? "选择一台电脑开始远程控制。" : "\(onlineCount) / \(vm.devices.count) 台在线")
+                        .font(.subheadline)
+                        .foregroundStyle(p.textSecondary)
+
+                    Spacer().frame(height: 16)
+
+                    // Highlighted QuickCodePanel matching Android
+                    Button(action: onOpenGuest) {
+                        PaperPanel(highlighted: true, padding: 0) {
+                            HStack(spacing: 11) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(p.accentSoft)
+                                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(p.accentBorder, lineWidth: 1))
+                                    Image(systemName: "qrcode.viewfinder")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(p.accent)
+                                }
+                                .frame(width: 38, height: 38)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("输入远控码")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(p.textPrimary)
+                                    Text("使用电脑上显示的 9 位一次性代码。")
+                                        .font(.caption)
+                                        .foregroundStyle(p.textSecondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "arrow.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(p.accent)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 13)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer().frame(height: 16)
+
+                    // Search field + Filter chips
+                    DeskPeerFieldBox(label: "搜索设备名、分组或 ID…") {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(p.textMuted)
+                        TextField("输入关键字筛选", text: $query)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+
+                    Spacer().frame(height: 10)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            filterChip(title: "全部 \(vm.devices.count)", selected: filter == 0) { filter = 0 }
+                            filterChip(title: "在线 \(onlineCount)", selected: filter == 1) { filter = 1 }
+                            filterChip(title: "常用 \(vm.devices.filter(\.favorite).count)", selected: filter == 2) { filter = 2 }
+                        }
+                    }
+
+                    if let err = vm.errorMessage, !err.isEmpty {
+                        Spacer().frame(height: 12)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(p.danger)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    Spacer().frame(height: 14)
+
+                    HStack {
+                        SectionLabel(text: "我的电脑")
+                        Spacer()
+                        if !filteredDevices.isEmpty {
+                            Text("\(filteredDevices.count) 台可用")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(p.textMuted)
+                        }
+                    }
+
+                    Spacer().frame(height: 8)
+
+                    if filteredDevices.isEmpty {
+                        PaperPanel(padding: 22) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(p.accentSoft)
+                                Image(systemName: "desktopcomputer")
+                                    .font(.title3)
+                                    .foregroundStyle(p.accent)
+                            }
+                            .frame(width: 46, height: 46)
+                            Spacer().frame(height: 16)
+                            Text("还没有电脑")
+                                .font(.headline.bold())
+                                .foregroundStyle(p.textPrimary)
+                            Spacer().frame(height: 7)
+                            Text("在桌面端安装 DeskPeer 并登录同一账号，它会自动出现在这里。")
+                                .font(.subheadline)
+                                .foregroundStyle(p.textSecondary)
+                        }
+                    } else {
+                        PaperPanel(padding: 0) {
+                            ForEach(Array(filteredDevices.enumerated()), id: \.element.id) { index, device in
+                                deviceRow(device)
+                                if index < filteredDevices.count - 1 {
+                                    Rectangle()
+                                        .fill(p.border)
+                                        .frame(height: 1)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer().frame(height: 20)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+            }
+            .refreshable {
+                await vm.refreshDevicesAndPreferences()
+            }
         }
         .background(p.bg.ignoresSafeArea())
-        .refreshable {
-            await vm.refreshDevicesAndPreferences()
-        }
-        .sheet(item: $pinTarget) { device in
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("连接目标：\(device.name)")
-                        .font(.headline)
-                    Text("若对端开启了无人值守，请输入 6 位 X25519 加密 PIN；否则可留空直连（trusted/弹窗确认）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    SecureField("6 位无人值守 PIN（可选）", text: $pinInput)
-                        .keyboardType(.numberPad)
-                        .padding(12)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Toggle("手动启用 ONIE TURN 中继", isOn: $forceTurnOnConnect)
-                    Spacer()
-                    Button {
-                        let pin = pinInput
-                        let turn = forceTurnOnConnect
-                        pinTarget = nil
-                        pinInput = ""
-                        Task {
-                            await vm.connectToDevice(device, pin: pin, forceTurn: turn)
-                        }
-                    } label: {
-                        Text("立即发起接入")
-                            .fontWeight(.bold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(p.accent)
-                            .foregroundStyle(p.accentText)
-                            .clipShape(RoundedRectangle(cornerRadius: 11))
-                    }
-                }
-                .padding(20)
-                .navigationTitle("发起远程控制")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { pinTarget = nil }
-                    }
+        .sheet(item: $selectedDevice) { device in
+            ConnectionSheetView(device: device) { selected, pin, useTurn in
+                selectedDevice = nil
+                Task {
+                    await vm.connectToDevice(selected, pin: pin, forceTurn: useTurn)
                 }
             }
+            .environment(\.deskPeerPalette, p)
+            .environmentObject(vm)
         }
         .sheet(isPresented: $showQrSheet) {
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("输入桌面端登录页展示的授权二维码 ID 或链接（deskpeer://qr-auth?id=...），即可一键授权桌面端免密登录。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("deskpeer://qr-auth?id=...", text: $qrInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(12)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Button {
-                        let code = qrInput
-                        showQrSheet = false
-                        qrInput = ""
-                        Task { await vm.approveQr(codeOrUri: code) }
-                    } label: {
-                        Text("确认授权桌面端登录")
-                            .fontWeight(.bold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(p.accent)
-                            .foregroundStyle(p.accentText)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                    Spacer()
-                }
-                .padding(20)
-                .navigationTitle("桌面端扫码授权")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("关闭") { showQrSheet = false }
-                    }
-                }
+            QrScannerSheet { payload in
+                Task { await vm.approveQr(codeOrUri: payload) }
             }
+            .environment(\.deskPeerPalette, p)
         }
     }
 
-    private func deviceCard(_ device: Device) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(device.online ? p.success : p.textSecondary)
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(device.name)
-                            .font(.subheadline.bold())
-                            .foregroundStyle(p.textPrimary)
-                        if device.favorite {
-                            Text("★")
-                                .font(.caption)
-                                .foregroundStyle(p.accent)
-                        }
+    private func filterChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 40)
+                .background(selected ? p.accentSoft : p.surface)
+                .foregroundStyle(selected ? p.accent : p.textSecondary)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(selected ? p.accentBorder : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func deviceRow(_ device: Device) -> some View {
+        let online = device.online
+        let fp = device.fingerprintShort()
+        let fpDisplay = fp == "UNVERIFIED" ? fp : String(fp.prefix(9))
+        let platformLabel = platformName(device.platform)
+
+        return HStack(spacing: 11) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(online ? p.accentSoft : p.surfaceAlt)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .stroke(online ? p.accentBorder : p.border, lineWidth: 1)
+                    )
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 18))
+                    .foregroundStyle(online ? p.accent : p.textMuted)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(device.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                    if !device.groupName.isEmpty {
+                        Text(device.groupName)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(p.amethyst)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(p.amethystSoft)
+                            .clipShape(Capsule())
                     }
-                    Text([device.platform.uppercased(), device.lastIp, device.groupName].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(p.textSecondary)
                 }
-                Spacer()
-                Button {
-                    Task { await vm.toggleFavorite(device) }
-                } label: {
-                    Image(systemName: device.favorite ? "star.fill" : "star")
-                        .foregroundStyle(device.favorite ? p.accent : p.textSecondary)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(online ? p.success : p.textMuted)
+                        .frame(width: 6, height: 6)
+                    Text(online ? "在线" : "离线")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(online ? p.success : p.textMuted)
+                    Text("· \(platformLabel) · \(fpDisplay)")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                        .lineLimit(1)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 8) {
-                Text("Ed25519 \(device.fingerprintShort())")
-                    .font(.caption2.monospaced())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(p.amethystSoft)
-                    .foregroundStyle(p.amethyst)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                Spacer()
-                if device.online {
-                    Button {
-                        forceTurnOnConnect = vm.defaultTurn
-                        if device.authPolicy == "pin" {
-                            pinTarget = device
-                        } else {
-                            Task { await vm.connectToDevice(device, pin: nil, forceTurn: vm.defaultTurn) }
-                        }
-                    } label: {
-                        Text("接入")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(p.accent)
-                            .foregroundStyle(p.accentText)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    Button {
-                        forceTurnOnConnect = vm.defaultTurn
-                        pinTarget = device
-                    } label: {
-                        Image(systemName: "key.fill")
+            Button {
+                Task { await vm.toggleFavorite(device) }
+            } label: {
+                Image(systemName: device.favorite ? "star.fill" : "star")
+                    .font(.system(size: 18))
+                    .foregroundStyle(device.favorite ? p.accent : p.textMuted)
+                    .frame(width: 42, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Image(systemName: "arrow.right")
+                .font(.caption)
+                .foregroundStyle(p.textMuted)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            selectedDevice = device
+        }
+    }
+
+    private func platformName(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "windows": return "Windows"
+        case "darwin", "macos": return "macOS"
+        case "linux": return "Linux"
+        case "android": return "Android"
+        case "ios": return "iOS"
+        default: return "电脑"
+        }
+    }
+}
+
+private struct ConnectionSheetView: View {
+    @Environment(\.deskPeerPalette) private var p
+    @EnvironmentObject private var vm: AppViewModel
+
+    let device: Device
+    let onConnect: (Device, String?, Bool) -> Void
+
+    @State private var pinMode = false
+    @State private var pinInput = ""
+    @State private var pinError: String?
+    @State private var forceTurn = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                SectionLabel(text: "连接方式")
+                Text("连接“\(device.name)”")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(p.textPrimary)
+
+                // TURN switch card
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("使用 TURN 中继")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(p.textPrimary)
+                        Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
                             .font(.caption)
-                            .padding(7)
-                            .background(p.surfaceAlt)
-                            .foregroundStyle(p.textSecondary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(p.textMuted)
                     }
-                } else {
-                    Text("离线")
-                        .font(.caption)
-                        .foregroundStyle(p.textSecondary)
+                    Spacer()
+                    Toggle("", isOn: $forceTurn)
+                        .labelsHidden()
+                        .tint(p.accent)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(p.surfaceAlt)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+
+                connectionOption(
+                    icon: "desktopcomputer",
+                    title: "直接控制",
+                    bodyText: "与电脑登录同一账号，连接时无需电脑端确认。",
+                    actionTitle: "立即连接",
+                    selected: false
+                ) {
+                    onConnect(device, nil, forceTurn)
+                }
+
+                connectionOption(
+                    icon: "key.fill",
+                    title: "无人值守 PIN",
+                    bodyText: "电脑已开启 6 位无人值守 PIN 时，可直接连接。",
+                    actionTitle: "使用 PIN 连接",
+                    selected: pinMode
+                ) {
+                    pinMode = true
+                }
+
+                if pinMode {
+                    DeskPeerFieldBox(label: "无人值守 PIN", error: pinError) {
+                        SecureField("6 位数字", text: $pinInput)
+                            .keyboardType(.numberPad)
+                            .onChange(of: pinInput) { newVal in
+                                let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                                if filtered != newVal {
+                                    pinInput = filtered
+                                }
+                                pinError = nil
+                            }
+                    }
+                    Text("6 位数字（端到端 X25519 加密验证）")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+
+                    PrimaryActionButton(title: "使用 PIN 连接") {
+                        if pinInput.count != 6 {
+                            pinError = "请输入正好 6 位数字。"
+                        } else {
+                            onConnect(device, pinInput, forceTurn)
+                        }
+                    }
+                }
+            }
+            .padding(22)
+        }
+        .background(p.surface.ignoresSafeArea())
+        .onAppear {
+            forceTurn = vm.defaultTurn
+            if device.authPolicy.lowercased() == "pin" {
+                pinMode = true
             }
         }
-        .padding(14)
-        .background(p.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(p.border, lineWidth: 1))
+        .presentationDetents([.medium, .large])
+    }
+
+    private func connectionOption(
+        icon: String,
+        title: String,
+        bodyText: String,
+        actionTitle: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return Button(action: action) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(p.surface)
+                    Image(systemName: icon)
+                        .font(.system(size: 18))
+                        .foregroundStyle(p.accent)
+                }
+                .frame(width: 38, height: 38)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Text(bodyText)
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+                        .multilineTextAlignment(.leading)
+                    Text(actionTitle)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(p.accent)
+                        .padding(.top, 2)
+                }
+                Spacer()
+                Image(systemName: "arrow.right")
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
+            }
+            .padding(15)
+            .background(selected ? p.accentSoft : p.surfaceAlt)
+            .clipShape(shape)
+            .overlay(shape.stroke(selected ? p.accentBorder : p.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 }

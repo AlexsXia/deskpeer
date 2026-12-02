@@ -19,9 +19,12 @@ final class AppViewModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var toastMessage: String?
     @Published var recentCodes: [String]
+    @Published var themePreset: String
     @Published var colorMode: String
     @Published var preferredCodec: String
     @Published var defaultTurn: Bool
+    @Published var trackpadSensitivity: Double
+    @Published var hapticFeedback: Bool
     @Published var activeSessionEngine: WebRTCSessionEngine?
     @Published var activeSessionState: SessionUiState?
 
@@ -40,13 +43,17 @@ final class AppViewModel: ObservableObject {
         self.identity = store.loadOrCreateIdentity()
         self.serverURL = store.serverUrl(defaultURL: ApiClient.defaultServerURL)
         self.recentCodes = store.loadRecentCodes()
+        self.themePreset = store.themePreset(defaultPreset: "12t")
         self.colorMode = store.colorMode(defaultMode: "dark")
         self.preferredCodec = store.preferredCodec(defaultCodec: "auto")
         self.defaultTurn = store.defaultTurn()
+        self.trackpadSensitivity = store.trackpadSensitivity()
+        self.hapticFeedback = store.hapticFeedback()
     }
 
     var palette: DeskPeerPalette {
-        colorMode.lowercased() == "light" ? .paperLight : .obsidianDark
+        let dark = colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "light"
+        return DeskPeerPalette.resolve(preset: themePreset, dark: dark)
     }
 
     var lastEmail: String {
@@ -76,10 +83,20 @@ final class AppViewModel: ObservableObject {
     func updateServerURL(_ raw: String) async {
         errorMessage = nil
         do {
-            try await api.configure(baseUrl: raw)
+            let normalized = try ApiClient.validateAndNormalizeBaseURL(raw)
+            let changed = normalized != serverURL
+            if changed {
+                stopAutoRefresh()
+                disconnectSession()
+                await api.logout()
+                user = nil
+                devices = []
+                lastAccountPrefs = AccountPreferences()
+            }
+            try await api.configure(baseUrl: normalized)
             serverURL = await api.currentBaseUrl()
             await pingServer()
-            showToast("信令地址已更新")
+            showToast(changed ? "信令地址已切换，请重新登录" : "信令地址已更新")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -140,15 +157,26 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func setThemePreset(_ preset: String) async {
+        let normalized = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "classic" ? "classic" : "12t"
+        themePreset = normalized
+        store.setThemePreset(normalized)
+        await syncPreferences()
+    }
+
     func setColorMode(_ mode: String) async {
-        colorMode = mode
-        store.setColorMode(mode)
+        let lower = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalized = (lower == "light" || lower == "dark" || lower == "system") ? lower : "dark"
+        colorMode = normalized
+        store.setColorMode(normalized)
         await syncPreferences()
     }
 
     func setPreferredCodec(_ codec: String) async {
-        preferredCodec = codec
-        store.setPreferredCodec(codec)
+        let clean = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normalized = clean.isEmpty ? "auto" : clean
+        preferredCodec = normalized
+        store.setPreferredCodec(normalized)
         await syncPreferences()
     }
 
@@ -156,6 +184,17 @@ final class AppViewModel: ObservableObject {
         defaultTurn = enabled
         store.setDefaultTurn(enabled)
         await syncPreferences()
+    }
+
+    func setTrackpadSensitivity(_ value: Double) {
+        let clamped = min(max(value, 0.5), 2.5)
+        store.setTrackpadSensitivity(clamped)
+        trackpadSensitivity = store.trackpadSensitivity()
+    }
+
+    func setHapticFeedback(_ enabled: Bool) {
+        store.setHapticFeedback(enabled)
+        hapticFeedback = store.hapticFeedback()
     }
 
     func approveQr(codeOrUri: String) async {
@@ -173,6 +212,7 @@ final class AppViewModel: ObservableObject {
     func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil) async {
         errorMessage = nil
         do {
+            await api.clearGuest()
             try await ensureControllerRegistered()
             let cleanPin = pin?.isEmpty == false ? pin : nil
             lastSessionTarget = .device(target: target, pin: cleanPin, permissions: permissions)
@@ -268,10 +308,19 @@ final class AppViewModel: ObservableObject {
     }
 
     private func ensureControllerRegistered() async throws {
-        if let existingId = await api.currentControllerId(), !existingId.isEmpty {
-            return
-        }
         let pub = try SecureMessageCrypto.publicBundle(for: identity)
+        if let existingId = await api.currentControllerId(), !existingId.isEmpty {
+            do {
+                let device = try await api.getDevice(id: existingId)
+                if device.publicKey == pub {
+                    return
+                }
+            } catch let error as ApiException {
+                if error.status != 404 && error.status != 403 {
+                    throw error
+                }
+            }
+        }
         let device = try await api.createControllerDevice(
             name: UIDevice.current.name,
             platform: "ios",
@@ -283,24 +332,34 @@ final class AppViewModel: ObservableObject {
     private func syncPreferences() async {
         guard user != nil else { return }
         var req = lastAccountPrefs
+        req.themePreset = themePreset
         req.colorMode = colorMode
         req.defaultCodec = preferredCodec
         req.defaultTurn = defaultTurn
         req.updatedAt = ""
-        if let res = try? await api.updatePreferences(req) {
-            lastAccountPrefs = res.preferences
+        do {
+            let res = try await api.updatePreferences(req)
+            applyAccountPreferences(res.preferences)
+            showToast("主题与布局偏好已与账号实时同步")
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
     private func applyAccountPreferences(_ prefs: AccountPreferences) {
         lastAccountPrefs = prefs
+        let preset = prefs.themePreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "classic" ? "classic" : "12t"
+        themePreset = preset
+        store.setThemePreset(preset)
         if !prefs.colorMode.isEmpty {
-            colorMode = prefs.colorMode
-            store.setColorMode(prefs.colorMode)
+            let mode = prefs.colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            colorMode = mode
+            store.setColorMode(mode)
         }
         if !prefs.defaultCodec.isEmpty {
-            preferredCodec = prefs.defaultCodec
-            store.setPreferredCodec(prefs.defaultCodec)
+            let codec = prefs.defaultCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            preferredCodec = codec
+            store.setPreferredCodec(codec)
         }
         defaultTurn = prefs.defaultTurn
         store.setDefaultTurn(prefs.defaultTurn)

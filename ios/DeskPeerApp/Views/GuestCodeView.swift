@@ -1,17 +1,16 @@
 import DeskPeerCore
 import SwiftUI
+import UIKit
 
 struct GuestCodeView: View {
     @Environment(\.deskPeerPalette) private var p
     @EnvironmentObject private var vm: AppViewModel
 
-    @State private var codeInput = ""
+    var onBack: (() -> Void)? = nil
+
+    @State private var digits = ""
     @State private var permMode = 0 // 0=full, 1=view, 2=files
     @State private var forceTurn = false
-
-    private var normalizedDigits: String {
-        RemoteCodeFormatter.normalize(codeInput)
-    }
 
     private var selectedPermissions: Permissions {
         switch permMode {
@@ -20,136 +19,241 @@ struct GuestCodeView: View {
         case 2:
             return Permissions(screen: true, mouse: false, keyboard: false, clipboard: true, files: true)
         default:
-            return Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, files: true)
+            return Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, clipboardFiles: true, files: true, audioSystem: true)
+        }
+    }
+
+    private func pressKey(_ key: String) {
+        if vm.hapticFeedback {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+        switch key {
+        case "CLEAR":
+            digits = ""
+        case "DEL":
+            if !digits.isEmpty { digits.removeLast() }
+        default:
+            if digits.count < 9 { digits.append(key) }
         }
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("使用 9 位远控码快速接入")
-                        .font(.headline.bold())
-                        .foregroundStyle(p.textPrimary)
-                    Text("无需登录同账号，被控端在弹出的零信任授权窗点击同意后立即建立 DTLS-SRTP P2P 加密隧道。")
-                        .font(.caption)
-                        .foregroundStyle(p.textSecondary)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    if let onBack {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.left")
+                                .font(.headline)
+                                .foregroundStyle(p.textPrimary)
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer()
+                    StatusPill(text: "临时访问", color: p.accent)
+                }
+                .padding(.top, 4)
 
-                    // Segmented 3-group digit readout
+                Text("输入远控码")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(p.textPrimary)
+                Spacer().frame(height: 4)
+                Text("输入电脑上显示的 9 位远控码。电脑端仍需确认本次会话。")
+                    .font(.subheadline)
+                    .foregroundStyle(p.textSecondary)
+
+                Spacer().frame(height: 16)
+
+                // 3x3 Segmented 9-slot Optical Display + 3x4 Keypad matching Android A03
+                PaperPanel(highlighted: true, padding: 16) {
                     HStack(spacing: 8) {
-                        ForEach(0..<3, id: \.self) { g in
-                            let chars = (0..<3).map { idx -> String in
-                                let pos = g * 3 + idx
-                                if pos < normalizedDigits.count {
-                                    let i = normalizedDigits.index(normalizedDigits.startIndex, offsetBy: pos)
-                                    return String(normalizedDigits[i])
+                        ForEach(0..<3, id: \.self) { group in
+                            HStack(spacing: 4) {
+                                ForEach(0..<3, id: \.self) { pos in
+                                    let idx = group * 3 + pos
+                                    let filled = idx < digits.count
+                                    let ch: String = {
+                                        guard filled else { return "•" }
+                                        let i = digits.index(digits.startIndex, offsetBy: idx)
+                                        return String(digits[i])
+                                    }()
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(filled ? p.accentSoft : p.surfaceAlt)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .stroke(filled ? p.accentBorder : p.border, lineWidth: 1)
+                                            )
+                                        Text(ch)
+                                            .font(.system(size: 20, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(filled ? p.accent : p.textMuted)
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 38, maxHeight: 38)
                                 }
-                                return "•"
-                            }.joined(separator: " ")
-                            VStack(spacing: 2) {
-                                Text(chars)
-                                    .font(.title3.monospacedDigit().bold())
-                                    .foregroundStyle(p.accent)
-                                Text("SEG-\(g + 1)")
-                                    .font(.caption2)
-                                    .foregroundStyle(p.textSecondary)
                             }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 10)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(p.stageBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                            .background(p.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 1))
                         }
                     }
 
-                    TextField("输入 9 位数字远控码 (如 482 910 374)", text: $codeInput)
-                        .keyboardType(.numberPad)
-                        .padding(12)
-                        .background(p.surfaceAlt)
-                        .foregroundStyle(p.textPrimary)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
-                        .onChange(of: codeInput) { newVal in
-                            let norm = RemoteCodeFormatter.normalize(newVal)
-                            let formatted = RemoteCodeFormatter.formatSpaced(norm)
-                            if formatted != newVal {
-                                codeInput = formatted
+                    Spacer().frame(height: 10)
+
+                    DeskPeerFieldBox(label: "远控码（可直接粘贴）") {
+                        TextField("000-000-000", text: $digits)
+                            .keyboardType(.numberPad)
+                            .onChange(of: digits) { newVal in
+                                let norm = RemoteCodeFormatter.normalize(newVal)
+                                if norm != newVal {
+                                    digits = norm
+                                }
+                            }
+                    }
+
+                    Spacer().frame(height: 12)
+
+                    let rows = [
+                        ["1", "2", "3"],
+                        ["4", "5", "6"],
+                        ["7", "8", "9"],
+                        ["CLEAR", "0", "DEL"],
+                    ]
+                    VStack(spacing: 8) {
+                        ForEach(rows, id: \.self) { row in
+                            HStack(spacing: 8) {
+                                ForEach(row, id: \.self) { key in
+                                    let isAction = (key == "CLEAR" || key == "DEL")
+                                    let label: String = {
+                                        switch key {
+                                        case "CLEAR": return "清空"
+                                        case "DEL": return "⌫"
+                                        default: return key
+                                        }
+                                    }()
+                                    Button {
+                                        pressKey(key)
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: isAction ? 13.5 : 19, weight: isAction ? .medium : .semibold))
+                                            .foregroundStyle(isAction ? p.textSecondary : p.textPrimary)
+                                            .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48)
+                                            .background(isAction ? p.surface : p.surfaceAlt)
+                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(vm.isBusy)
+                                }
                             }
                         }
-
-                    Picker("权限预设", selection: $permMode) {
-                        Text("完整控制").tag(0)
-                        Text("仅查看").tag(1)
-                        Text("文件传输").tag(2)
                     }
-                    .pickerStyle(.segmented)
 
-                    Toggle("手动启用 ONIE TURN 中继（仅当 P2P 失败）", isOn: $forceTurn)
-                        .font(.caption)
-                        .foregroundStyle(p.textSecondary)
-                        .tint(p.accent)
+                    Spacer().frame(height: 14)
+
+                    HStack(spacing: 8) {
+                        OptionPillChip(label: "完整控制", selected: permMode == 0, filledAccent: false) { permMode = 0 }
+                        OptionPillChip(label: "仅观看", selected: permMode == 1, filledAccent: false) { permMode = 1 }
+                        OptionPillChip(label: "文件传输", selected: permMode == 2, filledAccent: false) { permMode = 2 }
+                    }
+
+                    Spacer().frame(height: 10)
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("使用 TURN 中继")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $forceTurn)
+                            .labelsHidden()
+                            .tint(p.accent)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(p.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 1))
 
                     if let err = vm.errorMessage, !err.isEmpty {
+                        Spacer().frame(height: 12)
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(p.danger)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(p.dangerSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
 
-                    Button {
-                        Task { await vm.connectGuestCode(normalizedDigits, forceTurn: forceTurn, permissions: selectedPermissions) }
-                    } label: {
-                        HStack {
-                            if vm.isBusy { ProgressView().tint(p.accentText) }
-                            Text("建立安全远程连接 (P2P)")
-                                .fontWeight(.bold)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(normalizedDigits.count == 9 ? p.accent : p.surfaceAlt)
-                        .foregroundStyle(normalizedDigits.count == 9 ? p.accentText : p.textSecondary)
-                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                    Spacer().frame(height: 14)
+
+                    PrimaryActionButton(
+                        title: "立即连接",
+                        icon: "arrow.right",
+                        loading: vm.isBusy,
+                        disabled: vm.isBusy || digits.count != 9
+                    ) {
+                        Task { await vm.connectGuestCode(digits, forceTurn: forceTurn, permissions: selectedPermissions) }
                     }
-                    .disabled(vm.isBusy || normalizedDigits.count != 9)
                 }
-                .padding(16)
-                .background(p.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.border, lineWidth: 1))
 
                 if !vm.recentCodes.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("最近拨号记录")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(p.textPrimary)
-                        ForEach(vm.recentCodes, id: \.self) { code in
-                            Button {
-                                codeInput = RemoteCodeFormatter.formatSpaced(code)
-                            } label: {
-                                HStack {
-                                    Circle().fill(p.success).frame(width: 7, height: 7)
+                    Spacer().frame(height: 16)
+                    SectionLabel(text: "最近拨号记录")
+                    Spacer().frame(height: 8)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(vm.recentCodes, id: \.self) { code in
+                                Button {
+                                    digits = code
+                                } label: {
                                     Text(RemoteCodeFormatter.format(code))
-                                        .font(.subheadline.monospaced().bold())
+                                        .font(.caption.monospaced().weight(.semibold))
                                         .foregroundStyle(p.accent)
-                                    Spacer()
-                                    Text("填入")
-                                        .font(.caption.bold())
-                                        .foregroundStyle(p.textSecondary)
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 8)
+                                        .background(p.surface)
+                                        .clipShape(Capsule())
+                                        .overlay(Capsule().stroke(p.border, lineWidth: 1))
                                 }
-                                .padding(12)
-                                .background(p.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.border, lineWidth: 1))
+                                .buttonStyle(.plain)
                             }
                         }
                     }
                 }
+
+                Spacer().frame(height: 16)
+
+                HStack(spacing: 7) {
+                    Image(systemName: "lock")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                    Text("远控码会很快过期，此连接不会获得账号权限。")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(p.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
+
+                Spacer().frame(height: 24)
             }
-            .padding(16)
+            .padding(.horizontal, 20)
         }
         .background(p.bg.ignoresSafeArea())
+        .onAppear {
+            forceTurn = vm.defaultTurn
+        }
     }
 }
