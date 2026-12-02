@@ -7,9 +7,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
@@ -201,12 +204,12 @@ fun GuestCodeScreen(
                 Spacer(Modifier.height(14.dp))
                 // Permission Mode & Manual ONIE TURN Toggle
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ModeChip(stringResource(R.string.perm_mode_full), permissionMode == 0) { permissionMode = 0 }
-                    ModeChip(stringResource(R.string.perm_mode_view), permissionMode == 1) { permissionMode = 1 }
-                    ModeChip(stringResource(R.string.perm_mode_files), permissionMode == 2) { permissionMode = 2 }
+                    ModeChip(stringResource(R.string.perm_mode_full), permissionMode == 0, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 0 }
+                    ModeChip(stringResource(R.string.perm_mode_view), permissionMode == 1, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 1 }
+                    ModeChip(stringResource(R.string.perm_mode_files), permissionMode == 2, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 2 }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -215,13 +218,15 @@ fun GuestCodeScreen(
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.surface)
                         .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.settings_use_turn), color = p.textPrimary, style = MaterialTheme.typography.labelLarge)
+                        Spacer(Modifier.height(2.dp))
                         Text(stringResource(R.string.settings_use_turn_hint), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                     }
+                    Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
@@ -267,8 +272,8 @@ fun GuestCodeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(p.surface, CircleShape)
-                    .border(1.dp, p.border, CircleShape)
+                    .background(p.surface, RoundedCornerShape(14.dp))
+                    .border(1.dp, p.border, RoundedCornerShape(14.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -283,18 +288,25 @@ fun GuestCodeScreen(
 }
 
 @Composable
-private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModeChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     Box(
-        Modifier
-            .defaultMinSize(minHeight = 48.dp)
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
             .clip(CircleShape)
             .background(if (selected) p.accentSoft else p.surface)
             .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) p.accent else p.textSecondary, style = MaterialTheme.typography.labelMedium)
+        Text(
+            text = text,
+            color = if (selected) p.accent else p.textSecondary,
+            style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

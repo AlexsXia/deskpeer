@@ -292,14 +292,8 @@ class ApiClient(private val secureStore: SecureStore) {
     }
 
     suspend fun approveQrAuth(qrIdOrUri: String): QrApproveResponse {
-        val raw = qrIdOrUri.trim()
-        val parsedUri = raw.toHttpUrlOrNull()
-        val qrId = when {
-            parsedUri != null -> parsedUri.queryParameter("id").orEmpty().trim()
-            raw.contains("id=") -> raw.substringAfter("id=").substringBefore("&").trim()
-            else -> raw
-        }
-        require(QR_ID_REGEX.matches(qrId)) { "Invalid QR session ID" }
+        val qrId = extractQrSessionId(qrIdOrUri)
+            ?: throw IllegalArgumentException("Invalid QR session ID")
         val encodedId = java.net.URLEncoder.encode(qrId, "UTF-8")
         return request(
             method = "POST",
@@ -468,6 +462,18 @@ class ApiClient(private val secureStore: SecureStore) {
 
     companion object {
         private val QR_ID_REGEX = Regex("^[A-Za-z0-9._-]{4,128}$")
+
+        fun extractQrSessionId(qrIdOrUri: String): String? {
+            val raw = qrIdOrUri.trim()
+            if (raw.isEmpty()) return null
+            val parsedUri = raw.toHttpUrlOrNull()
+            val candidate = when {
+                parsedUri != null -> parsedUri.queryParameter("id").orEmpty().trim()
+                raw.contains("id=") -> raw.substringAfter("id=").substringBefore("&").trim()
+                else -> raw
+            }
+            return candidate.takeIf { QR_ID_REGEX.matches(it) }
+        }
 
         fun normalizeRemoteCode(raw: String): String = raw.filter(Char::isDigit).take(9)
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -58,6 +59,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +72,7 @@ import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.components.PaperBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -83,14 +86,26 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     onToggleFavorite: (Device) -> Unit = {},
     onSetForceTurn: (Boolean) -> Unit = {},
+    onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onConnect: (Device, String?) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     var selectedDevice by remember { mutableStateOf<Device?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var filterTab by rememberSaveable { mutableIntStateOf(0) } // 0=All, 1=Online, 2=Favorites
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val onlineCount = uiState.devices.count { it.online }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scanned ->
+                showQrScanner = false
+                onApproveQrLogin(scanned) { }
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
 
     val filteredDevices = remember(uiState.devices, searchQuery, filterTab) {
         val q = searchQuery.trim().lowercase()
@@ -111,7 +126,7 @@ fun HomeScreen(
 
     PaperBackground {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BrandLockup(compact = true)
@@ -119,7 +134,7 @@ fun HomeScreen(
             val rtt = uiState.signalRttMs
             if (rtt != null) {
                 StatusPill(
-                    text = stringResource(R.string.signal_rtt_format, uiState.accountPreferences.themePreset.uppercase(), rtt),
+                    text = stringResource(R.string.settings_rtt_ms, rtt),
                     color = p.success,
                 )
             } else {
@@ -129,7 +144,24 @@ fun HomeScreen(
                 )
             }
             Spacer(Modifier.size(4.dp))
-            IconButton(onClick = onRefresh, enabled = !uiState.busy) {
+            if (uiState.loggedIn) {
+                IconButton(
+                    onClick = { showQrScanner = true },
+                    enabled = !uiState.busy,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.QrCodeScanner,
+                        contentDescription = stringResource(R.string.accessibility_qr_scan),
+                        tint = p.accent,
+                    )
+                }
+            }
+            IconButton(
+                onClick = onRefresh,
+                enabled = !uiState.busy,
+                modifier = Modifier.size(44.dp),
+            ) {
                 Icon(
                     Icons.Outlined.Refresh,
                     contentDescription = stringResource(R.string.accessibility_refresh),
@@ -139,7 +171,7 @@ fun HomeScreen(
             val openSettingsDesc = stringResource(R.string.accessibility_settings)
             Box(
                 modifier = Modifier
-                    .size(48.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onOpenSettings)
                     .semantics { contentDescription = openSettingsDesc },
@@ -264,13 +296,22 @@ private fun FilterChipItem(label: String, selected: Boolean, onClick: () -> Unit
     val p = LocalDeskPeerPalette.current
     Box(
         modifier = Modifier
+            .defaultMinSize(minHeight = 40.dp)
             .clip(CircleShape)
             .background(if (selected) p.accentSoft else p.surface)
             .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected) p.accent else p.textSecondary, style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = label,
+            color = if (selected) p.accent else p.textSecondary,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -298,6 +339,7 @@ private fun QuickCodePanel(onClick: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 Text(stringResource(R.string.quick_code_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             }
+            Spacer(Modifier.size(8.dp))
             Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
         }
     }
@@ -408,24 +450,24 @@ private fun HomeBottomBar(onOpenGuest: () -> Unit, onOpenSettings: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(p.surface)) {
         HorizontalDivider(color = p.border, thickness = 1.dp)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            BottomItem(stringResource(R.string.bottom_devices), Icons.Outlined.Devices, true) {}
-            BottomItem(stringResource(R.string.bottom_code), Icons.Outlined.QrCodeScanner, false, onOpenGuest)
-            BottomItem(stringResource(R.string.bottom_settings), Icons.Outlined.Settings, false, onOpenSettings)
+            BottomItem(stringResource(R.string.bottom_devices), Icons.Outlined.Devices, true, Modifier.weight(1f)) {}
+            BottomItem(stringResource(R.string.bottom_code), Icons.Outlined.QrCodeScanner, false, Modifier.weight(1f), onOpenGuest)
+            BottomItem(stringResource(R.string.bottom_settings), Icons.Outlined.Settings, false, Modifier.weight(1f), onOpenSettings)
         }
     }
 }
 
 @Composable
-private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, onClick: () -> Unit) {
+private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -445,6 +487,9 @@ private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, onCli
             text,
             color = if (selected) p.accent else p.textMuted,
             style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
@@ -496,8 +541,10 @@ private fun ConnectionSheet(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.settings_use_turn), color = p.textPrimary, style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.height(2.dp))
                     Text(stringResource(R.string.settings_use_turn_hint), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                 }
+                Spacer(Modifier.size(14.dp))
                 Switch(checked = forceTurn, onCheckedChange = onSetForceTurn)
             }
             Spacer(Modifier.height(12.dp))
@@ -574,6 +621,7 @@ private fun ConnectionOption(
             Spacer(Modifier.height(7.dp))
             Text(action, color = p.accent, style = MaterialTheme.typography.labelLarge)
         }
+        Spacer(Modifier.size(8.dp))
         Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(17.dp))
     }
 }

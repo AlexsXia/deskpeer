@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -169,7 +171,7 @@ fun PrimaryActionButton(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .background(if (enabled) p.accent else p.surfaceAlt)
             .clickable(
@@ -178,7 +180,7 @@ fun PrimaryActionButton(
                 onClick = onClick,
             )
             .semantics { contentDescription = text }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -198,6 +200,9 @@ fun PrimaryActionButton(
             color = if (enabled) p.accentText else p.textMuted,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.5.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -215,12 +220,12 @@ fun SecondaryActionButton(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .border(1.dp, p.controlBorder.copy(alpha = 0.65f), shape)
             .background(p.surfaceAlt)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -228,7 +233,15 @@ fun SecondaryActionButton(
             Icon(icon, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.size(8.dp))
         }
-        Text(text, color = if (enabled) p.textPrimary else p.textMuted, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+        Text(
+            text = text,
+            color = if (enabled) p.textPrimary else p.textMuted,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -314,6 +327,8 @@ fun TopBackBar(
             title,
             color = p.textPrimary,
             style = MaterialTheme.typography.titleLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
@@ -341,7 +356,14 @@ fun StatusPill(
                 .clip(CircleShape)
                 .background(color),
         )
-        Text(text, color = color, style = MaterialTheme.typography.labelMedium)
+        Text(
+            text = text,
+            color = color,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

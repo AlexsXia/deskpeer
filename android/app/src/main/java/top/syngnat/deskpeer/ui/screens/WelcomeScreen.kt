@@ -7,14 +7,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,6 +56,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
@@ -217,6 +223,7 @@ fun WelcomeScreen(
                         Spacer(Modifier.height(3.dp))
                         Text(stringResource(R.string.guest_cta_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
                     }
+                    Spacer(Modifier.size(10.dp))
                     Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
                 }
             }
@@ -242,6 +249,7 @@ private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () ->
     val changeDescription = stringResource(R.string.accessibility_change_server) + " · " + serverHost(serverUrl)
     Row(
         modifier = Modifier
+            .widthIn(max = 185.dp)
             .heightIn(min = 42.dp)
             .clip(CircleShape)
             .background(p.surface)
@@ -262,6 +270,9 @@ private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () ->
             text = if (signalRttMs != null) "${serverHost(serverUrl)} · ${signalRttMs}ms" else stringResource(R.string.settings_server),
             color = p.textSecondary,
             style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.size(5.dp))
         Icon(Icons.Outlined.Edit, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(14.dp))
@@ -373,13 +384,14 @@ private fun AuthModeSwitch(mode: AuthMode, onChange: (AuthMode) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(15.dp))
             .background(p.surfaceAlt)
             .border(1.dp, p.border, RoundedCornerShape(15.dp))
             .padding(4.dp),
     ) {
-        AuthModeItem(stringResource(R.string.login_tab), mode == AuthMode.LOGIN, Modifier.weight(1f)) { onChange(AuthMode.LOGIN) }
-        AuthModeItem(stringResource(R.string.register_tab), mode == AuthMode.REGISTER, Modifier.weight(1f)) { onChange(AuthMode.REGISTER) }
+        AuthModeItem(stringResource(R.string.login_tab), mode == AuthMode.LOGIN, Modifier.weight(1f).fillMaxHeight()) { onChange(AuthMode.LOGIN) }
+        AuthModeItem(stringResource(R.string.register_tab), mode == AuthMode.REGISTER, Modifier.weight(1f).fillMaxHeight()) { onChange(AuthMode.REGISTER) }
     }
 }
 
@@ -388,10 +400,11 @@ private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = M
     val p = LocalDeskPeerPalette.current
     Box(
         modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) p.accent else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -399,6 +412,9 @@ private fun AuthModeItem(text: String, selected: Boolean, modifier: Modifier = M
             color = if (selected) p.accentText else p.textSecondary,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

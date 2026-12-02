@@ -23,11 +23,20 @@ enum class VideoCodec(val wireValue: String, val transport: String) {
             it.transport.isNotEmpty() && it.transport.equals(value?.trim(), ignoreCase = true)
         }
 
-        fun fromRtpName(value: String?): VideoCodec? = when (value?.trim()?.uppercase()) {
-            "VP9" -> VP9
-            "VP8" -> VP8
-            "AV1" -> AV1
-            else -> null
+        fun fromRtpName(value: String?): VideoCodec? {
+            val normalized = value
+                ?.trim()
+                ?.removePrefix("video/")
+                ?.removePrefix("VIDEO/")
+                ?.substringAfter('/')
+                ?.uppercase()
+                ?: return null
+            return when (normalized) {
+                "VP9" -> VP9
+                "VP8" -> VP8
+                "AV1", "AV1X" -> AV1
+                else -> null
+            }
         }
     }
 }
@@ -77,6 +86,48 @@ fun videoCodecPreferences(
             capability.parameters?.get("apt")?.toIntOrNull() in primaryPayloadTypes
     }
     return primary + rtx
+}
+
+fun videoCodecPreferenceAttempts(
+    primary: List<RtpCapabilities.CodecCapability>,
+    all: List<RtpCapabilities.CodecCapability>,
+): List<List<RtpCapabilities.CodecCapability>> {
+    if (primary.isEmpty()) return emptyList()
+    val withRtx = videoCodecPreferences(primary, all)
+    val attempts = mutableListOf(withRtx)
+    if (primary.size < withRtx.size) {
+        attempts += primary
+    }
+    if (primary.size > 1) {
+        attempts += listOf(primary.first())
+    }
+    return attempts
+}
+
+enum class VideoCodecFailureReason {
+    REMOTE_EMPTY,
+    LOCAL_EMPTY,
+    NO_OVERLAP,
+    TRANSCEIVER_FAILED,
+}
+
+fun diagnoseVideoCodecFailure(
+    local: Collection<VideoCodec>,
+    remote: Collection<VideoCodec>,
+    negotiated: Collection<VideoCodec>,
+): VideoCodecFailureReason = when {
+    remote.isEmpty() -> VideoCodecFailureReason.REMOTE_EMPTY
+    local.isEmpty() -> VideoCodecFailureReason.LOCAL_EMPTY
+    negotiated.isEmpty() -> VideoCodecFailureReason.NO_OVERLAP
+    else -> VideoCodecFailureReason.TRANSCEIVER_FAILED
+}
+
+fun formatVideoCodecSummary(
+    codecs: Collection<VideoCodec>,
+    emptyLabel: String,
+): String {
+    val names = codecs.filter { it.isRtp }.distinct().map { it.name }
+    return if (names.isEmpty()) emptyLabel else names.joinToString("/")
 }
 
 fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {

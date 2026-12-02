@@ -190,6 +190,12 @@ class SessionEngine(
     private var localVideoCapabilities: Map<VideoCodec, List<RtpCapabilities.CodecCapability>> = emptyMap()
     private var allVideoCapabilities: List<RtpCapabilities.CodecCapability> = emptyList()
     @Volatile
+    private var localVideoProbeError: String? = null
+    @Volatile
+    private var lastTransceiverError: String? = null
+    @Volatile
+    private var lastAgentVideoCodecs: List<VideoCodec> = emptyList()
+    @Volatile
     private var eglBase: EglBase? = null
     // Decoder OES textures and TextureViewRenderer must stay in one EGL share group.
     val eglBaseContext: EglBase.Context?
@@ -316,8 +322,16 @@ class SessionEngine(
                 if (closed.get()) return
 
                 runWebRtc {
-                    createPeer(creds)
+                    createPeer(creds, useSoftwareDecode = forceSoftwareDecode)
                     probeVideoCapabilities()
+                    if (localVideoCodecs.isEmpty() && !forceSoftwareDecode) {
+                        Log.w(
+                            "DeskPeerSession",
+                            "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
+                        )
+                        recreatePeerOnWebRtcThread(creds, useSoftwareDecode = true)
+                        probeVideoCapabilities()
+                    }
                 }
                 if (closed.get()) return
                 scope.launch { receiveSignals(socket) }
@@ -482,7 +496,9 @@ class SessionEngine(
                     mainHandler.post { activateVideoCodec(target, forceNewGeneration = true) }
                     sendVideoSettings(codecOverride = VideoCodec.AUTO)
                 } else {
-                    mainHandler.post { failMessage(appContext.getString(R.string.session_error_no_rtp_codec)) }
+                    mainHandler.post {
+                        failMessage(buildNoRtpCodecMessage(lastAgentVideoCodecs, stateFlow.value.negotiatedVideoCodecs))
+                    }
                 }
             }
             null -> sendVideoSettings()
@@ -886,10 +902,30 @@ class SessionEngine(
         }
     }
 
-    private fun createPeer(creds: IceCredentials) {
+    private fun recreatePeerOnWebRtcThread(creds: IceCredentials, useSoftwareDecode: Boolean) {
+        channels.values.forEach { channel ->
+            runCatching { channel.unregisterObserver() }
+            runCatching { channel.close() }
+            runCatching { channel.dispose() }
+        }
+        channels.clear()
+        controlChannel = null
+        inputChannel = null
+        pointerChannel = null
+        inputBufferedAmount = 0L
+        pointerBufferedAmount = 0L
+        runCatching { peer?.close() }
+        runCatching { peer?.dispose() }
+        peer = null
+        runCatching { factory?.dispose() }
+        factory = null
+        createPeer(creds, useSoftwareDecode = useSoftwareDecode)
+    }
+
+    private fun createPeer(creds: IceCredentials, useSoftwareDecode: Boolean = forceSoftwareDecode) {
         WebRtcRuntime.initialize(appContext)
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
-        val decoderFactory = if (forceSoftwareDecode) {
+        val decoderFactory = if (useSoftwareDecode) {
             SoftwareVideoDecoderFactory()
         } else {
             DefaultVideoDecoderFactory(egl.eglBaseContext)
@@ -1024,17 +1060,21 @@ class SessionEngine(
     }
 
     private fun probeVideoCapabilities() {
+        localVideoProbeError = null
         val connectionFactory = factory ?: return
         val capabilities = runCatching {
             connectionFactory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
         }.getOrElse { error ->
+            localVideoProbeError = error.message ?: error.javaClass.simpleName
             Log.w("DeskPeerSession", "could not query video receiver capabilities", error)
             return
         }
         allVideoCapabilities = capabilities.codecs.orEmpty()
         val grouped = LinkedHashMap<VideoCodec, MutableList<RtpCapabilities.CodecCapability>>()
         allVideoCapabilities.forEach { capability ->
-            val codec = VideoCodec.fromRtpName(capability.name) ?: return@forEach
+            val codec = VideoCodec.fromRtpName(capability.name)
+                ?: VideoCodec.fromRtpName(capability.mimeType)
+                ?: return@forEach
             grouped.getOrPut(codec) { mutableListOf() }.add(capability)
         }
         localVideoCapabilities = grouped
@@ -1056,6 +1096,7 @@ class SessionEngine(
             val agentCodecs = payload.videoCodecs.orEmpty()
                 .mapNotNull { VideoCodec.fromWire(it) }
                 .distinct()
+            lastAgentVideoCodecs = agentCodecs
             val negotiated = videoCodecNegotiationOrder(
                 local = localVideoCodecs,
                 remote = agentCodecs,
@@ -1065,9 +1106,10 @@ class SessionEngine(
                 Log.w(
                     "DeskPeerSession",
                     "no compatible RTP video codec; agent=${agentCodecs.joinToString { it.wireValue }} " +
-                        "local=${localVideoCodecs.joinToString { it.wireValue }}",
+                        "local=${localVideoCodecs.joinToString { it.wireValue }} " +
+                        "probeErr=$localVideoProbeError transceiverErr=$lastTransceiverError",
                 )
-                failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
+                failMessage(buildNoRtpCodecMessage(agentCodecs, negotiated))
                 return@postWebRtc
             }
             val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
@@ -1157,6 +1199,7 @@ class SessionEngine(
         connection: PeerConnection,
         codecs: List<VideoCodec>,
     ): List<VideoCodec> {
+        lastTransceiverError = null
         val added = mutableListOf<VideoCodec>()
         codecs.forEach { codec ->
             val primary = localVideoCapabilities[codec].orEmpty()
@@ -1164,7 +1207,7 @@ class SessionEngine(
                 Log.w("DeskPeerSession", "no local receiver capability for ${codec.wireValue}; skipping m-line")
                 return@forEach
             }
-            val preferences = videoCodecPreferences(primary, allVideoCapabilities)
+            val attempts = videoCodecPreferenceAttempts(primary, allVideoCapabilities)
             val transceiver = connection.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                 RtpTransceiver.RtpTransceiverInit(
@@ -1172,24 +1215,87 @@ class SessionEngine(
                     listOf("deskpeer"),
                 ),
             )
-            val result = transceiver.setCodecPreferences(preferences)
-            if (result.isError) {
+            var appliedPreferences: List<RtpCapabilities.CodecCapability>? = null
+            var lastErrorMessage: String? = null
+            for ((index, attempt) in attempts.withIndex()) {
+                val result = transceiver.setCodecPreferences(attempt)
+                if (!result.isError) {
+                    appliedPreferences = attempt
+                    if (index > 0) {
+                        Log.w(
+                            "DeskPeerSession",
+                            "set ${codec.wireValue} codec preferences succeeded on fallback attempt #${index + 1} (${attempt.size} capabilities)",
+                        )
+                    }
+                    break
+                }
+                lastErrorMessage = result.error()?.message ?: "unknown setCodecPreferences error"
+            }
+            if (appliedPreferences == null) {
+                lastTransceiverError = "${codec.wireValue}: $lastErrorMessage"
                 Log.w(
                     "DeskPeerSession",
-                    "set ${codec.wireValue} codec preferences failed: ${result.error()?.message}",
+                    "set ${codec.wireValue} codec preferences failed across ${attempts.size} attempt(s): $lastErrorMessage",
                 )
                 transceiver.stop()
                 return@forEach
             }
             added += codec
+            val rtxCount = (appliedPreferences.size - primary.size).coerceAtLeast(0)
             Log.i(
                 "DeskPeerSession",
                 "video m-line ${added.size}: ${codec.wireValue} " +
                     "primary=${primary.map { it.preferredPayloadType }} " +
-                    "rtx=${preferences.drop(primary.size).map { it.preferredPayloadType }}",
+                    "rtxCount=$rtxCount",
             )
         }
+        if (added.isEmpty() && codecs.isNotEmpty()) {
+            Log.w(
+                "DeskPeerSession",
+                "all setCodecPreferences attempts failed ($lastTransceiverError); falling back to unconstrained RECV_ONLY video transceiver",
+            )
+            connection.addTransceiver(
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                RtpTransceiver.RtpTransceiverInit(
+                    RtpTransceiver.RtpTransceiverDirection.RECV_ONLY,
+                    listOf("deskpeer"),
+                ),
+            )
+            return listOf(codecs.first())
+        }
         return added
+    }
+
+    private fun buildNoRtpCodecMessage(
+        agentCodecs: List<VideoCodec>,
+        negotiated: List<VideoCodec>,
+    ): String {
+        val none = appContext.getString(R.string.session_codec_none)
+        val remoteSummary = formatVideoCodecSummary(agentCodecs, none)
+        val localSummary = formatVideoCodecSummary(localVideoCodecs, none)
+        return when (diagnoseVideoCodecFailure(localVideoCodecs, agentCodecs, negotiated)) {
+            VideoCodecFailureReason.REMOTE_EMPTY -> appContext.getString(
+                R.string.session_error_no_rtp_codec_remote_empty,
+                remoteSummary,
+                localSummary,
+            )
+            VideoCodecFailureReason.LOCAL_EMPTY -> appContext.getString(
+                R.string.session_error_no_rtp_codec_local_empty,
+                remoteSummary,
+                localSummary,
+            )
+            VideoCodecFailureReason.NO_OVERLAP -> appContext.getString(
+                R.string.session_error_no_rtp_codec_mismatch,
+                remoteSummary,
+                localSummary,
+            )
+            VideoCodecFailureReason.TRANSCEIVER_FAILED -> appContext.getString(
+                R.string.session_error_no_rtp_codec_transceiver,
+                remoteSummary,
+                localSummary,
+                lastTransceiverError ?: localVideoProbeError ?: "unknown",
+            )
+        }
     }
 
     private fun buildRequestPayload(natResult: NatProbeResult = NatProbeResult()): SessionRequestPayload {
@@ -1504,7 +1610,19 @@ class SessionEngine(
             }
             remoteVideoTracks[codec] = video
             Log.i("DeskPeerSession", "remote ${codec.wireValue} track ready")
-            if (activeVideoCodec == codec) {
+            val attachUnconstrainedFallback = activeVideoTrack == null &&
+                activeVideoCodec !in remoteVideoTracks &&
+                stateFlow.value.negotiatedVideoCodecs.size == 1
+            if (attachUnconstrainedFallback) {
+                stateFlow.update { current ->
+                    if (codec in current.negotiatedVideoCodecs) {
+                        current
+                    } else {
+                        current.copy(negotiatedVideoCodecs = listOf(codec))
+                    }
+                }
+            }
+            if (activeVideoCodec == codec || attachUnconstrainedFallback) {
                 activateVideoCodec(codec, forceNewGeneration = true)
             }
         }
@@ -1551,7 +1669,7 @@ class SessionEngine(
             if (autoCodecRequested) {
                 val autoCodec = automaticVideoCodec(stateFlow.value.negotiatedVideoCodecs)
                 if (autoCodec == null) {
-                    failMessage(appContext.getString(R.string.session_error_no_rtp_codec))
+                    failMessage(buildNoRtpCodecMessage(lastAgentVideoCodecs, stateFlow.value.negotiatedVideoCodecs))
                     return
                 }
                 val previousReported = lastReportedVideoCodec

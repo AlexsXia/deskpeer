@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -50,6 +52,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
@@ -62,6 +66,7 @@ import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PaperBackground
 import top.syngnat.deskpeer.ui.components.PaperPanel
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
@@ -91,7 +96,19 @@ fun SettingsScreen(
     val p = LocalDeskPeerPalette.current
     var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(uiState.serverUrl) }
     var qrInput by rememberSaveable { mutableStateOf("") }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val prefs = uiState.accountPreferences
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scanned ->
+                showQrScanner = false
+                qrInput = scanned
+                onApproveQrLogin(scanned) { ok -> if (ok) qrInput = "" }
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
 
     PaperBackground {
         Column(
@@ -114,10 +131,17 @@ fun SettingsScreen(
                     }
                     Spacer(Modifier.size(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(uiState.user?.email ?: stringResource(R.string.settings_not_signed_in), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            uiState.user?.email ?: stringResource(R.string.settings_not_signed_in),
+                            color = p.textPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Spacer(Modifier.height(3.dp))
                         Text(roleLabel(uiState.user?.role), color = p.textMuted, style = MaterialTheme.typography.labelMedium)
                     }
+                    Spacer(Modifier.size(10.dp))
                     StatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
                         color = if (uiState.loggedIn) p.success else p.textMuted,
@@ -130,32 +154,37 @@ fun SettingsScreen(
             SectionLabel(stringResource(R.string.settings_theme_sync_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp, highlighted = true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Palette, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.size(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_preset_12t), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(2.dp))
-                        Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
-                    }
+                    Icon(Icons.Outlined.Palette, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(
+                        text = stringResource(if (prefs.themePreset == "classic") R.string.settings_preset_classic else R.string.settings_preset_12t),
+                        color = p.textPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
+                Spacer(Modifier.height(4.dp))
+                Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset != "classic", Modifier.weight(1f)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset != "classic", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "12t"))
                     }
-                    ThemeOptionChip(stringResource(R.string.settings_preset_classic), prefs.themePreset == "classic", Modifier.weight(1f)) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_classic), prefs.themePreset == "classic", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "classic"))
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeOptionChip(stringResource(R.string.settings_color_dark), prefs.colorMode == "dark", Modifier.weight(1f)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeOptionChip(stringResource(R.string.settings_color_dark), prefs.colorMode == "dark", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(colorMode = "dark"))
                     }
-                    ThemeOptionChip(stringResource(R.string.settings_color_light), prefs.colorMode == "light", Modifier.weight(1f)) {
+                    ThemeOptionChip(stringResource(R.string.settings_color_light), prefs.colorMode == "light", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(colorMode = "light"))
                     }
-                    ThemeOptionChip(stringResource(R.string.settings_color_system), prefs.colorMode == "system", Modifier.weight(1f)) {
+                    ThemeOptionChip(stringResource(R.string.settings_color_system), prefs.colorMode == "system", Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(colorMode = "system"))
                     }
                 }
@@ -166,11 +195,28 @@ fun SettingsScreen(
                 Spacer(Modifier.height(18.dp))
                 SectionLabel(stringResource(R.string.settings_qr_approve_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
                 PaperPanel(padding = 16.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+                    Row(verticalAlignment = Alignment.Top) {
+                        Icon(
+                            Icons.Outlined.QrCodeScanner,
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                        )
                         Spacer(Modifier.size(9.dp))
-                        Text(stringResource(R.string.settings_qr_approve_body), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            stringResource(R.string.settings_qr_approve_body),
+                            color = p.textMuted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryActionButton(
+                        text = stringResource(R.string.settings_qr_scan_cta),
+                        enabled = !uiState.busy,
+                        icon = Icons.Outlined.QrCodeScanner,
+                        onClick = { showQrScanner = true },
+                    )
                     Spacer(Modifier.height(12.dp))
                     DeskPeerTextField(
                         value = qrInput,
@@ -178,8 +224,8 @@ fun SettingsScreen(
                         label = stringResource(R.string.settings_qr_approve_hint),
                         enabled = !uiState.busy,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryActionButton(
                         text = stringResource(R.string.settings_qr_approve_cta),
                         enabled = !uiState.busy && qrInput.isNotBlank(),
                         onClick = {
@@ -216,8 +262,10 @@ fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.settings_haptic_feedback), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(3.dp))
                         Text(stringResource(R.string.settings_haptic_feedback_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
+                    Spacer(Modifier.size(14.dp))
                     Switch(
                         checked = uiState.hapticFeedback,
                         onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, it, uiState.biometricLock) },
@@ -227,8 +275,10 @@ fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(stringResource(R.string.settings_biometric_lock), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(3.dp))
                         Text(stringResource(R.string.settings_biometric_lock_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                     }
+                    Spacer(Modifier.size(14.dp))
                     Switch(
                         checked = uiState.biometricLock,
                         onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, uiState.hapticFeedback, it) },
@@ -240,28 +290,38 @@ fun SettingsScreen(
             Spacer(Modifier.height(18.dp))
             SectionLabel(stringResource(R.string.settings_server), Modifier.padding(start = 4.dp, bottom = 8.dp))
             PaperPanel(padding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Dns, contentDescription = null, tint = p.accent, modifier = Modifier.size(20.dp))
+                Row(verticalAlignment = Alignment.Top) {
+                    Icon(
+                        Icons.Outlined.Dns,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                    )
                     Spacer(Modifier.size(9.dp))
                     Text(stringResource(R.string.settings_server_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     uiState.signalRttMs?.let { rtt ->
+                        Spacer(Modifier.size(10.dp))
                         StatusPill(text = stringResource(R.string.settings_rtt_ms, rtt), color = p.success)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 DeskPeerTextField(server, { server = it }, stringResource(R.string.label_server_url), enabled = !uiState.busy)
                 Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     SecondaryActionButton(
                         text = stringResource(R.string.settings_ping_test),
                         onClick = onPingServer,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     PrimaryActionButton(
                         text = stringResource(R.string.action_save),
                         onClick = { onSaveServer(server) },
                         enabled = !uiState.busy && server.trim().trimEnd('/') != uiState.serverUrl,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
             }
@@ -311,11 +371,21 @@ fun SettingsScreen(
                 Spacer(Modifier.height(14.dp))
                 Row(
                     Modifier.fillMaxWidth().background(p.surfaceAlt, RoundedCornerShape(14.dp)).padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+                    Icon(
+                        Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = p.accent,
+                        modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                    )
                     Spacer(Modifier.size(9.dp))
-                    Text(stringResource(R.string.security_note), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.security_note),
+                        color = p.textSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -342,18 +412,21 @@ private fun ThemeOptionChip(label: String, selected: Boolean, modifier: Modifier
     val p = LocalDeskPeerPalette.current
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = 44.dp)
             .clip(CircleShape)
             .background(if (selected) p.accent else p.surface)
             .border(1.dp, if (selected) p.accent else p.border, CircleShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             color = if (selected) p.accentText else p.textSecondary,
             style = MaterialTheme.typography.labelMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

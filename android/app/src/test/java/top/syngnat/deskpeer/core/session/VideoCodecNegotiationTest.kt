@@ -62,6 +62,10 @@ class VideoCodecNegotiationTest {
         assertEquals(VideoCodec.VP9, VideoCodec.fromRtpName("VP9"))
         assertEquals(VideoCodec.VP8, VideoCodec.fromRtpName("vp8"))
         assertEquals(VideoCodec.AV1, VideoCodec.fromRtpName("AV1"))
+        assertEquals(VideoCodec.VP9, VideoCodec.fromRtpName("video/VP9"))
+        assertEquals(VideoCodec.VP8, VideoCodec.fromRtpName("video/vp8"))
+        assertEquals(VideoCodec.AV1, VideoCodec.fromRtpName("video/AV1"))
+        assertEquals(VideoCodec.AV1, VideoCodec.fromRtpName("AV1X"))
         assertNull(VideoCodec.fromRtpName("RTX"))
         assertNull(VideoCodec.fromRtpName("H264"))
     }
@@ -75,19 +79,60 @@ class VideoCodecNegotiationTest {
             }
         }
         val vp9 = codec(98, "VP9", null)
+        val vp9Alt = codec(100, "VP9", null)
         val vp9Rtx = codec(99, "RTX", 98)
         val vp8 = codec(96, "VP8", null)
         val vp8Rtx = codec(97, "RTX", 96)
-        val all = listOf(vp9, vp9Rtx, vp8, vp8Rtx)
+        val all = listOf(vp9, vp9Rtx, vp9Alt, vp8, vp8Rtx)
 
         assertEquals(
-            listOf(98, 99),
-            videoCodecPreferences(listOf(vp9), all).map { it.preferredPayloadType },
+            listOf(98, 100, 99),
+            videoCodecPreferences(listOf(vp9, vp9Alt), all).map { it.preferredPayloadType },
         )
         assertEquals(
             listOf(96, 97),
             videoCodecPreferences(listOf(vp8), all).map { it.preferredPayloadType },
         )
+
+        val attempts = videoCodecPreferenceAttempts(listOf(vp9, vp9Alt), all)
+        assertEquals(
+            listOf(
+                listOf(98, 100, 99),
+                listOf(98, 100),
+                listOf(98),
+            ),
+            attempts.map { list -> list.map { it.preferredPayloadType } },
+        )
+        assertEquals(
+            listOf(listOf(96)),
+            videoCodecPreferenceAttempts(listOf(vp8), listOf(vp8)).map { list -> list.map { it.preferredPayloadType } },
+        )
+    }
+
+    @Test fun videoCodecFailureDiagnosticsClassifyMissingSideAndFormatSummary() {
+        val vp9AndVp8 = listOf(VideoCodec.VP9, VideoCodec.VP8)
+        assertEquals(
+            VideoCodecFailureReason.REMOTE_EMPTY,
+            diagnoseVideoCodecFailure(local = vp9AndVp8, remote = emptyList(), negotiated = emptyList()),
+        )
+        assertEquals(
+            VideoCodecFailureReason.LOCAL_EMPTY,
+            diagnoseVideoCodecFailure(local = emptyList(), remote = vp9AndVp8, negotiated = emptyList()),
+        )
+        assertEquals(
+            VideoCodecFailureReason.NO_OVERLAP,
+            diagnoseVideoCodecFailure(
+                local = listOf(VideoCodec.VP8),
+                remote = listOf(VideoCodec.AV1),
+                negotiated = emptyList(),
+            ),
+        )
+        assertEquals(
+            VideoCodecFailureReason.TRANSCEIVER_FAILED,
+            diagnoseVideoCodecFailure(local = vp9AndVp8, remote = vp9AndVp8, negotiated = vp9AndVp8),
+        )
+        assertEquals("AV1/VP9", formatVideoCodecSummary(listOf(VideoCodec.AUTO, VideoCodec.AV1, VideoCodec.VP9, VideoCodec.AV1), "none"))
+        assertEquals("none", formatVideoCodecSummary(emptyList(), "none"))
     }
 
     @Test fun selectIceUrlsPrefersStunOrDerivesFromTurnForP2P() {

@@ -11,12 +11,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,10 +30,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -44,12 +52,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.session.InputMappings
+import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionQuality
@@ -57,8 +72,183 @@ import top.syngnat.deskpeer.core.session.VideoCodec
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
+import top.syngnat.deskpeer.ui.components.SystemImeHost
 import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+
+@Composable
+fun InlineKeyboardBar(
+    engine: SessionEngine,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = DeskPeer12TDarkPalette
+    var activeModifiers by remember { mutableStateOf(setOf<String>()) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun dispatchLiveAction(action: LiveInputAction) {
+        action.textToSend?.let { engine.sendText(it) }
+        action.shortcutKey?.let { key ->
+            engine.sendShortcut(activeModifiers.toList(), key)
+        }
+        if (action.consumeModifiers) {
+            activeModifiers = emptySet()
+        }
+        if (action.sendEnter) {
+            if (activeModifiers.isEmpty()) engine.sendSpecialKey("enter")
+            else {
+                engine.sendShortcut(activeModifiers.toList(), "enter")
+                activeModifiers = emptySet()
+            }
+        }
+    }
+
+    fun sendSpecialOrShortcut(key: String) {
+        if (activeModifiers.isEmpty()) {
+            engine.sendSpecialKey(key)
+        } else {
+            engine.sendShortcut(activeModifiers.toList(), key)
+            activeModifiers = emptySet()
+        }
+    }
+
+    val quickKeys = remember {
+        listOf(
+            "Esc" to "escape",
+            "Tab" to "tab",
+            "Del" to "delete",
+            "←" to "left",
+            "↑" to "up",
+            "↓" to "down",
+            "→" to "right",
+            "Home" to "home",
+            "End" to "end",
+            "PgUp" to "pageup",
+            "PgDn" to "pagedown",
+        )
+    }
+    val quickShortcuts = remember {
+        listOf(
+            InputMappings.Shortcut("Ctrl+C", listOf("ctrl"), "c"),
+            InputMappings.Shortcut("Ctrl+V", listOf("ctrl"), "v"),
+            InputMappings.Shortcut("Ctrl+A", listOf("ctrl"), "a"),
+            InputMappings.Shortcut("Ctrl+Z", listOf("ctrl"), "z"),
+            InputMappings.Shortcut("Alt+Tab", listOf("alt"), "tab"),
+            InputMappings.Shortcut("Ctrl+Alt+Del", listOf("ctrl", "alt"), "delete"),
+        )
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(p.stageSurface.copy(alpha = 0.96f))
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .imePadding(),
+    ) {
+        HorizontalDivider(color = p.stageBorder, thickness = 1.dp)
+
+        // Invisible native IME host directly connected to the user's configured default Android IME.
+        SystemImeHost(
+            hasActiveModifiers = { activeModifiers.isNotEmpty() },
+            onLiveAction = ::dispatchLiveAction,
+            onSpecialKey = ::sendSpecialOrShortcut,
+        )
+
+        // Single slim PC accessory strip docked right above the user's native IME.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                InputMappings.modifiers.forEach { (label, name) ->
+                    val selected = name in activeModifiers
+                    InlineKeyChip(label = label, selected = selected) {
+                        activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
+                    }
+                }
+                quickKeys.forEach { (label, key) ->
+                    InlineKeyChip(label = label, selected = false) {
+                        sendSpecialOrShortcut(key)
+                    }
+                }
+                quickShortcuts.forEach { sc ->
+                    InlineKeyChip(label = sc.label, selected = false) {
+                        engine.sendShortcut(sc.modifiers, sc.key)
+                    }
+                }
+            }
+
+            InlineIconButton(
+                icon = Icons.Outlined.KeyboardHide,
+                contentDescription = stringResource(R.string.keyboard_inline_hide),
+                tint = p.stageMuted,
+            ) {
+                keyboardController?.hide()
+                onDismiss()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineKeyChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val p = DeskPeer12TDarkPalette
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) p.accentSoft else p.stageRaised)
+            .border(1.dp, if (selected) p.accentBorder else p.stageBorder, RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) p.stageAccent else p.stageText,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun InlineIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: androidx.compose.ui.graphics.Color,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val p = DeskPeer12TDarkPalette
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (highlighted) p.accentSoft else p.stageRaised)
+            .border(1.dp, if (highlighted) p.accentBorder else p.stageBorder, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -256,14 +446,20 @@ fun QualitySheet(
                 Spacer(Modifier.height(16.dp))
                 SectionLabel(stringResource(R.string.quality_fps))
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     SheetChip(stringResource(R.string.quality_30), quality.fps == 30) { onFps(30) }
                     SheetChip(stringResource(R.string.quality_60), quality.fps == 60) { onFps(60) }
                 }
                 Spacer(Modifier.height(18.dp))
                 SectionLabel(stringResource(R.string.quality_resolution))
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     SheetChip(stringResource(R.string.quality_720), quality.resolution == ResolutionPreset.P720) {
                         onResolution(ResolutionPreset.P720)
                     }
@@ -282,6 +478,7 @@ fun QualitySheet(
                 ) {
                     SectionLabel(stringResource(R.string.quality_codec))
                     if (activeCodec.isRtp) {
+                        Spacer(Modifier.size(8.dp))
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -293,6 +490,8 @@ fun QualitySheet(
                                 text = stringResource(R.string.quality_codec_active, activeCodec.hudLabel),
                                 color = p.stageAccent,
                                 style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -444,6 +643,13 @@ private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, 
             .padding(horizontal = 15.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = if (selected) p.stageAccent else p.stageMuted, style = MaterialTheme.typography.labelLarge)
+        Text(
+            text = text,
+            color = if (selected) p.stageAccent else p.stageMuted,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

@@ -7,14 +7,17 @@ import android.content.pm.ActivityInfo
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,8 +73,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,10 +87,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -107,6 +117,9 @@ import kotlinx.coroutines.delay
 import org.webrtc.RendererCommon
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.DockAnchor
+import top.syngnat.deskpeer.core.session.DockOffset
+import top.syngnat.deskpeer.core.session.FloatingDockMath
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
@@ -142,17 +155,30 @@ fun SessionScreen(
     val activity = remember(context) { context.findActivity() }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
     var trackpad by rememberSaveable { mutableStateOf(false) }
-    var showKeyboard by rememberSaveable { mutableStateOf(false) }
+    var showInlineKeyboard by rememberSaveable { mutableStateOf(false) }
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
     var showGestures by rememberSaveable { mutableStateOf(false) }
     var showGripHint by rememberSaveable { mutableStateOf(true) }
+    var dockOnRight by rememberSaveable { mutableStateOf(true) }
+    var dockYFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
+    var dockIdle by remember { mutableStateOf(false) }
+    var dockTouchSeq by remember { mutableIntStateOf(0) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var virtualCursor by remember { mutableStateOf(Offset(0.5f, 0.5f)) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
 
-    BackHandler { onExit() }
+    BackHandler {
+        when {
+            showInlineKeyboard -> showInlineKeyboard = false
+            showMonitors -> showMonitors = false
+            showQuality -> showQuality = false
+            showGestures -> showGestures = false
+            controlsVisible -> controlsVisible = false
+            else -> onExit()
+        }
+    }
 
     DisposableEffect(lifecycleOwner, engine) {
         if (engine == null) return@DisposableEffect onDispose { }
@@ -182,11 +208,14 @@ fun SessionScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible) {
+    LaunchedEffect(controlsVisible, showInlineKeyboard, dockTouchSeq) {
+        if (controlsVisible || showInlineKeyboard) {
             showGripHint = false
-            delay(5_000)
-            controlsVisible = false
+            dockIdle = false
+        } else {
+            dockIdle = false
+            delay(4_000)
+            dockIdle = true
         }
     }
     LaunchedEffect(Unit) {
@@ -232,13 +261,16 @@ fun SessionScreen(
                 },
                 onToggleControls = {
                     controlsVisible = !controlsVisible
+                    if (controlsVisible) showInlineKeyboard = false
                     showGripHint = false
+                    dockTouchSeq++
                 },
                 onOpenKeyboard = {
                     if (state.permissions.keyboard) {
-                        showKeyboard = true
                         controlsVisible = false
+                        showInlineKeyboard = true
                         showGripHint = false
+                        dockTouchSeq++
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -365,25 +397,45 @@ fun SessionScreen(
         }
 
         if (state.phase == SessionPhase.CONNECTED) {
-            SessionGrip(
-                controlsVisible = controlsVisible,
-                onClick = {
-                    controlsVisible = !controlsVisible
-                    showGripHint = false
-                },
-            )
-            if (showGripHint && !controlsVisible) {
+            if (!showInlineKeyboard && stageSize.width > 0 && stageSize.height > 0) {
+                SessionFloatingDock(
+                    stageSize = stageSize,
+                    anchor = DockAnchor(onRightEdge = dockOnRight, yFraction = dockYFraction),
+                    controlsVisible = controlsVisible,
+                    keyboardAllowed = state.permissions.keyboard,
+                    dimmed = dockIdle && !controlsVisible,
+                    onToggleControls = {
+                        controlsVisible = !controlsVisible
+                        showGripHint = false
+                        dockTouchSeq++
+                    },
+                    onOpenKeyboard = {
+                        controlsVisible = false
+                        showInlineKeyboard = true
+                        showGripHint = false
+                        dockTouchSeq++
+                    },
+                    onAnchorChange = { onRight, yFrac ->
+                        dockOnRight = onRight
+                        dockYFraction = yFrac
+                        dockTouchSeq++
+                    },
+                    onInteraction = { dockTouchSeq++ },
+                )
+            }
+            if (showGripHint && !controlsVisible && !showInlineKeyboard) {
                 Text(
                     stringResource(R.string.session_controls_hint),
-                    color = StageText.copy(alpha = 0.85f),
+                    color = StageText.copy(alpha = 0.9f),
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                        .padding(top = 38.dp)
+                        .padding(top = 18.dp, start = 16.dp, end = 16.dp)
                         .clip(CircleShape)
-                        .background(StageBlack.copy(alpha = 0.62f))
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .background(StageBlack.copy(alpha = 0.72f))
+                        .border(1.dp, StageBorder, CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
 
@@ -460,13 +512,24 @@ fun SessionScreen(
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { engine?.wheel(120) },
                         onScrollDown = { engine?.wheel(-120) },
-                        onKeyboard = { showKeyboard = true },
+                        onKeyboard = {
+                            controlsVisible = false
+                            showInlineKeyboard = true
+                        },
                         onMonitor = { showMonitors = true },
                         onQuality = { showQuality = true },
                         onGestures = { showGestures = true },
                         onDisconnect = onExit,
                     )
                 }
+            }
+
+            if (showInlineKeyboard && engine != null) {
+                InlineKeyboardBar(
+                    engine = engine,
+                    onDismiss = { showInlineKeyboard = false },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
 
             if (waitingForVideo) {
@@ -495,9 +558,6 @@ fun SessionScreen(
         }
     }
 
-    if (showKeyboard && engine != null) {
-        KeyboardSheet(engine) { showKeyboard = false }
-    }
     if (showMonitors) {
         MonitorSheet(
             monitors = state.monitors,
@@ -583,29 +643,185 @@ private fun VideoStage(
     }
 }
 @Composable
-private fun SessionGrip(controlsVisible: Boolean, onClick: () -> Unit) {
-    val controlDescription = stringResource(R.string.accessibility_controls)
-    Box(
+private fun SessionFloatingDock(
+    stageSize: IntSize,
+    anchor: DockAnchor,
+    controlsVisible: Boolean,
+    keyboardAllowed: Boolean,
+    dimmed: Boolean,
+    onToggleControls: () -> Unit,
+    onOpenKeyboard: () -> Unit,
+    onAnchorChange: (Boolean, Float) -> Unit,
+    onInteraction: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeDrawing = WindowInsets.safeDrawing
+    val insetLeftPx = safeDrawing.getLeft(density, layoutDirection).toFloat()
+    val insetRightPx = safeDrawing.getRight(density, layoutDirection).toFloat()
+    val insetTopPx = safeDrawing.getTop(density).toFloat()
+    val insetBottomPx = safeDrawing.getBottom(density).toFloat()
+    val marginPx = with(density) { 12.dp.toPx() }
+    val defaultDockWidthPx = with(density) { 50.dp.toPx() }
+    val defaultDockHeightPx = with(density) { (if (keyboardAllowed) 108.dp else 62.dp).toPx() }
+
+    var dockSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragOffset by remember { mutableStateOf<DockOffset?>(null) }
+    val dockWidthPx = if (dockSize.width > 0) dockSize.width.toFloat() else defaultDockWidthPx
+    val dockHeightPx = if (dockSize.height > 0) dockSize.height.toFloat() else defaultDockHeightPx
+    val containerW = stageSize.width.toFloat()
+    val containerH = stageSize.height.toFloat()
+
+    val snappedTarget = FloatingDockMath.anchorToOffset(
+        anchor = anchor,
+        containerWidthPx = containerW,
+        containerHeightPx = containerH,
+        dockWidthPx = dockWidthPx,
+        dockHeightPx = dockHeightPx,
+        insetLeftPx = insetLeftPx,
+        insetTopPx = insetTopPx,
+        insetRightPx = insetRightPx,
+        insetBottomPx = insetBottomPx,
+        marginPx = marginPx,
+    )
+    val isDragging = dragOffset != null
+    val animX by animateFloatAsState(
+        targetValue = (dragOffset ?: snappedTarget).xPx,
+        animationSpec = if (isDragging) snap() else spring(),
+        label = "floatingDockX",
+    )
+    val animY by animateFloatAsState(
+        targetValue = (dragOffset ?: snappedTarget).yPx,
+        animationSpec = if (isDragging) snap() else spring(),
+        label = "floatingDockY",
+    )
+    val dockAlpha by animateFloatAsState(
+        targetValue = if (dimmed && !isDragging) 0.78f else 1f,
+        label = "floatingDockAlpha",
+    )
+
+    val latestContainerW by rememberUpdatedState(containerW)
+    val latestContainerH by rememberUpdatedState(containerH)
+    val latestDockW by rememberUpdatedState(dockWidthPx)
+    val latestDockH by rememberUpdatedState(dockHeightPx)
+    val latestInsetL by rememberUpdatedState(insetLeftPx)
+    val latestInsetT by rememberUpdatedState(insetTopPx)
+    val latestInsetR by rememberUpdatedState(insetRightPx)
+    val latestInsetB by rememberUpdatedState(insetBottomPx)
+    val latestSnappedTarget by rememberUpdatedState(snappedTarget)
+    val latestOnAnchorChange by rememberUpdatedState(onAnchorChange)
+    val latestOnInteraction by rememberUpdatedState(onInteraction)
+
+    val menuDesc = stringResource(if (controlsVisible) R.string.session_dock_collapse else R.string.session_dock_menu)
+    val keyboardDesc = stringResource(R.string.session_dock_keyboard)
+
+    Surface(
         modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
-        contentAlignment = Alignment.TopCenter,
+            .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
+            .onSizeChanged { dockSize = it }
+            .graphicsLayer { alpha = dockAlpha }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = {
+                        latestOnInteraction()
+                        dragOffset = latestSnappedTarget
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val current = dragOffset ?: latestSnappedTarget
+                        dragOffset = FloatingDockMath.clampOffset(
+                            xPx = current.xPx + dragAmount.x,
+                            yPx = current.yPx + dragAmount.y,
+                            containerWidthPx = latestContainerW,
+                            containerHeightPx = latestContainerH,
+                            dockWidthPx = latestDockW,
+                            dockHeightPx = latestDockH,
+                            insetLeftPx = latestInsetL,
+                            insetTopPx = latestInsetT,
+                            insetRightPx = latestInsetR,
+                            insetBottomPx = latestInsetB,
+                            marginPx = marginPx,
+                        )
+                    },
+                    onDragEnd = {
+                        val finalOffset = dragOffset ?: latestSnappedTarget
+                        val snapped = FloatingDockMath.snapToEdge(
+                            xPx = finalOffset.xPx,
+                            yPx = finalOffset.yPx,
+                            containerWidthPx = latestContainerW,
+                            containerHeightPx = latestContainerH,
+                            dockWidthPx = latestDockW,
+                            dockHeightPx = latestDockH,
+                            insetLeftPx = latestInsetL,
+                            insetTopPx = latestInsetT,
+                            insetRightPx = latestInsetR,
+                            insetBottomPx = latestInsetB,
+                            marginPx = marginPx,
+                        )
+                        dragOffset = null
+                        latestOnAnchorChange(snapped.onRightEdge, snapped.yFraction)
+                    },
+                    onDragCancel = {
+                        dragOffset = null
+                        latestOnInteraction()
+                    },
+                )
+            },
+        shape = RoundedCornerShape(26.dp),
+        color = StageSurface.copy(alpha = 0.92f),
+        shadowElevation = 8.dp,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(width = 64.dp, height = 34.dp)
-                .clip(RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp))
-                .clickable(onClick = onClick)
-                .semantics { contentDescription = controlDescription },
-            contentAlignment = Alignment.TopCenter,
+                .border(1.5.dp, if (controlsVisible) StageAccent else StageAccent.copy(alpha = 0.72f), RoundedCornerShape(26.dp))
+                .padding(horizontal = 3.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(
                 Modifier
-                    .padding(top = 9.dp)
-                    .size(width = 44.dp, height = 4.dp)
+                    .padding(bottom = 3.dp)
+                    .size(width = 16.dp, height = 3.dp)
                     .clip(CircleShape)
-                    .background(if (controlsVisible) StageAccent else Color.White.copy(alpha = 0.52f)),
+                    .background(StageMuted.copy(alpha = 0.65f)),
             )
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (controlsVisible) StageAccent.copy(alpha = 0.16f) else Color.Transparent)
+                    .clickable(role = Role.Button, onClick = onToggleControls)
+                    .semantics { contentDescription = menuDesc },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (controlsVisible) Icons.Outlined.Close else Icons.Outlined.Tune,
+                    contentDescription = null,
+                    tint = StageAccent,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            if (keyboardAllowed) {
+                HorizontalDivider(
+                    modifier = Modifier.width(26.dp).padding(vertical = 3.dp),
+                    thickness = 1.dp,
+                    color = StageBorder,
+                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = onOpenKeyboard)
+                        .semantics { contentDescription = keyboardDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Keyboard,
+                        contentDescription = null,
+                        tint = StageAccent,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -635,8 +851,20 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(current.targetName, color = StageText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-            Text("$codec · $stats", color = StageMuted, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(
+                current.targetName,
+                color = StageText,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "$codec · $stats",
+                color = StageMuted,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             current.warning?.takeIf { it.isNotBlank() }?.let { warning ->
                 Text(
                     warning,
@@ -647,6 +875,7 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
                 )
             }
         }
+        Spacer(Modifier.width(8.dp))
         Row(
             modifier = Modifier.clip(CircleShape).background(StageRaised).padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -657,11 +886,17 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
                 ),
             )
             Spacer(Modifier.width(5.dp))
-            Text(path, color = StageText, style = MaterialTheme.typography.labelMedium)
-        }
-        if (current.rttMs != null) {
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.session_path_format, path, current.rttMs), color = StageMuted, style = MaterialTheme.typography.labelMedium)
+            Text(
+                text = if (current.rttMs != null) {
+                    stringResource(R.string.session_path_format, path, current.rttMs)
+                } else {
+                    path
+                },
+                color = StageText,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
         if (!current.permissions.mouse || !current.permissions.keyboard) {
             Spacer(Modifier.width(8.dp))
@@ -671,7 +906,13 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
             ) {
                 Icon(Icons.Outlined.Visibility, contentDescription = null, tint = StageMuted, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(5.dp))
-                Text(stringResource(R.string.session_view_only), color = StageMuted, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    stringResource(R.string.session_view_only),
+                    color = StageMuted,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         Spacer(Modifier.width(10.dp))
@@ -761,6 +1002,7 @@ private fun HudTool(
     }
     Column(
         modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 56.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(if (selected) StageAccent.copy(alpha = 0.13f) else StageSurface.copy(alpha = 0.94f))
             .border(1.dp, if (selected) StageAccent.copy(alpha = 0.36f) else StageBorder, RoundedCornerShape(14.dp))
@@ -772,7 +1014,7 @@ private fun HudTool(
         Icon(icon, contentDescription = label ?: stringResource(R.string.session_tool_scroll), tint = color, modifier = Modifier.size(19.dp))
         if (label != null) {
             Spacer(Modifier.height(3.dp))
-            Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
         }
     }
 }
