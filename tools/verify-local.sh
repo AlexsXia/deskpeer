@@ -11,7 +11,7 @@ EXPLICIT_SCOPES=()
 
 usage() {
   cat <<'EOF'
-Usage: bash tools/verify-local.sh [--all | --staged | --base <ref>] [repoguard|go|android|ios ...]
+Usage: bash tools/verify-local.sh [--all | --staged | --base <ref>] [repoguard|go|linux-docker|android|ios ...]
 EOF
 }
 
@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    repoguard|go|android|ios)
+    repoguard|go|linux-docker|android|ios)
       EXPLICIT_SCOPES+=("$1")
       shift
       ;;
@@ -51,6 +51,7 @@ done
 
 RUN_REPOGUARD=1
 RUN_GO=0
+RUN_LINUX_DOCKER=0
 RUN_ANDROID=0
 RUN_IOS=0
 
@@ -63,6 +64,7 @@ elif [[ ${#EXPLICIT_SCOPES[@]} -gt 0 ]]; then
     case "$scope" in
       repoguard) RUN_REPOGUARD=1 ;;
       go) RUN_GO=1 ;;
+      linux-docker) RUN_LINUX_DOCKER=1 ;;
       android) RUN_ANDROID=1 ;;
       ios) RUN_IOS=1 ;;
     esac
@@ -163,9 +165,63 @@ run_go() {
   done
 
   if [[ "${VERIFY_DOCKER:-0}" == "1" ]] && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-    echo "==> [go] VERIFY_DOCKER=1 running Linux container tests"
-    docker run --rm -v "$REPO_ROOT:/src" -w /src golang:1.27 go test ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
+    echo "==> [go] VERIFY_DOCKER=1 running local Linux container tests"
+    docker run --rm -v "$REPO_ROOT:/src" -w /src "${VERIFY_LINUX_DOCKER_IMAGE:-golang:1.27.3}" go test -count=1 ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
   fi
+
+  run_remote_linux_docker 0
+}
+
+run_remote_linux_docker() {
+  local require_host="${1:-0}"
+  if [[ "${VERIFY_REMOTE_LINUX:-auto}" == "0" ]]; then
+    echo "[verify-local] VERIFY_REMOTE_LINUX=0 set; skipping remote Linux Docker tests."
+    return 0
+  fi
+
+  local remote_host="${VERIFY_LINUX_SSH_HOST:-}"
+  if [[ -z "$remote_host" ]]; then
+    remote_host="$(git config --get deskpeer.linuxDockerHost 2>/dev/null || true)"
+  fi
+  if [[ -z "$remote_host" ]]; then
+    if [[ "$require_host" == "1" ]]; then
+      echo "[ERROR] No remote Linux Docker host configured. Set VERIFY_LINUX_SSH_HOST or git config deskpeer.linuxDockerHost." >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  local docker_image="${VERIFY_LINUX_DOCKER_IMAGE:-golang:1.27.3}"
+  if ! ssh -o BatchMode=yes -o ConnectTimeout=5 "$remote_host" "docker info >/dev/null 2>&1"; then
+    if [[ "$require_host" == "1" || "${VERIFY_REMOTE_LINUX:-auto}" == "1" ]]; then
+      echo "[ERROR] Remote Linux Docker host '${remote_host}' is unreachable or Docker is unavailable." >&2
+      return 1
+    fi
+    echo "[WARN] Remote Linux Docker host '${remote_host}' unreachable; skipping real Linux runtime tests." >&2
+    return 0
+  fi
+
+  echo "==> [linux-docker] syncing Go workspace to configured remote Linux Docker host"
+  ssh -o BatchMode=yes "$remote_host" "mkdir -p /var/tmp/deskpeer-ci"
+  rsync -az --delete \
+    --exclude '.git' \
+    --exclude 'android/.gradle/' \
+    --exclude 'android/build/' \
+    --exclude 'android/app/build/' \
+    --exclude 'android/local.properties' \
+    --exclude 'ios/.build/' \
+    --exclude 'ios/DeskPeerCore/.build/' \
+    --exclude 'ios/build/' \
+    --exclude 'ios/DerivedData/' \
+    --exclude 'bin/' \
+    --exclude 'dist/' \
+    --exclude 'build/' \
+    --exclude 'resources/' \
+    --exclude 'work/' \
+    "$REPO_ROOT/" "${remote_host}:/var/tmp/deskpeer-ci/"
+
+  echo "==> [linux-docker] running real Linux Go tests inside isolated ${docker_image} container"
+  ssh -o BatchMode=yes "$remote_host" "docker run --rm -v /var/tmp/deskpeer-ci:/src -v deskpeer-gomod:/go/pkg/mod -v deskpeer-gobuild:/root/.cache/go-build -w /src ${docker_image} go test -count=1 ./internal/... ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service"
 }
 
 run_android() {
@@ -215,6 +271,9 @@ if [[ $RUN_REPOGUARD -eq 1 ]]; then
 fi
 if [[ $RUN_GO -eq 1 ]]; then
   run_go
+fi
+if [[ $RUN_LINUX_DOCKER -eq 1 ]]; then
+  run_remote_linux_docker 1
 fi
 if [[ $RUN_ANDROID -eq 1 ]]; then
   run_android
