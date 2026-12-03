@@ -11,6 +11,17 @@ import (
 
 var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
 
+func resolveSessionUnattended(guestMode bool, guestSessionPIN string, attempt int, unattendedOverride bool, pinOverride string, workbenchUnattended bool, workbenchPIN string) (useUnattended bool, pin string, normalizeWorkbench bool) {
+	if attempt > 0 {
+		return unattendedOverride, unattended.NormalizePIN(pinOverride), false
+	}
+	if guestMode {
+		pin = unattended.NormalizePIN(guestSessionPIN)
+		return pin != "", pin, false
+	}
+	return workbenchUnattended, unattended.NormalizePIN(workbenchPIN), true
+}
+
 func buildSessionRequestPayload(target client.Device, sessionID, localID, pin string, trusted bool) (protocol.SessionRequestPayload, error) {
 	payload := protocol.SessionRequestPayload{
 		Mode:         protocol.SessionModeAttended,

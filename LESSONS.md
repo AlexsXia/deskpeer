@@ -74,3 +74,19 @@
 - **证据**：`1f139aa` / CI `#46904742674`（`SessionEngine.kt` 多余大括号导致 `:app:compileDebugKotlin` 失败、`command_linux_test.go` 断言与 `--latency-msec=20` 失配）与 `3ba525c` / CI `#46912025403`（`WebRtcStatsParser.kt` `Pair` 与 `Map.Entry` 类型退化为 `Any` 导致二次失败）。
 - **Seen**：1×（2026-12-02）
 - **正确做法**：所有修改均先通过 `tools/verify-local.sh`（覆盖 Go 全量测试、`linux`/`windows` 交叉测试编译与 vet、本地 Android SDK 36 Gradle 单测+Lint+构建、iOS `DeskPeerCoreVerify` + `swiftc -parse`），`main` 开启 `main-protection` 强制 PR 与 `CI Gate`。
+
+### L-008 自定义 `transport.Net.ListenUDP` 包装禁止包裹组播/广播 socket，且原生端 WebRTC 应禁用未使用的 Pion mDNS 监听
+
+- **规则**：为 Pion `SettingEngine.SetNet` 实现自定义 `ListenUDP` 包装（如 NAT 打洞/端口映射拦截）时，必须在调整缓冲区与包装之前同时基于 `locAddr` 和 `c.LocalAddr()` 原样透传所有组播与广播 UDP socket；同时，对于仅含原生 Go/Android/iOS 客户端（不发送浏览器 `.local` mDNS 候选）的会话层，显式调用 `settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)`，并用单测同时验证 `x/net/ipv4.NewPacketConn` 兼容性和 P2P/Relay 会话零 mDNS 协程与 socket。
+- **原因**：`pion/ice` 默认启用 `MulticastDNSModeQueryOnly`，会为每个会话（包括 `ForceRelay`）打开 `224.0.0.251:5353` / `[ff02::fb]:5353` 组播连接并交给 `golang.org/x/net/ipv4.NewPacketConn` / `ipv6.NewPacketConn`，后者依赖底层 `*net.UDPConn` 实现 `SyscallConn()` 与 `ReadMsgUDP()`；一旦被 `trackedUDPConn` 包装，`ipv4.PacketConn.ReadFrom` 与 `Close` 都会立即返回 `errInvalidConn`，导致 `pion/mdns/v2.(*Conn).readLoop` 在非 `net.ErrClosed` 错误上无限空转打日志、触发高频 GC 与唤醒，且在会话关闭后永久泄漏无法退出；此外即使不包装，上游 `pion/mdns/v2@v2.2.2` 在遇到持续性 OS 读错（如 macOS 本地网络权限拒绝/防火墙 `EPERM`）时同样无退避空转，且无端接收局域网 Bonjour 广播造成唤醒。
+- **证据**：2026-12-03 用户反馈 iOS 控 Mac 时 `deskpeer-agent` 在活动监视器占用 `313.0%` CPU 与 `111,883` 闲置唤醒；本地 `go tool pprof` 复现空载 P2P 会话占用 `264.6%` CPU，热点直指 `github.com/pion/mdns/v2.(*Conn).readLoop`，且每次 `Peer.Close()` 泄漏一个空转 goroutine；进一步复测确认未禁用 mDNS 时 P2P 与 `ForceRelay` 会话各自仍会拉起 4 个 `pion/mdns/v2` 协程。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：在 `internal/session/peer.go` 中设置 `settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)`，并在 `internal/session/natpunch.go` 的 `punchNet.ListenUDP` 与 `bufferedUDPNet.ListenUDP` 中优先检测 `locAddr` 与 `LocalAddr()` 的组播/广播地址并原样返回底层连接；配套 `TestPunchNetSkipsWrappingMulticastAndBroadcastSockets`、`TestPunchNetMulticastSocketWorksWithIPv4PacketConn`、`TestPeerDisablesMDNSInP2PAndRelayModes` 与 `TestPeerCloseDoesNotLeakMDNSReadLoop` 回归校验。
+
+### L-009 桌面端“直接退出”不能依赖 `lastWindowClosed`，隐藏辅助窗口必须销毁且退出时必须同步回收托管 Agent 进程树
+
+- **规则**：MyGo 桌面应用启用“关闭窗口直接退出”时，主窗口 `OnClose` 必须显式触发 `mygo.App.Quit()` 并在退出钩子中同步等待托管子进程退出；辅助窗口（如 `hostSessionWin`）在会话结束或清理时必须 `Destroy()` 而非仅 `Hide()`；桌面端入口必须启用 `mygo.App.RequestSingleInstanceLock()`，托管 Agent 在 Windows 上绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object、在 Unix 上绑定独立进程组并在退出时回收整棵子进程树。
+- **原因**：`hostSessionWin` 以 `SkipTaskbar: true` + `DisableClose: true` 创建并在会话结束后仅调用 `Hide()`，导致 `len(mygo.Windows())` 永久大于 0；主窗口 `handleWindowClose` 在 `!closeToTray` 时未主动调用 `mygo.App.Quit()`，致使 MyGo 的 `lastWindowClosed()` 永不触发、`OnWillQuit` 和 `stopManagedAgent()` 永不执行，`DeskPeer` 与 `deskpeer-agent` 留在后台继续保持信令在线、远控码仍可连接；叠加未启用单实例锁，用户再次启动会产生多个残留 `DeskPeer` 进程。
+- **证据**：2026-12-03 用户 Windows 真机复现与任务管理器截图显示：设置“直接退出”关闭窗口后任务管理器仍残留 2 个 `DeskPeer` 进程和 1 个活跃的 `deskpeer-agent` 进程（64.9% CPU / 0.1 Mbps），且控制端输入已退出被控端的远控码仍可发起连接等待被控同意。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：在 `cmd/deskpeer/close_behavior.go` 的 `handleWindowClose` 中 `!closeToTray` 直接调用 `beginQuit()`（置 `quitting`、销毁托盘与 `hostSessionWin` 并调用 `mygo.App.Quit()`）；在 `cmd/deskpeer/host_session.go` 的非活跃与清理路径销毁 `hostSessionWin`；在 `cmd/deskpeer/main.go` 接入 `RequestSingleInstanceLock()` 与幂等 `shutdown()`（调用 `stopManagedAgentAndWait()`）；在 `managed_agent_windows.go` / `managed_agent_other.go` 分别用 Job Object / 进程组确保子进程树同步回收，并以 `cmd/deskpeer/close_behavior_test.go` 覆盖回归。

@@ -168,10 +168,11 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 								pillBadge(c, p, "Offline", badgeNeutral)
 							}
 						})
+						tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
 						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 							textInputField(c, p, &a.serverURLInput, textInputOptions{
 								Label:       "Signaling Server",
-								Placeholder: defaultServerURL,
+								Placeholder: "Leave blank for default server",
 								Icon:        serverSVG,
 								Height:      32,
 								OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },

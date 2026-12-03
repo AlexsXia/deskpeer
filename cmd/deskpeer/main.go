@@ -54,11 +54,12 @@ type app struct {
 	showUnattendedPassword bool
 	sessionAuthErr         string
 
-	settingsPassword       string
-	showSettingsPassword   bool
-	settingsErr            string
-	settingsStatus         string
-	localUnattendedEnabled bool
+	settingsPassword             string
+	showSettingsPassword         bool
+	settingsErr                  string
+	settingsStatus               string
+	localUnattendedEnabled       bool
+	localUnattendedAllowExternal bool
 
 	appearance       int
 	languageIdx      int
@@ -68,10 +69,14 @@ type app struct {
 	expandedDeviceID string
 	connectMode      int
 	transportMode    int
-	closeBehavior    int
-	closeToTray      bool
-	quitting         atomic.Bool
-	tray             *mygo.Tray
+	closeBehavior        int
+	closeToTray          bool
+	quitting             atomic.Bool
+	shutdownOnce         sync.Once
+	tray                 *mygo.Tray
+	quitAppFn            func()
+	hideToTrayFn         func()
+	destroyHostOverlayFn func()
 
 	email           string
 	password        string
@@ -91,9 +96,15 @@ type app struct {
 	guestTarget              client.Device
 	guestCodeInput           string
 	guestCodeSelection       textInputSelection
+	guestUnattendedPIN       string
+	showGuestUnattendedPIN   bool
+	guestSessionPIN          string
+	guestJoinAllowUnattended bool
 	guestShare               guestcode.State
 	guestCodeCopied          string
 	guestCodeCopySeq         uint64
+	fixedCodeCopied          string
+	fixedCodeCopySeq         uint64
 	hostSession                hostsession.State
 	hostSessionActive          bool
 	hostSessionDisconnecting   bool
@@ -235,6 +246,17 @@ func main() {
 			return
 		}
 	}
+	if !captureCheck {
+		if !mygo.App.RequestSingleInstanceLock() {
+			return
+		}
+		mygo.App.OnSecondInstance(func(_ []string, _ string) {
+			if app.quitting.Load() {
+				return
+			}
+			app.showMainWindow()
+		})
+	}
 	if id, err := loadIdentity(); err == nil {
 		app.identity = id
 	} else {
@@ -245,14 +267,10 @@ func main() {
 	app.loadLocalHostPolicy()
 	app.refreshLocalAgentState()
 
+	defer app.shutdown()
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting.Store(true) })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
-		app.stopAccountSync()
-		app.cancelQRPolling()
-		app.closeSession()
-		app.stopManagedAgent()
-		app.clearHostSessionUI()
-		app.destroyTray()
+		app.shutdown()
 	})
 
 	mygo.App.WhenReady(func() {
@@ -282,6 +300,9 @@ func main() {
 		})
 		app.win.OnClose(app.handleWindowClose)
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
+			if app.quitting.Load() {
+				return
+			}
 			if !hasVisibleWindows || (app.win != nil && app.win.IsMinimized()) {
 				app.showMainWindow()
 			}
@@ -448,10 +469,10 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.devicePreviews = nil
 		a.selected = a.preferredDeviceID(visible)
 		a.activeNav = navWorkspace
-		a.guestMode = false
-		a.guestLocalID = ""
+		a.clearGuestState()
 		a.guestClient = nil
-		a.guestTarget = client.Device{}
+		a.guestUnattendedPIN = ""
+		a.showGuestUnattendedPIN = false
 		if err != nil {
 			a.err = readableError(err)
 			a.status = "Signed in; could not load devices"
@@ -582,14 +603,17 @@ func (a *app) signOut() {
 	a.devices = nil
 	a.devicePreviews = nil
 	a.selected = ""
-	a.guestMode = false
-	a.guestLocalID = ""
+	a.clearGuestState()
 	a.guestClient = nil
-	a.guestTarget = client.Device{}
 	a.guestCodeInput = ""
 	a.guestCodeSelection = textInputSelection{}
+	a.guestUnattendedPIN = ""
+	a.showGuestUnattendedPIN = false
+	a.guestShare.DeviceCode = ""
 	a.guestCodeCopied = ""
 	a.guestCodeCopySeq++
+	a.fixedCodeCopied = ""
+	a.fixedCodeCopySeq++
 	a.copiedDeviceID = ""
 	a.copyStatus = ""
 	a.copySeq++
@@ -711,6 +735,43 @@ func (a *app) localDevice() (client.Device, bool) {
 	return client.Device{}, false
 }
 
+func (a *app) localFixedDeviceCode() string {
+	if code := guestCodeDigits(a.guestShare.DeviceCode); len(code) == 9 {
+		return code
+	}
+	for _, device := range a.devices {
+		if a.isLocalDevice(device) {
+			if code := guestCodeDigits(device.DeviceCode); len(code) == 9 {
+				return code
+			}
+		}
+	}
+	return ""
+}
+
+func (a *app) copyFixedDeviceCode(code string) {
+	code = guestCodeDigits(code)
+	if len(code) != 9 {
+		return
+	}
+	if err := clipboard.New().Write(clipboard.KindText, []byte(code)); err != nil {
+		a.showToast(tr("Copy failed"), badgeDanger)
+		return
+	}
+	a.fixedCodeCopySeq++
+	seq := a.fixedCodeCopySeq
+	a.fixedCodeCopied = code
+	a.showToast(tr("Fixed device code copied"), badgeSuccess)
+	go func() {
+		time.Sleep(2 * time.Second)
+		a.update(func() {
+			if a.fixedCodeCopySeq == seq {
+				a.fixedCodeCopied = ""
+			}
+		})
+	}()
+}
+
 func (a *app) preferredDeviceID(devices []client.Device) string {
 	for _, device := range devices {
 		if !a.isLocalDevice(device) {
@@ -758,12 +819,32 @@ func formatTimestamp(raw string) string {
 	return raw
 }
 
+func (a *app) shutdown() {
+	a.quitting.Store(true)
+	a.shutdownOnce.Do(func() {
+		a.stopAccountSync()
+		a.cancelQRPolling()
+		a.closeSession()
+		a.stopManagedAgentAndWait()
+		a.clearHostSessionUI()
+		a.destroyTray()
+	})
+}
+
 func (a *app) update(fn func()) {
+	if a.quitting.Load() {
+		return
+	}
 	if a.win == nil {
 		fn()
 		return
 	}
-	a.win.Update(fn)
+	a.win.Update(func() {
+		if a.quitting.Load() {
+			return
+		}
+		fn()
+	})
 }
 
 func firstDeviceID(devices []client.Device) string {
@@ -817,7 +898,14 @@ func readableError(err error) string {
 			return tr("The remote PC is not available for sharing.")
 		}
 	}
-	return err.Error()
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "External unattended access is disabled on this device."):
+		return tr("External unattended access is disabled on this device.")
+	case strings.Contains(msg, "too many unattended attempts; try again later"):
+		return tr("Too many unattended PIN attempts. Please wait and try again.")
+	}
+	return msg
 }
 func (a *app) loadLocalUnattended() {
 	state, err := unattended.Load(unattendedStatePath())
@@ -827,11 +915,36 @@ func (a *app) loadLocalUnattended() {
 		return
 	}
 	a.localUnattendedEnabled = state.Enabled
+	a.localUnattendedAllowExternal = state.ExternalAllowed()
 	if state.Enabled {
 		a.settingsStatus = "Unattended access is on for this PC's Agent."
 	} else {
 		a.settingsStatus = "Unattended access is off for this PC's Agent."
 	}
+}
+
+func (a *app) setUnattendedAllowExternal(allow bool) {
+	prev := a.localUnattendedAllowExternal
+	a.localUnattendedAllowExternal = allow
+	a.settingsErr = ""
+	path := unattendedStatePath()
+	go func() {
+		err := unattended.SetAllowExternal(path, allow)
+		a.update(func() {
+			if err != nil {
+				a.localUnattendedAllowExternal = prev
+				a.settingsErr = readableError(err)
+				a.showToast(readableError(err), badgeDanger)
+				return
+			}
+			a.localUnattendedAllowExternal = allow
+			if allow {
+				a.showToast(tr("External device-code + PIN access enabled"), badgeSuccess)
+			} else {
+				a.showToast(tr("External device-code + PIN access disabled"), badgeNeutral)
+			}
+		})
+	}()
 }
 
 func (a *app) saveUnattendedPassword() {

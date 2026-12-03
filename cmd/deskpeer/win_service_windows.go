@@ -86,6 +86,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		"DESKPEER_SESSION_PATH":               winlock.ServiceSessionPath(),
 		"DESKPEER_IDENTITY_PATH":              managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH":            managedAgentGuestCodePath(),
+		"DESKPEER_UNATTENDED_PATH":            unattendedStatePath(),
 		"DESKPEER_HOST_SESSION_PATH":          hostsession.StatePath(),
 		"DESKPEER_HOST_SESSION_COMMAND_PATH":  hostsession.CommandPath(),
 		"DESKPEER_HOST_APPROVAL_PATH":         hostsession.ApprovalStatePath(),
@@ -112,11 +113,12 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 	}
 
 	cfg := agentcfg.Config{
-		URL:        baseURL,
-		DeviceName: managedTargetDeviceName(),
-		ForceTurn:  envFlag("DESKPEER_FORCE_TURN"),
-		LogFile:    filepath.Join(winlock.ServiceDataDir(), "service-agent.log"),
-		Env:        envMap,
+		URL:            baseURL,
+		DeviceName:     managedTargetDeviceName(),
+		UnattendedPath: unattendedStatePath(),
+		ForceTurn:      envFlag("DESKPEER_FORCE_TURN"),
+		LogFile:        filepath.Join(winlock.ServiceDataDir(), "service-agent.log"),
+		Env:            envMap,
 	}
 	cfgPath := winlock.ServiceConfigPath()
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {

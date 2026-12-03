@@ -25,12 +25,18 @@ func (a *app) sessionClient() *client.Client {
 	return a.apiClient()
 }
 
+func (a *app) clearGuestState() {
+	a.guestMode = false
+	a.guestLocalID = ""
+	a.guestTarget = client.Device{}
+	a.guestSessionPIN = ""
+	a.guestJoinAllowUnattended = false
+}
+
 func (a *app) selectNav(nav int) {
 	a.cancelQRPolling()
 	if nav != navQuickConnect {
-		a.guestMode = false
-		a.guestLocalID = ""
-		a.guestTarget = client.Device{}
+		a.clearGuestState()
 	}
 	a.activeNav = nav
 	if nav != navSettings {

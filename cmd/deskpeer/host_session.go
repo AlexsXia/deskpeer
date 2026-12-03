@@ -47,6 +47,9 @@ func (a *app) watchHostSession() {
 }
 
 func (a *app) applyHostSessionState(state hostsession.State, active bool) {
+	if a.quitting.Load() {
+		return
+	}
 	wasActive := a.hostSessionActive
 	wasDisconnecting := a.hostSessionDisconnecting
 	a.hostSessionActive = active
@@ -55,10 +58,7 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		a.hostSessionDisconnecting = false
 		a.hostSessionOverlayHiddenID = ""
 		a.hostShieldExpanded = false
-		if a.hostSessionWin != nil {
-			a.resizeHostSessionOverlay()
-			a.hideHostSessionOverlay()
-		}
+		a.destroyHostSessionOverlay()
 		a.closeHostSessionNotification()
 	} else {
 		if !wasActive {
@@ -490,6 +490,9 @@ func (a *app) closeHostSessionNotification() {
 }
 
 func (a *app) showHostSessionOverlay() {
+	if a.quitting.Load() {
+		return
+	}
 	if a.hostSessionWin == nil {
 		opts := mygo.WindowOptions{
 			Title:             "DeskPeer remote session",
@@ -544,12 +547,23 @@ func (a *app) hideHostSessionOverlay() {
 	}
 }
 
+func (a *app) destroyHostSessionOverlay() {
+	if a.destroyHostOverlayFn != nil {
+		a.destroyHostOverlayFn()
+	}
+	if a.hostSessionWin != nil {
+		win := a.hostSessionWin
+		a.hostSessionWin = nil
+		win.Destroy()
+	}
+}
+
 func (a *app) clearHostSessionUI() {
 	a.hostSessionActive = false
 	a.hostSession = hostsession.State{}
 	a.hostSessionDisconnecting = false
 	a.hostSessionOverlayHiddenID = ""
 	a.hostShieldExpanded = false
-	a.hideHostSessionOverlay()
+	a.destroyHostSessionOverlay()
 	a.closeHostSessionNotification()
 }

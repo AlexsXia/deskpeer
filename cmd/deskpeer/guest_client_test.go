@@ -29,8 +29,10 @@ func TestSelectNavClearsGuestState(t *testing.T) {
 	a.guestMode = true
 	a.guestLocalID = "guest-1"
 	a.guestTarget = client.Device{ID: "target-1"}
+	a.guestSessionPIN = "123456"
+	a.guestJoinAllowUnattended = true
 	a.selectNav(navWorkspace)
-	if a.guestMode || a.guestLocalID != "" || a.guestTarget.ID != "" {
+	if a.guestMode || a.guestLocalID != "" || a.guestTarget.ID != "" || a.guestSessionPIN != "" || a.guestJoinAllowUnattended {
 		t.Fatalf("guest state was not cleared: %#v", a)
 	}
 }
