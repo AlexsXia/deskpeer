@@ -260,11 +260,12 @@ final class DeskPeerCoreTests: XCTestCase {
 
     func testApiBaseURLValidation() throws {
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("https://signal.syngnat.top:8443/"), "https://signal.syngnat.top:8443")
+        XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("https://43.139.148.5/"), "https://43.139.148.5")
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("http://127.0.0.1:8080/"), "http://127.0.0.1:8080")
         XCTAssertThrowsError(try ApiClient.validateAndNormalizeBaseURL("http://signal.syngnat.top:8443"))
         XCTAssertTrue(ApiClient.isDefaultServerURL(""))
-        XCTAssertTrue(ApiClient.isDefaultServerURL("https://signal.syngnat.top:8443/"))
-        XCTAssertEqual(ApiClient.editableServerURL("https://signal.syngnat.top:8443/"), "")
+        XCTAssertTrue(ApiClient.isDefaultServerURL("https://43.139.148.5/"))
+        XCTAssertEqual(ApiClient.editableServerURL("https://43.139.148.5/"), "")
         XCTAssertEqual(ApiClient.editableServerURL("https://custom.example:8443/"), "https://custom.example:8443")
         XCTAssertEqual(try ApiClient.resolveBaseURL(""), ApiClient.defaultServerURL)
     }

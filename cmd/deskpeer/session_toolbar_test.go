@@ -33,6 +33,17 @@ func TestCompactSessionMetaFormatting(t *testing.T) {
 	if got := compactSessionMeta(cs); got != "1080p · 60fps · TURN" {
 		t.Fatalf("compactSessionMeta(TURN) = %q, want %q", got, "1080p · 60fps · TURN")
 	}
+
+	cs.hasMeasuredFPS.Store(true)
+	cs.renderedFPS.Store(48)
+	if got := compactSessionMeta(cs); got != "1080p · 48fps · TURN" {
+		t.Fatalf("compactSessionMeta(measured 48fps) = %q, want %q", got, "1080p · 48fps · TURN")
+	}
+
+	cs.renderedFPS.Store(0)
+	if got := compactSessionMeta(cs); got != "1080p · 0fps · TURN" {
+		t.Fatalf("compactSessionMeta(frozen 0fps) = %q, want %q", got, "1080p · 0fps · TURN")
+	}
 }
 
 func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {

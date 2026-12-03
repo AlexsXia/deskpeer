@@ -74,10 +74,12 @@ func (s *liveSession) readVideoRTCP(codec protocol.VideoCodec, sender *webrtc.RT
 }
 
 const (
-	rtcpHighLossReportsRequired = 5
-	rtcpLowLossReportsRequired  = 12
-	rtcpBitrateDownCooldown     = 30 * time.Second
-	rtcpBitrateUpCooldown       = 60 * time.Second
+	rtcpHighLossReportsRequired   = 3
+	rtcpSevereLossReportsRequired = 2
+	rtcpLowLossReportsRequired    = 12
+	rtcpBitrateDownCooldown       = 12 * time.Second
+	rtcpSevereBitrateDownCooldown = 5 * time.Second
+	rtcpBitrateUpCooldown         = 60 * time.Second
 )
 
 func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
@@ -108,10 +110,15 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	if next < current {
 		s.highLossStreak++
 		s.lowLossStreak = 0
-		if s.highLossStreak < rtcpHighLossReportsRequired {
+		required := rtcpHighLossReportsRequired
+		cooldown = rtcpBitrateDownCooldown
+		if loss >= 25 {
+			required = rtcpSevereLossReportsRequired
+			cooldown = rtcpSevereBitrateDownCooldown
+		}
+		if s.highLossStreak < required {
 			return
 		}
-		cooldown = rtcpBitrateDownCooldown
 	} else {
 		s.lowLossStreak++
 		s.highLossStreak = 0
@@ -145,8 +152,10 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	}
 	loss := int(fractionLost) * 100 / 256
 	switch {
+	case loss >= 25:
+		return max(minVideoBitrateScale, current-35)
 	case loss >= 15:
-		return max(40, current-20)
+		return max(minVideoBitrateScale, current-20)
 	case loss <= 1:
 		return min(100, current+20)
 	default:

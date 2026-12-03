@@ -24,7 +24,7 @@ import (
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
-const defaultServerURL = "https://signal.syngnat.top:8443"
+const defaultServerURL = "https://43.139.148.5"
 
 var sessionCapabilities = []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic", "video-vp9", "video-vp8"}
 

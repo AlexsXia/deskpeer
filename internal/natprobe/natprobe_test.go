@@ -240,6 +240,7 @@ func TestDefaultSTUNURLFromServer(t *testing.T) {
 		want string
 	}{
 		{in: "https://signal.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
+		{in: "https://43.139.148.5", want: "stun:stun.syngnat.top:3478"},
 		{in: "http://SIGNAL.example.org/ws", want: "stun:stun.example.org:3478"},
 		{in: "https://stun.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
 		{in: "https://example.com:8443", want: "stun:stun.example.com:3478"},

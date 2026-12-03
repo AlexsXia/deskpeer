@@ -34,11 +34,11 @@ android {
         applicationId = "top.syngnat.deskpeer"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.0.45"
+        versionCode = 46
+        versionName = "0.0.46"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://signal.syngnat.top:8443\"")
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://43.139.148.5\"")
         buildConfigField("String", "UPDATE_REPO", "\"Syngnat/deskpeer\"")
         buildConfigField("String", "ANDROID_VERSION_NAME", "\"${versionName}\"")
         manifestPlaceholders["appLabel"] = "DeskPeer"

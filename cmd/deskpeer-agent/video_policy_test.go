@@ -76,8 +76,11 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 	if got := scaledVideoBitrate(16_000_000, 50); got != 8_000_000 {
 		t.Fatalf("50%% scale = %d", got)
 	}
-	if got := scaledVideoBitrate(16_000_000, 1); got != 6_400_000 {
-		t.Fatalf("minimum scale = %d", got)
+	if got := scaledVideoBitrate(16_000_000, 20); got != 3_200_000 {
+		t.Fatalf("20%% scale = %d, want 3200000", got)
+	}
+	if got := scaledVideoBitrate(16_000_000, 1); got != 2_400_000 {
+		t.Fatalf("minimum scale = %d, want 2400000", got)
 	}
 }
 
@@ -89,10 +92,10 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-cpu-used 8",
 		"-qmin 4",
 		"-qmax 52",
+		"-crf 24",
 		"-tile-columns 2",
 		"-threads ",
 		"-b:v 16000000",
-		"-minrate 16000000",
 		"-maxrate 16000000",
 		"-bufsize 16000000",
 		"-g 120",
@@ -101,7 +104,7 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
 		}
 	}
-	for _, unwanted := range []string{"-aq-mode 3", "-max-intra-rate 200", "h264"} {
+	for _, unwanted := range []string{"-aq-mode 3", "-max-intra-rate 200", "-minrate", "h264"} {
 		if strings.Contains(vp9, unwanted) {
 			t.Fatalf("VP9 encoder args should not contain %q: %s", unwanted, vp9)
 		}
@@ -113,12 +116,12 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-slices 4",
 		"-qmin 4",
 		"-qmax 52",
+		"-crf 22",
 		"-screen-content-mode 1",
 		"-auto-alt-ref 0",
 		"-threads ",
 		"-static-thresh 0",
 		"-b:v 12000000",
-		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 12000000",
 		"-g 120",
@@ -127,8 +130,10 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
 		}
 	}
-	if strings.Contains(vp8, "-max-intra-rate 200") {
-		t.Fatalf("VP8 encoder args = %s", vp8)
+	for _, unwanted := range []string{"-max-intra-rate 200", "-minrate"} {
+		if strings.Contains(vp8, unwanted) {
+			t.Fatalf("VP8 encoder args should not contain %q: %s", unwanted, vp8)
+		}
 	}
 
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")

@@ -43,7 +43,7 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
-const defaultServerURL = "https://signal.syngnat.top:8443"
+const defaultServerURL = "https://43.139.148.5"
 
 const videoSettingsStartFallback = 3 * time.Second
 

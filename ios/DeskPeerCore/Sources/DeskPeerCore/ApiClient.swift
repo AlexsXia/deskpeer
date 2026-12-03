@@ -39,7 +39,7 @@ public struct HealthPingResult: Equatable, Sendable {
 }
 
 public actor ApiClient {
-    public static let defaultServerURL = "https://signal.syngnat.top:8443"
+    public static let defaultServerURL = "https://43.139.148.5"
 
     private let secureStore: SecureStoreProtocol
     private let session: URLSession

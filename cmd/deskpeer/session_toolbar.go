@@ -29,7 +29,9 @@ func compactSessionMeta(cs *controllerSession) string {
 		if settings.Height > 0 {
 			parts = append(parts, fmt.Sprintf("%dp", settings.Height))
 		}
-		if settings.FPS > 0 {
+		if cs.hasMeasuredFPS.Load() {
+			parts = append(parts, fmt.Sprintf("%dfps", max(0, int(cs.renderedFPS.Load()))))
+		} else if settings.FPS > 0 {
 			parts = append(parts, fmt.Sprintf("%dfps", settings.FPS))
 		}
 	}

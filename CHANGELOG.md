@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.46
+
+### 中文
+
+- 国内信令直连与自动发版部署：Desktop、Agent、Probe、Android 与 iOS 默认信令切换为国内免备案节点 `https://43.139.148.5`（TURN/STUN 保持 ONIE 独立大带宽节点），`natprobe.DefaultSTUNURLFromServer` 自动为其映射 `stun:stun.syngnat.top:3478`；`deploy/onie/upgrade-server.sh` 与 `.github/workflows/release.yml` 升级为由 CI Runner 校验 `SHA256SUMS` 后经 SCP 直推二进制升级目标主机。
+- 统一三端信令预热测速口径并展示 Cloudflare 节点后缀：Desktop、Android 与 iOS 在首次、手动点击或空闲 `>= 60s` 时预热复用 keep-alive 连接以消除冷建连耗时虚高，解析并展示响应头 `CF-Ray` 3 位机场码节点后缀（`· <POP>`），同时补齐手动“测试连接”可达/不可达 Toast 反馈。
+- 优化视频静止码率、高丢包自愈与桌面真实帧率展示：`libvpx`/`libvpx-vp9` 取消 `-minrate` 强制填充并启用受限质量模式（VP8 `-crf 22` / VP9 `-crf 24`），高丢包自适应降码率底限下探至 `15%` 且严重丢包（`>= 25%`）可快速降档；桌面端会话窗口左上角改为显示实测解码渲染 FPS，冻帧时如实反映 `0fps`。
+- 全链路安全加固与跨端修复：收紧服务端 `CF-Connecting-IP` 与多行 `X-Forwarded-For` 可信代理边界及按账号登录限流；修复对称型 NAT 打洞竞态、`trackedUDPConn` 读超时唤醒与 `WarmUp` 负缓存污染；加固三端原生采集内存安全、硬件 AV1 运行时探活回退、Linux FFmpeg 全量 `libxcb` 静态链接、macOS 权限设置引导以及 Android/iOS 硬解恢复与码流解析边界。
+
+### English
+
+- Direct China signaling endpoint and CI SCP server deployment: switch the default signaling server URL across Desktop, Agent, Probe, Android, and iOS to `https://43.139.148.5` (keeping TURN/STUN on ONIE), map `43.139.148.5` to `stun:stun.syngnat.top:3478` in `natprobe`, and update `deploy/onie/upgrade-server.sh` plus `.github/workflows/release.yml` so the CI runner verifies `SHA256SUMS` and pushes the server binary over SCP.
+- Unified warm signaling RTT measurement and Cloudflare POP badge: warm up/reuse HTTP keep-alive connections across Desktop, Android, and iOS on initial, manual, or `>= 60s` idle health pings, parse and display 3-letter `CF-Ray` edge POP suffixes, and add manual reachability toasts.
+- Constrained-quality video rate control, faster congestion recovery, and real HUD FPS: replace forced `-minrate` CBR padding on `libvpx`/`libvpx-vp9` with constrained quality (`-crf 22` / `-crf 24`), lower the adaptive bitrate floor to `15%` with rapid severe-loss step-downs (`>= 25%`), and measure real rendered FPS in the Desktop session toolbar (`0fps` on frozen streams).
+- Cross-platform hardening and bug fixes: tighten trusted-proxy IP parsing and per-account login rate limits, fix hard-NAT punch socket races and `trackedUDPConn` deadline wakeups, harden native screen capture memory safety and hardware AV1 probing with automatic fallbacks, statically link full `libxcb` archives on Linux, polish macOS permissions setup UX, and harden Android/iOS hardware decoder recovery and bitstream parsing bounds.
+
 ## 0.0.45
 
 ### 中文
