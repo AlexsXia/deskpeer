@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/netlink"
 )
@@ -55,11 +56,12 @@ func TestNormalizeSettingsCategory(t *testing.T) {
 	}{
 		{settingsCatAppearance, settingsCatAppearance},
 		{settingsCatMedia, settingsCatMedia},
+		{settingsCatShortcuts, settingsCatShortcuts},
 		{settingsCatNetwork, settingsCatNetwork},
 		{settingsCatSecurity, settingsCatSecurity},
 		{-1, settingsCatAppearance},
 		{-99, settingsCatAppearance},
-		{4, settingsCatAppearance},
+		{5, settingsCatAppearance},
 		{99, settingsCatAppearance},
 	} {
 		if got := normalizeSettingsCategory(tc.in); got != tc.want {
@@ -113,7 +115,13 @@ func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
 			navLabel:    "Video & Channels",
 			wantCat:     settingsCatMedia,
 			wantPresent: []string{"Video & Bitrate Pipeline", "Pre-connect Channels", "Preferred Video Codec"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Keyboard & Interception Policy", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+		},
+		{
+			navLabel:    "Shortcuts & Keyboard",
+			wantCat:     settingsCatShortcuts,
+			wantPresent: []string{"Keyboard & Interception Policy", "Remote Session Shortcuts", "Toggle Full Screen"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
 		},
 		{
 			navLabel:    "Network & Window",
@@ -224,6 +232,7 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 	}
 
 	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", filepath.Join(t.TempDir(), "host-policy.json"))
 	a := newSettingsTestApp(appearanceDark)
 	a.settingsCategory = settingsCatNetwork
 	a.initLocalUIPrefs("")
@@ -281,5 +290,41 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 	}
 	if got := switchApp.apiClient().BaseURL(); got != defaultServerURL {
 		t.Fatalf("cleared BaseURL() = %q, want %q", got, defaultServerURL)
+	}
+}
+
+func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+	prefsPath := filepath.Join(dir, "ui-prefs.json")
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+	t.Setenv("DESKPEER_UI_PREFS_PATH", prefsPath)
+
+	a := newSettingsTestApp(appearanceDark)
+	a.setPersistentHostPrivacyCurtain(true)
+	a.setPersistentHostAutoUnlock(true)
+
+	prefs := client.DefaultAccountPreferences()
+	prefs.AutoLockOnDisconnect = true
+	a.applyAccountPreferences(prefs, true)
+
+	got, err := hostsession.LoadPolicy(policyPath)
+	if err != nil {
+		t.Fatalf("LoadPolicy(enable): %v", err)
+	}
+	if !got.AutoLockOnDisconnect || !got.PrivacyCurtain || !got.AutoUnlock {
+		t.Fatalf("policy after enable = %#v, want all true", got)
+	}
+
+	prefs.AutoLockOnDisconnect = false
+	a.applyAccountPreferences(prefs, true)
+
+	got, err = hostsession.LoadPolicy(policyPath)
+	if err != nil {
+		t.Fatalf("LoadPolicy(disable): %v", err)
+	}
+	if got.AutoLockOnDisconnect || !got.PrivacyCurtain || !got.AutoUnlock {
+		t.Fatalf("policy after disable = %#v, want AutoLockOnDisconnect=false and others true", got)
 	}
 }

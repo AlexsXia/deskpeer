@@ -41,6 +41,8 @@ func (a *app) selectNav(nav int) {
 	a.activeNav = nav
 	if nav != navSettings {
 		a.showMacPermissions = false
+		a.recordingShortcutID = ""
+		a.shortcutEditErr = ""
 	}
 	if nav == navSettings {
 		a.refreshAutostartStatusAsync()

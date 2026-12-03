@@ -128,14 +128,17 @@ type controllerSession struct {
 	mediaConnected         atomic.Bool
 	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
-	showLocalCursor  bool
-	swapCmdCtrl      bool
+	showLocalCursor    bool
+	remoteCursorHidden bool
+	remoteCursorShape  string
+	swapCmdCtrl        bool
 	requestTimer     *time.Timer
 	negotiationTimer *time.Timer
-	inputMu          sync.Mutex
-	textKeys         map[uint32]bool
-	heldKeys         map[heldKey]bool
-	heldButtons      map[string]bool
+	inputMu                sync.Mutex
+	textKeys               map[uint32]bool
+	heldKeys               map[heldKey]bool
+	suppressedShortcutKeys map[uint32]bool
+	heldButtons            map[string]bool
 	imeComposing     bool
 	lastComposeEnded time.Time
 	lastPhysicalKey  time.Time
@@ -160,14 +163,15 @@ type controllerSession struct {
 	done                chan struct{}
 	doneOnce            sync.Once
 
-	pointerMu        sync.Mutex
-	pointerSeq       atomic.Uint64
-	pendingPointer   bool
-	pendingPointerX  float64
-	pendingPointerY  float64
-	lastPointerSent  time.Time
-	pointerTimer     *time.Timer
-	pendingScroll    bool
+	pointerMu         sync.Mutex
+	pointerLoopOnce   sync.Once
+	pointerNotify     chan struct{}
+	pointerSeq        atomic.Uint64
+	pendingPointer    bool
+	pendingPointerX   float64
+	pendingPointerY   float64
+	lastPointerSent   time.Time
+	pendingScroll     bool
 	pendingScrollPosX float64
 	pendingScrollPosY float64
 	pendingScrollDX  int32
@@ -189,10 +193,14 @@ type controllerSession struct {
 	bitrateMbps      float64
 	prevBytes        uint64
 	prevSampleAt     time.Time
-	diagnosticsOpen  atomic.Bool
-	sessionToastText string
-	sessionToastTone badgeTone
-	sessionToastSeq  uint64
+	diagnosticsOpen    atomic.Bool
+	displayPopoverOpen bool
+	audioPopoverOpen   bool
+	actionsPopoverOpen bool
+	sessionToastText   string
+	sessionToastTone   badgeTone
+	sessionToastSeq    uint64
+	fileTransfer       sessionFileTransferState
 }
 
 func (a *app) beginStartSession(timeout time.Duration) (uint64, context.Context, context.CancelFunc) {
@@ -437,7 +445,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: runtime.GOOS == "darwin" && !strings.EqualFold(device.Platform, "darwin"), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -753,30 +761,66 @@ func (cs *controllerSession) handleAudio(source audio.Source, data []byte) {
 	}
 }
 func (cs *controllerSession) chooseAndSendFile() {
-	if cs == nil || cs.channels.Files == nil || !cs.permissionSnapshot().Files {
+	if cs == nil || !cs.filesAvailable() || !cs.permissionSnapshot().Files {
+		if cs != nil {
+			cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
+		}
 		return
 	}
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: cs.app.sessionWin.Load(), Title: tr("Send a file to the remote device")})
 		if err != nil {
-			cs.updateSessionUI(func() { cs.status = tr("File picker: ") + err.Error() })
+			log.Printf("session %s file picker failed: %v", cs.id, err)
+			msg := err.Error()
+			cs.updateFileTransfer("send", "", tr("File transfer"), tr("File picker: ")+msg, 0, 0, false, badgeDanger, 0)
+			cs.updateSessionUI(func() { cs.status = tr("File picker: ") + msg })
 			return
 		}
 		if len(paths) == 0 {
 			return
 		}
+		path := paths[0]
+		fileName := filepath.Base(path)
+		cs.updateFileTransfer("send", "", fileName, tr("Preparing file…"), 0, -1, true, badgeAccent, 0)
+
 		cs.sendFilesMu.Lock()
 		defer cs.sendFilesMu.Unlock()
-		manifest, err := filetransfer.SendFile(cs.done, paths[0], cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
-			cs.updateSessionUI(func() {
-				cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
-			})
-		})
-		cs.updateSessionUI(func() {
-			if err != nil {
-				cs.status = tr("File send failed: ") + err.Error()
+		manifest, err := filetransfer.SendFile(cs.done, path, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
+			if cs.isFileTransferCompleted(event.Manifest.ID) {
 				return
 			}
+			isStart := event.Type == "start"
+			if isStart || cs.shouldEmitFileTransferProgressUI(event.Sent, event.Total, false) {
+				detail := formatTransferProgress(event.Sent, event.Total)
+				cs.updateFileTransfer("send", event.Manifest.ID, event.Manifest.Name, detail, event.Sent, event.Total, true, badgeAccent, 0)
+				cs.updateSessionUI(func() {
+					cs.status = fmt.Sprintf(tr("Sending %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
+				})
+			}
+		})
+		if err != nil {
+			log.Printf("session %s file send failed (%s): %v", cs.id, path, err)
+			errMsg := err.Error()
+			cs.updateFileTransfer("send", manifest.ID, fileName, localizeFileTransferError(err), 0, 0, false, badgeDanger, 0)
+			cs.updateSessionUI(func() {
+				cs.status = tr("File send failed: ") + errMsg
+			})
+			return
+		}
+		log.Printf("session %s file frames sent (%s, %d bytes)", cs.id, manifest.Name, manifest.Size)
+		if !cs.isFileTransferCompleted(manifest.ID) {
+			seq := cs.updateFileTransfer("send", manifest.ID, manifest.Name, tr("Waiting for remote device to save…"), manifest.Size, manifest.Size, true, badgeAccent, 0)
+			time.AfterFunc(4*time.Second, func() {
+				if cs.closed.Load() || cs.isFileTransferCompleted(manifest.ID) {
+					return
+				}
+				snap := cs.fileTransferSnapshot()
+				if snap.visible && snap.seq == seq && snap.tone != badgeDanger {
+					cs.markFileTransferCompleted("send", manifest.ID, manifest.Name, "", manifest.Size)
+				}
+			})
+		}
+		cs.updateSessionUI(func() {
 			cs.status = tr("Sent") + " " + manifest.Name
 		})
 	}()
@@ -864,7 +908,9 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	event, err := receiver.Handle(data)
 	if err != nil {
-		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Message: "File receive failed: " + err.Error()})
+		log.Printf("session %s file receive failed: %v", cs.id, err)
+		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
+		cs.updateFileTransfer("receive", "", tr("File transfer"), err.Error(), 0, 0, false, badgeDanger, 0)
 		cs.updateSessionUI(func() {
 			cs.status = tr("File receive failed: ") + err.Error()
 		})
@@ -872,12 +918,18 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	switch event.Type {
 	case "start", "progress":
+		if event.Manifest.Purpose != filetransfer.PurposeClipboard {
+			isStart := event.Type == "start"
+			if isStart || cs.shouldEmitFileTransferProgressUI(event.Sent, event.Total, false) {
+				cs.updateFileTransfer("receive", event.Manifest.ID, event.Manifest.Name, formatTransferProgress(event.Sent, event.Total), event.Sent, event.Total, true, badgeAccent, 0)
+			}
+		}
 		cs.updateSessionUI(func() {
 			cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 		})
 	case "complete":
 		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{
-			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
 		})
 		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
 			if !cs.permissionSnapshot().ClipboardFiles {
@@ -888,6 +940,8 @@ func (cs *controllerSession) handleFile(data []byte) {
 			}
 			return
 		}
+		log.Printf("session %s file received (%s -> %s)", cs.id, event.Manifest.Name, event.Path)
+		cs.markFileTransferCompleted("receive", event.Manifest.ID, event.Manifest.Name, event.Path, event.Total)
 		cs.updateSessionUI(func() {
 			cs.status = tr("File received: ") + event.Path
 		})
@@ -1117,6 +1171,12 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Video != nil {
 			cs.videoSettings = *message.Video
 		}
+		prevRemoteCursorHidden := cs.remoteCursorHidden
+		nextRemoteCursorHidden := message.Video != nil && message.Video.HideRemoteCursor
+		cs.remoteCursorHidden = nextRemoteCursorHidden
+		if !nextRemoteCursorHidden {
+			cs.remoteCursorShape = ""
+		}
 		if len(message.Codecs) > 0 {
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
 			if len(negotiated) > 0 {
@@ -1150,6 +1210,18 @@ func (cs *controllerSession) handleControl(data []byte) {
 					}
 				}
 			})
+		} else if prevRemoteCursorHidden != nextRemoteCursorHidden {
+			cs.updateSessionUI(func() {})
+		}
+	case protocol.ControlCursor:
+		cs.mu.Lock()
+		changed := cs.remoteCursorShape != message.Cursor
+		if changed {
+			cs.remoteCursorShape = message.Cursor
+		}
+		cs.mu.Unlock()
+		if changed {
+			cs.updateSessionUI(func() {})
 		}
 	case protocol.ControlError:
 		if message.Code == protocol.ErrorCodeVideo || message.Code == protocol.ErrorCodeScreenCapture || message.Code == protocol.ErrorCodeScreenPermission {
@@ -1160,6 +1232,9 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if localized == "" {
 			localized = tr("The remote device reported an error.")
 		}
+		if message.Code == protocol.ErrorCodeFileTransfer {
+			cs.failActiveFileTransfer(localized)
+		}
 		cs.setRemoteWarning(message.Code, localized, 15*time.Second)
 		cs.updateSessionUI(func() {
 			if !cs.firstFrameReady.Load() {
@@ -1167,6 +1242,11 @@ func (cs *controllerSession) handleControl(data []byte) {
 			}
 		})
 	case protocol.ControlFileProgress:
+		if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
+			cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
+		} else if message.Total > 0 && !cs.isFileTransferCompleted(message.FileID) && cs.shouldEmitFileTransferProgressUI(message.Sent, message.Total, false) {
+			cs.updateFileTransfer("send", message.FileID, message.FileName, formatTransferProgress(message.Sent, message.Total), message.Sent, message.Total, true, badgeAccent, 0)
+		}
 		cs.updateSessionUI(func() {
 			if message.Total > 0 {
 				cs.status = fmt.Sprintf(tr("File %s: %d/%d"), message.FileName, message.Sent, message.Total)
@@ -1294,125 +1374,14 @@ func (a *app) ensureLocalDeviceForUser(ctx context.Context, userID string, devic
 func (a *app) sessionView(c *ui.Context) {
 	cs := a.session
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
-	bar := c.TitleBar()
-	h := max(bar.Height, float32(40))
 	// Remote desktop video stage intentionally uses a dedicated dark chrome surface
 	// independent of the main window's light/dark setting to avoid bright bezel glare.
 	p := darkPalette(c.Preferences().HighContrast, false)
 	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
+		a.registerSessionWindowShortcuts(c, cs)
 		ui.Column(c).Fill().Background(p.StageBG).Children(func() {
-			ui.Row(c).Height(h).WidthPercent(100).Shrink(0).Padding(0, bar.Right+8, 0, bar.Left+12).Gap(7).AlignItems(ui.Center).Background(p.TopBarBG).Children(func() {
-				ui.Row(c).Gap(7).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
-					deskpeerMark(c, p, 20)
-					tText(c, "DeskPeer Session").FontSize(13).FontWeight(600).TextColor(p.Text)
-				})
-				if cs != nil && len(cs.monitors) > 0 {
-					ui.Box(c).Width(1).Height(13).Background(p.Border)
-					tText(c, "Screen").FontSize(11).TextColor(p.TextMuted)
-					for _, monitor := range cs.monitors {
-						id := monitor.ID
-						active := id == cs.selectedMonitor
-						label := fmt.Sprintf("%d · %dx%d · %d Hz", monitor.ID+1, monitor.Width, monitor.Height, monitor.RefreshRate)
-						if monitor.Primary {
-							label += " · " + tr("primary")
-						}
-						if active {
-							label = "✓ " + label
-						}
-						sessionToolButton(c, p, label, active, false, false, func() {
-							cs.selectMonitor(id)
-						})
-					}
-				}
-				ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-				if cs != nil {
-					access := cs.permissionSnapshot()
-					if !access.Mouse && !access.Keyboard {
-						pillBadge(c, p, "View only", badgeNeutral)
-					}
-					if !stageStatus.Visible && cs.status != "" {
-						statusLine := cs.status
-						cs.mu.Lock()
-						pathLabel := cs.pathLabel
-						cs.mu.Unlock()
-						if pathLabel != "" {
-							statusLine += " · " + pathLabel
-						}
-						tText(c, statusLine).FontSize(11).TextColor(p.TextMuted)
-					}
-				}
-				var filesReady, sysOn, micOn bool
-				if cs != nil {
-					access := cs.permissionSnapshot()
-					cs.mu.Lock()
-					filesReady = cs.filesReady
-					cs.mu.Unlock()
-					sysOn = cs.audioSystemOn.Load()
-					micOn = cs.audioMicOn.Load()
-					sessionToolButton(c, p, "Local cursor", cs.showLocalCursor, false, false, cs.toggleLocalCursor).Tooltip(tr("Show the local pointer over the remote screen when the remote cursor is hidden."))
-					if runtime.GOOS == "darwin" {
-						sessionToolButton(c, p, "Cmd↔Ctrl", cs.swapCmdCtrl, false, false, cs.toggleSwapCmdCtrl)
-					}
-					sessionToolButton(c, p, cs.audioLabel(audio.SourceSystem), sysOn, false, !access.AudioSystem, func() { cs.toggleAudio(audio.SourceSystem) })
-					sessionToolButton(c, p, cs.audioLabel(audio.SourceMicrophone), micOn, false, !access.AudioMic, func() { cs.toggleAudio(audio.SourceMicrophone) })
-					sessionToolButton(c, p, "Send file…", false, false, !filesReady || !access.Files, cs.chooseAndSendFile)
-					sessionToolButton(c, p, "Send Ctrl+Alt+Del", false, false, !access.Keyboard, cs.sendCtrlAltDel)
-					sessionToolButton(c, p, "Diagnostics / PIN", cs.diagnosticsOpen.Load(), false, false, func() {
-						cs.diagnosticsOpen.Store(!cs.diagnosticsOpen.Load())
-					})
-				}
-				sessionToolButton(c, p, "Disconnect", false, true, false, a.closeSession)
-			})
+			a.renderSessionTopBar(c, p, cs, stageStatus)
 			ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-			if cs != nil && len(cs.resolutionPresets) > 0 {
-				ui.Row(c).WidthPercent(100).Shrink(0).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
-					tText(c, "Frame rate").FontSize(11).TextColor(p.TextMuted)
-					fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60").Label(tr("Frame rate")).Tooltip(tr("VP9 / VP8 RTP supports up to 60 fps. High resolution or TURN relay is capped at 30 fps to keep latency stable."))
-					if fps.Changed() {
-						cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
-						cs.sendVideoSettings()
-					}
-					ui.Box(c).Width(1).Height(14).Background(p.Border)
-					tText(c, "Resolution").FontSize(11).TextColor(p.TextMuted)
-					labels := make([]string, len(cs.resolutionPresets))
-					for index, preset := range cs.resolutionPresets {
-						labels[index] = preset.Name
-					}
-					resolution := ui.Segmented(c, &cs.videoResolutionIndex, labels...).Label(tr("Resolution"))
-					cs.mu.Lock()
-					relay := cs.videoRelay
-					cs.mu.Unlock()
-					if relay {
-						resolution.Tooltip(tr("TURN relay cap 720p"))
-					}
-					if resolution.Changed() {
-						preset := cs.resolutionPresets[cs.videoResolutionIndex]
-						cs.status = fmt.Sprintf(tr("Resolution: %s"), preset.Name)
-						cs.sendVideoSettings()
-					}
-				})
-				choices := cs.videoCodecChoicesSnapshot()
-				if len(choices) > 1 {
-					ui.Row(c).WidthPercent(100).Shrink(0).Padding(6, 12).Gap(10).AlignItems(ui.Center).Background(p.WindowBG).Children(func() {
-						tText(c, "Codec").FontSize(11).TextColor(p.TextMuted)
-						labels := make([]string, len(choices))
-						for index, codec := range choices {
-							if codec == protocol.VideoCodecAuto {
-								labels[index] = tr("Auto")
-								continue
-							}
-							labels[index] = strings.ToUpper(string(codec))
-						}
-						codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).Label(tr("Codec")).Tooltip(tr("Auto uses VP8 for lower latency. Select VP9 explicitly for higher compression. AV1 is experimental."))
-						if codec.Changed() {
-							cs.preferredVideoCodec = cs.currentVideoCodecPreference()
-							cs.status = tr("Codec: ") + labels[cs.videoCodecIndex]
-							cs.sendVideoSettings()
-						}
-					})
-				}
-				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
-			}
 			if cs != nil && !stageStatus.Visible {
 				if _, warning := cs.activeRemoteWarning(); warning != "" {
 					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
@@ -1437,8 +1406,8 @@ func (a *app) sessionView(c *ui.Context) {
 								Focusable().
 								AutoFocus().
 								TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-							if cs.shouldHideLocalCursor() {
-								imageView = imageView.Cursor(ui.CursorNone)
+							if cursor, ok := cs.activePointerCursor(); ok {
+								imageView = imageView.Cursor(cursor)
 							}
 							imageView.HandleInput(func(ev ui.InputEvent) bool {
 								return cs.handleInput(c, ev)
@@ -1460,6 +1429,9 @@ func (a *app) sessionView(c *ui.Context) {
 					ui.Text(c, cs.sessionToastText).FontSize(11.5).FontWeight(600).TextColor(fg)
 				})
 			})
+		}
+		if cs != nil {
+			cs.renderFileTransferCard(c, p)
 		}
 	})
 }
@@ -1507,11 +1479,12 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		maxBitrateKbps = cs.app.accountPrefs.BitrateCapMbps * 1000
 	}
 	return protocol.VideoSettings{
-		FPS:            protocol.VideoFPSOptions[cs.videoFPSIndex],
-		Width:          preset.Width,
-		Height:         preset.Height,
-		Codec:          cs.currentVideoCodecPreference(),
-		MaxBitrateKbps: maxBitrateKbps,
+		FPS:              protocol.VideoFPSOptions[cs.videoFPSIndex],
+		Width:            preset.Width,
+		Height:           preset.Height,
+		Codec:            cs.currentVideoCodecPreference(),
+		MaxBitrateKbps:   maxBitrateKbps,
+		HideRemoteCursor: !cs.showLocalCursor,
 	}, true
 }
 
@@ -1556,97 +1529,6 @@ func (cs *controllerSession) sendVideoSettings() {
 		return
 	}
 	_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlVideo, Video: &settings})
-}
-
-const (
-	pointerMoveInterval      = 8 * time.Millisecond
-	pointerBackpressureBytes = 16 << 10
-)
-
-func (cs *controllerSession) pointerMoveChannel() (*webrtc.DataChannel, bool) {
-	if cs == nil {
-		return nil, false
-	}
-	cs.mu.Lock()
-	ch := cs.channels.Pointer
-	ready := cs.pointerReady
-	inputCh := cs.channels.Input
-	cs.mu.Unlock()
-	if ch != nil && (ready || ch.ReadyState() == webrtc.DataChannelStateOpen) {
-		return ch, true
-	}
-	return inputCh, false
-}
-
-func (cs *controllerSession) pointerBufferedAmount() uint64 {
-	ch, _ := cs.pointerMoveChannel()
-	if ch == nil {
-		return 0
-	}
-	return ch.BufferedAmount()
-}
-
-func (cs *controllerSession) queuePointerMove(x, y float64) {
-	cs.pointerMu.Lock()
-	if cs.closed.Load() {
-		cs.pointerMu.Unlock()
-		return
-	}
-	now := time.Now()
-	buffered := cs.pointerBufferedAmount()
-	if now.Sub(cs.lastPointerSent) >= pointerMoveInterval && buffered <= pointerBackpressureBytes {
-		cs.lastPointerSent = now
-		cs.pendingPointer = false
-		if cs.pointerTimer != nil {
-			cs.pointerTimer.Stop()
-			cs.pointerTimer = nil
-		}
-		cs.pointerMu.Unlock()
-		cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
-		return
-	}
-	cs.pendingPointer = true
-	cs.pendingPointerX = x
-	cs.pendingPointerY = y
-	if cs.pointerTimer == nil {
-		wait := pointerMoveInterval
-		if buffered <= pointerBackpressureBytes {
-			if rem := pointerMoveInterval - now.Sub(cs.lastPointerSent); rem > 0 && rem < pointerMoveInterval {
-				wait = rem
-			}
-		}
-		cs.pointerTimer = time.AfterFunc(wait, cs.flushPointerMove)
-	}
-	cs.pointerMu.Unlock()
-}
-
-func (cs *controllerSession) flushPointerMove() {
-	cs.pointerMu.Lock()
-	cs.pointerTimer = nil
-	if cs.closed.Load() || !cs.pendingPointer {
-		cs.pointerMu.Unlock()
-		return
-	}
-	if cs.pointerBufferedAmount() > pointerBackpressureBytes {
-		cs.pointerTimer = time.AfterFunc(pointerMoveInterval, cs.flushPointerMove)
-		cs.pointerMu.Unlock()
-		return
-	}
-	x, y := cs.pendingPointerX, cs.pendingPointerY
-	cs.pendingPointer = false
-	cs.lastPointerSent = time.Now()
-	cs.pointerMu.Unlock()
-	cs.sendInput(input.Event{Type: "mouse", Action: "move", X: x, Y: y})
-}
-
-func (cs *controllerSession) cancelPendingPointerMove() {
-	cs.pointerMu.Lock()
-	cs.pendingPointer = false
-	if cs.pointerTimer != nil {
-		cs.pointerTimer.Stop()
-		cs.pointerTimer = nil
-	}
-	cs.pointerMu.Unlock()
 }
 
 func (cs *controllerSession) queueScroll(x, y float64, deltaX, deltaY int32) {
@@ -1731,16 +1613,6 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 	fn()
 }
 
-func (cs *controllerSession) shouldHideLocalCursor() bool {
-	if cs == nil || cs.showLocalCursor {
-		return false
-	}
-	if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeAccessibilityPermission) {
-		return false
-	}
-	return cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse
-}
-
 func localizeRemoteError(code protocol.ErrorCode, message string) string {
 	switch code {
 	case protocol.ErrorCodeInputPrivilege:
@@ -1749,6 +1621,8 @@ func localizeRemoteError(code protocol.ErrorCode, message string) string {
 			return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
 		}
 		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
+	case protocol.ErrorCodeFileTransfer:
+		return tr(strings.TrimSpace(message))
 	default:
 		return strings.TrimSpace(message)
 	}
@@ -1824,6 +1698,7 @@ func (cs *controllerSession) toggleLocalCursor() {
 		return
 	}
 	cs.showLocalCursor = !cs.showLocalCursor
+	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }
 
@@ -1843,6 +1718,11 @@ func (cs *controllerSession) hasHeldButton() bool {
 }
 
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
+	if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp {
+		if cs.tryHandleShortcutKeyEvent(ev) {
+			return true
+		}
+	}
 	if !cs.inputChannelOpen() || cs.bitmap == nil {
 		return false
 	}
@@ -2049,11 +1929,136 @@ func (cs *controllerSession) handleEditCommand(command string) bool {
 	}
 }
 
-func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
+func resolveInputKeyCode(ev ui.InputEvent) uint32 {
 	code := uint32(ev.Code)
 	if code == 0 && ev.Key != ui.KeyUnknown {
 		code = uint32(keyNameCode(ev.Key))
 	}
+	if code == 0 && ev.PhysicalKey != ui.KeyUnknown {
+		code = uint32(keyNameCode(ev.PhysicalKey))
+	}
+	return code
+}
+
+func (cs *controllerSession) isIMEComposing() bool {
+	if cs == nil {
+		return false
+	}
+	cs.inputMu.Lock()
+	composing := cs.imeComposing
+	cs.inputMu.Unlock()
+	return composing
+}
+
+func (cs *controllerSession) suppressShortcutCode(code uint32) {
+	if cs == nil || code == 0 {
+		return
+	}
+	cs.inputMu.Lock()
+	if cs.suppressedShortcutKeys == nil {
+		cs.suppressedShortcutKeys = make(map[uint32]bool)
+	}
+	cs.suppressedShortcutKeys[code] = true
+	cs.inputMu.Unlock()
+}
+
+func (cs *controllerSession) consumeSuppressedShortcutCode(code uint32) bool {
+	if cs == nil || code == 0 {
+		return false
+	}
+	cs.inputMu.Lock()
+	suppressed := cs.suppressedShortcutKeys[code]
+	if suppressed {
+		delete(cs.suppressedShortcutKeys, code)
+	}
+	cs.inputMu.Unlock()
+	return suppressed
+}
+
+func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
+	if cs == nil {
+		return false
+	}
+	code := resolveInputKeyCode(ev)
+	if ev.Kind == ui.InputKeyUp {
+		return cs.consumeSuppressedShortcutCode(code)
+	}
+	if ev.Kind != ui.InputKeyDown || cs.app == nil || cs.isIMEComposing() {
+		return false
+	}
+	if actionID, matched := matchShortcutAction(cs.app.shortcutPrefs(), ev); matched {
+		cs.suppressShortcutCode(code)
+		cs.releaseHeldKeys()
+		cs.executeSessionShortcut(actionID)
+		return true
+	}
+	return false
+}
+
+func (a *app) registerSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
+	if a == nil || c == nil {
+		return
+	}
+	prefs := a.shortcutPrefs()
+	if !prefs.IsEnabled() {
+		return
+	}
+	for _, spec := range shortcutSpecs {
+		actionID := spec.ID
+		binding := prefs.Binding(actionID)
+		if binding == "" {
+			continue
+		}
+		mods, key, code, ok := parseShortcutForMyGo(binding)
+		if !ok {
+			continue
+		}
+		c.OnWindowShortcut(mods, key, func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			if cs != nil {
+				if cs.isIMEComposing() {
+					return
+				}
+				cs.suppressShortcutCode(uint32(code))
+				cs.releaseHeldKeys()
+				cs.executeSessionShortcut(actionID)
+				return
+			}
+			a.executePreSessionShortcut(actionID)
+		})
+	}
+}
+
+func (a *app) executePreSessionShortcut(actionID string) {
+	if a == nil {
+		return
+	}
+	switch actionID {
+	case shortcutToggleFullscreen:
+		if win := a.sessionWin.Load(); win != nil {
+			win.ToggleFullScreen()
+		}
+	case shortcutBossMinimize:
+		if win := a.sessionWin.Load(); win != nil {
+			win.Minimize()
+		}
+	case shortcutDisconnect:
+		a.closeSession()
+	}
+}
+
+func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
+	if cs.tryHandleShortcutKeyEvent(ev) {
+		return true
+	}
+	code := resolveInputKeyCode(ev)
+	action := "down"
+	if ev.Kind == ui.InputKeyUp {
+		action = "up"
+	}
+
 	keyLabel := keyName(ev.Key)
 	if cs.swapCmdCtrl {
 		switch code {
@@ -2064,10 +2069,6 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 			code = uint32(ui.CodeControlRight)
 			keyLabel = "ctrl"
 		}
-	}
-	action := "down"
-	if ev.Kind == ui.InputKeyUp {
-		action = "up"
 	}
 	event := input.Event{Type: "key", Action: action}
 	if code != 0 {
@@ -2108,6 +2109,123 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	cs.inputMu.Unlock()
 	cs.sendInput(event)
 	return true
+}
+
+func (cs *controllerSession) releaseHeldKeys() {
+	if cs == nil {
+		return
+	}
+	cs.inputMu.Lock()
+	keys := make([]heldKey, 0, len(cs.heldKeys))
+	for k := range cs.heldKeys {
+		keys = append(keys, k)
+	}
+	cs.heldKeys = make(map[heldKey]bool)
+	cs.textKeys = make(map[uint32]bool)
+	cs.inputMu.Unlock()
+	for _, k := range keys {
+		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
+	}
+}
+
+func (cs *controllerSession) cycleMonitor() {
+	if cs == nil {
+		return
+	}
+	if len(cs.monitors) <= 1 {
+		cs.showSessionToast(tr("Only one remote display available"), badgeNeutral)
+		return
+	}
+	nextIdx := 0
+	for i, m := range cs.monitors {
+		if m.ID == cs.selectedMonitor {
+			nextIdx = (i + 1) % len(cs.monitors)
+			break
+		}
+	}
+	target := cs.monitors[nextIdx]
+	cs.selectMonitor(target.ID)
+	cs.showSessionToast(fmt.Sprintf(tr("Switched to display %d"), target.ID+1), badgeNeutral)
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
+	if cs == nil || cs.closed.Load() {
+		return false
+	}
+	switch actionID {
+	case shortcutToggleFullscreen:
+		if cs.app != nil {
+			if win := cs.app.sessionWin.Load(); win != nil {
+				win.ToggleFullScreen()
+			}
+		}
+		cs.showSessionToast(tr("Toggled full screen"), badgeNeutral)
+		return true
+	case shortcutSwitchMonitor:
+		cs.cycleMonitor()
+		return true
+	case shortcutSendCtrlAltDel:
+		if !cs.permissionSnapshot().Keyboard {
+			cs.showSessionToast(tr("Keyboard control is disabled for this session"), badgeDanger)
+			return true
+		}
+		cs.sendCtrlAltDel()
+		cs.showSessionToast(tr("Sent Ctrl+Alt+Del"), badgeNeutral)
+		return true
+	case shortcutSendFile:
+		if !cs.filesAvailable() || !cs.permissionSnapshot().Files {
+			cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
+			return true
+		}
+		cs.chooseAndSendFile()
+		return true
+	case shortcutToggleSystemAudio:
+		if !cs.permissionSnapshot().AudioSystem {
+			cs.showSessionToast(tr("System audio permission is off"), badgeNeutral)
+			return true
+		}
+		cs.toggleAudio(audio.SourceSystem)
+		cs.showSessionToast(cs.audioLabel(audio.SourceSystem), badgeNeutral)
+		return true
+	case shortcutToggleMic:
+		if !cs.permissionSnapshot().AudioMic {
+			cs.showSessionToast(tr("Microphone permission is off"), badgeNeutral)
+			return true
+		}
+		cs.toggleAudio(audio.SourceMicrophone)
+		cs.showSessionToast(cs.audioLabel(audio.SourceMicrophone), badgeNeutral)
+		return true
+	case shortcutToggleLocalCursor:
+		cs.toggleLocalCursor()
+		if cs.showLocalCursor {
+			cs.showSessionToast(tr("Local cursor shown"), badgeNeutral)
+		} else {
+			cs.showSessionToast(tr("Local cursor hidden"), badgeNeutral)
+		}
+		return true
+	case shortcutToggleDiagnostics:
+		open := !cs.diagnosticsOpen.Load()
+		cs.diagnosticsOpen.Store(open)
+		cs.updateSessionUI(func() {})
+		return true
+	case shortcutBossMinimize:
+		cs.releaseAll()
+		if cs.app != nil {
+			if win := cs.app.sessionWin.Load(); win != nil {
+				win.Minimize()
+			}
+		}
+		return true
+	case shortcutDisconnect:
+		cs.releaseAll()
+		if cs.app != nil {
+			cs.app.closeSession()
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func (cs *controllerSession) sendInput(event input.Event) {
@@ -2755,6 +2873,7 @@ func (cs *controllerSession) releaseAll() {
 		keys = append(keys, k)
 	}
 	cs.heldKeys = make(map[heldKey]bool)
+	cs.suppressedShortcutKeys = make(map[uint32]bool)
 	buttons := make([]string, 0, len(cs.heldButtons))
 	for btn := range cs.heldButtons {
 		buttons = append(buttons, btn)

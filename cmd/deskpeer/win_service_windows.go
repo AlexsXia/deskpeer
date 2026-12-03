@@ -80,6 +80,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = defaultServerURL
 	}
+	downloadDir := sessionDownloadDir()
 	envMap := map[string]string{
 		"DESKPEER_URL":                        baseURL,
 		"DESKPEER_DPAPI_SCOPE":                "machine",
@@ -87,6 +88,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		"DESKPEER_IDENTITY_PATH":              managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH":            managedAgentGuestCodePath(),
 		"DESKPEER_UNATTENDED_PATH":            unattendedStatePath(),
+		"DESKPEER_DOWNLOAD_DIR":               downloadDir,
 		"DESKPEER_HOST_SESSION_PATH":          hostsession.StatePath(),
 		"DESKPEER_HOST_SESSION_COMMAND_PATH":  hostsession.CommandPath(),
 		"DESKPEER_HOST_APPROVAL_PATH":         hostsession.ApprovalStatePath(),
@@ -115,6 +117,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 	cfg := agentcfg.Config{
 		URL:            baseURL,
 		DeviceName:     managedTargetDeviceName(),
+		DownloadDir:    downloadDir,
 		UnattendedPath: unattendedStatePath(),
 		ForceTurn:      envFlag("DESKPEER_FORCE_TURN"),
 		LogFile:        filepath.Join(winlock.ServiceDataDir(), "service-agent.log"),

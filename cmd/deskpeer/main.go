@@ -111,6 +111,7 @@ type app struct {
 	hostSessionOverlayHiddenID string
 	hostSessionWin             *mygo.Window
 	hostSessionNote            *mygo.Notification
+	lastNotifiedHostFileID     string
 	hostApproval             hostsession.ApprovalState
 	hostApprovalOpen         bool
 	hostApprovalSubmitting   bool
@@ -166,6 +167,8 @@ type app struct {
 	settingsCategory       int
 	settingsCodecIdx       int
 	settingsBitrateMbps    int
+	recordingShortcutID    string
+	shortcutEditErr        string
 	localLinkMu            sync.RWMutex
 	localLink              netlink.LinkInfo
 	localLinkLoaded        bool

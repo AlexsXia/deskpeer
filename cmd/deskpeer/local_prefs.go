@@ -38,6 +38,7 @@ type LocalUIPrefs struct {
 	ReleaseChannel       string                    `json:"release_channel"`
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
+	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 }
 
 func defaultLocalUIPrefs() LocalUIPrefs {
@@ -52,6 +53,7 @@ func defaultLocalUIPrefs() LocalUIPrefs {
 			Audio:        true,
 			Input:        true,
 		},
+		Shortcuts: defaultShortcutPrefs(),
 	}
 }
 
@@ -179,6 +181,7 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if len(p.RecentDialCodes) > maxRecentDialCodes {
 		p.RecentDialCodes = p.RecentDialCodes[:maxRecentDialCodes]
 	}
+	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	return p
 }
 
