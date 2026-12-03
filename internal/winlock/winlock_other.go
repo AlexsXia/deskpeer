@@ -32,6 +32,10 @@ func CurrentUserSIDString() string {
 	return ""
 }
 
+func ActiveConsoleUserHomeDir() (string, error) {
+	return "", ErrUnsupported
+}
+
 func IsSessionLocked() bool {
 	return false
 }

@@ -66,9 +66,10 @@ const (
 )
 
 var (
-	user32   = windows.NewLazySystemDLL("user32.dll")
-	gdi32    = windows.NewLazySystemDLL("gdi32.dll")
-	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	user32        = windows.NewLazySystemDLL("user32.dll")
+	gdi32         = windows.NewLazySystemDLL("gdi32.dll")
+	kernel32      = windows.NewLazySystemDLL("kernel32.dll")
+	magnification = windows.NewLazySystemDLL("magnification.dll")
 
 	procGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
 	procGetStockObject            = gdi32.NewProc("GetStockObject")
@@ -95,6 +96,9 @@ var (
 	procEndPaint                  = user32.NewProc("EndPaint")
 	procFillRect                  = user32.NewProc("FillRect")
 	procGetClientRect             = user32.NewProc("GetClientRect")
+	procMagInitialize             = magnification.NewProc("MagInitialize")
+	procMagUninitialize           = magnification.NewProc("MagUninitialize")
+	procMagShowSystemCursor       = magnification.NewProc("MagShowSystemCursor")
 )
 
 type wndClassExW struct {
@@ -158,6 +162,76 @@ func New() Controller {
 	return &windowsCurtain{}
 }
 
+type windowsMagCursor struct {
+	availableFn func() bool
+	initFn      func() bool
+	showFn      func(bool) bool
+	uninitFn    func()
+	initialized bool
+	hidden      bool
+}
+
+func defaultWindowsMagCursor() windowsMagCursor {
+	return windowsMagCursor{
+		availableFn: func() bool {
+			return procMagInitialize.Find() == nil &&
+				procMagShowSystemCursor.Find() == nil &&
+				procMagUninitialize.Find() == nil
+		},
+		initFn: func() bool {
+			ok, _, _ := procMagInitialize.Call()
+			return ok != 0
+		},
+		showFn: func(show bool) bool {
+			var flag uintptr
+			if show {
+				flag = 1
+			}
+			ok, _, _ := procMagShowSystemCursor.Call(flag)
+			return ok != 0
+		},
+		uninitFn: func() {
+			_, _, _ = procMagUninitialize.Call()
+		},
+	}
+}
+
+func (m *windowsMagCursor) hide() {
+	if m.availableFn == nil || m.initFn == nil || m.showFn == nil || m.uninitFn == nil {
+		*m = defaultWindowsMagCursor()
+	}
+	if !m.initialized {
+		if !m.availableFn() || !m.initFn() {
+			return
+		}
+		m.initialized = true
+	}
+	if m.showFn(false) {
+		m.hidden = true
+	}
+}
+
+func (m *windowsMagCursor) reassert() {
+	if !m.initialized || !m.hidden || m.showFn == nil {
+		return
+	}
+	m.showFn(false)
+}
+
+func (m *windowsMagCursor) restore() {
+	if !m.initialized {
+		return
+	}
+	if m.hidden && m.showFn != nil {
+		m.showFn(true)
+	}
+	if m.uninitFn != nil {
+		m.uninitFn()
+	}
+	m.hidden = false
+	m.initialized = false
+}
+
 type windowsCurtain struct {
 	mu       sync.Mutex
 	active   atomic.Bool
@@ -167,6 +241,7 @@ type windowsCurtain struct {
 	onEscape func()
 	escapeMu sync.Mutex
 	escaped  bool
+	cursor   windowsMagCursor
 }
 
 func (c *windowsCurtain) Active() bool {
@@ -355,6 +430,12 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	)
 	_, _, _ = procUpdateWindow.Call(hwnd)
 
+	// Hide the DWM physical cursor on the host display without altering HCURSOR bitmaps
+	// so gdigrab continues capturing the cursor normally for the remote controller.
+	c.cursor = defaultWindowsMagCursor()
+	c.cursor.hide()
+	defer c.cursor.restore()
+
 	ready <- nil
 
 	var m msg
@@ -452,10 +533,21 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDisplayChange, wmTimer:
 		syncCurtainBoundsAndTopMost(hwnd)
+		if raw, ok := curtainInstances.Load(hwnd); ok {
+			if ctrl, ok := raw.(*windowsCurtain); ok {
+				ctrl.mu.Lock()
+				stopping := ctrl.stopping
+				ctrl.mu.Unlock()
+				if !stopping {
+					ctrl.cursor.reassert()
+				}
+			}
+		}
 		return 0
 	case wmHotkey:
 		if raw, ok := curtainInstances.Load(hwnd); ok {
 			if ctrl, ok := raw.(*windowsCurtain); ok {
+				ctrl.cursor.restore()
 				ctrl.triggerLocalEscape()
 			}
 		}
@@ -465,6 +557,11 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		if raw, ok := curtainInstances.Load(hwnd); ok {
+			if ctrl, ok := raw.(*windowsCurtain); ok {
+				ctrl.cursor.restore()
+			}
+		}
 		_, _, _ = procKillTimer.Call(hwnd, timerIDTopMost)
 		_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDPrimary)
 		_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDFallback)

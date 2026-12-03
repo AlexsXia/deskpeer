@@ -37,5 +37,31 @@ func TestCredentialPathEnvOverrideAndStubBehavior(t *testing.T) {
 		if _, err := LoadCredential(custom); err != ErrUnsupported {
 			t.Fatalf("LoadCredential off Windows = %v, want ErrUnsupported", err)
 		}
+		if _, err := ActiveConsoleUserHomeDir(); err != ErrUnsupported {
+			t.Fatalf("ActiveConsoleUserHomeDir off Windows = %v, want ErrUnsupported", err)
+		}
+	}
+}
+
+func TestIsSystemProfileDir(t *testing.T) {
+	systemPaths := []string{
+		`C:\Windows\System32\config\systemprofile`,
+		`c:\windows\syswow64\config\systemprofile\Downloads\DeskPeer`,
+		`C:/Windows/System32/config/systemprofile`,
+	}
+	for _, p := range systemPaths {
+		if !IsSystemProfileDir(p) {
+			t.Fatalf("IsSystemProfileDir(%q) = false, want true", p)
+		}
+	}
+	normalPaths := []string{
+		"",
+		`C:\Users\alice`,
+		`/Users/alice`,
+	}
+	for _, p := range normalPaths {
+		if IsSystemProfileDir(p) {
+			t.Fatalf("IsSystemProfileDir(%q) = true, want false", p)
+		}
 	}
 }

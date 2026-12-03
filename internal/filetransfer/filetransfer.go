@@ -19,7 +19,8 @@ import (
 )
 
 const (
-	ChunkSize                  = 64 << 10
+	ChunkSize                  = 60 << 10
+	MaxChunkFrameSize          = ChunkSize + chunkHeaderSize
 	maxBufferedBytes           = 512 << 10
 	MaxFileSize                = int64(2 << 30)
 	MaxClipboardFiles          = 32
@@ -205,6 +206,9 @@ func SendFileWithOptions(ctxDone <-chan struct{}, path string, send SendFunc, bu
 		return manifest, err
 	}
 	manifestSent := true
+	if progress != nil {
+		progress(Event{Type: "start", Manifest: manifest, Sent: 0, Total: manifest.Size})
+	}
 	defer func() {
 		if err != nil && manifestSent {
 			if cancelFrame, cancelErr := EncodeCancel(Cancel{ID: manifest.ID, Reason: err.Error()}); cancelErr == nil {

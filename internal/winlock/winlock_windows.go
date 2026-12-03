@@ -33,12 +33,16 @@ var (
 
 	user32               = syscall.NewLazyDLL("user32.dll")
 	shell32              = syscall.NewLazyDLL("shell32.dll")
+	wtsapi32             = syscall.NewLazyDLL("wtsapi32.dll")
+	userenv              = syscall.NewLazyDLL("userenv.dll")
 	procOpenInputDesktop = user32.NewProc("OpenInputDesktop")
 	procSetThreadDesktop = user32.NewProc("SetThreadDesktop")
 	procCloseDesktop     = user32.NewProc("CloseDesktop")
 	procGetUserObjInfoW  = user32.NewProc("GetUserObjectInformationW")
 	procSendInput        = user32.NewProc("SendInput")
 	procShellExecuteExW  = shell32.NewProc("ShellExecuteExW")
+	procWTSQueryUserToken      = wtsapi32.NewProc("WTSQueryUserToken")
+	procGetUserProfileDirectoryW = userenv.NewProc("GetUserProfileDirectoryW")
 )
 
 type shellExecuteInfoW struct {
@@ -79,6 +83,46 @@ func IsRunningAsSystem() bool {
 		return false
 	}
 	return tu.User.Sid.Equals(sysSID)
+}
+
+// ActiveConsoleUserHomeDir resolves the active console user's profile directory.
+func ActiveConsoleUserHomeDir() (string, error) {
+	sessionID := windows.WTSGetActiveConsoleSessionId()
+	if sessionID == 0 || sessionID == 0xFFFFFFFF {
+		return "", errors.New("no active Windows console user session")
+	}
+	var userToken windows.Token
+	r1, _, callErr := procWTSQueryUserToken.Call(uintptr(sessionID), uintptr(unsafe.Pointer(&userToken)))
+	if r1 == 0 {
+		return "", fmt.Errorf("WTSQueryUserToken: %w", callErr)
+	}
+	defer userToken.Close()
+
+	buf := make([]uint16, 260)
+	size := uint32(len(buf))
+	ok, _, err := procGetUserProfileDirectoryW.Call(
+		uintptr(userToken),
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+	)
+	if ok == 0 {
+		if errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) && size > uint32(len(buf)) {
+			buf = make([]uint16, size)
+			ok, _, err = procGetUserProfileDirectoryW.Call(
+				uintptr(userToken),
+				uintptr(unsafe.Pointer(&buf[0])),
+				uintptr(unsafe.Pointer(&size)),
+			)
+		}
+		if ok == 0 {
+			return "", fmt.Errorf("GetUserProfileDirectoryW: %w", err)
+		}
+	}
+	home := strings.TrimSpace(windows.UTF16ToString(buf))
+	if home == "" {
+		return "", errors.New("empty user profile directory")
+	}
+	return home, nil
 }
 
 func applyLockedFileDACL(path string) {
