@@ -113,7 +113,7 @@ tar -xjf "$svtav1_archive" --strip-components=1 -C "$svtav1_build"
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_INSTALL_PREFIX="$svtav1_prefix" \
-    >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- ffbuild/config.log ---"; tail -n 80 ffbuild/config.log 2>/dev/null || true; exit 1; }
   cmake --build build -j"$jobs" >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   cmake --install build >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
@@ -131,14 +131,14 @@ tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
     -Denable_tests=false \
     -Denable_examples=false \
     -Denable_docs=false \
-    >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- ffbuild/config.log ---"; tail -n 80 ffbuild/config.log 2>/dev/null || true; exit 1; }
   ninja -C build >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   ninja -C build install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
 
 xcb_static_pc="$build_root/xcb-static-pc"
 reset_under_root "$xcb_static_pc"
-for pkg in xcb-shm xcb-xfixes xcb-shape; do
+for pkg in xcb xcb-shm xcb-xfixes xcb-shape; do
   if ! pkg-config --exists "$pkg"; then
     echo "missing required pkg-config package: $pkg" >&2
     exit 1
@@ -148,16 +148,14 @@ for pkg in xcb-shm xcb-xfixes xcb-shape; do
   static_libs=""
   for tok in $(pkg-config --static --libs "$pkg"); do
     case "$tok" in
-      -lxcb-shm|-lxcb-xfixes|-lxcb-shape|-lxcb-render)
-        archive="$(gcc -print-file-name="lib${tok#-l}.a")"
+      -lxcb|-lxcb-shm|-lxcb-xfixes|-lxcb-shape|-lxcb-render|-lXau|-lXdmcp)
+        libname="lib${tok#-l}.a"
+        archive="$(gcc -print-file-name="$libname")"
         if [[ ! -f "$archive" ]]; then
-          echo "missing static archive for $tok (resolved: $archive)" >&2
+          echo "missing static archive for $tok ($libname)" >&2
           exit 1
         fi
-        static_libs="$static_libs $archive"
-        ;;
-      -lXau|-lXdmcp|-lbsd|-lmd)
-        # libxcb.so.1 already carries these runtime dependencies.
+        static_libs="$static_libs -l:$libname"
         ;;
       *)
         static_libs="$static_libs $tok"
@@ -166,7 +164,7 @@ for pkg in xcb-shm xcb-xfixes xcb-shape; do
   done
   cat >"$xcb_static_pc/${pkg}.pc" <<EOF
 Name: $pkg
-Description: Static XCB extension wrapper for $pkg
+Description: Static XCB wrapper for $pkg
 Version: $ver
 Cflags: $cflags
 Libs:$static_libs
@@ -208,7 +206,7 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --disable-bzlib \
     --disable-lzma \
     --disable-sdl2 \
-    >configure.log 2>&1 || { tail -n 120 configure.log; exit 1; }
+    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- ffbuild/config.log ---"; tail -n 80 ffbuild/config.log 2>/dev/null || true; exit 1; }
   make -j"$jobs" >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   test -x ffmpeg
 )
@@ -222,8 +220,8 @@ cp "$ffmpeg_build/ffmpeg" "$dest/ffmpeg"
 chmod 755 "$dest/ffmpeg"
 echo "Dynamic dependencies of $dest/ffmpeg:"
 ldd "$dest/ffmpeg"
-if ldd "$dest/ffmpeg" | grep -Eq 'libxcb-(shm|xfixes|shape|render)\.so'; then
-  echo "ERROR: $dest/ffmpeg must not dynamically link libxcb extension shared objects" >&2
+if ldd "$dest/ffmpeg" | grep -Eq 'libxcb.*\.so'; then
+  echo "ERROR: $dest/ffmpeg must not dynamically link libxcb shared objects" >&2
   exit 1
 fi
 cp "$ffmpeg_build/COPYING.LGPLv2.1" "$dest/LICENSE.txt"
