@@ -13,10 +13,11 @@ if ! printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
 fi
 
 REPO="${DESKPEER_REPO:-Syngnat/deskpeer}"
-HEALTH_URL="${DESKPEER_HEALTH_URL:-https://signal.syngnat.top:8443/healthz}"
+HEALTH_URL="${DESKPEER_HEALTH_URL:-https://43.139.148.5/healthz}"
 BIN="${DESKPEER_BIN:-/usr/local/bin/deskpeer-server}"
 DB="${DESKPEER_DB:-/var/lib/deskpeer/deskpeer.db}"
 SERVICE="${DESKPEER_SERVICE:-deskpeer-server}"
+LOCAL_BIN="${DESKPEER_LOCAL_BIN:-}"
 
 case "$(uname -m)" in
   x86_64|amd64)
@@ -38,25 +39,36 @@ BASE_URL="https://github.com/${REPO}/releases/download/v${VERSION}"
 STAGE="$(mktemp -d)"
 cleanup() {
   rm -rf "$STAGE"
+  if [[ -n "$LOCAL_BIN" && -e "$LOCAL_BIN" ]]; then
+    rm -f "$LOCAL_BIN"
+  fi
 }
 trap cleanup EXIT
 
-echo "Downloading ${ARCHIVE} and SHA256SUMS for v${VERSION} (${ARCH})..."
-curl -fsSL --retry 3 --retry-delay 2 -o "${STAGE}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-curl -fsSL --retry 3 --retry-delay 2 -o "${STAGE}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
+if [[ -n "$LOCAL_BIN" ]]; then
+  echo "Using pre-verified local binary ${LOCAL_BIN} for v${VERSION} (${ARCH})..."
+  if [[ ! -f "$LOCAL_BIN" ]]; then
+    echo "missing local binary: ${LOCAL_BIN}" >&2
+    exit 1
+  fi
+  cp -f "$LOCAL_BIN" "${BIN}.new"
+else
+  echo "Downloading ${ARCHIVE} and SHA256SUMS for v${VERSION} (${ARCH})..."
+  curl -fsSL --retry 3 --retry-delay 2 -o "${STAGE}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+  curl -fsSL --retry 3 --retry-delay 2 -o "${STAGE}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
 
-EXPECTED_SUM_LINE="$(grep -E "[[:space:]]${ARCHIVE}$" "${STAGE}/SHA256SUMS" | head -n1 || true)"
-if [[ -z "$EXPECTED_SUM_LINE" ]]; then
-  echo "missing ${ARCHIVE} entry in SHA256SUMS" >&2
-  exit 1
-fi
+  EXPECTED_SUM_LINE="$(grep -E "[[:space:]]${ARCHIVE}$" "${STAGE}/SHA256SUMS" | head -n1 || true)"
+  if [[ -z "$EXPECTED_SUM_LINE" ]]; then
+    echo "missing ${ARCHIVE} entry in SHA256SUMS" >&2
+    exit 1
+  fi
 
-(
-  cd "$STAGE"
-  printf '%s\n' "$EXPECTED_SUM_LINE" | sha256sum -c -
-)
+  (
+    cd "$STAGE"
+    printf '%s\n' "$EXPECTED_SUM_LINE" | sha256sum -c -
+  )
 
-python3 - "$STAGE" "$ARCHIVE" "$INNER_BIN" "${BIN}.new" <<'PY'
+  python3 - "$STAGE" "$ARCHIVE" "$INNER_BIN" "${BIN}.new" <<'PY'
 import os
 import shutil
 import sys
@@ -78,6 +90,7 @@ with zipfile.ZipFile(zip_path) as zf:
     os.chmod(tmp_out, 0o755)
     os.replace(tmp_out, out_path)
 PY
+fi
 
 chown root:root "${BIN}.new"
 chmod 0755 "${BIN}.new"

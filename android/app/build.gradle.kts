@@ -38,7 +38,7 @@ android {
         versionName = "0.0.45"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://signal.syngnat.top:8443\"")
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://43.139.148.5\"")
         buildConfigField("String", "UPDATE_REPO", "\"Syngnat/deskpeer\"")
         buildConfigField("String", "ANDROID_VERSION_NAME", "\"${versionName}\"")
         manifestPlaceholders["appLabel"] = "DeskPeer"

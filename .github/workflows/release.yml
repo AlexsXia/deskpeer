@@ -992,6 +992,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.verify.outputs.version }}
       SIGNAL_SERVER_SSH_HOST: ${{ secrets.SIGNAL_SERVER_SSH_HOST }}
       SIGNAL_SERVER_SSH_PORT: ${{ secrets.SIGNAL_SERVER_SSH_PORT }}
@@ -1017,10 +1018,11 @@ jobs:
           fi
 
           ssh_dir="$RUNNER_TEMP/signal-deploy-ssh"
-          mkdir -p "$ssh_dir"
-          chmod 700 "$ssh_dir"
+          stage="$RUNNER_TEMP/signal-deploy-stage"
+          mkdir -p "$ssh_dir" "$stage"
+          chmod 700 "$ssh_dir" "$stage"
           cleanup() {
-            rm -rf "$ssh_dir"
+            rm -rf "$ssh_dir" "$stage"
           }
           trap cleanup EXIT
 
@@ -1031,17 +1033,74 @@ jobs:
           chmod 600 "$key_file" "$known_hosts"
 
           port="${SIGNAL_SERVER_SSH_PORT:-22}"
-          user="${SIGNAL_SERVER_SSH_USER:-ubuntu}"
-          health_url="${SIGNAL_SERVER_HEALTH_URL:-https://signal.syngnat.top:8443/healthz}"
+          user="${SIGNAL_SERVER_SSH_USER:-root}"
+          health_url="${SIGNAL_SERVER_HEALTH_URL:-https://43.139.148.5/healthz}"
 
-          ssh -i "$key_file" \
-            -o BatchMode=yes \
-            -o IdentitiesOnly=yes \
-            -o UserKnownHostsFile="$known_hosts" \
-            -o StrictHostKeyChecking=yes \
-            -p "$port" \
-            "${user}@${SIGNAL_SERVER_SSH_HOST}" \
-            "sudo DESKPEER_HEALTH_URL='${health_url}' bash -s -- '${VERSION}'" \
+          ssh_opts=(
+            -i "$key_file"
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o UserKnownHostsFile="$known_hosts"
+            -o StrictHostKeyChecking=yes
+          )
+
+          remote_uname="$(ssh "${ssh_opts[@]}" -p "$port" "${user}@${SIGNAL_SERVER_SSH_HOST}" 'uname -m')"
+          case "$remote_uname" in
+            x86_64|amd64)
+              arch="amd64"
+              ;;
+            aarch64|arm64)
+              arch="arm64"
+              ;;
+            *)
+              echo "::error::Unsupported remote architecture: ${remote_uname}"
+              exit 1
+              ;;
+          esac
+
+          archive="deskpeer-server-${VERSION}-linux-${arch}.zip"
+          inner_bin="deskpeer-server-linux-${arch}"
+          gh release download "v${VERSION}" \
+            --pattern "$archive" \
+            --pattern "SHA256SUMS" \
+            --dir "$stage"
+
+          expected_sum="$(grep -E "[[:space:]]${archive}$" "$stage/SHA256SUMS" | head -n1 || true)"
+          if [ -z "$expected_sum" ]; then
+            echo "::error::Missing ${archive} entry in SHA256SUMS."
+            exit 1
+          fi
+          (
+            cd "$stage"
+            printf '%s\n' "$expected_sum" | sha256sum -c -
+          )
+
+          python3 - "$stage" "$archive" "$inner_bin" "$stage/deskpeer-server" <<'PY'
+          import os
+          import shutil
+          import sys
+          import zipfile
+
+          stage, archive, inner_bin, out_path = sys.argv[1:]
+          zip_path = os.path.join(stage, archive)
+          with zipfile.ZipFile(zip_path) as zf:
+              names = zf.namelist()
+              target = inner_bin if inner_bin in names else None
+              if target is None:
+                  matches = [n for n in names if os.path.basename(n) == inner_bin]
+                  target = matches[0] if matches else None
+              if target is None:
+                  raise SystemExit(f"{inner_bin} not found in {archive}: {names}")
+              with zf.open(target) as src, open(out_path, "wb") as dst:
+                  shutil.copyfileobj(src, dst)
+              os.chmod(out_path, 0o755)
+          PY
+
+          remote_bin="/tmp/deskpeer-server-release-${VERSION}"
+          scp "${ssh_opts[@]}" -P "$port" "$stage/deskpeer-server" "${user}@${SIGNAL_SERVER_SSH_HOST}:${remote_bin}"
+
+          ssh "${ssh_opts[@]}" -p "$port" "${user}@${SIGNAL_SERVER_SSH_HOST}" \
+            "sudo DESKPEER_HEALTH_URL='${health_url}' DESKPEER_LOCAL_BIN='${remote_bin}' bash -s -- '${VERSION}'" \
             < deploy/onie/upgrade-server.sh
 
           curl -fsS "$health_url" | grep -Fq "\"version\":\"${VERSION}\""

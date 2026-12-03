@@ -256,7 +256,7 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 	}
 
 	settingsTester := ui.NewTester(a.view, 1280, 800)
-	if settingsTester.HasText("signal.syngnat.top") {
+	if settingsTester.HasText("43.139.148.5") {
 		t.Fatal("default server hostname leaked into Settings UI")
 	}
 	if !settingsTester.HasText("Default server") {
@@ -270,7 +270,7 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 	}
 	loginApp.initLocalUIPrefs("")
 	loginTester := ui.NewTester(loginApp.view, 1280, 800)
-	if loginTester.HasText("signal.syngnat.top") {
+	if loginTester.HasText("43.139.148.5") {
 		t.Fatal("default server hostname leaked into Login UI")
 	}
 

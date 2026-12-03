@@ -200,10 +200,11 @@ struct DeskPeerCoreVerify {
 
         // 5. URL validation
         expect((try ApiClient.validateAndNormalizeBaseURL("https://signal.syngnat.top:8443/")) == "https://signal.syngnat.top:8443", "HTTPS URL normalization")
+        expect((try ApiClient.validateAndNormalizeBaseURL("https://43.139.148.5/")) == "https://43.139.148.5", "HTTPS IP URL normalization")
         expect((try ApiClient.validateAndNormalizeBaseURL("http://127.0.0.1:8080/")) == "http://127.0.0.1:8080", "local HTTP allowed")
         expect(ApiClient.isDefaultServerURL(""), "empty URL counts as default")
-        expect(ApiClient.isDefaultServerURL("https://signal.syngnat.top:8443/"), "default URL recognized")
-        expect(ApiClient.editableServerURL("https://signal.syngnat.top:8443/") == "", "default URL hidden from input")
+        expect(ApiClient.isDefaultServerURL("https://43.139.148.5/"), "default URL recognized")
+        expect(ApiClient.editableServerURL("https://43.139.148.5/") == "", "default URL hidden from input")
         expect(ApiClient.editableServerURL("https://custom.example:8443/") == "https://custom.example:8443", "custom URL preserved")
         expect((try ApiClient.resolveBaseURL("")) == ApiClient.defaultServerURL, "empty URL resolves to default")
         var insecureRejected = false

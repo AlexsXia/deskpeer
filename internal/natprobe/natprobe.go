@@ -186,6 +186,9 @@ func DefaultSTUNURLFromServer(serverURL string) string {
 	if host == "" {
 		return ""
 	}
+	if host == "43.139.148.5" {
+		return "stun:stun.syngnat.top:3478"
+	}
 	if net.ParseIP(host) != nil {
 		return "stun:" + net.JoinHostPort(host, strconv.Itoa(defaultSTUNPort))
 	}
