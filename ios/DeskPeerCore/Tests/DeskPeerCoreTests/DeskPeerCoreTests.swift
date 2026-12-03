@@ -458,4 +458,54 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"))
         XCTAssertFalse(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "0000000000000000000000000000000000000000000000000000000000000000"))
     }
+
+    func testSignalErrorFormatter() {
+        XCTAssertEqual(
+            SignalErrorFormatter.format(" target device is offline "),
+            "目标设备当前未连接到信令服务器，请检查目标电脑的网络、代理设置或 DeskPeer 运行状态。"
+        )
+        XCTAssertEqual(SignalErrorFormatter.format(nil), "信令服务返回错误")
+        XCTAssertEqual(SignalErrorFormatter.format("   "), "信令服务返回错误")
+        XCTAssertEqual(SignalErrorFormatter.format(" custom error "), "custom error")
+    }
+
+    func testVideoCodecConfigParserAndSessionMediaPolicy() {
+        // VP9 keyframe header (profile 0, BT.709, 1920x1080)
+        let vp9Key = Data([0x83, 0x49, 0x83, 0x42, 0x20, 0x77, 0xF0, 0x43, 0x70, 0x00])
+        let parsedVP9 = VideoCodecConfigParser.parseVP9Keyframe(vp9Key)
+        XCTAssertNotNil(parsedVP9)
+        XCTAssertEqual(parsedVP9?.width, 1920)
+        XCTAssertEqual(parsedVP9?.height, 1080)
+        XCTAssertEqual(parsedVP9?.configAtomName, "vpcC")
+        XCTAssertEqual(parsedVP9?.configBox.count, 12)
+
+        // Inter-frame (frame_type=1) must return nil
+        let vp9Delta = Data([0x87, 0x49, 0x83, 0x42, 0x20, 0x77, 0xF0, 0x43, 0x70, 0x00])
+        XCTAssertNil(VideoCodecConfigParser.parseVP9Keyframe(vp9Delta))
+
+        // AV1 Sequence Header OBU (reduced still header, 2560x1440)
+        let av1Seq = Data([0x0A, 0x07, 0x0A, 0x2E, 0xE7, 0xFD, 0x67, 0xC0, 0x00])
+        let parsedAV1 = VideoCodecConfigParser.parseAV1SequenceHeader(av1Seq)
+        XCTAssertNotNil(parsedAV1)
+        XCTAssertEqual(parsedAV1?.width, 2560)
+        XCTAssertEqual(parsedAV1?.height, 1440)
+        XCTAssertEqual(parsedAV1?.configAtomName, "av1C")
+        XCTAssertEqual(parsedAV1?.configBox.first, 0x81)
+
+        // Resolution presets & policy guard
+        let p720 = ResolutionPreset.p720.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
+        XCTAssertEqual(p720.width, 1280)
+        XCTAssertEqual(p720.height, 720)
+        let p1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        XCTAssertEqual(p1080.width, 1920)
+        XCTAssertEqual(p1080.height, 1080)
+        let native = ResolutionPreset.native.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
+        XCTAssertEqual(native.width, 2560)
+        XCTAssertEqual(native.height, 1440)
+
+        XCTAssertTrue(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: false, currentFps: nil))
+        XCTAssertFalse(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 19))
+        XCTAssertFalse(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 0))
+        XCTAssertFalse(SessionMediaPolicy.shouldApplyPolicyDimensions(videoFrameSeen: true, currentWidth: 2560, currentHeight: 1440))
+    }
 }

@@ -653,10 +653,20 @@ fun SessionScreen(
         )
     }
     if (showQuality && engine != null) {
+        val liveState by engine.state.collectAsStateWithLifecycle()
         QualitySheet(
-            quality = state.quality,
-            availableCodecs = state.negotiatedVideoCodecs,
-            activeCodec = state.videoCodec,
+            quality = liveState.quality,
+            availableCodecs = liveState.negotiatedVideoCodecs,
+            activeCodec = liveState.videoCodec,
+            fps = liveState.fps,
+            frameWidth = liveState.frameWidth,
+            frameHeight = liveState.frameHeight,
+            decoderImplementation = liveState.decoderImplementation,
+            framesReceived = liveState.framesReceived,
+            framesDecoded = liveState.framesDecoded,
+            framesDropped = liveState.framesDropped,
+            pathLabel = liveState.pathLabel,
+            rttMs = liveState.rttMs,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
             onCodec = { engine.setQuality(codec = it) },

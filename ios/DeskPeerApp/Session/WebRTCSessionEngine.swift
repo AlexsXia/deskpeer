@@ -27,9 +27,15 @@ public struct SessionUiState: Equatable, Sendable {
     public var selectedCodecPreference: VideoCodec = .auto
     public var videoCodec: VideoCodec = .auto
     public var negotiatedVideoCodecs: [VideoCodec] = []
+    public var requestedFps: Int = 60
+    public var resolutionPreset: ResolutionPreset = .native
     public var fps: Int?
     public var frameWidth: Int?
     public var frameHeight: Int?
+    public var framesReceived: Int64?
+    public var framesDecoded: Int64?
+    public var framesDropped: Int64?
+    public var decoderImplementation: String?
     public var videoFrameSeen: Bool = false
     public var rttMs: Int?
     public var pathLabel: String = "P2P"
@@ -531,16 +537,44 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
+    public func selectFps(_ fps: Int) {
+        let clamped = (fps == 30) ? 30 : 60
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.requestedFps != clamped else { return }
+            self.requestedFps = clamped
+            self.updateState { $0.requestedFps = clamped }
+            if self.state.controlReady {
+                self.sendVideoSettings()
+            }
+        }
+    }
+
+    public func selectResolution(_ preset: ResolutionPreset) {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.state.resolutionPreset != preset else { return }
+            self.updateState { $0.resolutionPreset = preset }
+            if self.state.controlReady {
+                self.sendVideoSettings()
+            }
+        }
+    }
+
     private func sendVideoSettings(codecOverride: VideoCodec? = nil) {
         let currentFps = requestedFps
         let monitor = state.monitors.first { $0.id == state.selectedMonitor }
-        let width = monitor?.width ?? (state.frameWidth ?? 0)
-        let height = monitor?.height ?? (state.frameHeight ?? 0)
+        let monitorW = monitor?.width ?? (state.frameWidth ?? 0)
+        let monitorH = monitor?.height ?? (state.frameHeight ?? 0)
+        let dims: (width: Int, height: Int)
+        if monitorW > 0 && monitorH > 0 {
+            dims = state.resolutionPreset.targetDimensions(monitorWidth: monitorW, monitorHeight: monitorH)
+        } else {
+            dims = (0, 0)
+        }
         let selected = codecOverride ?? state.selectedCodecPreference
         sendControl(
             ControlMessage(
                 type: "video.settings",
-                video: VideoSettings(fps: currentFps, width: width, height: height, codec: selected.wireValue)
+                video: VideoSettings(fps: currentFps, width: dims.width, height: dims.height, codec: selected.wireValue)
             )
         )
     }
@@ -747,7 +781,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func setupPeerConnectionFactoryAndConnection(ice: IceCredentials) {
         let encoderFactory = RTCDefaultVideoEncoderFactory()
-        let decoderFactory = RTCDefaultVideoDecoderFactory()
+        let decoderFactory = DeskPeerVideoDecoderFactory()
         let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
         let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
         self.localVideoCodecs = ordered.isEmpty ? [.vp9, .vp8] : ordered
@@ -921,7 +955,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         case Wire.typeError:
             let payload = try? env.decodePayload(ErrorPayload.self)
-            let message = payload?.message ?? "信令服务返回错误"
+            let message = SignalErrorFormatter.format(payload?.message)
             let phase = withStateLock { latestPhase }
             if phase != .connected {
                 fail(message, canRetryWithTurn: false)
@@ -1139,6 +1173,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         var next = state
         next.videoCodec = codec
+        next.fps = nil
+        next.framesReceived = nil
+        next.framesDecoded = nil
+        next.framesDropped = nil
+        next.decoderImplementation = nil
         next.videoFrameSeen = false
         state = next
 
@@ -1254,9 +1293,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             next.negotiatedVideoCodecs = uniqueStatusCodecs
         }
         if let v = msg.video {
-            if v.fps > 0 { next.fps = v.fps }
-            if v.width > 0 { next.frameWidth = v.width }
-            if v.height > 0 { next.frameHeight = v.height }
+            if v.fps > 0 && SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: next.videoFrameSeen, currentFps: next.fps) {
+                next.fps = v.fps
+            }
+            if SessionMediaPolicy.shouldApplyPolicyDimensions(videoFrameSeen: next.videoFrameSeen, currentWidth: next.frameWidth, currentHeight: next.frameHeight) {
+                if v.width > 0 { next.frameWidth = v.width }
+                if v.height > 0 { next.frameHeight = v.height }
+            }
         }
         state = next
 
@@ -1474,14 +1517,32 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         .flatMap { $0.isFinite ? Int($0.rounded()) : nil }
                     let parsedWidth = (preferredInbound?.values["frameWidth"] as? NSNumber)?.intValue
                     let parsedHeight = (preferredInbound?.values["frameHeight"] as? NSNumber)?.intValue
+                    let parsedFramesReceived = (preferredInbound?.values["framesReceived"] as? NSNumber)?.int64Value
+                    let parsedFramesDecoded = (preferredInbound?.values["framesDecoded"] as? NSNumber)?.int64Value
+                    let parsedFramesDropped = (preferredInbound?.values["framesDropped"] as? NSNumber)?.int64Value
+                    let parsedDecoderImpl = (preferredInbound?.values["decoderImplementation"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let nonEmptyDecoderImpl = parsedDecoderImpl?.isEmpty == false ? parsedDecoderImpl : nil
 
-                    if parsedRttMs != nil || resolvedPathLabel != nil || parsedFps != nil || parsedWidth != nil || parsedHeight != nil {
+                    if parsedRttMs != nil ||
+                        resolvedPathLabel != nil ||
+                        parsedFps != nil ||
+                        parsedWidth != nil ||
+                        parsedHeight != nil ||
+                        parsedFramesReceived != nil ||
+                        parsedFramesDecoded != nil ||
+                        parsedFramesDropped != nil ||
+                        nonEmptyDecoderImpl != nil {
                         self.updateState {
                             if let parsedRttMs { $0.rttMs = parsedRttMs }
                             if let resolvedPathLabel { $0.pathLabel = resolvedPathLabel }
-                            if let parsedFps, parsedFps > 0 { $0.fps = parsedFps }
+                            if let parsedFps, ($0.videoFrameSeen || parsedFps > 0) { $0.fps = parsedFps }
                             if let parsedWidth, parsedWidth > 0 { $0.frameWidth = parsedWidth }
                             if let parsedHeight, parsedHeight > 0 { $0.frameHeight = parsedHeight }
+                            if let parsedFramesReceived { $0.framesReceived = parsedFramesReceived }
+                            if let parsedFramesDecoded { $0.framesDecoded = parsedFramesDecoded }
+                            if let parsedFramesDropped { $0.framesDropped = parsedFramesDropped }
+                            if let nonEmptyDecoderImpl { $0.decoderImplementation = nonEmptyDecoderImpl }
                         }
                     }
                 }
@@ -1702,12 +1763,16 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             if let monitors = msg.monitors {
+                let hadMonitors = !self.state.monitors.isEmpty
                 var next = self.state
                 next.monitors = monitors
                 if next.selectedMonitor == nil || !monitors.contains(where: { $0.id == next.selectedMonitor }) {
                     next.selectedMonitor = monitors.first(where: { $0.primary == true })?.id ?? monitors.first?.id
                 }
                 self.state = next
+                if !hadMonitors && self.state.controlReady {
+                    self.sendVideoSettings()
+                }
             }
             if let perms = msg.permissions {
                 var next = self.state
@@ -1729,9 +1794,13 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             default:
                 if let v = msg.video {
                     var next = self.state
-                    if v.fps > 0 { next.fps = v.fps }
-                    if v.width > 0 { next.frameWidth = v.width }
-                    if v.height > 0 { next.frameHeight = v.height }
+                    if v.fps > 0 && SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: next.videoFrameSeen, currentFps: next.fps) {
+                        next.fps = v.fps
+                    }
+                    if SessionMediaPolicy.shouldApplyPolicyDimensions(videoFrameSeen: next.videoFrameSeen, currentWidth: next.frameWidth, currentHeight: next.frameHeight) {
+                        if v.width > 0 { next.frameWidth = v.width }
+                        if v.height > 0 { next.frameHeight = v.height }
+                    }
                     if let c = VideoCodec.fromWire(v.codec)?.takeIfNonAuto {
                         next.videoCodec = c
                     }
