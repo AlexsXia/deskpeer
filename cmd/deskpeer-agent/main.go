@@ -40,6 +40,7 @@ import (
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/videostream"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const defaultServerURL = "https://signal.syngnat.top:8443"
@@ -61,6 +62,7 @@ type agent struct {
 	hostPolicyPath  string
 	curtainMu       sync.Mutex
 	curtain         privacycurtain.Controller
+	lockScreen      func() error
 	prompter        consent.Prompter
 	ensureAuth      func(context.Context) error
 	refreshAuth     func(context.Context, bool) error
@@ -203,6 +205,7 @@ type liveSession struct {
 	localPriority    atomic.Bool
 	auditMu          sync.Mutex
 	auditEvents      []hostsession.AuditEvent
+	lastReceivedFile *hostsession.ReceivedFile
 	iceMu            sync.Mutex
 	remoteOfferReady bool
 	pendingRemoteICE []webrtc.ICECandidateInit
@@ -247,6 +250,8 @@ type liveSession struct {
 	incomingFileActive  atomic.Bool
 	outgoingFileActive  atomic.Bool
 	filesReady          atomic.Bool
+	lastFileErrSent     atomic.Int64
+	lastFileProgSent    atomic.Int64
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
 	relayTransport      atomic.Bool
@@ -273,6 +278,7 @@ type liveSession struct {
 	lastPointerSeq      atomic.Uint64
 	localPreemptUntil   atomic.Int64
 	lastRemoteMouseAt   atomic.Int64
+	lastCursorTrackAt   atomic.Int64
 	cursorTrackMu       sync.Mutex
 	lastCursorX         float64
 	lastCursorY         float64
@@ -1570,7 +1576,13 @@ func (s *liveSession) sendVideoPolicy() {
 	}
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
-		Video: &protocol.VideoSettings{FPS: fps, Width: width, Height: height, Codec: codec},
+		Video: &protocol.VideoSettings{
+			FPS:              fps,
+			Width:            width,
+			Height:           height,
+			Codec:            codec,
+			HideRemoteCursor: s.effectiveHideRemoteCursor(settings),
+		},
 	})
 }
 
@@ -1587,9 +1599,10 @@ func (s *liveSession) handleControl(data []byte) {
 			var preserved *protocol.VideoSettings
 			if prev := s.videoSettings.Load(); prev != nil {
 				preserved = &protocol.VideoSettings{
-					FPS:            prev.FPS,
-					Codec:          prev.Codec,
-					MaxBitrateKbps: prev.MaxBitrateKbps,
+					FPS:              prev.FPS,
+					Codec:            prev.Codec,
+					MaxBitrateKbps:   prev.MaxBitrateKbps,
+					HideRemoteCursor: prev.HideRemoteCursor,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
 				preserved = &protocol.VideoSettings{Codec: codec}
@@ -1695,33 +1708,55 @@ func (s *liveSession) stopAudio(source audio.Source) {
 	}
 }
 
-func (s *liveSession) getOrCreateFileReceiver() *filetransfer.Receiver {
+func (s *liveSession) getOrCreateFileReceiver() (*filetransfer.Receiver, error) {
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
 	if s.fileClosed {
-		return nil
+		return nil, errors.New("file session is closed")
 	}
 	if s.fileRx == nil {
-		receiver, err := filetransfer.NewReceiver(downloadDir())
+		dir := downloadDir()
+		receiver, err := filetransfer.NewReceiver(dir)
 		if err != nil {
-			s.agent.log.Error("file receiver", "err", err)
-			return nil
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Error("file receiver", "dir", dir, "err", err)
+			}
+			return nil, err
 		}
 		s.fileRx = receiver
 	}
-	return s.fileRx
+	return s.fileRx, nil
+}
+
+func (s *liveSession) sendFileError(isManifest bool, msg string) {
+	now := time.Now().Unix()
+	prev := s.lastFileErrSent.Load()
+	if !isManifest && now-prev < 3 {
+		return
+	}
+	s.lastFileErrSent.Store(now)
+	s.sendControlError(protocol.ErrorCodeFileTransfer, msg)
 }
 
 func (s *liveSession) handleFile(data []byte) {
+	isManifest := len(data) > 0 && data[0] == 1
 	if !s.currentPermissions().Files {
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Warn("file receive rejected: files permission disabled")
+		}
+		s.sendFileError(isManifest, "File transfer is disabled on the remote device.")
 		return
 	}
-	receiver := s.getOrCreateFileReceiver()
-	if receiver == nil {
+	receiver, err := s.getOrCreateFileReceiver()
+	if err != nil {
+		s.sendFileError(isManifest, "File transfer: "+err.Error())
 		return
 	}
 	event, err := receiver.Handle(data)
 	if err != nil {
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Warn("file receive failed", "err", err)
+		}
 		s.sendControlError(protocol.ErrorCodeFileTransfer, "File transfer: "+err.Error())
 		s.setIncomingFileActive(false)
 		return
@@ -1729,36 +1764,96 @@ func (s *liveSession) handleFile(data []byte) {
 	switch event.Type {
 	case "start":
 		s.setIncomingFileActive(true)
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Info("file receiving", "name", event.Manifest.Name, "size", event.Total, "dest", event.Path)
+		}
+		if control := s.controlChannel(); control != nil {
+			_ = session.SendControl(control, protocol.ControlMessage{
+				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: 0, Total: event.Total,
+			})
+		}
 	case "cancel":
 		s.setIncomingFileActive(false)
 	case "progress", "complete":
+		if event.Type == "progress" {
+			nowMs := time.Now().UnixMilli()
+			prevMs := s.lastFileProgSent.Load()
+			if nowMs-prevMs >= 150 && s.lastFileProgSent.CompareAndSwap(prevMs, nowMs) {
+				if control := s.controlChannel(); control != nil {
+					_ = session.SendControl(control, protocol.ControlMessage{
+						Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+					})
+				}
+			}
+			return
+		}
+		s.setIncomingFileActive(false)
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path, "size", event.Total)
+		}
 		if control := s.controlChannel(); control != nil {
 			_ = session.SendControl(control, protocol.ControlMessage{
-				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
 			})
 		}
-		if event.Type == "complete" {
-			s.setIncomingFileActive(false)
-			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path)
-			perms := s.currentPermissions()
-			if event.Manifest.Purpose == filetransfer.PurposeClipboard && perms.ClipboardFiles && perms.Files {
+		perms := s.currentPermissions()
+		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
+			if perms.ClipboardFiles && perms.Files {
 				if paths, ready := s.clipboardBatch.Add(event); ready {
 					s.setClipboardFiles(paths)
 				}
 			}
+			return
 		}
+		rf := &hostsession.ReceivedFile{
+			ID:         event.Manifest.ID,
+			Name:       event.Manifest.Name,
+			Path:       event.Path,
+			Size:       event.Total,
+			ReceivedAt: time.Now().UTC().Unix(),
+		}
+		s.auditMu.Lock()
+		s.lastReceivedFile = rf
+		s.auditMu.Unlock()
+		s.addHostAudit("file", fmt.Sprintf("已接收文件 %s → %s", event.Manifest.Name, event.Path))
+		s.publishHostPresence()
 	}
 }
 
 func downloadDir() string {
-	if dir := strings.TrimSpace(os.Getenv("DESKPEER_DOWNLOAD_DIR")); dir != "" {
+	return resolveDownloadDir(
+		os.Getenv("DESKPEER_DOWNLOAD_DIR"),
+		runtime.GOOS,
+		winlock.IsRunningAsSystem(),
+		winlock.ActiveConsoleUserHomeDir,
+		os.UserHomeDir,
+		os.Getenv("PUBLIC"),
+	)
+}
+
+func resolveDownloadDir(envDir, goos string, isSystem bool, activeUserHome func() (string, error), userHome func() (string, error), publicDir string) string {
+	if dir := strings.TrimSpace(envDir); dir != "" {
 		return dir
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".", "DeskPeer")
+	var home string
+	var err error
+	if userHome != nil {
+		home, err = userHome()
 	}
-	return filepath.Join(home, "Downloads", "DeskPeer")
+	if goos == "windows" && (isSystem || err != nil || winlock.IsSystemProfileDir(home)) {
+		if activeUserHome != nil {
+			if activeHome, activeErr := activeUserHome(); activeErr == nil && strings.TrimSpace(activeHome) != "" && !winlock.IsSystemProfileDir(activeHome) {
+				return filepath.Join(strings.TrimSpace(activeHome), "Downloads", "DeskPeer")
+			}
+		}
+		if pub := strings.TrimSpace(publicDir); pub != "" {
+			return filepath.Join(pub, "Downloads", "DeskPeer")
+		}
+	}
+	if err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(strings.TrimSpace(home), "Downloads", "DeskPeer")
+	}
+	return filepath.Join(".", "DeskPeer")
 }
 func (s *liveSession) startClipboardFiles(paths []string) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1823,6 +1918,11 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 func (s *liveSession) sendFileToController(path string) {
 	filesCh := s.filesChannel()
 	if !s.currentPermissions().Files || !s.filesReady.Load() || filesCh == nil {
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Warn("file send skipped: channel unavailable or permission disabled", "path", path)
+		}
+		s.addHostAudit("file", fmt.Sprintf("无法发送文件 %s：文件通道未就绪或权限未开启", filepath.Base(path)))
+		s.publishHostPresence()
 		return
 	}
 	s.sendFilesMu.Lock()
@@ -1830,13 +1930,23 @@ func (s *liveSession) sendFileToController(path string) {
 	s.setOutgoingFileActive(true)
 	defer s.setOutgoingFileActive(false)
 	manifest, err := filetransfer.SendFile(s.done, path, filesCh.Send, filesCh.BufferedAmount, func(event filetransfer.Event) {
-		s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Debug("file send progress", "name", event.Manifest.Name, "sent", event.Sent, "total", event.Total)
+		}
 	})
 	if err != nil {
-		s.agent.log.Warn("file send failed", "name", manifest.Name, "err", err)
+		if s.agent != nil && s.agent.log != nil {
+			s.agent.log.Warn("file send failed", "name", manifest.Name, "err", err)
+		}
+		s.addHostAudit("file", fmt.Sprintf("发送文件失败 %s：%v", filepath.Base(path), err))
+		s.publishHostPresence()
 		return
 	}
-	s.agent.log.Info("file frames sent to controller; awaiting receiver", "name", manifest.Name, "size", manifest.Size)
+	if s.agent != nil && s.agent.log != nil {
+		s.agent.log.Info("file frames sent to controller; awaiting receiver", "name", manifest.Name, "size", manifest.Size)
+	}
+	s.addHostAudit("file", fmt.Sprintf("已向控制端发送文件 %s", manifest.Name))
+	s.publishHostPresence()
 }
 
 func (s *liveSession) setClipboardFiles(paths []string) {
@@ -2302,12 +2412,17 @@ func (s *liveSession) ensureInputQueue() *inputQueue {
 			if err := s.agent.injector.Inject(mapped); err != nil {
 				s.reportInputError(err)
 			} else if mapped.Type == "mouse" && s.localPriority.Load() {
-				if cx, cy, ok := input.CurrentCursorPosition(); ok {
-					s.cursorTrackMu.Lock()
-					s.lastCursorX = cx
-					s.lastCursorY = cy
-					s.hasLastCursor = true
-					s.cursorTrackMu.Unlock()
+				nowMs := time.Now().UnixMilli()
+				prevTrackMs := s.lastCursorTrackAt.Load()
+				if mapped.Action != "move" || nowMs-prevTrackMs >= 50 {
+					if cx, cy, ok := input.CurrentCursorPosition(); ok {
+						s.lastCursorTrackAt.Store(nowMs)
+						s.cursorTrackMu.Lock()
+						s.lastCursorX = cx
+						s.lastCursorY = cy
+						s.hasLastCursor = true
+						s.cursorTrackMu.Unlock()
+					}
 				}
 			}
 		}, func() {

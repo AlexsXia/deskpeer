@@ -1,0 +1,253 @@
+package main
+
+import (
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/pion/webrtc/v4"
+
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/session"
+)
+
+func TestCompactSessionMetaFormatting(t *testing.T) {
+	cs := &controllerSession{
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native (2560x1440)", Width: 2560, Height: 1440},
+			{Name: "1080p", Width: 1920, Height: 1080},
+		},
+		videoFPSIndex:        1, // 60 fps
+		videoResolutionIndex: 1, // 1080p
+		pathLabel:            "srflx ↔ prflx",
+	}
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · P2P" {
+		t.Fatalf("compactSessionMeta(P2P) = %q, want %q", got, "1080p · 60fps · P2P")
+	}
+
+	cs.videoRelayActive.Store(true)
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · TURN" {
+		t.Fatalf("compactSessionMeta(TURN) = %q, want %q", got, "1080p · 60fps · TURN")
+	}
+}
+
+func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
+	prevLocale := appLocale
+	prevChosen := appChosenLocale
+	appLocale = func() string { return "en-US" }
+	appChosenLocale = func() string { return "en" }
+	t.Cleanup(func() {
+		appLocale = prevLocale
+		appChosenLocale = prevChosen
+	})
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	ctrlDC, err := pc.CreateDataChannel(protocol.DataChannelControl, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel(control): %v", err)
+	}
+
+	a := newSettingsTestApp(appearanceDark)
+	a.localPrefs = defaultLocalUIPrefs()
+	cs := &controllerSession{
+		app:             a,
+		targetName:      "Work-PC",
+		bitmap:          ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720))),
+		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 144, Primary: true}, {ID: 1, Width: 1920, Height: 1080, RefreshRate: 60}},
+		selectedMonitor: 0,
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native (2560x1440)", Width: 2560, Height: 1440},
+			{Name: "1080p", Width: 1920, Height: 1080},
+			{Name: "720p", Width: 1280, Height: 720},
+		},
+		videoFPSIndex:          1,
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecVP8, protocol.VideoCodecVP9},
+		videoCodecIndex:        0,
+		permissions:            protocol.AllPermissions(),
+		channels:               session.Channels{Control: ctrlDC},
+		filesReady:             true,
+		inputReady:             true,
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+	}
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	tt := ui.NewTester(a.sessionView, 960, 600)
+
+	// 1. Default state: secondary controls are collapsed inside popovers, leaving maximum stage height.
+	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
+		t.Fatalf("expected all popovers closed initially")
+	}
+	if _, ok := tt.Find("1080p"); ok {
+		t.Fatal("expected resolution options hidden until Display popover is opened")
+	}
+	if _, ok := tt.Find("Send Ctrl+Alt+Del"); ok {
+		t.Fatal("expected Ctrl+Alt+Del hidden until Controls popover is opened")
+	}
+
+	// 2. Open Display popover and switch resolution & monitor.
+	if err := tt.Click("Display settings"); err != nil {
+		t.Fatalf("click Display settings: %v", err)
+	}
+	if !cs.displayPopoverOpen {
+		t.Fatal("expected displayPopoverOpen=true after clicking Display settings")
+	}
+	if err := tt.Click("1080p"); err != nil {
+		t.Fatalf("click 1080p preset inside Display popover: %v", err)
+	}
+	if cs.videoResolutionIndex != 1 {
+		t.Fatalf("videoResolutionIndex = %d, want 1", cs.videoResolutionIndex)
+	}
+
+	// 3. Clicking Audio settings closes Display popover and opens Sound popover.
+	if err := tt.Click("Audio settings"); err != nil {
+		t.Fatalf("click Audio settings: %v", err)
+	}
+	if cs.displayPopoverOpen || !cs.audioPopoverOpen {
+		t.Fatalf("expected displayPopoverOpen=false audioPopoverOpen=true, got display=%v audio=%v", cs.displayPopoverOpen, cs.audioPopoverOpen)
+	}
+	if err := tt.Click("System sound"); err != nil {
+		t.Fatalf("click System sound: %v", err)
+	}
+	if !cs.audioSystemOn.Load() {
+		t.Fatal("expected audioSystemOn=true after clicking System sound")
+	}
+
+	// 4. Open Controls popover, toggle Local cursor, and trigger Send Ctrl+Alt+Del.
+	if err := tt.Click("Control actions"); err != nil {
+		t.Fatalf("click Control actions: %v", err)
+	}
+	if !cs.actionsPopoverOpen || cs.audioPopoverOpen {
+		t.Fatalf("expected actionsPopoverOpen=true audioPopoverOpen=false, got actions=%v audio=%v", cs.actionsPopoverOpen, cs.audioPopoverOpen)
+	}
+	if err := tt.Click("Local cursor"); err != nil {
+		t.Fatalf("click Local cursor: %v", err)
+	}
+	if !cs.showLocalCursor {
+		t.Fatal("expected showLocalCursor=true after clicking Local cursor")
+	}
+	if err := tt.Click("Send Ctrl+Alt+Del"); err != nil {
+		t.Fatalf("click Send Ctrl+Alt+Del: %v", err)
+	}
+	if cs.actionsPopoverOpen {
+		t.Fatal("expected actionsPopoverOpen=false after clicking Send Ctrl+Alt+Del")
+	}
+
+	// 5. Opening Display popover and pressing Escape dismisses it cleanly.
+	if err := tt.Click("Display settings"); err != nil {
+		t.Fatalf("reopen Display settings: %v", err)
+	}
+	if !cs.displayPopoverOpen {
+		t.Fatal("expected displayPopoverOpen=true before Escape")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if cs.displayPopoverOpen {
+		t.Fatal("expected Escape to dismiss Display popover")
+	}
+}
+
+func TestRenderSessionToolbarShowcase(t *testing.T) {
+	outDir := strings.TrimSpace(os.Getenv("DESKPEER_RENDER_DIR"))
+	if outDir == "" {
+		t.Skip("DESKPEER_RENDER_DIR not set")
+	}
+
+	prevLocale, prevChosen, prevSet := appLocale, appChosenLocale, appSetLocale
+	appLocale = func() string { return "zh-Hans" }
+	appChosenLocale = func() string { return "zh-Hans" }
+	appSetLocale = func(string) {}
+	t.Cleanup(func() {
+		appLocale = prevLocale
+		appChosenLocale = prevChosen
+		appSetLocale = prevSet
+	})
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	ctrlDC, err := pc.CreateDataChannel(protocol.DataChannelControl, nil)
+	if err != nil {
+		t.Fatalf("CreateDataChannel(control): %v", err)
+	}
+
+	a := newSettingsTestApp(appearanceDark)
+	a.localPrefs = defaultLocalUIPrefs()
+	cs := &controllerSession{
+		app:             a,
+		targetName:      "Office-Win11",
+		bitmap:          ui.NewBitmap(sampleDesktopPreview()),
+		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 144, Primary: true}, {ID: 1, Width: 1920, Height: 1080, RefreshRate: 60}},
+		selectedMonitor: 0,
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native (2560x1440)", Width: 2560, Height: 1440},
+			{Name: "1080p", Width: 1920, Height: 1080},
+			{Name: "720p", Width: 1280, Height: 720},
+		},
+		videoFPSIndex:          1,
+		videoResolutionIndex:   1,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+		videoCodecIndex:        0,
+		pathLabel:              "srflx ↔ prflx",
+		permissions:            protocol.AllPermissions(),
+		channels:               session.Channels{Control: ctrlDC},
+		filesReady:             true,
+		inputReady:             true,
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+	}
+	cs.audioSystemOn.Store(true)
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	save := func(filename string) {
+		img := ui.Render(a.sessionView, 1200, 720, 2)
+		if img == nil || img.Bounds().Dx() == 0 {
+			t.Fatalf("empty render for %s", filename)
+		}
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(filepath.Join(outDir, filename))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tt := ui.NewTester(a.sessionView, 1200, 720)
+	save("session_compact_default.png")
+
+	if err := tt.Click("画面与显示设置"); err != nil {
+		t.Fatalf("click Display: %v", err)
+	}
+	save("session_popover_display.png")
+
+	if err := tt.Click("声音设置"); err != nil {
+		t.Fatalf("click Sound: %v", err)
+	}
+	save("session_popover_sound.png")
+
+	if err := tt.Click("快捷操作与键鼠"); err != nil {
+		t.Fatalf("click Controls: %v", err)
+	}
+	save("session_popover_controls.png")
+
+	cs.closeAllSessionPopovers()
+	cs.updateFileTransfer("send", "f1", "架构设计方案.pdf", "4.2 MB / 12.8 MB · 33%", 4200, 12800, true, badgeAccent, 0)
+	save("session_file_transfer.png")
+}

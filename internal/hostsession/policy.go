@@ -13,10 +13,11 @@ import (
 // Policy stores persistent local host preferences shared between the desktop
 // settings UI and deskpeer-agent.
 type Policy struct {
-	Version        int   `json:"version"`
-	PrivacyCurtain bool  `json:"privacy_curtain"`
-	AutoUnlock     bool  `json:"auto_unlock,omitempty"`
-	UpdatedAt      int64 `json:"updated_at,omitempty"`
+	Version              int   `json:"version"`
+	PrivacyCurtain       bool  `json:"privacy_curtain"`
+	AutoUnlock           bool  `json:"auto_unlock,omitempty"`
+	AutoLockOnDisconnect bool  `json:"auto_lock_on_disconnect,omitempty"`
+	UpdatedAt            int64 `json:"updated_at,omitempty"`
 }
 
 func PolicyPath() string {

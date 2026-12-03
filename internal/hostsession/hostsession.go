@@ -36,6 +36,14 @@ type AuditEvent struct {
 	Summary   string `json:"summary"`
 }
 
+type ReceivedFile struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	ReceivedAt int64  `json:"received_at"`
+}
+
 // State is the local, user-owned view of an active incoming session. It never
 // contains screen, input, clipboard, or credential data.
 type State struct {
@@ -56,6 +64,7 @@ type State struct {
 	BitrateMbps           float64              `json:"bitrate_mbps,omitempty"`
 	RTTMs                 float64              `json:"rtt_ms,omitempty"`
 	AuditEvents           []AuditEvent         `json:"audit_events,omitempty"`
+	LastReceivedFile      *ReceivedFile        `json:"last_received_file,omitempty"`
 	StartedAt             int64                `json:"started_at,omitempty"`
 	UpdatedAt             int64                `json:"updated_at,omitempty"`
 }

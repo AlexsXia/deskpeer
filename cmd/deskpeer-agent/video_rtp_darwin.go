@@ -13,10 +13,14 @@ import (
 var avfoundationScreenIndex = capture.AVFoundationScreenIndex
 
 func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
-	return videoCaptureArgsWithCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, 0)
+	return videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, 0, false)
 }
 
 func videoCaptureArgsWithCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int) []string {
+	return videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false)
+}
+
+func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, _ bool) []string {
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
 	args := []string{

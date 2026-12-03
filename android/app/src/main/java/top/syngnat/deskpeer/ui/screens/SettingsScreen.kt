@@ -60,7 +60,6 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.net.ApiClient
-import top.syngnat.deskpeer.core.update.UpdateError
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
@@ -72,6 +71,8 @@ import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
+import top.syngnat.deskpeer.ui.components.UpdateDialog
+import top.syngnat.deskpeer.ui.components.updateErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 import kotlin.math.roundToInt
 
@@ -91,6 +92,10 @@ fun SettingsScreen(
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
     onDownloadUpdate: () -> Unit = {},
+    onDownloadAndInstallUpdate: () -> Unit = onDownloadUpdate,
+    onCancelUpdateDownload: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    onDismissUpdateDialog: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
     onOpenUpdateInstallSettings: () -> Unit = {},
 ) {
@@ -108,6 +113,19 @@ fun SettingsScreen(
                 onApproveQrLogin(scanned) { ok -> if (ok) qrInput = "" }
             },
             onDismiss = { showQrScanner = false },
+        )
+    }
+
+    val availableUpdate = updateState.available
+    if (updateState.showDialog && availableUpdate != null) {
+        UpdateDialog(
+            state = updateState,
+            available = availableUpdate,
+            onDismiss = onDismissUpdateDialog,
+            onDownloadAndInstall = onDownloadAndInstallUpdate,
+            onCancelDownload = onCancelUpdateDownload,
+            onInstall = onInstallUpdate,
+            onOpenInstallSettings = onOpenUpdateInstallSettings,
         )
     }
 
@@ -394,7 +412,8 @@ fun SettingsScreen(
             UpdateCard(
                 state = updateState,
                 onCheck = onCheckUpdate,
-                onDownload = onDownloadUpdate,
+                onOpenDialog = onOpenUpdateDialog,
+                onCancelDownload = onCancelUpdateDownload,
                 onInstall = onInstallUpdate,
                 onOpenInstallSettings = onOpenUpdateInstallSettings,
             )
@@ -444,7 +463,8 @@ private fun roleLabel(role: String?): String = when (role?.lowercase()) {
 private fun UpdateCard(
     state: UpdateUiState,
     onCheck: () -> Unit,
-    onDownload: () -> Unit,
+    onOpenDialog: () -> Unit,
+    onCancelDownload: () -> Unit,
     onInstall: () -> Unit,
     onOpenInstallSettings: () -> Unit,
 ) {
@@ -514,8 +534,9 @@ private fun UpdateCard(
         Spacer(Modifier.height(14.dp))
         when {
             state.downloaded -> PrimaryActionButton(text = stringResource(R.string.update_install), onClick = onInstall)
-            state.available != null && !state.downloading -> PrimaryActionButton(text = stringResource(R.string.update_download), onClick = onDownload)
-            !state.checking && !state.downloading -> PrimaryActionButton(text = stringResource(R.string.update_check), onClick = onCheck)
+            state.downloading -> SecondaryActionButton(text = stringResource(R.string.update_cancel_download), onClick = onCancelDownload)
+            state.available != null -> PrimaryActionButton(text = stringResource(R.string.update_view_details), onClick = onOpenDialog)
+            !state.checking -> PrimaryActionButton(text = stringResource(R.string.update_check), onClick = onCheck)
         }
         if (state.needsInstallPermission) {
             Spacer(Modifier.height(8.dp))
@@ -526,15 +547,4 @@ private fun UpdateCard(
             )
         }
     }
-}
-
-@Composable
-private fun updateErrorText(error: UpdateError): String = when (error) {
-    UpdateError.DEV_BUILD -> stringResource(R.string.update_error_dev)
-    UpdateError.NETWORK -> stringResource(R.string.update_error_network)
-    UpdateError.NO_RELEASE -> stringResource(R.string.update_error_no_release)
-    UpdateError.CHECKSUM -> stringResource(R.string.update_error_checksum)
-    UpdateError.SIGNATURE -> stringResource(R.string.update_error_signature)
-    UpdateError.INSTALL -> stringResource(R.string.update_error_install)
-    UpdateError.UNKNOWN -> stringResource(R.string.update_error_unknown)
 }

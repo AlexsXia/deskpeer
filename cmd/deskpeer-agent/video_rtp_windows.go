@@ -11,19 +11,27 @@ import (
 )
 
 func videoCaptureArgs(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale int) []string {
-	return videoCaptureArgsWithCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, 0)
+	return videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, 0, false)
 }
 
 func videoCaptureArgsWithCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int) []string {
+	return videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false)
+}
+
+func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, hideCursor bool) []string {
 	captureWidth := monitor.Bounds.Dx()
 	captureHeight := monitor.Bounds.Dy()
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	drawMouse := "1"
+	if hideCursor {
+		drawMouse = "0"
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
 		"-f", "gdigrab",
 		"-framerate", strconv.Itoa(fps),
-		"-draw_mouse", "1",
+		"-draw_mouse", drawMouse,
 		"-offset_x", strconv.Itoa(monitor.Bounds.Min.X),
 		"-offset_y", strconv.Itoa(monitor.Bounds.Min.Y),
 		"-video_size", fmt.Sprintf("%dx%d", captureWidth, captureHeight),

@@ -327,3 +327,46 @@ func TestLinkOrRenameUniqueAndCloseCleanup(t *testing.T) {
 		t.Fatalf("leftover temp files after Close: %v", matches)
 	}
 }
+
+func TestChunkFrameFitsUnderDefaultSCTPLimitAndEmptyFileEmitsStart(t *testing.T) {
+	if MaxChunkFrameSize >= 65536 {
+		t.Fatalf("MaxChunkFrameSize = %d, want < 65536", MaxChunkFrameSize)
+	}
+	source := filepath.Join(t.TempDir(), "empty.txt")
+	if err := os.WriteFile(source, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := NewReceiver(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+
+	var frames [][]byte
+	var events []string
+	manifest, err := SendFile(make(chan struct{}), source, func(data []byte) error {
+		frames = append(frames, append([]byte(nil), data...))
+		return nil
+	}, func() uint64 { return 0 }, func(event Event) {
+		events = append(events, event.Type)
+	})
+	if err != nil {
+		t.Fatalf("SendFile(empty): %v", err)
+	}
+	if manifest.Size != 0 || len(events) == 0 || events[0] != "start" {
+		t.Fatalf("unexpected empty send manifest=%+v events=%v", manifest, events)
+	}
+	var completed Event
+	for _, frame := range frames {
+		ev, err := receiver.Handle(frame)
+		if err != nil {
+			t.Fatalf("receiver.Handle: %v", err)
+		}
+		if ev.Type == "complete" {
+			completed = ev
+		}
+	}
+	if completed.Type != "complete" || completed.Total != 0 {
+		t.Fatalf("empty complete = %+v", completed)
+	}
+}

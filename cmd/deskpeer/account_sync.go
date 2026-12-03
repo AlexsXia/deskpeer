@@ -117,6 +117,7 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	a.languageIdx = languageStringToIdx(lang)
 	setLanguageByIndex(a.languageIdx)
 	a.serverURLInput = editableServerURL(prefs.ServerURL)
+	a.syncHostAutoLockPolicy(prefs.AccountPrefs.AutoLockOnDisconnect)
 	if strings.TrimSpace(envURL) == "" {
 		a.setAPIClient(client.New(effectiveServerURL(prefs.ServerURL)))
 	}
@@ -194,6 +195,7 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 			log.Printf("save local prefs: %v", err)
 		}
 	}
+	a.syncHostAutoLockPolicy(prefs.AutoLockOnDisconnect)
 }
 
 func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUIPrefs) client.AccountPreferences {

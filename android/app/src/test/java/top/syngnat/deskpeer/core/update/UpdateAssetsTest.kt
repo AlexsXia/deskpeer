@@ -43,4 +43,35 @@ class UpdateAssetsTest {
     fun noCompatibleApkReturnsNull() {
         assertNull(selectAndroidApkName(listOf("SHA256SUMS"), "arm64-v8a"))
     }
+
+    @Test
+    fun compareUpdateVersionsOrdersSemverProperly() {
+        assertEquals(0, compareUpdateVersions("0.0.43", "v0.0.43"))
+        assertEquals(-1, compareUpdateVersions("0.0.9", "0.0.43"))
+        assertEquals(1, compareUpdateVersions("0.1.0", "0.0.99"))
+        assertEquals(0, compareUpdateVersions("1.2.0-dev", "1.2.0"))
+    }
+
+    @Test
+    fun formatReleaseNotesCleansMarkdownAndBlankLines() {
+        val raw = """
+            ## What's Changed
+            - **Android**: Added [update dialog](https://example.com)
+            * `iOS`: Fixed crash
+
+
+            ### Notes
+            Plain line
+        """.trimIndent()
+        val expected = """
+            What's Changed
+            • Android: Added update dialog
+            • iOS: Fixed crash
+
+            Notes
+            Plain line
+        """.trimIndent()
+        assertEquals(expected, formatReleaseNotes(raw))
+        assertEquals("", formatReleaseNotes("   \r\n  "))
+    }
 }

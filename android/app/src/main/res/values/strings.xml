@@ -322,6 +322,24 @@
     <string name="update_error_unknown">The update failed.</string>
     <string name="update_progress_format">%1$d%%</string>
     <string name="update_progress_accessibility">Update download progress</string>
+    <string name="update_dialog_title">New version v%1$s</string>
+    <string name="update_version_transition">v%1$s → v%2$s</string>
+    <string name="update_version_transition_size">v%1$s → v%2$s · %3$s</string>
+    <string name="update_release_notes_title">What\'s new</string>
+    <string name="update_release_notes_empty">No release notes provided for this version.</string>
+    <string name="update_skip">Skip</string>
+    <string name="update_hide">Hide</string>
+    <string name="update_cancel_download">Cancel download</string>
+    <string name="update_background_download">Download in background</string>
+    <string name="update_download_and_install">Download &amp; install</string>
+    <string name="update_view_details">View update</string>
+    <string name="update_channel_name">App updates</string>
+    <string name="update_channel_description">Shows progress while DeskPeer downloads an update.</string>
+    <string name="update_ready_channel_name">Update ready</string>
+    <string name="update_notification_downloading">Downloading DeskPeer v%1$s (%2$d%%)</string>
+    <string name="update_notification_ready_title">DeskPeer v%1$s is ready</string>
+    <string name="update_notification_ready_body">Tap to install the update.</string>
+    <string name="update_notification_cancel">Cancel</string>
 
     <string name="notice_preferences_synced">Theme &amp; layout synced with account</string>
     <string name="notice_qr_approved">Desktop login approved</string>

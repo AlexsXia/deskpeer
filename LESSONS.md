@@ -90,3 +90,11 @@
 - **证据**：2026-12-03 用户 Windows 真机复现与任务管理器截图显示：设置“直接退出”关闭窗口后任务管理器仍残留 2 个 `DeskPeer` 进程和 1 个活跃的 `deskpeer-agent` 进程（64.9% CPU / 0.1 Mbps），且控制端输入已退出被控端的远控码仍可发起连接等待被控同意。
 - **Seen**：1×（2026-12-03）
 - **正确做法**：在 `cmd/deskpeer/close_behavior.go` 的 `handleWindowClose` 中 `!closeToTray` 直接调用 `beginQuit()`（置 `quitting`、销毁托盘与 `hostSessionWin` 并调用 `mygo.App.Quit()`）；在 `cmd/deskpeer/host_session.go` 的非活跃与清理路径销毁 `hostSessionWin`；在 `cmd/deskpeer/main.go` 接入 `RequestSingleInstanceLock()` 与幂等 `shutdown()`（调用 `stopManagedAgentAndWait()`）；在 `managed_agent_windows.go` / `managed_agent_other.go` 分别用 Job Object / 进程组确保子进程树同步回收，并以 `cmd/deskpeer/close_behavior_test.go` 覆盖回归。
+
+### L-010 Windows `LocalSystem` 服务子进程不能依赖 `os.UserHomeDir()` 作为下载目录，会话瞬态反馈不得仅写入会被帧率轮询覆盖的 `cs.status`
+
+- **规则**：由 `DeskPeerService`（`LocalSystem`）在用户会话中拉起 `deskpeer-agent` 时，服务配置与 Agent 必须显式透传并兜底解析活动控制台用户的 Profile 路径，禁止让 `downloadDir()` 静默落入 `systemprofile\Downloads\DeskPeer`；同时，控制端用户主动操作（如文件发送、接收、报错）的进度与结果必须渲染在独立、持久可见的会话浮层/卡片中，不得只依赖每秒会被视频帧率刷新覆盖的 `cs.status`。
+- **原因**：`deskpeer-service.exe` 复制自身 `LocalSystem` Token 并用 `CreateEnvironmentBlock` 创建 Agent 环境，若未配置 `DESKPEER_DOWNLOAD_DIR`，`os.UserHomeDir()` 会解析到受系统保护的 `C:\Windows\System32\config\systemprofile`；而控制端 `chooseAndSendFile()` 全程只更新顶部状态栏小字 `cs.status`，`videoDisplayLoop` 每 1 秒都会把 `cs.status` 无条件覆盖为视频流帧率，导致文件传输无论是瞬间完成还是失败报错都像“毫无反应”。
+- **证据**：2026-12-03 用户反馈 Mac 控制 Windows 时选择文件传输毫无提示且被控端未收到文件；排查确认 `cmd/deskpeer/win_service_windows.go` 的 `syncWindowsServiceConfig` 未注入 `DownloadDir` / `DESKPEER_DOWNLOAD_DIR`，`cmd/deskpeer-agent/main.go` 的 `downloadDir()` 直接使用 `os.UserHomeDir()`，`cmd/deskpeer/session_controller.go` 的 `chooseAndSendFile()` 未调用 Toast/独立进度卡且被 `cmd/deskpeer/session_video_rtp.go:827` 每秒覆盖。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：在 `syncWindowsServiceConfig` 注入当前登录用户的 `DESKPEER_DOWNLOAD_DIR` 并在 `cmd/deskpeer-agent/main.go` 的 `resolveDownloadDir` 中对 `LocalSystem` / `systemprofile` 通过 `winlock.ActiveConsoleUserHomeDir()` 回退到活动控制台用户目录（及 `PUBLIC\Downloads\DeskPeer`）；收紧分片 `ChunkSize = 60 << 10`（含 41B 帧头严格 `< 64 KiB`）；控制端使用独立不抢焦点的 `renderFileTransferCard` 展示传输进度、远端保存回执与需关闭才消失的错误提示，被控端在完成后写入 `LastReceivedFile` 并发送 Toast/系统通知。

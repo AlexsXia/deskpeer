@@ -103,3 +103,10 @@ func dirAccessibleOrCreatable(dir string) bool {
 	}
 	return true
 }
+
+// IsSystemProfileDir reports whether dir points to the Windows LocalSystem profile directory.
+func IsSystemProfileDir(dir string) bool {
+	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(dir)), "\\", "/")
+	return strings.Contains(normalized, "/system32/config/systemprofile") ||
+		strings.Contains(normalized, "/syswow64/config/systemprofile")
+}

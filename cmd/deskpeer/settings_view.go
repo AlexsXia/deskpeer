@@ -17,6 +17,7 @@ import (
 const (
 	settingsCatAppearance = iota // Appearance & Language
 	settingsCatMedia             // Video & Channels
+	settingsCatShortcuts         // Shortcuts & Keyboard
 	settingsCatNetwork           // Network & Window
 	settingsCatSecurity          // Security & Host
 )
@@ -31,6 +32,7 @@ type settingsCategoryMeta struct {
 var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatAppearance, "Appearance & Language", "Configure account theme preset, color mode, and display language.", settingsSVG},
 	{settingsCatMedia, "Video & Channels", "Tune default video codec, link bitrate ceiling, and pre-connect permissions.", monitorSVG},
+	{settingsCatShortcuts, "Shortcuts & Keyboard", "Customize remote session hotkeys, cross-OS key mapping, and local interception.", keyboardSVG},
 	{settingsCatNetwork, "Network & Window", "Configure signaling server, ONIE TURN relay policy, and tray close behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
 }
@@ -118,9 +120,22 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 						tText(c, "Preferences").FontSize(10).FontWeight(700).TextColor(p.TextMuted).Padding(2, 6)
 						settingsNavItem(c, p, settingsSVG, "Appearance & Language", strings.ToUpper(preset.ID), badgeAccent, activeCat == settingsCatAppearance, func() {
 							a.settingsCategory = settingsCatAppearance
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
 						})
 						settingsNavItem(c, p, monitorSVG, "Video & Channels", strings.ToUpper(codecNameForIdx(a.settingsCodecIdx)), badgeNeutral, activeCat == settingsCatMedia, func() {
 							a.settingsCategory = settingsCatMedia
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
+						})
+						scMeta := tr("Off")
+						scTone := badgeNeutral
+						if a.shortcutPrefs().IsEnabled() {
+							scMeta = tr("On")
+							scTone = badgeSuccess
+						}
+						settingsNavItem(c, p, keyboardSVG, "Shortcuts & Keyboard", scMeta, scTone, activeCat == settingsCatShortcuts, func() {
+							a.settingsCategory = settingsCatShortcuts
 						})
 					})
 
@@ -128,9 +143,13 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 						tText(c, "Connection & System").FontSize(10).FontWeight(700).TextColor(p.TextMuted).Padding(4, 6, 2, 6)
 						settingsNavItem(c, p, serverSVG, "Network & Window", netMeta, netTone, activeCat == settingsCatNetwork, func() {
 							a.settingsCategory = settingsCatNetwork
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
 						})
 						settingsNavItem(c, p, shieldSVG, "Security & Host", secMeta, secTone, activeCat == settingsCatSecurity, func() {
 							a.settingsCategory = settingsCatSecurity
+							a.recordingShortcutID = ""
+							a.shortcutEditErr = ""
 						})
 					})
 				})
@@ -258,6 +277,10 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 			})
 			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
 				secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
+					if cat == settingsCatShortcuts {
+						a.resetShortcutsToDefault()
+						return
+					}
 					def := client.DefaultAccountPreferences()
 					a.bitrateSliderDirty = false
 					a.settingsBitrateMbps = midLinkMbps
@@ -280,6 +303,8 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 				switch cat {
 				case settingsCatMedia:
 					a.settingsMediaPanel(c, p, linkInfo, maxLinkMbps, midLinkMbps)
+				case settingsCatShortcuts:
+					a.settingsShortcutsPanel(c, p)
 				case settingsCatNetwork:
 					a.settingsNetworkPanel(c, p)
 				case settingsCatSecurity:

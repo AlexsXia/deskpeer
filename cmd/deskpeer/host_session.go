@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"reflect"
 	"time"
 
@@ -57,12 +58,17 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 	if !active {
 		a.hostSessionDisconnecting = false
 		a.hostSessionOverlayHiddenID = ""
+		a.lastNotifiedHostFileID = ""
 		a.hostShieldExpanded = false
 		a.destroyHostSessionOverlay()
 		a.closeHostSessionNotification()
 	} else {
 		if !wasActive {
 			a.showHostSessionNotification()
+		}
+		if state.LastReceivedFile != nil && state.LastReceivedFile.ID != "" && state.LastReceivedFile.ID != a.lastNotifiedHostFileID {
+			a.lastNotifiedHostFileID = state.LastReceivedFile.ID
+			a.notifyHostFileReceived(*state.LastReceivedFile)
 		}
 		if state.PrivacyCurtain {
 			a.hideHostSessionOverlay()
@@ -131,6 +137,21 @@ func (a *app) setPersistentHostAutoUnlock(enable bool) {
 		a.showToast(tr("Trusted auto-unlock enabled"), badgeSuccess)
 	} else {
 		a.showToast(tr("Trusted auto-unlock disabled"), badgeNeutral)
+	}
+}
+
+func (a *app) syncHostAutoLockPolicy(enable bool) {
+	path := hostsession.PolicyPath()
+	policy, err := hostsession.LoadPolicy(path)
+	if err != nil {
+		policy = hostsession.Policy{Version: hostsession.Version}
+	}
+	if policy.AutoLockOnDisconnect == enable {
+		return
+	}
+	policy.AutoLockOnDisconnect = enable
+	if err := hostsession.SavePolicy(path, policy); err != nil {
+		log.Printf("save host auto-lock policy: %v", err)
 	}
 }
 
@@ -481,6 +502,32 @@ func (a *app) showHostSessionNotification() {
 	}()
 }
 
+func (a *app) notifyHostFileReceived(rf hostsession.ReceivedFile) {
+	dir := filepath.Dir(rf.Path)
+	body := fmt.Sprintf(tr("Saved %s to %s"), rf.Name, dir)
+	a.showToast(body, badgeSuccess)
+	if !mygo.NotificationsSupported() {
+		return
+	}
+	note := mygo.NewNotification(mygo.NotificationOptions{
+		ID:    "deskpeer-file-" + rf.ID,
+		Title: tr("File received"),
+		Body:  body,
+		Group: "deskpeer-file-transfer",
+	})
+	note.OnClick(func() {
+		a.showMainWindow()
+		if a.win != nil {
+			a.win.Focus()
+		}
+	})
+	go func() {
+		if err := note.Show(); err != nil && !errors.Is(err, mygo.ErrNotificationsDenied) {
+			log.Printf("show host file notification: %v", err)
+		}
+	}()
+}
+
 func (a *app) closeHostSessionNotification() {
 	if a.hostSessionNote == nil {
 		return
@@ -563,6 +610,7 @@ func (a *app) clearHostSessionUI() {
 	a.hostSession = hostsession.State{}
 	a.hostSessionDisconnecting = false
 	a.hostSessionOverlayHiddenID = ""
+	a.lastNotifiedHostFileID = ""
 	a.hostShieldExpanded = false
 	a.destroyHostSessionOverlay()
 	a.closeHostSessionNotification()

@@ -77,3 +77,17 @@ func TestAV1CaptureArgsUseCFRAndExplicitRate(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureArgsHideRemoteCursorDisablesDrawMouse(t *testing.T) {
+	monitor := capture.Monitor{Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60}
+
+	shown := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, false), " ")
+	if !strings.Contains(shown, "-draw_mouse 1") {
+		t.Fatalf("hideCursor=false args missing -draw_mouse 1: %s", shown)
+	}
+
+	hidden := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, true), " ")
+	if !strings.Contains(hidden, "-draw_mouse 0") {
+		t.Fatalf("hideCursor=true args missing -draw_mouse 0: %s", hidden)
+	}
+}

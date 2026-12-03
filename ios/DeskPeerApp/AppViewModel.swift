@@ -2,10 +2,26 @@ import DeskPeerCore
 import Foundation
 import SwiftUI
 import UIKit
+import UserNotifications
 
 private enum LastSessionTarget {
     case device(target: Device, pin: String?, permissions: Permissions?)
     case guest(code: String, pin: String?, permissions: Permissions)
+}
+
+struct UpdateUiState: Equatable {
+    var checking: Bool = false
+    var checked: Bool = false
+    var available: AppReleaseInfo? = nil
+    var downloading: Bool = false
+    var downloadProgress: Double = 0
+    var downloadedFileURL: URL? = nil
+    var errorMessage: String? = nil
+}
+
+struct DownloadedIpaShareItem: Identifiable {
+    let id = UUID()
+    let fileURL: URL
 }
 
 @MainActor
@@ -27,10 +43,14 @@ final class AppViewModel: ObservableObject {
     @Published var hapticFeedback: Bool
     @Published var activeSessionEngine: WebRTCSessionEngine?
     @Published var activeSessionState: SessionUiState?
+    @Published var updateState = UpdateUiState()
+    @Published var showUpdatePrompt = false
+    @Published var downloadedIpaShareItem: DownloadedIpaShareItem?
 
     let store: SecureStoreProtocol
     let api: ApiClient
     let identity: GeneratedIdentity
+    private let updateChecker = AppUpdateChecker()
 
     private var refreshTask: Task<Void, Never>?
     private var accountSyncTask: Task<Void, Never>?
@@ -41,6 +61,7 @@ final class AppViewModel: ObservableObject {
     private var p2pAutoRetryCount = 0
     private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
+    private var pendingInstallFileURL: URL?
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
         self.store = store
@@ -54,6 +75,11 @@ final class AppViewModel: ObservableObject {
         self.defaultTurn = store.defaultTurn()
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
+        BackgroundIpaDownloader.shared.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleBackgroundDownloadEvent(event)
+            }
+        }
     }
 
     var palette: DeskPeerPalette {
@@ -63,6 +89,131 @@ final class AppViewModel: ObservableObject {
 
     var lastEmail: String {
         store.lastEmail()
+    }
+
+    var currentAppVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.43"
+    }
+
+    func checkForUpdates() async {
+        guard !updateState.checking && !updateState.downloading else { return }
+        updateState.checking = true
+        updateState.checked = false
+        updateState.available = nil
+        updateState.downloadedFileURL = nil
+        updateState.downloadProgress = 0
+        updateState.errorMessage = nil
+        showUpdatePrompt = false
+
+        do {
+            let release = try await updateChecker.checkForUpdate(currentVersion: currentAppVersion)
+            updateState.checking = false
+            updateState.checked = true
+            updateState.available = release
+            if release != nil {
+                showUpdatePrompt = true
+            } else {
+                showToast("当前已是最新版本")
+            }
+        } catch {
+            updateState.checking = false
+            updateState.checked = true
+            updateState.errorMessage = error.localizedDescription
+        }
+    }
+
+    func openUpdatePrompt() {
+        if updateState.available != nil {
+            showUpdatePrompt = true
+        }
+    }
+
+    func skipUpdate() {
+        showUpdatePrompt = false
+    }
+
+    func downloadAndInstallUpdate() async {
+        guard let release = updateState.available, !updateState.downloading else { return }
+        if let existing = updateState.downloadedFileURL,
+           FileManager.default.fileExists(atPath: existing.path) {
+            presentInstallShareSheet(for: existing)
+            return
+        }
+
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        pendingInstallFileURL = nil
+        updateState.downloading = true
+        updateState.downloadProgress = 0
+        updateState.errorMessage = nil
+        BackgroundIpaDownloader.shared.startDownload(release: release)
+    }
+
+    func cancelUpdateDownload() {
+        pendingInstallFileURL = nil
+        BackgroundIpaDownloader.shared.cancelDownload()
+    }
+
+    func presentPendingInstallIfNeeded() {
+        guard let url = pendingInstallFileURL,
+              FileManager.default.fileExists(atPath: url.path) else {
+            return
+        }
+        pendingInstallFileURL = nil
+        presentInstallShareSheet(for: url)
+    }
+
+    private func handleBackgroundDownloadEvent(_ event: BackgroundIpaDownloader.Event) {
+        switch event {
+        case .progress(let progress):
+            updateState.downloading = true
+            updateState.downloadProgress = progress
+        case .completed(let fileURL, let version):
+            updateState.downloading = false
+            updateState.downloadProgress = 1.0
+            updateState.downloadedFileURL = fileURL
+            updateState.errorMessage = nil
+            if UIApplication.shared.applicationState == .active {
+                presentInstallShareSheet(for: fileURL)
+            } else {
+                pendingInstallFileURL = fileURL
+                scheduleUpdateReadyNotification(version: version)
+            }
+        case .cancelled:
+            updateState.downloading = false
+            updateState.downloadProgress = 0
+            updateState.downloadedFileURL = nil
+            updateState.errorMessage = nil
+        case .failed(let message):
+            updateState.downloading = false
+            updateState.downloadProgress = 0
+            updateState.errorMessage = message
+        }
+    }
+
+    private func presentInstallShareSheet(for fileURL: URL) {
+        if showUpdatePrompt {
+            showUpdatePrompt = false
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                self?.downloadedIpaShareItem = DownloadedIpaShareItem(fileURL: fileURL)
+            }
+        } else {
+            downloadedIpaShareItem = DownloadedIpaShareItem(fileURL: fileURL)
+        }
+    }
+
+    private func scheduleUpdateReadyNotification(version: String) {
+        let content = UNMutableNotificationContent()
+        let label = version.isEmpty ? "" : " v\(version)"
+        content.title = "DeskPeer\(label) 下载完成"
+        content.body = "点击返回应用并打开安装包。"
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "deskpeer.ios.update.ready",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
     }
 
     func bootstrap() async {

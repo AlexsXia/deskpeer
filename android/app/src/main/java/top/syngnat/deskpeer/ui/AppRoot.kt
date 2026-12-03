@@ -74,10 +74,11 @@ fun AppRoot(viewModel: AppViewModel) {
 @Composable
 private fun SessionNotificationEffect(viewModel: AppViewModel) {
     val hasSession by viewModel.hasSession.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(hasSession) {
-        if (hasSession && Build.VERSION.SDK_INT >= 33 &&
+    LaunchedEffect(hasSession, updateState.downloading) {
+        if ((hasSession || updateState.downloading) && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -196,6 +197,10 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 updateState = updateState,
                 onCheckUpdate = viewModel::checkForUpdates,
                 onDownloadUpdate = viewModel::downloadUpdate,
+                onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                onOpenUpdateDialog = viewModel::openUpdateDialog,
+                onDismissUpdateDialog = viewModel::dismissUpdateDialog,
                 onInstallUpdate = viewModel::installUpdate,
                 onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
             )
