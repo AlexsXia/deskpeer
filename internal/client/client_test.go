@@ -377,3 +377,20 @@ func TestPingHealthInfoWarmUpAndEdgePOP(t *testing.T) {
 		t.Fatalf("RTT = %v, expected cold 60ms sample to be discarded", info.RTT)
 	}
 }
+
+func TestNewClientTransportResilienceConfig(t *testing.T) {
+	c := New("https://example.com")
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", c.http.Transport)
+	}
+	if tr.IdleConnTimeout != 45*time.Second {
+		t.Fatalf("IdleConnTimeout = %v, want 45s", tr.IdleConnTimeout)
+	}
+	if tr.ResponseHeaderTimeout != 8*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 8s", tr.ResponseHeaderTimeout)
+	}
+	if tr.HTTP2 == nil || tr.HTTP2.SendPingTimeout <= 0 || tr.HTTP2.PingTimeout <= 0 {
+		t.Fatalf("HTTP2 keepalive config not enabled: %+v", tr.HTTP2)
+	}
+}

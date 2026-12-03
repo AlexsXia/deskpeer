@@ -120,7 +120,7 @@ final class AppViewModel: ObservableObject {
         } catch {
             updateState.checking = false
             updateState.checked = true
-            updateState.errorMessage = error.localizedDescription
+            updateState.errorMessage = friendlyError(error)
         }
     }
 
@@ -278,7 +278,7 @@ final class AppViewModel: ObservableObject {
             await pingServer(manual: true)
             showToast(changed ? "信令地址已切换，请重新登录" : "信令地址已更新")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -306,7 +306,7 @@ final class AppViewModel: ObservableObject {
                 errorMessage = "密码至少需要 6 个字符，且不能包含空格。"
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -344,7 +344,7 @@ final class AppViewModel: ObservableObject {
                 applyAccountPreferences(prefs)
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -355,7 +355,7 @@ final class AppViewModel: ObservableObject {
                 devices[idx] = updated
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -407,7 +407,7 @@ final class AppViewModel: ObservableObject {
             _ = try await api.approveQrAuth(qrIdOrUri: codeOrUri)
             showToast("已授权桌面端登录")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -446,11 +446,11 @@ final class AppViewModel: ObservableObject {
             )
             attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
             if isAutoRetry, var current = activeSessionState {
                 current.phase = .error
-                current.error = error.localizedDescription
-                current.statusDetail = error.localizedDescription
+                current.error = friendlyError(error)
+                current.statusDetail = friendlyError(error)
                 current.canRetryWithTurn = !(forceTurn ?? defaultTurn)
                 current.canAutoRetryP2P = false
                 activeSessionState = current
@@ -497,7 +497,7 @@ final class AppViewModel: ObservableObject {
             )
             attachSession(engine, isGuest: true, resetAutoRetry: true)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -616,7 +616,7 @@ final class AppViewModel: ObservableObject {
             applyAccountPreferences(res.preferences)
             showToast("主题与布局偏好已与账号实时同步")
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = friendlyError(error)
         }
     }
 
@@ -769,5 +769,60 @@ final class AppViewModel: ObservableObject {
         default:
             break
         }
+    }
+
+    private func friendlyError(_ error: Error) -> String {
+        if let apiError = error as? ApiException {
+            switch apiError.code {
+            case "invalid_credentials":
+                return "邮箱或密码错误。"
+            case "disposable_email":
+                return "请使用常用邮箱，不支持临时一次性邮箱。"
+            case "email_taken":
+                return "该邮箱已被注册。"
+            case "weak_password":
+                return apiError.message.localizedCaseInsensitiveContains("space")
+                    ? "密码不能包含空格。"
+                    : "密码至少需要 6 个字符，且不能包含空格。"
+            case "invalid_guest_code":
+                return "远控码无效或已过期。"
+            case "device_not_available":
+                return "目标设备当前不可共享，请检查其在线与准备状态。"
+            case "unauthorized", "invalid_refresh_token":
+                return "登录状态已过期，请重新登录。"
+            case "registration_disabled":
+                return "当前已关闭账号注册。"
+            case "rate_limited":
+                return "操作过于频繁，请稍后再试。"
+            case "qr_expired", "qr_not_found":
+                return "登录二维码已过期或无效，请刷新后重试。"
+            default:
+                break
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut:
+                return "请求超时，请检查网络后重试。"
+            case .cancelled:
+                return "请求已取消。"
+            case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+                 .networkConnectionLost, .dnsLookupFailed, .secureConnectionFailed,
+                 .serverCertificateUntrusted, .serverCertificateHasBadDate,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
+                return "无法连接到信令服务器，请检查网络后重试。"
+            default:
+                return "网络请求失败，请检查网络后重试。"
+            }
+        }
+        var text = error.localizedDescription
+        if let regex = try? NSRegularExpression(pattern: "(?:https?|wss?)://[^\\s\"']+", options: .caseInsensitive) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "信令服务器")
+        }
+        for sensitiveHost in ["43.139.148.5", "signal-direct.syngnat.top", "signal.syngnat.top"] {
+            text = text.replacingOccurrences(of: sensitiveHost, with: "信令服务器", options: .caseInsensitive)
+        }
+        return text
     }
 }

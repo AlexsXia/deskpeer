@@ -83,7 +83,14 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 	codePath := a.guestCodePathOrDefault()
 	rotatePath := guestcode.RotateRequestPathFor(codePath)
 	var auditLog []guestcode.AuditEvent
+	initialized := false
+	onlineCheck := func() bool {
+		return a == nil || a.signalConn() != nil
+	}
 	refresh := func(reason string) {
+		if !onlineCheck() {
+			return
+		}
 		codeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		result, err := create(codeCtx)
 		cancel()
@@ -119,6 +126,8 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		auditLog = state.AuditEvents
 		if err := guestcode.Save(codePath, state); err != nil {
 			a.log.Warn("save guest code", "err", err)
+		} else {
+			initialized = true
 		}
 		a.guestCodeMu.Unlock()
 	}
@@ -126,7 +135,9 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 	if len(triggers) > 0 {
 		trigger = triggers[0]
 	}
-	refresh("初始化 9 位访客共享码")
+	if onlineCheck() {
+		refresh("初始化 9 位访客共享码")
+	}
 	interval := guestCodeAutoInterval(a.currentGuestPolicy())
 	rotateTimer := time.NewTimer(interval)
 	defer rotateTimer.Stop()
@@ -146,7 +157,11 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		case <-ctx.Done():
 			return
 		case <-trigger:
-			refresh("信令重连刷新访客码")
+			reason := "信令重连刷新访客码"
+			if !initialized {
+				reason = "初始化 9 位访客共享码"
+			}
+			refresh(reason)
 			resetTimer()
 		case <-rotateTimer.C:
 			refresh("定时自动轮转新码")

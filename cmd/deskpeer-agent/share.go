@@ -78,10 +78,6 @@ func runShareOnly(baseURL string) error {
 		c.SetShareSignal(true)
 		a.setLocalDeviceID(reg.DeviceID)
 		logger.Info("share target ready", "device_id", reg.DeviceID, "name", deviceName())
-		select {
-		case guestRefresh <- struct{}{}:
-		default:
-		}
 		return reg, nil
 	}
 
@@ -144,6 +140,7 @@ func runShareOnly(baseURL string) error {
 		}
 		if err != nil {
 			logger.Warn("register share signal failed", "err", err)
+			a.setSignalConn(nil)
 			_ = ws.Close()
 			if agentAuthInvalid(err) {
 				if _, regErr := registerShare(tokenAtDial); regErr == nil {
@@ -159,9 +156,14 @@ func runShareOnly(baseURL string) error {
 		}
 		connectedAt := time.Now()
 		logger.Info("share target online", "device_id", devID)
+		select {
+		case guestRefresh <- struct{}{}:
+		default:
+		}
 		connCtx, connCancel := context.WithCancel(wsCtx)
 		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
+		a.setSignalConn(nil)
 		connCancel()
 		_ = ws.Close()
 		var httpErr *client.HTTPError

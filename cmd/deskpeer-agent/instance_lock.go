@@ -34,6 +34,16 @@ type instanceLockMeta struct {
 	Exe       string `json:"exe,omitempty"`
 	MTimeNS   int64  `json:"mtime_ns,omitempty"`
 	Size      int64  `json:"size,omitempty"`
+	ShareOnly bool   `json:"share_only,omitempty"`
+	ServerURL string `json:"server_url,omitempty"`
+}
+
+func normalizedAgentServerURL() string {
+	raw := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
+	if raw == "" {
+		raw = defaultServerURL
+	}
+	return strings.TrimRight(raw, "/")
 }
 
 func instanceLockPath(identityFilePath string) string {
@@ -49,7 +59,11 @@ func instanceLockMetaPath(lockPath string) string {
 }
 
 func currentExecutableMeta() instanceLockMeta {
-	meta := instanceLockMeta{PID: os.Getpid()}
+	meta := instanceLockMeta{
+		PID:       os.Getpid(),
+		ShareOnly: envFlag("DESKPEER_SHARE_ONLY"),
+		ServerURL: normalizedAgentServerURL(),
+	}
 	if rawParent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_PID")); rawParent != "" {
 		if ppid, err := strconv.Atoi(rawParent); err == nil && ppid > 0 && ppid != meta.PID {
 			meta.ParentPID = ppid
@@ -96,6 +110,12 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 	case replaceLockModeForce:
 		return true
 	case replaceLockModeStale:
+		if holder.ShareOnly != self.ShareOnly {
+			return true
+		}
+		if holder.ServerURL != "" && self.ServerURL != "" && holder.ServerURL != self.ServerURL {
+			return true
+		}
 		if holder.ParentPID > 0 && holder.ParentPID != self.ParentPID && !parentProcessAliveFn(holder.ParentPID) {
 			return true
 		}

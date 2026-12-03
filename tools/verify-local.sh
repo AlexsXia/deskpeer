@@ -216,7 +216,9 @@ run_remote_linux_docker() {
     --exclude 'bin/' \
     --exclude 'dist/' \
     --exclude 'build/' \
-    --exclude 'resources/' \
+    --exclude 'resources/darwin-*/' \
+    --exclude 'resources/windows-*/' \
+    --exclude 'resources/linux-*/' \
     --exclude 'work/' \
     "$REPO_ROOT/" "${remote_host}:/var/tmp/deskpeer-ci/"
 

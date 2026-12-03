@@ -409,22 +409,31 @@ func run() error {
 			logger.Warn("save agent session", "err", err)
 		}
 	}
+	var refreshMu sync.Mutex
+	refreshAuth := func(ctx context.Context, force bool) error {
+		return refreshAgentSession(ctx, c, &refreshMu, sessionstore.DefaultPath(), force, email, password, persistSession, agentRefreshRetryDelay)
+	}
+	ensureAuth := func(ctx context.Context) error {
+		return refreshAuth(ctx, false)
+	}
 	loginCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	var user client.User
 	if savedSession.RefreshToken != "" {
 		c.SetSession(savedSession.AccessToken, savedSession.RefreshToken, savedSession.AccessExpiresAt)
-		if c.AccessValid(time.Now(), 30*time.Second) {
+		if err = ensureAuth(loginCtx); err == nil {
 			user, err = c.Me(loginCtx)
-		}
-		if user.ID == "" {
-			c.SetSession("", savedSession.RefreshToken, time.Time{})
-			if err := c.Refresh(loginCtx); err != nil {
-				cancel()
-				logger.Error("restore session failed", "err", err)
-				return fmt.Errorf("restore agent session: %w", err)
+			if err != nil && agentAuthInvalid(err) {
+				if refErr := refreshAuth(loginCtx, true); refErr == nil {
+					user, err = c.Me(loginCtx)
+				} else {
+					err = refErr
+				}
 			}
-			persistSession()
-			user, err = c.Me(loginCtx)
+		}
+		if err != nil {
+			cancel()
+			logger.Error("restore session failed", "err", err)
+			return fmt.Errorf("restore agent session: %w", err)
 		}
 	} else {
 		user, err = c.Login(loginCtx, email, password)
@@ -438,13 +447,6 @@ func run() error {
 		return fmt.Errorf("authenticate: %w", err)
 	}
 	logger.Info("signed in", "user", user.Email)
-	var refreshMu sync.Mutex
-	refreshAuth := func(ctx context.Context, force bool) error {
-		return refreshAgentSession(ctx, c, &refreshMu, sessionstore.DefaultPath(), force, email, password, persistSession, agentRefreshRetryDelay)
-	}
-	ensureAuth := func(ctx context.Context) error {
-		return refreshAuth(ctx, false)
-	}
 
 	id, err := identity.LoadOrCreate(identityPath())
 	if err != nil {
@@ -472,12 +474,13 @@ func run() error {
 
 	guestCtx, guestCancel := context.WithCancel(context.Background())
 	defer guestCancel()
+	guestRefresh := make(chan struct{}, 1)
 	go a.runGuestCodeLoop(guestCtx, deviceID, func(ctx context.Context) (client.GuestCode, error) {
 		if err := ensureAuth(ctx); err != nil {
 			return client.GuestCode{}, err
 		}
 		return a.client.CreateGuestCode(ctx, deviceID)
-	})
+	}, guestRefresh)
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
@@ -498,6 +501,16 @@ func run() error {
 		ws, err := c.DialSignal(wsCtx)
 		if err != nil {
 			logger.Warn("connect signal failed", "err", err)
+			if agentAuthInvalid(err) {
+				forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				refErr := refreshAuth(forceCtx, true)
+				forceCancel()
+				if refErr == nil {
+					backoff = time.Second
+					continue
+				}
+				logger.Warn("force token refresh after signal 401 failed", "err", refErr)
+			}
 			time.Sleep(backoff)
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -513,7 +526,18 @@ func run() error {
 		}
 		if err != nil {
 			logger.Warn("register signal connection failed", "err", err)
+			a.setSignalConn(nil)
 			_ = ws.Close()
+			if agentAuthInvalid(err) {
+				forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				refErr := refreshAuth(forceCtx, true)
+				forceCancel()
+				if refErr == nil {
+					backoff = time.Second
+					continue
+				}
+				logger.Warn("force token refresh after signal hello 401 failed", "err", refErr)
+			}
 			time.Sleep(backoff)
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -522,11 +546,23 @@ func run() error {
 		}
 		connectedAt := time.Now()
 		logger.Info("agent online", "device_id", deviceID)
+		select {
+		case guestRefresh <- struct{}{}:
+		default:
+		}
 		connCtx, connCancel := context.WithCancel(wsCtx)
 		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
+		a.setSignalConn(nil)
 		connCancel()
 		_ = ws.Close()
+		if agentAuthInvalid(err) {
+			forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			if refErr := refreshAuth(forceCtx, true); refErr != nil {
+				logger.Warn("force token refresh after signal listen 401 failed", "err", refErr)
+			}
+			forceCancel()
+		}
 		var conflict bool
 		backoff, conflict = nextSignalBackoff(backoff, time.Since(connectedAt), err)
 		if conflict {

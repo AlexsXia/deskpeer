@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,6 +276,18 @@ func TestLocalFixedDeviceCodeAndReadableErrors(t *testing.T) {
 	}
 	if got := readableError(errors.New("too many unattended attempts; try again later")); got != tr("Too many unattended PIN attempts. Please wait and try again.") {
 		t.Fatalf("readableError(rate limited) = %q", got)
+	}
+	if got := readableError(&url.Error{Op: "Get", URL: "https://43.139.148.5/api/v1/devices", Err: context.DeadlineExceeded}); got != tr("Request timed out. Check your network and try again.") || strings.Contains(got, "43.139.148.5") {
+		t.Fatalf("readableError(url deadline) = %q", got)
+	}
+	if got := readableError(&url.Error{Op: "Get", URL: "https://43.139.148.5/api/v1/devices", Err: errors.New("connection refused")}); got != tr("Could not reach the signaling server. Check your network and try again.") || strings.Contains(got, "43.139.148.5") {
+		t.Fatalf("readableError(url connect) = %q", got)
+	}
+	if got := readableError(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("i/o timeout")}); got != tr("Could not reach the signaling server. Check your network and try again.") {
+		t.Fatalf("readableError(net op) = %q", got)
+	}
+	if got := readableError(errors.New(`wrapped Get "https://43.139.148.5/api/v1/devices": dial tcp 43.139.148.5:443: failure`)); strings.Contains(got, "43.139.148.5") || strings.Contains(got, "https://") {
+		t.Fatalf("readableError(fallback) leaked server IP/URL: %q", got)
 	}
 }
 

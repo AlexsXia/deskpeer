@@ -22,6 +22,54 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
+func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
+	if !a.isWindowsServiceRunning() {
+		return sessionstore.Session{}, false
+	}
+	sess, err := sessionstore.LoadSession(winlock.ServiceSessionPath())
+	if err != nil || sess.RefreshToken == "" {
+		return sessionstore.Session{}, false
+	}
+	return sess, true
+}
+
+func windowsServiceConfigNeedsAccountSync(baseURL string) bool {
+	data, err := os.ReadFile(winlock.ServiceConfigPath())
+	if err != nil {
+		return false
+	}
+	var cfg agentcfg.Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return false
+	}
+	if strings.TrimSpace(cfg.Env["DESKPEER_SHARE_ONLY"]) != "" {
+		return true
+	}
+	targetURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if targetURL == "" {
+		return false
+	}
+	return strings.TrimRight(strings.TrimSpace(cfg.URL), "/") != targetURL
+}
+
+func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
+	if !a.isWindowsServiceRunning() || saved.RefreshToken == "" {
+		return
+	}
+	if err := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), saved); err != nil {
+		log.Printf("sync service session: %v", err)
+	}
+	baseURL := ""
+	if c := a.apiClient(); c != nil {
+		baseURL = c.BaseURL()
+	}
+	if a.user.ID != "" && windowsServiceConfigNeedsAccountSync(baseURL) {
+		if err := a.syncWindowsServiceConfig(baseURL, false); err != nil {
+			log.Printf("sync windows service config: %v", err)
+		}
+	}
+}
+
 func (a *app) isWindowsServiceRunning() bool {
 	return winlock.IsServiceRunning()
 }
