@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pion/stun/v4"
@@ -187,6 +186,7 @@ func (c *trackedUDPConn) readBridged(b []byte) (int, *net.UDPAddr, error) {
 	for {
 		c.bridgeMu.Lock()
 		dl := c.userReadDeadline
+		notifyCh := c.deadlineNotify
 		c.bridgeMu.Unlock()
 
 		var timer *time.Timer
@@ -206,6 +206,11 @@ func (c *trackedUDPConn) readBridged(b []byte) (int, *net.UDPAddr, error) {
 				timer.Stop()
 			}
 			return 0, nil, net.ErrClosed
+		case <-notifyCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
 		case <-deadlineCh:
 			return 0, nil, os.ErrDeadlineExceeded
 		case pkt := <-rx:
@@ -282,14 +287,15 @@ func classifyBirthdayInbound(pkt []byte, localPwd string, state *birthdaySocketS
 	msgType := binary.BigEndian.Uint16(pkt[0:2])
 	switch msgType {
 	case stunBindingRequest:
+		if localPwd == "" {
+			return false, false
+		}
 		msg := &stun.Message{Raw: append([]byte(nil), pkt...)}
 		if err := msg.Decode(); err != nil {
 			return false, false
 		}
-		if localPwd != "" {
-			if err := stun.NewShortTermIntegrity(localPwd).Check(msg); err != nil {
-				return false, false
-			}
+		if err := stun.NewShortTermIntegrity(localPwd).Check(msg); err != nil {
+			return false, false
 		}
 		return true, true
 	case stunBindingSuccess:
@@ -385,19 +391,24 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 
 	birthdayCtx, birthdayCancel := context.WithCancel(h.ctx)
 	var winOnce sync.Once
-	var winIdx atomic.Int32
-	winIdx.Store(-1)
-	var closeOnce sync.Once
+	var closeMu sync.Mutex
+	winnerIdx := -1
+	losersClosed := false
 	closeLosers := func() {
-		closeOnce.Do(func() {
-			winner := int(winIdx.Load())
-			for i, st := range states {
-				if i == winner || st == nil || st.sock == nil {
-					continue
-				}
-				_ = st.sock.Close()
+		closeMu.Lock()
+		if losersClosed {
+			closeMu.Unlock()
+			return
+		}
+		losersClosed = true
+		winner := winnerIdx
+		closeMu.Unlock()
+		for i, st := range states {
+			if i == winner || st == nil || st.sock == nil {
+				continue
 			}
-		})
+			_ = st.sock.Close()
+		}
 	}
 
 	var readWG sync.WaitGroup
@@ -435,17 +446,23 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 				}
 				wonHere := false
 				winOnce.Do(func() {
+					closeMu.Lock()
+					if losersClosed || birthdayCtx.Err() != nil {
+						closeMu.Unlock()
+						return
+					}
 					var firstPkt []byte
 					if injectFirst {
 						firstPkt = append([]byte(nil), buf[:n]...)
 					}
 					if primary.adoptBridge(remoteIP, basePort, state.sock, firstPkt, src) {
-						winIdx.Store(int32(i))
+						winnerIdx = i
 						wonHere = true
 						if h.log != nil {
 							h.log.Info("hard-nat birthday socket bridged", "remote_ip", remoteIP.String(), "remote_port", basePort, "socket_index", i, "inbound_request", injectFirst)
 						}
 					}
+					closeMu.Unlock()
 					birthdayCancel()
 				})
 				if wonHere {

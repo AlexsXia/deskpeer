@@ -90,3 +90,6 @@ func (s *SignalConn) Ping(ctx context.Context) error {
 func (s *SignalConn) Close() error {
 	return s.conn.Close(websocket.StatusNormalClosure, "bye")
 }
+func (s *SignalConn) CloseNow() error {
+	return s.conn.CloseNow()
+}

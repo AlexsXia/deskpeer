@@ -8,6 +8,10 @@ import (
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
+func (a *app) isGuestConnectCurrent(seq uint64, guestAPI *client.Client) bool {
+	return !a.quitting.Load() && seq == a.guestConnectSeq && a.guestClient == guestAPI && a.session == nil
+}
+
 func (a *app) connectGuestCode() {
 	if a.busy || a.session != nil {
 		return
@@ -42,6 +46,8 @@ func (a *app) connectGuestCode() {
 		}
 	}
 	guestAPI := a.guestAPI()
+	a.guestConnectSeq++
+	seq := a.guestConnectSeq
 	a.busy = true
 	a.err = ""
 	go func() {
@@ -50,6 +56,9 @@ func (a *app) connectGuestCode() {
 		result, err := guestAPI.JoinGuest(ctx, code)
 		if err != nil {
 			a.update(func() {
+				if !a.isGuestConnectCurrent(seq, guestAPI) {
+					return
+				}
 				a.busy = false
 				a.err = readableError(err)
 			})
@@ -57,6 +66,10 @@ func (a *app) connectGuestCode() {
 		}
 		if pin != "" && !result.AllowUnattended {
 			a.update(func() {
+				if !a.isGuestConnectCurrent(seq, guestAPI) {
+					return
+				}
+				guestAPI.SetTokens("", "")
 				a.busy = false
 				a.clearGuestState()
 				a.err = tr("That is a temporary guest code and does not support PIN. Use their permanent device code, or switch to Manual approval.")
@@ -64,6 +77,12 @@ func (a *app) connectGuestCode() {
 			return
 		}
 		a.update(func() {
+			if !a.isGuestConnectCurrent(seq, guestAPI) {
+				if a.guestClient != guestAPI {
+					guestAPI.SetTokens("", "")
+				}
+				return
+			}
 			a.finishGuestJoinWithCodeAndPIN(code, pin, result, a.startSession)
 		})
 	}()

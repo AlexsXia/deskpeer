@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,88 @@ func TestServerRateLimitSeparatesUsersBehindSameCloudflareProxyIP(t *testing.T) 
 	handler.ServeHTTP(recUserB, reqUserB)
 	if recUserB.Code != http.StatusUnauthorized {
 		t.Fatalf("user B status = %d, want 401 (separate bucket)", recUserB.Code)
+	}
+}
+
+func TestServerClientIPIgnoresCFConnectingIPBehindNonCFProxyWhenTrustCFFalse(t *testing.T) {
+	srv := newProxyTestServer(t, false, []string{"127.0.0.1"})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	req.Header.Set("X-Forwarded-For", "198.51.100.44")
+
+	if got := srv.clientIP(req); got != "198.51.100.44" {
+		t.Fatalf("clientIP = %q, want 198.51.100.44 (must ignore CF-Connecting-IP when TrustCF is false)", got)
+	}
+}
+
+func TestServerClientIPHonorsCFConnectingIPThroughLocalTrustedProxyWhenTrustCFTrue(t *testing.T) {
+	srv := newProxyTestServer(t, true, []string{"127.0.0.1"})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("CF-Connecting-IP", "198.51.100.77")
+	// Peer is local proxy; rightmost XFF hop before local proxy is Cloudflare edge.
+	req.Header.Set("X-Forwarded-For", "198.51.100.77, 172.64.10.5")
+
+	if got := srv.clientIP(req); got != "198.51.100.77" {
+		t.Fatalf("clientIP = %q, want 198.51.100.77", got)
+	}
+
+	// Non-CF spoofed peer behind local proxy must NOT have CF-Connecting-IP honored.
+	reqSpoof := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqSpoof.RemoteAddr = "127.0.0.1:50001"
+	reqSpoof.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	reqSpoof.Header.Set("X-Forwarded-For", "203.0.113.88")
+	if got := srv.clientIP(reqSpoof); got != "203.0.113.88" {
+		t.Fatalf("non-CF peer behind local proxy clientIP = %q, want 203.0.113.88", got)
+	}
+}
+
+func TestServerClientIPMultipleXFFHeaderLinesAndFailClosed(t *testing.T) {
+	srv := newProxyTestServer(t, false, []string{"127.0.0.1", "::ffff:10.0.0.0/104"})
+
+	// Multiple X-Forwarded-For header lines: proxy appended second line must win.
+	reqMulti := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMulti.RemoteAddr = "127.0.0.1:50002"
+	reqMulti.Header.Add("X-Forwarded-For", "198.51.100.1")
+	reqMulti.Header.Add("X-Forwarded-For", "203.0.113.55, 10.2.3.4")
+	if got := srv.clientIP(reqMulti); got != "203.0.113.55" {
+		t.Fatalf("multi-header XFF clientIP = %q, want 203.0.113.55", got)
+	}
+
+	// Malformed rightmost XFF hop must fail closed to peer IP.
+	reqMalformed := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqMalformed.RemoteAddr = "127.0.0.1:50003"
+	reqMalformed.Header.Set("X-Forwarded-For", "203.0.113.55, not-an-ip")
+	if got := srv.clientIP(reqMalformed); got != "127.0.0.1" {
+		t.Fatalf("malformed XFF clientIP = %q, want 127.0.0.1", got)
+	}
+}
+
+func TestServerLoginRateLimitsPerAccountAcrossDistributedIPs(t *testing.T) {
+	srv := newProxyTestServer(t, false, []string{"127.0.0.1"})
+	handler := srv.Handler()
+
+	for i := 0; i < loginAccountAttemptLimit; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"target@example.com","password":"wrong-password"}`))
+		// Distinct client IPs via trusted proxy.
+		req.RemoteAddr = "127.0.0.1:40000"
+		req.Header.Set("X-Forwarded-For", "198.51.100."+strconv.Itoa(10+i))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d status = %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	reqLimited := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"email":"TARGET@example.com","password":"wrong-password"}`))
+	reqLimited.RemoteAddr = "127.0.0.1:40001"
+	reqLimited.Header.Set("X-Forwarded-For", "203.0.113.200")
+	reqLimited.Header.Set("Content-Type", "application/json")
+	recLimited := httptest.NewRecorder()
+	handler.ServeHTTP(recLimited, reqLimited)
+	if recLimited.Code != http.StatusTooManyRequests {
+		t.Fatalf("distributed account spray status = %d, want 429", recLimited.Code)
 	}
 }

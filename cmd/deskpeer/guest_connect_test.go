@@ -365,3 +365,30 @@ func TestQuickConnectViewShareCodeCardsMatchDimensions(t *testing.T) {
 		})
 	}
 }
+
+func TestGuestConnectSequenceGuard(t *testing.T) {
+	a := &app{client: client.New("https://signal.syngnat.top")}
+	g1 := a.guestAPI()
+	a.guestConnectSeq = 1
+	if !a.isGuestConnectCurrent(1, g1) {
+		t.Fatal("expected current seq and guestClient to match")
+	}
+
+	// Clearing guest state (e.g. navigation away / signOut) invalidates in-flight seq.
+	a.clearGuestState()
+	if a.isGuestConnectCurrent(1, g1) {
+		t.Fatal("expected clearGuestState to invalidate previous connect seq")
+	}
+
+	// Quitting or active session also invalidates in-flight connect callbacks.
+	a.guestConnectSeq = 2
+	a.quitting.Store(true)
+	if a.isGuestConnectCurrent(2, g1) {
+		t.Fatal("expected quitting to invalidate connect callback")
+	}
+	a.quitting.Store(false)
+	a.session = &controllerSession{}
+	if a.isGuestConnectCurrent(2, g1) {
+		t.Fatal("expected active session to invalidate connect callback")
+	}
+}

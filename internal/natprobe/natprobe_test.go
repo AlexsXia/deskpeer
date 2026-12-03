@@ -495,3 +495,28 @@ func TestProbeFallbackPrefersMatchingPublicIPOverSplitRoute(t *testing.T) {
 		t.Fatalf("got %+v, want cone %s:45001 (should ignore split-route mismatch when later fallback matches)", res, directPub.String())
 	}
 }
+
+func TestWarmUpCallerCancellationDoesNotPoisonCache(t *testing.T) {
+	prober := NewProber(func(ctx context.Context, _, _ string) Result {
+		select {
+		case <-time.After(60 * time.Millisecond):
+			return Result{Type: TypeCone, PublicIP: "198.51.100.42", ProbedAt: time.Now()}
+		case <-ctx.Done():
+			return Result{Type: TypeUnknown, ProbedAt: time.Now()}
+		}
+	})
+
+	ctxCanceled, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	first := prober.WarmUp(ctxCanceled, []string{"stun:stun.example.com:3478"})
+	if first.Type != TypeUnknown {
+		t.Fatalf("canceled WarmUp returned %+v, want TypeUnknown", first)
+	}
+
+	ctxSecond, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	second := prober.WarmUp(ctxSecond, []string{"stun:stun.example.com:3478"})
+	if second.Type != TypeCone || second.PublicIP != "198.51.100.42" {
+		t.Fatalf("subsequent WarmUp returned %+v, want TypeCone (cache must not be poisoned)", second)
+	}
+}

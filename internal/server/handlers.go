@@ -102,6 +102,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_email", "enter a valid email address")
 		return
 	}
+	if !s.loginAccountLimiter.Allow(email) {
+		writeRateLimited(w, loginAccountAttemptWindow, "too many sign-in attempts for this account; try again later")
+		return
+	}
 	if len(req.Password) > maxAuthPasswordLength {
 		writeError(w, http.StatusBadRequest, "invalid_request", "password is too long")
 		return

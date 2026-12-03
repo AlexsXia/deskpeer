@@ -1,6 +1,7 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -34,44 +35,99 @@ var cloudflareProxyCIDRs = []string{
 	"2c0f:f248::/32",
 }
 
-func buildTrustedProxyPrefixes(trustCF bool, extra []string) []netip.Prefix {
+func parseProxyPrefix(raw string) (netip.Prefix, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return netip.Prefix{}, false
+	}
+	if p, err := netip.ParsePrefix(trimmed); err == nil {
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			return netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96).Masked(), true
+		}
+		return p.Masked(), true
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		unmapped := addr.Unmap()
+		return netip.PrefixFrom(unmapped, unmapped.BitLen()), true
+	}
+	return netip.Prefix{}, false
+}
+
+func parseTrustedProxyPrefixes(entries []string, logger *slog.Logger) []netip.Prefix {
 	var prefixes []netip.Prefix
-	appendEntry := func(raw string) {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			return
+	for _, raw := range entries {
+		if strings.TrimSpace(raw) == "" {
+			continue
 		}
-		if p, err := netip.ParsePrefix(trimmed); err == nil {
-			prefixes = append(prefixes, p.Masked())
-			return
+		p, ok := parseProxyPrefix(raw)
+		if !ok {
+			if logger != nil {
+				logger.Warn("ignoring invalid DESKPEER_TRUSTED_PROXIES entry", "entry", raw)
+			}
+			continue
 		}
-		if addr, err := netip.ParseAddr(trimmed); err == nil {
-			unmapped := addr.Unmap()
-			prefixes = append(prefixes, netip.PrefixFrom(unmapped, unmapped.BitLen()))
-		}
+		prefixes = append(prefixes, p)
 	}
-	for _, raw := range extra {
-		appendEntry(raw)
+	return prefixes
+}
+
+func buildCloudflareProxyPrefixes(trustCF bool) []netip.Prefix {
+	if !trustCF {
+		return nil
 	}
-	if trustCF {
-		for _, cidr := range cloudflareProxyCIDRs {
-			appendEntry(cidr)
+	var prefixes []netip.Prefix
+	for _, cidr := range cloudflareProxyCIDRs {
+		if p, ok := parseProxyPrefix(cidr); ok {
+			prefixes = append(prefixes, p)
 		}
 	}
 	return prefixes
 }
 
-func (s *Server) isTrustedProxy(addr netip.Addr) bool {
-	if s == nil || len(s.trustedProxies) == 0 || !addr.IsValid() {
+func matchProxyPrefix(addr netip.Addr, prefixes []netip.Prefix) bool {
+	if len(prefixes) == 0 || !addr.IsValid() {
 		return false
 	}
 	unmapped := addr.Unmap()
-	for _, prefix := range s.trustedProxies {
+	for _, prefix := range prefixes {
 		if prefix.Contains(unmapped) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Server) isTrustedProxy(addr netip.Addr) bool {
+	if s == nil {
+		return false
+	}
+	return matchProxyPrefix(addr, s.trustedProxies)
+}
+
+func (s *Server) isCloudflareProxy(addr netip.Addr) bool {
+	if s == nil {
+		return false
+	}
+	return matchProxyPrefix(addr, s.cfProxies)
+}
+
+func (s *Server) isAnyTrustedProxy(addr netip.Addr) bool {
+	return s.isTrustedProxy(addr) || s.isCloudflareProxy(addr)
+}
+
+func singleValidHeaderIP(vals []string) (netip.Addr, bool) {
+	if len(vals) != 1 {
+		return netip.Addr{}, false
+	}
+	raw := strings.TrimSpace(vals[0])
+	if raw == "" {
+		return netip.Addr{}, false
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
 }
 
 func (s *Server) clientIP(r *http.Request) string {
@@ -81,31 +137,51 @@ func (s *Server) clientIP(r *http.Request) string {
 		return host
 	}
 	peerAddr = peerAddr.Unmap()
-	if !s.isTrustedProxy(peerAddr) {
+	if !s.isAnyTrustedProxy(peerAddr) {
 		return peerAddr.String()
 	}
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		if addr, err := netip.ParseAddr(cfIP); err == nil {
-			return addr.Unmap().String()
+
+	if s.cfg.TrustCloudflareProxy && s.isCloudflareProxy(peerAddr) {
+		if addr, ok := singleValidHeaderIP(r.Header.Values("CF-Connecting-IP")); ok {
+			return addr.String()
 		}
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		for i := len(parts) - 1; i >= 0; i-- {
-			candidate := strings.TrimSpace(parts[i])
-			if candidate == "" {
+
+	if xffVals := r.Header.Values("X-Forwarded-For"); len(xffVals) > 0 {
+		sawCFHop := s.cfg.TrustCloudflareProxy && s.isCloudflareProxy(peerAddr)
+		for hIdx := len(xffVals) - 1; hIdx >= 0; hIdx-- {
+			if strings.TrimSpace(xffVals[hIdx]) == "" {
 				continue
 			}
-			addr, err := netip.ParseAddr(candidate)
-			if err != nil {
-				continue
-			}
-			unmapped := addr.Unmap()
-			if !s.isTrustedProxy(unmapped) {
+			parts := strings.Split(xffVals[hIdx], ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if candidate == "" {
+					return peerAddr.String()
+				}
+				addr, parseErr := netip.ParseAddr(candidate)
+				if parseErr != nil {
+					// Fail closed on malformed XFF hops instead of skipping past attacker input.
+					return peerAddr.String()
+				}
+				unmapped := addr.Unmap()
+				if s.cfg.TrustCloudflareProxy && s.isCloudflareProxy(unmapped) {
+					sawCFHop = true
+					continue
+				}
+				if s.isTrustedProxy(unmapped) {
+					continue
+				}
+				if sawCFHop && s.cfg.TrustCloudflareProxy {
+					if cfAddr, ok := singleValidHeaderIP(r.Header.Values("CF-Connecting-IP")); ok {
+						return cfAddr.String()
+					}
+				}
 				return unmapped.String()
 			}
 		}
 	}
+
 	return peerAddr.String()
 }
 

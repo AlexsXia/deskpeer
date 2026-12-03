@@ -102,6 +102,7 @@ type app struct {
 	showGuestUnattendedPIN   bool
 	guestSessionPIN          string
 	guestJoinAllowUnattended bool
+	guestConnectSeq          uint64
 	guestShare               guestcode.State
 	guestCodeCopied          string
 	guestCodeCopySeq         uint64

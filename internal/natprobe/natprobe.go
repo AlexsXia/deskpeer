@@ -307,37 +307,45 @@ func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 	p.inflight = wait
 	p.mu.Unlock()
 
-	probeCtx, cancel := context.WithTimeout(ctx, defaultProbeTimeout)
-	res := p.probeFn(probeCtx, primary, secondary)
-	cancel()
+	go func() {
+		probeCtx, cancel := context.WithTimeout(context.Background(), defaultProbeTimeout)
+		res := p.probeFn(probeCtx, primary, secondary)
+		cancel()
 
-	if res.Type == "" {
-		res.Type = TypeUnknown
-	}
-	if res.ProbedAt.IsZero() {
-		res.ProbedAt = time.Now()
-	}
-
-	p.mu.Lock()
-	if p.gen == curGen {
-		p.cacheKey = wantKey
-		p.cacheFingerprint = fp
-		p.cacheHasFingerprint = true
-		p.cached = res
-		p.hasCache = true
-		if res.Type != TypeUnknown {
-			p.lastGoodKey = wantKey
-			p.lastGood = res
-			p.hasLastGood = true
+		if res.Type == "" {
+			res.Type = TypeUnknown
 		}
+		if res.ProbedAt.IsZero() {
+			res.ProbedAt = time.Now()
+		}
+
+		p.mu.Lock()
+		if p.gen == curGen {
+			p.cacheKey = wantKey
+			p.cacheFingerprint = fp
+			p.cacheHasFingerprint = true
+			p.cached = res
+			p.hasCache = true
+			if res.Type != TypeUnknown {
+				p.lastGoodKey = wantKey
+				p.lastGood = res
+				p.hasLastGood = true
+			}
+		}
+		if p.inflight == wait {
+			p.inflight = nil
+		}
+		wait.res = res
+		close(wait.done)
+		p.mu.Unlock()
+	}()
+
+	select {
+	case <-wait.done:
+		return wait.res
+	case <-ctx.Done():
+		return Result{Type: TypeUnknown}
 	}
-	if p.inflight == wait {
-		p.inflight = nil
-	}
-	wait.res = res
-	close(wait.done)
-	p.mu.Unlock()
-	return res
 }
 
 func cacheExpired(res Result, now time.Time) bool {

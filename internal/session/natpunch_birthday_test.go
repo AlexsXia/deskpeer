@@ -218,18 +218,16 @@ func TestHardNATPunchConnectsSymmetricRandomControllerToConeAgent(t *testing.T) 
 	}
 
 	t.Run("without_birthday_fails", func(t *testing.T) {
-		origRand := punchRandIntN
 		var randMu sync.Mutex
 		rng := rand.New(rand.NewPCG(1, 2))
-		punchRandIntN = func(n int) int {
+
+		noBD := fastSymCfg
+		noBD.BirthdaySockets = -1
+		noBD.RandIntN = func(n int) int {
 			randMu.Lock()
 			defer randMu.Unlock()
 			return rng.IntN(n)
 		}
-		t.Cleanup(func() { punchRandIntN = origRand })
-
-		noBD := fastSymCfg
-		noBD.BirthdaySockets = -1
 		ok, _, _, _ := runSymmetricRandomVsConePair(t, true, Options{
 			PunchConfig:  &noBD,
 			LocalNATType: protocol.NATTypeSymmetricRandom,
@@ -476,6 +474,10 @@ func TestClassifyBirthdayInbound(t *testing.T) {
 	if matchedBadPwd {
 		t.Fatal("expected wrong ICE password to fail integrity check")
 	}
+	matchedEmptyPwd, _ := classifyBirthdayInbound(msg.Raw, "", nil)
+	if matchedEmptyPwd {
+		t.Fatal("expected empty ICE password to fail closed")
+	}
 
 	var txID [12]byte
 	copy(txID[:], []byte("123456789012"))
@@ -488,5 +490,64 @@ func TestClassifyBirthdayInbound(t *testing.T) {
 	matchedResp, injectResp := classifyBirthdayInbound(resp, localPwd, st)
 	if !matchedResp || injectResp {
 		t.Fatalf("matched STUN response got matched=%v inject=%v, want true/false", matchedResp, injectResp)
+	}
+}
+
+func TestTrackedUDPConnSetReadDeadlineWakesBlockedReadBridged(t *testing.T) {
+	origRaw, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	winRaw, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		origRaw.Close()
+		t.Fatal(err)
+	}
+	peerRaw, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		origRaw.Close()
+		winRaw.Close()
+		t.Fatal(err)
+	}
+	defer peerRaw.Close()
+
+	tc := &trackedUDPConn{
+		UDPConn:        origRaw,
+		port:           origRaw.LocalAddr().(*net.UDPAddr).Port,
+		ip:             net.IPv4(127, 0, 0, 1),
+		closedCh:       make(chan struct{}),
+		deadlineNotify: make(chan struct{}, 1),
+	}
+	defer tc.Close()
+
+	peerAddr := peerRaw.LocalAddr().(*net.UDPAddr)
+	if !tc.adoptBridge(peerAddr.IP, peerAddr.Port, winRaw, nil, nil) {
+		t.Fatal("adoptBridge returned false")
+	}
+	// Long initial deadline; shortening it must wake the blocked reader immediately.
+	if err := tc.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 128)
+		_, _, rErr := tc.ReadFromUDP(buf)
+		errCh <- rErr
+	}()
+	time.Sleep(25 * time.Millisecond)
+	start := time.Now()
+	if err := tc.SetReadDeadline(time.Now().Add(10 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case gotErr := <-errCh:
+		if !isTimeoutErr(gotErr) {
+			t.Fatalf("got err=%v, want deadline exceeded", gotErr)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("SetReadDeadline took %s to wake readBridged, want <500ms", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadFromUDP stayed blocked after shortening SetReadDeadline on bridged trackedUDPConn")
 	}
 }

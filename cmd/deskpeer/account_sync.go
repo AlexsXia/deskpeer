@@ -643,6 +643,8 @@ func (a *app) applyServerURL(raw string) {
 		a.signOut()
 	}
 	a.stopAccountSync()
+	a.guestConnectSeq++
+	a.clearGuestState()
 	a.setAPIClient(client.New(target))
 	a.guestClient = nil
 	a.signalOnline = false
