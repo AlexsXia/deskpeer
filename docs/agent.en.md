@@ -1,0 +1,133 @@
+# Agent Operation and Deployment
+
+**English** | [简体中文](agent.md)
+
+The DeskPeer desktop client bundles and supervises a managed target Agent (`deskpeer-agent.exe` on Windows, `deskpeer-agent` on macOS/Linux). Everyday desktop users do not need to manage it manually; this guide is for headless setups, the Windows service helper, NAT diagnostics, and operators.
+
+## Managed Agent
+
+When launched, the desktop client starts the bundled Agent from the same package directory and monitors it with a watchdog: exiting the client stops the Agent, and unexpected crashes clean up the managed process cleanly.
+
+Two operating modes:
+
+- **Signed out / anonymous sharing**: The Agent registers a temporary share target with a rotating 9-digit Remote Code without modifying any account device directory. Every incoming remote-code session still requires local user approval.
+- **Signed in**: The Agent reuses the client's protected account session to register a persistent `target` device under the account, supporting device-list connections, trusted same-account access, and 6-digit unattended PINs.
+
+Default state and log files in managed mode (under `%APPDATA%\DeskPeer\` on Windows, or the user config directory on macOS/Linux):
+
+- `managed-agent-identity.json`: Managed Agent device identity.
+- `managed-guest-code.json`: Current Remote Code cache.
+- `managed-agent.log`: Managed Agent runtime log.
+
+When verifying client or Agent startup changes, confirm that logs contain `share target ready` / `device ready` followed by `agent online`.
+
+## Standalone Agent
+
+For headless hosts, servers, or diagnostics, run `deskpeer-agent` (`deskpeer-agent.exe` on Windows) directly with a control-plane URL and credentials:
+
+```sh
+DESKPEER_URL=https://signal.syngnat.top:8443
+DESKPEER_EMAIL=user@example.com
+DESKPEER_PASSWORD=...
+DESKPEER_DEVICE_NAME=Office-PC
+deskpeer-agent
+```
+
+Or use a user-readable credentials file (`email=` / `password=`):
+
+```text
+email=user@example.com
+password=...
+```
+
+```sh
+DESKPEER_CREDENTIALS_FILE=/path/to/credentials.txt deskpeer-agent
+```
+
+Run the built-in NAT topology & punching diagnostic probe:
+
+```sh
+deskpeer-agent doctor --nat
+```
+
+### JSON configuration
+
+Pass `--config <path>` to load a JSON config file; environment variables take precedence over JSON fields:
+
+```json
+{
+  "url": "https://signal.syngnat.top:8443",
+  "email": "agent@example.com",
+  "credentials_file": "credentials.txt",
+  "device_name": "Office-PC",
+  "force_turn": false,
+  "log_file": "agent.log"
+}
+```
+
+Examples:
+
+- [`deploy/agent/agent.json.example`](../deploy/agent/agent.json.example)
+- [`deploy/agent/credentials.example`](../deploy/agent/credentials.example)
+
+Relative paths inside the JSON file resolve relative to the config file directory. Never commit credentials, databases, private keys, or TURN secrets.
+
+### Common environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `DESKPEER_URL` | Control-plane base URL. |
+| `DESKPEER_EMAIL` / `DESKPEER_PASSWORD` | Account sign-in credentials. |
+| `DESKPEER_CREDENTIALS_FILE` | Credentials file containing `email=` and `password=`. |
+| `DESKPEER_DEVICE_NAME` | Target device display name. |
+| `DESKPEER_IDENTITY_PATH` | Path to the Agent identity file. |
+| `DESKPEER_GUEST_CODE_PATH` | Path to the Remote Code state file. |
+| `DESKPEER_LOG_FILE` | Path to the Agent log file. |
+| `DESKPEER_SHARE_ONLY=1` | Anonymous sharing mode without signing in. |
+| `DESKPEER_PARENT_PID` | Parent PID for managed mode; Agent exits when parent disappears. |
+| `DESKPEER_DOWNLOAD_DIR` | File transfer target directory (defaults to `Downloads/DeskPeer`). |
+| `DESKPEER_UNATTENDED_PATH` | Unattended state file; Agent and client must point to the same file. |
+| `DESKPEER_FORCE_TURN=1` | Force TURN relay only (diagnostics). |
+| `DESKPEER_TURN_IP` | Override TURN IP when local DNS / Fake-IP (`198.18.0.0/15`) interferes. |
+| `DESKPEER_RELAY_ACCEPTANCE_MS` | Minimum wait before allowing automatic relay selection (default `1000` ms; `2000` restores Pion default). |
+| `DESKPEER_DISABLE_NAT_PUNCH=1` | Disable multi-wave predictive UDP hole punching (diagnostics). |
+| `DESKPEER_DISABLE_NAT_MAP=1` | Disable automatic UPnP / NAT-PMP / PCP port mapping (diagnostics). |
+| `DESKPEER_REPLACE_LOCK_MODE` | Identity lock takeover mode on upgrade/reload (`stale` or `force`). |
+| `DESKPEER_AUTO_APPROVE_ATTENDED=1` | Headless/CI acceptance only; never enable on production machines. |
+
+### Sign-in autostart (Windows)
+
+```powershell
+deskpeer-agent.exe autostart install --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-agent.exe autostart status
+deskpeer-agent.exe autostart uninstall
+```
+
+This configures `HKCU Run` for the signed-in user session only; use `DeskPeerService` below for lock-screen and UAC secure-desktop support.
+
+## Windows Service Helper (`DeskPeerService`)
+
+Requires administrator privileges to install. `deskpeer-service.exe` runs under `LocalSystem`, launches and supervises the Agent inside the active console session (including the Windows lock screen, sign-in desktop, and UAC secure desktop), configures `SoftwareSASGeneration` for `SendSAS` (`Ctrl+Alt+Del`), supports config-change restarts and cross-desktop switching (`winsta0\Winlogon` ↔ `winsta0\Default`), and does not carry media itself.
+
+```powershell
+deskpeer-service.exe check --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe install --agent "C:\DeskPeer\deskpeer-agent.exe" --config "$env:APPDATA\DeskPeer\agent.json"
+deskpeer-service.exe status
+deskpeer-service.exe uninstall
+```
+
+Acceptance helper script: [`deploy/agent/verify-service.ps1`](../deploy/agent/verify-service.ps1) (run `-CheckOnly` unprivileged first, and clean up elevated install verification with `-Uninstall`).
+
+Operational notes:
+
+- During lock-screen or UAC secure-desktop transitions, the target Agent reconfigures desktop capture within ~300 ms to avoid freezing the remote stream.
+- When paired with **same-account trusted auto-unlock** in Windows Settings (which encrypts the local Windows password/PIN with DPAPI), trusted same-account sessions automatically unlock the lock screen upon connection.
+- Service logs default to `%ProgramData%\DeskPeer\service.log`.
+
+## Troubleshooting checklist
+
+1. Inspect `managed-agent.log` or the configured `agent.log` (and `%ProgramData%\DeskPeer\service.log` when using the Windows service).
+2. Confirm both controller and target `DESKPEER_URL` point to the same control plane.
+3. Verify logs show `device ready` and `agent online`, and run `deskpeer-agent doctor --nat` to inspect local NAT topology.
+4. Use `DESKPEER_FORCE_TURN=1` temporarily if symmetric NAT or UDP filtering blocks direct P2P; remove it from production configs afterwards.
+5. Scrub tokens, passwords, private keys, and real remote codes before sharing logs.

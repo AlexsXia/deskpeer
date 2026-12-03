@@ -106,7 +106,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 go run ./cmd/deskpeer-server serve
 ```
 
-生产环境（含 `coturn`、TLS 证书与 `systemd` 配置）请参考 [ONIE 部署指南](deploy/onie/README.md) 与 [Agent 运维指南](docs/agent.md)。
+生产环境（含 `coturn`、TLS 证书与 `systemd` 配置）请参考 [ONIE 部署指南](deploy/onie/README.zh-CN.md) 与 [Agent 运维指南](docs/agent.md)。
 
 - Cloudflare 中的 `signal`、`turn`、`stun` 记录**必须保持 DNS-only（灰云）**，严禁为 TURN/STUN 开启橙云代理。
 - 切勿将私钥、数据库文件、TURN Secret、Android Keystore 或 Cloudflare Token 提交进仓库或日志。
@@ -189,7 +189,7 @@ tools/                  FFmpeg 构建脚本、verify-local.sh 与分支保护脚
 - [Android 控制端说明](docs/android.md)
 - [macOS 与 Linux 平台说明](docs/platforms.md)
 - [Agent 运行与部署](docs/agent.md)
-- [ONIE 服务端与 TURN 部署](deploy/onie/README.md)
+- [ONIE 服务端与 TURN 部署](deploy/onie/README.zh-CN.md)
 - [发布与应用内更新](docs/release.md)
 - [变更验收标准](docs/code-standards.md) · [工程规范](AGENTS.md) · [错题本与教训](LESSONS.md) · [分支保护配置](docs/branch-protection.md)
 - [第三方组件与许可证声明](THIRD_PARTY_NOTICES.md)
