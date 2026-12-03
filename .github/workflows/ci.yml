@@ -11,7 +11,141 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+    outputs:
+      skip_all: ${{ steps.eval.outputs.skip_all }}
+      repoguard: ${{ steps.eval.outputs.repoguard }}
+      go: ${{ steps.eval.outputs.go }}
+      android: ${{ steps.eval.outputs.android }}
+      ios: ${{ steps.eval.outputs.ios }}
+      reason: ${{ steps.eval.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Evaluate CI plan
+        id: eval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          emit_plan() {
+            local skip_all="$1" repoguard="$2" go_flag="$3" android_flag="$4" ios_flag="$5" reason="$6"
+            {
+              echo "skip_all=${skip_all}"
+              echo "repoguard=${repoguard}"
+              echo "go=${go_flag}"
+              echo "android=${android_flag}"
+              echo "ios=${ios_flag}"
+              echo "reason=${reason}"
+            } >> "$GITHUB_OUTPUT"
+            echo "CI plan: skip_all=${skip_all} repoguard=${repoguard} go=${go_flag} android=${android_flag} ios=${ios_flag} reason=${reason}"
+          }
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            emit_plan "false" "true" "true" "true" "true" "workflow-dispatch"
+            exit 0
+          fi
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            read -ra parents <<<"$(git rev-list --parents -n 1 HEAD)"
+            if [[ ${#parents[@]} -eq 3 ]]; then
+              p2="${parents[2]}"
+              head_tree="$(git rev-parse 'HEAD^{tree}')"
+              p2_tree="$(git rev-parse "${p2}^{tree}")"
+              if [[ "$head_tree" == "$p2_tree" ]]; then
+                pr_match="$(
+                  gh api "repos/${GITHUB_REPOSITORY}/commits/${p2}/pulls" \
+                    --jq "[.[] | select(.base.ref == \"${REF_NAME}\" and .merge_commit_sha == \"${HEAD_SHA}\")] | length" \
+                    2>/dev/null || echo 0
+                )"
+                gate_ok="$(
+                  gh api "repos/${GITHUB_REPOSITORY}/commits/${p2}/check-runs?per_page=100" \
+                    --jq '[.check_runs[] | select(.name == "CI Gate" and .status == "completed" and .conclusion == "success")] | length' \
+                    2>/dev/null || echo 0
+                )"
+                if [[ "${pr_match}" -gt 0 && "${gate_ok}" -gt 0 ]]; then
+                  emit_plan "true" "false" "false" "false" "false" "verified-pr-merge-identical-tree"
+                  exit 0
+                fi
+              fi
+            fi
+          fi
+
+          changed_files=""
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            if [[ -n "$BASE_SHA" ]] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              changed_files="$(git diff --name-only "${BASE_SHA}...HEAD" || true)"
+            else
+              changed_files="$(git diff --name-only HEAD^1 HEAD 2>/dev/null || true)"
+            fi
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              changed_files="$(git diff --name-only "${BEFORE_SHA}..HEAD" || true)"
+            fi
+          fi
+
+          if [[ -z "$changed_files" ]]; then
+            emit_plan "false" "true" "true" "true" "true" "empty-or-unknown-diff"
+            exit 0
+          fi
+
+          echo "Changed files:"
+          printf '%s\n' "$changed_files" | sed 's/^/  - /'
+
+          run_go="false"
+          run_android="false"
+          run_ios="false"
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              .github/workflows/ci.yml|internal/protocol/*|mygo.json|CHANGELOG.md)
+                run_go="true"
+                run_android="true"
+                run_ios="true"
+                ;;
+              *.go|go.mod|go.sum|cmd/*|internal/*|resources/*|tools/build-ffmpeg*)
+                run_go="true"
+                ;;
+              android/*)
+                run_android="true"
+                ;;
+              ios/*)
+                run_ios="true"
+                ;;
+            esac
+          done <<< "$changed_files"
+
+          emit_plan "false" "true" "$run_go" "$run_android" "$run_ios" "path-filter"
+
+  repoguard:
+    needs: plan
+    if: needs.plan.outputs.repoguard == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+      - name: Run repository contract tests
+        run: go test -count=1 ./internal/repoguard
+
   test:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,7 +174,10 @@ jobs:
         run: go build ./cmd/deskpeer-service
       - name: build probe
         run: go build ./cmd/deskpeer-probe
+
   cross-build:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -62,7 +199,10 @@ jobs:
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/deskpeer-server
       - name: linux service stub
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./cmd/deskpeer-service
+
   android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -81,7 +221,10 @@ jobs:
           chmod +x android/gradlew
           cd android
           ./gradlew testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest --no-daemon
+
   ios:
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
@@ -98,6 +241,8 @@ jobs:
   gate:
     name: CI Gate
     needs:
+      - plan
+      - repoguard
       - test
       - cross-build
       - android
@@ -105,16 +250,38 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Require every CI job to pass
+      - name: Require every planned CI job to pass
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_SKIP_ALL: ${{ needs.plan.outputs.skip_all }}
+          PLAN_REPOGUARD: ${{ needs.plan.outputs.repoguard }}
+          PLAN_GO: ${{ needs.plan.outputs.go }}
+          PLAN_ANDROID: ${{ needs.plan.outputs.android }}
+          PLAN_IOS: ${{ needs.plan.outputs.ios }}
         shell: bash
         run: |
           set -euo pipefail
+          echo "plan outputs: skip_all=${PLAN_SKIP_ALL} repoguard=${PLAN_REPOGUARD} go=${PLAN_GO} android=${PLAN_ANDROID} ios=${PLAN_IOS}"
           echo "$NEEDS_JSON" | jq .
-          jq -e '
-            .test.result == "success" and
-            .["cross-build"].result == "success" and
-            .android.result == "success" and
-            .ios.result == "success"
+          jq -e \
+            --arg skip_all "$PLAN_SKIP_ALL" \
+            --arg want_repoguard "$PLAN_REPOGUARD" \
+            --arg want_go "$PLAN_GO" \
+            --arg want_android "$PLAN_ANDROID" \
+            --arg want_ios "$PLAN_IOS" '
+            .plan.result == "success" and
+            (
+              if $skip_all == "true" then
+                (.repoguard.result == "skipped" or .repoguard.result == "success") and
+                (.test.result == "skipped" or .test.result == "success") and
+                (.["cross-build"].result == "skipped" or .["cross-build"].result == "success") and
+                (.android.result == "skipped" or .android.result == "success") and
+                (.ios.result == "skipped" or .ios.result == "success")
+              else
+                (if $want_repoguard == "true" then .repoguard.result == "success" else .repoguard.result == "skipped" end) and
+                (if $want_go == "true" then (.test.result == "success" and .["cross-build"].result == "success") else (.test.result == "skipped" and .["cross-build"].result == "skipped") end) and
+                (if $want_android == "true" then .android.result == "success" else .android.result == "skipped" end) and
+                (if $want_ios == "true" then .ios.result == "success" else .ios.result == "skipped" end)
+              end
+            )
           ' <<<"$NEEDS_JSON"
