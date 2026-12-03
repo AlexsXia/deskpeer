@@ -80,6 +80,7 @@ fun GuestCodeScreen(
     val p = LocalDeskPeerPalette.current
     val haptic = LocalHapticFeedback.current
     var digits by rememberSaveable { mutableStateOf("") }
+    var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended
     var unattendedPin by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
@@ -115,6 +116,20 @@ fun GuestCodeScreen(
 
             // 3x3 Segmented 9-digit Optical Display
             PaperPanel(padding = 16.dp, highlighted = true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ModeChip(stringResource(R.string.guest_mode_manual), connectMode == 0, Modifier.weight(1f).fillMaxHeight()) { connectMode = 0 }
+                    ModeChip(stringResource(R.string.guest_mode_unattended), connectMode == 1, Modifier.weight(1f).fillMaxHeight()) { connectMode = 1 }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    stringResource(if (connectMode == 0) R.string.guest_mode_manual_hint else R.string.guest_mode_unattended_hint),
+                    color = p.textMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -237,43 +252,45 @@ fun GuestCodeScreen(
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    stringResource(R.string.guest_pin_hint),
-                    color = p.textMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(6.dp))
-                DeskPeerTextField(
-                    value = unattendedPin,
-                    onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
-                    label = stringResource(R.string.guest_pin_label),
-                    enabled = !uiState.busy,
-                    modifier = Modifier.testTag("guest_pin_field"),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.NumberPassword,
-                        imeAction = ImeAction.Done,
-                    ),
-                    visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showPin = !showPin }) {
-                            Icon(
-                                if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = stringResource(
-                                    if (showPin) R.string.accessibility_hide_pin else R.string.accessibility_show_pin,
-                                ),
-                                tint = p.textMuted,
-                            )
-                        }
-                    },
-                )
+                if (connectMode == 1) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.guest_pin_hint),
+                        color = p.textMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    DeskPeerTextField(
+                        value = unattendedPin,
+                        onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                        label = stringResource(R.string.guest_pin_label),
+                        enabled = !uiState.busy,
+                        modifier = Modifier.testTag("guest_pin_field"),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                        ),
+                        visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPin = !showPin }) {
+                                Icon(
+                                    if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = stringResource(
+                                        if (showPin) R.string.accessibility_hide_pin else R.string.accessibility_show_pin,
+                                    ),
+                                    tint = p.textMuted,
+                                )
+                            }
+                        },
+                    )
+                }
 
                 Spacer(Modifier.height(14.dp))
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
-                    text = stringResource(R.string.button_connect_now),
-                    onClick = { onConnect(digits, permissionMode, unattendedPin) },
-                    enabled = !uiState.busy && digits.length == 9,
+                    text = stringResource(if (connectMode == 0) R.string.button_connect_manual else R.string.button_connect_unattended),
+                    onClick = { onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "") },
+                    enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
                     loading = uiState.busy,
                     icon = Icons.AutoMirrored.Outlined.ArrowForward,
                 )

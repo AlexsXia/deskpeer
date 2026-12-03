@@ -101,7 +101,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 										ui.Text(c, "STAGE-A").FontSize(9).FontWeight(700).TextColor(p.Amethyst)
 									})
 								})
-								ui.Text(c, trf("Local node · %s", localHostName())).FontSize(10.5).TextColor(p.TextMuted)
+								ui.Text(c, trf("This PC · %s", localHostName())).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 							})
 							waitTone := badgeNeutral
 							waitLbl := "Not ready"
@@ -115,46 +115,44 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						// Fixed 9-Digit Device Code Card (for permanent device-code + unattended PIN)
 						if fixedCode := a.localFixedDeviceCode(); len(fixedCode) == 9 {
 							fixedDisplay := fmt.Sprintf("%s  ·  %s  ·  %s", fixedCode[0:3], fixedCode[3:6], fixedCode[6:9])
-							elevatedCard(c, p, 12, 15, 8, func() {
-								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-									tText(c, "Fixed device code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+							elevatedCard(c, p, 14, 15, 10, func() {
+								ui.Row(c).WidthPercent(100).MinHeight(shareCodeCardHeaderHeight).AlignItems(ui.Center).Gap(8).Children(func() {
+									tText(c, "Permanent device code · Unattended").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 									ui.Box(c).Grow(1)
 									if !a.localUnattendedEnabled {
 										pillBadge(c, p, "PIN off", badgeNeutral)
 									} else if a.localUnattendedAllowExternal {
-										pillBadge(c, p, "PIN on · External", badgeSuccess)
+										pillBadge(c, p, "PIN · Anyone", badgeSuccess)
 									} else {
-										pillBadge(c, p, "PIN on · Account only", badgeAccent)
+										pillBadge(c, p, "PIN · Same account", badgeAccent)
 									}
 								})
 
-								ui.Column(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(recessedBG).Border(1, p.Border).Center().Children(func() {
-									ui.Text(c, fixedDisplay).FontSize(22).FontWeight(700).LetterSpacing(2.0).TextColor(p.Text)
-								})
+								renderShareCodeWell(c, p, recessedBG, "Fixed device code well", fixedDisplay, p.Text)
 
-								fixedHint := "Permanent code · Set an unattended PIN in Security for PIN access"
+								fixedHint := "Never changes. Set a 6-digit PIN in Security to connect without approval."
 								if a.localUnattendedEnabled {
 									if a.localUnattendedAllowExternal {
-										fixedHint = "Permanent code · Unattended PIN & external access enabled"
+										fixedHint = "Never changes. Connect directly with your 6-digit PIN — no approval needed."
 									} else {
-										fixedHint = "Permanent code · Unattended PIN enabled for your account only"
+										fixedHint = "Never changes. Only devices on your account can connect with the 6-digit PIN."
 									}
 								}
 								ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 									tText(c, fixedHint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted).Grow(1)
-									copyFixedLbl := "Copy"
+									copyFixedLbl := "Copy device code"
 									if a.fixedCodeCopied == fixedCode {
 										copyFixedLbl = "Copied"
 									}
 									secondaryButton(c, p, copyFixedLbl, copySVG, false, func() {
 										a.copyFixedDeviceCode(fixedCode)
-									}).Height(28).PaddingX(10)
+									}).Height(29).PaddingX(11)
 								})
 							})
 						} else {
-							elevatedCard(c, p, 11, 15, 5, func() {
-								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-									tText(c, "Fixed device code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+							elevatedCard(c, p, 14, 15, 8, func() {
+								ui.Row(c).WidthPercent(100).MinHeight(shareCodeCardHeaderHeight).AlignItems(ui.Center).Children(func() {
+									tText(c, "Permanent device code · Unattended").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 									ui.Box(c).Grow(1)
 									if a.user.ID == "" {
 										pillBadge(c, p, "Not signed in", badgeNeutral)
@@ -163,28 +161,26 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 									}
 								})
 								if a.user.ID == "" {
-									tText(c, "Sign in to assign this PC a permanent 9-digit device code for unattended access.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+									tText(c, "Sign in to get a permanent 9-digit device code for unattended access.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 								} else {
-									tText(c, "Your permanent 9-digit device code will appear once the local Agent finishes registering.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+									tText(c, "Getting this PC's permanent device code…").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 								}
 							})
 						}
 
 						// Hero 9-Digit Guest Code Card
 						elevatedCard(c, p, 14, 15, 10, func() {
-							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-								tText(c, "One-time guest handshake code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+							ui.Row(c).WidthPercent(100).MinHeight(shareCodeCardHeaderHeight).AlignItems(ui.Center).Children(func() {
+								tText(c, "Temporary guest code · Approval needed").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 								ui.Box(c).Grow(1)
 								pillBadge(c, p, remainStr, badgeAccent)
 							})
 
-							ui.Column(c).WidthPercent(100).Padding(14, 12).Radius(10).Background(recessedBG).Border(1, p.Border).Center().Children(func() {
-								ui.Text(c, localCodeDisplay).FontSize(26).FontWeight(700).LetterSpacing(2.2).TextColor(p.Accent)
-							})
+							renderShareCodeWell(c, p, recessedBG, "One-time guest handshake code well", localCodeDisplay, p.Accent)
 
 							ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, trf("Auto-rotates every %dm · Ephemeral key", ttlMins)).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
-								secondaryButton(c, p, "Refresh", refreshSVG, false, func() {
+								ui.Text(c, trf("Changes every %dm · Safe to share, you always approve first", ttlMins)).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted).Grow(1)
+								secondaryButton(c, p, "New code", refreshSVG, false, func() {
 									if err := guestcode.RequestRotate(guestcode.RotateRequestPathFor(codePath)); err != nil {
 										a.showToast(readableError(err), badgeDanger)
 									} else {
@@ -192,7 +188,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 									}
 								}).Height(29).PaddingX(10)
 
-								copyLbl := "Copy code"
+								copyLbl := "Copy guest code"
 								if a.guestCodeCopied == state.Code && state.Code != "" {
 									copyLbl = "Copied"
 								}
@@ -223,9 +219,8 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						// Guest Permission Presets (2x2 Grid wired to guestcode.SharePolicy)
 						elevatedCard(c, p, 14, 15, 10, func() {
 							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-								tText(c, "Guest permission presets").FontSize(11.5).FontWeight(700).TextColor(p.Text)
+								tText(c, "Allowed for guests").FontSize(11.5).FontWeight(700).TextColor(p.Text)
 								ui.Box(c).Grow(1)
-								ui.Text(c, "POL-DEFAULT-STRICT").FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
 							})
 
 							origInput := policy.DefaultPermissions.Mouse && policy.DefaultPermissions.Keyboard
@@ -263,7 +258,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 
 							ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Gap(7).AlignItems(ui.Center).Children(func() {
 								ui.Icon(c, shieldSVG).Size(14, 14).TextColor(p.Accent)
-								tText(c, "Remote popup confirmation enabled (manual approval required)").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted).Grow(1)
+								tText(c, "Anyone connecting with a code must wait for you to click Approve.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted).Grow(1)
 							})
 						})
 					})
@@ -283,12 +278,12 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(7).Children(func() {
 							ui.Column(c).Grow(1).Gap(2).Children(func() {
 								ui.Row(c).Gap(7).AlignItems(ui.Center).Children(func() {
-									tText(c, "Connect with a remote code").FontSize(15.5).FontWeight(700).TextColor(p.Text)
+									tText(c, "Connect to another PC").FontSize(15.5).FontWeight(700).TextColor(p.Text)
 									ui.Box(c).Padding(2, 6).Radius(5).Background(p.AmethystSoft).Border(1, p.AmethystBorder).Children(func() {
 										ui.Text(c, "STAGE-B").FontSize(9).FontWeight(700).TextColor(p.Amethyst)
 									})
 								})
-								tText(c, "Enter a 9-digit fixed device code or temporary remote code").FontSize(10.5).TextColor(p.TextMuted)
+								tText(c, "Ask approval for quick help, or use Unattended with a permanent code + PIN").FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
 							})
 							pillBadge(c, p, "CLIENT READY", badgeNeutral)
 						})
@@ -297,27 +292,25 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 							errorBanner(c, p, "Unable to connect", a.err)
 						}
 
-						pinErr := a.err == tr("Unattended PIN must be exactly 6 digits.") ||
+						pinErr := a.err == tr("Enter the 6-digit unattended PIN, or switch to Manual approval.") ||
+							a.err == tr("Unattended PIN must be exactly 6 digits.") ||
 							a.err == tr("External unattended access is disabled on this device.") ||
 							a.err == tr("Too many unattended PIN attempts. Please wait and try again.") ||
 							a.err == tr("Unattended access is not enabled or the PIN is incorrect.") ||
-							a.err == tr("This temporary guest code requires local approval. Use the target's permanent 9-digit device code with its unattended PIN.")
+							a.err == tr("That is a temporary guest code and does not support PIN. Use their permanent device code, or switch to Manual approval.")
 						codeErr := a.err != "" && !pinErr
 
-						// 3-Group Large Display + Synchronized Keyboard Input
+						// 3-Group Large Display + Connection Mode Switch + Synchronized Input
 						elevatedCard(c, p, 14, 15, 10, func() {
-							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-								tText(c, "Remote 9-digit code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+							ui.Row(c).WidthPercent(100).MinHeight(shareCodeCardHeaderHeight).AlignItems(ui.Center).Gap(8).Children(func() {
+								codeHeader := "Target 9-digit code"
+								if a.quickConnectMode == 1 {
+									codeHeader = "Target permanent device code"
+								}
+								tText(c, codeHeader).FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 								ui.Box(c).Grow(1)
-								if len(digits) > 0 {
-									clearBtn := ui.ButtonBase(c).Label(tr("Clear")).Height(22).Padding(0, 8).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
-									clearBtn.Children(func() {
-										ui.Text(c, tr("Clear")).FontSize(10).FontWeight(600).TextColor(p.TextMuted)
-									})
-									if clearBtn.Clicked() {
-										a.guestCodeInput = ""
-										a.err = ""
-									}
+								if compactSegmented(c, p, &a.quickConnectMode, tr("Connection mode"), "Manual approval", "Unattended mode") {
+									a.err = ""
 								}
 							})
 
@@ -341,15 +334,31 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 										boxBorder = p.AccentSoftBorder
 										textFG = p.Text
 									}
-									ui.Column(c).Grow(1).Height(54).Radius(9).Background(recessedBG).Border(1, boxBorder).Padding(6, 10).Center().Gap(2).Children(func() {
-										ui.Text(c, seg).FontSize(22).FontWeight(700).LetterSpacing(3).TextColor(textFG)
+									ui.Column(c).Label(fmt.Sprintf("Remote code segment %d", g+1)).Grow(1).Height(shareCodeWellHeight).Radius(10).Background(recessedBG).Border(1, boxBorder).Padding(8, 10).Center().Gap(2).Children(func() {
+										ui.Text(c, seg).FontSize(shareCodeFontSize).FontWeight(700).LetterSpacing(shareCodeLetterSpacing).TextColor(textFG)
 										ui.Text(c, fmt.Sprintf("SEG-%d", g+1)).FontSize(8.5).TextColor(p.TextMuted)
 									})
 								}
 							})
 
 							ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-								tText(c, "9 digits, paste supported (123 456 789)").FontSize(10).TextColor(p.TextMuted)
+								codeInputHint := "Enter their temporary guest code or permanent code (paste supported)"
+								if a.quickConnectMode == 1 {
+									codeInputHint = "Enter their permanent device code (not a 10-min guest code)"
+								}
+								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+									tText(c, codeInputHint).FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1)
+									if len(digits) > 0 {
+										clearBtn := ui.ButtonBase(c).Label(tr("Clear")).Height(20).Padding(0, 7).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border).Shrink(0)
+										clearBtn.Children(func() {
+											ui.Text(c, tr("Clear")).FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
+										})
+										if clearBtn.Clicked() {
+											a.guestCodeInput = ""
+											a.err = ""
+										}
+									}
+								})
 								textInputField(c, p, &a.guestCodeInput, textInputOptions{
 									Label:       "Remote code",
 									Placeholder: "123 456 789",
@@ -369,35 +378,37 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 								})
 							})
 
-							ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-								tText(c, "Unattended PIN (optional)").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-								tText(c, "Leave blank for local approval. Enter the 6-digit PIN when connecting to a fixed device code.").FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
-								passwordInputField(c, p, &a.guestUnattendedPIN, passwordInputOptions{
-									Label:       "Unattended PIN (optional)",
-									Placeholder: "6-digit PIN (optional)",
-									ShowLabel:   "Show unattended PIN",
-									HideLabel:   "Hide unattended PIN",
-									Show:        &a.showGuestUnattendedPIN,
-									Height:      36,
-									Autofill:    ui.AutofillPassword,
-									HasError:    pinErr,
-									OnSubmit:    a.connectGuestCode,
-									OnChange: func() {
-										if pin := unattended.NormalizePIN(a.guestUnattendedPIN); pin != a.guestUnattendedPIN {
-											a.guestUnattendedPIN = pin
-										}
-										if a.err != "" {
-											a.err = ""
-										}
-									},
+							if a.quickConnectMode == 1 {
+								ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+									tText(c, "Target 6-digit unattended PIN").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+									tText(c, "Set in the target PC's Security settings. Connects directly without a popup.").FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
+									passwordInputField(c, p, &a.guestUnattendedPIN, passwordInputOptions{
+										Label:       "Target 6-digit unattended PIN",
+										Placeholder: "Enter 6-digit PIN",
+										ShowLabel:   "Show unattended PIN",
+										HideLabel:   "Hide unattended PIN",
+										Show:        &a.showGuestUnattendedPIN,
+										Height:      36,
+										Autofill:    ui.AutofillPassword,
+										HasError:    pinErr,
+										OnSubmit:    a.connectGuestCode,
+										OnChange: func() {
+											if pin := unattended.NormalizePIN(a.guestUnattendedPIN); pin != a.guestUnattendedPIN {
+												a.guestUnattendedPIN = pin
+											}
+											if a.err != "" {
+												a.err = ""
+											}
+										},
+									})
 								})
-							})
+							}
 
 							// Permission Preset & Handshake Security Summary (stacked full-width blocks)
 							ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 								ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-									tText(c, "Permission preset").FontSize(10.5).FontWeight(700).TextColor(p.Text)
-									craftedSegmentedFull(c, p, &a.quickPermissionMode, tr("Permission preset"), "Full Control", "View only", "Files Only")
+									tText(c, "Access level").FontSize(10.5).FontWeight(700).TextColor(p.Text)
+									craftedSegmentedFull(c, p, &a.quickPermissionMode, tr("Access level"), "Full Control", "View only", "Files Only")
 								})
 								ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
 									tText(c, "Handshake summary").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted).Shrink(0)
@@ -407,10 +418,9 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 								})
 							})
 
-							pinDigits := unattended.NormalizePIN(a.guestUnattendedPIN)
-							connectLabel := "Connect (P2P)"
-							if len(pinDigits) == unattended.PINLength {
-								connectLabel = "Connect unattended"
+							connectLabel := "Request connection"
+							if a.quickConnectMode == 1 {
+								connectLabel = "Connect without approval"
 							}
 							if a.busy {
 								connectLabel = "Connecting…"
@@ -421,14 +431,14 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						// Recent Dial History (Stitch D03 compact list with Fill button)
 						elevatedCard(c, p, 12, 15, 8, func() {
 							ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-								tText(c, "Recent Dial History").FontSize(11).FontWeight(700).TextColor(p.Text)
+								tText(c, "Recent codes").FontSize(11).FontWeight(700).TextColor(p.Text)
 								ui.Box(c).Grow(1)
 								if len(a.localPrefs.RecentDialCodes) > 0 {
 									pillBadge(c, p, fmt.Sprintf("%d", len(a.localPrefs.RecentDialCodes)), badgeNeutral)
 								}
 							})
 							if len(a.localPrefs.RecentDialCodes) == 0 {
-								tText(c, "No recent remote codes on this device.").FontSize(10.5).TextColor(p.TextMuted)
+								tText(c, "No recent remote codes yet.").FontSize(10.5).TextColor(p.TextMuted)
 								return
 							}
 							for _, item := range a.localPrefs.RecentDialCodes {
@@ -659,4 +669,66 @@ func (a *app) quickCodeOpticalBridge(c *ui.Context, p palette, width float32) {
 			}
 		})
 	})
+}
+
+const (
+	shareCodeFontSize         = 26
+	shareCodeLetterSpacing    = 2.2
+	shareCodeCardHeaderHeight = 28
+	shareCodeWellHeight       = 68
+)
+
+func renderShareCodeWell(c *ui.Context, p palette, bg ui.Color, label, display string, textColor ui.Color) {
+	ui.Column(c).Label(label).WidthPercent(100).Height(shareCodeWellHeight).Padding(0, 12).Radius(10).Background(bg).Border(1, p.Border).Center().Children(func() {
+		ui.Text(c, display).FontSize(shareCodeFontSize).FontWeight(700).LetterSpacing(shareCodeLetterSpacing).TextColor(textColor)
+	})
+}
+
+func compactSegmented(c *ui.Context, p palette, selected *int, accessibleLabel string, labels ...string) bool {
+	changed := false
+	hc := c.Preferences().HighContrast
+	track := ui.Row(c).
+		Height(28).
+		Background(p.FlatTrackBG).
+		Radius(8).
+		Padding(2).
+		Gap(2).
+		Shrink(0)
+	if hc {
+		track.Border(1, p.ControlBorder)
+	}
+	track.Children(func() {
+		for idx, raw := range labels {
+			idx := idx
+			label := tr(raw)
+			active := *selected == idx
+			item := ui.ButtonBase(c).Label(accessibleLabel + " · " + label).Height(24).PaddingX(9).Radius(6).Center().Shrink(0)
+			textColor := p.TextMuted
+			weight := 500
+			if active {
+				item.Background(p.FlatThumbBG)
+				if hc {
+					item.Border(1, p.ControlBorder)
+				} else {
+					item.Border(1, p.Border)
+				}
+				textColor = p.Text
+				weight = 650
+			} else if item.Pressed() {
+				item.Background(p.SurfacePressed)
+				textColor = p.Text
+			} else if item.Hovered() {
+				item.Background(p.FlatNavHoverBG)
+				textColor = p.Text
+			}
+			item.Children(func() {
+				ui.Text(c, label).FontSize(10.5).FontWeight(weight).TextColor(textColor).SingleLine()
+			})
+			if item.Clicked() && *selected != idx {
+				*selected = idx
+				changed = true
+			}
+		}
+	})
+	return changed
 }

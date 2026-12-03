@@ -2,11 +2,16 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/guestcode"
@@ -77,12 +82,22 @@ func TestConnectGuestCodeRejectsShortCodeWithoutServerCall(t *testing.T) {
 	if a.busy {
 		t.Fatal("expected busy=false after validation failure")
 	}
-	if want := tr("Remote code must be 9 digits. For unattended access, enter the 9-digit device code and optional 6-digit PIN."); a.err != want {
-		t.Fatalf("err = %q, want %q", a.err, want)
+	if want := tr("Enter a 9-digit guest code or permanent device code."); a.err != want {
+		t.Fatalf("mode 0 err = %q, want %q", a.err, want)
+	}
+
+	a.quickConnectMode = 1
+	a.err = ""
+	a.connectGuestCode()
+	if called {
+		t.Fatal("expected connectGuestCode not to call server for 6-digit device code")
+	}
+	if want := tr("Enter the target's 9-digit permanent device code."); a.err != want {
+		t.Fatalf("mode 1 err = %q, want %q", a.err, want)
 	}
 }
 
-func TestConnectGuestCodeRejectsInvalidOptionalPINWithoutServerCall(t *testing.T) {
+func TestConnectGuestCodeRequiresValidPINOnlyInUnattendedMode(t *testing.T) {
 	withGuestTestLocale(t, "en")
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,11 +109,21 @@ func TestConnectGuestCodeRejectsInvalidOptionalPINWithoutServerCall(t *testing.T
 	a := &app{
 		client:             client.New(srv.URL),
 		guestClient:        client.New(srv.URL),
+		quickConnectMode:   1,
 		guestCodeInput:     "123 456 789",
-		guestUnattendedPIN: "1234",
+		guestUnattendedPIN: "",
 	}
 	a.connectGuestCode()
+	if called {
+		t.Fatal("expected connectGuestCode not to call server when unattended PIN is missing")
+	}
+	if want := tr("Enter the 6-digit unattended PIN, or switch to Manual approval."); a.err != want {
+		t.Fatalf("empty PIN err = %q, want %q", a.err, want)
+	}
 
+	a.guestUnattendedPIN = "1234"
+	a.err = ""
+	a.connectGuestCode()
 	if called {
 		t.Fatal("expected connectGuestCode not to call server for 4-digit PIN")
 	}
@@ -106,7 +131,29 @@ func TestConnectGuestCodeRejectsInvalidOptionalPINWithoutServerCall(t *testing.T
 		t.Fatal("expected busy=false after PIN validation failure")
 	}
 	if want := tr("Unattended PIN must be exactly 6 digits."); a.err != want {
-		t.Fatalf("err = %q, want %q", a.err, want)
+		t.Fatalf("short PIN err = %q, want %q", a.err, want)
+	}
+
+	// Switching to Manual approval (mode 0) must ignore any leftover PIN in memory
+	// and must not reject or send it.
+	a.quickConnectMode = 0
+	a.err = ""
+	joinedCh := make(chan struct{}, 1)
+	manualSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case joinedCh <- struct{}{}:
+		default:
+		}
+		http.Error(w, "stop", http.StatusBadRequest)
+	}))
+	defer manualSrv.Close()
+	a.client = client.New(manualSrv.URL)
+	a.guestClient = client.New(manualSrv.URL)
+	a.connectGuestCode()
+	select {
+	case <-joinedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected Manual approval mode to proceed past client validation despite leftover PIN")
 	}
 }
 
@@ -239,5 +286,82 @@ func TestLoadLocalUnattendedReadsAllowExternal(t *testing.T) {
 	a.loadLocalUnattended()
 	if !a.localUnattendedEnabled || a.localUnattendedAllowExternal {
 		t.Fatalf("loaded state = enabled:%v allowExternal:%v, want true/false", a.localUnattendedEnabled, a.localUnattendedAllowExternal)
+	}
+}
+
+func TestQuickConnectViewShareCodeCardsMatchDimensions(t *testing.T) {
+	now := time.Now().Unix()
+	assertClose := func(name string, got, want float32) {
+		t.Helper()
+		if math.Abs(float64(got-want)) > 0.5 {
+			t.Fatalf("%s = %.2f, want %.2f (diff=%.2f)", name, got, want, got-want)
+		}
+	}
+	mustRect := func(tt *ui.Tester, label string) ui.Rect {
+		t.Helper()
+		if r, ok := tt.Find(label); ok {
+			return r
+		}
+		if info, ok := tt.Access(label); ok {
+			return info.Bounds
+		}
+		t.Fatalf("element %q not found in tester", label)
+		return ui.Rect{}
+	}
+
+	for _, tc := range []struct {
+		locale string
+		mode   int
+		input  string
+	}{
+		{locale: "en", mode: 0, input: ""},
+		{locale: "en", mode: 0, input: "987654321"},
+		{locale: "en", mode: 1, input: ""},
+		{locale: "en", mode: 1, input: "987654321"},
+		{locale: "zh-Hans", mode: 0, input: ""},
+		{locale: "zh-Hans", mode: 0, input: "987654321"},
+		{locale: "zh-Hans", mode: 1, input: ""},
+		{locale: "zh-Hans", mode: 1, input: "987654321"},
+	} {
+		t.Run(fmt.Sprintf("%s/mode=%d/input=%q", tc.locale, tc.mode, tc.input), func(t *testing.T) {
+			setupSettingsTestLocale(t, tc.locale)
+			a := &app{
+				user:                         client.User{ID: "user-1", Email: "me@example.com"},
+				signalOnline:                 true,
+				localUnattendedEnabled:       true,
+				localUnattendedAllowExternal: true,
+				quickConnectMode:             tc.mode,
+				guestCodeInput:               tc.input,
+				guestShare: guestcode.State{
+					Code:       "382904003",
+					DeviceCode: "477650277",
+					ExpiresAt:  now + 600,
+					UpdatedAt:  now,
+				},
+			}
+
+			tt := ui.NewTester(func(c *ui.Context) {
+				p := lightPalette(false, false)
+				a.quickConnectView(c, p)
+			}, 1180, 820)
+			tt.Frame()
+
+			fixedRect := mustRect(tt, "Fixed device code well")
+			guestRect := mustRect(tt, "One-time guest handshake code well")
+			seg1Rect := mustRect(tt, "Remote code segment 1")
+			seg2Rect := mustRect(tt, "Remote code segment 2")
+			seg3Rect := mustRect(tt, "Remote code segment 3")
+
+			assertClose("fixedRect.H", fixedRect.H, shareCodeWellHeight)
+			assertClose("guestRect.H", guestRect.H, shareCodeWellHeight)
+			assertClose("seg1Rect.H", seg1Rect.H, shareCodeWellHeight)
+			assertClose("seg2Rect.H", seg2Rect.H, shareCodeWellHeight)
+			assertClose("seg3Rect.H", seg3Rect.H, shareCodeWellHeight)
+
+			assertClose("fixedRect.Y vs seg1Rect.Y", fixedRect.Y, seg1Rect.Y)
+			assertClose("fixedRect bottom vs seg1 bottom", fixedRect.Y+fixedRect.H, seg1Rect.Y+seg1Rect.H)
+			assertClose("seg2Rect.Y vs seg1Rect.Y", seg2Rect.Y, seg1Rect.Y)
+			assertClose("seg3Rect.Y vs seg1Rect.Y", seg3Rect.Y, seg1Rect.Y)
+		})
 	}
 }

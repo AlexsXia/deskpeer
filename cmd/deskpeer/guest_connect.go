@@ -14,17 +14,32 @@ func (a *app) connectGuestCode() {
 	}
 	code := guestCodeDigits(a.guestCodeInput)
 	if code == "" {
-		a.err = tr("Enter the 9-digit remote code or device code.")
+		if a.quickConnectMode == 1 {
+			a.err = tr("Enter the target's 9-digit permanent device code.")
+		} else {
+			a.err = tr("Enter a 9-digit guest code or permanent device code.")
+		}
 		return
 	}
 	if len(code) != 9 {
-		a.err = tr("Remote code must be 9 digits. For unattended access, enter the 9-digit device code and optional 6-digit PIN.")
+		if a.quickConnectMode == 1 {
+			a.err = tr("Enter the target's 9-digit permanent device code.")
+		} else {
+			a.err = tr("Enter a 9-digit guest code or permanent device code.")
+		}
 		return
 	}
-	pin := unattended.NormalizePIN(a.guestUnattendedPIN)
-	if pin != "" && len(pin) != unattended.PINLength {
-		a.err = tr("Unattended PIN must be exactly 6 digits.")
-		return
+	pin := ""
+	if a.quickConnectMode == 1 {
+		pin = unattended.NormalizePIN(a.guestUnattendedPIN)
+		if pin == "" {
+			a.err = tr("Enter the 6-digit unattended PIN, or switch to Manual approval.")
+			return
+		}
+		if len(pin) != unattended.PINLength {
+			a.err = tr("Unattended PIN must be exactly 6 digits.")
+			return
+		}
 	}
 	guestAPI := a.guestAPI()
 	a.busy = true
@@ -44,7 +59,7 @@ func (a *app) connectGuestCode() {
 			a.update(func() {
 				a.busy = false
 				a.clearGuestState()
-				a.err = tr("This temporary guest code requires local approval. Use the target's permanent 9-digit device code with its unattended PIN.")
+				a.err = tr("That is a temporary guest code and does not support PIN. Use their permanent device code, or switch to Manual approval.")
 			})
 			return
 		}

@@ -9,6 +9,7 @@ struct GuestCodeView: View {
     var onBack: (() -> Void)? = nil
 
     @State private var digits = ""
+    @State private var connectMode = 0 // 0=人工确认, 1=无人值守
     @State private var unattendedPin = ""
     @State private var showPin = false
     @State private var permMode = 0 // 0=full, 1=view, 2=files
@@ -61,7 +62,7 @@ struct GuestCodeView: View {
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(p.textPrimary)
                 Spacer().frame(height: 4)
-                Text("输入电脑上的 9 位固定设备码或临时远控码。若使用固定设备码且对方已开启无人值守，可填写 6 位 PIN 码免确认接入。")
+                Text("选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用永久设备码 + 6 位 PIN 直接连。")
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
 
@@ -69,6 +70,26 @@ struct GuestCodeView: View {
 
                 // 3x3 Segmented 9-slot Optical Display + 3x4 Keypad matching Android A03
                 PaperPanel(highlighted: true, padding: 16) {
+                    HStack(spacing: 8) {
+                        OptionPillChip(label: "人工确认", selected: connectMode == 0, filledAccent: true) {
+                            connectMode = 0
+                        }
+                        OptionPillChip(label: "无人值守", selected: connectMode == 1, filledAccent: true) {
+                            connectMode = 1
+                        }
+                    }
+
+                    Spacer().frame(height: 6)
+
+                    Text(
+                        connectMode == 0
+                            ? "填对方的临时访客码或永久设备码，发起后需对方在电脑上点同意。"
+                            : "填对方的永久设备码（不能填 10 分钟临时码）和 6 位 PIN，免确认直连。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
+
+                    Spacer().frame(height: 12)
                     HStack(spacing: 8) {
                         ForEach(0..<3, id: \.self) { group in
                             HStack(spacing: 4) {
@@ -154,35 +175,37 @@ struct GuestCodeView: View {
                         }
                     }
 
-                    Spacer().frame(height: 14)
+                    if connectMode == 1 {
+                        Spacer().frame(height: 14)
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("填写对方 6 位无人值守 PIN 时，配合 9 位固定设备码可免确认接入；使用临时远控码请留空。")
-                            .font(.caption)
-                            .foregroundStyle(p.textMuted)
-                        DeskPeerFieldBox(label: "无人值守 PIN（可选）") {
-                            Group {
-                                if showPin {
-                                    TextField("6 位数字（留空则手动确认）", text: $unattendedPin)
-                                } else {
-                                    SecureField("6 位数字（留空则手动确认）", text: $unattendedPin)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("在对方电脑“设置 → 安全与托管”里设置，输入后免确认直接连入。")
+                                .font(.caption)
+                                .foregroundStyle(p.textMuted)
+                            DeskPeerFieldBox(label: "对方 6 位无人值守 PIN") {
+                                Group {
+                                    if showPin {
+                                        TextField("输入 6 位数字 PIN", text: $unattendedPin)
+                                    } else {
+                                        SecureField("输入 6 位数字 PIN", text: $unattendedPin)
+                                    }
                                 }
-                            }
-                            .keyboardType(.numberPad)
-                            .onChange(of: unattendedPin) { newVal in
-                                let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
-                                if filtered != newVal {
-                                    unattendedPin = filtered
+                                .keyboardType(.numberPad)
+                                .onChange(of: unattendedPin) { newVal in
+                                    let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                                    if filtered != newVal {
+                                        unattendedPin = filtered
+                                    }
                                 }
+                                Button {
+                                    showPin.toggle()
+                                } label: {
+                                    Image(systemName: showPin ? "eye.slash" : "eye")
+                                        .foregroundStyle(p.textMuted)
+                                        .frame(width: 32, height: 32)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            Button {
-                                showPin.toggle()
-                            } label: {
-                                Image(systemName: showPin ? "eye.slash" : "eye")
-                                    .foregroundStyle(p.textMuted)
-                                    .frame(width: 32, height: 32)
-                            }
-                            .buttonStyle(.plain)
                         }
                     }
 
@@ -230,15 +253,15 @@ struct GuestCodeView: View {
                     Spacer().frame(height: 14)
 
                     PrimaryActionButton(
-                        title: "立即连接",
+                        title: connectMode == 0 ? "发起连接（需对方同意）" : "免确认直接连接",
                         icon: "arrow.right",
                         loading: vm.isBusy,
-                        disabled: vm.isBusy || digits.count != 9
+                        disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
                     ) {
                         Task {
                             await vm.connectGuestCode(
                                 digits,
-                                pin: unattendedPin,
+                                pin: connectMode == 1 ? unattendedPin : "",
                                 forceTurn: forceTurn,
                                 permissions: selectedPermissions
                             )
@@ -277,7 +300,7 @@ struct GuestCodeView: View {
                     Image(systemName: "lock")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
-                    Text("临时远控码会很快过期，固定设备码需配合无人值守 PIN；此连接不会获得账号权限。")
+                    Text("临时访客码每 10 分钟失效且不暴露永久设备码；此次连接不会获得对方账号权限。")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                 }
