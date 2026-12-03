@@ -91,7 +91,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         return 0
     }
 
-    func releaseDecoder() -> Int {
+    func release() -> Int {
         tearDownSession()
         callback = nil
         return 0
@@ -152,7 +152,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         }
 
         let copyStatus: OSStatus = payload.withUnsafeBytes { rawBuf in
-            guard let baseAddress = rawBuf.baseAddress else { return kCMBlockBufferBadBlockParameterErr }
+            guard let baseAddress = rawBuf.baseAddress else { return OSStatus(-1) }
             return CMBlockBufferReplaceDataBytes(
                 with: baseAddress,
                 blockBuffer: blockBuffer,
@@ -317,8 +317,8 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
         return rc
     }
 
-    func releaseDecoder() -> Int {
-        let rc = usingFallback ? fallback.releaseDecoder() : primary.releaseDecoder()
+    func release() -> Int {
+        let rc = usingFallback ? fallback.release() : primary.release()
         return rc
     }
 
@@ -364,7 +364,7 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
     private func switchToFallback() {
         guard !usingFallback else { return }
         usingFallback = true
-        _ = primary.releaseDecoder()
+        _ = primary.release()
         if let cb = savedCallback {
             fallback.setCallback(cb)
         }
