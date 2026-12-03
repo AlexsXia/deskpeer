@@ -13,7 +13,7 @@ Before changing code, read in order:
 3. [`docs/subsystems/README.md`](./docs/subsystems/README.md) and [`docs/architecture.md`](./docs/architecture.md): current subsystem boundaries and architecture.
 
 - When fixing or discovering a recurring or error-prone pitfall, record it in [`LESSONS.md`](./LESSONS.md) with concrete evidence (commit / PR / CI run / issue) and date (`Seen`). Once seen on **3 distinct dates**, promote it to [`docs/code-standards.md`](./docs/code-standards.md) and add a guard test in `internal/repoguard/` or CI check when automatable.
-- PRs must use [`.github/pull_request_template.md`](./.github/pull_request_template.md) with falsifiable test evidence (old code fail + new code pass); agent-created PRs open as Draft and never auto-merge or auto-release.
+- PRs must use [`.github/pull_request_template.md`](./.github/pull_request_template.md) with falsifiable test evidence (old code fail + new code pass). PRs opened at the owner's direct request must be created as **Ready (non-Draft)** with GitHub auto-merge enabled (`gh pr merge --auto --merge`) so they merge automatically once `CI Gate` is green; unattended/scheduled background loop PRs (`docs/agents/loops.md`) still open as Draft and never auto-merge or auto-release.
 - Recurring loop templates are in [`docs/agents/loops.md`](./docs/agents/loops.md); branch protection setup is in [`docs/branch-protection.md`](./docs/branch-protection.md).
 
 ## UI work
