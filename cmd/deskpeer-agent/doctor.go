@@ -77,6 +77,7 @@ func runDoctor(args []string) error {
 	if options.request {
 		permission.RequestScreenRecording()
 		permission.RequestAccessibility()
+		permission.RequestInputMonitoring()
 	}
 	report := collectPermissionReport(options.capture, options.captureCLI, options.input, options.framePath)
 	report.RepairError = repairError

@@ -779,8 +779,15 @@ var zhHansMessages = map[string]string{
 	"Ctrl+Alt+Del sent":                            "已发送 Ctrl+Alt+Del",
 
 	// macOS Permission descriptions (missing earlier)
-	"Required on newer macOS versions for global keyboard & hotkey listening.":    "在较新版本 macOS 上用于全局键盘与快捷键监听。",
-	"Optional. Required only for protected system folders during file transfers.": "可选，仅在文件传输访问受保护系统目录时需要。",
+	"Required on newer macOS versions for global keyboard & hotkey listening.":                                       "在较新版本 macOS 上用于全局键盘与快捷键监听。",
+	"Optional. Required only for protected system folders during file transfers.":                                    "可选，仅在文件传输访问受保护系统目录时需要。",
+	"Check and authorize Screen Recording, Accessibility, Input Monitoring, and Full Disk Access.":                   "检查并授权屏幕录制、辅助功能、输入监控与完全磁盘访问权限。",
+	"Terminal": "终端启动",
+	"Optional. Needed only for protected system folders during file transfers (macOS has no popup; enable manually in System Settings).": "可选，仅文件传输访问受保护系统目录时需要（macOS 无系统弹窗，需在系统设置中手动开启）。",
+	"Opened Screen Recording settings. Enable DeskPeer, then click Check again.":                                                       "已打开“屏幕录制”系统设置，请勾选 DeskPeer 后点击“重新检查”。",
+	"Opened Accessibility settings. Enable DeskPeer, then click Check again.":                                                          "已打开“辅助功能”系统设置，请勾选 DeskPeer 后点击“重新检查”。",
+	"Opened Input Monitoring settings. Enable DeskPeer, then click Check again.":                                                       "已打开“输入监控”系统设置，请勾选 DeskPeer 后点击“重新检查”。",
+	"macOS has no system popup for Full Disk Access. Opened System Settings so you can enable DeskPeer manually.":                      "macOS 不支持为完全磁盘访问弹出系统授权框，已为您打开系统设置，请手动开启 DeskPeer。",
 
 	// Stitch D01 / D02 / D03 & Chrome alignment
 	"Managed Device Fleet":                         "受控设备集群目录",

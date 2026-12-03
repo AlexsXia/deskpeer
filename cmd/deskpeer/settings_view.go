@@ -15,12 +15,19 @@ import (
 )
 
 const (
-	settingsCatAppearance = iota // Appearance & Language
-	settingsCatMedia             // Video & Channels
-	settingsCatShortcuts         // Shortcuts & Keyboard
-	settingsCatNetwork           // Network & Window
-	settingsCatSecurity          // Security & Host
+	settingsCatAppearance     = iota // Appearance & Language
+	settingsCatMedia                 // Video & Channels
+	settingsCatShortcuts             // Shortcuts & Keyboard
+	settingsCatNetwork               // Network & Window
+	settingsCatSecurity              // Security & Host
+	settingsCatMacPermissions        // macOS permissions (darwin only)
 )
+
+var currentSettingsOS = func() string { return runtime.GOOS }
+
+func isDarwinSettings() bool {
+	return currentSettingsOS() == "darwin"
+}
 
 type settingsCategoryMeta struct {
 	id       int
@@ -35,9 +42,13 @@ var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatShortcuts, "Shortcuts & Keyboard", "Customize remote session hotkeys, cross-OS key mapping, and local interception.", keyboardSVG},
 	{settingsCatNetwork, "Network & Window", "Configure signaling server, ONIE TURN relay policy, and tray close behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
+	{settingsCatMacPermissions, "macOS permissions", "Check and authorize Screen Recording, Accessibility, Input Monitoring, and Full Disk Access.", shieldSVG},
 }
 
 func normalizeSettingsCategory(cat int) int {
+	if cat == settingsCatMacPermissions && isDarwinSettings() {
+		return settingsCatMacPermissions
+	}
 	if cat < settingsCatAppearance || cat > settingsCatSecurity {
 		return settingsCatAppearance
 	}
@@ -48,11 +59,13 @@ func settingsCategoryInfo(cat int) settingsCategoryMeta {
 	return settingsCategoryList[normalizeSettingsCategory(cat)]
 }
 
-// settingsView implements D08 (Global Settings & Account Theme Sync) and routes to D09 when macOS permissions view is selected.
+// settingsView implements D08 (Global Settings & Account Theme Sync) including the macOS permissions category.
 func (a *app) settingsView(c *ui.Context, p palette) {
-	if a.showMacPermissions && runtime.GOOS == "darwin" {
-		a.macPermissionsGuideView(c, p)
-		return
+	if a.showMacPermissions {
+		if isDarwinSettings() {
+			a.settingsCategory = settingsCatMacPermissions
+		}
+		a.showMacPermissions = false
 	}
 
 	cat := normalizeSettingsCategory(a.settingsCategory)
@@ -151,18 +164,21 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 							a.recordingShortcutID = ""
 							a.shortcutEditErr = ""
 						})
+						if isDarwinSettings() {
+							permMeta, permTone := a.macPermissionSidebarMeta()
+							settingsNavItem(c, p, shieldSVG, "macOS permissions", permMeta, permTone, activeCat == settingsCatMacPermissions, func() {
+								a.settingsCategory = settingsCatMacPermissions
+								a.recordingShortcutID = ""
+								a.shortcutEditErr = ""
+								a.loadMacPermissionReport()
+							})
+						}
 					})
 				})
 			})
 
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Shrink(0)
 			ui.Column(c).WidthPercent(100).Gap(7).Shrink(0).Children(func() {
-				if runtime.GOOS == "darwin" {
-					secondaryButton(c, p, "macOS permissions", shieldSVG, false, func() {
-						a.showMacPermissions = true
-						a.loadMacPermissionReport()
-					}).WidthPercent(100).Height(32)
-				}
 				secondaryButton(c, p, "Check for updates", refreshSVG, false, a.openUpdateDrawer).WidthPercent(100).Height(32)
 				if a.user.ID == "" {
 					primaryButton(c, p, "Sign in", arrowRightSVG, false, func() { a.selectNav(navWorkspace) }).WidthPercent(100).Height(32)
@@ -171,6 +187,19 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 				}
 			})
 		})
+}
+
+func (a *app) macPermissionSidebarMeta() (string, badgeTone) {
+	if a.macLaunchHost != "" {
+		return tr("Terminal"), badgeDanger
+	}
+	if !a.macPermissionsLoaded {
+		return tr("Not checked"), badgeNeutral
+	}
+	if a.macPermissionsReady() {
+		return tr("Ready"), badgeSuccess
+	}
+	return tr("Needs attention"), badgeAccent
 }
 
 func (a *app) settingsAccountNodeCard(c *ui.Context, p palette, fp string) {
@@ -275,24 +304,26 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 				tText(c, meta.title).FontSize(18).FontWeight(700).TextColor(p.Text)
 				tText(c, meta.subtitle).FontSize(11.5).TextColor(p.TextMuted)
 			})
-			ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
-				secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
-					if cat == settingsCatShortcuts {
-						a.resetShortcutsToDefault()
-						return
-					}
-					def := client.DefaultAccountPreferences()
-					a.bitrateSliderDirty = false
-					a.settingsBitrateMbps = midLinkMbps
-					a.languageIdx = 0
-					setLanguageByIndex(0)
-					a.saveAccountPreferencesToServer(def)
-				}).Height(32)
-				primaryButton(c, p, "Save & Sync to Account", checkSVG, false, func() {
-					next := a.currentEditedAccountPrefs()
-					a.saveAccountPreferencesToServer(next)
-				}).Height(32)
-			})
+			if cat != settingsCatMacPermissions {
+				ui.Row(c).Shrink(0).Gap(8).AlignItems(ui.Center).Children(func() {
+					secondaryButton(c, p, "Reset Defaults", refreshSVG, false, func() {
+						if cat == settingsCatShortcuts {
+							a.resetShortcutsToDefault()
+							return
+						}
+						def := client.DefaultAccountPreferences()
+						a.bitrateSliderDirty = false
+						a.settingsBitrateMbps = midLinkMbps
+						a.languageIdx = 0
+						setLanguageByIndex(0)
+						a.saveAccountPreferencesToServer(def)
+					}).Height(32)
+					primaryButton(c, p, "Save & Sync to Account", checkSVG, false, func() {
+						next := a.currentEditedAccountPrefs()
+						a.saveAccountPreferencesToServer(next)
+					}).Height(32)
+				})
+			}
 		})
 
 		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border).Shrink(0)
@@ -309,6 +340,8 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 					a.settingsNetworkPanel(c, p)
 				case settingsCatSecurity:
 					a.settingsSecurityPanel(c, p, fp, autoStatus, autoErr, autostartOn)
+				case settingsCatMacPermissions:
+					a.settingsMacPermissionsPanel(c, p)
 				default:
 					a.settingsAppearancePanel(c, p)
 				}

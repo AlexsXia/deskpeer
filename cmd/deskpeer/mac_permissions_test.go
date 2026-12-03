@@ -143,3 +143,73 @@ func TestShouldRelaunchMacAppFromFinder(t *testing.T) {
 		})
 	}
 }
+
+func TestMissingMacSettingsTarget(t *testing.T) {
+	baseGranted := permission.Report{
+		ScreenRecording: permission.StatusGranted,
+		Accessibility:   permission.StatusGranted,
+		InputMonitoring: permission.StatusGranted,
+		FullDiskAccess:  permission.StatusGranted,
+		CaptureOK:       true,
+		InputOK:         true,
+	}
+
+	if kind, _ := missingMacSettingsTarget(baseGranted); kind != "" {
+		t.Fatalf("all granted returned %q, want empty", kind)
+	}
+
+	tests := []struct {
+		name     string
+		mutate   func(*permission.Report)
+		wantKind permission.Kind
+	}{
+		{
+			name: "missing screen recording first",
+			mutate: func(r *permission.Report) {
+				r.CaptureOK = false
+				r.ScreenRecording = permission.StatusDenied
+			},
+			wantKind: permission.KindScreenRecording,
+		},
+		{
+			name: "missing accessibility second",
+			mutate: func(r *permission.Report) {
+				r.InputOK = false
+				r.Accessibility = permission.StatusDenied
+			},
+			wantKind: permission.KindAccessibility,
+		},
+		{
+			name: "missing input monitoring third",
+			mutate: func(r *permission.Report) {
+				r.InputMonitoring = permission.StatusDenied
+			},
+			wantKind: permission.KindInputMonitoring,
+		},
+		{
+			name: "missing full disk access fourth",
+			mutate: func(r *permission.Report) {
+				r.FullDiskAccess = permission.StatusDenied
+			},
+			wantKind: permission.KindFullDiskAccess,
+		},
+		{
+			name: "unknown full disk access still opens settings",
+			mutate: func(r *permission.Report) {
+				r.FullDiskAccess = permission.StatusUnknown
+			},
+			wantKind: permission.KindFullDiskAccess,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := baseGranted
+			tc.mutate(&r)
+			kind, msg := missingMacSettingsTarget(r)
+			if kind != tc.wantKind || msg == "" {
+				t.Fatalf("missingMacSettingsTarget() = (%q, %q), want (%q, non-empty)", kind, msg, tc.wantKind)
+			}
+		})
+	}
+}
