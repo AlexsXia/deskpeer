@@ -187,7 +187,7 @@ fun PrimaryActionButton(
         if (loading) {
             CircularProgressIndicator(
                 modifier = Modifier.size(19.dp),
-                color = p.accentText,
+                color = if (enabled) p.accentText else p.textMuted,
                 strokeWidth = 2.dp,
             )
             Spacer(Modifier.size(9.dp))

@@ -3,6 +3,7 @@ package top.syngnat.deskpeer
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.syngnat.deskpeer.service.UpdateDownloadService
 import top.syngnat.deskpeer.ui.AppRoot
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
@@ -56,6 +58,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleUpdateInstallIntent(intent)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -119,8 +122,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateInstallIntent(intent)
+    }
+
     override fun onStart() {
         super.onStart()
+        (application as? DeskPeerApp)?.container?.update?.setAppInForeground(true)
         val state = viewModel.uiState.value
         if (!state.biometricLock || !viewModel.isLoggedInSnapshot()) {
             locked = false
@@ -136,9 +146,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        (application as? DeskPeerApp)?.container?.update?.setAppInForeground(false)
         val state = viewModel.uiState.value
         if (!isChangingConfigurations && !awaitingUnlock && state.biometricLock && viewModel.isLoggedInSnapshot()) {
             backgrounded = true
+        }
+    }
+
+    private fun handleUpdateInstallIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(UpdateDownloadService.EXTRA_INSTALL_UPDATE, false) != true) {
+            return
+        }
+        intent.removeExtra(UpdateDownloadService.EXTRA_INSTALL_UPDATE)
+        val updateManager = (application as? DeskPeerApp)?.container?.update ?: return
+        UpdateDownloadService.clearReadyNotification(this)
+        if (!updateManager.install()) {
+            updateManager.openDialog()
         }
     }
 

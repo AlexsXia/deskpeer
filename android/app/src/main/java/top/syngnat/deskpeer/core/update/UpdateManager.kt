@@ -9,10 +9,14 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -20,9 +24,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import top.syngnat.deskpeer.BuildConfig
+import top.syngnat.deskpeer.service.UpdateDownloadService
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -36,6 +42,8 @@ data class AvailableUpdate(
     val apkUrl: String,
     val size: Long,
     val sha256: String,
+    val releaseNotes: String = "",
+    val releaseUrl: String = "",
 )
 
 enum class UpdateError {
@@ -53,6 +61,7 @@ data class UpdateUiState(
     val checking: Boolean = false,
     val checked: Boolean = false,
     val available: AvailableUpdate? = null,
+    val showDialog: Boolean = false,
     val downloading: Boolean = false,
     val downloadProgress: Float? = null,
     val downloaded: Boolean = false,
@@ -71,6 +80,14 @@ class UpdateManager(context: Context) {
     private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
     private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
     private val operationMutex = Mutex()
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val downloadControlLock = Any()
+    private var activeDownloadJob: Job? = null
+    private var activeDownloadCall: Call? = null
+    @Volatile
+    private var cancelRequested = false
+    @Volatile
+    private var appInForeground = true
     @Volatile
     private var downloadedFile: File? = null
 
@@ -84,6 +101,7 @@ class UpdateManager(context: Context) {
                 checking = true,
                 checked = false,
                 available = null,
+                showDialog = false,
                 downloading = false,
                 downloadProgress = null,
                 downloaded = false,
@@ -103,7 +121,7 @@ class UpdateManager(context: Context) {
             val release = latestRelease()
                 ?: throw UpdateException(UpdateError.NO_RELEASE, "No DeskPeer release found")
             val version = release.version()
-            if (compareVersions(version, currentVersion) <= 0) {
+            if (compareUpdateVersions(version, currentVersion) <= 0) {
                 stateFlow.update { it.copy(checking = false, checked = true) }
                 return@withLock
             }
@@ -122,6 +140,7 @@ class UpdateManager(context: Context) {
                 it.copy(
                     checking = false,
                     checked = true,
+                    showDialog = true,
                     available = AvailableUpdate(
                         version = version,
                         tag = release.tagName,
@@ -129,6 +148,8 @@ class UpdateManager(context: Context) {
                         apkUrl = apk.downloadUrl,
                         size = apk.size,
                         sha256 = checksum,
+                        releaseNotes = formatReleaseNotes(release.body),
+                        releaseUrl = release.htmlUrl,
                     ),
                 )
             }
@@ -144,11 +165,94 @@ class UpdateManager(context: Context) {
         }
     }
 
-    suspend fun download() = operationMutex.withLock {
-        val update = stateFlow.value.available ?: return@withLock
-        if (stateFlow.value.downloading || (stateFlow.value.downloaded && downloadedFile?.exists() == true)) {
-            return@withLock
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (inForeground && stateFlow.value.downloaded) {
+            UpdateDownloadService.clearReadyNotification(appContext)
         }
+    }
+
+    fun openDialog() {
+        if (stateFlow.value.available != null) {
+            stateFlow.update { it.copy(showDialog = true) }
+        }
+    }
+
+    fun dismissDialog() {
+        stateFlow.update { it.copy(showDialog = false) }
+    }
+
+    fun startDownloadAndInstall() {
+        synchronized(downloadControlLock) {
+            if (activeDownloadJob?.isActive == true) return
+            cancelRequested = false
+            activeDownloadJob = appScope.launch {
+                try {
+                    downloadAndInstall()
+                } finally {
+                    synchronized(downloadControlLock) {
+                        activeDownloadJob = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        val jobToCancel: Job?
+        val callToCancel: Call?
+        synchronized(downloadControlLock) {
+            cancelRequested = true
+            jobToCancel = activeDownloadJob
+            callToCancel = activeDownloadCall
+            activeDownloadJob = null
+            activeDownloadCall = null
+        }
+        callToCancel?.cancel()
+        jobToCancel?.cancel()
+        UpdateDownloadService.stopProgress(appContext)
+        stateFlow.update {
+            it.copy(
+                downloading = false,
+                downloadProgress = null,
+                downloaded = false,
+                installing = false,
+                error = null,
+            )
+        }
+    }
+
+    suspend fun download() = operationMutex.withLock {
+        downloadLocked()
+    }
+
+    suspend fun downloadAndInstall(): Boolean = operationMutex.withLock {
+        val update = stateFlow.value.available
+        val ready = downloadLocked()
+        if (!ready) return@withLock false
+        if (appInForeground) {
+            val started = install()
+            if (started) {
+                stateFlow.update { it.copy(showDialog = false) }
+            }
+            return@withLock started
+        }
+        if (update != null) {
+            UpdateDownloadService.notifyReadyToInstall(appContext, update.version)
+        }
+        false
+    }
+
+    private suspend fun downloadLocked(): Boolean {
+        val update = stateFlow.value.available ?: return false
+        if (stateFlow.value.downloading) {
+            return false
+        }
+        if (stateFlow.value.downloaded && downloadedFile?.exists() == true) {
+            return true
+        }
+        cancelRequested = false
+        UpdateDownloadService.start(appContext, update.version, 0)
         stateFlow.update {
             it.copy(
                 downloading = true,
@@ -159,37 +263,49 @@ class UpdateManager(context: Context) {
                 error = null,
             )
         }
-        try {
+        return try {
             val file = withContext(Dispatchers.IO) { downloadAndVerifyApk(update) }
             downloadedFile = file
+            UpdateDownloadService.stopProgress(appContext)
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = 1f, downloaded = true)
             }
+            true
         } catch (error: CancellationException) {
             downloadedFile = null
+            UpdateDownloadService.stopProgress(appContext)
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false)
             }
             throw error
         } catch (error: UpdateException) {
             downloadedFile = null
+            UpdateDownloadService.stopProgress(appContext)
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = error.kind)
             }
+            false
         } catch (_: IOException) {
             downloadedFile = null
+            UpdateDownloadService.stopProgress(appContext)
+            val err = if (cancelRequested) null else UpdateError.NETWORK
             stateFlow.update {
-                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.NETWORK)
+                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
             }
+            false
         } catch (_: Throwable) {
             downloadedFile = null
+            UpdateDownloadService.stopProgress(appContext)
+            val err = if (cancelRequested) null else UpdateError.UNKNOWN
             stateFlow.update {
-                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = UpdateError.UNKNOWN)
+                it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
             }
+            false
         }
     }
 
     fun install(): Boolean {
+        UpdateDownloadService.clearReadyNotification(appContext)
         val file = downloadedFile?.takeIf { it.exists() }
         if (file == null) {
             downloadedFile = null
@@ -252,7 +368,7 @@ class UpdateManager(context: Context) {
                         it.tagName.startsWith("v") &&
                         it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
                 }
-                .sortedWith { left, right -> compareVersions(left.version(), right.version()) }
+                .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
                 .lastOrNull()
         }
     }
@@ -288,8 +404,15 @@ class UpdateManager(context: Context) {
             .url(update.apkUrl)
             .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
             .build()
+        val call = client.newCall(request)
+        synchronized(downloadControlLock) {
+            if (cancelRequested) {
+                throw CancellationException("Download cancelled")
+            }
+            activeDownloadCall = call
+        }
         try {
-            client.newCall(request).execute().use { response ->
+            call.execute().use { response ->
                 if (!response.isSuccessful) throw IOException("APK request failed: ${response.code}")
                 val body = response.body ?: throw IOException("empty APK response")
                 val total = body.contentLength().takeIf { it > 0 } ?: update.size
@@ -299,6 +422,9 @@ class UpdateManager(context: Context) {
                     body.byteStream().use { input ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
+                            if (cancelRequested) {
+                                throw CancellationException("Download cancelled")
+                            }
                             val read = input.read(buffer)
                             if (read < 0) break
                             output.write(buffer, 0, read)
@@ -309,6 +435,7 @@ class UpdateManager(context: Context) {
                                 if (bucket != lastProgress) {
                                     lastProgress = bucket
                                     stateFlow.update { it.copy(downloadProgress = progress) }
+                                    UpdateDownloadService.updateProgress(appContext, update.version, bucket)
                                 }
                             }
                         }
@@ -325,6 +452,12 @@ class UpdateManager(context: Context) {
             temp.delete()
             target.delete()
             throw t
+        } finally {
+            synchronized(downloadControlLock) {
+                if (activeDownloadCall === call) {
+                    activeDownloadCall = null
+                }
+            }
         }
     }
 
@@ -406,24 +539,14 @@ class UpdateManager(context: Context) {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun compareVersions(left: String, right: String): Int {
-        val a = versionParts(left)
-        val b = versionParts(right)
-        for (index in 0 until maxOf(a.size, b.size)) {
-            val diff = (a.getOrElse(index) { 0 }).compareTo(b.getOrElse(index) { 0 })
-            if (diff != 0) return diff
-        }
-        return 0
-    }
-
-    private fun versionParts(value: String): List<Int> =
-        value.split('.', '-').map { it.toIntOrNull() ?: 0 }
-
     private class UpdateException(val kind: UpdateError, message: String) : Exception(message)
 
     @Serializable
     private data class GitHubRelease(
         @SerialName("tag_name") val tagName: String,
+        val name: String = "",
+        val body: String = "",
+        @SerialName("html_url") val htmlUrl: String = "",
         val draft: Boolean = false,
         val prerelease: Boolean = false,
         val assets: List<GitHubAsset> = emptyList(),

@@ -253,6 +253,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.update.download() }
     }
 
+    fun downloadAndInstallUpdate() {
+        container.update.startDownloadAndInstall()
+    }
+
+    fun cancelUpdateDownload() {
+        container.update.cancelDownload()
+    }
+
+    fun openUpdateDialog() {
+        container.update.openDialog()
+    }
+
+    fun dismissUpdateDialog() {
+        container.update.dismissDialog()
+    }
+
     fun installUpdate() {
         container.update.install()
     }
