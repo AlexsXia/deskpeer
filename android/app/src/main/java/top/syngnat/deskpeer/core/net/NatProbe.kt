@@ -5,10 +5,10 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 data class NatProbeResult(
@@ -45,6 +45,7 @@ object NatProbe {
 
     private val random = SecureRandom()
     private val cacheLock = Any()
+    private val networkGeneration = AtomicLong(0L)
     private var cachedKey: String? = null
     private var cachedAtMs: Long = 0L
     private var cachedResult: NatProbeResult? = null
@@ -103,9 +104,14 @@ object NatProbe {
         }
     }
 
+    fun onNetworkChanged() {
+        networkGeneration.incrementAndGet()
+        invalidate()
+    }
+
     fun probeCached(iceUrls: List<String>, timeoutMs: Long = 700L, forceRefresh: Boolean = false): NatProbeResult {
         val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
-        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|${localIpv4Fingerprint()}"
+        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|net=${networkGeneration.get()}"
         val now = System.currentTimeMillis()
         var staleFallback: NatProbeResult? = null
         if (!forceRefresh) {
@@ -146,29 +152,6 @@ object NatProbe {
 
     internal fun clearCacheForTest() {
         invalidate()
-    }
-
-    private fun localIpv4Fingerprint(): String {
-        return runCatching {
-            val out = mutableListOf<String>()
-            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return ""
-            while (interfaces.hasMoreElements()) {
-                val iface = interfaces.nextElement()
-                if (!iface.isUp || iface.isLoopback) continue
-                val addrs = iface.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
-                        val b = addr.address
-                        val b0 = b[0].toInt() and 0xff
-                        val b1 = b[1].toInt() and 0xff
-                        if (b0 == 198 && (b1 == 18 || b1 == 19)) continue
-                        addr.hostAddress?.let(out::add)
-                    }
-                }
-            }
-            out.sorted().joinToString(",")
-        }.getOrDefault("")
     }
 
     internal fun probeEndpoints(
