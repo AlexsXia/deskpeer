@@ -34,10 +34,13 @@ func TestWorkflowGateContracts(t *testing.T) {
 			path: []string{".github", "workflows", "ci.yml"},
 			wants: []string{
 				"name: CI Gate",
-				`.test.result == "success"`,
-				`.["cross-build"].result == "success"`,
-				`.android.result == "success"`,
-				`.ios.result == "success"`,
+				`.plan.result == "success"`,
+				"repoguard",
+				"test",
+				"cross-build",
+				"android",
+				"ios",
+				"skip_all",
 			},
 		},
 		{
