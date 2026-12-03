@@ -912,10 +912,12 @@ func (b *portListBuilder) addStride(basePort, step, startK, endK int) {
 	}
 }
 
+var punchRandIntN = rand.IntN
+
 func (b *portListBuilder) addRandom(n int) {
 	for attempts := n * 2; attempts > 0 && n > 0 && len(b.out) < b.cap; attempts-- {
 		before := len(b.out)
-		b.add(1024 + rand.IntN(65535-1024+1))
+		b.add(1024 + punchRandIntN(65535-1024+1))
 		if len(b.out) > before {
 			n--
 		}

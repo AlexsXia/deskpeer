@@ -14,21 +14,11 @@ private let vtCodecTypeVP9: CMVideoCodecType = 0x76703039 // 'vp09'
 final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
     private let baseFactory = RTCDefaultVideoDecoderFactory()
 
-    private static let supplementalRegistered: Void = {
-        if #available(iOS 14.0, *) {
-            VTRegisterSupplementalVideoDecoderIfAvailable(vtCodecTypeVP9)
-        }
-        if #available(iOS 17.0, *) {
-            VTRegisterSupplementalVideoDecoderIfAvailable(vtCodecTypeAV1)
-        }
-    }()
-
     func supportedCodecs() -> [RTCVideoCodecInfo] {
         baseFactory.supportedCodecs()
     }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
-        _ = Self.supplementalRegistered
         let fallback = baseFactory.createDecoder(info)
         let upper = info.name.uppercased()
 
@@ -213,7 +203,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
                 rotation: encodedImage.rotation,
                 timeStampNs: encodedImage.captureTimeMs * 1_000_000
             )
-            frame.timeStamp = encodedImage.timeStamp
+            frame.timeStamp = Int32(bitPattern: encodedImage.timeStamp)
             self.callback?(frame)
         }
 

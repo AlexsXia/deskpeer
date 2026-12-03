@@ -344,16 +344,14 @@ public enum VideoCodecConfigParser {
         _ = stillPicture
 
         let byte0: UInt8 = 0x81 // marker=1 (bit 7), version=1 (bits 0..6)
-        let byte1 = UInt8(((seqProfile & 0x07) << 5) | (seqLevelIdx0 & 0x1F))
-        let byte2 = UInt8(
-            ((seqTier0 & 1) << 7) |
-            ((highBitdepth & 1) << 6) |
-            ((twelveBit & 1) << 5) |
-            ((monoChrome & 1) << 4) |
-            ((subsamplingX & 1) << 3) |
-            ((subsamplingY & 1) << 2) |
-            (chromaSamplePos & 0x03)
-        )
+        let byte1: UInt8 = (UInt8(seqProfile & 0x07) << 5) | UInt8(seqLevelIdx0 & 0x1F)
+        var byte2: UInt8 = UInt8(seqTier0 & 1) << 7
+        byte2 |= UInt8(highBitdepth & 1) << 6
+        byte2 |= UInt8(twelveBit & 1) << 5
+        byte2 |= UInt8(monoChrome & 1) << 4
+        byte2 |= UInt8(subsamplingX & 1) << 3
+        byte2 |= UInt8(subsamplingY & 1) << 2
+        byte2 |= UInt8(chromaSamplePos & 0x03)
         let byte3: UInt8 = 0x00
 
         var av1c = Data([byte0, byte1, byte2, byte3])

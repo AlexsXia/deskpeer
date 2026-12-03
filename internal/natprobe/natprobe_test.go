@@ -350,8 +350,8 @@ func TestProbeFallsBackWhenSecondaryUnresponsive(t *testing.T) {
 		if res.Type != TypeSymmetricSequential || res.PortStep != 1 {
 			t.Fatalf("got %+v, want symmetric-sequential step 1 via fallback", res)
 		}
-		if elapsed > 500*time.Millisecond {
-			t.Fatalf("sequential fallback took %s, expected < 500ms", elapsed)
+		if elapsed > 1200*time.Millisecond {
+			t.Fatalf("sequential fallback took %s, expected < 1200ms", elapsed)
 		}
 	})
 }

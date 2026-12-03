@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"testing"
@@ -217,6 +218,16 @@ func TestHardNATPunchConnectsSymmetricRandomControllerToConeAgent(t *testing.T) 
 	}
 
 	t.Run("without_birthday_fails", func(t *testing.T) {
+		origRand := punchRandIntN
+		var randMu sync.Mutex
+		rng := rand.New(rand.NewPCG(1, 2))
+		punchRandIntN = func(n int) int {
+			randMu.Lock()
+			defer randMu.Unlock()
+			return rng.IntN(n)
+		}
+		t.Cleanup(func() { punchRandIntN = origRand })
+
 		noBD := fastSymCfg
 		noBD.BirthdaySockets = -1
 		ok, _, _, _ := runSymmetricRandomVsConePair(t, true, Options{
