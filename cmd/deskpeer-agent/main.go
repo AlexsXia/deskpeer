@@ -733,52 +733,7 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	case protocol.SessionModeTrusted:
 		return a.acceptTrustedRequestWithPayload(env, mode, payload)
 	case protocol.SessionModeUnattended:
-		if a.gate == nil {
-			a.gate = unattended.NewGate()
-		}
-		if err := a.gate.BeginAttempt(); err != nil {
-			a.sendReject(env, "Too many attempts. Try again later.")
-			return err
-		}
-		if err := unattended.VerifyEncrypted(a.statePath, a.identity, payload.Unattended, env.SessionID, env.DeviceID, a.identity.DeviceID); err != nil {
-			a.gate.FailedAttempt()
-			a.sendReject(env, "Unattended access is not enabled or the PIN is incorrect.")
-			return err
-		}
-		a.gate.SucceededAttempt()
-		a.gate.Approve(env.SessionID, env.DeviceID)
-		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
-		monitorIdx := -1
-		if payload.MonitorIndex != nil {
-			monitorIdx = *payload.MonitorIndex
-		}
-		perms := protocol.AllPermissions()
-		if payload.RequestedPermissions != nil {
-			perms = payload.RequestedPermissions.OrAllWhenEmpty()
-		}
-		a.approvalMu.Lock()
-		if a.pending == nil {
-			a.pending = make(map[string]*pendingApproval)
-		}
-		a.pending[env.SessionID] = &pendingApproval{
-			controllerID:    env.DeviceID,
-			controllerName:  strings.TrimSpace(payload.ControllerName),
-			controllerOS:    strings.TrimSpace(payload.ControllerOS),
-			controllerEmail: strings.TrimSpace(payload.ControllerEmail),
-			transportHint:   transport,
-			monitorIndex:    monitorIdx,
-			permissions:     perms,
-			trusted:         !strings.HasPrefix(env.DeviceID, "guest-"),
-			approved:        true,
-			expiresAt:       time.Now().Add(30 * time.Second),
-		}
-		a.approvalMu.Unlock()
-		if err := a.acceptApprovedRequest(env, mode); err != nil {
-			a.gate.Revoke(env.SessionID)
-			a.cancelApproval(env.SessionID)
-			return err
-		}
-		return nil
+		return a.handleUnattendedRequest(env, payload, transport)
 	default:
 		a.sendReject(env, "unsupported session mode")
 		return errors.New("unsupported session mode")

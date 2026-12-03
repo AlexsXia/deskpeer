@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +50,7 @@ type Device struct {
 	Platform       string
 	PublicKey      string
 	Role           string
+	DeviceCode     string
 	GroupName      string
 	Favorite       bool
 	AuthPolicy     string
@@ -183,6 +185,7 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			platform TEXT NOT NULL,
 			public_key TEXT NOT NULL DEFAULT '',
 			role TEXT NOT NULL DEFAULT 'target',
+			device_code TEXT NOT NULL DEFAULT '',
 			group_name TEXT NOT NULL DEFAULT '',
 			favorite INTEGER NOT NULL DEFAULT 0,
 			auth_policy TEXT NOT NULL DEFAULT 'trusted',
@@ -240,6 +243,9 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 		return err
 	}
 	if err := s.ensureDeviceMetadataColumns(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureDeviceCodeColumn(ctx); err != nil {
 		return err
 	}
 	if err := s.ensureUserPreferencesColumns(ctx); err != nil {
@@ -335,6 +341,107 @@ func (s *Store) ensureDeviceMetadataColumns(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) ensureDeviceCodeColumn(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(devices)`)
+	if err != nil {
+		return fmt.Errorf("inspect devices table: %w", err)
+	}
+	hasDeviceCode := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			kind       string
+			notNull    int
+			defaultVal sql.NullString
+			primaryKey int
+		)
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultVal, &primaryKey); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("read devices columns: %w", err)
+		}
+		if name == "device_code" {
+			hasDeviceCode = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close devices columns: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read devices columns: %w", err)
+	}
+	if !hasDeviceCode {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE devices ADD COLUMN device_code TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add device column device_code: %w", err)
+		}
+	}
+
+	missingRows, err := s.db.QueryContext(ctx, `SELECT id FROM devices WHERE role = ? AND device_code = ''`, DeviceRoleTarget)
+	if err != nil {
+		return fmt.Errorf("query devices missing device_code: %w", err)
+	}
+	var missingIDs []string
+	for missingRows.Next() {
+		var id string
+		if err := missingRows.Scan(&id); err != nil {
+			_ = missingRows.Close()
+			return fmt.Errorf("scan device missing device_code: %w", err)
+		}
+		missingIDs = append(missingIDs, id)
+	}
+	if err := missingRows.Close(); err != nil {
+		return fmt.Errorf("close devices missing device_code: %w", err)
+	}
+	if err := missingRows.Err(); err != nil {
+		return fmt.Errorf("read devices missing device_code: %w", err)
+	}
+
+	for _, id := range missingIDs {
+		assigned := false
+		for attempt := 0; attempt < 32; attempt++ {
+			code, err := generateDeviceCode()
+			if err != nil {
+				return fmt.Errorf("generate device code: %w", err)
+			}
+			exists, err := s.DeviceCodeExists(ctx, code)
+			if err != nil {
+				return fmt.Errorf("check device code uniqueness: %w", err)
+			}
+			if exists {
+				continue
+			}
+			if _, err := s.db.ExecContext(ctx, `UPDATE devices SET device_code = ? WHERE id = ? AND device_code = ''`, code, id); err != nil {
+				if isUniqueConstraintError(err) {
+					continue
+				}
+				return fmt.Errorf("backfill device code: %w", err)
+			}
+			assigned = true
+			break
+		}
+		if !assigned {
+			return errors.New("could not allocate unique device code during backfill")
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_device_code ON devices(device_code) WHERE device_code != ''`); err != nil {
+		return fmt.Errorf("create device code index: %w", err)
+	}
+	return nil
+}
+
+func generateDeviceCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(900_000_000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%09d", 100_000_000+n.Int64()), nil
+}
+
+func isUniqueConstraintError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "unique")
 }
 
 func (s *Store) ensureUserPreferencesColumns(ctx context.Context) error {
@@ -667,15 +774,34 @@ func (s *Store) CreateDevice(ctx context.Context, userID, name, platform, public
 	}
 	now := time.Now().UTC()
 	device := Device{ID: newID(), UserID: userID, Name: name, Platform: platform, PublicKey: publicKey, Role: role, AuthPolicy: "trusted", CreatedAt: now}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,auth_policy,created_at) VALUES(?,?,?,?,?,?,?,?)`,
-		device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, device.AuthPolicy, now.Unix())
-	if err != nil {
+	if role != DeviceRoleTarget {
+		_, err := s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,device_code,auth_policy,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, "", device.AuthPolicy, now.Unix())
+		if err != nil {
+			return Device{}, fmt.Errorf("create device: %w", err)
+		}
+		return device, nil
+	}
+	for attempt := 0; attempt < 32; attempt++ {
+		code, err := generateDeviceCode()
+		if err != nil {
+			return Device{}, fmt.Errorf("generate device code: %w", err)
+		}
+		device.DeviceCode = code
+		_, err = s.db.ExecContext(ctx, `INSERT INTO devices(id,user_id,name,platform,public_key,role,device_code,auth_policy,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			device.ID, device.UserID, device.Name, device.Platform, device.PublicKey, device.Role, device.DeviceCode, device.AuthPolicy, now.Unix())
+		if err == nil {
+			return device, nil
+		}
+		if isUniqueConstraintError(err) {
+			continue
+		}
 		return Device{}, fmt.Errorf("create device: %w", err)
 	}
-	return device, nil
+	return Device{}, errors.New("create device: could not allocate unique device code")
 }
 
-const deviceSelectColumns = `id,user_id,name,platform,public_key,role,group_name,favorite,auth_policy,mac_address,last_ip,preferred_codec,tags,created_at,last_seen_at`
+const deviceSelectColumns = `id,user_id,name,platform,public_key,role,device_code,group_name,favorite,auth_policy,mac_address,last_ip,preferred_codec,tags,created_at,last_seen_at`
 
 func (s *Store) ListDevices(ctx context.Context, userID string) ([]Device, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceSelectColumns+`
@@ -706,6 +832,38 @@ func (s *Store) GetDevice(ctx context.Context, id string) (Device, error) {
 		return Device{}, err
 	}
 	return device, nil
+}
+
+func (s *Store) GetDeviceByCode(ctx context.Context, code string) (Device, error) {
+	code = strings.TrimSpace(code)
+	if len(code) != 9 {
+		return Device{}, ErrNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT `+deviceSelectColumns+` FROM devices WHERE role = ? AND device_code = ?`, DeviceRoleTarget, code)
+	device, err := scanDevice(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Device{}, ErrNotFound
+		}
+		return Device{}, err
+	}
+	return device, nil
+}
+
+func (s *Store) DeviceCodeExists(ctx context.Context, code string) (bool, error) {
+	code = strings.TrimSpace(code)
+	if len(code) != 9 {
+		return false, nil
+	}
+	var marker int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM devices WHERE device_code = ? LIMIT 1`, code).Scan(&marker)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) UpdateDeviceMetadata(ctx context.Context, userID, deviceID string, patch DevicePatch) (Device, error) {
@@ -877,7 +1035,7 @@ func scanDevice(row scanner) (Device, error) {
 	var createdAt int64
 	var lastSeenAt sql.NullInt64
 	if err := row.Scan(
-		&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role,
+		&device.ID, &device.UserID, &device.Name, &device.Platform, &device.PublicKey, &device.Role, &device.DeviceCode,
 		&device.GroupName, &fav, &device.AuthPolicy, &device.MACAddress, &device.LastIP, &device.PreferredCodec, &device.Tags,
 		&createdAt, &lastSeenAt,
 	); err != nil {

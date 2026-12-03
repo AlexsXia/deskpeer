@@ -191,7 +191,7 @@ func (s *Server) handleShareCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing share target")
 		return
 	}
-	result, err := s.guests.create(target.target, "")
+	result, err := s.guests.create(target.target, "", s.deviceCodeTakenFunc(r.Context()))
 	if err != nil {
 		s.log.Error("create share code", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not create remote code")

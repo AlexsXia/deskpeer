@@ -9,12 +9,13 @@ DeskPeer 的桌面客户端自带一个托管 `deskpeer-agent.exe`。普通用�
 两种模式：
 
 - **未登录/匿名分享模式**：Agent 使用临时 share target，领取 9 位远控码；不会写入账号设备列表。远控码每次会话仍要求目标端人工确认。
-- **登录模式**：Agent 使用客户端共享的保护会话，注册当前账号下持久化的 `target` 设备，可用于设备列表和无人值守连接。
+- **登录模式**：Agent 使用客户端共享的保护会话，注册当前账号下持久化的 `target` 设备（含永久 9 位固定 `device_code`），可用于设备列表、同账号直连和无人值守连接；持久化 `device_code` 也会同步写入 `managed-guest-code.json`。
 
 托管模式的默认状态文件：
 
 - `%APPDATA%\DeskPeer\managed-agent-identity.json`：托管 Agent 的设备身份。
-- `%APPDATA%\DeskPeer\managed-guest-code.json`：当前远控码。
+- `%APPDATA%\DeskPeer\managed-guest-code.json`：当前临时远控码及永久固定 `device_code`。
+- `%APPDATA%\DeskPeer\unattended.json`：无人值守状态与 `allow_external` 开关（客户端启动托管 Agent 与同步 Windows 服务配置时均会显式传递 `DESKPEER_UNATTENDED_PATH`）。
 - `%APPDATA%\DeskPeer\managed-agent.log`：Agent 日志。
 
 修改客户端或 Agent 的启动逻辑时，至少检查日志中是否出现 `share target ready` / `device ready` 和 `agent online`。
@@ -78,11 +79,25 @@ DESKPEER_CREDENTIALS_FILE=/path/to/credentials.txt deskpeer-agent.exe
 | `DESKPEER_SHARE_ONLY=1` | 不登录，匿名分享模式。 |
 | `DESKPEER_PARENT_PID` | 托管模式的父进程 PID；父进程消失后退出。 |
 | `DESKPEER_DOWNLOAD_DIR` | 文件接收目录，默认 `Downloads/DeskPeer`。 |
-| `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件；Agent 和控制端必须指向同一文件。 |
+| `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件（含 PIN 哈希与 `allow_external`）；托管 Agent 与 Windows 服务配置文件（`unattended_path` 与 `env`）均由桌面端自动透传，确保读写同一文件。 |
 | `DESKPEER_FORCE_TURN=1` | 只使用 TURN relay，供诊断使用。 |
 | `DESKPEER_TURN_IP` | 在本地 DNS/Fake-IP 干扰时覆盖 TURN 的 IP。 |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | 自然回落时允许 relay 候选被选中的最短等待，默认 `1000` 毫秒；设回 `2000` 可恢复 Pion 原默认。 |
 | `DESKPEER_AUTO_APPROVE_ATTENDED=1` | 仅限 headless/CI 自动同意，生产设备不要设置。 |
+
+### 无人值守 CLI 管理
+
+可通过子命令配置或查看无人值守 PIN 与外部设备码访问开关（`allow_external` 默认为 `true`）：
+
+```sh
+echo "123456" | deskpeer-agent.exe unattended set
+deskpeer-agent.exe unattended allow-external off   # 仅允许同账号设备使用无人值守 PIN
+deskpeer-agent.exe unattended allow-external on    # 允许外部固定设备码 + PIN 连接
+deskpeer-agent.exe unattended status               # 输出 enabled=... allow_external=... updated_at=...
+deskpeer-agent.exe unattended disable
+```
+
+`SetPassword` 与 `Disable` 会保留已配置的 `allow_external` 偏好。
 
 ### 登录后自启（Windows）
 

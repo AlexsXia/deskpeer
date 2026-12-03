@@ -39,9 +39,17 @@ func ValidatePIN(pin string) error {
 }
 
 type State struct {
-	Enabled      bool      `json:"enabled"`
-	PasswordHash string    `json:"password_hash,omitempty"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	Enabled       bool      `json:"enabled"`
+	PasswordHash  string    `json:"password_hash,omitempty"`
+	AllowExternal *bool     `json:"allow_external,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// ExternalAllowed reports whether external (guest-*) callers are permitted to
+// authenticate with the unattended PIN. Legacy state files without the field
+// default to true.
+func (s State) ExternalAllowed() bool {
+	return s.AllowExternal == nil || *s.AllowExternal
 }
 
 func Load(path string) (State, error) {
@@ -70,11 +78,39 @@ func SetPassword(path, pin string) error {
 	if err != nil {
 		return err
 	}
-	return save(path, State{Enabled: true, PasswordHash: hash, UpdatedAt: time.Now().UTC()})
+	allowExternal := true
+	if prev, err := Load(path); err == nil && prev.AllowExternal != nil {
+		allowExternal = *prev.AllowExternal
+	}
+	return save(path, State{
+		Enabled:       true,
+		PasswordHash:  hash,
+		AllowExternal: &allowExternal,
+		UpdatedAt:     time.Now().UTC(),
+	})
+}
+
+func SetAllowExternal(path string, allow bool) error {
+	state, err := Load(path)
+	if err != nil {
+		return err
+	}
+	state.AllowExternal = &allow
+	state.UpdatedAt = time.Now().UTC()
+	return save(path, state)
 }
 
 func Disable(path string) error {
-	return save(path, State{Enabled: false, UpdatedAt: time.Now().UTC()})
+	var allowExternal *bool
+	if prev, err := Load(path); err == nil && prev.AllowExternal != nil {
+		v := *prev.AllowExternal
+		allowExternal = &v
+	}
+	return save(path, State{
+		Enabled:       false,
+		AllowExternal: allowExternal,
+		UpdatedAt:     time.Now().UTC(),
+	})
 }
 
 func Verify(path, pin string) (bool, error) {

@@ -17,15 +17,15 @@ func TestGuestCodeReusableAndTokenSurvivesCodeExpiry(t *testing.T) {
 		Name:   "Office PC",
 		Role:   store.DeviceRoleTarget,
 	}
-	issued, err := registry.create(target, target.UserID)
+	issued, err := registry.create(target, target.UserID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := registry.join(issued.Code)
+	first, err := registry.join(issued.Code, "127.0.0.1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := registry.join(issued.Code)
+	second, err := registry.join(issued.Code, "127.0.0.2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestGuestCodeReusableAndTokenSurvivesCodeExpiry(t *testing.T) {
 	member.expiresAt = time.Now().Add(time.Hour)
 	registry.mu.Unlock()
 
-	if _, err := registry.join(issued.Code); !errors.Is(err, errGuestCode) {
+	if _, err := registry.join(issued.Code, "127.0.0.1"); !errors.Is(err, errGuestCode) {
 		t.Fatalf("expired code join error = %v", err)
 	}
 	if _, ok := registry.lookupToken(first.Token); !ok {
@@ -57,7 +57,7 @@ func TestGuestCodeReusableAndTokenSurvivesCodeExpiry(t *testing.T) {
 func TestGuestCodeHashDoesNotStoreRawCode(t *testing.T) {
 	registry := newGuestRegistry()
 	target := store.Device{ID: "target-1", UserID: "user-1", Role: store.DeviceRoleTarget}
-	issued, err := registry.create(target, target.UserID)
+	issued, err := registry.create(target, target.UserID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
