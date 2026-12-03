@@ -807,6 +807,8 @@ func (cs *controllerSession) videoDisplayLoop() {
 				}
 				previous = frame
 				cs.captureYUVPreview(frame.image)
+				cs.renderedFrameCount.Add(1)
+				cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
 				decodedFrames++
 				cs.firstFrameOnce.Do(func() {
 					cs.firstFrameReady.Store(true)

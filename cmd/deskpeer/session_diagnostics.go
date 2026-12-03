@@ -10,6 +10,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/input"
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
 
@@ -18,6 +19,7 @@ const maxRTTHistoryPoints = 60
 func (cs *controllerSession) telemetryLoop() {
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
+	prevRenderedFrames := cs.renderedFrameCount.Load()
 	for {
 		select {
 		case <-cs.done:
@@ -27,12 +29,21 @@ func (cs *controllerSession) telemetryLoop() {
 				return
 			}
 			snap := cs.peer.CollectTelemetry()
+			measuredFPS := false
+			fps := 0
 			cs.telemetryMu.Lock()
 			if !cs.prevSampleAt.IsZero() && snap.BytesReceived >= cs.prevBytes {
 				dt := now.Sub(cs.prevSampleAt).Seconds()
 				if dt > 0 {
 					cs.bitrateMbps = float64(snap.BytesReceived-cs.prevBytes) * 8.0 / dt / 1_000_000.0
 				}
+			}
+			if cs.firstFrameReady.Load() && !cs.prevSampleAt.IsZero() {
+				curFrames := cs.renderedFrameCount.Load()
+				deltaFrames := int(curFrames - prevRenderedFrames)
+				prevRenderedFrames = curFrames
+				fps = computeStreamFPS(deltaFrames, now.Sub(cs.prevSampleAt))
+				measuredFPS = true
 			}
 			cs.prevBytes = snap.BytesReceived
 			cs.prevSampleAt = now
@@ -45,7 +56,33 @@ func (cs *controllerSession) telemetryLoop() {
 			}
 			open := cs.diagnosticsOpen.Load()
 			cs.telemetryMu.Unlock()
-			if open {
+
+			fpsChanged := false
+			statusText := ""
+			if measuredFPS {
+				prevMeasured := cs.hasMeasuredFPS.Swap(true)
+				prevFPS := cs.renderedFPS.Swap(int32(fps))
+				fpsChanged = !prevMeasured || int(prevFPS) != fps
+				if fps == 0 {
+					lastAt := cs.lastRenderedFrameAt.Load()
+					if lastAt > 0 && now.Sub(time.Unix(0, lastAt)) >= 2*time.Second {
+						cs.mu.Lock()
+						codec := cs.activeVideoCodec
+						width, height := cs.videoSettings.Width, cs.videoSettings.Height
+						cs.mu.Unlock()
+						if codec != protocol.VideoCodecAuto && width > 0 && height > 0 {
+							statusText = fmt.Sprintf("%s stream: 0 fps · %dx%d", strings.ToUpper(string(codec)), width, height)
+						}
+					}
+				}
+			}
+			if statusText != "" {
+				cs.updateSessionUI(func() {
+					if cs.app.session == cs {
+						cs.status = statusText
+					}
+				})
+			} else if open || fpsChanged {
 				cs.updateSessionUI(func() {})
 			}
 		}

@@ -32,12 +32,14 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 	return requested
 }
 
+const minVideoBitrateScale = 15
+
 func scaledVideoBitrate(base, scale int) int {
 	if scale <= 0 || scale > 100 {
 		scale = 100
 	}
-	if scale < 40 {
-		scale = 40
+	if scale < minVideoBitrateScale {
+		scale = minVideoBitrateScale
 	}
 	return base * scale / 100
 }
@@ -119,10 +121,10 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 	keyframe := min(max(fps*2, 30), 120)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
-	vpxCBR := false
+	vpxCQ := false
 	switch encoder {
 	case "libvpx-vp9":
-		vpxCBR = true
+		vpxCQ = true
 		args = append(args,
 			"-profile:v", "0",
 			"-pix_fmt", "yuv420p",
@@ -130,6 +132,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-cpu-used", "8",
 			"-qmin", "4",
 			"-qmax", "52",
+			"-crf", "24",
 			"-undershoot-pct", "95",
 			"-tile-columns", "2",
 			"-threads", threads,
@@ -139,7 +142,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-error-resilient", "1",
 		)
 	case "libvpx":
-		vpxCBR = true
+		vpxCQ = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
@@ -147,6 +150,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-slices", "4",
 			"-qmin", "4",
 			"-qmax", "52",
+			"-crf", "22",
 			"-undershoot-pct", "95",
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -203,10 +207,9 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		)
 	}
 	rateStr := strconv.Itoa(bitrate)
-	if vpxCBR {
+	if vpxCQ {
 		args = append(args,
 			"-b:v", rateStr,
-			"-minrate", rateStr,
 			"-maxrate", rateStr,
 			"-bufsize", rateStr,
 		)

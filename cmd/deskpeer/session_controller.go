@@ -128,6 +128,10 @@ type controllerSession struct {
 	mediaConnected         atomic.Bool
 	firstFrameReady        atomic.Bool
 	firstFrameOnce         sync.Once
+	renderedFrameCount     atomic.Int64
+	lastRenderedFrameAt    atomic.Int64
+	renderedFPS            atomic.Int32
+	hasMeasuredFPS         atomic.Bool
 	showLocalCursor    bool
 	remoteCursorHidden bool
 	remoteCursorShape  string
