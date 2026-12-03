@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.0.47
+
+### 中文
+
+- 错误提示脱敏与 HTTP/2 连接保活加固：Desktop 与 iOS 客户端对网络超时、不可达及会话失效提示进行友好化归并并屏蔽信令服务器地址，避免前端直接暴露原始 IP 或域名；`internal/client` 收紧 `IdleConnTimeout`/`ResponseHeaderTimeout` 并配置 HTTP/2 Ping 保活，防止系统休眠或网络切换后复用半开连接导致超时。
+- 修复双端设备在线状态不同步与 `DeskPeerService` 令牌失步：补齐 Windows `DeskPeerService` 与客户端之间的双向会话及配置同步，避免令牌轮转后后台服务长期处于离线或匿名共享状态；`finishAuth` 改为强制接管同目录残留进程，`instance_lock` 新增 `share_only` 与 `server_url` 感知以自动替换旧模式或旧地址进程；`deskpeer-agent` 启动与 WebSocket `401` 重连接入令牌刷新恢复，临时访客远控码改为仅在信令 WebSocket 在线后生成与刷新，服务端临时码加入接口同步返回实时在线状态。
+- 修复 Windows 桌面端与任务栏图标偏小问题：将 [resources/icon.svg](resources/icon.svg) 与 `resources/icon.png` 调整为满画布全出血圆角布局并微调银杏主标比例，消除外围 16px 透明留白，并新增 `repoguard` 契约测试防止回退。
+
+### English
+
+- Redact signaling server addresses in errors and harden HTTP/2 connection health: normalize timeout, unreachable, and session errors while masking raw server IPs/URLs across Desktop and iOS (`internal/client`, `cmd/deskpeer`, `ios/DeskPeerApp`), and configure tighter idle timeouts plus HTTP/2 pings to avoid stalled half-open connections after sleep or network changes.
+- Fix asymmetric online presence, Windows service token drift, and offline guest codes: implement bidirectional session and config sync between the Desktop client and `DeskPeerService`, use force takeover on `finishAuth`, make `instance_lock` aware of `share_only` and `server_url` transitions, add startup/WebSocket-401 auth recovery in `deskpeer-agent`, gate temporary guest code creation on active signaling connections, and populate `Target.Online` on temporary guest join responses (`cmd/deskpeer`, `cmd/deskpeer-agent`, `internal/server`).
+- Fix undersized Windows desktop and taskbar icon: update the 1024×1024 desktop app icon artwork to a full-bleed rounded tile with balanced mark scaling (`resources/icon.svg`, `resources/icon.png`) and enforce it with `internal/repoguard`.
+
 ## 0.0.46
 
 ### 中文
