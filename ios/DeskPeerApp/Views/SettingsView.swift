@@ -222,7 +222,7 @@ struct SettingsView: View {
                             .foregroundStyle(p.textMuted)
                         Spacer()
                         if let rtt = vm.signalRTTMs {
-                            StatusPill(text: "\(rtt) ms", color: p.success)
+                            StatusPill(text: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), color: p.success)
                         }
                     }
                     Spacer().frame(height: 12)
@@ -235,7 +235,7 @@ struct SettingsView: View {
                     Spacer().frame(height: 12)
                     HStack(spacing: 8) {
                         SecondaryActionButton(title: "测速", disabled: vm.isBusy) {
-                            Task { await vm.pingServer() }
+                            Task { await vm.pingServer(manual: true) }
                         }
                         PrimaryActionButton(
                             title: "保存",

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoginMeICEAndTokens(t *testing.T) {
@@ -320,5 +321,59 @@ func TestDialSignalReturnsHTTPErrorOnUnauthorized(t *testing.T) {
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Status != http.StatusUnauthorized || httpErr.Code != "unauthorized" {
 		t.Fatalf("err = %#v, want 401 HTTPError", err)
+	}
+}
+
+func TestParseCloudflareRayPOP(t *testing.T) {
+	cases := map[string]string{
+		"a64218703bd29afc-AMS":    "AMS",
+		" a640c9507c4c66a2-hkg ":  "HKG",
+		"8f123456-SIN":            "SIN",
+		"":                        "",
+		"no-hyphen":               "",
+		"abc-123":                 "",
+		"abc-ABCD":                "",
+		"abc-HK":                  "",
+		"abc-":                    "",
+	}
+	for in, want := range cases {
+		if got := ParseCloudflareRayPOP(in); got != want {
+			t.Fatalf("ParseCloudflareRayPOP(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPingHealthInfoWarmUpAndEdgePOP(t *testing.T) {
+	var calls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		if calls == 1 {
+			// Simulate cold TCP+TLS handshake overhead on first request.
+			time.Sleep(60 * time.Millisecond)
+		} else {
+			time.Sleep(5 * time.Millisecond)
+		}
+		w.Header().Set("CF-Ray", "a64218703bd29afc-AMS")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer ts.Close()
+
+	c := New(ts.URL)
+	info, err := c.PingHealthInfo(context.Background(), true, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3 (1 cold + 2 warm)", calls)
+	}
+	if info.EdgePOP != "AMS" {
+		t.Fatalf("EdgePOP = %q, want AMS", info.EdgePOP)
+	}
+	if info.RTT >= 50*time.Millisecond {
+		t.Fatalf("RTT = %v, expected cold 60ms sample to be discarded", info.RTT)
 	}
 }

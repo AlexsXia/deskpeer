@@ -303,6 +303,12 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 	if got := switchApp.apiClient().BaseURL(); got != defaultServerURL {
 		t.Fatalf("cleared BaseURL() = %q, want %q", got, defaultServerURL)
 	}
+	if got := formatSignalRTTBadge(42, ""); got != "42 ms" {
+		t.Fatalf("formatSignalRTTBadge(42, \"\") = %q, want \"42 ms\"", got)
+	}
+	if got := formatSignalRTTBadge(42, "HKG"); got != "42 ms · HKG" {
+		t.Fatalf("formatSignalRTTBadge(42, \"HKG\") = %q, want \"42 ms · HKG\"", got)
+	}
 }
 
 func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {

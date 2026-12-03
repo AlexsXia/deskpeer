@@ -319,8 +319,16 @@ fun SettingsScreen(
                     Spacer(Modifier.size(9.dp))
                     Text(stringResource(R.string.settings_server_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     uiState.signalRttMs?.let { rtt ->
+                        val pop = uiState.signalEdgePop
                         Spacer(Modifier.size(10.dp))
-                        StatusPill(text = stringResource(R.string.settings_rtt_ms, rtt), color = p.success)
+                        StatusPill(
+                            text = if (!pop.isNullOrBlank()) {
+                                stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
+                            } else {
+                                stringResource(R.string.settings_rtt_ms, rtt)
+                            },
+                            color = p.success,
+                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))

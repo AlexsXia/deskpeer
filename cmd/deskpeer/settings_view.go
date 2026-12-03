@@ -220,6 +220,9 @@ func (a *app) settingsAccountNodeCard(c *ui.Context, p palette, fp string) {
 		if a.signalOnline && a.signalRTTMs > 0 {
 			sigDot = p.Success
 			sigText = fmt.Sprintf("%s · %dms", hostLabel, a.signalRTTMs)
+			if a.signalEdgePOP != "" {
+				sigText += " · " + a.signalEdgePOP
+			}
 		}
 		ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Width(6).Height(6).Radius(3).Background(sigDot).Shrink(0)

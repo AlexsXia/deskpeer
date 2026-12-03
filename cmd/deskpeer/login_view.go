@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"strings"
 	"time"
@@ -165,7 +164,7 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 							tText(c, "Signaling Server").FontSize(11.5).FontWeight(650).TextColor(p.Text)
 							ui.Box(c).Grow(1)
 							if a.signalOnline && a.signalRTTMs > 0 {
-								pillBadge(c, p, fmt.Sprintf("%d ms", a.signalRTTMs), badgeSuccess)
+								pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
 							} else {
 								pillBadge(c, p, "Offline", badgeNeutral)
 							}

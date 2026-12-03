@@ -454,6 +454,18 @@ struct DeskPeerCoreVerify {
         expect(!SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 19), "SessionMediaPolicy preserves measured FPS after first frame")
         expect(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: false, currentFps: nil), "SessionMediaPolicy accepts initial policy FPS before first frame")
 
+        expect(ApiClient.parseCloudflareRayPop("a64218703bd29afc-AMS") == "AMS", "parseCloudflareRayPop extracts AMS")
+        expect(ApiClient.parseCloudflareRayPop(" a640c9507c4c66a2-hkg ") == "HKG", "parseCloudflareRayPop uppercases POP")
+        expect(ApiClient.parseCloudflareRayPop("abc-123") == nil, "parseCloudflareRayPop rejects digits")
+        let coldPing = HealthPingResult(rttMs: 900, edgePop: "AMS")
+        let warmPing = ApiClient.selectWarmPingResult(
+            first: coldPing,
+            warmSamples: [HealthPingResult(rttMs: 310, edgePop: "AMS"), HealthPingResult(rttMs: 220, edgePop: "HKG")]
+        )
+        expect(warmPing == HealthPingResult(rttMs: 220, edgePop: "HKG"), "selectWarmPingResult picks min warm sample and POP")
+        expect(ApiClient.formatRttBadge(rttMs: 220, edgePop: nil) == "220 ms", "formatRttBadge without POP")
+        expect(ApiClient.formatRttBadge(rttMs: 220, edgePop: "HKG") == "220 ms · HKG", "formatRttBadge with POP")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/url"
 	"runtime"
@@ -311,20 +312,31 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 	}()
 }
 
+func formatSignalRTTBadge(rttMs int, edgePOP string) string {
+	if pop := strings.TrimSpace(edgePOP); pop != "" {
+		return fmt.Sprintf("%d ms · %s", rttMs, pop)
+	}
+	return fmt.Sprintf("%d ms", rttMs)
+}
+
 func (a *app) pingSignalingNow() {
+	a.pingSignaling(false)
+}
+
+func (a *app) pingSignaling(manual bool) {
 	c := a.apiClient()
-	warmUp := !a.signalingPinged.Load()
+	lastSec := a.lastSignalPingAt.Load()
+	needsWarmUp := manual || !a.signalingPinged.Load() || lastSec == 0 || time.Since(time.Unix(lastSec, 0)) >= 60*time.Second
+	warmSamples := 1
+	timeout := 10 * time.Second
+	if manual {
+		warmSamples = 2
+		timeout = 18 * time.Second
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		rtt, err := c.PingHealth(ctx)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		info, err := c.PingHealthInfo(ctx, needsWarmUp, warmSamples)
 		cancel()
-		if err == nil && warmUp && rtt < 2*time.Second {
-			warmCtx, warmCancel := context.WithTimeout(context.Background(), 6*time.Second)
-			if warmRTT, warmErr := c.PingHealth(warmCtx); warmErr == nil {
-				rtt = warmRTT
-			}
-			warmCancel()
-		}
 		a.update(func() {
 			if a.apiClient() != c {
 				return
@@ -333,14 +345,23 @@ func (a *app) pingSignalingNow() {
 			if err != nil {
 				a.signalOnline = false
 				a.signalRTTMs = 0
+				a.signalEdgePOP = ""
+				if manual {
+					a.showToast(tr("Signaling server unreachable"), badgeDanger)
+				}
 				return
 			}
 			a.signalOnline = true
-			ms := int(rtt.Milliseconds())
+			ms := int(info.RTT.Milliseconds())
 			if ms < 1 {
 				ms = 1
 			}
 			a.signalRTTMs = ms
+			a.signalEdgePOP = info.EdgePOP
+			a.lastSignalPingAt.Store(time.Now().Unix())
+			if manual {
+				a.showToast(trf("Signaling reachable · %s", formatSignalRTTBadge(ms, info.EdgePOP)), badgeSuccess)
+			}
 		})
 	}()
 }
@@ -635,7 +656,7 @@ func (a *app) applyServerURL(raw string) {
 		if err := saveLocalPrefs(a.localPrefs); err != nil {
 			log.Printf("save server URL: %v", err)
 		}
-		a.pingSignalingNow()
+		a.pingSignaling(true)
 		a.showToast(tr("Testing signaling latency…"), badgeNeutral)
 		return
 	}
@@ -649,13 +670,15 @@ func (a *app) applyServerURL(raw string) {
 	a.guestClient = nil
 	a.signalOnline = false
 	a.signalRTTMs = 0
+	a.signalEdgePOP = ""
 	a.signalingPinged.Store(false)
+	a.lastSignalPingAt.Store(0)
 	a.localPrefs.ServerURL = stored
 	a.serverURLInput = stored
 	if err := saveLocalPrefs(a.localPrefs); err != nil {
 		log.Printf("save server URL: %v", err)
 	}
-	a.pingSignalingNow()
+	a.pingSignaling(true)
 	if isDefault {
 		a.showToast(tr("Using default signaling server"), badgeSuccess)
 	} else {

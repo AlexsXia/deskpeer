@@ -34,14 +34,18 @@ struct WelcomeView: View {
                     Spacer()
                     Button {
                         serverInput = ApiClient.editableServerURL(vm.serverURL)
-                        Task { await vm.pingServer() }
+                        Task { await vm.pingServer(manual: true) }
                         showServerSheet = true
                     } label: {
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(vm.signalRTTMs != nil ? p.success : p.warning)
                                 .frame(width: 6, height: 6)
-                            Text(vm.signalRTTMs != nil ? "\(serverHostDisplay) · \(vm.signalRTTMs!)ms" : "服务器")
+                            Text(
+                                vm.signalRTTMs.map { rtt in
+                                    vm.signalEdgePop.map { "\(serverHostDisplay) · \(rtt)ms · \($0)" } ?? "\(serverHostDisplay) · \(rtt)ms"
+                                } ?? "服务器"
+                            )
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(p.textSecondary)
                                 .lineLimit(1)

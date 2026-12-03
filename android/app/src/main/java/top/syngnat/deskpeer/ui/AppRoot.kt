@@ -146,7 +146,7 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
                 onGuest = { navController.navigate(ROUTE_GUEST) { launchSingleTop = true } },
                 onSaveServer = { url -> viewModel.saveServerUrl(url) { goWelcome() } },
-                onPingServer = viewModel::pingSignaling,
+                onPingServer = { viewModel.pingSignaling(manual = true) },
             )
         }
         composable(ROUTE_HOME) {
@@ -192,7 +192,7 @@ private fun AppNavigation(viewModel: AppViewModel) {
                 onUpdatePreferences = viewModel::updateAccountPreferences,
                 onUpdateTouchSettings = viewModel::updateTouchSettings,
                 onApproveQrLogin = viewModel::approveQrLogin,
-                onPingServer = viewModel::pingSignaling,
+                onPingServer = { viewModel.pingSignaling(manual = true) },
                 onSignOut = { viewModel.logout { goWelcome() } },
                 updateState = updateState,
                 onCheckUpdate = viewModel::checkForUpdates,

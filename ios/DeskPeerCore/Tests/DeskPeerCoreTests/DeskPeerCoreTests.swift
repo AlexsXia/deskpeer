@@ -567,4 +567,24 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertFalse(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 0))
         XCTAssertFalse(SessionMediaPolicy.shouldApplyPolicyDimensions(videoFrameSeen: true, currentWidth: 2560, currentHeight: 1440))
     }
+
+    func testHealthPingHelpers() {
+        XCTAssertEqual(ApiClient.parseCloudflareRayPop("a64218703bd29afc-AMS"), "AMS")
+        XCTAssertEqual(ApiClient.parseCloudflareRayPop(" a640c9507c4c66a2-hkg "), "HKG")
+        XCTAssertNil(ApiClient.parseCloudflareRayPop(nil))
+        XCTAssertNil(ApiClient.parseCloudflareRayPop("abc-123"))
+        XCTAssertNil(ApiClient.parseCloudflareRayPop("abc-ABCD"))
+
+        let cold = HealthPingResult(rttMs: 920, edgePop: "AMS")
+        let warm = [
+            HealthPingResult(rttMs: 310, edgePop: "AMS"),
+            HealthPingResult(rttMs: 245, edgePop: "HKG"),
+        ]
+        let selected = ApiClient.selectWarmPingResult(first: cold, warmSamples: warm)
+        XCTAssertEqual(selected, HealthPingResult(rttMs: 245, edgePop: "HKG"))
+        XCTAssertEqual(ApiClient.selectWarmPingResult(first: cold, warmSamples: []), cold)
+
+        XCTAssertEqual(ApiClient.formatRttBadge(rttMs: 245, edgePop: nil), "245 ms")
+        XCTAssertEqual(ApiClient.formatRttBadge(rttMs: 245, edgePop: "HKG"), "245 ms · HKG")
+    }
 }

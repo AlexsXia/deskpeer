@@ -133,8 +133,10 @@ type app struct {
 	prefsSaveMu            sync.Mutex
 	prefsSaveSeq           uint64
 	signalRTTMs            int
+	signalEdgePOP          string
 	signalOnline           bool
 	signalingPinged        atomic.Bool
+	lastSignalPingAt       atomic.Int64
 	serverURLInput         string
 	releaseChannel         string
 	autostartMu            sync.RWMutex

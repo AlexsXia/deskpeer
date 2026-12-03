@@ -136,6 +136,7 @@ fun WelcomeScreen(
                 ServerSelector(
                     serverUrl = uiState.serverUrl,
                     signalRttMs = uiState.signalRttMs,
+                    signalEdgePop = uiState.signalEdgePop,
                     onClick = {
                         onPingServer()
                         showServerSheet = true
@@ -246,7 +247,7 @@ fun WelcomeScreen(
 }
 
 @Composable
-private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () -> Unit) {
+private fun ServerSelector(serverUrl: String, signalRttMs: Long?, signalEdgePop: String?, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     val hostDisplay = if (ApiClient.isDefaultServerUrl(serverUrl)) {
         stringResource(R.string.default_server_label)
@@ -274,7 +275,11 @@ private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () ->
         )
         Spacer(Modifier.size(6.dp))
         Text(
-            text = if (signalRttMs != null) "$hostDisplay · ${signalRttMs}ms" else stringResource(R.string.settings_server),
+            text = when {
+                signalRttMs != null && !signalEdgePop.isNullOrBlank() -> "$hostDisplay · ${signalRttMs}ms · $signalEdgePop"
+                signalRttMs != null -> "$hostDisplay · ${signalRttMs}ms"
+                else -> stringResource(R.string.settings_server)
+            },
             color = p.textSecondary,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
