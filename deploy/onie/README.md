@@ -1,5 +1,7 @@
 # ONIE deployment
 
+**English** | [简体中文](README.zh-CN.md)
+
 The install script expects a Linux amd64 `deskpeer-server` binary at `/tmp/deskpeer-server` and this directory copied beside it.
 
 ```sh
