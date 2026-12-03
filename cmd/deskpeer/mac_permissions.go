@@ -41,6 +41,24 @@ func (a *app) loadMacPermissionReport() {
 	})
 }
 
+var openMacPermissionSettings = permission.OpenSettings
+
+func missingMacSettingsTarget(report permission.Report) (permission.Kind, string) {
+	if macScreenStatus(report) != permission.StatusGranted {
+		return permission.KindScreenRecording, "Opened Screen Recording settings. Enable DeskPeer, then click Check again."
+	}
+	if macInputStatus(report) != permission.StatusGranted {
+		return permission.KindAccessibility, "Opened Accessibility settings. Enable DeskPeer, then click Check again."
+	}
+	if report.InputMonitoring != permission.StatusGranted {
+		return permission.KindInputMonitoring, "Opened Input Monitoring settings. Enable DeskPeer, then click Check again."
+	}
+	if report.FullDiskAccess != permission.StatusGranted {
+		return permission.KindFullDiskAccess, "macOS has no system popup for Full Disk Access. Opened System Settings so you can enable DeskPeer manually."
+	}
+	return "", ""
+}
+
 func (a *app) checkMacPermissions(request bool) {
 	if runtime.GOOS != "darwin" || a.macPermissionsBusy {
 		return
@@ -95,6 +113,12 @@ func (a *app) checkMacPermissions(request bool) {
 					a.macPermissionsErr = tr(staleWarning)
 				}
 				_ = permission.WriteReport(permission.StatusPath(), report)
+				if request {
+					if kind, hint := missingMacSettingsTarget(report); kind != "" {
+						_ = openMacPermissionSettings(kind)
+						a.showToast(tr(hint), badgeAccent)
+					}
+				}
 				return
 			}
 			a.macPermissionsErr = message

@@ -14,6 +14,7 @@ func Check() Snapshot {
 
 func RequestScreenRecording() Status { return StatusUnsupported }
 func RequestAccessibility() Status   { return StatusUnsupported }
+func RequestInputMonitoring() Status { return StatusUnsupported }
 func RequestMicrophone() Status      { return StatusUnsupported }
 
 func bundleIdentifier() string { return "" }

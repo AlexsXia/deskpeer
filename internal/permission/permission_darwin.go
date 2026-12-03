@@ -21,6 +21,13 @@ static int deskpeer_input_monitoring_status(void) {
 	return 1;
 }
 
+static int deskpeer_request_input_monitoring(void) {
+	if (__builtin_available(macOS 10.15, *)) {
+		return CGRequestListenEventAccess() ? 1 : 0;
+	}
+	return 1;
+}
+
 @interface DeskPeerMicGrant : NSObject
 @property (atomic) int granted;
 @end
@@ -145,21 +152,55 @@ func inputMonitoringStatus() Status {
 	}
 }
 
-func fullDiskAccessStatus() Status {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return StatusUnknown
+type fullDiskProbe struct {
+	path  string
+	isDir bool
+}
+
+func defaultFullDiskProbes(home string) []fullDiskProbe {
+	probes := []fullDiskProbe{
+		{path: filepath.Join("/Library", "Application Support", "com.apple.TCC", "TCC.db"), isDir: false},
 	}
-	probe := filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db")
-	f, err := os.Open(probe)
-	if err == nil {
-		_ = f.Close()
-		return StatusGranted
+	if home != "" {
+		probes = append(probes,
+			fullDiskProbe{path: filepath.Join(home, "Library", "Application Support", "com.apple.TCC", "TCC.db"), isDir: false},
+			fullDiskProbe{path: filepath.Join(home, "Library", "Safari"), isDir: true},
+			fullDiskProbe{path: filepath.Join(home, "Library", "Mail"), isDir: true},
+		)
 	}
-	if os.IsPermission(err) {
-		return StatusDenied
+	return probes
+}
+
+func probeFullDiskAccess(probes []fullDiskProbe, probeFn func(fullDiskProbe) error) Status {
+	for _, p := range probes {
+		err := probeFn(p)
+		if err == nil {
+			return StatusGranted
+		}
+		if os.IsPermission(err) {
+			return StatusDenied
+		}
+		if os.IsNotExist(err) {
+			continue
+		}
 	}
 	return StatusUnknown
+}
+
+func fullDiskAccessStatus() Status {
+	home, _ := os.UserHomeDir()
+	return probeFullDiskAccess(defaultFullDiskProbes(home), func(p fullDiskProbe) error {
+		if p.isDir {
+			_, err := os.ReadDir(p.path)
+			return err
+		}
+		f, err := os.Open(p.path)
+		if err != nil {
+			return err
+		}
+		_ = f.Close()
+		return nil
+	})
 }
 
 func bundleIdentifier() string {
@@ -222,6 +263,14 @@ func RequestAccessibility() Status {
 		return StatusGranted
 	}
 	return StatusDenied
+}
+
+func RequestInputMonitoring() Status {
+	if inputMonitoringStatus() == StatusGranted {
+		return StatusGranted
+	}
+	C.deskpeer_request_input_monitoring()
+	return inputMonitoringStatus()
 }
 
 func RequestMicrophone() Status {

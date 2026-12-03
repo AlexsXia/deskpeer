@@ -50,6 +50,10 @@ func newSettingsTestApp(appearance int) *app {
 }
 
 func TestNormalizeSettingsCategory(t *testing.T) {
+	origOS := currentSettingsOS
+	t.Cleanup(func() { currentSettingsOS = origOS })
+
+	currentSettingsOS = func() string { return "darwin" }
 	for _, tc := range []struct {
 		in   int
 		want int
@@ -59,13 +63,21 @@ func TestNormalizeSettingsCategory(t *testing.T) {
 		{settingsCatShortcuts, settingsCatShortcuts},
 		{settingsCatNetwork, settingsCatNetwork},
 		{settingsCatSecurity, settingsCatSecurity},
+		{settingsCatMacPermissions, settingsCatMacPermissions},
 		{-1, settingsCatAppearance},
 		{-99, settingsCatAppearance},
-		{5, settingsCatAppearance},
+		{6, settingsCatAppearance},
 		{99, settingsCatAppearance},
 	} {
 		if got := normalizeSettingsCategory(tc.in); got != tc.want {
-			t.Fatalf("normalizeSettingsCategory(%d) = %d, want %d", tc.in, got, tc.want)
+			t.Fatalf("darwin normalizeSettingsCategory(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	for _, osName := range []string{"windows", "linux"} {
+		currentSettingsOS = func() string { return osName }
+		if got := normalizeSettingsCategory(settingsCatMacPermissions); got != settingsCatAppearance {
+			t.Fatalf("%s normalizeSettingsCategory(settingsCatMacPermissions) = %d, want %d", osName, got, settingsCatAppearance)
 		}
 	}
 }
@@ -326,5 +338,60 @@ func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
 	}
 	if got.AutoLockOnDisconnect || !got.PrivacyCurtain || !got.AutoUnlock {
 		t.Fatalf("policy after disable = %#v, want AutoLockOnDisconnect=false and others true", got)
+	}
+}
+
+func TestSettingsViewMacPermissionsMenuAndNoDuplicateButtons(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	origOS := currentSettingsOS
+	t.Cleanup(func() { currentSettingsOS = origOS })
+
+	t.Run("darwin shows menu item and renders single action buttons", func(t *testing.T) {
+		currentSettingsOS = func() string { return "darwin" }
+		a := newSettingsTestApp(appearanceLight)
+		tt := ui.NewTester(a.view, 1280, 800)
+
+		if !tt.HasText("macOS permissions") {
+			t.Fatal("expected 'macOS permissions' item inside Settings sidebar menu on darwin")
+		}
+		if err := tt.Click("macOS permissions"); err != nil {
+			t.Fatalf("click 'macOS permissions': %v", err)
+		}
+		if a.settingsCategory != settingsCatMacPermissions {
+			t.Fatalf("settingsCategory = %d, want %d", a.settingsCategory, settingsCatMacPermissions)
+		}
+		for _, absent := range []string{"Reset Defaults", "Save & Sync to Account"} {
+			if tt.HasText(absent) {
+				t.Fatalf("unexpected account-settings header button %q on macOS permissions panel", absent)
+			}
+		}
+
+		reqCount, checkCount := 0, 0
+		for _, info := range tt.AccessAll() {
+			if info.Role != ui.RoleButton {
+				continue
+			}
+			switch info.Name {
+			case "Request access":
+				reqCount++
+			case "Check again":
+				checkCount++
+			}
+		}
+		if reqCount != 1 || checkCount != 1 {
+			t.Fatalf("button counts Request access=%d, Check again=%d, want 1 and 1", reqCount, checkCount)
+		}
+	})
+
+	for _, osName := range []string{"windows", "linux"} {
+		t.Run("hides macOS permissions on "+osName, func(t *testing.T) {
+			currentSettingsOS = func() string { return osName }
+			a := newSettingsTestApp(appearanceDark)
+			a.settingsCategory = settingsCatMacPermissions
+			tt := ui.NewTester(a.view, 1280, 800)
+			if tt.HasText("macOS permissions") {
+				t.Fatalf("unexpected 'macOS permissions' shown on %s", osName)
+			}
+		})
 	}
 }
