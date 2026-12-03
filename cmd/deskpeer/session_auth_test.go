@@ -63,3 +63,24 @@ func TestBuildSessionRequestPayload(t *testing.T) {
 		t.Fatal("device without public key accepted")
 	}
 }
+
+func TestFormatSignalingError(t *testing.T) {
+	origLocale := appLocale
+	t.Cleanup(func() { appLocale = origLocale })
+
+	appLocale = func() string { return "zh-Hans" }
+	gotZh := formatSignalingError(" target device is offline ")
+	if gotZh == "target device is offline" || gotZh == "" {
+		t.Fatalf("expected localized zh offline guidance, got %q", gotZh)
+	}
+
+	appLocale = func() string { return "en" }
+	gotEn := formatSignalingError("target device is offline")
+	if gotEn != "Target device is offline (not connected to the signaling server). Check the remote PC's network, proxy, or DeskPeer status." {
+		t.Fatalf("unexpected en offline guidance: %q", gotEn)
+	}
+
+	if other := formatSignalingError(" some other error "); other != "some other error" {
+		t.Fatalf("unexpected passthrough error: %q", other)
+	}
+}

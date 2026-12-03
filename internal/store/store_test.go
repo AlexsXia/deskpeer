@@ -19,7 +19,7 @@ func TestStoreLifecycle(t *testing.T) {
 	defer s.Close()
 
 	ctx := context.Background()
-	hash, err := auth.HashPassword("correct horse battery staple")
+	hash, err := auth.HashPassword("correct-horse-battery-staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestGetUserByEmailTreatsInputAsData(t *testing.T) {
 	defer s.Close()
 
 	ctx := context.Background()
-	hash, err := auth.HashPassword("correct horse battery staple")
+	hash, err := auth.HashPassword("correct-horse-battery-staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestOpenEnablesWALAndDoesNotReclassifyTargetNames(t *testing.T) {
 	if mode != "wal" {
 		t.Fatalf("journal_mode = %q, want wal", mode)
 	}
-	hash, _ := auth.HashPassword("correct horse battery staple")
+	hash, _ := auth.HashPassword("correct-horse-battery-staple")
 	u, err := s.CreateUser(ctx, "wal@example.com", hash, "user")
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestRotateRefreshTokenIsAtomic(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	hash, _ := auth.HashPassword("correct horse battery staple")
+	hash, _ := auth.HashPassword("correct-horse-battery-staple")
 	u, err := s.CreateUser(ctx, "rotate@example.com", hash, "user")
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestDeleteDeviceEvictOldestControllerAndPruneExpired(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	hash, _ := auth.HashPassword("correct horse battery staple")
+	hash, _ := auth.HashPassword("correct-horse-battery-staple")
 	u, err := s.CreateUser(ctx, "prune@example.com", hash, "user")
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +311,7 @@ func TestUserPreferencesAndDeviceMetadata(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	hash, _ := auth.HashPassword("correct horse battery staple")
+	hash, _ := auth.HashPassword("correct-horse-battery-staple")
 	u, err := s.CreateUser(ctx, "prefs@example.com", hash, "user")
 	if err != nil {
 		t.Fatal(err)
@@ -455,7 +455,7 @@ func TestDeviceCodeGenerationLookupAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	hash, _ := auth.HashPassword("correct horse battery staple")
+	hash, _ := auth.HashPassword("correct-horse-battery-staple")
 	u, err := s.CreateUser(ctx, "codes@example.com", hash, "user")
 	if err != nil {
 		t.Fatal(err)

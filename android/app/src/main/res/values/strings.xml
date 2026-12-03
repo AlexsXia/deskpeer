@@ -24,13 +24,13 @@
     <string name="error_invalid_credentials">Email or password is incorrect.</string>
     <string name="error_disposable_email">Use a permanent email address instead of a disposable one.</string>
     <string name="error_email_taken">That email is already registered.</string>
-    <string name="error_weak_password">Use at least 10 characters for your password.</string>
+    <string name="error_weak_password">Password must be at least 6 characters with no spaces.</string>
     <string name="error_remote_code_length">Enter all 9 digits of the remote code.</string>
     <string name="error_invalid_guest_code">That remote code is invalid or expired.</string>
     <string name="error_registration_disabled">Registration is disabled on this server.</string>
     <string name="error_rate_limited">Too many attempts. Wait a moment and try again.</string>
     <string name="error_guest_session_missing">Join a remote code before starting the session.</string>
-    <string name="error_guest_code_no_unattended">Temporary remote codes do not support unattended PIN. Use the device\'s 9-digit code or clear the PIN.</string>
+    <string name="error_guest_code_no_unattended">That is a temporary guest code and does not support PIN. Use their permanent device code, or switch to Manual approval.</string>
     <string name="error_https_required">The server address must use HTTPS.</string>
     <string name="server_saved_relogin">Server saved. Sign in again.</string>
 
@@ -42,11 +42,12 @@
     <string name="label_email">Email</string>
     <string name="label_password">Password</string>
     <string name="label_confirm_password">Confirm password</string>
-    <string name="helper_password">At least 10 characters</string>
+    <string name="helper_password">At least 6 characters, no spaces</string>
     <string name="error_email_required">Enter your email address.</string>
     <string name="error_email_invalid">Enter a valid email address.</string>
     <string name="error_password_required">Enter your password.</string>
-    <string name="error_password_short">Password must be at least 10 characters.</string>
+    <string name="error_password_short">Password must be at least 6 characters.</string>
+    <string name="error_password_spaces">Password cannot contain spaces.</string>
     <string name="error_password_mismatch">Passwords do not match.</string>
     <string name="button_sign_in">Sign in</string>
     <string name="button_create_account">Create account</string>
@@ -87,16 +88,21 @@
     <string name="error_pin_length">Enter exactly 6 digits.</string>
     <string name="connect_unattended">Connect with PIN</string>
 
-    <string name="guest_eyebrow">TEMP ACCESS</string>
-    <string name="guest_title">Enter the remote code</string>
-    <string name="guest_subtitle">Enter the 9-digit device code or temporary remote code. Add an unattended PIN if enabled, or wait for approval.</string>
-    <string name="label_remote_code">Remote code</string>
+    <string name="guest_eyebrow">REMOTE CODE</string>
+    <string name="guest_title">Connect to another PC</string>
+    <string name="guest_subtitle">Pick Manual approval for quick help, or Unattended with a permanent code and 6-digit PIN.</string>
+    <string name="guest_mode_manual">Manual approval</string>
+    <string name="guest_mode_unattended">Unattended</string>
+    <string name="guest_mode_manual_hint">Enter their temporary guest code or permanent device code. They must click Approve first.</string>
+    <string name="guest_mode_unattended_hint">Enter their permanent device code (not a 10-min guest code) and 6-digit PIN.</string>
+    <string name="label_remote_code">9-digit code</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">Digits only. Spaces and dashes are ignored.</string>
-    <string name="guest_pin_label">Unattended PIN (optional)</string>
-    <string name="guest_pin_hint">Enter the 6-digit PIN when connecting with a device code without approval.</string>
-    <string name="button_connect_now">Connect now</string>
-    <string name="guest_privacy">The code expires quickly. You will not get account access.</string>
+    <string name="guest_pin_label">Target 6-digit unattended PIN</string>
+    <string name="guest_pin_hint">Set in the target PC\'s Security settings. Connects directly without a popup.</string>
+    <string name="button_connect_manual">Request connection</string>
+    <string name="button_connect_unattended">Connect without approval</string>
+    <string name="guest_privacy">Temporary guest codes expire in 10 minutes and hide the PC\'s permanent code. No account access is shared.</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Connection, account, and app details.</string>
@@ -208,6 +214,12 @@
     <string name="monitor_display_name">Display %1$d</string>
 
     <string name="quality_title">Video quality</string>
+    <string name="quality_stats_title">Current media diagnostics</string>
+    <string name="quality_stats_stream">Resolution &amp; frame rate</string>
+    <string name="quality_stats_decoder">Decoder implementation</string>
+    <string name="quality_stats_frames">Decoded / dropped</string>
+    <string name="quality_stats_frames_value">%1$d / %2$d (%3$d dropped)</string>
+    <string name="quality_stats_pending">Negotiating…</string>
     <string name="quality_fps">Frame rate</string>
     <string name="quality_resolution">Resolution</string>
     <string name="quality_codec">Encoding format</string>
@@ -278,6 +290,7 @@
     <string name="session_error_signal_closed">Control connection closed (%1$d)</string>
     <string name="session_error_remote_declined">The remote device declined the session.</string>
     <string name="session_error_remote_generic">The remote device reported an error.</string>
+    <string name="session_error_target_offline">Target device is offline (not connected to the signaling server). Check the remote PC\'s network, proxy, or DeskPeer status.</string>
     <string name="session_error_apply_answer">Could not apply remote SDP: %1$s</string>
     <string name="session_error_local_sdp">Could not create local SDP: %1$s</string>
     <string name="session_error_create_offer">Could not create WebRTC offer: %1$s</string>

@@ -945,7 +945,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "invalid_credentials" -> app.getString(R.string.error_invalid_credentials)
                 "disposable_email" -> app.getString(R.string.error_disposable_email)
                 "email_taken" -> app.getString(R.string.error_email_taken)
-                "weak_password" -> app.getString(R.string.error_weak_password)
+                "weak_password" -> if (error.message.contains("space", ignoreCase = true)) {
+                    app.getString(R.string.error_password_spaces)
+                } else {
+                    app.getString(R.string.error_weak_password)
+                }
                 "invalid_guest_code" -> app.getString(R.string.error_invalid_guest_code)
                 "unauthorized", "invalid_refresh_token" -> app.getString(R.string.error_session_expired)
                 "registration_disabled" -> app.getString(R.string.error_registration_disabled)

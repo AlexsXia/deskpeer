@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -46,4 +47,12 @@ func buildSessionRequestPayload(target client.Device, sessionID, localID, pin st
 	payload.Mode = protocol.SessionModeUnattended
 	payload.Unattended = encrypted
 	return payload, nil
+}
+
+func formatSignalingError(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "target device is offline") {
+		return tr("Target device is offline (not connected to the signaling server). Check the remote PC's network, proxy, or DeskPeer status.")
+	}
+	return trimmed
 }
