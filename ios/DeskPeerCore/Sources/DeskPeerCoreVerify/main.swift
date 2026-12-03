@@ -118,9 +118,31 @@ struct DeskPeerCoreVerify {
         expect(decodedReqMeta.controllerName == "iPhone 16" && decodedReqMeta.controllerOS == "iOS" && decodedReqMeta.controllerEmail == "user@example.com", "SessionRequestPayload round-trips controller metadata")
 
         let iosCtrlDevice = Device(id: "ios-1", name: "iPhone", platform: "ios", role: "controller", online: true)
-        let winTargetDevice = Device(id: "win-1", name: "Workstation", platform: "windows", role: "target", online: true)
+        let winTargetDevice = Device(id: "win-1", name: "Workstation", platform: "windows", role: "target", online: true, deviceCode: "482910374")
         expect(iosCtrlDevice.isMobilePlatform && !iosCtrlDevice.isRemoteControllable, "iOS controller is mobile & not controllable")
-        expect(!winTargetDevice.isMobilePlatform && winTargetDevice.isRemoteControllable, "Windows target is controllable")
+        expect(!winTargetDevice.isMobilePlatform && winTargetDevice.isRemoteControllable && winTargetDevice.deviceCode == "482910374", "Windows target is controllable with deviceCode")
+
+        let decodedDeviceWithCode = try Wire.decoder.decode(
+            Device.self,
+            from: Data(#"{"id":"dev-9","name":"Studio-Mac","platform":"darwin","device_code":"482910374"}"#.utf8)
+        )
+        let decodedDeviceWithoutCode = try Wire.decoder.decode(
+            Device.self,
+            from: Data(#"{"id":"dev-ctrl","name":"iPhone","platform":"ios"}"#.utf8)
+        )
+        expect(decodedDeviceWithCode.deviceCode == "482910374" && decodedDeviceWithoutCode.deviceCode.isEmpty, "Device decodes device_code when present and defaults empty when omitted")
+
+        let decodedGuestJoinTrue = try Wire.decoder.decode(
+            GuestJoinResponse.self,
+            from: Data(#"{"device_id":"guest-1","token":"tok-1","expires_at":1700000000,"target":{"id":"dev-9","name":"Studio-Mac","device_code":"482910374"},"allow_unattended":true}"#.utf8)
+        )
+        let decodedGuestJoinOmitted = try Wire.decoder.decode(
+            GuestJoinResponse.self,
+            from: Data(#"{"device_id":"guest-2","token":"tok-2","target":{"id":"dev-2","name":"Temp-PC"}}"#.utf8)
+        )
+        let constructedGuestJoin = GuestJoinResponse(deviceId: "guest-3", token: "tok-3", target: winTargetDevice)
+        expect(decodedGuestJoinTrue.allowUnattended && decodedGuestJoinTrue.target.deviceCode == "482910374", "GuestJoinResponse decodes allow_unattended=true")
+        expect(!decodedGuestJoinOmitted.allowUnattended && decodedGuestJoinOmitted.expiresAt == 0 && decodedGuestJoinOmitted.target.deviceCode.isEmpty && !constructedGuestJoin.allowUnattended, "GuestJoinResponse defaults omitted allow_unattended=false for Go omitempty")
 
         // 4. Remote code formatting, Touch math, Codec negotiation & ICE filtering
         expect(RemoteCodeFormatter.normalize("482-910-374abc") == "482910374", "normalize guest code")
@@ -179,6 +201,11 @@ struct DeskPeerCoreVerify {
         // 5. URL validation
         expect((try ApiClient.validateAndNormalizeBaseURL("https://signal.syngnat.top:8443/")) == "https://signal.syngnat.top:8443", "HTTPS URL normalization")
         expect((try ApiClient.validateAndNormalizeBaseURL("http://127.0.0.1:8080/")) == "http://127.0.0.1:8080", "local HTTP allowed")
+        expect(ApiClient.isDefaultServerURL(""), "empty URL counts as default")
+        expect(ApiClient.isDefaultServerURL("https://signal.syngnat.top:8443/"), "default URL recognized")
+        expect(ApiClient.editableServerURL("https://signal.syngnat.top:8443/") == "", "default URL hidden from input")
+        expect(ApiClient.editableServerURL("https://custom.example:8443/") == "https://custom.example:8443", "custom URL preserved")
+        expect((try ApiClient.resolveBaseURL("")) == ApiClient.defaultServerURL, "empty URL resolves to default")
         var insecureRejected = false
         do {
             _ = try ApiClient.validateAndNormalizeBaseURL("http://signal.syngnat.top:8443")
@@ -310,6 +337,17 @@ struct DeskPeerCoreVerify {
         let noNatReqData = try Wire.encoder.encode(SessionRequestPayload(mode: Wire.modeTrusted, capabilities: ["screen"]))
         let noNatReqJson = String(data: noNatReqData, encoding: .utf8) ?? ""
         expect(!noNatReqJson.contains("nat_type") && !noNatReqJson.contains("nat_port_step"), "SessionRequestPayload omits nil NAT hints")
+
+        expect(SessionOrientation.default == .portrait && !SessionOrientation.default.isLandscape, "SessionOrientation defaults to portrait")
+        expect(SessionOrientation.portrait.toggled() == .landscape && SessionOrientation.landscape.isLandscape, "SessionOrientation toggles to landscape")
+        expect(SessionOrientation.landscape.toggled() == .portrait, "SessionOrientation toggles back to portrait")
+
+        expect(PointerControlMode.default == .directTouch && !PointerControlMode.default.isVirtualMouse, "PointerControlMode defaults to directTouch")
+        expect(PointerControlMode.directTouch.toggled() == .virtualMouse && PointerControlMode.virtualMouse.isVirtualMouse, "PointerControlMode toggles to virtualMouse")
+        let clampedPad = VirtualMouseMath.clampPadOffset(x: -50, y: 9999, containerWidth: 390, containerHeight: 844, padWidth: 216, padHeight: 120, margin: 12)
+        expect(abs(clampedPad.x - 12) < 0.01 && abs(clampedPad.y - (844 - 12 - 120)) < 0.01, "VirtualMouseMath clamps pad offset within viewport")
+        let projectedCursor = VirtualMouseMath.cursorScreenPosition(normalizedX: 0.5, normalizedY: 0.5, viewWidth: 1000, viewHeight: 500, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 40, panY: -20)
+        expect(projectedCursor != nil && abs(projectedCursor!.x - 540) < 0.5 && abs(projectedCursor!.y - 230) < 0.5, "VirtualMouseMath projects zoomed cursor accurately")
 
         print("DeskPeerCoreVerify: all checks passed")
     }

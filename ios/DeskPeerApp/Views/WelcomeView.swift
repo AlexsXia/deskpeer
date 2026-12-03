@@ -18,6 +18,9 @@ struct WelcomeView: View {
     @State private var serverInput = ""
 
     private var serverHostDisplay: String {
+        if ApiClient.isDefaultServerURL(vm.serverURL) {
+            return "默认服务器"
+        }
         let trimmed = vm.serverURL.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
         return trimmed.split(separator: "/").first.map(String.init) ?? vm.serverURL
     }
@@ -30,7 +33,7 @@ struct WelcomeView: View {
                     BrandLockup(compact: false)
                     Spacer()
                     Button {
-                        serverInput = vm.serverURL
+                        serverInput = ApiClient.editableServerURL(vm.serverURL)
                         Task { await vm.pingServer() }
                         showServerSheet = true
                     } label: {
@@ -243,13 +246,13 @@ struct WelcomeView: View {
                         .foregroundStyle(p.textSecondary)
 
                     DeskPeerFieldBox(label: "服务器地址") {
-                        TextField("https://signal.example.com:8443", text: $serverInput)
+                        TextField("留空使用默认服务器", text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
                             .autocorrectionDisabled()
                     }
 
-                    Text("例如：https://signal.syngnat.top:8443")
+                    Text("留空使用默认服务器，或填写自建地址（例如：https://signal.example.com:8443）")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
 

@@ -9,7 +9,15 @@ struct SessionView: View {
     @Environment(\.deskPeerPalette) private var p
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var trackpadMode = false
+    @State private var pointerMode: PointerControlMode = .default
+    @State private var showMouseButtons = true
+    @State private var leftDragLocked = false
+    @State private var leftPadHeld = false
+    @State private var virtualCursor = CGPoint(x: 0.5, y: 0.5)
+    @State private var videoZoom: Double = 1.0
+    @State private var videoPanX: Double = 0.0
+    @State private var videoPanY: Double = 0.0
+    @State private var sessionOrientation: SessionOrientation = .default
     @State private var controlsVisible = false
     @State private var keyboardOpen = false
     @State private var activeModifiers: Set<String> = []
@@ -38,9 +46,40 @@ struct SessionView: View {
         .statusBarHidden(state.phase == .connected && !controlsVisible)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+        }
+        .onChange(of: sessionOrientation) { newOrientation in
+            AppOrientationController.shared.apply(sessionOrientation: newOrientation)
         }
         .onDisappear {
+            releaseVirtualMousePressesIfNeeded()
             UIApplication.shared.isIdleTimerDisabled = false
+            AppOrientationController.shared.resetToDefault()
+        }
+        .onChange(of: pointerMode) { newMode in
+            if !newMode.isVirtualMouse {
+                releaseVirtualMousePressesIfNeeded()
+            }
+        }
+        .onChange(of: showMouseButtons) { visible in
+            if !visible {
+                releaseVirtualMousePressesIfNeeded()
+            }
+        }
+        .onChange(of: keyboardOpen) { open in
+            if open {
+                releaseVirtualMousePressesIfNeeded()
+            }
+        }
+        .onChange(of: state.permissions.mouse) { canMouse in
+            if !canMouse {
+                releaseVirtualMousePressesIfNeeded()
+            }
+        }
+        .onChange(of: state.phase) { phase in
+            if phase != .connected {
+                releaseVirtualMousePressesIfNeeded()
+            }
         }
         .onChange(of: scenePhase) { newPhase in
             engine.setBackgrounded(newPhase != .active)
@@ -108,7 +147,8 @@ struct SessionView: View {
         }
         .sheet(isPresented: $showGestures) {
             GestureGuideSheet(
-                trackpadMode: $trackpadMode,
+                pointerMode: $pointerMode,
+                showMouseButtons: $showMouseButtons,
                 initialSensitivity: vm.trackpadSensitivity,
                 hapticsEnabled: $vm.hapticFeedback,
                 onSensitivityChange: { vm.setTrackpadSensitivity($0) },
@@ -123,12 +163,25 @@ struct SessionView: View {
         ZStack {
             MetalVideoView(
                 engine: engine,
-                trackpadMode: trackpadMode,
+                trackpadMode: pointerMode.isVirtualMouse,
+                leftDragLocked: leftDragLocked,
                 remoteWidth: state.frameWidth,
                 remoteHeight: state.frameHeight,
                 canMouse: state.permissions.screen && state.permissions.mouse,
                 sensitivity: vm.trackpadSensitivity,
                 hapticEnabled: vm.hapticFeedback,
+                onCursorTransformChange: { cursor, zoom, panX, panY in
+                    virtualCursor = cursor
+                    videoZoom = zoom
+                    videoPanX = panX
+                    videoPanY = panY
+                },
+                onReleaseDragLock: {
+                    if leftDragLocked {
+                        leftDragLocked = false
+                        engine.mouseUpLast(button: "left")
+                    }
+                },
                 onThreeFingerDown: {
                     triggerHaptic(.light)
                     bumpDockActivity()
@@ -149,6 +202,30 @@ struct SessionView: View {
                 }
             )
             .ignoresSafeArea()
+
+            if pointerMode.isVirtualMouse {
+                GeometryReader { geo in
+                    let selectedMon = state.monitors.first(where: { $0.id == state.selectedMonitor })
+                    let rw = state.frameWidth ?? selectedMon?.width ?? 1920
+                    let rh = state.frameHeight ?? selectedMon?.height ?? 1080
+                    if let pt = VirtualMouseMath.cursorScreenPosition(
+                        normalizedX: Double(virtualCursor.x),
+                        normalizedY: Double(virtualCursor.y),
+                        viewWidth: Double(geo.size.width),
+                        viewHeight: Double(geo.size.height),
+                        remoteWidth: rw,
+                        remoteHeight: rh,
+                        zoomScale: videoZoom,
+                        panX: videoPanX,
+                        panY: videoPanY
+                    ) {
+                        VirtualMouseCursorView(leftPressed: leftPadHeld || leftDragLocked)
+                            .position(x: pt.x + 14, y: pt.y + 14)
+                    }
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
 
             if state.permissions.keyboard {
                 SystemImeBridgeField(
@@ -210,11 +287,17 @@ struct SessionView: View {
                 } else if controlsVisible {
                     SessionToolRail(
                         state: state,
-                        trackpadMode: trackpadMode,
+                        pointerMode: pointerMode,
+                        isLandscape: sessionOrientation.isLandscape,
                         keyboardOpen: keyboardOpen,
-                        onToggleTrackpad: {
+                        onTogglePointerMode: {
                             triggerHaptic(.medium)
-                            trackpadMode.toggle()
+                            pointerMode = pointerMode.toggled()
+                        },
+                        onToggleOrientation: {
+                            triggerHaptic(.medium)
+                            bumpDockActivity()
+                            sessionOrientation = sessionOrientation.toggled()
                         },
                         onToggleKeyboard: {
                             guard state.permissions.keyboard else { return }
@@ -258,6 +341,34 @@ struct SessionView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
             .padding(.bottom, 10)
+
+            if pointerMode.isVirtualMouse && showMouseButtons && state.permissions.mouse && !keyboardOpen {
+                VirtualMouseButtonPadLayer(
+                    controlsVisible: controlsVisible,
+                    leftDragLocked: leftDragLocked,
+                    hapticEnabled: vm.hapticFeedback,
+                    onLeftPressChanged: { pressed in
+                        leftPadHeld = pressed
+                        if pressed {
+                            engine.mouseDownLast(button: "left")
+                        } else {
+                            engine.mouseUpLast(button: "left")
+                        }
+                    },
+                    onToggleLeftDragLock: {
+                        let next = !leftDragLocked
+                        leftDragLocked = next
+                        if next {
+                            engine.mouseDownLast(button: "left")
+                        } else {
+                            engine.mouseUpLast(button: "left")
+                        }
+                    },
+                    onRightDown: { engine.mouseDownLast(button: "right") },
+                    onRightUp: { engine.mouseUpLast(button: "right") },
+                    onScroll: { delta in engine.wheelLast(delta: delta) }
+                )
+            }
 
             SessionFloatingDockLayer(
                 dockOnRight: $dockOnRight,
@@ -451,6 +562,14 @@ struct SessionView: View {
                 .overlay(Capsule().stroke(p.stageDanger.opacity(0.45), lineWidth: 1))
         )
         .allowsHitTesting(false)
+    }
+
+    private func releaseVirtualMousePressesIfNeeded() {
+        if leftDragLocked || leftPadHeld {
+            engine.mouseUpLast(button: "left")
+        }
+        leftDragLocked = false
+        leftPadHeld = false
     }
 
     private func bumpDockActivity() {
@@ -802,9 +921,11 @@ private struct SessionTopHud: View {
 
 private struct SessionToolRail: View {
     let state: SessionUiState
-    let trackpadMode: Bool
+    let pointerMode: PointerControlMode
+    let isLandscape: Bool
     let keyboardOpen: Bool
-    let onToggleTrackpad: () -> Void
+    let onTogglePointerMode: () -> Void
+    let onToggleOrientation: () -> Void
     let onToggleKeyboard: () -> Void
     let onLeftClick: () -> Void
     let onRightClick: () -> Void
@@ -848,11 +969,20 @@ private struct SessionToolRail: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     toolTile(
-                        title: trackpadMode ? "触控板" : "直触",
-                        icon: trackpadMode ? "rectangle.and.hand.point.up.left" : "hand.point.up.left",
-                        active: trackpadMode,
+                        title: pointerMode.isVirtualMouse ? "鼠标指针" : "屏幕触控",
+                        icon: pointerMode.isVirtualMouse ? "cursorarrow" : "hand.point.up.left",
+                        active: pointerMode.isVirtualMouse,
                         disabled: !state.permissions.mouse,
-                        action: onToggleTrackpad
+                        action: onTogglePointerMode
+                    )
+                    toolTile(
+                        title: "旋转",
+                        icon: "rotate.right",
+                        active: isLandscape,
+                        disabled: false,
+                        accessibilityLabel: "旋转屏幕",
+                        accessibilityValue: isLandscape ? "横屏" : "竖屏",
+                        action: onToggleOrientation
                     )
                     toolTile(
                         title: "键盘",
@@ -939,6 +1069,8 @@ private struct SessionToolRail: View {
         active: Bool,
         disabled: Bool,
         danger: Bool = false,
+        accessibilityLabel: String? = nil,
+        accessibilityValue: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -947,12 +1079,14 @@ private struct SessionToolRail: View {
                     .font(.system(size: 16, weight: .semibold))
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
             }
             .foregroundColor(
                 danger ? p.stageDanger :
                     (active ? p.stageBlack : p.stageText)
             )
-            .frame(width: 60, height: 52)
+            .padding(.horizontal, 4)
+            .frame(minWidth: 60, minHeight: 52)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(
@@ -968,6 +1102,9 @@ private struct SessionToolRail: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .opacity(disabled ? 0.42 : 1)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityValue(accessibilityValue ?? "")
+        .accessibilityAddTraits(active ? [.isSelected] : [])
     }
 }
 
@@ -1290,7 +1427,8 @@ private struct QualitySheet: View {
 }
 
 private struct GestureGuideSheet: View {
-    @Binding var trackpadMode: Bool
+    @Binding var pointerMode: PointerControlMode
+    @Binding var showMouseButtons: Bool
     let initialSensitivity: Double
     @Binding var hapticsEnabled: Bool
     let onSensitivityChange: (Double) -> Void
@@ -1306,14 +1444,54 @@ private struct GestureGuideSheet: View {
                 p.stageBlack.ignoresSafeArea()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Toggle("触控板相对光标模式", isOn: $trackpadMode)
-                                .tint(p.stageAccent)
-                                .foregroundColor(p.stageText)
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("操作模式")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(p.stageMuted)
 
+                            HStack(spacing: 4) {
+                                modeSegment(title: "屏幕触控", mode: .directTouch)
+                                modeSegment(title: "鼠标指针", mode: .virtualMouse)
+                            }
+                            .padding(4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(p.stageRaised)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(p.stageBorder, lineWidth: 1)
+                                    )
+                            )
+
+                            Divider()
+                                .overlay(p.stageBorder)
+
+                            Toggle(isOn: $showMouseButtons) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("显示鼠标按键")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundColor(p.stageText)
+                                    Text("在鼠标指针模式下显示可拖动的左键、滚轮、右键与拖拽锁面板")
+                                        .font(.caption)
+                                        .foregroundColor(p.stageMuted)
+                                }
+                            }
+                            .tint(p.stageAccent)
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(p.stageSurface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(p.stageBorder, lineWidth: 1)
+                                )
+                        )
+
+                        VStack(alignment: .leading, spacing: 10) {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    Text("触控板灵敏度")
+                                    Text("鼠标指针灵敏度")
                                         .font(.subheadline)
                                         .foregroundColor(p.stageText)
                                     Spacer()
@@ -1356,8 +1534,9 @@ private struct GestureGuideSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundColor(p.stageMuted)
 
-                            gestureRow("单指轻点", "鼠标左键点击")
-                            gestureRow("单指拖拽", "左键按住拖拽或窗口移动（直触）/ 相对移动光标（触控板）")
+                            gestureRow("鼠标指针模式", "单指滑动精准移动虚拟箭头指针；可配合悬浮左键/滚轮/右键与“拖拽锁”按住拖动")
+                            gestureRow("单指轻点", "鼠标左键点击（拖拽锁开启时轻点可释放左键）")
+                            gestureRow("单指拖拽", "左键按住拖拽或窗口移动（屏幕触控）/ 相对移动指针（鼠标指针）")
                             gestureRow("双指轻点", "鼠标右键菜单")
                             gestureRow("双指捏合 / 拖动", "缩放远程画面 / 平移或滚轮滚动")
                             gestureRow("三指下滑", "展开或收起顶部与底部控制栏")
@@ -1376,7 +1555,7 @@ private struct GestureGuideSheet: View {
                     .padding(16)
                 }
             }
-            .navigationTitle("触控与手势")
+            .navigationTitle("操作模式与手势")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1392,6 +1571,24 @@ private struct GestureGuideSheet: View {
         }
     }
 
+    private func modeSegment(title: String, mode: PointerControlMode) -> some View {
+        let selected = pointerMode == mode
+        return Button {
+            pointerMode = mode
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .medium))
+                .foregroundColor(selected ? p.stageBlack : p.stageText)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(selected ? p.stageAccent : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
     private func gestureRow(_ gesture: String, _ desc: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text(gesture)
@@ -1403,6 +1600,371 @@ private struct GestureGuideSheet: View {
                 .foregroundColor(p.stageMuted)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+// MARK: - Virtual Mouse Cursor & Floating Button Pad
+
+private struct VirtualMouseArrowShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: h * 0.80))
+        path.addLine(to: CGPoint(x: w * 0.23, y: h * 0.62))
+        path.addLine(to: CGPoint(x: w * 0.39, y: h * 0.94))
+        path.addLine(to: CGPoint(x: w * 0.53, y: h * 0.87))
+        path.addLine(to: CGPoint(x: w * 0.37, y: h * 0.56))
+        path.addLine(to: CGPoint(x: w * 0.64, y: h * 0.55))
+        path.closeSubpath()
+        return path
+    }
+}
+
+private struct VirtualMouseCursorView: View {
+    let leftPressed: Bool
+    @Environment(\.deskPeerPalette) private var p
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if leftPressed {
+                Circle()
+                    .fill(p.stageAccent.opacity(0.28))
+                    .overlay(Circle().stroke(p.stageAccent, lineWidth: 2))
+                    .frame(width: 18, height: 18)
+                    .offset(x: -7, y: -7)
+            }
+            VirtualMouseArrowShape()
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 3.2, lineCap: .round, lineJoin: .round))
+                .shadow(color: Color.black.opacity(0.45), radius: 2, x: 1, y: 1.5)
+            VirtualMouseArrowShape()
+                .fill(Color(red: 0.05, green: 0.06, blue: 0.08))
+        }
+        .frame(width: 28, height: 28)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct VirtualMouseButtonPadLayer: View {
+    let controlsVisible: Bool
+    let leftDragLocked: Bool
+    let hapticEnabled: Bool
+    let onLeftPressChanged: (Bool) -> Void
+    let onToggleLeftDragLock: () -> Void
+    let onRightDown: () -> Void
+    let onRightUp: () -> Void
+    let onScroll: (Int) -> Void
+
+    @Environment(\.deskPeerPalette) private var p
+
+    private let padWidth: CGFloat = 216
+    private let padHeight: CGFloat = 118
+    private let margin: CGFloat = 12
+
+    @State private var userPositioned = false
+    @State private var padOrigin: CGPoint = .zero
+    @State private var dragStartOrigin: CGPoint?
+    @State private var leftHeld = false
+    @State private var leftUnlockTapConsumed = false
+    @State private var rightHeld = false
+    @State private var scrollStartY: CGFloat?
+    @State private var scrollLastY: CGFloat?
+    @State private var scrollAccumY: Double = 0
+    @State private var scrollDragged = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let bottomClearance: Double = controlsVisible ? 156 : 16
+            let resolved = resolveOrigin(size: geo.size, bottomClearance: bottomClearance)
+
+            VStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(p.stageMuted)
+                        Text("虚拟鼠标")
+                            .font(.caption2.weight(.medium))
+                            .foregroundColor(p.stageMuted)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 30)
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture()
+                            .onChanged { value in
+                                let base = dragStartOrigin ?? resolved
+                                if dragStartOrigin == nil {
+                                    dragStartOrigin = base
+                                }
+                                userPositioned = true
+                                let clamped = VirtualMouseMath.clampPadOffset(
+                                    x: Double(base.x + value.translation.width),
+                                    y: Double(base.y + value.translation.height),
+                                    containerWidth: Double(geo.size.width),
+                                    containerHeight: Double(geo.size.height),
+                                    padWidth: Double(padWidth),
+                                    padHeight: Double(padHeight),
+                                    margin: Double(margin)
+                                )
+                                padOrigin = CGPoint(x: clamped.x, y: clamped.y)
+                            }
+                            .onEnded { _ in
+                                dragStartOrigin = nil
+                            }
+                    )
+                    .accessibilityLabel("拖动虚拟鼠标面板")
+
+                    Button {
+                        if hapticEnabled {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        onToggleLeftDragLock()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: leftDragLocked ? "lock.fill" : "lock.open")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("拖拽锁")
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(leftDragLocked ? p.stageAccent : p.stageText)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: 30)
+                        .background(
+                            Capsule()
+                                .fill(leftDragLocked ? p.stageAccent.opacity(0.20) : p.stageRaised)
+                                .overlay(
+                                    Capsule()
+                                        .stroke(leftDragLocked ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("切换左键拖拽锁")
+                    .accessibilityValue(leftDragLocked ? "已锁定" : "未锁定")
+                }
+
+                HStack(spacing: 6) {
+                    let leftActive = leftHeld || leftDragLocked
+                    Text("左键")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(leftActive ? p.stageAccent : p.stageText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(leftActive ? p.stageAccent.opacity(0.22) : p.stageRaised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(leftActive ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if leftUnlockTapConsumed {
+                                        return
+                                    }
+                                    if leftDragLocked {
+                                        leftUnlockTapConsumed = true
+                                        if hapticEnabled {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        }
+                                        onToggleLeftDragLock()
+                                        return
+                                    }
+                                    if !leftHeld {
+                                        leftHeld = true
+                                        if hapticEnabled {
+                                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                        }
+                                        onLeftPressChanged(true)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    if leftUnlockTapConsumed {
+                                        leftUnlockTapConsumed = false
+                                        return
+                                    }
+                                    if leftHeld {
+                                        leftHeld = false
+                                        onLeftPressChanged(false)
+                                    }
+                                }
+                        )
+                        .accessibilityLabel("虚拟鼠标左键")
+
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(p.stageMuted)
+                        Spacer(minLength: 0)
+                        Capsule()
+                            .fill(p.stageBorder)
+                            .frame(width: 16, height: 2)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(p.stageMuted)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: 46)
+                    .frame(maxHeight: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(p.stageRaised)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(p.stageBorder, lineWidth: 1)
+                            )
+                    )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                if scrollStartY == nil {
+                                    scrollStartY = value.startLocation.y
+                                    scrollLastY = value.location.y
+                                    scrollAccumY = 0
+                                    scrollDragged = false
+                                    return
+                                }
+                                let dy = Double(value.location.y - (scrollLastY ?? value.location.y))
+                                scrollLastY = value.location.y
+                                if abs(value.location.y - (scrollStartY ?? value.location.y)) > 6 {
+                                    scrollDragged = true
+                                }
+                                scrollAccumY += dy
+                                let step = TouchGestureMath.naturalWheelSteps(
+                                    accumX: 0,
+                                    accumY: scrollAccumY,
+                                    stepPx: 14,
+                                    deltaPerStep: 60
+                                )
+                                scrollAccumY = step.remainderY
+                                if step.deltaY != 0 {
+                                    scrollDragged = true
+                                    onScroll(step.deltaY)
+                                }
+                            }
+                            .onEnded { value in
+                                let startY = scrollStartY ?? value.startLocation.y
+                                let wasDragged = scrollDragged
+                                scrollStartY = nil
+                                scrollLastY = nil
+                                scrollAccumY = 0
+                                scrollDragged = false
+                                if !wasDragged {
+                                    if hapticEnabled {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    }
+                                    onScroll(startY < 35 ? 120 : -120)
+                                }
+                            }
+                    )
+                    .accessibilityLabel("虚拟鼠标滚轮")
+
+                    Text("右键")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(rightHeld ? p.stageAccent : p.stageText)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(rightHeld ? p.stageAccent.opacity(0.22) : p.stageRaised)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .stroke(rightHeld ? p.stageAccent : p.stageBorder, lineWidth: 1)
+                                )
+                        )
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if !rightHeld {
+                                        rightHeld = true
+                                        if hapticEnabled {
+                                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                        }
+                                        onRightDown()
+                                    }
+                                }
+                                .onEnded { _ in
+                                    if rightHeld {
+                                        rightHeld = false
+                                        onRightUp()
+                                    }
+                                }
+                        )
+                        .accessibilityLabel("虚拟鼠标右键")
+                }
+                .frame(height: 68)
+            }
+            .padding(8)
+            .frame(width: padWidth, height: padHeight)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(p.stageSurface.opacity(0.90))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(p.stageBorder, lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.40), radius: 10, y: 4)
+            )
+            .position(x: resolved.x + padWidth / 2, y: resolved.y + padHeight / 2)
+            .onChange(of: geo.size) { newSize in
+                if userPositioned {
+                    let clamped = VirtualMouseMath.clampPadOffset(
+                        x: Double(padOrigin.x),
+                        y: Double(padOrigin.y),
+                        containerWidth: Double(newSize.width),
+                        containerHeight: Double(newSize.height),
+                        padWidth: Double(padWidth),
+                        padHeight: Double(padHeight),
+                        margin: Double(margin)
+                    )
+                    padOrigin = CGPoint(x: clamped.x, y: clamped.y)
+                }
+            }
+        }
+        .onDisappear {
+            if leftHeld {
+                leftHeld = false
+                onLeftPressChanged(false)
+            }
+            if rightHeld {
+                rightHeld = false
+                onRightUp()
+            }
+        }
+    }
+
+    private func resolveOrigin(size: CGSize, bottomClearance: Double) -> CGPoint {
+        if !userPositioned {
+            let def = VirtualMouseMath.defaultPadOffset(
+                containerWidth: Double(size.width),
+                containerHeight: Double(size.height),
+                padWidth: Double(padWidth),
+                padHeight: Double(padHeight),
+                margin: Double(margin),
+                bottomClearance: bottomClearance
+            )
+            return CGPoint(x: def.x, y: def.y)
+        }
+        let clamped = VirtualMouseMath.clampPadOffset(
+            x: Double(padOrigin.x),
+            y: Double(padOrigin.y),
+            containerWidth: Double(size.width),
+            containerHeight: Double(size.height),
+            padWidth: Double(padWidth),
+            padHeight: Double(padHeight),
+            margin: Double(margin)
+        )
+        return CGPoint(x: clamped.x, y: clamped.y)
     }
 }
 

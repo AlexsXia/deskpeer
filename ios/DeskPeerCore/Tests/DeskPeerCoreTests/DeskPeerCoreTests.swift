@@ -103,6 +103,43 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(ctrl.relay, true)
     }
 
+    func testDeviceCodeAndGuestJoinResponseOmitemptyDecoding() throws {
+        let fullDevice = try Wire.decoder.decode(
+            Device.self,
+            from: Data(#"{"id":"dev-9","name":"Studio-Mac","platform":"darwin","device_code":"482910374"}"#.utf8)
+        )
+        XCTAssertEqual(fullDevice.deviceCode, "482910374")
+
+        let omittedDevice = try Wire.decoder.decode(
+            Device.self,
+            from: Data(#"{"id":"dev-ctrl","name":"iPhone","platform":"ios"}"#.utf8)
+        )
+        XCTAssertEqual(omittedDevice.deviceCode, "")
+
+        let fullGuestJoin = try Wire.decoder.decode(
+            GuestJoinResponse.self,
+            from: Data(#"{"device_id":"guest-1","token":"tok-1","expires_at":1700000000,"target":{"id":"dev-9","name":"Studio-Mac","device_code":"482910374"},"allow_unattended":true}"#.utf8)
+        )
+        XCTAssertTrue(fullGuestJoin.allowUnattended)
+        XCTAssertEqual(fullGuestJoin.target.deviceCode, "482910374")
+
+        let omittedGuestJoin = try Wire.decoder.decode(
+            GuestJoinResponse.self,
+            from: Data(#"{"device_id":"guest-2","token":"tok-2","target":{"id":"dev-2","name":"Temp-PC"}}"#.utf8)
+        )
+        XCTAssertFalse(omittedGuestJoin.allowUnattended)
+        XCTAssertEqual(omittedGuestJoin.expiresAt, 0)
+        XCTAssertEqual(omittedGuestJoin.target.deviceCode, "")
+
+        let constructed = GuestJoinResponse(
+            deviceId: "guest-3",
+            token: "tok-3",
+            target: Device(id: "dev-3", name: "Host", deviceCode: "111222333")
+        )
+        XCTAssertFalse(constructed.allowUnattended)
+        XCTAssertEqual(constructed.target.deviceCode, "111222333")
+    }
+
     func testRemoteCodeFormatterAndTouchMath() {
         XCTAssertEqual(RemoteCodeFormatter.normalize("482-910-374abc"), "482910374")
         XCTAssertEqual(RemoteCodeFormatter.format("482910374"), "482-910-374")
@@ -225,6 +262,11 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("https://signal.syngnat.top:8443/"), "https://signal.syngnat.top:8443")
         XCTAssertEqual(try ApiClient.validateAndNormalizeBaseURL("http://127.0.0.1:8080/"), "http://127.0.0.1:8080")
         XCTAssertThrowsError(try ApiClient.validateAndNormalizeBaseURL("http://signal.syngnat.top:8443"))
+        XCTAssertTrue(ApiClient.isDefaultServerURL(""))
+        XCTAssertTrue(ApiClient.isDefaultServerURL("https://signal.syngnat.top:8443/"))
+        XCTAssertEqual(ApiClient.editableServerURL("https://signal.syngnat.top:8443/"), "")
+        XCTAssertEqual(ApiClient.editableServerURL("https://custom.example:8443/"), "https://custom.example:8443")
+        XCTAssertEqual(try ApiClient.resolveBaseURL(""), ApiClient.defaultServerURL)
     }
 
     func testQrSessionIdExtraction() {
@@ -293,5 +335,47 @@ final class DeskPeerCoreTests: XCTestCase {
         let decoded = try Wire.decoder.decode(SessionRequestPayload.self, from: data)
         XCTAssertEqual(decoded.natType, NatProbeResult.typeCone)
         XCTAssertNil(decoded.natPortStep)
+    }
+
+    func testSessionOrientationDefaultsToPortraitAndToggles() {
+        XCTAssertEqual(SessionOrientation.default, .portrait)
+        XCTAssertFalse(SessionOrientation.default.isLandscape)
+        let landscape = SessionOrientation.portrait.toggled()
+        XCTAssertEqual(landscape, .landscape)
+        XCTAssertTrue(landscape.isLandscape)
+        XCTAssertEqual(landscape.toggled(), .portrait)
+    }
+
+    func testVirtualMouseMathAndPointerMode() {
+        XCTAssertEqual(PointerControlMode.default, .directTouch)
+        XCTAssertEqual(PointerControlMode.directTouch.toggled(), .virtualMouse)
+        XCTAssertTrue(PointerControlMode.virtualMouse.isVirtualMouse)
+
+        let clamped = VirtualMouseMath.clampPadOffset(
+            x: -20,
+            y: 2000,
+            containerWidth: 390,
+            containerHeight: 844,
+            padWidth: 216,
+            padHeight: 120,
+            margin: 12
+        )
+        XCTAssertEqual(clamped.x, 12, accuracy: 0.01)
+        XCTAssertEqual(clamped.y, 712, accuracy: 0.01)
+
+        let pt = VirtualMouseMath.cursorScreenPosition(
+            normalizedX: 0.5,
+            normalizedY: 0.5,
+            viewWidth: 1000,
+            viewHeight: 500,
+            remoteWidth: 1920,
+            remoteHeight: 1080,
+            zoomScale: 2.0,
+            panX: 40,
+            panY: -20
+        )
+        XCTAssertNotNil(pt)
+        XCTAssertEqual(pt?.x ?? 0, 540, accuracy: 0.5)
+        XCTAssertEqual(pt?.y ?? 0, 230, accuracy: 0.5)
     }
 }

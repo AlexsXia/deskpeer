@@ -1,0 +1,117 @@
+import Foundation
+
+public enum PointerControlMode: String, CaseIterable, Equatable, Sendable {
+    case directTouch
+    case virtualMouse
+
+    public static let `default`: PointerControlMode = .directTouch
+
+    public var isVirtualMouse: Bool {
+        self == .virtualMouse
+    }
+
+    public func toggled() -> PointerControlMode {
+        switch self {
+        case .directTouch:
+            return .virtualMouse
+        case .virtualMouse:
+            return .directTouch
+        }
+    }
+}
+
+public struct VirtualMousePadOffset: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct CursorScreenPoint: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+/// Pure geometry helpers for virtual mouse cursor projection and draggable
+/// virtual mouse button pad clamping across portrait and landscape viewports.
+public enum VirtualMouseMath {
+    public static func clampPadOffset(
+        x: Double,
+        y: Double,
+        containerWidth: Double,
+        containerHeight: Double,
+        padWidth: Double,
+        padHeight: Double,
+        margin: Double
+    ) -> VirtualMousePadOffset {
+        let minX = margin
+        let maxX = max(minX, containerWidth - margin - padWidth)
+        let minY = margin
+        let maxY = max(minY, containerHeight - margin - padHeight)
+        return VirtualMousePadOffset(
+            x: min(max(x, minX), maxX),
+            y: min(max(y, minY), maxY)
+        )
+    }
+
+    public static func defaultPadOffset(
+        containerWidth: Double,
+        containerHeight: Double,
+        padWidth: Double,
+        padHeight: Double,
+        margin: Double,
+        bottomClearance: Double = 0
+    ) -> VirtualMousePadOffset {
+        let desiredX = margin
+        let desiredY = containerHeight - margin - bottomClearance - padHeight
+        return clampPadOffset(
+            x: desiredX,
+            y: desiredY,
+            containerWidth: containerWidth,
+            containerHeight: containerHeight,
+            padWidth: padWidth,
+            padHeight: padHeight,
+            margin: margin
+        )
+    }
+
+    public static func cursorScreenPosition(
+        normalizedX: Double,
+        normalizedY: Double,
+        viewWidth: Double,
+        viewHeight: Double,
+        remoteWidth: Int,
+        remoteHeight: Int,
+        zoomScale: Double,
+        panX: Double,
+        panY: Double
+    ) -> CursorScreenPoint? {
+        guard viewWidth > 0, viewHeight > 0 else { return nil }
+        let rect = RemoteViewport.fitRect(
+            viewWidth: viewWidth,
+            viewHeight: viewHeight,
+            remoteWidth: remoteWidth,
+            remoteHeight: remoteHeight
+        )
+        guard rect.width > 0, rect.height > 0 else { return nil }
+        let nx = min(max(normalizedX, 0), 1)
+        let ny = min(max(normalizedY, 0), 1)
+        let scale = max(1.0, zoomScale)
+        let unzoomedX = rect.left + nx * rect.width
+        let unzoomedY = rect.top + ny * rect.height
+        let cx = viewWidth / 2.0
+        let cy = viewHeight / 2.0
+        return CursorScreenPoint(
+            x: cx + panX + (unzoomedX - cx) * scale,
+            y: cy + panY + (unzoomedY - cy) * scale
+        )
+    }
+}

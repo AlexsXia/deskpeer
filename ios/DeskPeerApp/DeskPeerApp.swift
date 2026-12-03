@@ -8,6 +8,7 @@ enum AppTab: Hashable {
 
 @main
 struct DeskPeerApp: App {
+    @UIApplicationDelegateAdaptor(DeskPeerAppDelegate.self) private var appDelegate
     @StateObject private var vm = AppViewModel()
 
     private var overriddenColorScheme: ColorScheme? {

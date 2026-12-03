@@ -215,6 +215,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
     public var lastIp: String
     public var preferredCodec: String
     public var tags: String
+    public var deviceCode: String
 
     enum CodingKeys: String, CodingKey {
         case id, name, platform, role, online, favorite, tags
@@ -226,6 +227,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         case macAddress = "mac_address"
         case lastIp = "last_ip"
         case preferredCodec = "preferred_codec"
+        case deviceCode = "device_code"
     }
 
     public init(
@@ -243,7 +245,8 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         macAddress: String = "",
         lastIp: String = "",
         preferredCodec: String = "auto",
-        tags: String = ""
+        tags: String = "",
+        deviceCode: String = ""
     ) {
         self.id = id
         self.name = name
@@ -260,6 +263,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         self.lastIp = lastIp
         self.preferredCodec = preferredCodec
         self.tags = tags
+        self.deviceCode = deviceCode
     }
 
     public init(from decoder: Decoder) throws {
@@ -279,6 +283,7 @@ public struct Device: Codable, Identifiable, Equatable, Sendable {
         lastIp = try c.decodeIfPresent(String.self, forKey: .lastIp) ?? ""
         preferredCodec = try c.decodeIfPresent(String.self, forKey: .preferredCodec) ?? "auto"
         tags = try c.decodeIfPresent(String.self, forKey: .tags) ?? ""
+        deviceCode = try c.decodeIfPresent(String.self, forKey: .deviceCode) ?? ""
     }
 
     public func fingerprintShort() -> String {
@@ -520,11 +525,36 @@ public struct GuestJoinResponse: Codable, Sendable {
     public var token: String
     public var expiresAt: Int64
     public var target: Device
+    public var allowUnattended: Bool
 
     enum CodingKeys: String, CodingKey {
         case token, target
         case deviceId = "device_id"
         case expiresAt = "expires_at"
+        case allowUnattended = "allow_unattended"
+    }
+
+    public init(
+        deviceId: String,
+        token: String,
+        expiresAt: Int64 = 0,
+        target: Device,
+        allowUnattended: Bool = false
+    ) {
+        self.deviceId = deviceId
+        self.token = token
+        self.expiresAt = expiresAt
+        self.target = target
+        self.allowUnattended = allowUnattended
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
+        target = try c.decode(Device.self, forKey: .target)
+        allowUnattended = try c.decodeIfPresent(Bool.self, forKey: .allowUnattended) ?? false
     }
 }
 

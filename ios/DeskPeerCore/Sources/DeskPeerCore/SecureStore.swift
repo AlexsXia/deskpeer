@@ -57,7 +57,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
 
     public func serverUrl(defaultURL: String) -> String {
         lock.lock(); defer { lock.unlock() }
-        return serverURLValue ?? defaultURL
+        return serverURLValue?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? defaultURL
     }
 
     public func setServerUrl(_ url: String) {
