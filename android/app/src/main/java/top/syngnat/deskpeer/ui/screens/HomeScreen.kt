@@ -21,7 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Password
@@ -349,7 +349,7 @@ private fun QuickCodePanel(onClick: () -> Unit) {
                 Text(stringResource(R.string.quick_code_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.size(8.dp))
-            Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -462,7 +462,7 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
             )
         }
         if (controllable) {
-            Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -645,6 +645,6 @@ private fun ConnectionOption(
             Text(action, color = p.accent, style = MaterialTheme.typography.labelLarge)
         }
         Spacer(Modifier.size(8.dp))
-        Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(17.dp))
+        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(17.dp))
     }
 }
