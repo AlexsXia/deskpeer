@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
 )
 
 const (
+	MinPasswordLength = 6
+
 	argonMemory      = 64 * 1024
 	argonIterations  = 3
 	argonParallelism = 2
@@ -20,11 +24,27 @@ const (
 	argonKeyLength   = 32
 )
 
-var ErrInvalidHash = errors.New("invalid password hash")
+var (
+	ErrInvalidHash        = errors.New("invalid password hash")
+	ErrPasswordTooShort   = errors.New("password must be at least 6 characters")
+	ErrPasswordWhitespace = errors.New("password cannot contain spaces")
+)
+
+// ValidatePassword enforces the account creation password policy:
+// at least 6 characters, any character classes, and no whitespace.
+func ValidatePassword(password string) error {
+	if strings.ContainsFunc(password, unicode.IsSpace) {
+		return ErrPasswordWhitespace
+	}
+	if utf8.RuneCountInString(password) < MinPasswordLength {
+		return ErrPasswordTooShort
+	}
+	return nil
+}
 
 func HashPassword(password string) (string, error) {
-	if len(password) < 10 {
-		return "", errors.New("password must be at least 10 characters")
+	if err := ValidatePassword(password); err != nil {
+		return "", err
 	}
 	return HashSecret(password)
 }

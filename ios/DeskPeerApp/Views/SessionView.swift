@@ -124,16 +124,28 @@ struct SessionView: View {
             .environment(\.deskPeerPalette, p)
         }
         .sheet(isPresented: $showQuality) {
-            QualitySheet(
+            SessionQualitySheet(
                 selectedCodec: state.selectedCodecPreference,
                 activeCodec: state.videoCodec,
                 negotiatedCodecs: state.negotiatedVideoCodecs,
+                requestedFps: state.requestedFps,
+                resolutionPreset: state.resolutionPreset,
                 pathLabel: state.pathLabel,
                 rttMs: state.rttMs,
                 width: state.frameWidth,
                 height: state.frameHeight,
                 fps: state.fps,
+                decoderImplementation: state.decoderImplementation,
+                framesReceived: state.framesReceived,
+                framesDecoded: state.framesDecoded,
+                framesDropped: state.framesDropped,
                 canRetryWithTurn: state.canRetryWithTurn,
+                onSelectFps: { fps in
+                    engine.selectFps(fps)
+                },
+                onSelectResolution: { preset in
+                    engine.selectResolution(preset)
+                },
                 onSelectCodec: { codec in
                     engine.selectCodec(codec)
                 },
@@ -1282,147 +1294,6 @@ private struct MonitorSheet: View {
         }
         .preferredColorScheme(.dark)
         .presentationDetents([.medium])
-    }
-}
-
-private struct QualitySheet: View {
-    let selectedCodec: VideoCodec
-    let activeCodec: VideoCodec
-    let negotiatedCodecs: [VideoCodec]
-    let pathLabel: String
-    let rttMs: Int?
-    let width: Int?
-    let height: Int?
-    let fps: Int?
-    let canRetryWithTurn: Bool
-    let onSelectCodec: (VideoCodec) -> Void
-    let onRetryWithTurn: () -> Void
-
-    @Environment(\.deskPeerPalette) private var p
-    @Environment(\.dismiss) private var dismiss
-
-    private let codecs: [(VideoCodec, String)] = [
-        (.auto, "自动 (AV1 / VP9 / VP8)"),
-        (.av1, "AV1 极省带宽"),
-        (.vp9, "VP9 高压缩比"),
-        (.vp8, "VP8 兼容性优先")
-    ]
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                p.stageBlack.ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("当前媒体统计")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(p.stageMuted)
-
-                            HStack {
-                                Text("分辨率与帧率")
-                                    .font(.subheadline)
-                                    .foregroundColor(p.stageMuted)
-                                Spacer()
-                                if let w = width, let h = height, w > 0, h > 0 {
-                                    Text("\(w)×\(h) @ \(fps ?? 0) FPS")
-                                        .font(.subheadline.monospacedDigit())
-                                        .foregroundColor(p.stageText)
-                                } else {
-                                    Text("协商中")
-                                        .font(.subheadline)
-                                        .foregroundColor(p.stageText)
-                                }
-                            }
-
-                            HStack {
-                                Text("当前编码与链路")
-                                    .font(.subheadline)
-                                    .foregroundColor(p.stageMuted)
-                                Spacer()
-                                Text("\(activeCodec.hudLabel) · \(pathLabel.isEmpty ? "P2P" : pathLabel)" + (rttMs.map { " (\($0)ms)" } ?? ""))
-                                    .font(.subheadline.monospacedDigit())
-                                    .foregroundColor(p.stageText)
-                            }
-                        }
-                        .padding(14)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(p.stageSurface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(p.stageBorder, lineWidth: 1)
-                                )
-                        )
-
-                        Text("编码偏好")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(p.stageMuted)
-
-                        VStack(spacing: 8) {
-                            ForEach(codecs, id: \.0.rawValue) { codec, label in
-                                let available = (codec == .auto || negotiatedCodecs.contains(codec))
-                                let selected = selectedCodec == codec
-                                Button {
-                                    onSelectCodec(codec)
-                                } label: {
-                                    HStack {
-                                        Text(label)
-                                            .font(.subheadline.weight(selected ? .semibold : .regular))
-                                            .foregroundColor(available ? p.stageText : p.stageMuted)
-                                        Spacer()
-                                        if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .foregroundColor(p.stageAccent)
-                                        }
-                                    }
-                                    .padding(13)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(p.stageSurface)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                                    .stroke(selected ? p.stageAccent : p.stageBorder, lineWidth: 1)
-                                            )
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!available)
-                                .opacity(available ? 1 : 0.45)
-                            }
-                        }
-
-                        if canRetryWithTurn && !pathLabel.uppercased().contains("TURN") {
-                            Button(action: onRetryWithTurn) {
-                                HStack {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                    Text("切换 TURN 中继重新连接")
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundColor(p.stageBlack)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(p.stageAccent)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(16)
-                }
-            }
-            .navigationTitle("画质与编码")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                        .foregroundColor(p.stageAccent)
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-        .presentationDetents([.medium, .large])
     }
 }
 

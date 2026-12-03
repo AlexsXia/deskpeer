@@ -126,6 +126,9 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 									OnSubmit:    a.submitAuth,
 								})
 							})
+							if registering {
+								tText(c, "At least 6 characters, no spaces.").FontSize(10.5).TextColor(p.TextMuted)
+							}
 
 							if registering {
 								tField(c, "Confirm password", func() {
@@ -139,7 +142,6 @@ func (a *app) signInWorkspace(c *ui.Context, p palette) {
 										OnSubmit:    a.signUp,
 									})
 								})
-								tText(c, "Use at least 10 characters.").FontSize(10.5).TextColor(p.TextMuted)
 							}
 
 							submitLabel := "Sign in"

@@ -39,5 +39,5 @@ Before changing a window, dialog, form, list, navigation, theme, accessibility b
 ## Cloudflare
 
 - Use the `cf-cli` and `cloudflare` skills for Cloudflare work; prefer `cf` over hand-written API calls.
-- `signal`, `turn`, and `stun` records must stay DNS-only (grey cloud). Never enable the Cloudflare proxy for TURN/STUN.
+- `turn` and `stun` records must stay DNS-only (grey cloud). Never enable the Cloudflare proxy for TURN/STUN. `signal` may enable Cloudflare Proxy (orange cloud or Cloudflare for SaaS optimized CNAME on `:8443` with `SSL/TLS: Full (strict)` and `WebSockets: On`) only after `DESKPEER_TRUST_CF_PROXY=1` is enabled on `deskpeer-server`.
 - Keep Cloudflare tokens out of the repository and out of command output.

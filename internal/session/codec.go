@@ -12,6 +12,7 @@ import (
 
 var videoRTCPFeedback = []webrtc.RTCPFeedback{
 	{Type: "goog-remb"},
+	{Type: "transport-cc"},
 	{Type: "ccm", Parameter: "fir"},
 	{Type: "nack"},
 	{Type: "nack", Parameter: "pli"},

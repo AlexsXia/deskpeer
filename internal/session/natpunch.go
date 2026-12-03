@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/stun/v4"
@@ -25,7 +26,7 @@ const (
 	punchPrflxPriority   = uint32((110 << 24) | (65535 << 8) | 255)
 	stunBindingSuccess   = uint16(0x0101)
 	stunMagicCookie      = uint32(0x2112A442)
-	maxPunchPendingTx    = 2048
+	maxPunchPendingTx    = 4096
 	maxPunchDiscovered   = 4
 	maxPunchTargets      = 2
 	maxNATMappingsPerNet = 4
@@ -33,13 +34,14 @@ const (
 
 // PunchConfig controls timing for multi-wave hard-NAT UDP hole punching.
 type PunchConfig struct {
-	InitialDelay   time.Duration
-	Wave2Delay     time.Duration
-	Wave3Delay     time.Duration
-	Wave4Delay     time.Duration
-	Wave5Delay     time.Duration
-	Wave6Delay     time.Duration
-	PacketInterval time.Duration
+	InitialDelay    time.Duration
+	Wave2Delay      time.Duration
+	Wave3Delay      time.Duration
+	Wave4Delay      time.Duration
+	Wave5Delay      time.Duration
+	Wave6Delay      time.Duration
+	PacketInterval  time.Duration
+	BirthdaySockets int
 }
 
 func defaultPunchConfig() PunchConfig {
@@ -93,36 +95,120 @@ type trackedUDPConn struct {
 	ip      net.IP
 	onClose func(*trackedUDPConn)
 	once    sync.Once
+
+	bridge           atomic.Pointer[bridgedRoute]
+	bridgeMu         sync.Mutex
+	bridgeRx         chan bridgedPacket
+	bridgeReady      atomic.Bool
+	origPumpOnce     sync.Once
+	activeDirect     atomic.Int32
+	closed           atomic.Bool
+	closedCh         chan struct{}
+	userReadDeadline time.Time
+}
+
+func (c *trackedUDPConn) readDirectUDP(b []byte) (int, *net.UDPAddr, error) {
+	for {
+		if c.bridgeReady.Load() {
+			return c.readBridged(b)
+		}
+		c.activeDirect.Add(1)
+		if c.bridgeReady.Load() {
+			c.activeDirect.Add(-1)
+			return c.readBridged(b)
+		}
+		n, addr, err := c.UDPConn.ReadFromUDP(b)
+		c.activeDirect.Add(-1)
+		if err != nil {
+			if !c.closed.Load() && c.bridgeReady.Load() && isTimeoutErr(err) {
+				return c.readBridged(b)
+			}
+			return n, addr, err
+		}
+		if c.net != nil && c.net.handleInboundPacket(b[:n], addr) {
+			continue
+		}
+		return n, addr, nil
+	}
 }
 
 func (c *trackedUDPConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	for {
-		n, addr, err := c.UDPConn.ReadFrom(b)
-		if err != nil {
-			return n, addr, err
-		}
-		if c.net != nil && c.net.handleInboundPacket(b[:n], addr) {
-			continue
-		}
-		return n, addr, nil
+	n, addr, err := c.readDirectUDP(b)
+	if addr == nil {
+		return n, nil, err
 	}
+	return n, addr, err
 }
 
 func (c *trackedUDPConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
-	for {
-		n, addr, err := c.UDPConn.ReadFromUDP(b)
-		if err != nil {
-			return n, addr, err
-		}
-		if c.net != nil && c.net.handleInboundPacket(b[:n], addr) {
-			continue
-		}
-		return n, addr, nil
+	return c.readDirectUDP(b)
+}
+
+func (c *trackedUDPConn) ReadMsgUDP(b, oob []byte) (n, oobn, flags int, addr *net.UDPAddr, err error) {
+	if c.bridgeReady.Load() {
+		n, addr, err = c.readBridged(b)
+		return n, 0, 0, addr, err
 	}
+	n, addr, err = c.readDirectUDP(b)
+	return n, 0, 0, addr, err
+}
+
+func (c *trackedUDPConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if route := c.bridge.Load(); route != nil && route.matchesAddr(addr) {
+		return route.conn.WriteTo(p, addr)
+	}
+	return c.UDPConn.WriteTo(p, addr)
+}
+
+func (c *trackedUDPConn) WriteToUDP(b []byte, addr *net.UDPAddr) (int, error) {
+	if route := c.bridge.Load(); route != nil && route.matchesUDPAddr(addr) {
+		return route.conn.WriteToUDP(b, addr)
+	}
+	return c.UDPConn.WriteToUDP(b, addr)
+}
+
+func (c *trackedUDPConn) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int, error) {
+	if route := c.bridge.Load(); route != nil && route.matchesUDPAddr(addr) {
+		return route.conn.WriteMsgUDP(b, oob, addr)
+	}
+	return c.UDPConn.WriteMsgUDP(b, oob, addr)
+}
+
+func (c *trackedUDPConn) SetReadDeadline(t time.Time) error {
+	c.bridgeMu.Lock()
+	c.userReadDeadline = t
+	bridged := c.bridgeReady.Load()
+	c.bridgeMu.Unlock()
+	if !bridged {
+		return c.UDPConn.SetReadDeadline(t)
+	}
+	return nil
+}
+
+func (c *trackedUDPConn) SetDeadline(t time.Time) error {
+	c.bridgeMu.Lock()
+	c.userReadDeadline = t
+	bridged := c.bridgeReady.Load()
+	c.bridgeMu.Unlock()
+	if !bridged {
+		return c.UDPConn.SetDeadline(t)
+	}
+	return c.UDPConn.SetWriteDeadline(t)
 }
 
 func (c *trackedUDPConn) Close() error {
+	var route *bridgedRoute
 	c.once.Do(func() {
+		c.bridgeMu.Lock()
+		c.closed.Store(true)
+		if c.closedCh != nil {
+			close(c.closedCh)
+		}
+		route = c.bridge.Load()
+		c.bridgeMu.Unlock()
+		if route != nil && route.conn != nil {
+			_ = route.conn.Close()
+		}
 		if c.onClose != nil {
 			c.onClose(c)
 		}
@@ -266,11 +352,12 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	}
 
 	tc := &trackedUDPConn{
-		UDPConn: c,
-		net:     n,
-		port:    ua.Port,
-		ip:      append(net.IP(nil), ip4...),
-		onClose: n.untrackConn,
+		UDPConn:  c,
+		net:      n,
+		port:     ua.Port,
+		ip:       append(net.IP(nil), ip4...),
+		onClose:  n.untrackConn,
+		closedCh: make(chan struct{}),
 	}
 	shouldTryMap := false
 	n.mu.Lock()
@@ -613,6 +700,13 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	hint := h.hint
 	h.mu.Unlock()
 
+	birthdayStarted := false
+	if runBD, bdDelay, bdCount := h.shouldRunBirthdayPunch(hint); runBD {
+		birthdayStarted = true
+		h.wg.Add(1)
+		go h.runBirthdayPunch(append(net.IP(nil), remoteIP...), basePort, bdDelay, bdCount)
+	}
+
 	initialDelay := h.cfg.InitialDelay
 	if hint.LocalType == protocol.NATTypeCone && hint.PeerType == protocol.NATTypeCone {
 		// Standard Cone <-> Cone ICE typically converges quickly without speculative punches.
@@ -626,7 +720,16 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	h.mu.Lock()
 	preferred := h.localSrflxPort
 	hasCreds := h.hasICECredsLocked()
+	hint = h.hint
 	h.mu.Unlock()
+	if !birthdayStarted {
+		if runBD, bdDelay, bdCount := h.shouldRunBirthdayPunch(hint); runBD {
+			birthdayStarted = true
+			remDelay := maxDuration(0, bdDelay-initialDelay)
+			h.wg.Add(1)
+			go h.runBirthdayPunch(append(net.IP(nil), remoteIP...), basePort, remDelay, bdCount)
+		}
+	}
 	if preferred == 0 {
 		waitTimer := time.NewTimer(400 * time.Millisecond)
 		select {
@@ -662,6 +765,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 		{num: 6, target: maxDuration(initialDelay, h.cfg.Wave6Delay)},
 	}
 
+	probedPorts := map[int]struct{}{basePort: {}}
 	dpnpPayload := []byte(punchPayloadTag)
 	prevTarget := initialDelay
 	for _, w := range waveTargets {
@@ -686,9 +790,12 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 		if len(sockets) == 0 {
 			continue
 		}
-		ports := buildPunchPortsForHint(basePort, w.num, hint)
+		ports := buildPunchPortsForHintUnique(basePort, w.num, hint, probedPorts)
 		if stunReady {
 			ports = append([]int{basePort}, ports...)
+		}
+		if len(ports) == 0 {
+			continue
 		}
 		if h.log != nil {
 			h.log.Info("hard-nat punch wave", "wave", w.num, "remote_ip", remoteIP.String(), "base_port", basePort, "ports", len(ports), "sockets", len(sockets), "stun", stunReady, "peer_nat", hint.PeerType, "peer_step", hint.PeerPortStep)
@@ -757,9 +864,18 @@ type portListBuilder struct {
 }
 
 func newPortListBuilder(basePort, maxPorts int) *portListBuilder {
+	return newPortListBuilderWithSeen(basePort, maxPorts, nil)
+}
+
+func newPortListBuilderWithSeen(basePort, maxPorts int, seen map[int]struct{}) *portListBuilder {
+	if seen == nil {
+		seen = map[int]struct{}{basePort: {}}
+	} else {
+		seen[basePort] = struct{}{}
+	}
 	return &portListBuilder{
-		seen: map[int]struct{}{basePort: {}},
-		out:  make([]int, 0, min(maxPorts, 160)),
+		seen: seen,
+		out:  make([]int, 0, min(maxPorts, 288)),
 		cap:  maxPorts,
 	}
 }
@@ -796,10 +912,12 @@ func (b *portListBuilder) addStride(basePort, step, startK, endK int) {
 	}
 }
 
+var punchRandIntN = rand.IntN
+
 func (b *portListBuilder) addRandom(n int) {
 	for attempts := n * 2; attempts > 0 && n > 0 && len(b.out) < b.cap; attempts-- {
 		before := len(b.out)
-		b.add(1024 + rand.IntN(65535-1024+1))
+		b.add(1024 + punchRandIntN(65535-1024+1))
 		if len(b.out) > before {
 			n--
 		}
@@ -885,11 +1003,26 @@ func buildPunchPorts(basePort, wave int) []int {
 }
 
 func buildPunchPortsForHint(basePort, wave int, hint NATHint) []int {
+	return buildPunchPortsForHintUnique(basePort, wave, hint, nil)
+}
+
+func buildPunchPortsForHintUnique(basePort, wave int, hint NATHint, seen map[int]struct{}) []int {
 	if basePort <= 0 || basePort > 65535 {
 		return nil
 	}
 	h := normalizeNATHint(hint)
-	b := newPortListBuilder(basePort, 256)
+	if h.PeerType == protocol.NATTypeCone &&
+		(h.LocalType == protocol.NATTypeSymmetricRandom || h.LocalType == protocol.NATTypeSymmetricSequential) {
+		// Symmetric NAT side should not spray wrong destination ports at a Cone peer;
+		// only the base srflx port (plus birthday sockets) can reach the Cone peer.
+		return nil
+	}
+
+	maxPorts := 256
+	if h.PeerType == protocol.NATTypeSymmetricRandom && wave >= 5 {
+		maxPorts = 288
+	}
+	b := newPortListBuilderWithSeen(basePort, maxPorts, seen)
 
 	switch {
 	case h.PeerType == protocol.NATTypeSymmetricSequential && h.PeerPortStep != 0:
@@ -922,10 +1055,12 @@ func buildPunchPortsForHint(basePort, wave int, hint NATHint) []int {
 	case h.PeerType == protocol.NATTypeSymmetricRandom:
 		switch wave {
 		case 1:
-			b.addRangeInterleaved(basePort+1, 16, basePort-1, 8)
-			b.addRandom(80)
+			b.addRangeInterleaved(basePort+1, 48, basePort-1, 16)
+			b.addRandom(192)
+		case 2, 3, 4:
+			b.addRandom(256)
 		default:
-			b.addRandom(160)
+			b.addRandom(288)
 		}
 		return b.out
 

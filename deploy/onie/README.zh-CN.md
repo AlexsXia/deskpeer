@@ -26,7 +26,12 @@ ssh ONIE 'DESKPEER_CLOUDFLARE_API_TOKEN_FILE=/root/.cloudflare-token bash /tmp/d
 
 ## 安全与配置边界
 
-- Cloudflare 中的相关 DNS 记录**必须保持 DNS-only（灰云）**，严禁为这些域名（`signal`、`turn`、`stun`）开启橙云代理。
+- Cloudflare 中的 `turn` 与 `stun` 记录**必须保持 DNS-only（灰云）**，严禁为 TURN/STUN 开启橙云代理（Cloudflare 普通代理不转发 TURN UDP）。
+- 如需为信令域名 `signal.syngnat.top`（`:8443`）开启 **Cloudflare 橙云代理或 Cloudflare for SaaS 优选 CNAME**（改善部分宽带直连越南的高延迟/丢包）：
+  1. 先升级 `deskpeer-server`，在 `/etc/deskpeer/server.env` 中设置 `DESKPEER_TRUST_CF_PROXY=1` 并执行 `systemctl restart deskpeer-server`（仅信任官方 Cloudflare IP 段携带的 `CF-Connecting-IP`，避免所有用户共享回源 IP 触发 `429` 限流）；
+  2. 在 Cloudflare 控制台将 Zone 的 `SSL/TLS` 设为 **`Full (strict)`**，在 `Network` 中开启 **`WebSockets`**；
+  3. **CF 优选（方案 B）**：可通过 Cloudflare for SaaS 在其他 Zone 配置回源域名（Fallback Origin 指向开橙云的回源记录），再将 `signal.syngnat.top` 的国内解析 CNAME 到优选边缘域名/节点（仍保持 SNI 与证书域名为 `signal.syngnat.top`）；同时建议保留一条灰云记录（如 `signal-direct.syngnat.top`）用于直连诊断；
+  4. 切橙云并稳定后，可选将 UFW 的 `8443/tcp` 收紧为仅放行 Cloudflare 官方 IP 段。
 - 安装脚本不会预创建默认账号。客户端默认开放自助注册，用户可直接在客户端注册登录；如需关闭注册，请在 `/etc/deskpeer/server.env` 中设置 `DESKPEER_REGISTRATION_OPEN=0` 并重启 `deskpeer-server`，随后可使用 `deskpeer-server admin create-user` 预创建账号。
 - 控制面会对登录与注册接口按 IP 限流，注册时拦截常见一次性邮箱域名，在密码哈希或查库前拒绝格式异常或超长的凭据，密码仅以 Argon2id 哈希存储。
 - 若服务器启用了 Portspoof 防护（把未批准的 TCP 端口流量重定向到 `4444`），安装脚本会把 `8443`、`3478`、`5349` 写入 `/etc/portspoof/firewall.json` 并重新应用规则；缺少这一步时，外部访问 TLS 服务会收到伪造的 Apache 横幅。

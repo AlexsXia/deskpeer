@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -161,7 +162,7 @@ func (e *HTTPError) Error() string {
 func New(baseURL string) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.IdleConnTimeout = 5 * time.Minute
-	transport.ResponseHeaderTimeout = 8 * time.Second
+	transport.ResponseHeaderTimeout = 15 * time.Second
 	transport.MaxIdleConnsPerHost = 4
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -722,7 +723,8 @@ func resolveSiblingRealIP(host string, lookup func(string) ([]net.IP, error)) st
 	if domain == "" {
 		return ""
 	}
-	for _, sibling := range []string{"stun." + domain, "turn." + domain, "signal." + domain} {
+	// Only probe stun./turn. siblings (which must stay DNS-only), never signal. which may be Cloudflare-proxied.
+	for _, sibling := range []string{"stun." + domain, "turn." + domain} {
 		if strings.EqualFold(sibling, host) {
 			continue
 		}
@@ -731,7 +733,7 @@ func resolveSiblingRealIP(host string, lookup func(string) ([]net.IP, error)) st
 			continue
 		}
 		for _, address := range addresses {
-			if address != nil && !isFakeIP(address) {
+			if address != nil && !isFakeIP(address) && !isCloudflareProxyIP(address) {
 				return address.String()
 			}
 		}
@@ -803,6 +805,53 @@ func containsFakeIP(addresses []net.IP) bool {
 func isFakeIP(address net.IP) bool {
 	ip4 := address.To4()
 	return ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
+}
+
+var cloudflareProxyPrefixes = []netip.Prefix{
+	// IPv4
+	netip.MustParsePrefix("173.245.48.0/20"),
+	netip.MustParsePrefix("103.21.244.0/22"),
+	netip.MustParsePrefix("103.22.200.0/22"),
+	netip.MustParsePrefix("103.31.4.0/22"),
+	netip.MustParsePrefix("141.101.64.0/18"),
+	netip.MustParsePrefix("108.162.192.0/18"),
+	netip.MustParsePrefix("190.93.240.0/20"),
+	netip.MustParsePrefix("188.114.96.0/20"),
+	netip.MustParsePrefix("197.234.240.0/22"),
+	netip.MustParsePrefix("198.41.128.0/17"),
+	netip.MustParsePrefix("162.158.0.0/15"),
+	netip.MustParsePrefix("104.16.0.0/13"),
+	netip.MustParsePrefix("104.24.0.0/14"),
+	netip.MustParsePrefix("172.64.0.0/13"),
+	netip.MustParsePrefix("131.0.72.0/22"),
+	// IPv6
+	netip.MustParsePrefix("2400:cb00::/32"),
+	netip.MustParsePrefix("2606:4700::/32"),
+	netip.MustParsePrefix("2803:f800::/32"),
+	netip.MustParsePrefix("2405:b500::/32"),
+	netip.MustParsePrefix("2405:8100::/32"),
+	netip.MustParsePrefix("2a06:98c0::/29"),
+	netip.MustParsePrefix("2c0f:f248::/32"),
+}
+
+func isCloudflareProxyIP(address net.IP) bool {
+	if address == nil {
+		return false
+	}
+	if ip4 := address.To4(); ip4 != nil {
+		address = ip4
+	}
+	addr, ok := netip.AddrFromSlice(address)
+	if !ok {
+		return false
+	}
+	unmapped := addr.Unmap()
+	for _, prefix := range cloudflareProxyPrefixes {
+		if prefix.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
 }
 func (c *Client) signalURL() (string, error) {
 	u, err := url.Parse(c.baseURL)

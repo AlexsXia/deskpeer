@@ -350,8 +350,8 @@ func TestProbeFallsBackWhenSecondaryUnresponsive(t *testing.T) {
 		if res.Type != TypeSymmetricSequential || res.PortStep != 1 {
 			t.Fatalf("got %+v, want symmetric-sequential step 1 via fallback", res)
 		}
-		if elapsed > 250*time.Millisecond {
-			t.Fatalf("parallel fallback took %s, expected < 250ms", elapsed)
+		if elapsed > 1200*time.Millisecond {
+			t.Fatalf("sequential fallback took %s, expected < 1200ms", elapsed)
 		}
 	})
 }
@@ -437,5 +437,61 @@ func TestProberInvalidatePreventsInflightOverwrite(t *testing.T) {
 
 	if cached := prober.Cached(); cached.Type != TypeCone || cached.PublicIP != "198.51.100.20" {
 		t.Fatalf("stale inflight overwrote cache after Invalidate: %+v", cached)
+	}
+}
+
+func TestProbeSecondaryWithRealisticRTT(t *testing.T) {
+	origFallbacks := defaultFallbackSTUNAddrs
+	t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+
+	var fallbackHits atomic.Int32
+	sFallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+		fallbackHits.Add(1)
+		return net.IPv4(198, 51, 100, 99), 49999
+	}, false)
+	defaultFallbackSTUNAddrs = []string{sFallback.addr}
+
+	pub := net.IPv4(198, 51, 100, 60)
+	s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 44001 }, false)
+	s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, call int) (net.IP, int) {
+		if call == 1 {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return pub, 44001
+	}, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res := Probe(ctx, s1.addr, s2.addr)
+	if res.Type != TypeCone || res.PublicIP != pub.String() || res.PrimaryPort != 44001 || res.SecondaryPort != 44001 {
+		t.Fatalf("got %+v, want cone 44001 at 200ms RTT", res)
+	}
+	if fallbackHits.Load() != 0 {
+		t.Fatalf("fallback STUN was called %d times, expected secondary STUN to succeed within budget", fallbackHits.Load())
+	}
+}
+
+func TestProbeFallbackPrefersMatchingPublicIPOverSplitRoute(t *testing.T) {
+	origFallbacks := defaultFallbackSTUNAddrs
+	t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+
+	silentConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silentConn.Close()
+
+	directPub := net.IPv4(198, 51, 100, 71)
+	proxiedPub := net.IPv4(203, 0, 113, 88)
+	s1 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 45001 }, false)
+	sSplitProxy := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return proxiedPub, 55001 }, false)
+	sMatching := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 45001 }, false)
+	defaultFallbackSTUNAddrs = []string{sSplitProxy.addr, sMatching.addr}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res := Probe(ctx, s1.addr, silentConn.LocalAddr().String())
+	if res.Type != TypeCone || res.PublicIP != directPub.String() || res.PrimaryPort != 45001 || res.SecondaryPort != 45001 {
+		t.Fatalf("got %+v, want cone %s:45001 (should ignore split-route mismatch when later fallback matches)", res, directPub.String())
 	}
 }

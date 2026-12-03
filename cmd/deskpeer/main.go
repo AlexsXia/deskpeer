@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
@@ -158,6 +160,7 @@ type app struct {
 	pinPopoverOpen         bool
 	preConnectChannels     DefaultDataChannels
 	selectedMonitorIdx     int
+	quickConnectMode       int // 0=manual approval, 1=unattended PIN
 	quickPermissionMode    int // 0=full, 1=view, 2=files
 	qrAuthStart            client.QRAuthStart
 	qrAuthBusy             bool
@@ -410,8 +413,8 @@ func (a *app) signUp() {
 		a.err = tr("Enter your password.")
 		return
 	}
-	if len(a.password) < 10 {
-		a.err = tr("Password must be at least 10 characters.")
+	if msg := validateRegistrationPassword(a.password); msg != "" {
+		a.err = msg
 		return
 	}
 	if a.confirmPassword == "" {
@@ -441,6 +444,18 @@ func (a *app) signUp() {
 		}
 		a.finishAuth(ctx, user)
 	}()
+}
+
+// validateRegistrationPassword checks new-account password constraints while
+// leaving login unconstrained for existing accounts.
+func validateRegistrationPassword(password string) string {
+	if strings.ContainsFunc(password, unicode.IsSpace) {
+		return tr("Password cannot contain spaces.")
+	}
+	if utf8.RuneCountInString(password) < 6 {
+		return tr("Password must be at least 6 characters.")
+	}
+	return ""
 }
 
 func (a *app) finishAuth(ctx context.Context, user client.User) {
@@ -890,7 +905,10 @@ func readableError(err error) string {
 		case "disposable_email":
 			return tr("Please use a permanent email address instead of a disposable one.")
 		case "weak_password":
-			return tr("Password must be at least 10 characters.")
+			if strings.Contains(strings.ToLower(httpErr.Message), "space") {
+				return tr("Password cannot contain spaces.")
+			}
+			return tr("Password must be at least 6 characters, with no spaces.")
 		case "registration_disabled":
 			return tr("Registration is currently disabled.")
 		case "rate_limited":

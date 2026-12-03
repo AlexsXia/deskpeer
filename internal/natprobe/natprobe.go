@@ -24,6 +24,7 @@ const (
 	defaultSTUNPort      = 3478
 	defaultProbeTimeout  = 2200 * time.Millisecond
 	singleQueryTimeout   = 350 * time.Millisecond
+	secondarySTUNBudget  = 360 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
 	staleCacheTTL        = 60 * time.Minute
 	negativeCacheTTL     = 2 * time.Minute
@@ -470,15 +471,18 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 		return Result{Type: TypeUnknown, ProbedAt: time.Now()}
 	}
 
-	// Query secondary STUN port first with a tight budget before resolving any external
-	// fallback STUN hosts, avoiding slow DNS stalls and extra NAT allocations on working pairs.
+	// Query secondary STUN port first with enough budget for cross-region RTT (e.g. 110-180ms)
+	// before resolving external fallback STUN hosts, avoiding premature fallbacks and extra mappings.
 	var ip2 string
 	var port2 int
 	var ok2 bool
 	if sAddr != nil && !(sAddr.IP.Equal(pAddr.IP) && sAddr.Port == pAddr.Port) {
-		ip2, port2, ok2 = querySTUNWithBudget(ctx, conn1, sAddr, 160*time.Millisecond)
+		ip2, port2, ok2 = querySTUNWithBudget(ctx, conn1, sAddr, secondarySTUNBudget)
 	}
 	if !ok2 {
+		var mismatchIP string
+		var mismatchPort int
+		var hasMismatch bool
 		for _, fallbackAddr := range defaultFallbackSTUNAddrs {
 			if ctx.Err() != nil {
 				break
@@ -488,16 +492,28 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 			}
 			candCtx, candCancel := context.WithTimeout(ctx, 300*time.Millisecond)
 			candAddr, candErr := resolveUDP4(candCtx, fallbackAddr)
+			var candIP string
+			var candPort int
+			var candOK bool
 			if candErr == nil &&
 				!(candAddr.IP.Equal(pAddr.IP) && candAddr.Port == pAddr.Port) &&
 				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) &&
 				(sAddr == nil || !(candAddr.IP.Equal(sAddr.IP) && candAddr.Port == sAddr.Port)) {
-				ip2, port2, ok2 = querySTUN(candCtx, conn1, candAddr)
+				candIP, candPort, candOK = querySTUN(candCtx, conn1, candAddr)
 			}
 			candCancel()
-			if ok2 {
-				break
+			if candOK {
+				if candIP == ip1 {
+					ip2, port2, ok2 = candIP, candPort, true
+					break
+				}
+				if !hasMismatch {
+					mismatchIP, mismatchPort, hasMismatch = candIP, candPort, true
+				}
 			}
+		}
+		if !ok2 && hasMismatch {
+			ip2, port2, ok2 = mismatchIP, mismatchPort, true
 		}
 	}
 	if !ok2 {

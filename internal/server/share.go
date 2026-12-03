@@ -142,7 +142,7 @@ func shareFromContext(ctx context.Context) (*shareTarget, bool) {
 }
 
 func (s *Server) handleShareRegister(w http.ResponseWriter, r *http.Request) {
-	if !s.shareRegisterLimiter.Allow(rateLimitIP(r)) {
+	if !s.shareRegisterLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, shareRegisterWindow, "too many share registrations; try again later")
 		return
 	}
@@ -182,7 +182,7 @@ func (s *Server) handleShareRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareCode(w http.ResponseWriter, r *http.Request) {
-	if !s.codeLimiter.Allow(rateLimitIP(r)) {
+	if !s.codeLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, codeAttemptWindow, "too many remote code requests; try again later")
 		return
 	}
@@ -201,7 +201,7 @@ func (s *Server) handleShareCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShareICE(w http.ResponseWriter, r *http.Request) {
-	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+	if !s.iceLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
 		return
 	}

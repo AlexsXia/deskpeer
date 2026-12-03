@@ -116,7 +116,7 @@ public final class NatProbe: @unchecked Sendable {
         return (first, StunEndpoint(host: first.host, port: first.port + 1))
     }
 
-    public func probeCached(iceUrls: [String], timeoutMs: Int = 700, forceRefresh: Bool = false) async -> NatProbeResult {
+    public func probeCached(iceUrls: [String], timeoutMs: Int = 900, forceRefresh: Bool = false) async -> NatProbeResult {
         guard let pair = Self.resolveStunPair(iceUrls: iceUrls) else {
             return NatProbeResult()
         }
@@ -392,7 +392,7 @@ public final class NatProbe: @unchecked Sendable {
         return (NatProbeResult.typeSymmetricRandom, 0)
     }
 
-    public static func probeEndpoints(primary: StunEndpoint, secondary: StunEndpoint, timeoutMs: Int = 700) -> NatProbeResult {
+    public static func probeEndpoints(primary: StunEndpoint, secondary: StunEndpoint, timeoutMs: Int = 900) -> NatProbeResult {
         guard let pAddr = resolveUdp(primary) else {
             return NatProbeResult()
         }
@@ -408,15 +408,16 @@ public final class NatProbe: @unchecked Sendable {
         guard sock1 >= 0 else { return NatProbeResult() }
         defer { Darwin.close(sock1) }
 
-        guard let r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 180)) else {
+        guard let r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 260)) else {
             return NatProbeResult()
         }
 
         var r2: (host: String, port: Int)?
         if let sAddr, !sAddr.equals(pAddr) {
-            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 160))
+            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 320))
         }
         if r2 == nil {
+            var mismatch: (host: String, port: Int)?
             for endpoint in fallbackEndpoints {
                 let leftMs = Int((deadline - Date().timeIntervalSinceReferenceDate) * 1000.0)
                 if leftMs <= 60 { break }
@@ -433,10 +434,18 @@ public final class NatProbe: @unchecked Sendable {
                 if let sAddr, candAddr.equals(sAddr) {
                     continue
                 }
-                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 220)) {
-                    r2 = hit
-                    break
+                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 260)) {
+                    if hit.host == r1.host {
+                        r2 = hit
+                        break
+                    }
+                    if mismatch == nil {
+                        mismatch = hit
+                    }
                 }
+            }
+            if r2 == nil, let mismatch {
+                r2 = mismatch
             }
         }
         guard let r2 else {

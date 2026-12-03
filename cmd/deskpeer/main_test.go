@@ -6,6 +6,39 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 )
 
+func TestValidateRegistrationPasswordAndReadableError(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	for _, valid := range []string{"123456", "abcdef", "!@#$%^", "密码测试12"} {
+		if got := validateRegistrationPassword(valid); got != "" {
+			t.Fatalf("validateRegistrationPassword(%q) = %q, want empty", valid, got)
+		}
+	}
+	if got := validateRegistrationPassword("12345"); got != "Password must be at least 6 characters." {
+		t.Fatalf("5-char error = %q", got)
+	}
+	for _, withSpace := range []string{"abc 123", " 123456", "123456 ", "abc\t123"} {
+		if got := validateRegistrationPassword(withSpace); got != "Password cannot contain spaces." {
+			t.Fatalf("validateRegistrationPassword(%q) = %q", withSpace, got)
+		}
+	}
+
+	if got := readableError(&client.HTTPError{Code: "weak_password", Message: "password cannot contain spaces"}); got != "Password cannot contain spaces." {
+		t.Fatalf("readableError(space) = %q", got)
+	}
+	if got := readableError(&client.HTTPError{Code: "weak_password", Message: "password must be at least 6 characters"}); got != "Password must be at least 6 characters, with no spaces." {
+		t.Fatalf("readableError(short) = %q", got)
+	}
+
+	setupSettingsTestLocale(t, "zh-Hans")
+	if got := validateRegistrationPassword("abc 123"); got != "密码不能包含空格。" {
+		t.Fatalf("zh space error = %q", got)
+	}
+	if got := validateRegistrationPassword("12345"); got != "密码至少需要 6 个字符。" {
+		t.Fatalf("zh short error = %q", got)
+	}
+}
+
 func TestVisibleDevicesForIncludesOnlineMobileControllers(t *testing.T) {
 	devices := []client.Device{
 		{ID: "win-1", Name: "Workstation", Platform: "windows", Role: "target", Online: false},

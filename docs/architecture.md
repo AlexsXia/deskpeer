@@ -260,7 +260,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 使用 FFmpeg `gdigrab` 采集当前显示器，macOS 使用 `avfoundation` 采集 `Capture screen <id>`；编码器分别是 `libsvtav1`/`libaom-av1`/`av1_mf`、`libvpx-vp9`、`libvpx`，输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
+屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 优先使用纯 Go DXGI Desktop Duplication 采集并通过 raw pipe 喂给 FFmpeg（系统权限或桌面不可用时回退 `gdigrab`），macOS 优先使用 ScreenCaptureKit 连续流（回退 `avfoundation`），Linux X11 使用带 SHM 的 `xcbgrab`、Wayland 会话优先通过 `xdg-desktop-portal` + PipeWire 流采集；编码器优先级依次为硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）→ `libsvtav1`、`libvpx-vp9`（true CBR）、`libvpx`（true CBR + `-slices 4`），输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
 
 控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径目标最高 60 fps（最高到 1440p），1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
@@ -297,8 +297,8 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 
 ### 7.2 编码策略
 
-- Windows/macOS 屏幕主链路使用 FFmpeg 的 `libvpx-vp9`；VP8 使用 `libvpx`；AV1 仅在平台提供编码器时使用 `libsvtav1`/`libaom-av1`/`av1_mf`。统一输出 4:2:0 8-bit、关闭 B 帧，关键帧间隔约 1 秒。
-- P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/24 Mbps，不会直接以 4K/36 Mbps 出流。TURN 限制为 1280×720、最高 30 fps，码率约 5 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 16 Mbps、1440p 24 Mbps，实际值由峰值约束 VBR 控制。
+- Windows/macOS/Linux 屏幕主链路使用 FFmpeg 硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）或 `libsvtav1`、VP9 `libvpx-vp9`、VP8 `libvpx`。`libvpx-vp9`/`libvpx` 通过 `-minrate == -maxrate == -b:v` 锁定 `VPX_CBR`、VP8 启用 `-slices 4` 并发切片解码，统一输出 4:2:0 8-bit、关闭 B 帧，关键帧间隔约 2 秒（持续 PLI 风暴时触发快速恢复）。
+- P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/16 Mbps，不会直接以 4K/36 Mbps 出流。TURN 限制为 1280×720、最高 30 fps，码率约 4 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps，严格受控于 CBR / 上限码率。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
 - VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 锁定 profile 0。
 - 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 AV1→VP9→VP8 回退；VP8 仍失败则停止视频并上报 `video_failed`，不再生成 JPEG 帧。控制端显示明确错误，不会停留在“等待画面”或静默降级。
@@ -312,12 +312,12 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
-| Windows 10 22H2/11 | FFmpeg `gdigrab`（当前）；DXGI Desktop Duplication 为后续优化 | WASAPI loopback | SendInput |
-| macOS 13+ | FFmpeg `avfoundation` + `libvpx-vp9`/`libvpx`（ScreenCaptureKit 用于单帧诊断和权限检查） | AVFoundation/BlackHole | CGEvent |
-| Ubuntu 24.04 X11 | XShm | PulseAudio/PipeWire monitor | XTest |
-| Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire | PipeWire monitor | RemoteDesktop portal |
+| Windows 10 22H2/11 | DXGI Desktop Duplication + raw pipe（桌面不可用/SYSTEM 会话自动回退 FFmpeg `gdigrab`） | WASAPI loopback | SendInput |
+| macOS 13+ | ScreenCaptureKit 连续流（回退 `avfoundation`） + `libvpx-vp9`/`libvpx`/`libsvtav1` | AVFoundation/BlackHole | CGEvent |
+| Ubuntu 24.04 X11 | FFmpeg `x11grab` / `xcbgrab` (SHM) + XShm 单帧兜底 | PulseAudio/PipeWire monitor | XTest |
+| Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire (`gst-launch-1.0`)，不可用时回退 `x11grab` | PipeWire monitor | RemoteDesktop portal |
 
-当前 Linux Wayland 实现使用 grim/gnome-screenshot/spectacle 回退；ScreenCast portal + PipeWire 是后续目标。
+实时屏幕流优先采用上述连续流采集管线（可通过 `DESKPEER_CAPTURE_BACKEND` 覆盖回退），单帧诊断/回退链路保留原有平台实现。
 
 采集接口统一输出：
 
@@ -425,15 +425,15 @@ type Frame struct {
 
 ### 10.1 DNS
 
-Cloudflare DNS，全部为 **DNS only（灰云）**：
+Cloudflare DNS：
 
 | 记录 | 类型 | 值 | 代理 |
 |---|---|---|---|
-| `signal.syngnat.top` | A | `23.132.252.108` | 关闭 |
-| `turn.syngnat.top` | A | `23.132.252.108` | 关闭 |
-| `stun.syngnat.top` | A | `23.132.252.108` | 关闭 |
+| `signal.syngnat.top` | A / CNAME | `23.132.252.108`（或 CF 优选边缘入口） | 可开启橙云（需服务端开启 `DESKPEER_TRUST_CF_PROXY=1`、`SSL/TLS` 设为 `Full (strict)` 且开启 `WebSockets`） |
+| `turn.syngnat.top` | A | `23.132.252.108` | 关闭（必须灰云） |
+| `stun.syngnat.top` | A | `23.132.252.108` | 关闭（必须灰云） |
 
-`turn` 和 `stun` 必须灰云，Cloudflare 普通代理不转发 TURN 的 UDP。`signal` 也先灰云，避免 WebSocket 额外绕行和未知的实时性影响。
+`turn` 和 `stun` 必须灰云，Cloudflare 普通代理不转发 TURN 的 UDP。`signal` 在服务端启用 `DESKPEER_TRUST_CF_PROXY=1`（仅信任官方 Cloudflare IP 段携带的 `CF-Connecting-IP`）后可开启橙云或配合 Cloudflare for SaaS 做边缘优选，改善弱网跨国信令丢包与延迟；同时客户端 `RepairFakeTurnDNS` 只从 `stun.`/`turn.` 检索真实 IP，不回退到可能已代理的 `signal.`。
 
 ### 10.2 证书
 
@@ -607,7 +607,7 @@ ONIE 实测资源：
 - AV1 在双方编解码能力同时满足时作为默认首选；VP9/VP8 使用 BSD 许可的 libvpx，不依赖 H.264 专利授权。
 - Windows/macOS AV1/VP9/VP8 RTP 依赖外部 FFmpeg 子进程；初始化或运行失败会按 AV1→VP9→VP8 回退，VP8 再失败则停止视频并报错。
 - VP9/VP8 的本机编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 P2P/TURN 的 1080p30/60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
-- Windows 采集当前使用 FFmpeg `gdigrab`；4K 或高运动场景的采集开销可能成为瓶颈，DXGI Desktop Duplication 尚未接入。
+- Windows 采集默认优先使用 DXGI Desktop Duplication；SYSTEM 权限/UAC 安全桌面场景下会回退 `gdigrab`，多 GPU/HDR 与真实 Windows 帧率提升仍需真机验收。
 - VP9 4:4:4 文字增强模式仍未默认启用；默认锁定 profile 0（4:2:0），4:4:4 需要单独验证。
 - ONIE 流量套餐未知；TURN 全量中继可能很快耗尽月度流量。
 - Cloudflare 代理不能承载 TURN；DNS 记录必须保持灰云。

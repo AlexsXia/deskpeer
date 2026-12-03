@@ -426,6 +426,15 @@ fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec = quality.codec,
+    fps: Int? = null,
+    frameWidth: Int? = null,
+    frameHeight: Int? = null,
+    decoderImplementation: String? = null,
+    framesReceived: Long? = null,
+    framesDecoded: Long? = null,
+    framesDropped: Long? = null,
+    pathLabel: String = "",
+    rttMs: Int? = null,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
@@ -441,6 +450,7 @@ fun QualitySheet(
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            val sp = LocalDeskPeerPalette.current
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -449,6 +459,46 @@ fun QualitySheet(
             ) {
                 SheetTitle(Icons.Outlined.Tune, stringResource(R.string.quality_title))
                 Spacer(Modifier.height(16.dp))
+                SectionLabel(stringResource(R.string.quality_stats_title))
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(sp.stageRaised)
+                        .border(1.dp, sp.stageBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val streamText = when {
+                        fps != null && frameWidth != null && frameHeight != null ->
+                            stringResource(R.string.session_stat_format, fps, frameWidth, frameHeight)
+                        fps != null -> stringResource(R.string.session_fps_value, fps)
+                        else -> stringResource(R.string.quality_stats_pending)
+                    }
+                    val pathText = pathLabel.ifBlank { "P2P" }
+                    val rttSuffix = if (rttMs != null) " (${rttMs}ms)" else ""
+                    QualityDiagnosticRow(
+                        label = stringResource(R.string.quality_stats_stream),
+                        value = "$streamText · $pathText$rttSuffix",
+                    )
+                    QualityDiagnosticRow(
+                        label = stringResource(R.string.quality_stats_decoder),
+                        value = decoderImplementation ?: stringResource(R.string.quality_stats_pending),
+                    )
+                    if (framesDecoded != null || framesReceived != null || framesDropped != null) {
+                        QualityDiagnosticRow(
+                            label = stringResource(R.string.quality_stats_frames),
+                            value = stringResource(
+                                R.string.quality_stats_frames_value,
+                                framesDecoded ?: 0L,
+                                framesReceived ?: (framesDecoded ?: 0L),
+                                framesDropped ?: 0L,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
                 SectionLabel(stringResource(R.string.quality_fps))
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
@@ -729,6 +779,32 @@ private fun SheetTitle(icon: ImageVector, title: String) {
 }
 
 @Composable
+private fun QualityDiagnosticRow(label: String, value: String) {
+    val p = LocalDeskPeerPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = p.stageMuted,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            color = p.stageText,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
     Box(
@@ -738,7 +814,8 @@ private fun SheetChip(text: String, selected: Boolean, enabled: Boolean = true, 
             .clip(CircleShape)
             .background(if (selected) p.accentSoft else p.stageRaised)
             .border(1.dp, if (selected) p.accentBorder else p.stageBorder, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .semantics { this.selected = selected }
             .padding(horizontal = 15.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {

@@ -1,0 +1,779 @@
+package repoguard
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestWindowsInstallerNormalizesDoubledDeskPeerDir(t *testing.T) {
+	nsh := readRepoFile(t, "packaging", "windows", "installer.nsh")
+
+	if !strings.Contains(nsh, `!include "FileFunc.nsh"`) {
+		t.Errorf(`packaging/windows/installer.nsh must include "FileFunc.nsh"`)
+	}
+	if !strings.Contains(nsh, `!include "WinMessages.nsh"`) {
+		t.Errorf(`packaging/windows/installer.nsh must include "WinMessages.nsh"`)
+	}
+
+	macroParams, macroBody := extractNSISMacro(t, nsh, "NormalizeDeskPeerInstallDir")
+
+	verifyMode := func(section, id string) (syncUI string) {
+		t.Helper()
+		re := regexp.MustCompile(`!insertmacro\s+NormalizeDeskPeerInstallDir\s+` + regexp.QuoteMeta(id) + `(?:\s+(\S+))?`)
+		m := re.FindStringSubmatch(section)
+		if m == nil {
+			t.Fatalf("missing !insertmacro NormalizeDeskPeerInstallDir %s in:\n%s", id, section)
+		}
+		if len(macroParams) >= 2 && m[1] == "" {
+			t.Fatalf("NormalizeDeskPeerInstallDir %s missing SYNC_UI argument", id)
+		}
+		return m[1]
+	}
+
+	customInitBody := extractNSISBlock(t, nsh, `!macro customInit`, `!macroend`)
+	verifyInstDirBody := extractNSISBlock(t, nsh, `Function .onVerifyInstDir`, `FunctionEnd`)
+	initSyncUI := verifyMode(customInitBody, "init")
+	verifySyncUI := verifyMode(verifyInstDirBody, "verify")
+	if len(macroParams) >= 2 {
+		if initSyncUI != "0" {
+			t.Errorf("customInit must call NormalizeDeskPeerInstallDir init 0, got %q", initSyncUI)
+		}
+		if verifySyncUI != "1" {
+			t.Errorf(".onVerifyInstDir must call NormalizeDeskPeerInstallDir verify 1, got %q", verifySyncUI)
+		}
+	}
+
+	cases := []struct {
+		name          string
+		in            string
+		mode          string // "init" or "verify"
+		hasDialog     bool
+		existingFiles []string
+		wantOut       string
+		wantSyncedUI  []string
+	}{
+		{
+			name:    "default_install_dir_unchanged",
+			in:      `C:\Users\Alice\AppData\Local\Programs\DeskPeer`,
+			mode:    "verify",
+			wantOut: `C:\Users\Alice\AppData\Local\Programs\DeskPeer`,
+		},
+		{
+			name:    "parent_dir_appends_deskpeer_without_ui_sync",
+			in:      `D:\Apps`,
+			mode:    "verify",
+			wantOut: `D:\Apps\DeskPeer`,
+		},
+		{
+			name:    "drive_root_with_backslash_appends_deskpeer",
+			in:      `D:\`,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:    "bare_drive_colon_appends_deskpeer",
+			in:      `D:`,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:    "single_deskpeer_unchanged_without_ui_sync",
+			in:      `D:\DeskPeer`,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:         "doubled_root_deskpeer_verify_collapses_and_syncs_ui",
+			in:           `D:\DeskPeer\DeskPeer`,
+			mode:         "verify",
+			hasDialog:    true,
+			wantOut:      `D:\DeskPeer`,
+			wantSyncedUI: []string{`D:\DeskPeer`},
+		},
+		{
+			name:      "doubled_root_deskpeer_init_collapses_without_ui_sync",
+			in:        `D:\DeskPeer\DeskPeer`,
+			mode:      "init",
+			hasDialog: false,
+			wantOut:   `D:\DeskPeer`,
+		},
+		{
+			name:         "doubled_nested_deskpeer_verify_collapses_and_syncs_ui",
+			in:           `D:\Apps\DeskPeer\DeskPeer`,
+			mode:         "verify",
+			hasDialog:    true,
+			wantOut:      `D:\Apps\DeskPeer`,
+			wantSyncedUI: []string{`D:\Apps\DeskPeer`},
+		},
+		{
+			name:         "doubled_mixed_case_deskpeer_verify_preserves_parent_case",
+			in:           `D:\Apps\deskpeer\DeskPeer`,
+			mode:         "verify",
+			hasDialog:    true,
+			wantOut:      `D:\Apps\deskpeer`,
+			wantSyncedUI: []string{`D:\Apps\deskpeer`},
+		},
+		{
+			name:         "tripled_deskpeer_verify_collapses_to_single_and_syncs_ui",
+			in:           `D:\Apps\DeskPeer\DeskPeer\DeskPeer`,
+			mode:         "verify",
+			hasDialog:    true,
+			wantOut:      `D:\Apps\DeskPeer`,
+			wantSyncedUI: []string{`D:\Apps\DeskPeer`},
+		},
+		{
+			name:    "single_deskpeer_trailing_backslash_trimmed",
+			in:      `D:\DeskPeer\`,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:    "single_deskpeer_double_trailing_backslashes_trimmed",
+			in:      `D:\DeskPeer\\`,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:    "single_deskpeer_trailing_space_trimmed",
+			in:      `D:\DeskPeer `,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:    "single_deskpeer_trailing_backslash_and_space_trimmed",
+			in:      `D:\DeskPeer\ `,
+			mode:    "verify",
+			wantOut: `D:\DeskPeer`,
+		},
+		{
+			name:          "existing_custom_install_preserved",
+			in:            `D:\CustomDir`,
+			mode:          "verify",
+			existingFiles: []string{`D:\CustomDir\DeskPeer.exe`},
+			wantOut:       `D:\CustomDir`,
+		},
+		{
+			name:          "existing_legacy_doubled_install_preserved",
+			in:            `D:\DeskPeer\DeskPeer`,
+			mode:          "verify",
+			hasDialog:     true,
+			existingFiles: []string{`D:\DeskPeer\DeskPeer\DeskPeer.exe`},
+			wantOut:       `D:\DeskPeer\DeskPeer`,
+		},
+		{
+			name:          "browse_appended_to_existing_single_install_collapses_and_syncs_ui",
+			in:            `D:\DeskPeer\DeskPeer`,
+			mode:          "verify",
+			hasDialog:     true,
+			existingFiles: []string{`D:\DeskPeer\DeskPeer.exe`},
+			wantOut:       `D:\DeskPeer`,
+			wantSyncedUI:  []string{`D:\DeskPeer`},
+		},
+		{
+			name:    "empty_instdir_stays_empty",
+			in:      "",
+			mode:    "verify",
+			wantOut: "",
+		},
+		{
+			name:    "only_backslashes_trimmed_to_empty",
+			in:      `\\\`,
+			mode:    "verify",
+			wantOut: "",
+		},
+		{
+			name:    "only_spaces_trimmed_to_empty",
+			in:      "   ",
+			mode:    "verify",
+			wantOut: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := tc.mode
+			syncUI := ""
+			if len(macroParams) >= 2 {
+				if tc.mode == "init" {
+					syncUI = initSyncUI
+				} else {
+					syncUI = verifySyncUI
+				}
+			}
+			gotOut, syncedUI, err := runNormalizeMacro(macroParams, macroBody, id, syncUI, tc.in, tc.hasDialog, tc.existingFiles)
+			if err != nil {
+				t.Fatalf("interpret NormalizeDeskPeerInstallDir: %v", err)
+			}
+			if gotOut != tc.wantOut {
+				t.Errorf("$INSTDIR = %q, want %q", gotOut, tc.wantOut)
+			}
+			if !equalStringSlices(syncedUI, tc.wantSyncedUI) {
+				t.Errorf("IDC_DIR WM_SETTEXT calls = %q, want %q", syncedUI, tc.wantSyncedUI)
+			}
+		})
+	}
+}
+
+func TestWindowsInstallerNSISCompilesWhenMakensisAvailable(t *testing.T) {
+	tool := findMakensis()
+	if tool == "" {
+		t.Skip("makensis not available on this host")
+	}
+
+	absInclude, err := filepath.Abs(repoPath("packaging", "windows", "installer.nsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dummyExe := filepath.Join(dir, "DeskPeer.exe")
+	if err := os.WriteFile(dummyExe, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Compile full MyGo-style MUI2 wrapper to verify installer.nsh hooks compile cleanly.
+	muiNSI := filepath.Join(dir, "compile-check.nsi")
+	muiOut := filepath.Join(dir, "compile-check.exe")
+	muiScript := fmt.Sprintf(`Unicode true
+Name "DeskPeer"
+OutFile %q
+InstallDir "$LOCALAPPDATA\Programs\DeskPeer"
+RequestExecutionLevel user
+!include "MUI2.nsh"
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!include %q
+!ifmacrodef customInit
+Function .onInit
+  !insertmacro customInit
+FunctionEnd
+!endif
+Section
+  SetOutPath "$INSTDIR"
+  File %q
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !ifmacrodef customInstall
+    !insertmacro customInstall
+  !endif
+SectionEnd
+Section "Uninstall"
+  !ifmacrodef customUnInstall
+    !insertmacro customUnInstall
+  !endif
+  RMDir /r "$INSTDIR"
+SectionEnd
+`, muiOut, absInclude, dummyExe)
+	if err := writeUTF8BOMFile(muiNSI, muiScript); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(tool, "-V2", muiNSI).CombinedOutput(); err != nil {
+		t.Fatalf("makensis compile failed: %v\n%s", err, out)
+	}
+
+	if runtime.GOOS != "windows" {
+		return
+	}
+
+	// 2. On Windows CI/dev machines, compile and run a real NSIS executable exercising the macro.
+	existingDir := filepath.Join(dir, "existing-install")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existingDir, "DeskPeer.exe"), []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(dir, "report.txt")
+	runtimeNSI := filepath.Join(dir, "runtime-check.nsi")
+	runtimeOut := filepath.Join(dir, "runtime-check.exe")
+	runtimeScript := fmt.Sprintf(`Unicode true
+SilentInstall silent
+Name "DeskPeerTest"
+OutFile %q
+!include %q
+Section
+  StrCpy $INSTDIR "D:\DeskPeer\DeskPeer"
+  !insertmacro NormalizeDeskPeerInstallDir case1 0
+  StrCpy $R1 "$INSTDIR"
+
+  StrCpy $INSTDIR "D:\Apps"
+  !insertmacro NormalizeDeskPeerInstallDir case2 0
+  StrCpy $R2 "$INSTDIR"
+
+  StrCpy $INSTDIR "D:\DeskPeer\\"
+  !insertmacro NormalizeDeskPeerInstallDir case3 0
+  StrCpy $R3 "$INSTDIR"
+
+  StrCpy $INSTDIR %q
+  !insertmacro NormalizeDeskPeerInstallDir case4 0
+  StrCpy $R4 "$INSTDIR"
+
+  FileOpen $R0 %q w
+  FileWrite $R0 "$R1|$R2|$R3|$R4"
+  FileClose $R0
+SectionEnd
+`, runtimeOut, absInclude, existingDir, reportPath)
+	if err := writeUTF8BOMFile(runtimeNSI, runtimeScript); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(tool, "-V2", runtimeNSI).CombinedOutput(); err != nil {
+		t.Fatalf("makensis runtime harness failed: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(runtimeOut, "/S").CombinedOutput(); err != nil {
+		t.Fatalf("run runtime-check.exe: %v\n%s", err, out)
+	}
+	reportBytes, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("read runtime report: %v", err)
+	}
+	got := string(reportBytes)
+	want := strings.Join([]string{`D:\DeskPeer`, `D:\Apps\DeskPeer`, `D:\DeskPeer`, existingDir}, "|")
+	if got != want {
+		t.Fatalf("real NSIS runtime result = %q, want %q", got, want)
+	}
+}
+
+func findMakensis() string {
+	if p, err := exec.LookPath("makensis"); err == nil {
+		return p
+	}
+	if runtime.GOOS == "windows" {
+		for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
+			if root := os.Getenv(env); root != "" {
+				p := filepath.Join(root, "NSIS", "makensis.exe")
+				if info, err := os.Stat(p); err == nil && !info.IsDir() {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func writeUTF8BOMFile(path, content string) error {
+	b := append([]byte{0xEF, 0xBB, 0xBF}, content...)
+	return os.WriteFile(path, b, 0o644)
+}
+
+func extractNSISMacro(t *testing.T, src, name string) (params []string, body string) {
+	t.Helper()
+	lines := strings.Split(src, "\n")
+	prefix := "!macro " + name
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == prefix || strings.HasPrefix(trimmed, prefix+" ") || strings.HasPrefix(trimmed, prefix+"\t") {
+			fields := strings.Fields(trimmed)
+			params = fields[2:]
+			start = i + 1
+			continue
+		}
+		if start >= 0 && strings.TrimSpace(line) == "!macroend" {
+			return params, strings.Join(lines[start:i], "\n")
+		}
+	}
+	t.Fatalf("!macro %s ... !macroend not found", name)
+	return nil, ""
+}
+
+func extractNSISBlock(t *testing.T, src, startLine, endLine string) string {
+	t.Helper()
+	lines := strings.Split(src, "\n")
+	start := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == startLine {
+			start = i + 1
+			continue
+		}
+		if start >= 0 && trimmed == endLine {
+			return strings.Join(lines[start:i], "\n")
+		}
+	}
+	t.Fatalf("block %q ... %q not found", startLine, endLine)
+	return ""
+}
+
+type nsisInstr struct {
+	raw  string
+	args []string
+}
+
+func runNormalizeMacro(
+	macroParams []string,
+	macroBody string,
+	id, syncUI, initialInstDir string,
+	hasDialog bool,
+	existingFiles []string,
+) (string, []string, error) {
+	return runNormalizeMacroWithDepth(macroParams, macroBody, id, syncUI, initialInstDir, hasDialog, existingFiles, 0)
+}
+
+func runNormalizeMacroWithDepth(
+	macroParams []string,
+	macroBody string,
+	id, syncUI, initialInstDir string,
+	hasDialog bool,
+	existingFiles []string,
+	depth int,
+) (string, []string, error) {
+	if depth > 5 {
+		return "", nil, fmt.Errorf("re-entrant WM_SETTEXT verify depth exceeded %d", depth)
+	}
+
+	expanded := macroBody
+	if len(macroParams) >= 1 {
+		expanded = strings.ReplaceAll(expanded, "${"+macroParams[0]+"}", id)
+	}
+	if len(macroParams) >= 2 {
+		expanded = strings.ReplaceAll(expanded, "${"+macroParams[1]+"}", syncUI)
+	}
+
+	var instrs []nsisInstr
+	labels := map[string]int{}
+	ifStack := []bool{true}
+
+	for _, rawLine := range strings.Split(expanded, "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, ";") || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "!if ") {
+			active := ifStack[len(ifStack)-1]
+			cond, err := evalNSISIf(strings.TrimSpace(strings.TrimPrefix(trimmed, "!if ")))
+			if err != nil {
+				return "", nil, err
+			}
+			ifStack = append(ifStack, active && cond)
+			continue
+		}
+		if trimmed == "!endif" {
+			if len(ifStack) == 1 {
+				return "", nil, fmt.Errorf("unmatched !endif")
+			}
+			ifStack = ifStack[:len(ifStack)-1]
+			continue
+		}
+		if !ifStack[len(ifStack)-1] {
+			continue
+		}
+		if strings.HasSuffix(trimmed, ":") && !strings.ContainsAny(trimmed, " \t") {
+			labels[strings.TrimSuffix(trimmed, ":")] = len(instrs)
+			continue
+		}
+		toks, err := tokenizeNSISLine(trimmed)
+		if err != nil {
+			return "", nil, fmt.Errorf("tokenize %q: %w", trimmed, err)
+		}
+		if len(toks) > 0 {
+			instrs = append(instrs, nsisInstr{raw: trimmed, args: toks})
+		}
+	}
+
+	regs := map[string]string{
+		"$INSTDIR": initialInstDir,
+		"$0":       "sentinel0",
+		"$1":       "sentinel1",
+		"$2":       "sentinel2",
+		"$3":       "sentinel3",
+	}
+	existing := make(map[string]struct{}, len(existingFiles))
+	for _, f := range existingFiles {
+		existing[strings.ToLower(f)] = struct{}{}
+	}
+
+	var stack []string
+	var syncedUI []string
+	expandVars := func(s string) string {
+		for k, v := range regs {
+			s = strings.ReplaceAll(s, k, v)
+		}
+		return s
+	}
+	resolveJump := func(ip int, target string) (int, error) {
+		if target == "" || target == "0" {
+			return ip + 1, nil
+		}
+		if strings.HasPrefix(target, "+") {
+			delta, err := strconv.Atoi(target[1:])
+			if err != nil {
+				return 0, fmt.Errorf("invalid relative jump %q", target)
+			}
+			return ip + delta, nil
+		}
+		if strings.HasPrefix(target, "-") {
+			delta, err := strconv.Atoi(target[1:])
+			if err != nil {
+				return 0, fmt.Errorf("invalid relative jump %q", target)
+			}
+			return ip - delta, nil
+		}
+		dst, ok := labels[target]
+		if !ok {
+			return 0, fmt.Errorf("unknown label %q", target)
+		}
+		return dst, nil
+	}
+
+	steps := 0
+	for ip := 0; ip < len(instrs); {
+		steps++
+		if steps > 10000 {
+			return "", nil, fmt.Errorf("possible infinite loop in NSIS macro after %d steps", steps)
+		}
+		ins := instrs[ip]
+		op := ins.args[0]
+		switch op {
+		case "Push":
+			stack = append(stack, regs[ins.args[1]])
+			ip++
+		case "Pop":
+			if len(stack) == 0 {
+				return "", nil, fmt.Errorf("stack underflow at %q", ins.raw)
+			}
+			regs[ins.args[1]] = stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			ip++
+		case "StrCpy":
+			dst := ins.args[1]
+			src := expandVars(ins.args[2])
+			maxlen := ""
+			start := ""
+			if len(ins.args) >= 4 {
+				maxlen = expandVars(ins.args[3])
+			}
+			if len(ins.args) >= 5 {
+				start = expandVars(ins.args[4])
+			}
+			regs[dst] = evalNSISStrCpy(src, maxlen, start)
+			ip++
+		case "StrCmp":
+			a := expandVars(ins.args[1])
+			b := expandVars(ins.args[2])
+			ifEq := ins.args[3]
+			ifNe := "0"
+			if len(ins.args) >= 5 {
+				ifNe = ins.args[4]
+			}
+			var err error
+			if strings.EqualFold(a, b) {
+				ip, err = resolveJump(ip, ifEq)
+			} else {
+				ip, err = resolveJump(ip, ifNe)
+			}
+			if err != nil {
+				return "", nil, err
+			}
+		case "Goto":
+			var err error
+			ip, err = resolveJump(ip, ins.args[1])
+			if err != nil {
+				return "", nil, err
+			}
+		case "${GetFileName}":
+			path := expandVars(ins.args[1])
+			if idx := strings.LastIndex(path, `\`); idx >= 0 {
+				regs[ins.args[2]] = path[idx+1:]
+			} else {
+				regs[ins.args[2]] = ""
+			}
+			ip++
+		case "${GetParent}":
+			path := expandVars(ins.args[1])
+			if idx := strings.LastIndex(path, `\`); idx >= 0 {
+				regs[ins.args[2]] = path[:idx]
+			} else {
+				regs[ins.args[2]] = ""
+			}
+			ip++
+		case "IfFileExists":
+			path := strings.ToLower(expandVars(ins.args[1]))
+			ifTrue := ins.args[2]
+			ifFalse := "0"
+			if len(ins.args) >= 4 {
+				ifFalse = ins.args[3]
+			}
+			_, ok := existing[path]
+			var err error
+			if ok {
+				ip, err = resolveJump(ip, ifTrue)
+			} else {
+				ip, err = resolveJump(ip, ifFalse)
+			}
+			if err != nil {
+				return "", nil, err
+			}
+		case "FindWindow":
+			if hasDialog && ins.args[2] == "#32770" {
+				regs[ins.args[1]] = "100"
+			} else {
+				regs[ins.args[1]] = "0"
+			}
+			ip++
+		case "GetDlgItem":
+			hwnd := expandVars(ins.args[2])
+			ctrlID := expandVars(ins.args[3])
+			if hasDialog && hwnd != "0" && hwnd != "" && ctrlID == "1019" {
+				regs[ins.args[1]] = "1019"
+			} else {
+				regs[ins.args[1]] = "0"
+			}
+			ip++
+		case "SendMessage":
+			hwnd := expandVars(ins.args[1])
+			msg := ins.args[2]
+			wparam := expandVars(ins.args[4])
+			if hwnd != "1019" {
+				return "", nil, fmt.Errorf("SendMessage targeted unexpected hwnd %q", hwnd)
+			}
+			if msg != "${WM_SETTEXT}" {
+				return "", nil, fmt.Errorf("SendMessage sent unexpected msg %q", msg)
+			}
+			text := strings.TrimPrefix(wparam, "STR:")
+			syncedUI = append(syncedUI, text)
+			if text != regs["$INSTDIR"] {
+				regs["$INSTDIR"] = text
+			}
+			// Simulate synchronous EN_CHANGE -> .onVerifyInstDir callback triggered by WM_SETTEXT.
+			nextOut, nestedSyncs, err := runNormalizeMacroWithDepth(macroParams, macroBody, id, syncUI, text, hasDialog, existingFiles, depth+1)
+			if err != nil {
+				return "", nil, err
+			}
+			regs["$INSTDIR"] = nextOut
+			syncedUI = append(syncedUI, nestedSyncs...)
+			ip++
+		default:
+			return "", nil, fmt.Errorf("unsupported NSIS instruction %q", ins.raw)
+		}
+	}
+
+	if len(stack) != 0 {
+		return "", nil, fmt.Errorf("unbalanced NSIS stack at end of macro: depth=%d", len(stack))
+	}
+	for _, r := range []struct {
+		name string
+		want string
+	}{
+		{"$0", "sentinel0"},
+		{"$1", "sentinel1"},
+		{"$2", "sentinel2"},
+		{"$3", "sentinel3"},
+	} {
+		if regs[r.name] != r.want {
+			return "", nil, fmt.Errorf("register %s clobbered: got %q, want %q", r.name, regs[r.name], r.want)
+		}
+	}
+
+	return regs["$INSTDIR"], syncedUI, nil
+}
+
+func evalNSISIf(expr string) (bool, error) {
+	parts := strings.Split(expr, "==")
+	if len(parts) != 2 {
+		return false, fmt.Errorf("unsupported !if expression %q", expr)
+	}
+	lhs := strings.Trim(strings.TrimSpace(parts[0]), `"`)
+	rhs := strings.Trim(strings.TrimSpace(parts[1]), `"`)
+	return lhs == rhs, nil
+}
+
+func tokenizeNSISLine(line string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	inToken := false
+	inQuote := byte(0)
+
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if inQuote != 0 {
+			if ch == inQuote {
+				inQuote = 0
+				continue
+			}
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			inToken = true
+			continue
+		}
+		if ch == ' ' || ch == '\t' {
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		if ch == ';' && !inToken {
+			break
+		}
+		cur.WriteByte(ch)
+		inToken = true
+	}
+	if inQuote != 0 {
+		return nil, fmt.Errorf("unterminated quote")
+	}
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}
+
+func evalNSISStrCpy(src, maxlenStr, startStr string) string {
+	start := 0
+	if startStr != "" {
+		v, err := strconv.Atoi(startStr)
+		if err == nil {
+			if v < 0 {
+				start = len(src) + v
+				if start < 0 {
+					start = 0
+				}
+			} else {
+				start = v
+			}
+		}
+	}
+	if start >= len(src) {
+		return ""
+	}
+	sub := src[start:]
+	if maxlenStr == "" {
+		return sub
+	}
+	maxlen, err := strconv.Atoi(maxlenStr)
+	if err != nil {
+		return sub
+	}
+	if maxlen < 0 {
+		end := len(sub) + maxlen
+		if end <= 0 {
+			return ""
+		}
+		return sub[:end]
+	}
+	if maxlen >= len(sub) {
+		return sub
+	}
+	return sub[:maxlen]
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

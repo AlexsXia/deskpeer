@@ -24,9 +24,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import org.webrtc.DataChannel
-import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
+import org.webrtc.LowLatencyDefaultVideoDecoderFactory
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
@@ -106,8 +106,10 @@ data class SessionUiState(
     val frameHeight: Int? = null,
     val videoFrameSeen: Boolean = false,
     val packetsReceived: Long? = null,
+    val framesReceived: Long? = null,
     val framesDecoded: Long? = null,
     val framesDropped: Long? = null,
+    val decoderImplementation: String? = null,
     val rttMs: Int? = null,
     val pathLabel: String = "",
     val quality: SessionQuality = SessionQuality(),
@@ -874,7 +876,14 @@ class SessionEngine(
                 val payload = decode<ErrorPayload>(envelope)
                 Log.w("DeskPeerSession", "signal error code=${payload?.code} message=${payload?.message}")
                 if (stateFlow.value.phase != SessionPhase.CONNECTED) {
-                    failMessage(payload?.message?.takeIf { it.isNotBlank() } ?: appContext.getString(R.string.session_error_remote_generic))
+                    val rawMsg = payload?.message?.trim().orEmpty()
+                    val msg = when {
+                        rawMsg.equals("target device is offline", ignoreCase = true) ->
+                            appContext.getString(R.string.session_error_target_offline)
+                        rawMsg.isNotEmpty() -> rawMsg
+                        else -> appContext.getString(R.string.session_error_remote_generic)
+                    }
+                    failMessage(msg)
                 } else {
                     stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
                 }
@@ -953,7 +962,7 @@ class SessionEngine(
         val decoderFactory = if (useSoftwareDecode) {
             SoftwareVideoDecoderFactory()
         } else {
-            DefaultVideoDecoderFactory(egl.eglBaseContext)
+            LowLatencyDefaultVideoDecoderFactory(egl.eglBaseContext)
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
@@ -1547,9 +1556,12 @@ class SessionEngine(
 
     private fun collectStats() {
         scope.launch {
+            var tick = 0
             while (isActive && !closed.get()) {
                 delay(1_000)
                 if (closed.get()) break
+                tick++
+                val periodicLog = tick % 10 == 0
                 postWebRtc {
                     val connection = peer ?: return@postWebRtc
                     connection.getStats(object : RTCStatsCollectorCallback {
@@ -1564,7 +1576,7 @@ class SessionEngine(
                             }
                             val currentTrackId = activeVideoTrackId
                             val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
-                            val decoderLabel = parsed.decoderImplementation
+                            val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
                             if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
                                 lastLoggedDecoder = decoderLabel
                                 Log.i(
@@ -1572,12 +1584,12 @@ class SessionEngine(
                                     "video decoder active codec=${activeVideoCodec.wireValue} track=$currentTrackId decoder=$decoderLabel",
                                 )
                             }
-                            if (!stateFlow.value.videoFrameSeen) {
+                            if (!stateFlow.value.videoFrameSeen || periodicLog) {
                                 Log.i(
                                     "DeskPeerSession",
-                                    "video stats packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
+                                    "video stats codec=${activeVideoCodec.wireValue} packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
                                         "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
-                                        "dropped=${parsed.framesDropped} fps=${parsed.fps} decoder=${parsed.decoderImplementation}",
+                                        "dropped=${parsed.framesDropped} fps=${parsed.fps} res=${parsed.width}x${parsed.height} decoder=$decoderLabel",
                                 )
                             }
                             val resolvedPathLabel = if (parsed.selectedCandidatePair == null) {
@@ -1588,11 +1600,13 @@ class SessionEngine(
                             stateFlow.update {
                                 it.copy(
                                     fps = parsed.fps ?: it.fps,
-                                    frameWidth = parsed.width ?: it.frameWidth,
-                                    frameHeight = parsed.height ?: it.frameHeight,
+                                    frameWidth = parsed.width?.takeIf { w -> w > 0 } ?: it.frameWidth,
+                                    frameHeight = parsed.height?.takeIf { h -> h > 0 } ?: it.frameHeight,
                                     packetsReceived = parsed.packetsReceived ?: it.packetsReceived,
+                                    framesReceived = parsed.framesReceived ?: it.framesReceived,
                                     framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
                                     framesDropped = parsed.framesDropped ?: it.framesDropped,
+                                    decoderImplementation = decoderLabel ?: it.decoderImplementation,
                                     rttMs = parsed.rttMs ?: it.rttMs,
                                     pathLabel = resolvedPathLabel,
                                 )
@@ -1676,12 +1690,15 @@ class SessionEngine(
                 ?: VideoCodec.fromWire(message.video?.codec)?.takeIf { it != VideoCodec.AUTO }
             )
         stateFlow.update {
-            it.copy(
+            val base = it.copy(
                 negotiatedVideoCodecs = statusCodecs.ifEmpty { it.negotiatedVideoCodecs },
                 transport = reported?.transport ?: it.transport,
-                fps = message.video?.fps ?: it.fps,
-                frameWidth = message.video?.width ?: it.frameWidth,
-                frameHeight = message.video?.height ?: it.frameHeight,
+            )
+            VideoStatsPolicy.mergeVideoStatusMetrics(
+                current = base,
+                reportedFps = message.video?.fps,
+                reportedWidth = message.video?.width,
+                reportedHeight = message.video?.height,
             )
         }
         if (reported != null) {
@@ -1798,6 +1815,11 @@ class SessionEngine(
                 videoCodec = codec,
                 transport = codec.transport.ifEmpty { null },
                 fps = null,
+                packetsReceived = null,
+                framesReceived = null,
+                framesDecoded = null,
+                framesDropped = null,
+                decoderImplementation = null,
                 videoFrameSeen = false,
             )
         }

@@ -159,7 +159,7 @@ func probeFFmpegEncoders(ffmpeg string) (string, error) {
 
 func parseVideoEncoderSupport(text string) videoCodecSupport {
 	support := videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
-	for _, name := range []string{"libsvtav1", "av1_nvenc", "av1_qsv", "av1_mf", "libaom-av1"} {
+	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_mf", "libsvtav1", "libaom-av1"} {
 		if hasEncoder(text, name) {
 			support.codecs = append(support.codecs, protocol.VideoCodecAV1)
 			support.encoders[protocol.VideoCodecAV1] = name

@@ -148,8 +148,8 @@ func adminCommand(args []string) error {
 		return err
 	}
 	fmt.Fprintln(os.Stderr)
-	if len(password) < 10 {
-		return errors.New("password must be at least 10 characters")
+	if err := auth.ValidatePassword(password); err != nil {
+		return err
 	}
 
 	hash, err := auth.HashPassword(password)
@@ -174,5 +174,5 @@ func readLine(r *os.File) (string, error) {
 	if err != nil && len(line) == 0 {
 		return "", err
 	}
-	return strings.TrimSpace(line), nil
+	return strings.TrimRight(line, "\r\n"), nil
 }

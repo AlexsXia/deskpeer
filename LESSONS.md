@@ -114,3 +114,19 @@
 - **证据**：2026-12-03 用户反馈 `v0.0.44` 桌面端固定设备码一直显示 `启动中`；排查发现 `https://signal.syngnat.top:8443/healthz` 仍返回 `"version":"0.0.36"`，且 `managed-guest-code.json` 缺少 `device_code` 字段，`.github/workflows/release.yml` 仅构建上传 `deskpeer-server-*.zip` 而无自动部署步骤。
 - **Seen**：1×（2026-12-03）
 - **正确做法**：维护可复用的 `deploy/onie/upgrade-server.sh`（按 `SHA256SUMS` 校验归档、停服备份 SQLite、原子替换并在 `/healthz` 探测失败时自动回滚至 `.prev`），并在 `.github/workflows/release.yml` 的 `publish` 之后追加 `deploy-server` job 通过 GitHub Actions SSH Deploy Key 自动升级线上信令服务器，同时由 `internal/repoguard/workflow_contract_test.go` 守卫该发布契约。
+
+### L-013 Windows NSIS `InstallDir` 未设尾部反斜杠时浏览选同名目录会触发双层 `\DeskPeer\DeskPeer`
+
+- **规则**：Windows 安装包在 `packaging/windows/installer.nsh` 的 `NormalizeDeskPeerInstallDir` 中必须循环裁剪 `$INSTDIR` 末尾所有 `\` 与空格、在不命中既有 `$INSTDIR\DeskPeer.exe` 时折叠重复的末尾 `\DeskPeer\DeskPeer` 段，并在 `.onVerifyInstDir` 触发折叠时通过 `WM_SETTEXT` 同步更新目录页输入框（`#32770` 子控件 `1019`）。
+- **原因**：MyGo 生成的 NSIS 脚本使用 `InstallDir "$LOCALAPPDATA\Programs\DeskPeer"`（无尾部 `\`），导致 NSIS 将 `DeskPeer` 设为目录浏览的自动追加子目录名；当用户在安装向导点击“浏览”并选中或新建名为 `DeskPeer` 的目录（如 `D:\DeskPeer`）时，NSIS 会自动追加一层变成 `D:\DeskPeer\DeskPeer`，而原宏仅检查末级目录名是否为 `DeskPeer` 即直接跳过，且仅剥离单次 `\`、未处理尾部空格和空路径，最终造成套娃安装路径 `...\DeskPeer\DeskPeer`。
+- **证据**：2026-12-03 用户反馈 Windows 安装选择目录后落入 `\DeskPeer\DeskPeer` 两层目录；核查 `packaging/windows/installer.nsh` 原 `NormalizeDeskPeerInstallDir` 与 `github.com/egoist/mygo@v0.10.0/cmd/mygo/nsis.go` 确认 `InstallDir` 自动追加行为与末级 `StrCmp $0 "DeskPeer" done_${ID}` 盲区。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：保持 `.onInit` 中的 `!insertmacro NormalizeDeskPeerInstallDir init 0` 与 `.onVerifyInstDir` 中的 `!insertmacro NormalizeDeskPeerInstallDir verify 1`，并通过 `internal/repoguard/windows_installer_test.go` 验证去双层逻辑、UI 同步不死循环及（Windows CI 上的）`makensis` 编译与运行时结果。
+
+### L-014 高延迟下 Agent `5s` 心跳自杀与 Cloudflare 代理接入前的真实 IP / Fake-IP 隔离
+
+- **规则**：`deskpeer-agent` 信令保活不得因单次短超时（5s）直接断连进入 30s 退避循环，必须允许至少连续 2 次心跳失败后再主动断连；同时，将 `signal.` 接入 Cloudflare 橙云/优选前，服务端必须开启可信代理白名单校验（仅对 Cloudflare IP 段信任 `CF-Connecting-IP`），且客户端 `RepairFakeTurnDNS` 禁止将 `signal.` 作为 STUN/TURN 真实 IP 回退候选。
+- **原因**：用户 Mac 直连越南信令服务器出现 5000ms+ 波动时，`keepSignalAlive` 原 15s 周期 + 5s 超时在 20s 内自杀断连，未达到 30s 稳定阈值导致退避锁死在 30s，iOS 5G 侧持续收到 `target device is offline`；而若直接给 `signal.` 开启 Cloudflare 橙云，服务端原 `r.RemoteAddr` 限流会让全员共享 CF 回源 IP 触发 `429`，且 `resolveSiblingRealIP` 会把 TURN/STUN 错导至 CF 代理 IP。
+- **证据**：2026-12-03 用户实机反馈 iOS（5G）控制跟前 Mac 报 `target device is offline` 且 Mac 端信令测速 5000+ ms / 显示离线；核查 `cmd/deskpeer-agent/main.go:534-552`、`cmd/deskpeer/account_sync.go:314-344`、`internal/server/server.go:264-285` 与 `internal/client/client.go:714-740` 确认上述三处放大链条。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：在 `cmd/deskpeer-agent/reconnect.go` 通过 `runSignalKeepalive` 使用 `20s` 间隔、`10s` 超时与连续 2 次失败断连，并同步放宽桌面端 `pingSignalingNow()` 超时至 `10s` 且给账号同步 WS 加 `25s` 保活；在 `internal/server/proxy_ip.go` 按 `DESKPEER_TRUST_CF_PROXY=1` 校验 Cloudflare CIDR 后提取 `CF-Connecting-IP`；在 `internal/client/client.go` 仅查 `stun.`/`turn.` 并过滤 Cloudflare CIDR；在三端客户端将 `target device is offline` 本地化为可排查提示。

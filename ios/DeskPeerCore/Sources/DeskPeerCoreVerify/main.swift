@@ -391,6 +391,30 @@ struct DeskPeerCoreVerify {
         expect(try BackgroundIpaDownloader.verifyFileSha256(at: shaFile, expected: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"), "verifyFileSha256 accepts matching digest")
         expect(!(try BackgroundIpaDownloader.verifyFileSha256(at: shaFile, expected: "0000000000000000000000000000000000000000000000000000000000000000")), "verifyFileSha256 rejects wrong digest")
 
+        expect(
+            SignalErrorFormatter.format("target device is offline").contains("未连接到信令服务器"),
+            "SignalErrorFormatter translates target device is offline"
+        )
+        expect(SignalErrorFormatter.format(nil) == "信令服务返回错误", "SignalErrorFormatter handles nil")
+
+        // 8. VideoCodecConfigParser, ResolutionPreset, and SessionMediaPolicy
+        let vp9Key = Data([0x83, 0x49, 0x83, 0x42, 0x20, 0x77, 0xF0, 0x43, 0x70, 0x00])
+        let parsedVP9 = VideoCodecConfigParser.parseVP9Keyframe(vp9Key)
+        expect(parsedVP9?.width == 1920 && parsedVP9?.height == 1080 && parsedVP9?.configBox.count == 12 && parsedVP9?.configAtomName == "vpcC", "parseVP9Keyframe extracts 1920x1080 and vpcC box")
+        let vp9Delta = Data([0x87, 0x49, 0x83, 0x42, 0x20, 0x77, 0xF0, 0x43, 0x70, 0x00])
+        expect(VideoCodecConfigParser.parseVP9Keyframe(vp9Delta) == nil, "parseVP9Keyframe ignores inter frames")
+
+        let av1Seq = Data([0x0A, 0x07, 0x0A, 0x2E, 0xE7, 0xFD, 0x67, 0xC0, 0x00])
+        let parsedAV1 = VideoCodecConfigParser.parseAV1SequenceHeader(av1Seq)
+        expect(parsedAV1?.width == 2560 && parsedAV1?.height == 1440 && parsedAV1?.configAtomName == "av1C" && parsedAV1?.configBox.first == 0x81, "parseAV1SequenceHeader extracts 2560x1440 and av1C box")
+
+        let p720 = ResolutionPreset.p720.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
+        expect(p720.width == 1280 && p720.height == 720, "ResolutionPreset.p720 scales 1440p cleanly")
+        let p1080 = ResolutionPreset.p1080.targetDimensions(monitorWidth: 3840, monitorHeight: 2160)
+        expect(p1080.width == 1920 && p1080.height == 1080, "ResolutionPreset.p1080 scales 4K cleanly")
+        expect(!SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: true, currentFps: 19), "SessionMediaPolicy preserves measured FPS after first frame")
+        expect(SessionMediaPolicy.shouldApplyPolicyFps(videoFrameSeen: false, currentFps: nil), "SessionMediaPolicy accepts initial policy FPS before first frame")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

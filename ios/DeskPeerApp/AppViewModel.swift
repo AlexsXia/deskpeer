@@ -278,6 +278,12 @@ final class AppViewModel: ObservableObject {
             await refreshDevicesAndPreferences()
             startAutoRefresh()
             startAccountSyncLoop()
+        } catch let apiError as ApiException where apiError.code == "weak_password" {
+            if apiError.message.localizedCaseInsensitiveContains("space") {
+                errorMessage = "密码不能包含空格。"
+            } else {
+                errorMessage = "密码至少需要 6 个字符，且不能包含空格。"
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -451,7 +457,7 @@ final class AppViewModel: ObservableObject {
             let join = try await api.joinGuest(code: normalized)
             if effectivePin != nil && !join.allowUnattended {
                 await api.clearGuest()
-                errorMessage = "该临时远控码仅支持对方手动确认；无人值守请使用对方的 9 位固定设备码。"
+                errorMessage = "你填的是 10 分钟临时访客码，不支持 PIN 直连。请改填对方的永久设备码，或切回“人工确认”。"
                 return
             }
             store.pushRecentCode(normalized)

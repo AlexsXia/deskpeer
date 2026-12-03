@@ -1,0 +1,493 @@
+//go:build darwin && cgo
+
+package capture
+
+/*
+#cgo CFLAGS: -x objective-c -fobjc-arc
+#cgo LDFLAGS: -framework CoreGraphics -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework Foundation -framework ScreenCaptureKit
+#include <Availability.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreMedia/CoreMedia.h>
+#include <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+
+static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
+	CGDirectDisplayID mainID = CGMainDisplayID();
+	if (displayIndex == 0) {
+		return mainID;
+	}
+	uint32_t count = 0;
+	if (CGGetActiveDisplayList(0, NULL, &count) != kCGErrorSuccess || count == 0) {
+		return 0;
+	}
+	CGDirectDisplayID *ids = (CGDirectDisplayID *)calloc((size_t)count, sizeof(CGDirectDisplayID));
+	if (ids == NULL) {
+		return 0;
+	}
+	CGDirectDisplayID found = 0;
+	if (CGGetActiveDisplayList(count, ids, &count) == kCGErrorSuccess) {
+		int index = 0;
+		for (uint32_t i = 0; i < count; i++) {
+			if (ids[i] == mainID) {
+				continue;
+			}
+			index++;
+			if (index == displayIndex) {
+				found = ids[i];
+				break;
+			}
+		}
+	}
+	free(ids);
+	return found;
+}
+
+@interface DeskPeerSCStreamRunner : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+	pthread_mutex_t _mu;
+	pthread_cond_t _cond;
+	BOOL _closed;
+	uint64_t _seq;
+	int _width;
+	int _height;
+	unsigned char *_buf;
+	size_t _bufCap;
+	size_t _frameLen;
+	NSString *_errorMessage;
+	SCStream *_stream;
+	dispatch_queue_t _queue;
+}
+@end
+
+@implementation DeskPeerSCStreamRunner
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		pthread_mutex_init(&_mu, NULL);
+		pthread_cond_init(&_cond, NULL);
+	}
+	return self;
+}
+
+- (void)dealloc {
+	if (_buf != NULL) {
+		free(_buf);
+		_buf = NULL;
+	}
+	pthread_cond_destroy(&_cond);
+	pthread_mutex_destroy(&_mu);
+}
+
+- (void)failWithMessage:(NSString *)msg {
+	pthread_mutex_lock(&_mu);
+	if (_errorMessage == nil && msg != nil) {
+		_errorMessage = [msg copy];
+	}
+	pthread_cond_broadcast(&_cond);
+	pthread_mutex_unlock(&_mu);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+	(void)stream;
+	NSString *desc = error != nil ? [error localizedDescription] : @"stream stopped";
+	[self failWithMessage:[NSString stringWithFormat:@"ScreenCaptureKit stream: %@", desc]];
+}
+
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+	(void)stream;
+	if (type != SCStreamOutputTypeScreen || sampleBuffer == NULL || !CMSampleBufferIsValid(sampleBuffer)) {
+		return;
+	}
+	CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+	if (imageBuffer == NULL) {
+		return;
+	}
+	if (CVPixelBufferGetPlaneCount(imageBuffer) < 2) {
+		return;
+	}
+	if (CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+		return;
+	}
+
+	size_t yW = CVPixelBufferGetWidthOfPlane(imageBuffer, 0);
+	size_t yH = CVPixelBufferGetHeightOfPlane(imageBuffer, 0);
+	size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(imageBuffer, 0);
+	const uint8_t *ySrc = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(imageBuffer, 0);
+
+	size_t uvW = CVPixelBufferGetWidthOfPlane(imageBuffer, 1);
+	size_t uvH = CVPixelBufferGetHeightOfPlane(imageBuffer, 1);
+	size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(imageBuffer, 1);
+	const uint8_t *uvSrc = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(imageBuffer, 1);
+
+	size_t targetYBytes = (size_t)_width * (size_t)_height;
+	size_t targetUVBytes = (size_t)_width * ((size_t)_height / 2);
+	size_t totalBytes = targetYBytes + targetUVBytes;
+
+	if (ySrc != NULL && uvSrc != NULL &&
+		yW >= (size_t)_width && yH >= (size_t)_height &&
+		uvW >= (size_t)(_width / 2) && uvH >= (size_t)(_height / 2)) {
+		pthread_mutex_lock(&_mu);
+		if (!_closed && _errorMessage == nil) {
+			if (_bufCap < totalBytes) {
+				unsigned char *nextBuf = (unsigned char *)realloc(_buf, totalBytes);
+				if (nextBuf != NULL) {
+					_buf = nextBuf;
+					_bufCap = totalBytes;
+				}
+			}
+			if (_buf != NULL && _bufCap >= totalBytes) {
+				for (int row = 0; row < _height; row++) {
+					memcpy(_buf + (size_t)row * (size_t)_width, ySrc + (size_t)row * yStride, (size_t)_width);
+				}
+				unsigned char *uvDst = _buf + targetYBytes;
+				int halfH = _height / 2;
+				for (int row = 0; row < halfH; row++) {
+					memcpy(uvDst + (size_t)row * (size_t)_width, uvSrc + (size_t)row * uvStride, (size_t)_width);
+				}
+				_frameLen = totalBytes;
+				_seq++;
+				pthread_cond_signal(&_cond);
+			}
+		}
+		pthread_mutex_unlock(&_mu);
+	}
+	CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
+}
+@end
+
+static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, int fps, int showCursor, int *rcOut, char **errOut) {
+	if (rcOut != NULL) {
+		*rcOut = -1;
+	}
+	if (errOut != NULL) {
+		*errOut = NULL;
+	}
+	@autoreleasepool {
+		if (@available(macOS 13.0, *)) {
+			CGDirectDisplayID targetID = deskpeer_sc_display_id(displayIndex);
+			if (targetID == 0) {
+				if (errOut != NULL) {
+					*errOut = strdup("ScreenCaptureKit stream: display is not available");
+				}
+				return NULL;
+			}
+			DeskPeerSCStreamRunner *runner = [[DeskPeerSCStreamRunner alloc] init];
+			runner->_width = width;
+			runner->_height = height;
+			runner->_queue = dispatch_queue_create("top.syngnat.deskpeer.sck", DISPATCH_QUEUE_SERIAL);
+
+			dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+			__block NSString *initErr = nil;
+
+			[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+				@autoreleasepool {
+					if (error != nil || content == nil) {
+						NSString *desc = error != nil ? [error localizedDescription] : @"no shareable content";
+						initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", desc];
+						dispatch_semaphore_signal(sem);
+						return;
+					}
+					SCDisplay *targetDisplay = nil;
+					for (SCDisplay *display in content.displays) {
+						if (display.displayID == targetID) {
+							targetDisplay = display;
+							break;
+						}
+					}
+					if (targetDisplay == nil) {
+						initErr = @"ScreenCaptureKit stream: display not found";
+						dispatch_semaphore_signal(sem);
+						return;
+					}
+					SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
+					SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+					config.width = (size_t)width;
+					config.height = (size_t)height;
+					config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+					config.minimumFrameInterval = CMTimeMake(1, fps > 0 ? fps : 60);
+					config.showsCursor = showCursor != 0;
+					config.queueDepth = 3;
+
+					SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:runner];
+					NSError *addErr = nil;
+					if (![stream addStreamOutput:runner type:SCStreamOutputTypeScreen sampleHandlerQueue:runner->_queue error:&addErr]) {
+						NSString *desc = addErr != nil ? [addErr localizedDescription] : @"addStreamOutput failed";
+						initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", desc];
+						dispatch_semaphore_signal(sem);
+						return;
+					}
+					runner->_stream = stream;
+					[stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+						if (startErr != nil) {
+							initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", [startErr localizedDescription]];
+						}
+						dispatch_semaphore_signal(sem);
+					}];
+				}
+			}];
+
+			dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)5000 * NSEC_PER_MSEC);
+			if (dispatch_semaphore_wait(sem, deadline) != 0) {
+				if (errOut != NULL) {
+					*errOut = strdup("ScreenCaptureKit stream: startup timed out");
+				}
+				return NULL;
+			}
+			if (initErr != nil) {
+				if (errOut != NULL) {
+					const char *utf8 = [initErr UTF8String];
+					*errOut = strdup(utf8 != NULL ? utf8 : "ScreenCaptureKit stream: init failed");
+				}
+				return NULL;
+			}
+			if (rcOut != NULL) {
+				*rcOut = 0;
+			}
+			return (void *)CFBridgingRetain(runner);
+		}
+		if (rcOut != NULL) {
+			*rcOut = 1;
+		}
+		return NULL;
+	}
+}
+
+// Returns: 1 = new frame copied into outBuf; 0 = timeout with no new frame; -1 = closed or error.
+static int deskpeer_sc_wait_frame(void *handle, uint64_t *lastSeq, unsigned char *outBuf, size_t outCap, size_t *outLen, int timeoutMs, char **errOut) {
+	if (errOut != NULL) {
+		*errOut = NULL;
+	}
+	if (outLen != NULL) {
+		*outLen = 0;
+	}
+	if (handle == NULL) {
+		return -1;
+	}
+	DeskPeerSCStreamRunner *runner = (__bridge DeskPeerSCStreamRunner *)handle;
+	pthread_mutex_lock(&runner->_mu);
+
+	struct timeval now;
+	gettimeofday(&now, NULL);
+	struct timespec ts;
+	ts.tv_sec = now.tv_sec + timeoutMs / 1000;
+	long remMs = timeoutMs % 1000;
+	ts.tv_nsec = (long)now.tv_usec * 1000L + remMs * 1000000L;
+	if (ts.tv_nsec >= 1000000000L) {
+		ts.tv_sec += 1;
+		ts.tv_nsec -= 1000000000L;
+	}
+
+	while (!runner->_closed && runner->_errorMessage == nil && runner->_seq == *lastSeq) {
+		int rc = pthread_cond_timedwait(&runner->_cond, &runner->_mu, &ts);
+		if (rc == ETIMEDOUT) {
+			break;
+		}
+	}
+
+	if (runner->_errorMessage != nil) {
+		if (errOut != NULL) {
+			const char *utf8 = [runner->_errorMessage UTF8String];
+			*errOut = strdup(utf8 != NULL ? utf8 : "ScreenCaptureKit stream error");
+		}
+		pthread_mutex_unlock(&runner->_mu);
+		return -1;
+	}
+	if (runner->_closed) {
+		pthread_mutex_unlock(&runner->_mu);
+		return -1;
+	}
+	if (runner->_seq == *lastSeq || runner->_frameLen == 0) {
+		pthread_mutex_unlock(&runner->_mu);
+		return 0;
+	}
+	size_t n = runner->_frameLen;
+	if (outBuf != NULL && outCap >= n) {
+		memcpy(outBuf, runner->_buf, n);
+		if (outLen != NULL) {
+			*outLen = n;
+		}
+		*lastSeq = runner->_seq;
+		pthread_mutex_unlock(&runner->_mu);
+		return 1;
+	}
+	pthread_mutex_unlock(&runner->_mu);
+	return -1;
+}
+
+static void deskpeer_sc_wake_stream(void *handle) {
+	if (handle == NULL) {
+		return;
+	}
+	DeskPeerSCStreamRunner *runner = (__bridge DeskPeerSCStreamRunner *)handle;
+	pthread_mutex_lock(&runner->_mu);
+	runner->_closed = YES;
+	pthread_cond_broadcast(&runner->_cond);
+	pthread_mutex_unlock(&runner->_mu);
+}
+
+static void deskpeer_sc_stop_stream(void *handle) {
+	if (handle == NULL) {
+		return;
+	}
+	@autoreleasepool {
+		DeskPeerSCStreamRunner *runner = (DeskPeerSCStreamRunner *)CFBridgingRelease(handle);
+		pthread_mutex_lock(&runner->_mu);
+		runner->_closed = YES;
+		SCStream *stream = runner->_stream;
+		runner->_stream = nil;
+		pthread_cond_broadcast(&runner->_cond);
+		pthread_mutex_unlock(&runner->_mu);
+		if (stream != nil) {
+			dispatch_semaphore_t done = dispatch_semaphore_create(0);
+			[stream stopCaptureWithCompletionHandler:^(NSError *error) {
+				(void)error;
+				dispatch_semaphore_signal(done);
+			}];
+			dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+		}
+	}
+}
+*/
+import "C"
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+)
+
+// DisplayStream delivers contiguous NV12 frames from a continuous macOS
+// ScreenCaptureKit capture stream.
+type DisplayStream struct {
+	Width  int
+	Height int
+
+	mu         sync.Mutex
+	wakeMu     sync.Mutex
+	handle     unsafe.Pointer
+	wakeHandle unsafe.Pointer
+	closed     atomic.Bool
+	lastSeq    C.uint64_t
+	frameSize  int
+}
+
+// StartDisplayStream opens a ScreenCaptureKit SCStream delivering even-aligned
+// NV12 frames sized to width x height.
+func StartDisplayStream(_ context.Context, displayIndex, width, height, fps int, hideCursor bool) (*DisplayStream, error) {
+	w := (max(width, 2) + 1) &^ 1
+	h := (max(height, 2) + 1) &^ 1
+	if fps <= 0 {
+		fps = 60
+	}
+	showCursor := C.int(1)
+	if hideCursor {
+		showCursor = 0
+	}
+	var rc C.int
+	var errPtr *C.char
+	handle := C.deskpeer_sc_start_stream(
+		C.int(max(displayIndex, 0)),
+		C.int(w),
+		C.int(h),
+		C.int(fps),
+		showCursor,
+		&rc,
+		&errPtr,
+	)
+	if errPtr != nil {
+		defer C.free(unsafe.Pointer(errPtr))
+	}
+	if handle == nil || rc != 0 {
+		if rc == 1 {
+			return nil, errors.New("ScreenCaptureKit stream requires macOS 13 or newer")
+		}
+		if errPtr != nil {
+			return nil, errors.New(C.GoString(errPtr))
+		}
+		return nil, errors.New("ScreenCaptureKit stream failed to start")
+	}
+	stream := &DisplayStream{
+		Width:      w,
+		Height:     h,
+		handle:     handle,
+		wakeHandle: handle,
+		frameSize:  w * h * 3 / 2,
+	}
+	return stream, nil
+}
+
+// ReadFrame blocks up to timeoutMs waiting for a new NV12 frame into buf.
+// It returns (true, nil) when buf was filled, (false, nil) on timeout without a
+// new frame, or an error if the stream closed or errored.
+func (s *DisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error) {
+	if s == nil || s.closed.Load() {
+		return false, errors.New("ScreenCaptureKit stream closed")
+	}
+	if len(buf) < s.frameSize {
+		return false, errors.New("ScreenCaptureKit frame buffer too small")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() || s.handle == nil {
+		return false, errors.New("ScreenCaptureKit stream closed")
+	}
+	var outLen C.size_t
+	var errPtr *C.char
+	rc := C.deskpeer_sc_wait_frame(
+		s.handle,
+		&s.lastSeq,
+		(*C.uchar)(unsafe.Pointer(&buf[0])),
+		C.size_t(len(buf)),
+		&outLen,
+		C.int(max(timeoutMs, 10)),
+		&errPtr,
+	)
+	if errPtr != nil {
+		defer C.free(unsafe.Pointer(errPtr))
+		return false, errors.New(C.GoString(errPtr))
+	}
+	switch int(rc) {
+	case 1:
+		return int(outLen) == s.frameSize, nil
+	case 0:
+		return false, nil
+	default:
+		return false, errors.New("ScreenCaptureKit stream stopped")
+	}
+}
+
+// FrameSize returns the byte size of one contiguous NV12 frame.
+func (s *DisplayStream) FrameSize() int {
+	return s.frameSize
+}
+
+// Close stops the underlying ScreenCaptureKit SCStream and frees its resources.
+func (s *DisplayStream) Close() error {
+	if s == nil || !s.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	s.wakeMu.Lock()
+	wake := s.wakeHandle
+	s.wakeHandle = nil
+	if wake != nil {
+		C.deskpeer_sc_wake_stream(wake)
+	}
+	s.wakeMu.Unlock()
+
+	s.mu.Lock()
+	h := s.handle
+	s.handle = nil
+	s.mu.Unlock()
+	if h != nil {
+		C.deskpeer_sc_stop_stream(h)
+	}
+	return nil
+}

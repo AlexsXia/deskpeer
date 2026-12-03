@@ -1,0 +1,456 @@
+import Foundation
+
+public struct ParsedVideoFrameHeader: Equatable, Sendable {
+    public let isKeyframe: Bool
+    public let width: Int
+    public let height: Int
+    public let configBox: Data
+    public let configAtomName: String
+
+    public init(isKeyframe: Bool, width: Int, height: Int, configBox: Data, configAtomName: String) {
+        self.isKeyframe = isKeyframe
+        self.width = width
+        self.height = height
+        self.configBox = configBox
+        self.configAtomName = configAtomName
+    }
+}
+
+public enum VideoCodecConfigParser {
+    /// Parses a VP9 uncompressed frame header and returns dimension + `vpcC`
+    /// FullBox record if the frame is a standalone VP9 keyframe.
+    public static func parseVP9Keyframe(_ data: Data) -> ParsedVideoFrameHeader? {
+        guard data.count >= 10 else { return nil }
+        var reader = BitReader(data)
+        guard let marker = reader.readBits(2), marker == 0b10 else { return nil }
+        guard let profileLow = reader.readBits(1),
+              let profileHigh = reader.readBits(1) else {
+            return nil
+        }
+        let profile = (profileHigh << 1) | profileLow
+        if profile == 3 {
+            guard let reserved = reader.readBits(1), reserved == 0 else { return nil }
+        }
+        guard let showExisting = reader.readBits(1), showExisting == 0 else { return nil }
+        guard let frameType = reader.readBits(1), frameType == 0 else { return nil } // 0 == KEY_FRAME
+        guard reader.readBits(1) != nil, // show_frame
+              reader.readBits(1) != nil else { // error_resilient_mode
+            return nil
+        }
+        guard let sync0 = reader.readBits(8), sync0 == 0x49,
+              let sync1 = reader.readBits(8), sync1 == 0x83,
+              let sync2 = reader.readBits(8), sync2 == 0x42 else {
+            return nil
+        }
+
+        // color_config()
+        let bitDepth: UInt8
+        if profile >= 2 {
+            guard let tenOrTwelve = reader.readBits(1) else { return nil }
+            bitDepth = (tenOrTwelve == 1) ? 12 : 10
+        } else {
+            bitDepth = 8
+        }
+        guard let colorSpace = reader.readBits(3) else { return nil }
+        let fullRange: UInt8
+        let subsamplingX: Int
+        let subsamplingY: Int
+        if colorSpace != 7 {
+            guard let rangeBit = reader.readBits(1) else { return nil }
+            fullRange = UInt8(rangeBit & 1)
+            if profile == 1 || profile == 3 {
+                guard let sx = reader.readBits(1),
+                      let sy = reader.readBits(1),
+                      reader.readBits(1) != nil else {
+                    return nil
+                }
+                subsamplingX = sx
+                subsamplingY = sy
+            } else {
+                subsamplingX = 1
+                subsamplingY = 1
+            }
+        } else {
+            fullRange = 1
+            if profile == 1 || profile == 3 {
+                guard reader.readBits(1) != nil else { return nil }
+            }
+            subsamplingX = 0
+            subsamplingY = 0
+        }
+
+        // frame_size()
+        guard let widthMinus1 = reader.readBits(16),
+              let heightMinus1 = reader.readBits(16) else {
+            return nil
+        }
+        let width = widthMinus1 + 1
+        let height = heightMinus1 + 1
+        guard width > 0, height > 0 else { return nil }
+
+        let chromaSubsampling: UInt8
+        switch (subsamplingX, subsamplingY) {
+        case (1, 1): chromaSubsampling = 0 // 4:2:0 vertical
+        case (1, 0): chromaSubsampling = 2 // 4:2:2
+        default: chromaSubsampling = 3 // 4:4:4
+        }
+
+        // ISO-BMFF VPCodecConfigurationBox ('vpcC') FullBox payload (12 bytes).
+        let level: UInt8 = 41
+        let packedFlags: UInt8 = (bitDepth << 4) | (chromaSubsampling << 1) | (fullRange & 1)
+        let vpcc = Data([
+            0x01, 0x00, 0x00, 0x00, // FullBox version=1, flags=0
+            UInt8(profile & 0xFF),
+            level,
+            packedFlags,
+            1, // colourPrimaries = BT.709
+            1, // transferCharacteristics = BT.709
+            1, // matrixCoefficients = BT.709
+            0x00, 0x00 // codecIntializationDataSize = 0
+        ])
+
+        return ParsedVideoFrameHeader(
+            isKeyframe: true,
+            width: width,
+            height: height,
+            configBox: vpcc,
+            configAtomName: "vpcC"
+        )
+    }
+
+    /// Scans an AV1 temporal unit for `OBU_SEQUENCE_HEADER` and builds an
+    /// ISO-BMFF `av1C` codec configuration record.
+    public static func parseAV1SequenceHeader(_ data: Data) -> ParsedVideoFrameHeader? {
+        var offset = 0
+        while offset < data.count {
+            let obuStart = offset
+            let headerByte = data[data.index(data.startIndex, offsetBy: offset)]
+            offset += 1
+            let forbidden = (headerByte >> 7) & 1
+            if forbidden != 0 { return nil }
+            let obuType = (headerByte >> 3) & 0x0F
+            let hasExtension = ((headerByte >> 2) & 1) == 1
+            let hasSizeField = ((headerByte >> 1) & 1) == 1
+            if hasExtension {
+                guard offset < data.count else { return nil }
+                offset += 1
+            }
+
+            let payloadSize: Int
+            if hasSizeField {
+                guard let (lebValue, lebBytes) = readLEB128(data, offset: offset) else {
+                    return nil
+                }
+                offset += lebBytes
+                guard lebValue <= data.count - offset else { return nil }
+                payloadSize = lebValue
+            } else {
+                payloadSize = data.count - offset
+            }
+
+            let payloadEnd = offset + payloadSize
+            let payload = data.subdata(in: offset..<payloadEnd)
+            let fullOBU = data.subdata(in: obuStart..<payloadEnd)
+            if obuType == 1 { // OBU_SEQUENCE_HEADER
+                return decodeAV1SequenceHeader(payload: payload, rawOBU: fullOBU, hadSizeField: hasSizeField)
+            }
+            offset = payloadEnd
+        }
+        return nil
+    }
+
+    private static func decodeAV1SequenceHeader(payload: Data, rawOBU: Data, hadSizeField: Bool) -> ParsedVideoFrameHeader? {
+        var reader = BitReader(payload)
+        guard let seqProfile = reader.readBits(3),
+              let stillPicture = reader.readBits(1),
+              let reducedStillHeader = reader.readBits(1) else {
+            return nil
+        }
+
+        let seqLevelIdx0: Int
+        var seqTier0 = 0
+        var decoderModelInfoPresent = 0
+        var bufferDelayLengthMinus1 = 0
+        var initialDisplayDelayPresent = 0
+
+        if reducedStillHeader == 1 {
+            guard let lvl = reader.readBits(5) else { return nil }
+            seqLevelIdx0 = lvl
+        } else {
+            guard let timingInfoPresent = reader.readBits(1) else { return nil }
+            if timingInfoPresent == 1 {
+                // num_units_in_display_tick (32) + time_scale (32)
+                guard reader.skipBits(64) else { return nil }
+                guard let equalPicInterval = reader.readBits(1) else { return nil }
+                if equalPicInterval == 1 {
+                    guard reader.skipUVLC() else { return nil }
+                }
+                guard let dmPresent = reader.readBits(1) else { return nil }
+                decoderModelInfoPresent = dmPresent
+                if dmPresent == 1 {
+                    guard let bdl = reader.readBits(5) else { return nil }
+                    bufferDelayLengthMinus1 = bdl
+                    // num_units_in_decoding_tick (32) + buffer_removal_time_length_minus_1 (5) + frame_presentation_time_length_minus_1 (5)
+                    guard reader.skipBits(42) else { return nil }
+                }
+            }
+            guard let iddPresent = reader.readBits(1),
+                  let opCountMinus1 = reader.readBits(5) else {
+                return nil
+            }
+            initialDisplayDelayPresent = iddPresent
+            var firstLevel = 0
+            var firstTier = 0
+            for i in 0...opCountMinus1 {
+                guard reader.skipBits(12) else { return nil } // operating_point_idc
+                guard let lvl = reader.readBits(5) else { return nil }
+                var tier = 0
+                if lvl > 7 {
+                    guard let t = reader.readBits(1) else { return nil }
+                    tier = t
+                }
+                if i == 0 {
+                    firstLevel = lvl
+                    firstTier = tier
+                }
+                if decoderModelInfoPresent == 1 {
+                    guard let presentForOp = reader.readBits(1) else { return nil }
+                    if presentForOp == 1 {
+                        let bits = 2 * (bufferDelayLengthMinus1 + 1) + 1
+                        guard reader.skipBits(bits) else { return nil }
+                    }
+                }
+                if initialDisplayDelayPresent == 1 {
+                    guard let presentForOp = reader.readBits(1) else { return nil }
+                    if presentForOp == 1 {
+                        guard reader.skipBits(4) else { return nil }
+                    }
+                }
+            }
+            seqLevelIdx0 = firstLevel
+            seqTier0 = firstTier
+        }
+
+        guard let widthBitsMinus1 = reader.readBits(4),
+              let heightBitsMinus1 = reader.readBits(4),
+              let maxWidthMinus1 = reader.readBits(widthBitsMinus1 + 1),
+              let maxHeightMinus1 = reader.readBits(heightBitsMinus1 + 1) else {
+            return nil
+        }
+        let width = maxWidthMinus1 + 1
+        let height = maxHeightMinus1 + 1
+        guard width > 0, height > 0 else { return nil }
+
+        if reducedStillHeader == 0 {
+            guard let frameIdNumbersPresent = reader.readBits(1) else { return nil }
+            if frameIdNumbersPresent == 1 {
+                guard reader.skipBits(7) else { return nil } // delta_frame_id_length_minus_1 (4) + additional_frame_id_length_minus_1 (3)
+            }
+        }
+        // use_128x128_superblock (1) + enable_filter_intra (1) + enable_intra_edge_filter (1)
+        guard reader.skipBits(3) else { return nil }
+        if reducedStillHeader == 0 {
+            // enable_interintra_compound (1) + enable_masked_compound (1) + enable_warped_motion (1) + enable_dual_filter (1)
+            guard reader.skipBits(4) else { return nil }
+            guard let enableOrderHint = reader.readBits(1) else { return nil }
+            if enableOrderHint == 1 {
+                guard reader.skipBits(2) else { return nil } // enable_jnt_comp + enable_ref_frame_mvs
+            }
+            guard let seqChooseScreen = reader.readBits(1) else { return nil }
+            var forceScreen = 0
+            if seqChooseScreen == 0 {
+                guard let f = reader.readBits(1) else { return nil }
+                forceScreen = f
+            } else {
+                forceScreen = 2
+            }
+            if forceScreen > 0 {
+                guard let seqChooseIntMv = reader.readBits(1) else { return nil }
+                if seqChooseIntMv == 0 {
+                    guard reader.skipBits(1) else { return nil }
+                }
+            }
+            if enableOrderHint == 1 {
+                guard reader.skipBits(3) else { return nil } // order_hint_bits_minus_1
+            }
+        }
+        // enable_superres (1) + enable_cdef (1) + enable_restoration (1)
+        guard reader.skipBits(3) else { return nil }
+
+        // color_config()
+        guard let highBitdepth = reader.readBits(1) else { return nil }
+        var twelveBit = 0
+        if seqProfile == 2 && highBitdepth == 1 {
+            guard let tb = reader.readBits(1) else { return nil }
+            twelveBit = tb
+        }
+        var monoChrome = 0
+        if seqProfile != 1 {
+            guard let mc = reader.readBits(1) else { return nil }
+            monoChrome = mc
+        }
+        guard let colorDescPresent = reader.readBits(1) else { return nil }
+        var colorPrimaries = 2
+        var transferCharacteristics = 2
+        var matrixCoefficients = 2
+        if colorDescPresent == 1 {
+            guard let cp = reader.readBits(8),
+                  let tc = reader.readBits(8),
+                  let mc = reader.readBits(8) else {
+                return nil
+            }
+            colorPrimaries = cp
+            transferCharacteristics = tc
+            matrixCoefficients = mc
+        }
+        var subsamplingX = 1
+        var subsamplingY = 1
+        var chromaSamplePos = 0
+        if monoChrome == 1 {
+            guard reader.skipBits(1) else { return nil } // color_range
+            subsamplingX = 1
+            subsamplingY = 1
+        } else if colorPrimaries == 1 && transferCharacteristics == 13 && matrixCoefficients == 0 {
+            subsamplingX = 0
+            subsamplingY = 0
+        } else {
+            guard reader.skipBits(1) else { return nil } // color_range
+            if seqProfile == 0 {
+                subsamplingX = 1
+                subsamplingY = 1
+            } else if seqProfile == 1 {
+                subsamplingX = 0
+                subsamplingY = 0
+            } else {
+                if twelveBit == 1 || (seqProfile == 2 && highBitdepth == 1) {
+                    guard let sx = reader.readBits(1) else { return nil }
+                    subsamplingX = sx
+                    if sx == 1 {
+                        guard let sy = reader.readBits(1) else { return nil }
+                        subsamplingY = sy
+                    } else {
+                        subsamplingY = 0
+                    }
+                } else {
+                    subsamplingX = 1
+                    subsamplingY = 0
+                }
+            }
+            if subsamplingX == 1 && subsamplingY == 1 {
+                guard let csp = reader.readBits(2) else { return nil }
+                chromaSamplePos = csp
+            }
+        }
+        _ = stillPicture
+
+        let byte0: UInt8 = 0x81 // marker=1 (bit 7), version=1 (bits 0..6)
+        let byte1: UInt8 = (UInt8(seqProfile & 0x07) << 5) | UInt8(seqLevelIdx0 & 0x1F)
+        var byte2: UInt8 = UInt8(seqTier0 & 1) << 7
+        byte2 |= UInt8(highBitdepth & 1) << 6
+        byte2 |= UInt8(twelveBit & 1) << 5
+        byte2 |= UInt8(monoChrome & 1) << 4
+        byte2 |= UInt8(subsamplingX & 1) << 3
+        byte2 |= UInt8(subsamplingY & 1) << 2
+        byte2 |= UInt8(chromaSamplePos & 0x03)
+        let byte3: UInt8 = 0x00
+
+        var av1c = Data([byte0, byte1, byte2, byte3])
+        if hadSizeField {
+            av1c.append(rawOBU)
+        } else {
+            // Ensure OBU in configOBUs carries obu_has_size_field = 1 as required by ISO-BMFF av1C.
+            let origHeader = rawOBU.first ?? 0x0A
+            let newHeader = origHeader | 0x02
+            av1c.append(newHeader)
+            if rawOBU.count > 1 && ((origHeader >> 2) & 1) == 1 {
+                av1c.append(rawOBU[rawOBU.index(rawOBU.startIndex, offsetBy: 1)])
+            }
+            av1c.append(contentsOf: encodeLEB128(payload.count))
+            av1c.append(payload)
+        }
+
+        return ParsedVideoFrameHeader(
+            isKeyframe: true,
+            width: width,
+            height: height,
+            configBox: av1c,
+            configAtomName: "av1C"
+        )
+    }
+
+    private static func readLEB128(_ data: Data, offset: Int) -> (Int, Int)? {
+        var value = 0
+        var bytes = 0
+        for i in 0..<8 {
+            let idx = offset + i
+            guard idx < data.count else { return nil }
+            let byte = Int(data[data.index(data.startIndex, offsetBy: idx)])
+            value |= (byte & 0x7F) << (i * 7)
+            bytes += 1
+            if (byte & 0x80) == 0 {
+                return (value, bytes)
+            }
+        }
+        return nil
+    }
+
+    private static func encodeLEB128(_ value: Int) -> [UInt8] {
+        var v = max(0, value)
+        var out: [UInt8] = []
+        repeat {
+            var byte = UInt8(v & 0x7F)
+            v >>= 7
+            if v > 0 {
+                byte |= 0x80
+            }
+            out.append(byte)
+        } while v > 0
+        return out
+    }
+}
+
+private struct BitReader {
+    private let data: Data
+    private var bitOffset: Int = 0
+
+    init(_ data: Data) {
+        self.data = data
+    }
+
+    mutating func readBits(_ count: Int) -> Int? {
+        guard count >= 0, count <= 31, bitOffset + count <= data.count * 8 else {
+            return nil
+        }
+        var value = 0
+        for _ in 0..<count {
+            let byteIndex = bitOffset >> 3
+            let bitShift = 7 - (bitOffset & 7)
+            let bit = (Int(data[data.index(data.startIndex, offsetBy: byteIndex)]) >> bitShift) & 1
+            value = (value << 1) | bit
+            bitOffset += 1
+        }
+        return value
+    }
+
+    mutating func skipBits(_ count: Int) -> Bool {
+        guard count >= 0, bitOffset + count <= data.count * 8 else {
+            return false
+        }
+        bitOffset += count
+        return true
+    }
+
+    mutating func skipUVLC() -> Bool {
+        var leadingZeros = 0
+        while let bit = readBits(1) {
+            if bit == 1 {
+                return skipBits(leadingZeros)
+            }
+            leadingZeros += 1
+            if leadingZeros > 31 {
+                return false
+            }
+        }
+        return false
+    }
+}

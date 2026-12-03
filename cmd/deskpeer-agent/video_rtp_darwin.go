@@ -20,16 +20,20 @@ func videoCaptureArgsWithCap(codec protocol.VideoCodec, encoder string, monitor 
 	return videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false)
 }
 
-func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, _ bool) []string {
+func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, hideCursor bool) []string {
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
+	captureCursor := "1"
+	if hideCursor {
+		captureCursor = "0"
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
 		"-f", "avfoundation",
 		"-pixel_format", "nv12",
 		"-framerate", strconv.Itoa(fps),
-		"-capture_cursor", "1",
+		"-capture_cursor", captureCursor,
 		"-drop_late_frames", "1",
 		"-i", fmt.Sprintf("Capture screen %d:none", screenIdx),
 		"-an",

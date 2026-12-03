@@ -125,7 +125,7 @@ struct WelcomeView: View {
 
                     if isRegister {
                         Spacer().frame(height: 8)
-                        Text("至少 10 个字符")
+                        Text("至少 6 个字符，不能包含空格")
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                         Spacer().frame(height: 12)
@@ -301,8 +301,10 @@ struct WelcomeView: View {
         emailError = trimmedEmail.isEmpty ? "请输入邮箱。" : (!trimmedEmail.contains("@") ? "请输入有效邮箱。" : nil)
         if password.isEmpty {
             passwordError = "请输入密码。"
-        } else if isRegister && password.count < 10 {
-            passwordError = "密码至少需要 10 个字符。"
+        } else if isRegister && password.contains(where: { $0.isWhitespace }) {
+            passwordError = "密码不能包含空格。"
+        } else if isRegister && password.count < 6 {
+            passwordError = "密码至少需要 6 个字符。"
         } else {
             passwordError = nil
         }

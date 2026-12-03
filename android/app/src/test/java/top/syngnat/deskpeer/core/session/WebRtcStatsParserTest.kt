@@ -37,6 +37,7 @@ class WebRtcStatsParserTest {
         assertEquals(1920, parsed.width)
         assertEquals(1080, parsed.height)
         assertEquals(1200L, parsed.packetsReceived)
+        assertEquals(120L, parsed.framesReceived)
         assertEquals(118L, parsed.framesDecoded)
         assertEquals(1L, parsed.framesDropped)
         assertEquals(42, parsed.rttMs)

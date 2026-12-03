@@ -84,7 +84,7 @@ func (s *Server) dummyPassword() string {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.loginLimiter.Allow(rateLimitIP(r)) {
+	if !s.loginLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, loginAttemptWindow, "too many sign-in attempts; try again later")
 		return
 	}
@@ -148,7 +148,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "registration_disabled", "registration is disabled")
 		return
 	}
-	if !s.registerLimiter.Allow(rateLimitIP(r)) {
+	if !s.registerLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, registerAttemptWindow, "too many registration attempts; try again later")
 		return
 	}
@@ -166,12 +166,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "disposable_email", "use a permanent email address instead")
 		return
 	}
-	if len(req.Password) < 10 {
-		writeError(w, http.StatusBadRequest, "weak_password", "password must be at least 10 characters")
-		return
-	}
 	if len(req.Password) > maxAuthPasswordLength {
 		writeError(w, http.StatusBadRequest, "invalid_request", "password is too long")
+		return
+	}
+	if err := auth.ValidatePassword(req.Password); err != nil {
+		writeError(w, http.StatusBadRequest, "weak_password", err.Error())
 		return
 	}
 	if !s.acquireArgon(r.Context()) {
@@ -698,7 +698,7 @@ type iceResponse struct {
 }
 
 func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
-	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+	if !s.iceLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
 		return
 	}

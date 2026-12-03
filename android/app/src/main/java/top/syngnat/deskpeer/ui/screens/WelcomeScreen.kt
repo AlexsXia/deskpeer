@@ -107,8 +107,9 @@ fun WelcomeScreen(
             else -> null
         }
         val passwordError = when {
-            password.isBlank() -> "password_required"
-            mode == AuthMode.REGISTER && password.length < 10 -> "password_short"
+            password.isEmpty() -> "password_required"
+            mode == AuthMode.REGISTER && password.any { it.isWhitespace() } -> "password_spaces"
+            mode == AuthMode.REGISTER && password.length < 6 -> "password_short"
             else -> null
         }
         val confirmError = if (mode == AuthMode.REGISTER && confirm != password) "password_mismatch" else null
@@ -433,6 +434,7 @@ private fun authErrorText(key: String): String = when (key) {
     "email_invalid" -> stringResource(R.string.error_email_invalid)
     "password_required" -> stringResource(R.string.error_password_required)
     "password_short" -> stringResource(R.string.error_password_short)
+    "password_spaces" -> stringResource(R.string.error_password_spaces)
     "password_mismatch" -> stringResource(R.string.error_password_mismatch)
     else -> key
 }

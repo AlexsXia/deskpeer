@@ -16,7 +16,7 @@ import (
 	"syngnat.top/deskpeer/internal/store"
 )
 
-const Version = "0.0.44"
+const Version = "0.0.45"
 
 type userContextKey struct{}
 
@@ -47,6 +47,7 @@ type Server struct {
 	qrStartLimiter       *attemptLimiter
 	qrPollLimiter        *attemptLimiter
 	qrApproveLimiter     *attemptLimiter
+	trustedProxies       []netip.Prefix
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -76,6 +77,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
 		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
 		qrApproveLimiter:     newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
+		trustedProxies:       buildTrustedProxyPrefixes(cfg.TrustCloudflareProxy, cfg.TrustedProxies),
 	}
 	s.startPruneLoop()
 	return s
@@ -270,7 +272,10 @@ func clientIP(r *http.Request) string {
 }
 
 func rateLimitIP(r *http.Request) string {
-	host := clientIP(r)
+	return rateLimitKeyForHost(clientIP(r))
+}
+
+func rateLimitKeyForHost(host string) string {
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
 		return host
@@ -285,7 +290,7 @@ func rateLimitIP(r *http.Request) string {
 }
 
 func (s *Server) audit(r *http.Request, userID, deviceID, kind, metadata string) {
-	if err := s.store.AddAudit(r.Context(), userID, deviceID, kind, clientIP(r), metadata); err != nil {
+	if err := s.store.AddAudit(r.Context(), userID, deviceID, kind, s.clientIP(r), metadata); err != nil {
 		s.log.Warn("audit write failed", "kind", kind, "err", err)
 	}
 }

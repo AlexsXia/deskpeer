@@ -24,13 +24,13 @@
     <string name="error_invalid_credentials">邮箱或密码不正确。</string>
     <string name="error_disposable_email">请使用长期邮箱，不要使用一次性邮箱。</string>
     <string name="error_email_taken">这个邮箱已经注册。</string>
-    <string name="error_weak_password">密码至少需要 10 个字符。</string>
+    <string name="error_weak_password">密码至少需要 6 个字符，且不能包含空格。</string>
     <string name="error_remote_code_length">请输入完整的 9 位远控码。</string>
     <string name="error_invalid_guest_code">远控码无效或已过期。</string>
     <string name="error_registration_disabled">当前服务器已关闭注册。</string>
     <string name="error_rate_limited">尝试次数过多，请稍后再试。</string>
     <string name="error_guest_session_missing">请先加入远控码再开始会话。</string>
-    <string name="error_guest_code_no_unattended">临时远控码不支持无人值守 PIN。请使用设备固定识别码，或清空 PIN 后请求对方确认。</string>
+    <string name="error_guest_code_no_unattended">你填的是 10 分钟临时访客码，不支持 PIN 直连。请改填对方的永久设备码，或切回“人工确认”。</string>
     <string name="error_https_required">服务器地址必须使用 HTTPS。</string>
     <string name="server_saved_relogin">服务器已保存，请重新登录。</string>
 
@@ -42,11 +42,12 @@
     <string name="label_email">邮箱</string>
     <string name="label_password">密码</string>
     <string name="label_confirm_password">确认密码</string>
-    <string name="helper_password">至少 10 个字符</string>
+    <string name="helper_password">至少 6 个字符，不能包含空格</string>
     <string name="error_email_required">请输入邮箱。</string>
     <string name="error_email_invalid">请输入有效邮箱。</string>
     <string name="error_password_required">请输入密码。</string>
-    <string name="error_password_short">密码至少需要 10 个字符。</string>
+    <string name="error_password_short">密码至少需要 6 个字符。</string>
+    <string name="error_password_spaces">密码不能包含空格。</string>
     <string name="error_password_mismatch">两次密码不一致。</string>
     <string name="button_sign_in">登录</string>
     <string name="button_create_account">创建账号</string>
@@ -87,16 +88,21 @@
     <string name="error_pin_length">请输入正好 6 位数字。</string>
     <string name="connect_unattended">使用 PIN 连接</string>
 
-    <string name="guest_eyebrow">临时访问</string>
-    <string name="guest_title">输入远控码</string>
-    <string name="guest_subtitle">输入电脑的 9 位设备识别码或临时远控码。已开启无人值守时可填写 PIN 直连，否则需电脑端确认。</string>
-    <string name="label_remote_code">远控码</string>
+    <string name="guest_eyebrow">远控码连接</string>
+    <string name="guest_title">连接其他电脑</string>
+    <string name="guest_subtitle">选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用永久设备码 + 6 位 PIN 直接连。</string>
+    <string name="guest_mode_manual">人工确认</string>
+    <string name="guest_mode_unattended">无人值守</string>
+    <string name="guest_mode_manual_hint">填对方的临时访客码或永久设备码，发起后需对方在电脑上点同意。</string>
+    <string name="guest_mode_unattended_hint">填对方的永久设备码（不能填 10 分钟临时码）和 6 位 PIN，免确认直连。</string>
+    <string name="label_remote_code">对方 9 位远控码</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">只输入数字，空格和横线会被自动忽略。</string>
-    <string name="guest_pin_label">无人值守 PIN（可选）</string>
-    <string name="guest_pin_hint">使用设备识别码免确认连接时，输入 6 位无人值守 PIN。</string>
-    <string name="button_connect_now">立即连接</string>
-    <string name="guest_privacy">远控码会很快过期，此连接不会获得账号权限。</string>
+    <string name="guest_pin_label">对方 6 位无人值守 PIN</string>
+    <string name="guest_pin_hint">在对方电脑“设置 → 安全与托管”里设置，输入后免确认直接连入。</string>
+    <string name="button_connect_manual">发起连接（需对方同意）</string>
+    <string name="button_connect_unattended">免确认直接连接</string>
+    <string name="guest_privacy">临时访客码每 10 分钟失效且不暴露永久设备码；此次连接不会获得对方账号权限。</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_subtitle">连接、账号与应用信息。</string>
@@ -208,6 +214,12 @@
     <string name="monitor_display_name">显示器 %1$d</string>
 
     <string name="quality_title">画质设置</string>
+    <string name="quality_stats_title">当前媒体诊断</string>
+    <string name="quality_stats_stream">分辨率与实测帧率</string>
+    <string name="quality_stats_decoder">当前解码器</string>
+    <string name="quality_stats_frames">已解码 / 丢帧</string>
+    <string name="quality_stats_frames_value">%1$d / %2$d（丢帧 %3$d）</string>
+    <string name="quality_stats_pending">协商中…</string>
     <string name="quality_fps">帧率</string>
     <string name="quality_resolution">分辨率</string>
     <string name="quality_codec">编码格式</string>
@@ -278,6 +290,7 @@
     <string name="session_error_signal_closed">控制连接已关闭（%1$d）</string>
     <string name="session_error_remote_declined">远程电脑拒绝了本次会话。</string>
     <string name="session_error_remote_generic">远程电脑报告了错误。</string>
+    <string name="session_error_target_offline">目标设备当前未连接到信令服务器，请检查目标电脑的网络、代理设置或 DeskPeer 运行状态。</string>
     <string name="session_error_apply_answer">无法应用远程 SDP：%1$s</string>
     <string name="session_error_local_sdp">无法创建本地 SDP：%1$s</string>
     <string name="session_error_create_offer">无法创建 WebRTC Offer：%1$s</string>
