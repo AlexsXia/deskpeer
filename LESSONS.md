@@ -98,3 +98,19 @@
 - **证据**：2026-12-03 用户反馈 Mac 控制 Windows 时选择文件传输毫无提示且被控端未收到文件；排查确认 `cmd/deskpeer/win_service_windows.go` 的 `syncWindowsServiceConfig` 未注入 `DownloadDir` / `DESKPEER_DOWNLOAD_DIR`，`cmd/deskpeer-agent/main.go` 的 `downloadDir()` 直接使用 `os.UserHomeDir()`，`cmd/deskpeer/session_controller.go` 的 `chooseAndSendFile()` 未调用 Toast/独立进度卡且被 `cmd/deskpeer/session_video_rtp.go:827` 每秒覆盖。
 - **Seen**：1×（2026-12-03）
 - **正确做法**：在 `syncWindowsServiceConfig` 注入当前登录用户的 `DESKPEER_DOWNLOAD_DIR` 并在 `cmd/deskpeer-agent/main.go` 的 `resolveDownloadDir` 中对 `LocalSystem` / `systemprofile` 通过 `winlock.ActiveConsoleUserHomeDir()` 回退到活动控制台用户目录（及 `PUBLIC\Downloads\DeskPeer`）；收紧分片 `ChunkSize = 60 << 10`（含 41B 帧头严格 `< 64 KiB`）；控制端使用独立不抢焦点的 `renderFileTransferCard` 展示传输进度、远端保存回执与需关闭才消失的错误提示，被控端在完成后写入 `LastReceivedFile` 并发送 Toast/系统通知。
+
+### L-011 macOS 断开自动锁屏不得直接调用 `pmset displaysleepnow`，息屏重连前必须先唤醒显示管线并轮询活动显示器
+
+- **规则**：macOS 被控端“断开会话自动锁屏”必须通过 `SACLockScreenImmediate`（`login.framework`）锁定当前登录会话，严禁在常态 CGO 构建中直接调用 `pmset displaysleepnow` 将显示器硬件置入休眠；同时，`deskpeer-agent` 在枚举显示器、开启隐私黑屏与远控期间必须通过 `capture.EnsureMonitors()`（触发 `IOPMAssertionDeclareUserActivity` 唤醒并短暂轮询）与 `capture.HoldDisplayAwake()`（`kIOPMAssertionTypePreventUserIdleDisplaySleep`）确保显示器处于活动在线状态。
+- **原因**：`pmset displaysleepnow` 会关闭 macOS 显示硬件供电与显示管线，致使 `CGGetActiveDisplayList()`（以及 `screenshot.NumActiveDisplays()`）返回 `0` 个活动显示器；第一次会话退出后若触发该命令，随后所有重连会话在开启隐私黑屏与启动视频采集时都会直接失败（`no active macOS displays found` / `no monitor is available for RTP capture`），并在退出时再次执行 `pmset displaysleepnow` 形成死循环。
+- **证据**：2026-12-03 用户反馈 Android 控 Mac 首次正常、退出后第 2/3/4 次重连均报 `RTP screen video failed: no monitor is available for RTP capture`；实机 `managed-agent.log` 记录 `auto-locked workstation on disconnect` 后紧随的 3 次重连均在 `enable privacy curtain failed err="no active macOS displays found"` 与 `no monitor is available for RTP capture` 处中止。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：在 `internal/screenlock/lock_darwin.go` 动态加载 `SACLockScreenImmediate` 完成即时锁屏而不熄灭活动显示器；在 `internal/capture/wake*.go` 实现跨平台 `EnsureMonitors` / `WakeDisplay` / `HoldDisplayAwake` 并接入 `cmd/deskpeer-agent/main.go` 的 `monitorList()` / `refreshMonitorList()` 与 `cmd/deskpeer-agent/host_session.go` 的 `startHostPresence()`，配套符号加载、显示器唤醒轮询及休眠保持回归测试。
+
+### L-012 改动服务端代码发版后必须同步部署线上信令服务器，禁止客户端新特性先于信令服务端上线
+
+- **规则**：凡涉及 `internal/server/`、`internal/store/`、`internal/unattended/` 或协议字段变更并发布新版本时，必须在 Release 发布完成后同步将线上信令服务器（`signal.syngnat.top`）升级至对应版本并验证 `/healthz` 返回最新版本号；该过程必须由 `.github/workflows/release.yml` 的 `deploy-server` 任务在 `publish` 成功后自动完成（SHA-256 校验、备份 SQLite 与二进制、升级重启、健康探测及失败回滚）。
+- **原因**：客户端与被控端发布至 `v0.0.44` 后，若未同步重启升级运行在 `ONIE-VN-HCM` 上的 `/usr/local/bin/deskpeer-server`（仍停留在 `v0.0.36`），服务端既不会迁移 `devices.device_code` 字段也不会路由固定设备码访客请求，导致客户端“固定设备码”卡片长期卡在“启动中”且跨账号 PIN 无法命中。
+- **证据**：2026-12-03 用户反馈 `v0.0.44` 桌面端固定设备码一直显示 `启动中`；排查发现 `https://signal.syngnat.top:8443/healthz` 仍返回 `"version":"0.0.36"`，且 `managed-guest-code.json` 缺少 `device_code` 字段，`.github/workflows/release.yml` 仅构建上传 `deskpeer-server-*.zip` 而无自动部署步骤。
+- **Seen**：1×（2026-12-03）
+- **正确做法**：维护可复用的 `deploy/onie/upgrade-server.sh`（按 `SHA256SUMS` 校验归档、停服备份 SQLite、原子替换并在 `/healthz` 探测失败时自动回滚至 `.prev`），并在 `.github/workflows/release.yml` 的 `publish` 之后追加 `deploy-server` job 通过 GitHub Actions SSH Deploy Key 自动升级线上信令服务器，同时由 `internal/repoguard/workflow_contract_test.go` 守卫该发布契约。

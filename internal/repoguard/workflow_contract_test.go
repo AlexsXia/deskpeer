@@ -50,6 +50,10 @@ func TestWorkflowGateContracts(t *testing.T) {
 				"allow_missing_ci",
 				`select(.name == "CI Gate")`,
 				"needs: verify_ci",
+				"*.tar.gz|update-*.json|install.ps1|install.sh)",
+				"deploy-server:",
+				"needs: [verify, publish]",
+				"deploy/onie/upgrade-server.sh",
 			},
 		},
 		{
@@ -65,6 +69,11 @@ func TestWorkflowGateContracts(t *testing.T) {
 				t.Fatalf("%s must contain %q; CI/release gate contract would break", filepath.Join(tc.path...), want)
 			}
 		}
+	}
+
+	releaseYML := readRepoFile(t, ".github", "workflows", "release.yml")
+	if strings.Contains(releaseYML, "migration manifest") {
+		t.Fatal(".github/workflows/release.yml must no longer upload migration update-*.json manifests to the main release")
 	}
 }
 
