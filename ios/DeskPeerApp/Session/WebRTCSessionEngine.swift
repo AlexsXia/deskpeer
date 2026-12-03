@@ -249,7 +249,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     public func close() {
         let (wasClosed, socket, pc, runningStats, devId) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String) in
             if closed {
-                return (true, nil, nil, "")
+                return (true, nil, nil, nil, "")
             }
             closed = true
             requestTimeoutWorkItem?.cancel()
