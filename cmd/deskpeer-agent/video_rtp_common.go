@@ -76,7 +76,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		s.sendVideoPolicy()
 
-		args := videoCaptureArgsWithCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps)
+		hideCursor := s.effectiveHideRemoteCursor(settings)
+		args := videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
 		proc, err := startCaptureProcess(procCtx, s.ffmpegPath, args, stderr)
@@ -86,6 +87,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		stdout := proc.Stdout()
 		go watchDesktopSwitch(procCtx, proc.Desktop(), s.requestVideoReconfigure)
+		if hideCursor {
+			go s.runCursorShapeSync(procCtx)
+		}
 		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool

@@ -25,6 +25,7 @@ const (
 	ControlVideoStatus    ControlType = "video.status"
 	ControlVideoFallback  ControlType = "video.fallback"
 	ControlVideoStop      ControlType = "video.stop"
+	ControlCursor         ControlType = "cursor.shape"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlError          ControlType = "error"
 )
@@ -61,8 +62,11 @@ type ControlMessage struct {
 	Codecs      []VideoCodec   `json:"codecs,omitempty"`
 	Message     string         `json:"message,omitempty"`
 	Code        ErrorCode      `json:"code,omitempty"`
+	Cursor      string         `json:"cursor,omitempty"`
 	FileID      string         `json:"file_id,omitempty"`
 	FileName    string         `json:"file_name,omitempty"`
+	FilePath    string         `json:"file_path,omitempty"`
+	FileDone    bool           `json:"file_done,omitempty"`
 	Sent        int64          `json:"sent,omitempty"`
 	Total       int64          `json:"total,omitempty"`
 	Permissions *Permissions   `json:"permissions,omitempty"`

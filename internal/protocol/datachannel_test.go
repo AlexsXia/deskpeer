@@ -42,3 +42,20 @@ func TestControlVideoCodecRoundTrip(t *testing.T) {
 		t.Fatalf("decoded = %#v", got)
 	}
 }
+
+func TestControlCursorRoundTrip(t *testing.T) {
+	payload, err := json.Marshal(ControlMessage{
+		Type:   ControlCursor,
+		Cursor: "resize-nwse",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got ControlMessage
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Type != ControlCursor || got.Cursor != "resize-nwse" {
+		t.Fatalf("decoded = %#v", got)
+	}
+}

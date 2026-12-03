@@ -22,8 +22,9 @@ import (
 const winMouseEventHWheel uint32 = 0x01000
 
 type inputTask struct {
-	fn   func() error
-	done chan error
+	isMove bool
+	fn     func() error
+	done   chan error
 }
 
 type windowsInjector struct {
@@ -62,7 +63,19 @@ func (w *windowsInjector) startWorker() {
 			}
 		}()
 		for task := range w.tasks {
-			if attachedDesk == 0 || time.Since(lastDesktopCheck) >= 200*time.Millisecond {
+			checkInterval := 200 * time.Millisecond
+			shouldCheck := attachedDesk == 0
+			if !shouldCheck {
+				if task.isMove {
+					if currentProcessElevated() {
+						checkInterval = 2 * time.Second
+						shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
+					}
+				} else {
+					shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
+				}
+			}
+			if shouldCheck {
 				if err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
 					lastDesktopCheck = time.Time{}
 					task.done <- err
@@ -80,9 +93,13 @@ func (w *windowsInjector) startWorker() {
 }
 
 func (w *windowsInjector) runOnInputDesktop(fn func() error) error {
+	return w.runOnInputDesktopMode(false, fn)
+}
+
+func (w *windowsInjector) runOnInputDesktopMode(isMove bool, fn func() error) error {
 	w.workerOnce.Do(w.startWorker)
 	done := make(chan error, 1)
-	w.tasks <- inputTask{fn: fn, done: done}
+	w.tasks <- inputTask{isMove: isMove, fn: fn, done: done}
 	return <-done
 }
 
@@ -92,7 +109,7 @@ func (w *windowsInjector) Inject(event Event) error {
 	}
 	switch event.Type {
 	case "mouse":
-		return w.runOnInputDesktop(func() error {
+		return w.runOnInputDesktopMode(event.Action == "move", func() error {
 			return w.injectMouseTracked(event)
 		})
 	case "key":
@@ -246,6 +263,9 @@ func injectMouse(event Event) error {
 	}
 	if err := sendInput(unsafe.Pointer(&mi), unsafe.Sizeof(mi)); err != nil {
 		return err
+	}
+	if event.Action == "move" {
+		return nil
 	}
 	return checkMouseUIPI(nx, ny)
 }

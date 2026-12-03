@@ -7,6 +7,7 @@ import (
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/screenlock"
 )
 
 func (a *agent) watchHostCommands(ctx context.Context) {
@@ -352,6 +353,11 @@ func (s *liveSession) publishHostPresence() {
 	}
 	s.auditMu.Lock()
 	audits := append([]hostsession.AuditEvent(nil), s.auditEvents...)
+	var lastReceived *hostsession.ReceivedFile
+	if s.lastReceivedFile != nil {
+		copied := *s.lastReceivedFile
+		lastReceived = &copied
+	}
 	s.auditMu.Unlock()
 	state := hostsession.State{
 		Active:                true,
@@ -367,6 +373,7 @@ func (s *liveSession) publishHostPresence() {
 		LocalInputPriority:    s.localPriority.Load(),
 		Permissions:           s.currentPermissions(),
 		AuditEvents:           audits,
+		LastReceivedFile:      lastReceived,
 		StartedAt:             s.hostStartedAt.Unix(),
 		UpdatedAt:             time.Now().UTC().Unix(),
 	}
@@ -376,6 +383,7 @@ func (s *liveSession) publishHostPresence() {
 }
 
 func (a *agent) sessionClosed(s *liveSession) {
+	wasStarted := s != nil && !s.hostStartedAt.IsZero()
 	a.mu.Lock()
 	if a.current == s {
 		a.current = nil
@@ -385,15 +393,40 @@ func (a *agent) sessionClosed(s *liveSession) {
 	if !hasActive {
 		a.disablePrivacyCurtain()
 	}
-	if a.hostStatePath == "" {
+	if a.hostStatePath != "" {
+		a.hostStateMu.Lock()
+		state, err := hostsession.LoadState(a.hostStatePath)
+		if err == nil && state.SessionID == s.id {
+			if err := hostsession.ClearState(a.hostStatePath); err != nil {
+				a.log.Debug("clear host session state", "err", err)
+			}
+		}
+		a.hostStateMu.Unlock()
+	}
+	if !hasActive && wasStarted && a.hostPolicyPath != "" {
+		a.maybeAutoLockOnDisconnect(s.id)
+	}
+}
+
+func (a *agent) maybeAutoLockOnDisconnect(sessionID string) {
+	if a == nil || a.hostPolicyPath == "" {
 		return
 	}
-	a.hostStateMu.Lock()
-	defer a.hostStateMu.Unlock()
-	state, err := hostsession.LoadState(a.hostStatePath)
-	if err == nil && state.SessionID == s.id {
-		if err := hostsession.ClearState(a.hostStatePath); err != nil {
-			a.log.Debug("clear host session state", "err", err)
+	policy, err := hostsession.LoadPolicy(a.hostPolicyPath)
+	if err != nil || !policy.AutoLockOnDisconnect {
+		return
+	}
+	lockFn := a.lockScreen
+	if lockFn == nil {
+		lockFn = screenlock.Lock
+	}
+	if err := lockFn(); err != nil {
+		if a.log != nil {
+			a.log.Warn("auto-lock on disconnect failed", "session_id", sessionID, "err", err)
 		}
+		return
+	}
+	if a.log != nil {
+		a.log.Info("auto-locked workstation on disconnect", "session_id", sessionID)
 	}
 }

@@ -336,3 +336,73 @@ func TestTakeSessionAutoUnlockTrusted(t *testing.T) {
 		t.Fatal("guest controller must not be marked auto-unlock trusted")
 	}
 }
+
+func TestAutoLockOnDisconnectLocksAfterCurtainDisable(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	policyPath := filepath.Join(dir, "host-policy.json")
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{
+		PrivacyCurtain:       true,
+		AutoLockOnDisconnect: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	curtain := &fakeCurtain{}
+	var lockCalls int
+	var curtainActiveAtLock bool
+	a := &agent{
+		hostStatePath:  statePath,
+		hostPolicyPath: policyPath,
+		curtain:        curtain,
+		log:            slog.New(slog.NewTextHandler(io.Discard, nil)),
+		lockScreen: func() error {
+			lockCalls++
+			curtainActiveAtLock = curtain.Active()
+			return nil
+		},
+	}
+
+	// Never-started session (hostStartedAt.IsZero()) must not trigger auto-lock.
+	unstarted := &liveSession{id: "sess-unstarted", agent: a, done: make(chan struct{})}
+	a.current = unstarted
+	close(unstarted.done)
+	a.sessionClosed(unstarted)
+	if lockCalls != 0 {
+		t.Fatalf("unstarted session triggered %d lock calls, want 0", lockCalls)
+	}
+
+	// Established session with PrivacyCurtain + AutoLockOnDisconnect disables curtain before locking.
+	s := &liveSession{id: "sess-lock", controllerID: "ctrl-1", agent: a, done: make(chan struct{})}
+	a.current = s
+	s.startHostPresence()
+	if !curtain.Active() {
+		t.Fatal("expected curtain active")
+	}
+	close(s.done)
+	a.sessionClosed(s)
+	if lockCalls != 1 {
+		t.Fatalf("lockCalls = %d, want 1", lockCalls)
+	}
+	if curtain.Active() || curtainActiveAtLock {
+		t.Fatalf("expected curtain disabled before lock (active=%v atLock=%v)", curtain.Active(), curtainActiveAtLock)
+	}
+
+	// If another session is still active, closing an older session must not lock.
+	other := &liveSession{id: "sess-old", agent: a, hostStartedAt: time.Now().UTC()}
+	active := &liveSession{id: "sess-new", agent: a, hostStartedAt: time.Now().UTC()}
+	a.current = active
+	a.sessionClosed(other)
+	if lockCalls != 1 {
+		t.Fatalf("stale session close triggered lockCalls = %d, want 1", lockCalls)
+	}
+
+	// Disabled policy must not lock.
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{AutoLockOnDisconnect: false}); err != nil {
+		t.Fatal(err)
+	}
+	a.sessionClosed(active)
+	if lockCalls != 1 {
+		t.Fatalf("disabled policy triggered lockCalls = %d, want 1", lockCalls)
+	}
+}
