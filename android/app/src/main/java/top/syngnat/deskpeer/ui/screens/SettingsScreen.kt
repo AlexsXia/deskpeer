@@ -24,7 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.QrCodeScanner
@@ -400,7 +400,7 @@ fun SettingsScreen(
 
             if (uiState.loggedIn) {
                 Spacer(Modifier.height(18.dp))
-                SecondaryActionButton(stringResource(R.string.action_sign_out), onSignOut, icon = Icons.Outlined.Logout)
+                SecondaryActionButton(stringResource(R.string.action_sign_out), onSignOut, icon = Icons.AutoMirrored.Outlined.Logout)
             }
             Spacer(Modifier.height(38.dp))
         }

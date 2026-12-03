@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Visibility
@@ -224,7 +224,7 @@ fun WelcomeScreen(
                         Text(stringResource(R.string.guest_cta_body), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
                     }
                     Spacer(Modifier.size(10.dp))
-                    Icon(Icons.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, tint = p.accent, modifier = Modifier.size(19.dp))
                 }
             }
             Spacer(Modifier.height(24.dp))
