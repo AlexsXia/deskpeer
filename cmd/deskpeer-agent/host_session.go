@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/audio"
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/screenlock"
@@ -107,6 +108,9 @@ func (a *agent) sendSessionEnd(s *liveSession, reason string) {
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt = time.Now().UTC()
+		if s.ctx != nil {
+			go capture.HoldDisplayAwake(s.ctx)
+		}
 		if s.agent != nil && s.agent.hostPolicyPath != "" {
 			if policy, err := hostsession.LoadPolicy(s.agent.hostPolicyPath); err == nil {
 				if policy.AutoUnlock {
@@ -118,6 +122,7 @@ func (s *liveSession) startHostPresence() {
 						return
 					default:
 					}
+					capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
 					s.agent.applyPrivacyCurtain(s, true, true)
 					go s.runHostPresenceLoop()
 					return

@@ -2377,20 +2377,32 @@ const monitorCacheTTL = 5 * time.Second
 
 func (s *liveSession) monitorList() []capture.Monitor {
 	s.monitorsMu.Lock()
-	defer s.monitorsMu.Unlock()
-	if len(s.monitors) == 0 || time.Since(s.monitorsAt) >= monitorCacheTTL {
-		s.monitors = capture.New().Monitors()
-		s.monitorsAt = time.Now()
+	if len(s.monitors) > 0 && time.Since(s.monitorsAt) < monitorCacheTTL {
+		cached := append([]capture.Monitor(nil), s.monitors...)
+		s.monitorsMu.Unlock()
+		return cached
 	}
-	return append([]capture.Monitor(nil), s.monitors...)
+	s.monitorsMu.Unlock()
+
+	monitors := capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
+
+	s.monitorsMu.Lock()
+	s.monitors = monitors
+	s.monitorsAt = time.Now()
+	out := append([]capture.Monitor(nil), s.monitors...)
+	s.monitorsMu.Unlock()
+	return out
 }
 
 func (s *liveSession) refreshMonitorList() []capture.Monitor {
+	monitors := capture.EnsureMonitors(s.ctx, capture.New(), 2*time.Second)
+
 	s.monitorsMu.Lock()
-	defer s.monitorsMu.Unlock()
-	s.monitors = capture.New().Monitors()
+	s.monitors = monitors
 	s.monitorsAt = time.Now()
-	return append([]capture.Monitor(nil), s.monitors...)
+	out := append([]capture.Monitor(nil), s.monitors...)
+	s.monitorsMu.Unlock()
+	return out
 }
 
 func (s *liveSession) ensureInputQueue() *inputQueue {
