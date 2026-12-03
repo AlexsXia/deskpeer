@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.45
+
+### 中文
+
+- 全面优化远控视频帧率、码率控制与三端原生采集链路：为 `libvpx`/`libvpx-vp9` 补齐 `minrate == maxrate == b:v` 锁定真正 `VPX_CBR`、VP8 启用 `-slices 4` 并发解码、移除 VP9 `-aq-mode 3` 并提升编码线程与硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）优先级；Windows 接入纯 Go DXGI Desktop Duplication（含指针合成）、macOS 接入 ScreenCaptureKit 连续流、Linux 支持 Wayland Portal + PipeWire 流并与 `xcb-shm/xfixes/shape` 对齐（不可用时自动回退原采集器），同时补齐 `transport-cc` 反馈与持续 PLI 风暴恢复（`internal/capture`、`internal/session`、`cmd/deskpeer-agent`）。
+- 升级 Android 与 iOS 硬件解码、画质控制及诊断展示：Android 新增 `LowLatencyDefaultVideoDecoderFactory` 为硬件 `MediaCodec` 注入低延迟 `KEY_PRIORITY`/`KEY_OPERATING_RATE` 与 API 30+ `KEY_LOW_LATENCY`；iOS 新增 VP9/AV1 码流头解析器与 `VideoToolbox`（`VTDecompressionSession`）硬解及自动软解回退；两端均阻止 `video.status` 策略帧率覆盖实测 `inbound-rtp` FPS，展示解码器实现与解码/丢帧计数，并在 iOS 新增帧率与分辨率切换控制（Android、`ios/DeskPeerCore`、`ios/DeskPeerApp`）。
+- 增强高延迟网络、NAT 穿透与代理部署稳定性：支持 `DESKPEER_TRUST_CF_PROXY` 与 `DESKPEER_TRUSTED_PROXIES` 可信 Cloudflare IP 透传、将 Agent/桌面端信令保活放宽至 20s-25s 两次失败阈值并隔离 Fake-IP STUN/TURN 解析；增强跨区 NAT 探测容错并新增对称型 NAT 生日悖论多端口打洞；新增 `deploy/onie/upgrade-server.sh` 服务端原子升级回滚脚本（`internal/natprobe`、`internal/session`、`internal/server`、`internal/client`、`deploy/onie`）。
+- 完善多端连接交互、macOS 唤醒与安装包体验：账号密码策略统一调整为至少 6 位且禁止空白字符；三端拨号页拆分“人工确认临时码”与“无人值守固定码”路径并细化错用提示；修复 macOS 断开自动锁屏导致重连无活动显示器与 Windows 安装包选择同名目录产生双层 `\DeskPeer\DeskPeer` 路径的问题；清理主仓库 Release 清单并在 `release.yml` 补全 Linux 构建依赖（`cmd/deskpeer`、`packaging/windows/installer.nsh`、`internal/repoguard`）。
+
+### English
+
+- Overhaul remote desktop FPS, rate control, and host capture pipelines: enforce true `VPX_CBR` (`minrate == maxrate == b:v`) for `libvpx`/`libvpx-vp9`, enable 4-slice parallel VP8 decoding (`-slices 4`), drop `-aq-mode 3` on VP9, allocate more software encoding threads, and prioritize hardware AV1 encoders (`av1_nvenc`/`av1_qsv`/`av1_mf`); upgrade capture to pure-Go DXGI Desktop Duplication on Windows, continuous ScreenCaptureKit on macOS, and Wayland Portal + PipeWire plus `xcb-shm/xfixes/shape` on Linux with automatic fallback, alongside `transport-cc` feedback and sustained-PLI recovery (`internal/capture`, `internal/session`, `cmd/deskpeer-agent`).
+- Upgrade Android and iOS hardware decoding, quality controls, and diagnostics: add `LowLatencyDefaultVideoDecoderFactory` (`KEY_PRIORITY`, `KEY_OPERATING_RATE`, API 30+ `KEY_LOW_LATENCY`) on Android and VP9/AV1 header parsing plus `VideoToolbox` hardware decoding (`VTDecompressionSession`) with transparent software fallback on iOS; prevent `video.status` target FPS from overwriting live `inbound-rtp` FPS, expose decoder/frame/drop telemetry, and add iOS FPS/resolution selectors.
+- Strengthen signaling resilience, Cloudflare proxy support, and hard NAT traversal: add `DESKPEER_TRUST_CF_PROXY`/`DESKPEER_TRUSTED_PROXIES` Cloudflare CIDR validation, relax signaling keepalive tolerances under high RTT, isolate Fake-IP TURN/STUN repairs, improve cross-region NAT probe budgets, implement birthday-paradox symmetric NAT punching, and add atomic `deploy/onie/upgrade-server.sh`.
+- Refine authentication, connection flows, macOS wake recovery, and packaging: standardize account passwords to >=6 non-whitespace characters across Desktop/Android/iOS, separate manual temp codes from unattended PIN connections, fix macOS display-wake after disconnect lock and duplicate `\DeskPeer\DeskPeer` Windows NSIS directory selection, keep main Release assets clean, and add `libxcb-shape0-dev` to Linux media CI.
+
 ## 0.0.44
 
 ### 中文
