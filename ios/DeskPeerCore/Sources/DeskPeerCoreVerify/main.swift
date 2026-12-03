@@ -349,6 +349,48 @@ struct DeskPeerCoreVerify {
         let projectedCursor = VirtualMouseMath.cursorScreenPosition(normalizedX: 0.5, normalizedY: 0.5, viewWidth: 1000, viewHeight: 500, remoteWidth: 1920, remoteHeight: 1080, zoomScale: 2.0, panX: 40, panY: -20)
         expect(projectedCursor != nil && abs(projectedCursor!.x - 540) < 0.5 && abs(projectedCursor!.y - 230) < 0.5, "VirtualMouseMath projects zoomed cursor accurately")
 
+        // 7. AppUpdateChecker version comparison, markdown cleanup, and release selection
+        expect(AppUpdateChecker.compareVersions("0.0.44", "0.0.43") == 1, "compareVersions 0.0.44 > 0.0.43")
+        expect(AppUpdateChecker.compareVersions("0.0.43", "v0.0.43") == 0, "compareVersions strips v prefix")
+        expect(AppUpdateChecker.compareVersions("0.0.10", "0.0.9") == 1, "compareVersions orders numeric components")
+        expect(AppUpdateChecker.compareVersions("0.1.0", "0.0.99") == 1, "compareVersions orders minor > patch")
+        let formattedNotes = AppUpdateChecker.formatReleaseNotes("## Header\n- **Bold** [Link](https://example.com)\n\n\nBody")
+        expect(formattedNotes == "Header\n• Bold Link\n\nBody", "formatReleaseNotes cleans Markdown")
+        expect(AppUpdateChecker.formatReleaseNotes(" \r\n ") == "", "formatReleaseNotes collapses blank notes")
+        let mockSums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa\n"
+        expect(
+            AppUpdateChecker.parseSha256Sums(mockSums, assetName: "deskpeer-ios-0.0.44-unsigned.ipa") == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "parseSha256Sums extracts IPA checksum"
+        )
+        let releaseJSON = Data("""
+        [
+          {"tag_name":"v0.0.45","draft":true,"prerelease":false,"assets":[{"name":"deskpeer-ios-0.0.45-unsigned.ipa","browser_download_url":"https://example.com/45.ipa"}]},
+          {"tag_name":"v0.0.44","draft":false,"prerelease":false,"body":"### 更新\\n- 优化更新弹窗","html_url":"https://github.com/Syngnat/deskpeer/releases/tag/v0.0.44","assets":[{"name":"deskpeer-ios-0.0.44-unsigned.ipa","browser_download_url":"https://example.com/44.ipa","size":1234,"digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}
+        ]
+        """.utf8)
+        let pickedRelease = try AppUpdateChecker.selectLatestIosRelease(from: releaseJSON, currentVersion: "0.0.43")
+        expect(
+            pickedRelease?.version == "0.0.44" &&
+            pickedRelease?.releaseNotes == "更新\n• 优化更新弹窗" &&
+            pickedRelease?.size == 1234,
+            "selectLatestIosRelease picks latest non-draft IPA with notes"
+        )
+        expect(try AppUpdateChecker.selectLatestIosRelease(from: releaseJSON, currentVersion: "0.0.44") == nil, "selectLatestIosRelease returns nil when up to date")
+
+        let bgMeta = BackgroundIpaDownloader.PendingDownloadMeta(
+            version: "0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            size: 5
+        )
+        let bgMetaData = try BackgroundIpaDownloader.encodePendingMeta(bgMeta)
+        expect(try BackgroundIpaDownloader.decodePendingMeta(bgMetaData) == bgMeta, "PendingDownloadMeta round-trips cleanly")
+        let shaFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: shaFile) }
+        try Data("hello".utf8).write(to: shaFile)
+        expect(try BackgroundIpaDownloader.verifyFileSha256(at: shaFile, expected: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"), "verifyFileSha256 accepts matching digest")
+        expect(!(try BackgroundIpaDownloader.verifyFileSha256(at: shaFile, expected: "0000000000000000000000000000000000000000000000000000000000000000")), "verifyFileSha256 rejects wrong digest")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

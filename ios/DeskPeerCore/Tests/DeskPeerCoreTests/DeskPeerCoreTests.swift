@@ -378,4 +378,84 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(pt?.x ?? 0, 540, accuracy: 0.5)
         XCTAssertEqual(pt?.y ?? 0, 230, accuracy: 0.5)
     }
+
+    func testAppUpdateCheckerReleaseParsingAndFormatting() throws {
+        XCTAssertEqual(AppUpdateChecker.compareVersions("0.0.44", "0.0.43"), 1)
+        XCTAssertEqual(AppUpdateChecker.compareVersions("0.0.43", "v0.0.43"), 0)
+        XCTAssertEqual(AppUpdateChecker.compareVersions("0.0.10", "0.0.9"), 1)
+        XCTAssertEqual(AppUpdateChecker.compareVersions("0.1.0", "0.0.99"), 1)
+
+        let notes = AppUpdateChecker.formatReleaseNotes("""
+        ## 更新亮点
+        - **iOS**: 新增 [应用内检查更新](https://example.com)
+        * `Android`: 一键下载并安装
+
+
+        ### 说明
+        普通描述
+        """)
+        XCTAssertEqual(notes, "更新亮点\n• iOS: 新增 应用内检查更新\n• Android: 一键下载并安装\n\n说明\n普通描述")
+        XCTAssertEqual(AppUpdateChecker.formatReleaseNotes(" \r\n "), "")
+
+        let sums = """
+        deadbeef  deskpeer-windows-0.0.44.exe
+        0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *deskpeer-ios-0.0.44-unsigned.ipa
+        """
+        XCTAssertEqual(
+            AppUpdateChecker.parseSha256Sums(sums, assetName: "deskpeer-ios-0.0.44-unsigned.ipa"),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        )
+        XCTAssertNil(AppUpdateChecker.parseSha256Sums(sums, assetName: "missing.ipa"))
+
+        let json = """
+        [
+          {
+            "tag_name": "v0.0.45",
+            "draft": true,
+            "prerelease": false,
+            "body": "draft release",
+            "assets": [
+              {"name": "deskpeer-ios-0.0.45-unsigned.ipa", "browser_download_url": "https://example.com/45.ipa", "size": 100}
+            ]
+          },
+          {
+            "tag_name": "v0.0.44",
+            "draft": false,
+            "prerelease": false,
+            "body": "### 新增\\n- 支持更新弹窗",
+            "html_url": "https://github.com/Syngnat/deskpeer/releases/tag/v0.0.44",
+            "assets": [
+              {"name": "deskpeer-android-0.0.44-universal.apk", "browser_download_url": "https://example.com/44.apk", "size": 200},
+              {"name": "deskpeer-ios-0.0.44-unsigned.ipa", "browser_download_url": "https://example.com/44.ipa", "size": 300, "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+            ]
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let available = try AppUpdateChecker.selectLatestIosRelease(from: json, currentVersion: "0.0.43")
+        XCTAssertEqual(available?.version, "0.0.44")
+        XCTAssertEqual(available?.ipaName, "deskpeer-ios-0.0.44-unsigned.ipa")
+        XCTAssertEqual(available?.size, 300)
+        XCTAssertEqual(available?.sha256, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        XCTAssertEqual(available?.releaseNotes, "新增\n• 支持更新弹窗")
+
+        let upToDate = try AppUpdateChecker.selectLatestIosRelease(from: json, currentVersion: "0.0.44")
+        XCTAssertNil(upToDate)
+
+        let meta = BackgroundIpaDownloader.PendingDownloadMeta(
+            version: "0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            size: 5
+        )
+        let encodedMeta = try BackgroundIpaDownloader.encodePendingMeta(meta)
+        let decodedMeta = try BackgroundIpaDownloader.decodePendingMeta(encodedMeta)
+        XCTAssertEqual(decodedMeta, meta)
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+        try Data("hello".utf8).write(to: tempFile)
+        XCTAssertTrue(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"))
+        XCTAssertFalse(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "0000000000000000000000000000000000000000000000000000000000000000"))
+    }
 }

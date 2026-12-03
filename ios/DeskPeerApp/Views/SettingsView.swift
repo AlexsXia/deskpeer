@@ -321,6 +321,77 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
 
+                // 8. In-App Update Check
+                Spacer().frame(height: 18)
+                SectionLabel(text: "应用更新")
+                Spacer().frame(height: 8)
+                PaperPanel(padding: 16) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(p.accentSoft)
+                            Image(systemName: "arrow.down.circle")
+                                .font(.system(size: 20))
+                                .foregroundStyle(p.accent)
+                        }
+                        .frame(width: 44, height: 44)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("应用更新")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(p.textPrimary)
+                            Text(updateStatusText)
+                                .font(.caption)
+                                .foregroundStyle(vm.updateState.errorMessage != nil ? p.danger : p.textMuted)
+                        }
+                        Spacer()
+                    }
+
+                    if vm.updateState.downloading {
+                        Spacer().frame(height: 12)
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: vm.updateState.downloadProgress, total: 1.0)
+                                .tint(p.accent)
+                            Text("正在下载安装包（\(Int((vm.updateState.downloadProgress * 100).rounded()))%）")
+                                .font(.caption2)
+                                .foregroundStyle(p.textMuted)
+                        }
+                    }
+
+                    Spacer().frame(height: 14)
+                    if vm.updateState.downloading {
+                        SecondaryActionButton(title: "取消下载") {
+                            vm.cancelUpdateDownload()
+                        }
+                    } else if let available = vm.updateState.available {
+                        PrimaryActionButton(
+                            title: vm.updateState.downloadedFileURL != nil ? "查看更新并安装" : "查看新版本 v\(available.version)",
+                            icon: "arrow.down.circle"
+                        ) {
+                            vm.openUpdatePrompt()
+                        }
+                    } else {
+                        PrimaryActionButton(
+                            title: vm.updateState.checking ? "正在检查更新…" : "检查更新",
+                            icon: "arrow.clockwise",
+                            loading: vm.updateState.checking,
+                            disabled: vm.updateState.checking
+                        ) {
+                            Task { await vm.checkForUpdates() }
+                        }
+                    }
+                }
+                .sheet(isPresented: $vm.showUpdatePrompt) {
+                    if let release = vm.updateState.available {
+                        UpdatePromptSheet(release: release)
+                            .environmentObject(vm)
+                            .environment(\.deskPeerPalette, p)
+                            .presentationDetents([.medium, .large])
+                            .presentationDragIndicator(.visible)
+                            .interactiveDismissDisabled(vm.updateState.downloading)
+                    }
+                }
+
                 if vm.user != nil {
                     Spacer().frame(height: 18)
                     SecondaryActionButton(title: "退出登录", icon: "rectangle.portrait.and.arrow.right") {
@@ -346,6 +417,25 @@ struct SettingsView: View {
             }
             .environment(\.deskPeerPalette, p)
         }
+    }
+
+    private var updateStatusText: String {
+        if let err = vm.updateState.errorMessage, !err.isEmpty {
+            return err
+        }
+        if vm.updateState.downloading {
+            return "正在下载新版本安装包…"
+        }
+        if vm.updateState.downloadedFileURL != nil, let available = vm.updateState.available {
+            return "v\(available.version) 已下载，点击打开安装"
+        }
+        if let available = vm.updateState.available {
+            return "发现新版本 v\(available.version)"
+        }
+        if vm.updateState.checked {
+            return "当前已是最新版本（v\(vm.currentAppVersion)）"
+        }
+        return "当前版本 v\(vm.currentAppVersion)"
     }
 
     private func roleLabel(_ role: String?) -> String {

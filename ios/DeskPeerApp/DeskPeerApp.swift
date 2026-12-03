@@ -36,6 +36,7 @@ struct DeskPeerApp: App {
 
 private struct RootContentView: View {
     @Environment(\.colorScheme) private var systemColorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var vm: AppViewModel
     @State private var selectedTab: AppTab = .devices
 
@@ -97,6 +98,14 @@ private struct RootContentView: View {
             }
         }
         .environment(\.deskPeerPalette, p)
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                vm.presentPendingInstallIfNeeded()
+            }
+        }
+        .sheet(item: $vm.downloadedIpaShareItem) { item in
+            ActivityShareView(fileURL: item.fileURL)
+        }
     }
 }
 
