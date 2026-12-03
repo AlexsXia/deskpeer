@@ -92,22 +92,9 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 
 ## 系统架构
 
-```text
-   Android (Compose)        iOS (SwiftUI + Metal)        桌面端 (Go + MyGo)
-          \                          |                          /
-           \_______ WebSocket 信令 + WebRTC DTLS/SRTP _________/
-                                     │
-                                     ▼
-     deskpeer-server：账号认证、设备目录、扫码授权、WebSocket 信令、临时 TURN 凭证
-                                     │
-                                     ▼
-               deskpeer-agent（Windows 可配合 DeskPeerService 接管锁屏 / UAC）
-                   ├── 已登录：持久注册节点 + WOL 唤醒 + 无人值守 PIN
-                   └── 未登录：临时匿名分享节点（远控码）
-
-   媒体通道：AV1 / VP9 / VP8 RTP + DataChannel（控制消息、可靠键鼠、无序指针、文件传输）
-   传输路径：默认 P2P 直连（STUN + UPnP/PCP + 预测打洞）；仅在显式选择或失败重试时走 coturn TURN
-```
+<p align="center">
+  <img src="docs/assets/architecture-zh.png" alt="DeskPeer 系统架构图" width="100%" />
+</p>
 
 修改协议、安全边界、媒体传输或部署行为前，请先阅读 [系统架构设计](docs/architecture.md)。
 

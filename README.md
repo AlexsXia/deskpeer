@@ -93,22 +93,9 @@ Download the latest unified release from [GitHub Releases](https://github.com/Sy
 
 ## Architecture
 
-```text
-   Android (Compose)        iOS (SwiftUI + Metal)        Desktop (Go + MyGo)
-          \                          |                          /
-           \_______ WebSocket Signaling + WebRTC DTLS/SRTP ____/
-                                     │
-                                     ▼
-     deskpeer-server: accounts, device directory, QR auth, signaling, ephemeral TURN creds
-                                     │
-                                     ▼
-               deskpeer-agent (+ Windows DeskPeerService for Session 0 / UAC)
-                   ├── Signed in: persistent trusted target + WOL + unattended PIN
-                   └── Signed out: anonymous temporary target (Remote Code)
-
-   Media: AV1 / VP9 / VP8 RTP + DataChannels (control, ordered input, unordered pointer, files)
-   Path:  Direct P2P first (STUN + UPnP/PCP + predictive UDP punch); manual coturn TURN relay fallback
-```
+<p align="center">
+  <img src="docs/assets/architecture-en.png" alt="DeskPeer System Architecture" width="100%" />
+</p>
 
 Read [Architecture](docs/architecture.md) before changing protocol, security, media, or deployment behavior.
 
