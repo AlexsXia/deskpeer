@@ -107,7 +107,7 @@ Run a development control plane locally with:
 go run ./cmd/deskpeer-server serve
 ```
 
-For production Linux + `coturn` + TLS + `systemd` setup, see the [ONIE deployment guide](deploy/onie/README.md) and [Agent operation guide](docs/agent.md).
+For production Linux + `coturn` + TLS + `systemd` setup, see the [ONIE deployment guide](deploy/onie/README.md) and [Agent operation guide](docs/agent.en.md).
 
 - Keep Cloudflare `signal`, `turn`, and `stun` DNS records **DNS-only (grey cloud)** — never proxy TURN/STUN through Cloudflare.
 - Keep private keys, databases, TURN secrets, keystore files, and Cloudflare tokens out of the repository and logs.
@@ -189,7 +189,7 @@ See [Current implementation and acceptance](docs/implementation-status.md).
 - [Current implementation and acceptance](docs/implementation-status.md)
 - [Android controller](docs/android.md)
 - [macOS and Linux platforms](docs/platforms.md)
-- [Agent operation and deployment](docs/agent.md)
+- [Agent operation and deployment](docs/agent.en.md)
 - [ONIE server & TURN deployment](deploy/onie/README.md)
 - [Release and in-app updates](docs/release.md)
 - [Repository standards](docs/code-standards.md) · [Engineering rules](AGENTS.md) · [Lessons ledger](LESSONS.md) · [Branch protection](docs/branch-protection.md)
