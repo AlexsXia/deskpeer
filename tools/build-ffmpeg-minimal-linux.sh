@@ -136,11 +136,48 @@ tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
   ninja -C build install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
 
+xcb_static_pc="$build_root/xcb-static-pc"
+reset_under_root "$xcb_static_pc"
+for pkg in xcb-shm xcb-xfixes xcb-shape; do
+  if ! pkg-config --exists "$pkg"; then
+    echo "missing required pkg-config package: $pkg" >&2
+    exit 1
+  fi
+  ver="$(pkg-config --modversion "$pkg")"
+  cflags="$(pkg-config --cflags "$pkg")"
+  static_libs=""
+  for tok in $(pkg-config --static --libs "$pkg"); do
+    case "$tok" in
+      -lxcb-shm|-lxcb-xfixes|-lxcb-shape|-lxcb-render)
+        archive="$(gcc -print-file-name="lib${tok#-l}.a")"
+        if [[ ! -f "$archive" ]]; then
+          echo "missing static archive for $tok (resolved: $archive)" >&2
+          exit 1
+        fi
+        static_libs="$static_libs $archive"
+        ;;
+      -lXau|-lXdmcp|-lbsd|-lmd)
+        # libxcb.so.1 already carries these runtime dependencies.
+        ;;
+      *)
+        static_libs="$static_libs $tok"
+        ;;
+    esac
+  done
+  cat >"$xcb_static_pc/${pkg}.pc" <<EOF
+Name: $pkg
+Description: Static XCB extension wrapper for $pkg
+Version: $ver
+Cflags: $cflags
+Libs:$static_libs
+EOF
+done
+
 reset_under_root "$ffmpeg_build"
 tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
 (
   cd "$ffmpeg_build"
-  PKG_CONFIG_PATH="$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  PKG_CONFIG_PATH="$xcb_static_pc:$libvpx_prefix/lib/pkgconfig:$svtav1_prefix/lib/pkgconfig:$dav1d_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
   ./configure \
     --prefix="$ffmpeg_build/out" \
     --disable-everything \
@@ -183,6 +220,12 @@ fi
 mkdir -p "$dest"
 cp "$ffmpeg_build/ffmpeg" "$dest/ffmpeg"
 chmod 755 "$dest/ffmpeg"
+echo "Dynamic dependencies of $dest/ffmpeg:"
+ldd "$dest/ffmpeg"
+if ldd "$dest/ffmpeg" | grep -Eq 'libxcb-(shm|xfixes|shape|render)\.so'; then
+  echo "ERROR: $dest/ffmpeg must not dynamically link libxcb extension shared objects" >&2
+  exit 1
+fi
 cp "$ffmpeg_build/COPYING.LGPLv2.1" "$dest/LICENSE.txt"
 cp "$ffmpeg_build/LICENSE.md" "$dest/FFMPEG-LICENSE.md"
 cp "$libvpx_build/LICENSE" "$dest/LIBVPX-LICENSE.txt"

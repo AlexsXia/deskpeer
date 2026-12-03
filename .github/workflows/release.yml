@@ -638,7 +638,8 @@ jobs:
             libxcb1-dev \
             libxcb-shm0-dev \
             libxcb-xfixes0-dev \
-            libxcb-shape0-dev
+            libxcb-shape0-dev \
+            libxcb-render0-dev
       - name: Build minimal static Linux FFmpeg with AV1, VP9, and VP8
         run: |
           set -euo pipefail
