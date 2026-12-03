@@ -156,7 +156,7 @@ func (a *app) updateDrawerPanel(c *ui.Context, p palette) {
 			a.updateDrawerHeader(c, p)
 
 			// Release Channel & Signed Ed25519 Release Key badges
-			ui.Row(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).WidthPercent(100).Padding(9, 11).Radius(10).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
 				tText(c, "Release Channel").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
 				pillBadge(c, p, "Stable", badgeAccent)
 				ui.Box(c).Grow(1)
@@ -312,26 +312,26 @@ func (a *app) updateDrawerBody(c *ui.Context, p palette) {
 	switch a.updates.phase {
 	case updateAvailable:
 		a.updateNotesSection(c, p)
-		ui.Spacer(c).Grow(1)
 		a.updateAvailableCard(c, p)
 	case updateDownloading, updateInstalling, updateReady:
 		a.updateProgressCard(c, p)
 		a.updateNotesSection(c, p)
-		ui.Spacer(c).Grow(1)
 	default:
 		a.updateStateCard(c, p)
 	}
 }
 
 func (a *app) updateNotesSection(c *ui.Context, p palette) {
-	ui.Column(c).Shrink(0).Gap(7).Children(func() {
-		ui.Text(c, tr("Release notes")).FontSize(10.5).FontWeight(700).TextColor(p.Text)
+	ui.Column(c).Grow(1).MinHeight(0).WidthPercent(100).Gap(7).Children(func() {
+		ui.Text(c, tr("Release notes")).FontSize(10.5).FontWeight(700).TextColor(p.Text).Shrink(0)
 		notes := ""
 		if a.updates.release != nil {
-			notes = a.updates.release.Notes
+			notes = selectLocalizedReleaseNotes(a.updates.release.Notes, appLocale())
 		}
 		ui.Scroll(c).
-			Height(140).
+			Grow(1).
+			MinHeight(120).
+			WidthPercent(100).
 			Background(p.SurfaceSubtle).
 			Border(1, p.Border).
 			Radius(10).
@@ -344,6 +344,83 @@ func (a *app) updateNotesSection(c *ui.Context, p palette) {
 				updateNotesText(c, p, notes)
 			})
 	})
+}
+
+func selectLocalizedReleaseNotes(notes, locale string) string {
+	trimmed := strings.TrimSpace(notes)
+	if trimmed == "" {
+		return ""
+	}
+	var zhLines, enLines []string
+	hasZh := false
+	hasEn := false
+	section := ""
+	for _, raw := range strings.Split(strings.ReplaceAll(notes, "\r\n", "\n"), "\n") {
+		lineTrimmed := strings.TrimSpace(raw)
+		if levelTitle, isHeading := parseMarkdownHeading(lineTrimmed); isHeading {
+			switch classifyReleaseNotesHeading(levelTitle) {
+			case "zh":
+				section = "zh"
+				hasZh = true
+			case "en":
+				section = "en"
+				hasEn = true
+			default:
+				section = ""
+			}
+			continue
+		}
+		switch section {
+		case "zh":
+			zhLines = append(zhLines, raw)
+		case "en":
+			enLines = append(enLines, raw)
+		}
+	}
+	if !hasZh && !hasEn {
+		return notes
+	}
+	zhBody := strings.TrimSpace(strings.Join(zhLines, "\n"))
+	enBody := strings.TrimSpace(strings.Join(enLines, "\n"))
+	preferZh := strings.HasPrefix(strings.ToLower(strings.TrimSpace(locale)), "zh")
+	if preferZh {
+		if zhBody != "" {
+			return zhBody
+		}
+		if enBody != "" {
+			return enBody
+		}
+		return notes
+	}
+	if enBody != "" {
+		return enBody
+	}
+	if zhBody != "" {
+		return zhBody
+	}
+	return notes
+}
+
+func parseMarkdownHeading(trimmedLine string) (string, bool) {
+	if !strings.HasPrefix(trimmedLine, "##") {
+		return "", false
+	}
+	rest := strings.TrimLeft(trimmedLine, "#")
+	if rest == trimmedLine || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", false
+	}
+	return strings.TrimSpace(rest), true
+}
+
+func classifyReleaseNotesHeading(title string) string {
+	switch strings.ToLower(strings.TrimSpace(title)) {
+	case "中文", "简体中文", "中文说明", "更新说明", "zh", "zh-cn", "zh-hans":
+		return "zh"
+	case "english", "en", "en-us":
+		return "en"
+	default:
+		return ""
+	}
 }
 
 func updateNotesText(c *ui.Context, p palette, notes string) {
