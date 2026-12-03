@@ -131,7 +131,9 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 
 	if (ySrc != NULL && uvSrc != NULL &&
 		yW >= (size_t)_width && yH >= (size_t)_height &&
-		uvW >= (size_t)(_width / 2) && uvH >= (size_t)(_height / 2)) {
+		yStride >= (size_t)_width &&
+		uvW >= (size_t)(_width / 2) && uvH >= (size_t)(_height / 2) &&
+		uvStride >= (size_t)_width) {
 		pthread_mutex_lock(&_mu);
 		if (!_closed && _errorMessage == nil) {
 			if (_bufCap < totalBytes) {
@@ -187,6 +189,13 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 
 			[SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
 				@autoreleasepool {
+					pthread_mutex_lock(&runner->_mu);
+					BOOL abortedEarly = runner->_closed;
+					pthread_mutex_unlock(&runner->_mu);
+					if (abortedEarly) {
+						dispatch_semaphore_signal(sem);
+						return;
+					}
 					if (error != nil || content == nil) {
 						NSString *desc = error != nil ? [error localizedDescription] : @"no shareable content";
 						initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", desc];
@@ -222,24 +231,68 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 						dispatch_semaphore_signal(sem);
 						return;
 					}
-					runner->_stream = stream;
-					[stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-						if (startErr != nil) {
-							initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", [startErr localizedDescription]];
-						}
+					pthread_mutex_lock(&runner->_mu);
+					if (runner->_closed) {
+						pthread_mutex_unlock(&runner->_mu);
+						[stream removeStreamOutput:runner type:SCStreamOutputTypeScreen error:nil];
 						dispatch_semaphore_signal(sem);
+						return;
+					}
+					runner->_stream = stream;
+					pthread_mutex_unlock(&runner->_mu);
+					[stream startCaptureWithCompletionHandler:^(NSError *startErr) {
+						@autoreleasepool {
+							pthread_mutex_lock(&runner->_mu);
+							BOOL timedOutBeforeStart = runner->_closed;
+							if (startErr != nil || timedOutBeforeStart) {
+								runner->_closed = YES;
+								runner->_stream = nil;
+								pthread_mutex_unlock(&runner->_mu);
+								[stream removeStreamOutput:runner type:SCStreamOutputTypeScreen error:nil];
+								if (startErr == nil && timedOutBeforeStart) {
+									[stream stopCaptureWithCompletionHandler:^(NSError *stopErr) {
+										(void)stopErr;
+									}];
+								}
+							} else {
+								pthread_mutex_unlock(&runner->_mu);
+							}
+							if (startErr != nil) {
+								initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", [startErr localizedDescription]];
+							}
+							dispatch_semaphore_signal(sem);
+						}
 					}];
 				}
 			}];
 
 			dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)5000 * NSEC_PER_MSEC);
 			if (dispatch_semaphore_wait(sem, deadline) != 0) {
+				pthread_mutex_lock(&runner->_mu);
+				runner->_closed = YES;
+				SCStream *stream = runner->_stream;
+				runner->_stream = nil;
+				pthread_mutex_unlock(&runner->_mu);
+				if (stream != nil) {
+					[stream removeStreamOutput:runner type:SCStreamOutputTypeScreen error:nil];
+					[stream stopCaptureWithCompletionHandler:^(NSError *stopErr) {
+						(void)stopErr;
+					}];
+				}
 				if (errOut != NULL) {
 					*errOut = strdup("ScreenCaptureKit stream: startup timed out");
 				}
 				return NULL;
 			}
 			if (initErr != nil) {
+				pthread_mutex_lock(&runner->_mu);
+				runner->_closed = YES;
+				SCStream *stream = runner->_stream;
+				runner->_stream = nil;
+				pthread_mutex_unlock(&runner->_mu);
+				if (stream != nil) {
+					[stream removeStreamOutput:runner type:SCStreamOutputTypeScreen error:nil];
+				}
 				if (errOut != NULL) {
 					const char *utf8 = [initErr UTF8String];
 					*errOut = strdup(utf8 != NULL ? utf8 : "ScreenCaptureKit stream: init failed");
@@ -285,15 +338,17 @@ static int deskpeer_sc_wait_frame(void *handle, uint64_t *lastSeq, unsigned char
 
 	while (!runner->_closed && runner->_errorMessage == nil && runner->_seq == *lastSeq) {
 		int rc = pthread_cond_timedwait(&runner->_cond, &runner->_mu, &ts);
-		if (rc == ETIMEDOUT) {
+		if (rc != 0 && rc != EINTR) {
 			break;
 		}
 	}
 
 	if (runner->_errorMessage != nil) {
 		if (errOut != NULL) {
-			const char *utf8 = [runner->_errorMessage UTF8String];
-			*errOut = strdup(utf8 != NULL ? utf8 : "ScreenCaptureKit stream error");
+			@autoreleasepool {
+				const char *utf8 = [runner->_errorMessage UTF8String];
+				*errOut = strdup(utf8 != NULL ? utf8 : "ScreenCaptureKit stream error");
+			}
 		}
 		pthread_mutex_unlock(&runner->_mu);
 		return -1;
@@ -344,6 +399,7 @@ static void deskpeer_sc_stop_stream(void *handle) {
 		pthread_cond_broadcast(&runner->_cond);
 		pthread_mutex_unlock(&runner->_mu);
 		if (stream != nil) {
+			[stream removeStreamOutput:runner type:SCStreamOutputTypeScreen error:nil];
 			dispatch_semaphore_t done = dispatch_semaphore_create(0);
 			[stream stopCaptureWithCompletionHandler:^(NSError *error) {
 				(void)error;

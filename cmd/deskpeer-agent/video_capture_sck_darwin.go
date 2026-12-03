@@ -30,16 +30,16 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor bool,
+	hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
-	if shouldUseScreenCaptureKitStream() {
+	if allowNativeCapture && shouldUseScreenCaptureKitStream() {
 		stream, err := startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
 		if err == nil {
 			args := videoRawStdinArgs("nv12", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
-			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) {
-				pumpDarwinSCKFrames(pumpCtx, stream, stdin)
+			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
+				return pumpDarwinSCKFrames(pumpCtx, stream, stdin)
 			}, func() {
 				pumpCancel()
 				_ = stream.Close()
@@ -64,7 +64,7 @@ func startVideoCapture(
 	return proc, "avfoundation", nil
 }
 
-func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, stdin io.WriteCloser) {
+func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, stdin io.WriteCloser) error {
 	buf := make([]byte, stream.FrameSize())
 	hasFrame := false
 	lastWrite := time.Time{}
@@ -73,21 +73,31 @@ func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, std
 	for ctx.Err() == nil {
 		got, err := stream.ReadFrame(buf, 100)
 		if err != nil {
-			return
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
 		}
 		if got {
 			hasFrame = true
 			if _, werr := stdin.Write(buf); werr != nil {
-				return
+				if ctx.Err() != nil {
+					return nil
+				}
+				return werr
 			}
 			lastWrite = time.Now()
 			continue
 		}
 		if hasFrame && time.Since(lastWrite) >= keepaliveInterval {
 			if _, werr := stdin.Write(buf); werr != nil {
-				return
+				if ctx.Err() != nil {
+					return nil
+				}
+				return werr
 			}
 			lastWrite = time.Now()
 		}
 	}
+	return nil
 }

@@ -277,6 +277,9 @@ type liveSession struct {
 	videoCodec          atomic.Value
 	videoCodecs         []protocol.VideoCodec
 	videoPolicyMu       sync.Mutex
+	disableNativeCapture atomic.Bool
+	disabledEncoderMu   sync.Mutex
+	disabledEncoders    map[string]bool
 	ffmpegPath          string
 	lastInputError      atomic.Int64
 	lastPointerSeq      atomic.Uint64

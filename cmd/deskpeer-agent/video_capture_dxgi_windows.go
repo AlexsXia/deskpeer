@@ -32,16 +32,16 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor bool,
+	hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
-	if shouldUseDXGICapture() {
+	if allowNativeCapture && shouldUseDXGICapture() {
 		stream, err := capture.StartDXGIDisplayStream(monitor, hideCursor)
 		if err == nil {
 			args := videoRawStdinArgs("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
-			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) {
-				pumpDXGIFrames(pumpCtx, stream, fps, stdin)
+			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
+				return pumpDXGIFrames(pumpCtx, stream, fps, stdin)
 			}, func() {
 				pumpCancel()
 				_ = stream.Close()
@@ -66,7 +66,7 @@ func startVideoCapture(
 	return proc, "gdigrab", nil
 }
 
-func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps int, stdin io.WriteCloser) {
+func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps int, stdin io.WriteCloser) error {
 	buf := make([]byte, stream.FrameSize())
 	timeoutMs := uint32(max(8, min(33, 1000/max(fps, 1))))
 	hasFrame := false
@@ -78,31 +78,38 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 		loopStart := time.Now()
 		got, err := stream.ReadFrame(buf, timeoutMs)
 		if err != nil {
-			return
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
 		}
 		if got {
-			// DXGI ReadFrame returns true both on new desktop updates and timeout keepalives.
-			if !hasFrame || time.Since(lastWrite) >= frameInterval {
-				hasFrame = true
-				if _, werr := stdin.Write(buf); werr != nil {
-					return
+			hasFrame = true
+			if _, werr := stdin.Write(buf); werr != nil {
+				if ctx.Err() != nil {
+					return nil
 				}
-				lastWrite = time.Now()
-			} else if time.Since(lastWrite) >= keepaliveInterval {
-				if _, werr := stdin.Write(buf); werr != nil {
-					return
-				}
-				lastWrite = time.Now()
+				return werr
 			}
+			lastWrite = time.Now()
+		} else if hasFrame && time.Since(lastWrite) >= keepaliveInterval {
+			if _, werr := stdin.Write(buf); werr != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return werr
+			}
+			lastWrite = time.Now()
 		}
 		if elapsed := time.Since(loopStart); elapsed < frameInterval {
 			timer := time.NewTimer(frameInterval - elapsed)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return
+				return nil
 			case <-timer.C:
 			}
 		}
 	}
+	return nil
 }

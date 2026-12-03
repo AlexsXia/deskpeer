@@ -72,6 +72,11 @@ func runDoctor(args []string) error {
 				failures = append(failures, err.Error())
 			}
 		}
+		if snapshot.InputMonitoring != permission.StatusGranted {
+			if err := permission.ResetAccess(permission.KindInputMonitoring); err != nil {
+				failures = append(failures, err.Error())
+			}
+		}
 		repairError = strings.Join(failures, "; ")
 	}
 	if options.request {

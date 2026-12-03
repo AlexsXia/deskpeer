@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,15 +17,17 @@ import (
 )
 
 const (
-	ffmpegProbeTimeout    = 5 * time.Second
-	videoCodecNegativeTTL = 10 * time.Second
+	ffmpegProbeTimeout      = 5 * time.Second
+	hardwareProbeTimeout    = 3 * time.Second
+	videoCodecNegativeTTL   = 10 * time.Second
 )
 
 type videoCodecSupport struct {
-	codecs     []protocol.VideoCodec
-	encoders   map[protocol.VideoCodec]string
-	ffmpegPath string
-	probeErr   string
+	codecs            []protocol.VideoCodec
+	encoders          map[protocol.VideoCodec]string
+	encoderCandidates map[protocol.VideoCodec][]string
+	ffmpegPath        string
+	probeErr          string
 }
 
 var (
@@ -33,9 +36,10 @@ var (
 	videoCodecSupportData     videoCodecSupport
 	videoCodecSupportNegUntil time.Time
 
-	findFFmpegCandidates  = mediaexec.FindFFmpegCandidates
-	probeFFmpegEncodersFn = probeFFmpegEncoders
-	videoCodecNow         = time.Now
+	findFFmpegCandidates   = mediaexec.FindFFmpegCandidates
+	probeFFmpegEncodersFn  = probeFFmpegEncoders
+	probeHardwareEncoderFn = probeHardwareEncoder
+	videoCodecNow          = time.Now
 )
 
 func detectVideoCodecSupport() videoCodecSupport {
@@ -78,7 +82,10 @@ func warmVideoCodecSupport(logger *slog.Logger) {
 
 func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		return videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
+		return videoCodecSupport{
+			encoders:          map[protocol.VideoCodec]string{},
+			encoderCandidates: map[protocol.VideoCodec][]string{},
+		}
 	}
 	candidates := findFFmpegCandidates()
 	if len(candidates) == 0 {
@@ -86,8 +93,9 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 			logger.Warn("no ffmpeg executable found for RTP video")
 		}
 		return videoCodecSupport{
-			encoders: map[protocol.VideoCodec]string{},
-			probeErr: "ffmpeg is not available",
+			encoders:          map[protocol.VideoCodec]string{},
+			encoderCandidates: map[protocol.VideoCodec][]string{},
+			probeErr:          "ffmpeg is not available",
 		}
 	}
 
@@ -103,6 +111,7 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 			continue
 		}
 		support := parseVideoEncoderSupport(string(output))
+		verifyHardwareAV1Candidates(ffmpeg, &support, logger)
 		if len(support.codecs) > 0 {
 			support.ffmpegPath = ffmpeg
 			return support
@@ -115,8 +124,9 @@ func loadVideoCodecSupport(logger *slog.Logger) videoCodecSupport {
 	}
 
 	return videoCodecSupport{
-		encoders: map[protocol.VideoCodec]string{},
-		probeErr: strings.Join(failures, "; "),
+		encoders:          map[protocol.VideoCodec]string{},
+		encoderCandidates: map[protocol.VideoCodec][]string{},
+		probeErr:          strings.Join(failures, "; "),
 	}
 }
 
@@ -157,21 +167,110 @@ func probeFFmpegEncoders(ffmpeg string) (string, error) {
 	return string(output), nil
 }
 
+func isHardwareAV1Encoder(name string) bool {
+	switch name {
+	case "av1_nvenc", "av1_qsv", "av1_mf":
+		return true
+	default:
+		return false
+	}
+}
+
+func verifyHardwareAV1Candidates(ffmpeg string, support *videoCodecSupport, logger *slog.Logger) {
+	if support == nil {
+		return
+	}
+	candidates := support.encoderCandidates[protocol.VideoCodecAV1]
+	if len(candidates) == 0 {
+		return
+	}
+	usable := make([]string, 0, len(candidates))
+	for _, enc := range candidates {
+		if !isHardwareAV1Encoder(enc) {
+			usable = append(usable, enc)
+			continue
+		}
+		if err := probeHardwareEncoderFn(ffmpeg, enc); err != nil {
+			if logger != nil {
+				logger.Info("hardware AV1 encoder unavailable on host; skipping", "encoder", enc, "err", err)
+			}
+			continue
+		}
+		usable = append(usable, enc)
+	}
+	if len(usable) == 0 {
+		delete(support.encoderCandidates, protocol.VideoCodecAV1)
+		delete(support.encoders, protocol.VideoCodecAV1)
+		filtered := make([]protocol.VideoCodec, 0, len(support.codecs))
+		for _, c := range support.codecs {
+			if c != protocol.VideoCodecAV1 {
+				filtered = append(filtered, c)
+			}
+		}
+		support.codecs = filtered
+		return
+	}
+	support.encoderCandidates[protocol.VideoCodecAV1] = usable
+	support.encoders[protocol.VideoCodecAV1] = usable[0]
+}
+
+func probeHardwareEncoder(ffmpeg, encoder string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), hardwareProbeTimeout)
+	defer cancel()
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", "256x256", "-framerate", "30",
+		"-i", "pipe:0",
+		"-frames:v", "1",
+		"-c:v", encoder,
+		"-f", "ivf", "pipe:1",
+	}
+	cmd := exec.CommandContext(ctx, ffmpeg, args...)
+	mediaexec.ConfigureProcess(cmd)
+	// Single zeroed 256x256 YUV420P frame = 256*256*3/2 = 98304 bytes.
+	cmd.Stdin = bytes.NewReader(make([]byte, 256*256*3/2))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		detail := strings.TrimSpace(stderr.String())
+		if detail != "" {
+			if len(detail) > 200 {
+				detail = detail[:200]
+			}
+			return fmt.Errorf("%w (%s)", err, detail)
+		}
+		return err
+	}
+	return nil
+}
+
 func parseVideoEncoderSupport(text string) videoCodecSupport {
-	support := videoCodecSupport{encoders: map[protocol.VideoCodec]string{}}
+	support := videoCodecSupport{
+		encoders:          map[protocol.VideoCodec]string{},
+		encoderCandidates: map[protocol.VideoCodec][]string{},
+	}
+	var av1Candidates []string
 	for _, name := range []string{"av1_nvenc", "av1_qsv", "av1_mf", "libsvtav1", "libaom-av1"} {
 		if hasEncoder(text, name) {
-			support.codecs = append(support.codecs, protocol.VideoCodecAV1)
-			support.encoders[protocol.VideoCodecAV1] = name
-			break
+			av1Candidates = append(av1Candidates, name)
 		}
+	}
+	if len(av1Candidates) > 0 {
+		support.codecs = append(support.codecs, protocol.VideoCodecAV1)
+		support.encoderCandidates[protocol.VideoCodecAV1] = av1Candidates
+		support.encoders[protocol.VideoCodecAV1] = av1Candidates[0]
 	}
 	if hasEncoder(text, "libvpx-vp9") {
 		support.codecs = append(support.codecs, protocol.VideoCodecVP9)
+		support.encoderCandidates[protocol.VideoCodecVP9] = []string{"libvpx-vp9"}
 		support.encoders[protocol.VideoCodecVP9] = "libvpx-vp9"
 	}
 	if hasEncoder(text, "libvpx") {
 		support.codecs = append(support.codecs, protocol.VideoCodecVP8)
+		support.encoderCandidates[protocol.VideoCodecVP8] = []string{"libvpx"}
 		support.encoders[protocol.VideoCodecVP8] = "libvpx"
 	}
 	return support
@@ -200,6 +299,17 @@ func (a *agent) videoCodecCapabilities() []protocol.VideoCodec {
 
 func (a *agent) videoEncoder(codec protocol.VideoCodec) string {
 	return detectVideoCodecSupportWithLogger(a.loggerOrNil()).encoders[codec]
+}
+
+func (a *agent) videoEncoders(codec protocol.VideoCodec) []string {
+	support := detectVideoCodecSupportWithLogger(a.loggerOrNil())
+	if cands := support.encoderCandidates[codec]; len(cands) > 0 {
+		return append([]string(nil), cands...)
+	}
+	if single := support.encoders[codec]; single != "" {
+		return []string{single}
+	}
+	return nil
 }
 
 func (a *agent) videoFFmpegPath() string {

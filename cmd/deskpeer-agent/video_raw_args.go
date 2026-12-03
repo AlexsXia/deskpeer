@@ -63,12 +63,36 @@ func videoRawStdinArgs(
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
 }
 
+func videoY4MStdinArgs(
+	codec protocol.VideoCodec,
+	encoder string,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps int,
+) []string {
+	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	targetPixFmt := videoCapturePixelFormat(encoder)
+	vf := fmt.Sprintf("scale=%d:%d:flags=bilinear:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	args := []string{
+		"-hide_banner", "-loglevel", "warning", "-nostats",
+		"-fflags", "nobuffer",
+		"-use_wallclock_as_timestamps", "1",
+		"-f", "yuv4mpegpipe",
+		"-i", "pipe:0",
+		"-an",
+		"-vf", vf,
+	}
+	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
+	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
+}
+
 type rawPipeCaptureProcess struct {
 	cmd      *exec.Cmd
 	stdout   io.ReadCloser
 	stopOnce sync.Once
 	stopFn   func()
 	pumpDone chan struct{}
+	pumpErr  error
 	desktop  string
 }
 
@@ -78,7 +102,7 @@ func startRawPipeEncoder(
 	args []string,
 	stderr io.Writer,
 	desktop string,
-	pump func(stdin io.WriteCloser),
+	pump func(stdin io.WriteCloser) error,
 	stopFn func(),
 ) (captureProcess, error) {
 	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
@@ -118,7 +142,7 @@ func startRawPipeEncoder(
 		defer close(pumpDone)
 		defer func() { _ = stdin.Close() }()
 		if pump != nil {
-			pump(stdin)
+			proc.pumpErr = pump(stdin)
 		}
 	}()
 	return proc, nil
@@ -136,5 +160,12 @@ func (p *rawPipeCaptureProcess) Wait() error {
 	if p.pumpDone != nil {
 		<-p.pumpDone
 	}
-	return p.cmd.Wait()
+	waitErr := p.cmd.Wait()
+	if waitErr == nil && p.pumpErr != nil {
+		return p.pumpErr
+	}
+	if waitErr != nil && p.pumpErr != nil {
+		return fmt.Errorf("%w (capture pump: %w)", waitErr, p.pumpErr)
+	}
+	return waitErr
 }

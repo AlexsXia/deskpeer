@@ -27,9 +27,9 @@ trim_strip_${ID}:
 trim_done_${ID}:
   StrCpy $0 "$INSTDIR" "" -1
   StrCmp $0 ":" append_${ID}
-  IfFileExists "$INSTDIR\DeskPeer.exe" done_${ID}
 
 collapse_${ID}:
+  IfFileExists "$INSTDIR\DeskPeer.exe" sync_${ID}
   ${GetFileName} "$INSTDIR" $0
   StrCmp $0 "DeskPeer" 0 append_${ID}
   ${GetParent} "$INSTDIR" $1

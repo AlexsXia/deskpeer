@@ -63,3 +63,22 @@ func TestCompositeDXGIPointerMonochromeAndColor(t *testing.T) {
 		t.Fatalf("color alpha blend pixel = %v", bgra[:4])
 	}
 }
+
+func TestCompositeDXGIPointerBoundsGuards(t *testing.T) {
+	// Truncated frame buffer must not panic.
+	compositeDXGIPointer(make([]byte, 8), 4, 4, 0, 0, dxgiOutDuplPointerShapeInfo{
+		Type:   dxgiOutDuplPointerColor,
+		Width:  2,
+		Height: 2,
+		Pitch:  8,
+	}, make([]byte, 16))
+
+	// Monochrome cursor with pitch smaller than (width+7)/8 must not panic.
+	bgra := make([]byte, 4*4*4)
+	compositeDXGIPointer(bgra, 4, 4, 0, 0, dxgiOutDuplPointerShapeInfo{
+		Type:   dxgiOutDuplPointerMonochrome,
+		Width:  16,
+		Height: 2,
+		Pitch:  1,
+	}, []byte{0xFF, 0xFF})
+}

@@ -13,9 +13,54 @@ import (
 	"sync/atomic"
 	"time"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/videostream"
 )
+
+func (s *liveSession) selectVideoEncoder(codec protocol.VideoCodec) (string, bool) {
+	candidates := s.agent.videoEncoders(codec)
+	if len(candidates) == 0 {
+		return s.agent.videoEncoder(codec), false
+	}
+	s.disabledEncoderMu.Lock()
+	defer s.disabledEncoderMu.Unlock()
+	for i, name := range candidates {
+		if s.disabledEncoders[name] {
+			continue
+		}
+		hasNext := false
+		for j := i + 1; j < len(candidates); j++ {
+			if !s.disabledEncoders[candidates[j]] {
+				hasNext = true
+				break
+			}
+		}
+		return name, hasNext
+	}
+	return "", false
+}
+
+func (s *liveSession) disableVideoEncoder(name string) {
+	if s == nil || name == "" {
+		return
+	}
+	s.disabledEncoderMu.Lock()
+	if s.disabledEncoders == nil {
+		s.disabledEncoders = make(map[string]bool)
+	}
+	s.disabledEncoders[name] = true
+	s.disabledEncoderMu.Unlock()
+}
+
+func isNativeCaptureBackend(backend string) bool {
+	switch backend {
+	case "dxgi", "sck", "wayland-pipewire":
+		return true
+	default:
+		return false
+	}
+}
 
 func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
 	if codec == protocol.VideoCodecAV1 {
@@ -26,7 +71,7 @@ func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
 
 func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCodec) error {
 	track := s.videoTracks[codec]
-	encoder := s.agent.videoEncoder(codec)
+	encoder, hasAltEncoder := s.selectVideoEncoder(codec)
 	if track == nil {
 		return fmt.Errorf("%s RTP track is not configured", codec)
 	}
@@ -37,6 +82,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		return fmt.Errorf("%s encoder is unavailable", codec)
 	}
 	for {
+		encoder, hasAltEncoder = s.selectVideoEncoder(codec)
+		if encoder == "" {
+			return fmt.Errorf("%s encoder is unavailable", codec)
+		}
 		if err := ctx.Err(); err != nil {
 			return nil
 		}
@@ -79,7 +128,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		hideCursor := s.effectiveHideRemoteCursor(settings)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
-		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor, stderr)
+		allowNative := !s.disableNativeCapture.Load()
+		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor, allowNative, stderr)
 		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
@@ -138,8 +188,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						return
 					}
 					if chunkSize > 0 && chunkSleep > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
-						if ctx.Err() != nil {
-							done <- ctx.Err()
+						if procCtx.Err() != nil {
+							done <- procCtx.Err()
 							return
 						}
 						time.Sleep(chunkSleep)
@@ -176,25 +226,54 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				return nil
 			}
 			stderrText := stderr.String()
-			if firstFrameTimedOut.Load() {
-				if isTransientCaptureStderr(stderrText) {
-					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, videoFirstFrameTimeout(codec), stderrText)
-				}
-				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderrText)
-			}
 			if err == nil {
 				err = waitErr
 			}
-			if firstFrameSeen.Load() && !wasCancelled {
+			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
+			if firstFrameTimedOut.Load() {
+				if isTransient {
+					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, videoFirstFrameTimeout(codec), stderrText)
+				}
+				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend)
+					}
+					return errVideoReconfigure
+				}
+				if hasAltEncoder {
+					s.disableVideoEncoder(encoder)
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("encoder timed out before first frame; trying alternate encoder", "codec", codec, "encoder", encoder)
+					}
+					return errVideoReconfigure
+				}
+				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderrText)
+			}
+			if firstFrameSeen.Load() && (!wasCancelled || isTransient) {
 				return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)
 			}
-			if isTransientCaptureStderr(stderrText) {
+			if isTransient {
 				return fmt.Errorf("%w: %s capture blocked: %v; %s", errVideoCaptureTransient, codec, err, stderrText)
+			}
+			if !firstFrameSeen.Load() {
+				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("native capture failed before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend, "err", err)
+					}
+					return errVideoReconfigure
+				}
+				if hasAltEncoder {
+					s.disableVideoEncoder(encoder)
+					if logger := s.agent.loggerOrNil(); logger != nil {
+						logger.Warn("encoder failed before first frame; trying alternate encoder", "codec", codec, "encoder", encoder, "err", err)
+					}
+					return errVideoReconfigure
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("%s encoder stopped: %w; %s", codec, err, stderrText)
 			}
-			return fmt.Errorf("%s encoder exited without an error", codec)
+			return fmt.Errorf("%s encoder exited without an error; %s", codec, stderrText)
 		}
 	}
 }
