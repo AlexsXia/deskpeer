@@ -203,6 +203,30 @@ func configureUDPConnBuffers(c transport.UDPConn) {
 	}
 }
 
+func isMulticastOrBroadcastUDPAddr(addr *net.UDPAddr) bool {
+	if addr == nil || addr.IP == nil {
+		return false
+	}
+	if addr.IP.IsMulticast() {
+		return true
+	}
+	if ip4 := addr.IP.To4(); ip4 != nil && ip4.Equal(net.IPv4bcast) {
+		return true
+	}
+	return false
+}
+
+func isMulticastOrBroadcastUDPConn(locAddr *net.UDPAddr, c transport.UDPConn) bool {
+	if isMulticastOrBroadcastUDPAddr(locAddr) {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	ua, ok := c.LocalAddr().(*net.UDPAddr)
+	return ok && isMulticastOrBroadcastUDPAddr(ua)
+}
+
 type bufferedUDPNet struct {
 	transport.Net
 }
@@ -212,7 +236,9 @@ func (n *bufferedUDPNet) ListenUDP(network string, locAddr *net.UDPAddr) (transp
 	if err != nil {
 		return nil, err
 	}
-	configureUDPConnBuffers(c)
+	if !isMulticastOrBroadcastUDPConn(locAddr, c) {
+		configureUDPConnBuffers(c)
+	}
 	return c, nil
 }
 
@@ -221,13 +247,21 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	if err != nil {
 		return nil, err
 	}
+	// Never wrap multicast or broadcast sockets (such as Pion ICE's mDNS 224.0.0.251:5353 / [ff02::fb]:5353).
+	// Callers like x/net/ipv4.NewPacketConn / ipv6.NewPacketConn require the underlying
+	// *net.UDPConn (SyscallConn + ReadMsgUDP); wrapping in trackedUDPConn causes
+	// ipv4.PacketConn.ReadFrom and Close to return errInvalidConn, leaking a 100%-CPU
+	// spinning mdns.(*Conn).readLoop goroutine for every P2P session.
+	if isMulticastOrBroadcastUDPConn(locAddr, c) {
+		return c, nil
+	}
 	configureUDPConnBuffers(c)
 	ua, ok := c.LocalAddr().(*net.UDPAddr)
 	if !ok || ua.Port <= 0 || ua.IP.To4() == nil {
 		return c, nil
 	}
 	ip4 := ua.IP.To4()
-	if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || isFakeIPv4(ip4) {
+	if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() || ip4.Equal(net.IPv4bcast) || isFakeIPv4(ip4) {
 		return c, nil
 	}
 
