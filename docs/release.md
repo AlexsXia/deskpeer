@@ -14,15 +14,15 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 | `deskpeer-setup-<version>-arm64.exe` | Windows ARM64 安装器，原生 ARM64 主程序与 Agent |
 | `deskpeer-<version>-macos-arm64.dmg` | macOS 13+ Apple silicon 安装镜像（打开后将 `DeskPeer.app` 拖入 `Applications`） |
 | `deskpeer-<version>-macos-amd64.dmg` | macOS 13+ Intel 安装镜像（打开后将 `DeskPeer.app` 拖入 `Applications`） |
-| `install.ps1` | Windows 脚本安装备用入口 |
-| `install.sh` | macOS 更新脚本 |
+| `deskpeer_<version>_amd64.deb` | Debian / Ubuntu Linux x64 安装包 |
+| `deskpeer-<version>-1.x86_64.rpm` | Fedora / RHEL / openSUSE Linux x64 安装包 |
 | `deskpeer-android-<version>-arm64-v8a.apk` | 64 位 ARM Android 推荐包，实体手机优先使用 |
 | `deskpeer-android-<version>-universal.apk` | Android 通用兼容包，供模拟器、32 位 ARM 和旧设备使用 |
+| `deskpeer-ios-<version>-unsigned.ipa` | iOS 未签名安装包（供 AltStore / SideStore / TrollStore 自签安装） |
 | `deskpeer-server-<version>-linux-amd64.zip` | 可选的自托管控制面包，普通客户端用户不需要下载 |
-| `update-*.json` | 只用于旧客户端迁移到独立更新仓库的兼容清单 |
 | `SHA256SUMS` | 同一个 Release 内所有上传资产的统一 SHA-256 清单 |
 
-`Syngnat/deskpeer-updates` 的 `v<version>` 保存应用内更新文件：
+`Syngnat/deskpeer-updates` 的 `v<version>` 保存应用内更新与脚本安装文件：
 
 | 资产 | 用途 |
 | --- | --- |
@@ -30,14 +30,18 @@ DeskPeer 的 Windows 客户端、macOS 客户端、Android 控制端和可选的
 | `deskpeer-<version>-windows-arm64.tar.gz` | Windows ARM64 完整签名更新归档 |
 | `deskpeer-<version>-darwin-arm64.tar.gz` | macOS arm64 完整签名更新归档 |
 | `deskpeer-<version>-darwin-amd64.tar.gz` | macOS amd64 完整签名更新归档 |
+| `deskpeer-<version>-linux-amd64.tar.gz` | Linux x64 完整签名更新归档 |
+| `deskpeer_<version>_amd64.deb` | Linux x64 更新包 |
+| `deskpeer-<version>-1.x86_64.rpm` | Linux x64 更新包 |
 | `update-windows-amd64.json` | Windows x64 更新清单 |
 | `update-windows-arm64.json` | Windows ARM64 更新清单 |
 | `update-darwin-arm64.json` | macOS arm64 更新清单 |
 | `update-darwin-amd64.json` | macOS amd64 更新清单 |
+| `update-linux-amd64.json` | Linux x64 更新清单 |
 | `install.ps1`、`install.sh` | 更新仓库对应的一键安装/更新脚本 |
 | `SHA256SUMS` | 更新 feed 的校验清单 |
 
-主 Release 的 4 个 `update-*.json` 是迁移兼容层：`0.0.16` 及更早客户端仍从 `Syngnat/deskpeer` 读取清单，但这些清单中的归档地址已经指向 `Syngnat/deskpeer-updates`。安装包含新更新配置的版本后，客户端直接读取更新仓库，主 Release 不再需要大体积更新包。
+早期版本从主 Release 迁往独立更新仓库 `Syngnat/deskpeer-updates` 的过渡期已经结束；自迁移完成并清理后，`update-*.json`、`install.ps1`、`install.sh` 与各平台 `.tar.gz` 更新归档仅发布在 `Syngnat/deskpeer-updates`，主 Release 不再上传这些更新文件。
 
 macOS 包使用 GitHub Secret 中的固定自签名证书，不使用 Apple Developer 认证，也暂未 notarize。下载后首次启动可能需要到“系统设置 → 隐私与安全性”选择“仍要打开”。macOS 对未受 Apple 信任的自签名代码可能把 TCC 权限绑定到 CDHash；升级后若权限仍显示已开启但无法采集，在本机权限卡点击一次“请求授权”即可清理旧记录并重新授权。
 
@@ -75,11 +79,11 @@ GitHub 自动附加的 Source code 压缩包无法关闭；它们不是平台安
 流水线按顺序完成：
 
 1. 校验 `mygo.json`、Android、Server、`CHANGELOG.md` 的版本完全一致，确认目标 Release 尚不存在或仍是 draft，并把 `v<version>` 标签固定到本次构建 SHA，避免并发提交导致源码与资产不一致。
-2. 在 `windows-latest` 上运行测试，准备 Windows amd64/arm64 Agent 资源；用更新仓库 Token 执行 `mygo build -upload`，把 Windows 更新归档、清单和脚本写入 `Syngnat/deskpeer-updates`，再把安装器和迁移清单上传到主 Release。
-3. 在 Ubuntu runner 上生成 Linux amd64 Server ZIP。
-4. 独立 `macos-media` matrix 在 arm64/Intel runner 上分别构建静态 minimal FFmpeg（libvpx、AVFoundation、IVF/Y4M），上传为 workflow artifact；`macos` 作业下载两份运行时、嵌入各自 `DeskPeerAgent.app`、签名，再导入固定自签名证书构建并签名 macOS arm64/amd64 `.app`。校验程序与 FFmpeg 架构、macOS 13 最低版本和 designated requirement；更新归档与清单上传到更新仓库，zip 和迁移清单上传到主 Release。
+2. 在 `windows-latest` 上运行测试，准备 Windows amd64/arm64 Agent 资源；构建签名资产后，把更新归档、清单和 `install.ps1` 上传到 `Syngnat/deskpeer-updates`，再把用户安装器上传到主 Release。
+3. 在 Ubuntu runner 上生成全平台 Server ZIP。
+4. 独立 `macos-media` matrix 在 arm64/Intel runner 上分别构建静态 minimal FFmpeg，上传为 workflow artifact；`macos` 作业嵌入并签名 FFmpeg 与 macOS arm64/amd64 `.app`/`.dmg`，把更新归档、清单和 `install.sh` 上传到更新仓库，仅把 `.dmg` 安装镜像上传到主 Release。
 5. 在 Ubuntu runner 上解码 GitHub Secret 中的 Android keystore，运行单元测试和 lint，同时构建 `arm64-v8a` 与 universal 两个签名 APK，并用 `apksigner`、`aapt2` 校验 ABI 和版本。
-6. 主 Release 只验证用户安装资产和迁移清单，重新生成主 Release 的 `SHA256SUMS`；更新仓库单独校验 4 个归档、4 个清单、脚本和 `SHA256SUMS`，确认清单 URL 指向更新仓库后再发布 latest。
+6. 主 Release 仅校验用户安装资产并拦截 `*.tar.gz` / `update-*.json` / `install.ps1` / `install.sh` 泄露，重新生成主 Release 的 `SHA256SUMS`；更新仓库单独校验全量更新归档、清单、安装脚本和 `SHA256SUMS`，确认清单 URL 指向更新仓库后再发布 latest。
 
 ### GitHub Actions Secrets
 
@@ -133,9 +137,8 @@ Android 不允许普通应用静默覆盖自身。首次安装更新时需要在
 - 已发布最新版时显示 up to date。
 - 发布一个补丁版本后，旧版能显示 release notes、下载并安装。
 - 签名错误或文件被篡改时必须拒绝安装。
-- 主 Release 中，Windows amd64/ARM64、macOS arm64/amd64、Android APK、Server ZIP、安装脚本和迁移清单位于同一个 Release；不再出现 `android-v*` 或 `server-v*` Release。
-- 主 Release 不包含任何 `.tar.gz`；更新归档和 4 个更新清单全部位于 `Syngnat/deskpeer-updates`。
-- 主 Release 的 4 个迁移 `update-*.json` 中，归档 URL 指向 `Syngnat/deskpeer-updates`。
+- 主 Release 中，Windows amd64/ARM64、macOS arm64/amd64、Linux `.deb`/`.rpm`、Android APK、iOS unsigned IPA、Server ZIP 位于同一个 Release；不再出现 `android-v*` 或 `server-v*` Release。
+- 主 Release 不包含任何 `.tar.gz`、`update-*.json`、`install.ps1` 或 `install.sh`；更新归档、更新清单和安装脚本全部位于 `Syngnat/deskpeer-updates`。
 - 主 Release 与更新仓库各自的 `SHA256SUMS` 都能与双方远端文件摘要一致。
 - 新构建的 Windows 安装器应保持体积可控；确认 `resources/windows-amd64/ffmpeg` 来自仓库内的 libvpx 运行时，并确认 `ffmpeg -encoders` 包含 `libvpx-vp9`、`libvpx` 和 `wrapped_avframe`，`ffmpeg -muxers` 包含 `ivf`。不要再把完整 FFmpeg 运行时塞进安装包。
 - 新构建的 macOS App 必须在 `DeskPeerAgent.app/Contents/Resources/ffmpeg/ffmpeg` 内含对应架构的已签名 FFmpeg，`lipo -archs` 与 App 一致，并能列出 `libvpx-vp9`、`libvpx VP8`、AVFoundation、IVF 和 `yuv4mpegpipe`。用户机器上不需要安装 Homebrew FFmpeg。

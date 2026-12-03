@@ -346,7 +346,7 @@ jobs:
           gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
             "build/windows-amd64/update-windows-amd64.json" \
             "build/windows-arm64/update-windows-arm64.json"
-      - name: Upload Windows installers and migration manifests to the main release
+      - name: Upload Windows installers to the main release
         shell: bash
         env:
           VERSION: ${{ needs.verify.outputs.version }}
@@ -355,15 +355,10 @@ jobs:
           tag="v$VERSION"
           for arch in amd64 arm64; do
             test -f "build/windows-$arch/deskpeer-setup-${VERSION}-${arch}.exe"
-            test -f "build/windows-$arch/update-windows-${arch}.json"
           done
-          test -f "build/windows-amd64/install.ps1"
           gh release upload "$tag" \
             "build/windows-amd64/deskpeer-setup-${VERSION}-amd64.exe" \
             "build/windows-arm64/deskpeer-setup-${VERSION}-arm64.exe" \
-            "build/windows-amd64/update-windows-amd64.json" \
-            "build/windows-arm64/update-windows-arm64.json" \
-            "build/windows-amd64/install.ps1" \
             --clobber
 
   server:
@@ -597,7 +592,7 @@ jobs:
           gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
             "build/darwin-arm64/update-darwin-arm64.json" \
             "build/darwin-amd64/update-darwin-amd64.json"
-      - name: Upload macOS installers and migration manifests to the main release
+      - name: Upload macOS installers to the main release
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
@@ -605,15 +600,10 @@ jobs:
           tag="v$VERSION"
           for arch in arm64 amd64; do
             test -f "build/deskpeer-${VERSION}-macos-${arch}.dmg"
-            test -f "build/darwin-${arch}/update-darwin-${arch}.json"
           done
-          test -f "build/darwin-arm64/install.sh"
           gh release upload "$tag" \
             "build/deskpeer-${VERSION}-macos-arm64.dmg" \
             "build/deskpeer-${VERSION}-macos-amd64.dmg" \
-            "build/darwin-arm64/update-darwin-arm64.json" \
-            "build/darwin-amd64/update-darwin-amd64.json" \
-            "build/darwin-arm64/install.sh" \
             --clobber
       - name: Delete temporary signing keychain
         if: always()
@@ -735,7 +725,7 @@ jobs:
             "build/linux-amd64/deskpeer-${VERSION}-linux-amd64.tar.gz"
           gh release upload "$tag" --repo "$UPDATES_REPO" --clobber \
             "build/linux-amd64/update-linux-amd64.json"
-      - name: Upload Linux installers and migration manifest to the main release
+      - name: Upload Linux installers to the main release
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
@@ -744,7 +734,6 @@ jobs:
           gh release upload "$tag" \
             "build/linux-amd64/deskpeer_${VERSION}_amd64.deb" \
             "build/linux-amd64/deskpeer-${VERSION}-1.x86_64.rpm" \
-            "build/linux-amd64/update-linux-amd64.json" \
             --clobber
 
   android:
@@ -861,17 +850,10 @@ jobs:
           expected=(
             "deskpeer-setup-${VERSION}-amd64.exe"
             "deskpeer-setup-${VERSION}-arm64.exe"
-            "update-windows-amd64.json"
-            "update-windows-arm64.json"
             "deskpeer-${VERSION}-macos-arm64.dmg"
             "deskpeer-${VERSION}-macos-amd64.dmg"
-            "update-darwin-arm64.json"
-            "update-darwin-amd64.json"
             "deskpeer_${VERSION}_amd64.deb"
             "deskpeer-${VERSION}-1.x86_64.rpm"
-            "update-linux-amd64.json"
-            "install.ps1"
-            "install.sh"
             "deskpeer-android-${VERSION}-arm64-v8a.apk"
             "deskpeer-android-${VERSION}-universal.apk"
             "deskpeer-ios-${VERSION}-unsigned.ipa"
@@ -891,7 +873,7 @@ jobs:
           done
           for asset in "${uploaded[@]}"; do
             case "$asset" in
-              *.tar.gz)
+              *.tar.gz|update-*.json|install.ps1|install.sh)
                 echo "::error::Update-only asset $asset must stay in $UPDATES_REPO."
                 exit 1
                 ;;
@@ -1001,3 +983,64 @@ jobs:
 
           GH_TOKEN="$UPDATES_REPO_TOKEN" gh release edit "$tag" --repo "$UPDATES_REPO" --draft=false --latest
           gh release edit "$tag" --draft=false --latest
+
+  deploy-server:
+    name: Deploy signaling server
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      SIGNAL_SERVER_SSH_HOST: ${{ secrets.SIGNAL_SERVER_SSH_HOST }}
+      SIGNAL_SERVER_SSH_PORT: ${{ secrets.SIGNAL_SERVER_SSH_PORT }}
+      SIGNAL_SERVER_SSH_USER: ${{ secrets.SIGNAL_SERVER_SSH_USER }}
+      SIGNAL_SERVER_SSH_KEY: ${{ secrets.SIGNAL_SERVER_SSH_KEY }}
+      SIGNAL_SERVER_SSH_KNOWN_HOSTS: ${{ secrets.SIGNAL_SERVER_SSH_KNOWN_HOSTS }}
+      SIGNAL_SERVER_HEALTH_URL: ${{ secrets.SIGNAL_SERVER_HEALTH_URL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - name: Deploy deskpeer-server to signaling host
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNAL_SERVER_SSH_HOST:-}" ] || [ -z "${SIGNAL_SERVER_SSH_KEY:-}" ]; then
+            echo "::warning::SIGNAL_SERVER_SSH_HOST or SIGNAL_SERVER_SSH_KEY is not configured; skipping automatic signaling server deployment."
+            exit 0
+          fi
+          if [ -z "${SIGNAL_SERVER_SSH_KNOWN_HOSTS:-}" ]; then
+            echo "::error::SIGNAL_SERVER_SSH_KNOWN_HOSTS is required when SSH deploy secrets are configured."
+            exit 1
+          fi
+
+          ssh_dir="$RUNNER_TEMP/signal-deploy-ssh"
+          mkdir -p "$ssh_dir"
+          chmod 700 "$ssh_dir"
+          cleanup() {
+            rm -rf "$ssh_dir"
+          }
+          trap cleanup EXIT
+
+          key_file="$ssh_dir/id_deploy"
+          known_hosts="$ssh_dir/known_hosts"
+          printf '%s\n' "$SIGNAL_SERVER_SSH_KEY" > "$key_file"
+          printf '%s\n' "$SIGNAL_SERVER_SSH_KNOWN_HOSTS" > "$known_hosts"
+          chmod 600 "$key_file" "$known_hosts"
+
+          port="${SIGNAL_SERVER_SSH_PORT:-22}"
+          user="${SIGNAL_SERVER_SSH_USER:-ubuntu}"
+          health_url="${SIGNAL_SERVER_HEALTH_URL:-https://signal.syngnat.top:8443/healthz}"
+
+          ssh -i "$key_file" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o UserKnownHostsFile="$known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            -p "$port" \
+            "${user}@${SIGNAL_SERVER_SSH_HOST}" \
+            "sudo DESKPEER_HEALTH_URL='${health_url}' bash -s -- '${VERSION}'" \
+            < deploy/onie/upgrade-server.sh
+
+          curl -fsS "$health_url" | grep -Fq "\"version\":\"${VERSION}\""
+          echo "Verified remote signaling server v${VERSION} at ${health_url}."
