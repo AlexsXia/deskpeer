@@ -220,20 +220,23 @@ func TestHardNATPunchConnectsSymmetricRandomControllerToConeAgent(t *testing.T) 
 	t.Run("without_birthday_fails", func(t *testing.T) {
 		var randMu sync.Mutex
 		rng := rand.New(rand.NewPCG(1, 2))
-
-		noBD := fastSymCfg
-		noBD.BirthdaySockets = -1
-		noBD.RandIntN = func(n int) int {
+		detRand := func(n int) int {
 			randMu.Lock()
 			defer randMu.Unlock()
 			return rng.IntN(n)
 		}
+
+		noBD := fastSymCfg
+		noBD.BirthdaySockets = -1
+		noBD.RandIntN = detRand
+		coneNoBD := fastConeCfg
+		coneNoBD.RandIntN = detRand
 		ok, _, _, _ := runSymmetricRandomVsConePair(t, true, Options{
 			PunchConfig:  &noBD,
 			LocalNATType: protocol.NATTypeSymmetricRandom,
 			PeerNATType:  protocol.NATTypeCone,
 		}, Options{
-			PunchConfig:  &fastConeCfg,
+			PunchConfig:  &coneNoBD,
 			LocalNATType: protocol.NATTypeCone,
 			PeerNATType:  protocol.NATTypeSymmetricRandom,
 		}, 1500*time.Millisecond)
