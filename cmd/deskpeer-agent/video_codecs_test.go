@@ -169,9 +169,21 @@ func TestVideoCodecSupportSkipsRetryOnDeadlineExceededAndUsesNegativeTTL(t *test
 	}
 }
 
-func TestParseVideoEncoderSupportPrefersHardwareAV1OverLibaom(t *testing.T) {
-	parsed := parseVideoEncoderSupport(" V..... libaom-av1 AOMedia AV1\n V..... av1_nvenc NVIDIA NVENC AV1\n V..... libvpx-vp9 VP9\n")
+func TestParseVideoEncoderSupportPrefersHardwareAV1OverSoftware(t *testing.T) {
+	parsed := parseVideoEncoderSupport(" V..... libaom-av1 AOMedia AV1\n V..... libsvtav1 SVT-AV1\n V..... av1_nvenc NVIDIA NVENC AV1\n V..... libvpx-vp9 VP9\n")
 	if got := parsed.encoders[protocol.VideoCodecAV1]; got != "av1_nvenc" {
 		t.Fatalf("AV1 encoder = %q, want av1_nvenc", got)
+	}
+	parsedQSV := parseVideoEncoderSupport(" V..... libsvtav1 SVT-AV1\n V..... av1_qsv Intel QSV AV1\n")
+	if got := parsedQSV.encoders[protocol.VideoCodecAV1]; got != "av1_qsv" {
+		t.Fatalf("AV1 encoder = %q, want av1_qsv", got)
+	}
+	parsedMF := parseVideoEncoderSupport(" V..... libsvtav1 SVT-AV1\n V..... av1_mf MediaFoundation AV1\n")
+	if got := parsedMF.encoders[protocol.VideoCodecAV1]; got != "av1_mf" {
+		t.Fatalf("AV1 encoder = %q, want av1_mf", got)
+	}
+	parsedSW := parseVideoEncoderSupport(" V..... libaom-av1 AOMedia AV1\n V..... libsvtav1 SVT-AV1\n")
+	if got := parsedSW.encoders[protocol.VideoCodecAV1]; got != "libsvtav1" {
+		t.Fatalf("software AV1 encoder = %q, want libsvtav1", got)
 	}
 }

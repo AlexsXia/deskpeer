@@ -52,14 +52,36 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 	vp8Args := strings.Join(videoCaptureArgs(protocol.VideoCodecVP8, "libvpx", monitor, 1280, 720, 30, true, false, 100), " ")
 	for _, want := range []string{
 		"-f x11grab",
+		"-draw_mouse 1",
 		"-video_size 1920x1080",
 		"-i :0.0+100,200",
 		"-c:v libvpx",
+		"-cpu-used 10",
+		"-slices 4",
 		"-fps_mode vfr",
 		"-f ivf",
 	} {
 		if !strings.Contains(vp8Args, want) {
 			t.Errorf("Linux VP8 args missing %q: %s", want, vp8Args)
 		}
+	}
+
+	hiddenCursorArgs := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, true), " ")
+	if !strings.Contains(hiddenCursorArgs, "-draw_mouse 0") {
+		t.Fatalf("hideCursor=true args missing -draw_mouse 0: %s", hiddenCursorArgs)
+	}
+
+	t.Setenv("XDG_SESSION_TYPE", "wayland")
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
+	if !shouldUseWaylandPipeWire() {
+		t.Fatal("expected Wayland PipeWire capture enabled under XDG_SESSION_TYPE=wayland")
+	}
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "x11grab")
+	if shouldUseWaylandPipeWire() {
+		t.Fatal("expected DESKPEER_CAPTURE_BACKEND=x11grab to force x11grab")
+	}
+	gst := strings.Join(waylandGstLaunchArgs(42, 1921, 1081, 60), " ")
+	if !strings.Contains(gst, "pipewiresrc fd=3 path=42") || !strings.Contains(gst, "width=1920,height=1080,framerate=60/1") {
+		t.Fatalf("waylandGstLaunchArgs = %s", gst)
 	}
 }

@@ -83,23 +83,64 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 
 func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	vp9 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 60), " ")
-	if !strings.Contains(vp9, "-f ivf") || !strings.Contains(vp9, "libvpx-vp9") || !strings.Contains(vp9, "-cpu-used 7") || !strings.Contains(vp9, "-tile-columns 2") || !strings.Contains(vp9, "-aq-mode 3") || !strings.Contains(vp9, "-threads ") || strings.Contains(vp9, "-max-intra-rate 200") || !strings.Contains(vp9, "-g 30") || !strings.Contains(vp9, "-bufsize 16000000") || strings.Contains(vp9, "h264") {
-		t.Fatalf("VP9 encoder args = %s", vp9)
+	for _, want := range []string{
+		"-f ivf",
+		"libvpx-vp9",
+		"-cpu-used 8",
+		"-qmin 4",
+		"-qmax 52",
+		"-tile-columns 2",
+		"-threads ",
+		"-b:v 16000000",
+		"-minrate 16000000",
+		"-maxrate 16000000",
+		"-bufsize 16000000",
+		"-g 120",
+	} {
+		if !strings.Contains(vp9, want) {
+			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
+		}
 	}
+	for _, unwanted := range []string{"-aq-mode 3", "-max-intra-rate 200", "h264"} {
+		if strings.Contains(vp9, unwanted) {
+			t.Fatalf("VP9 encoder args should not contain %q: %s", unwanted, vp9)
+		}
+	}
+
 	vp8 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 12_000_000, 60), " ")
-	if !strings.Contains(vp8, "-cpu-used 8") || !strings.Contains(vp8, "-screen-content-mode 1") || !strings.Contains(vp8, "-auto-alt-ref 0") || !strings.Contains(vp8, "-threads ") || !strings.Contains(vp8, "-static-thresh 0") || strings.Contains(vp8, "-max-intra-rate 200") || !strings.Contains(vp8, "-g 30") || !strings.Contains(vp8, "-bufsize 12000000") {
+	for _, want := range []string{
+		"-cpu-used 10",
+		"-slices 4",
+		"-qmin 4",
+		"-qmax 52",
+		"-screen-content-mode 1",
+		"-auto-alt-ref 0",
+		"-threads ",
+		"-static-thresh 0",
+		"-b:v 12000000",
+		"-minrate 12000000",
+		"-maxrate 12000000",
+		"-bufsize 12000000",
+		"-g 120",
+	} {
+		if !strings.Contains(vp8, want) {
+			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
+		}
+	}
+	if strings.Contains(vp8, "-max-intra-rate 200") {
 		t.Fatalf("VP8 encoder args = %s", vp8)
 	}
+
 	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")
-	if !strings.Contains(vp8At30, "-g 15") {
+	if !strings.Contains(vp8At30, "-g 60") {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0") || strings.Contains(av1, "-maxrate") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
 	}
 	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
-	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") {
+	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") || !strings.Contains(nvenc, "-maxrate 24000000") {
 		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
 	}
 }
@@ -141,7 +182,7 @@ func TestVideoCaptureFPSArgsUseCFRForSVTAV1Only(t *testing.T) {
 }
 
 func TestRTPPacingPlanBoundsWindowsSleeps(t *testing.T) {
-	if chunk, maxPacing := rtpPacingPlan(24, 60); chunk != 0 || maxPacing != 0 {
+	if chunk, maxPacing := rtpPacingPlan(16, 60); chunk != 0 || maxPacing != 0 {
 		t.Fatalf("small frame plan = (%d, %s), want (0, 0)", chunk, maxPacing)
 	}
 	for _, tc := range []struct {
@@ -153,14 +194,14 @@ func TestRTPPacingPlanBoundsWindowsSleeps(t *testing.T) {
 		{packets: 240, fps: 30},
 	} {
 		chunk, maxPacing := rtpPacingPlan(tc.packets, tc.fps)
-		if chunk < 24 {
-			t.Fatalf("chunk(%d, %d) = %d, want >= 24", tc.packets, tc.fps, chunk)
+		if chunk < 12 {
+			t.Fatalf("chunk(%d, %d) = %d, want >= 12", tc.packets, tc.fps, chunk)
 		}
-		if chunks := (tc.packets + chunk - 1) / chunk; chunks > 4 {
-			t.Fatalf("chunks(%d, %d) = %d, want <= 4", tc.packets, tc.fps, chunks)
+		if chunks := (tc.packets + chunk - 1) / chunk; chunks > 8 {
+			t.Fatalf("chunks(%d, %d) = %d, want <= 8", tc.packets, tc.fps, chunks)
 		}
-		if maxPacing <= 0 || maxPacing > 4*time.Millisecond {
-			t.Fatalf("maxPacing(%d, %d) = %s, want (0, 4ms]", tc.packets, tc.fps, maxPacing)
+		if maxPacing <= 0 || maxPacing > 10*time.Millisecond {
+			t.Fatalf("maxPacing(%d, %d) = %s, want (0, 10ms]", tc.packets, tc.fps, maxPacing)
 		}
 	}
 }

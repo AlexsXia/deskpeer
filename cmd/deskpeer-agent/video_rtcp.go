@@ -154,17 +154,61 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	}
 }
 
+const (
+	rtcpPLIStormWindow          = 6 * time.Second
+	rtcpPLIStormThreshold       = 3
+	rtcpPLIStormRecoveryBackoff = 15 * time.Second
+)
+
 func (s *liveSession) requestKeyframe() {
-	now := time.Now().UnixNano()
+	nowTime := time.Now()
+	now := nowTime.UnixNano()
 	last := s.lastKeyframeRequest.Load()
 	if now-last < int64(time.Second) || !s.lastKeyframeRequest.CompareAndSwap(last, now) {
 		return
 	}
+	if !s.videoFrameSent.Load() {
+		if s.agent != nil {
+			s.agent.log.Debug(
+				"remote requested video keyframe before first frame",
+				"codec", s.currentVideoCodec(),
+			)
+		}
+		return
+	}
+	s.pliMu.Lock()
+	if s.pliWindowStart.IsZero() || nowTime.Sub(s.pliWindowStart) > rtcpPLIStormWindow {
+		s.pliWindowStart = nowTime
+		s.pliBurstCount = 1
+	} else {
+		s.pliBurstCount++
+	}
+	burstCount := s.pliBurstCount
+	shouldRecover := burstCount >= rtcpPLIStormThreshold &&
+		(s.lastPLIRecovery.IsZero() || nowTime.Sub(s.lastPLIRecovery) >= rtcpPLIStormRecoveryBackoff)
+	if shouldRecover {
+		s.pliBurstCount = 0
+		s.pliWindowStart = time.Time{}
+		s.lastPLIRecovery = nowTime
+	}
+	s.pliMu.Unlock()
+
+	if shouldRecover {
+		if s.agent != nil {
+			s.agent.log.Warn(
+				"sustained PLI storm received; restarting video encoder for immediate keyframe",
+				"codec", s.currentVideoCodec(),
+				"burst_count", burstCount,
+			)
+		}
+		s.requestVideoReconfigure()
+		return
+	}
 	if s.agent != nil {
 		s.agent.log.Debug(
-			"remote requested video keyframe; waiting for the 1-second keyframe interval",
+			"remote requested video keyframe",
 			"codec", s.currentVideoCodec(),
-			"first_frame_sent", s.videoFrameSent.Load(),
+			"burst_count", burstCount,
 		)
 	}
 }

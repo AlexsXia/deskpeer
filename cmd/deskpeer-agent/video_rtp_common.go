@@ -77,10 +77,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		s.sendVideoPolicy()
 
 		hideCursor := s.effectiveHideRemoteCursor(settings)
-		args := videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
-		proc, err := startCaptureProcess(procCtx, s.ffmpegPath, args, stderr)
+		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor, stderr)
 		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
@@ -90,7 +89,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if hideCursor {
 			go s.runCursorShapeSync(procCtx)
 		}
-		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "desktop", proc.Desktop())
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool
@@ -125,18 +124,25 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 				}
 				packets := packetizer.PacketizeAt(frame, time.Now())
 				chunkSize, maxPacing := rtpPacingPlan(len(packets), fps)
+				chunkSleep := time.Duration(0)
+				if chunkSize > 0 {
+					chunkCount := (len(packets) + chunkSize - 1) / chunkSize
+					if chunkCount > 1 {
+						chunkSleep = max(500*time.Microsecond, min(2*time.Millisecond, maxPacing/time.Duration(chunkCount-1)))
+					}
+				}
 				frameStart := time.Now()
 				for index, packet := range packets {
 					if err := track.WriteRTP(packet); err != nil {
 						done <- err
 						return
 					}
-					if chunkSize > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
+					if chunkSize > 0 && chunkSleep > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
 						if ctx.Err() != nil {
 							done <- ctx.Err()
 							return
 						}
-						time.Sleep(time.Millisecond)
+						time.Sleep(chunkSleep)
 					}
 				}
 				if s.videoFrameAt.Load() == 0 {

@@ -135,6 +135,41 @@ func TestKeyframeRequestDoesNotRestartEncoderBeforeFirstFrame(t *testing.T) {
 	}
 }
 
+func TestSustainedPLIStormTriggersEncoderRecovery(t *testing.T) {
+	session := &liveSession{videoChanged: make(chan struct{}, 1)}
+	session.videoFrameSent.Store(true)
+
+	// Space requests >1s apart via lastKeyframeRequest override so we don't sleep 3 seconds.
+	for i := 0; i < rtcpPLIStormThreshold-1; i++ {
+		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		session.requestKeyframe()
+		select {
+		case <-session.videoChanged:
+			t.Fatalf("PLI burst #%d triggered recovery early", i+1)
+		default:
+		}
+	}
+
+	session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	session.requestKeyframe()
+	select {
+	case <-session.videoChanged:
+	case <-time.After(50 * time.Millisecond):
+		t.Fatal("sustained PLI storm did not trigger encoder recovery")
+	}
+
+	// Second storm immediately after recovery must respect backoff.
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		session.requestKeyframe()
+	}
+	select {
+	case <-session.videoChanged:
+		t.Fatal("PLI recovery bypassed backoff window")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
 func TestReceiverReportFractionLostFiltersByActiveSSRC(t *testing.T) {
 	packets := []rtcp.Packet{
 		&rtcp.ReceiverReport{

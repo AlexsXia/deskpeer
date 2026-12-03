@@ -152,6 +152,9 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --disable-shared \
     --pkg-config-flags=--static \
     --enable-libxcb \
+    --enable-libxcb-shm \
+    --enable-libxcb-xfixes \
+    --enable-libxcb-shape \
     --enable-indev=xcbgrab \
     --enable-libvpx \
     --enable-libsvtav1 \
@@ -200,7 +203,7 @@ SVT-AV1 source: https://gitlab.com/AOMediaCodec/SVT-AV1/-/tags/v${svtav1_version
 SVT-AV1 source archive SHA-256: $svtav1_sha256
 dav1d source: https://code.videolan.org/videolan/dav1d/-/tags/${dav1d_version}
 dav1d source archive SHA-256: $dav1d_sha256
-Build: FFmpeg with static libvpx, SVT-AV1, and dav1d; xcbgrab screen capture, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF and Y4M
+Build: FFmpeg with static libvpx, SVT-AV1, and dav1d; xcbgrab (SHM/xfixes/shape) screen capture, libsvtav1 AV1 and libvpx VP8/VP9 encoders, libdav1d & native VP8/VP9/AV1 decoders, IVF and Y4M
 License: FFmpeg LGPL-2.1-or-later; libvpx BSD; SVT-AV1 BSD-3-Clause-Clear/AOM-Patent; dav1d BSD-2-Clause
 EOF
 
@@ -214,9 +217,9 @@ EOF
 smoke_ivf="$(mktemp)"
 smoke_y4m="$(mktemp)"
 trap 'rm -f "$smoke_ivf" "$smoke_y4m"' EXIT
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -f ivf "$smoke_ivf"
+"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx -pix_fmt yuv420p -deadline realtime -cpu-used 10 -slices 4 -b:v 1000000 -minrate 1000000 -maxrate 1000000 -bufsize 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf "$smoke_ivf"
+"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -minrate 1000000 -maxrate 1000000 -bufsize 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode cfr -r 30 -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0 -b:v 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF

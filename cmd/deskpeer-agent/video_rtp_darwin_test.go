@@ -30,19 +30,20 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-i Capture screen 2:none",
 		"libvpx-vp9",
 		"-deadline realtime",
-		"-cpu-used 7",
-		"-qmin 2",
-		"-qmax 36",
+		"-cpu-used 8",
+		"-qmin 4",
+		"-qmax 52",
 		"-undershoot-pct 95",
 		"-tile-columns 2",
-		"-aq-mode 3",
 		"-row-mt 1",
 		"-tune-content screen",
 		"-capture_cursor 1",
 		"-framerate 60",
 		"-b:v 12000000",
+		"-minrate 12000000",
+		"-maxrate 12000000",
 		"-threads",
-		"-g 30",
+		"-g 120",
 		"scale=1920:1080:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
@@ -75,8 +76,35 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 8") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
+	}
+}
+
+func TestDarwinCaptureArgsHonorHideCursor(t *testing.T) {
+	prev := avfoundationScreenIndex
+	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
+	defer func() { avfoundationScreenIndex = prev }()
+
+	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60}
+	shown := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, false), " ")
+	if !strings.Contains(shown, "-capture_cursor 1") {
+		t.Fatalf("hideCursor=false missing -capture_cursor 1: %s", shown)
+	}
+	hidden := strings.Join(videoCaptureArgsWithOptions(protocol.VideoCodecVP9, "libvpx-vp9", monitor, 1920, 1080, 60, false, false, 100, 0, true), " ")
+	if !strings.Contains(hidden, "-capture_cursor 0") {
+		t.Fatalf("hideCursor=true missing -capture_cursor 0: %s", hidden)
+	}
+}
+
+func TestDarwinCaptureBackendEnvOverride(t *testing.T) {
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
+	if !shouldUseScreenCaptureKitStream() {
+		t.Fatal("expected ScreenCaptureKit stream enabled by default")
+	}
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "avfoundation")
+	if shouldUseScreenCaptureKitStream() {
+		t.Fatal("expected DESKPEER_CAPTURE_BACKEND=avfoundation to disable ScreenCaptureKit stream")
 	}
 }
 

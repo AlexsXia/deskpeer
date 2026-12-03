@@ -9,12 +9,12 @@ import (
 )
 
 func rtpPacingPlan(packetCount, fps int) (int, time.Duration) {
-	if packetCount <= 24 {
+	if packetCount <= 16 {
 		return 0, 0
 	}
-	chunkSize := max(24, (packetCount+3)/4)
+	chunkSize := max(12, (packetCount+7)/8)
 	frameInterval := time.Second / time.Duration(max(fps, 1))
-	maxPacing := min(frameInterval/4, 4*time.Millisecond)
+	maxPacing := min(frameInterval/2, 10*time.Millisecond)
 	return chunkSize, maxPacing
 }
 
@@ -94,12 +94,16 @@ func videoBitrate(width, height int, relay, fileActive bool) int {
 }
 
 func encoderThreads() int {
-	threads := runtime.NumCPU() / 2
+	cpus := runtime.NumCPU()
+	threads := cpus - 1
+	if cpus >= 12 {
+		threads = cpus * 3 / 4
+	}
 	if threads < 2 {
 		return 2
 	}
-	if threads > 8 {
-		return 8
+	if threads > 12 {
+		return 12
 	}
 	return threads
 }
@@ -112,22 +116,22 @@ func videoCaptureFPSArgs(encoder string, fps int) []string {
 }
 
 func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
-	maxRate := bitrate * 6 / 5
-	keyframe := min(max(fps/2, 15), 30)
+	keyframe := min(max(fps*2, 30), 120)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
+	vpxCBR := false
 	switch encoder {
 	case "libvpx-vp9":
+		vpxCBR = true
 		args = append(args,
 			"-profile:v", "0",
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "7",
-			"-qmin", "2",
-			"-qmax", "36",
+			"-cpu-used", "8",
+			"-qmin", "4",
+			"-qmax", "52",
 			"-undershoot-pct", "95",
 			"-tile-columns", "2",
-			"-aq-mode", "3",
 			"-threads", threads,
 			"-row-mt", "1",
 			"-lag-in-frames", "0",
@@ -135,12 +139,14 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"-error-resilient", "1",
 		)
 	case "libvpx":
+		vpxCBR = true
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
-			"-cpu-used", "8",
-			"-qmin", "2",
-			"-qmax", "36",
+			"-cpu-used", "10",
+			"-slices", "4",
+			"-qmin", "4",
+			"-qmax", "52",
 			"-undershoot-pct", "95",
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -196,10 +202,23 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 			"pipe:1",
 		)
 	}
+	rateStr := strconv.Itoa(bitrate)
+	if vpxCBR {
+		args = append(args,
+			"-b:v", rateStr,
+			"-minrate", rateStr,
+			"-maxrate", rateStr,
+			"-bufsize", rateStr,
+		)
+	} else {
+		maxRate := bitrate * 6 / 5
+		args = append(args,
+			"-b:v", rateStr,
+			"-maxrate", strconv.Itoa(maxRate),
+			"-bufsize", rateStr,
+		)
+	}
 	args = append(args,
-		"-b:v", strconv.Itoa(bitrate),
-		"-maxrate", strconv.Itoa(maxRate),
-		"-bufsize", strconv.Itoa(bitrate),
 		"-g", strconv.Itoa(keyframe),
 		"-keyint_min", strconv.Itoa(keyframe),
 		"-bf", "0",

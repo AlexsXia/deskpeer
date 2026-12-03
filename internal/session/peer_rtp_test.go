@@ -59,6 +59,9 @@ func TestVP9VideoAnswerNegotiatesSendOnly(t *testing.T) {
 	if !strings.Contains(answer.SDP, "a=sendonly") && !strings.Contains(answer.SDP, "a=sendrecv") {
 		t.Fatalf("answer video is not send-only or send-recv: %s", answer.SDP)
 	}
+	if !strings.Contains(answer.SDP, "transport-cc") {
+		t.Fatalf("answer video missing transport-cc feedback: %s", answer.SDP)
+	}
 }
 
 func TestVP9AndVP8TracksNegotiateOnSeparateLines(t *testing.T) {
