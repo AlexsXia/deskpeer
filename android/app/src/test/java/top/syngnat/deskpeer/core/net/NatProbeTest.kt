@@ -103,6 +103,55 @@ class NatProbeTest {
         }
     }
 
+    @Test fun onNetworkChangedInvalidatesCachedProbeResult() {
+        NatProbe.clearCacheForTest()
+        val hits = AtomicInteger(0)
+        val sock1 = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val sock2 = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val t1 = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!sock1.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { sock1.receive(pkt) }.onFailure { break }
+                val n = hits.incrementAndGet()
+                val txId = pkt.data.copyOfRange(8, 20)
+                val ip = byteArrayOf(198.toByte(), 51, 100, (10 + n).toByte())
+                val resp = buildMockStunResponse(txId, ip, 43000, xor = true)
+                sock1.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        val t2 = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!sock2.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { sock2.receive(pkt) }.onFailure { break }
+                val txId = pkt.data.copyOfRange(8, 20)
+                val ip = byteArrayOf(198.toByte(), 51, 100, (10 + hits.get()).toByte())
+                val resp = buildMockStunResponse(txId, ip, 43000, xor = true)
+                sock2.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        try {
+            val urls = listOf("stun:127.0.0.1:${sock1.localPort}", "stun:127.0.0.1:${sock2.localPort}")
+            val first = NatProbe.probeCached(urls, timeoutMs = 800L)
+            assertEquals("198.51.100.11", first.publicIp)
+
+            val cached = NatProbe.probeCached(urls, timeoutMs = 800L)
+            assertEquals("198.51.100.11", cached.publicIp)
+            assertEquals(1, hits.get())
+
+            NatProbe.onNetworkChanged()
+            val refreshed = NatProbe.probeCached(urls, timeoutMs = 800L)
+            assertEquals("198.51.100.12", refreshed.publicIp)
+            assertEquals(2, hits.get())
+        } finally {
+            sock1.close()
+            sock2.close()
+            t1.join(300)
+            t2.join(300)
+        }
+    }
+
     private fun buildMockStunResponse(txId: ByteArray, ip4: ByteArray, port: Int, xor: Boolean): ByteArray {
         val cookie = 0x2112A442
         return ByteBuffer.allocate(32).order(ByteOrder.BIG_ENDIAN).apply {

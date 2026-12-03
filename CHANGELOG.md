@@ -2,6 +2,17 @@
 
 ## 0.0.43
 
+### 中文
+
+- 修复跨端隐私黑屏在会话断开与并发退出时的恢复问题：确保无活跃会话时 `endSession` / `sessionClosed` 可靠解除黑屏，为 `Enable()` 与卸载竞态加锁保护，允许空会话下发解除黑屏指令，在 macOS/Linux 上跳过保存全零 Gamma LUT（异常时回退到 `CGDisplayRestoreColorSyncSettings` 或线性 XRandR Gamma），并防护 Windows 黑屏遮罩窗口创建（`internal/privacycurtain`、`cmd/deskpeer-agent`、`cmd/deskpeer`）。
+- 新增 Windows 锁屏与 UAC 界面远控以及同账号信任自动解锁：将 `DeskPeerService` 升级为 `LocalSystem` 控制台会话拉起模式（支持 `SoftwareSASGeneration`、配置热重启与 NSIS 打包），在 `internal/input` 支持 `OpenInputDesktop`/`SetThreadDesktop` 与 `SendSAS`，支持跨桌面采集及 300ms 桌面切换视频重配（`winsta0\Winlogon` / `winsta0\Default`），并新增基于本机 DPAPI 加密存储的 Windows 登录密码/PIN 自动解锁与桌面设置开关（`internal/winlock`）。
+- 优化 Mac 控制 Windows 60 FPS 视频流畅度：调优桌面端 RTP 乱序缓冲、IVF 解码投递、跨端编码协商及按编码区分的 RTCP/PLI 与码率自适应（`cmd/deskpeer`、`cmd/deskpeer-agent`）。
+- 提升桌面端、Android 与 iOS 跨端 P2P 建连稳定性：增强 NAT 类型探测与对称型 NAT 预测打洞，细化 ICE 收集与协商超时控制，并在手动 TURN 重试前新增一次无感 P2P 自动重试（`internal/natprobe`、`internal/session`、`cmd/deskpeer`、Android、iOS）。
+- 补齐 `CI Gate` 合并/发版门禁校验与仓库工程防线（`ci.yml`、`release.yml`、`internal/repoguard`、`LESSONS.md`、`docs/code-standards.md`）。
+- 全方位加固 Go、Android 与 iOS 的 P2P 穿透、信令控制与低延迟媒体链路：按本地网络指纹隔离 NAT/网关缓存、串行化被控端 WebSocket 信令控制避免阻塞心跳、修复码率上限语义与 `av1_qsv` 的 `nv12` 像素格式、消除桌面端静音/EOF 冻帧与 AV1 多 OBU 丢帧、完善 Android/iOS PeerConnection 生命周期保护、合并 iOS 并发 Refresh Token 请求、支持 IPv6/NAT64 STUN 探测、管理前后台 Metal 渲染生命周期并降低触控/音频/输入延迟。
+
+### English
+
 - Fix cross-platform privacy blackout curtain restoration on session disconnect and race conditions: ensure `endSession` / `sessionClosed` disables the curtain reliably when no live session remains, guard `Enable()` against concurrent teardown, allow empty-session disable commands, skip saving all-zero Gamma LUTs on macOS/Linux (falling back to `CGDisplayRestoreColorSyncSettings` or linear XRandR gamma), and guard Windows overlay window creation (`internal/privacycurtain`, `cmd/deskpeer-agent`, `cmd/deskpeer`).
 - Add Windows lock screen & UAC remote control plus same-account trusted automatic unlock: upgrade `DeskPeerService` to `LocalSystem` console session launching (`SoftwareSASGeneration`, config hot-restart, NSIS/buildprep packaging), support `OpenInputDesktop`/`SetThreadDesktop` & `SendSAS` in `internal/input`, support cross-desktop capture & 300ms desktop-switch video reconfiguration (`winsta0\Winlogon` / `winsta0\Default`), and add local DPAPI-encrypted Windows sign-in password/PIN storage (`internal/winlock`) with Windows Settings UI toggles.
 - Optimize Mac-to-Windows 60 FPS video streaming: tune desktop RTP reorder buffering, IVF decode delivery, cross-platform codec negotiation, and per-codec RTCP/PLI & bitrate adaptation (`cmd/deskpeer`, `cmd/deskpeer-agent`).
