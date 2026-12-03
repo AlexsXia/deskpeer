@@ -261,7 +261,6 @@ fun KeyboardSheet(
     engine: SessionEngine,
     onDismiss: () -> Unit,
 ) {
-    val p = LocalDeskPeerPalette.current
     var text by remember { mutableStateOf("") }
     var activeModifiers by remember { mutableStateOf(setOf<String>()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -269,11 +268,12 @@ fun KeyboardSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = p.stageSurface,
-        contentColor = p.stageText,
+        containerColor = DeskPeer12TDarkPalette.stageSurface,
+        contentColor = DeskPeer12TDarkPalette.stageText,
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            val p = LocalDeskPeerPalette.current
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -353,16 +353,16 @@ fun MonitorSheet(
     onSelected: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = LocalDeskPeerPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = p.stageSurface,
-        contentColor = p.stageText,
+        containerColor = DeskPeer12TDarkPalette.stageSurface,
+        contentColor = DeskPeer12TDarkPalette.stageText,
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            val p = LocalDeskPeerPalette.current
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -440,13 +440,12 @@ fun QualitySheet(
     onCodec: (VideoCodec) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = LocalDeskPeerPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = p.stageSurface,
-        contentColor = p.stageText,
+        containerColor = DeskPeer12TDarkPalette.stageSurface,
+        contentColor = DeskPeer12TDarkPalette.stageText,
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
@@ -537,13 +536,13 @@ fun QualitySheet(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(p.accentSoft)
-                                .border(1.dp, p.accentBorder, CircleShape)
+                                .background(sp.accentSoft)
+                                .border(1.dp, sp.accentBorder, CircleShape)
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 text = stringResource(R.string.quality_codec_active, activeCodec.hudLabel),
-                                color = p.stageAccent,
+                                color = sp.stageAccent,
                                 style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 softWrap = false,
@@ -577,7 +576,7 @@ fun QualitySheet(
                     ) { onCodec(VideoCodec.VP8) }
                 }
                 Spacer(Modifier.height(18.dp))
-                Text(stringResource(R.string.quality_hint), color = p.stageMuted, style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.quality_hint), color = sp.stageMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(32.dp))
             }
         }
@@ -593,13 +592,12 @@ fun GestureGuideSheet(
     onShowMouseButtonsChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = LocalDeskPeerPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = p.stageSurface,
-        contentColor = p.stageText,
+        containerColor = DeskPeer12TDarkPalette.stageSurface,
+        contentColor = DeskPeer12TDarkPalette.stageText,
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {

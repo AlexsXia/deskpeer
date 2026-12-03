@@ -492,6 +492,65 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(parsedAV1?.configAtomName, "av1C")
         XCTAssertEqual(parsedAV1?.configBox.first, 0x81)
 
+        // Non-zero startIndex Data slices must parse without crashing
+        let prefixedAV1 = Data([0xFF, 0xEE, 0xDD]) + av1Seq
+        let slicedAV1 = prefixedAV1.dropFirst(3)
+        let parsedSlicedAV1 = VideoCodecConfigParser.parseAV1SequenceHeader(slicedAV1)
+        XCTAssertEqual(parsedSlicedAV1, parsedAV1)
+
+        let prefixedVP9 = Data([0xFF, 0xEE, 0xDD]) + vp9Key
+        let parsedSlicedVP9 = VideoCodecConfigParser.parseVP9Keyframe(prefixedVP9.dropFirst(3))
+        XCTAssertEqual(parsedSlicedVP9, parsedVP9)
+
+        // VP9 4K (3840x2160) with colorSpace=1 (BT.601) -> level 51 and CICP (6, 6, 6)
+        let vp9FourK = Data([0x82, 0x49, 0x83, 0x42, 0x20, 0xEF, 0xF0, 0x86, 0xF0, 0x00])
+        let parsedFourK = VideoCodecConfigParser.parseVP9Keyframe(vp9FourK)
+        XCTAssertEqual(parsedFourK?.width, 3840)
+        XCTAssertEqual(parsedFourK?.height, 2160)
+        XCTAssertEqual(parsedFourK?.configBox[5], 51)
+        XCTAssertEqual(parsedFourK?.configBox[7], 6)
+        XCTAssertEqual(parsedFourK?.configBox[8], 6)
+        XCTAssertEqual(parsedFourK?.configBox[9], 6)
+
+        // AV1 Profile 2 10-bit (high_bitdepth=1, twelve_bit=0, seq_profile=2):
+        // subsampling defaults to 4:2:2 (1, 0) without reading extra subsampling bits.
+        var bits = [Int]()
+        func appendBits(_ val: Int, _ count: Int) {
+            for shift in stride(from: count - 1, through: 0, by: -1) {
+                bits.append((val >> shift) & 1)
+            }
+        }
+        appendBits(2, 3)      // seq_profile = 2
+        appendBits(1, 1)      // still_picture = 1
+        appendBits(1, 1)      // reduced_still_picture_header = 1
+        appendBits(0, 5)      // seq_level_idx[0] = 0
+        appendBits(7, 4)      // frame_width_bits_minus_1 = 7 (8 bits)
+        appendBits(7, 4)      // frame_height_bits_minus_1 = 7 (8 bits)
+        appendBits(127, 8)    // width = 128
+        appendBits(127, 8)    // height = 128
+        appendBits(0, 3)      // superblock, filter_intra, intra_edge_filter
+        appendBits(0, 3)      // superres, cdef, restoration
+        appendBits(1, 1)      // high_bitdepth = 1
+        appendBits(0, 1)      // twelve_bit = 0 (10-bit!)
+        appendBits(0, 1)      // mono_chrome = 0
+        appendBits(0, 1)      // color_description_present_flag = 0
+        appendBits(0, 1)      // color_range = 0
+        // Pack bits into bytes (pad trailing zeros to byte boundary + trailing bit style)
+        while bits.count % 8 != 0 { bits.append(0) }
+        var seqPayload = Data()
+        for idx in stride(from: 0, to: bits.count, by: 8) {
+            var b: UInt8 = 0
+            for j in 0..<8 { b = (b << 1) | UInt8(bits[idx + j]) }
+            seqPayload.append(b)
+        }
+        let prof2OBU = Data([0x0A, UInt8(seqPayload.count)]) + seqPayload
+        let parsedProf2 = VideoCodecConfigParser.parseAV1SequenceHeader(prof2OBU)
+        XCTAssertNotNil(parsedProf2)
+        XCTAssertEqual(parsedProf2?.width, 128)
+        XCTAssertEqual(parsedProf2?.height, 128)
+        // byte2 bits: tier=0, high=1, twelve=0, mono=0, subX=1, subY=0, csp=0 -> 0x48
+        XCTAssertEqual(parsedProf2?.configBox[2], 0x48)
+
         // Resolution presets & policy guard
         let p720 = ResolutionPreset.p720.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
         XCTAssertEqual(p720.width, 1280)

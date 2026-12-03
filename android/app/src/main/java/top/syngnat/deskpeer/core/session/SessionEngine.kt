@@ -238,7 +238,7 @@ class SessionEngine(
     private var stickyWarningMessage: String? = null
     @Volatile
     private var latestPeerState: PeerConnection.PeerConnectionState = PeerConnection.PeerConnectionState.NEW
-    private var activeVideoGeneration = 0L
+    private val activeVideoGeneration = AtomicLong(0L)
     private var videoWatchdog: Runnable? = null
     private var videoWatchdogCodec = VideoCodec.AUTO
     private var videoWatchdogGeneration = 0L
@@ -391,7 +391,7 @@ class SessionEngine(
         mainHandler.post {
             if (closed.get()) return@post
             val codec = activeVideoCodec
-            val generation = activeVideoGeneration
+            val generation = activeVideoGeneration.get()
             if (!codec.isRtp) return@post
             Log.i("DeskPeerSession", "renderer swapped first frame for ${codec.wireValue}")
             onVideoFrameSeen(codec, generation)
@@ -1562,6 +1562,8 @@ class SessionEngine(
                 if (closed.get()) break
                 tick++
                 val periodicLog = tick % 10 == 0
+                val statsGen = activeVideoGeneration.get()
+                val currentTrackId = activeVideoTrackId
                 postWebRtc {
                     val connection = peer ?: return@postWebRtc
                     connection.getStats(object : RTCStatsCollectorCallback {
@@ -1574,23 +1576,25 @@ class SessionEngine(
                                     put("id", stats.id)
                                 }
                             }
-                            val currentTrackId = activeVideoTrackId
                             val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
-                            val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
-                            if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
-                                lastLoggedDecoder = decoderLabel
-                                Log.i(
-                                    "DeskPeerSession",
-                                    "video decoder active codec=${activeVideoCodec.wireValue} track=$currentTrackId decoder=$decoderLabel",
-                                )
-                            }
-                            if (!stateFlow.value.videoFrameSeen || periodicLog) {
-                                Log.i(
-                                    "DeskPeerSession",
-                                    "video stats codec=${activeVideoCodec.wireValue} packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
-                                        "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
-                                        "dropped=${parsed.framesDropped} fps=${parsed.fps} res=${parsed.width}x${parsed.height} decoder=$decoderLabel",
-                                )
+                            val videoStatsCurrent = activeVideoGeneration.get() == statsGen
+                            if (videoStatsCurrent) {
+                                val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
+                                if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
+                                    lastLoggedDecoder = decoderLabel
+                                    Log.i(
+                                        "DeskPeerSession",
+                                        "video decoder active codec=${activeVideoCodec.wireValue} track=$currentTrackId decoder=$decoderLabel",
+                                    )
+                                }
+                                if (!stateFlow.value.videoFrameSeen || periodicLog) {
+                                    Log.i(
+                                        "DeskPeerSession",
+                                        "video stats codec=${activeVideoCodec.wireValue} packets=${parsed.packetsReceived} received=${parsed.framesReceived} " +
+                                            "decoded=${parsed.framesDecoded} key=${parsed.keyFramesDecoded} " +
+                                            "dropped=${parsed.framesDropped} fps=${parsed.fps} res=${parsed.width}x${parsed.height} decoder=$decoderLabel",
+                                    )
+                                }
                             }
                             val resolvedPathLabel = if (parsed.selectedCandidatePair == null) {
                                 if (forceTurn) "TURN" else "P2P"
@@ -1598,18 +1602,27 @@ class SessionEngine(
                                 parsed.pathLabel
                             }
                             stateFlow.update {
-                                it.copy(
-                                    fps = parsed.fps ?: it.fps,
-                                    frameWidth = parsed.width?.takeIf { w -> w > 0 } ?: it.frameWidth,
-                                    frameHeight = parsed.height?.takeIf { h -> h > 0 } ?: it.frameHeight,
-                                    packetsReceived = parsed.packetsReceived ?: it.packetsReceived,
-                                    framesReceived = parsed.framesReceived ?: it.framesReceived,
-                                    framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
-                                    framesDropped = parsed.framesDropped ?: it.framesDropped,
-                                    decoderImplementation = decoderLabel ?: it.decoderImplementation,
-                                    rttMs = parsed.rttMs ?: it.rttMs,
-                                    pathLabel = resolvedPathLabel,
-                                )
+                                if (!videoStatsCurrent || activeVideoGeneration.get() != statsGen) {
+                                    it.copy(
+                                        rttMs = parsed.rttMs ?: it.rttMs,
+                                        pathLabel = resolvedPathLabel,
+                                    )
+                                } else {
+                                    val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
+                                    val nextFps = parsed.fps?.takeIf { f -> it.videoFrameSeen || f > 0 } ?: it.fps
+                                    it.copy(
+                                        fps = nextFps,
+                                        frameWidth = parsed.width?.takeIf { w -> w > 0 } ?: it.frameWidth,
+                                        frameHeight = parsed.height?.takeIf { h -> h > 0 } ?: it.frameHeight,
+                                        packetsReceived = parsed.packetsReceived ?: it.packetsReceived,
+                                        framesReceived = parsed.framesReceived ?: it.framesReceived,
+                                        framesDecoded = parsed.framesDecoded ?: it.framesDecoded,
+                                        framesDropped = parsed.framesDropped ?: it.framesDropped,
+                                        decoderImplementation = decoderLabel ?: it.decoderImplementation,
+                                        rttMs = parsed.rttMs ?: it.rttMs,
+                                        pathLabel = resolvedPathLabel,
+                                    )
+                                }
                             }
                         }
                     })
@@ -1807,7 +1820,7 @@ class SessionEngine(
             watchdogRetryCount = 0
         }
         activeVideoCodec = codec
-        activeVideoGeneration += 1
+        val generation = activeVideoGeneration.incrementAndGet()
         fallbackRequestedGeneration = -1L
 
         stateFlow.update {
@@ -1830,7 +1843,7 @@ class SessionEngine(
         activeVideoTrackId = track?.id()
         renderer?.resetFirstFrame()
         attachActiveRendererSink()
-        scheduleVideoWatchdog(codec, activeVideoGeneration)
+        scheduleVideoWatchdog(codec, generation)
     }
 
     private fun attachActiveRendererSink() {
@@ -1840,7 +1853,7 @@ class SessionEngine(
         val sink = RendererFrameSink(
             track = track,
             codec = activeVideoCodec,
-            generation = activeVideoGeneration,
+            generation = activeVideoGeneration.get(),
             target = target,
         )
         activeRendererSink = sink
@@ -1858,12 +1871,12 @@ class SessionEngine(
         detachActiveRendererSink()
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdog = null
-        activeVideoGeneration += 1
+        val generation = activeVideoGeneration.incrementAndGet()
         fallbackRequestedGeneration = -1L
         stateFlow.update { it.copy(videoFrameSeen = false) }
         renderer?.resetFirstFrame()
         attachActiveRendererSink()
-        scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
+        scheduleVideoWatchdog(activeVideoCodec, generation)
     }
 
     fun onHostPause() {
@@ -1911,7 +1924,7 @@ class SessionEngine(
         ) {
             return
         }
-        scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration)
+        scheduleVideoWatchdog(activeVideoCodec, activeVideoGeneration.get())
     }
 
     private fun scheduleVideoWatchdog(
@@ -1926,7 +1939,7 @@ class SessionEngine(
         val runnable = Runnable {
             if (closed.get() ||
                 activeVideoCodec != codec ||
-                activeVideoGeneration != generation ||
+                activeVideoGeneration.get() != generation ||
                 videoWatchdogCodec != codec ||
                 videoWatchdogGeneration != generation
             ) {
@@ -1998,7 +2011,7 @@ class SessionEngine(
     private fun onVideoFrameSeen(codec: VideoCodec, generation: Long) {
         if (closed.get() ||
             activeVideoCodec != codec ||
-            activeVideoGeneration != generation
+            activeVideoGeneration.get() != generation
         ) {
             return
         }

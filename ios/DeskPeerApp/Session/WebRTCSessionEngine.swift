@@ -227,10 +227,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func onFirstFrameObservedOnMain(codec: VideoCodec, generation: UInt64, size: CGSize) {
-        guard !isClosed(),
-              codec.isRtp,
-              activeVideoCodec == codec,
-              activeVideoGeneration == generation else {
+        guard onFirstFrameCheckGeneration(codec, generation) else {
             return
         }
         videoWatchdog?.cancel()
@@ -244,6 +241,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             next.frameHeight = Int(size.height)
         }
         state = next
+    }
+
+    private func onFirstFrameCheckGeneration(_ codec: VideoCodec, _ generation: UInt64) -> Bool {
+        withStateLock {
+            !closed && activeVideoGeneration == generation
+        } && activeVideoCodec == codec && codec.isRtp
     }
 
     public func start() {
@@ -269,6 +272,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             statsRunning = false
             let runningStats = statsTask
             statsTask = nil
+            activeVideoGeneration &+= 1
             activeVideoTrackId = nil
             let s = signalSocket
             signalSocket = nil
@@ -554,19 +558,20 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             guard !self.isClosed(), self.state.resolutionPreset != preset else { return }
             self.updateState { $0.resolutionPreset = preset }
             if self.state.controlReady {
-                self.sendVideoSettings()
+                self.sendVideoSettings(resolutionOverride: preset)
             }
         }
     }
 
-    private func sendVideoSettings(codecOverride: VideoCodec? = nil) {
+    private func sendVideoSettings(codecOverride: VideoCodec? = nil, resolutionOverride: ResolutionPreset? = nil) {
         let currentFps = requestedFps
         let monitor = state.monitors.first { $0.id == state.selectedMonitor }
         let monitorW = monitor?.width ?? (state.frameWidth ?? 0)
         let monitorH = monitor?.height ?? (state.frameHeight ?? 0)
+        let effectivePreset = resolutionOverride ?? state.resolutionPreset
         let dims: (width: Int, height: Int)
         if monitorW > 0 && monitorH > 0 {
-            dims = state.resolutionPreset.targetDimensions(monitorWidth: monitorW, monitorHeight: monitorH)
+            dims = effectivePreset.targetDimensions(monitorWidth: monitorW, monitorHeight: monitorH)
         } else {
             dims = (0, 0)
         }
@@ -1168,7 +1173,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             watchdogRetryCount = 0
         }
         activeVideoCodec = codec
-        activeVideoGeneration += 1
+        let generation = withStateLock { () -> UInt64 in
+            activeVideoGeneration &+= 1
+            return activeVideoGeneration
+        }
+        _ = generation
         fallbackRequestedGeneration = nil
 
         var next = state
@@ -1203,7 +1212,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
         guard let renderer = videoRenderer, let track = attachedVideoTrack else { return }
         detachActiveFrameProxyOnMain()
-        let generation = activeVideoGeneration
+        let generation = withStateLock { activeVideoGeneration }
         let codec = activeVideoCodec
         let proxy = VideoFrameProxyRenderer(target: renderer, paused: isBackgrounded) { [weak self] size in
             DispatchQueue.main.async {
@@ -1226,7 +1235,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func maybeArmVideoWatchdogOnMain() {
         guard videoWatchdog == nil, canArmVideoWatchdogOnMain() else { return }
-        scheduleVideoWatchdogOnMain(codec: activeVideoCodec, generation: activeVideoGeneration)
+        scheduleVideoWatchdogOnMain(codec: activeVideoCodec, generation: withStateLock { activeVideoGeneration })
     }
 
     private func scheduleVideoWatchdogOnMain(codec: VideoCodec, generation: UInt64) {
@@ -1235,7 +1244,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isClosed(),
                   self.activeVideoCodec == codec,
-                  self.activeVideoGeneration == generation,
+                  self.withStateLock({ self.activeVideoGeneration }) == generation,
                   self.fallbackRequestedGeneration != generation,
                   !self.state.videoFrameSeen else {
                 return
@@ -1447,12 +1456,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 guard !Task.isCancelled, let self else { return }
-                let (pc, activeTrackId) = self.withStateLock {
-                    self.closed ? (nil, nil) : (self.peerConnection, self.activeVideoTrackId)
+                let (pc, activeTrackId, statsGen) = self.withStateLock {
+                    self.closed ? (nil, nil, UInt64(0)) : (self.peerConnection, self.activeVideoTrackId, self.activeVideoGeneration)
                 }
                 guard let pc else { return }
                 pc.statistics { [weak self] report in
                     guard let self, !self.isClosed() else { return }
+                    let generationStillValid = self.withStateLock { !self.closed && self.activeVideoGeneration == statsGen }
                     var selectedPairId: String?
                     for (_, stat) in report.statistics where stat.type == "transport" {
                         if let pid = stat.values["selectedCandidatePairId"] as? String, !pid.isEmpty {
@@ -1499,13 +1509,22 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         return kind == "video"
                     }
                     let preferredInbound: RTCStatistics?
-                    if let targetTrackId = activeTrackId, !targetTrackId.isEmpty {
+                    if !generationStillValid {
+                        preferredInbound = nil
+                    } else if let targetTrackId = activeTrackId, !targetTrackId.isEmpty {
                         preferredInbound = inboundVideos.first { stat in
                             let tid = (stat.values["trackIdentifier"] as? String) ?? (stat.values["trackId"] as? String)
                             return tid == targetTrackId
                         } ?? (inboundVideos.count == 1 ? inboundVideos.first : nil)
+                    } else if inboundVideos.count == 1 {
+                        preferredInbound = inboundVideos.first
                     } else {
-                        preferredInbound = inboundVideos.max { a, b in
+                        let activeCandidates = inboundVideos.filter { stat in
+                            let decoded = (stat.values["framesDecoded"] as? NSNumber)?.int64Value ?? 0
+                            let fps = (stat.values["framesPerSecond"] as? NSNumber)?.doubleValue ?? 0
+                            return decoded > 0 || fps > 0
+                        }
+                        preferredInbound = activeCandidates.max { a, b in
                             let af = (a.values["framesDecoded"] as? NSNumber)?.int64Value ?? -1
                             let bf = (b.values["framesDecoded"] as? NSNumber)?.int64Value ?? -1
                             return af < bf
@@ -1536,6 +1555,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         self.updateState {
                             if let parsedRttMs { $0.rttMs = parsedRttMs }
                             if let resolvedPathLabel { $0.pathLabel = resolvedPathLabel }
+                            guard self.withStateLock({ !self.closed && self.activeVideoGeneration == statsGen }) else {
+                                return
+                            }
                             if let parsedFps, ($0.videoFrameSeen || parsedFps > 0) { $0.fps = parsedFps }
                             if let parsedWidth, parsedWidth > 0 { $0.frameWidth = parsedWidth }
                             if let parsedHeight, parsedHeight > 0 { $0.frameHeight = parsedHeight }

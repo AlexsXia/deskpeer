@@ -96,16 +96,33 @@ public enum VideoCodecConfigParser {
         }
 
         // ISO-BMFF VPCodecConfigurationBox ('vpcC') FullBox payload (12 bytes).
-        let level: UInt8 = 41
+        let level: UInt8 = (width * height > 2_228_224) ? 51 : 41
+        let colourPrimaries: UInt8
+        let transferCharacteristics: UInt8
+        let matrixCoefficients: UInt8
+        switch colorSpace {
+        case 1: // BT.601
+            colourPrimaries = 6
+            transferCharacteristics = 6
+            matrixCoefficients = 6
+        case 7: // RGB / sRGB
+            colourPrimaries = 1
+            transferCharacteristics = 13
+            matrixCoefficients = 0
+        default: // BT.709 / unspecified
+            colourPrimaries = 1
+            transferCharacteristics = 1
+            matrixCoefficients = 1
+        }
         let packedFlags: UInt8 = (bitDepth << 4) | (chromaSubsampling << 1) | (fullRange & 1)
         let vpcc = Data([
             0x01, 0x00, 0x00, 0x00, // FullBox version=1, flags=0
             UInt8(profile & 0xFF),
             level,
             packedFlags,
-            1, // colourPrimaries = BT.709
-            1, // transferCharacteristics = BT.709
-            1, // matrixCoefficients = BT.709
+            colourPrimaries,
+            transferCharacteristics,
+            matrixCoefficients,
             0x00, 0x00 // codecIntializationDataSize = 0
         ])
 
@@ -149,8 +166,9 @@ public enum VideoCodecConfigParser {
             }
 
             let payloadEnd = offset + payloadSize
-            let payload = data.subdata(in: offset..<payloadEnd)
-            let fullOBU = data.subdata(in: obuStart..<payloadEnd)
+            let base = data.startIndex
+            let payload = data.subdata(in: (base + offset)..<(base + payloadEnd))
+            let fullOBU = data.subdata(in: (base + obuStart)..<(base + payloadEnd))
             if obuType == 1 { // OBU_SEQUENCE_HEADER
                 return decodeAV1SequenceHeader(payload: payload, rawOBU: fullOBU, hadSizeField: hasSizeField)
             }
@@ -322,7 +340,7 @@ public enum VideoCodecConfigParser {
                 subsamplingX = 0
                 subsamplingY = 0
             } else {
-                if twelveBit == 1 || (seqProfile == 2 && highBitdepth == 1) {
+                if twelveBit == 1 {
                     guard let sx = reader.readBits(1) else { return nil }
                     subsamplingX = sx
                     if sx == 1 {

@@ -7,6 +7,13 @@ import WebRTC
 
 private let vtCodecTypeAV1: CMVideoCodecType = 0x61763031 // 'av01'
 private let vtCodecTypeVP9: CMVideoCodecType = 0x76703039 // 'vp09'
+private let webRTCCodecOK = 0
+private let webRTCCodecOKRequestKeyframe = 4 // WEBRTC_VIDEO_CODEC_OK_REQUEST_KEYFRAME
+private let webRTCCodecError = -1
+private let vtInvalidSessionErr: OSStatus = -12903
+private let vtVideoDecoderBadDataErr: OSStatus = -12909
+private let vtVideoDecoderMalfunctionErr: OSStatus = -12911
+private let maxConsecutiveVTSessionResets = 3
 
 /// Hardware-first `RTCVideoDecoderFactory` that uses Apple VideoToolbox for
 /// VP9 and AV1 (iOS 17+) when the device chipset reports hardware decode
@@ -65,6 +72,7 @@ private enum VideoToolboxCodecKind {
 
 private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
     private let kind: VideoToolboxCodecKind
+    private let lock = NSLock()
     private var callback: RTCVideoDecoderCallback?
     private var formatDescription: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
@@ -72,6 +80,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
     private var configuredHeight: Int = 0
     private var configuredBox: Data?
     private var failed = false
+    private var consecutiveResetFailures = 0
 
     init(kind: VideoToolboxCodecKind) {
         self.kind = kind
@@ -79,22 +88,33 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
     }
 
     deinit {
-        tearDownSession()
+        lock.lock()
+        tearDownSessionLocked()
+        lock.unlock()
     }
 
     func setCallback(_ callback: @escaping RTCVideoDecoderCallback) {
+        lock.lock()
         self.callback = callback
+        lock.unlock()
     }
 
     func startDecode(withNumberOfCores numberOfCores: Int32) -> Int {
+        lock.lock()
         failed = false
-        return 0
+        consecutiveResetFailures = 0
+        lock.unlock()
+        return webRTCCodecOK
     }
 
     func release() -> Int {
-        tearDownSession()
+        lock.lock()
+        tearDownSessionLocked()
         callback = nil
-        return 0
+        failed = false
+        consecutiveResetFailures = 0
+        lock.unlock()
+        return webRTCCodecOK
     }
 
     func implementationName() -> String {
@@ -107,9 +127,14 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         codecSpecificInfo info: RTCCodecSpecificInfo?,
         renderTimeMs: Int64
     ) -> Int {
-        guard !failed else { return -1 }
         let payload = encodedImage.buffer
-        guard !payload.isEmpty else { return -1 }
+        guard !payload.isEmpty else { return webRTCCodecError }
+
+        lock.lock()
+        if failed {
+            lock.unlock()
+            return webRTCCodecError
+        }
 
         if encodedImage.frameType == .videoFrameKey || session == nil {
             if let header = parseConfigHeader(payload) {
@@ -118,22 +143,27 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
                     configuredHeight != header.height ||
                     configuredBox != header.configBox
                 if needsReconfigure {
-                    guard configureSession(
+                    guard configureSessionLocked(
                         width: header.width,
                         height: header.height,
                         atomName: header.configAtomName,
                         configBox: header.configBox
                     ) else {
                         failed = true
-                        return -1
+                        lock.unlock()
+                        return webRTCCodecError
                     }
                 }
             }
         }
 
         guard let activeSession = session, let activeFormat = formatDescription else {
-            return -1
+            // Do not permanently fall back on initial delta frames before the first IDR arrives.
+            lock.unlock()
+            return webRTCCodecOKRequestKeyframe
         }
+        let activeCallback = callback
+        lock.unlock()
 
         var blockBuffer: CMBlockBuffer?
         let createStatus = CMBlockBufferCreateWithMemoryBlock(
@@ -148,7 +178,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             blockBufferOut: &blockBuffer
         )
         guard createStatus == noErr, let blockBuffer else {
-            return -1
+            return webRTCCodecError
         }
 
         let copyStatus: OSStatus = payload.withUnsafeBytes { rawBuf in
@@ -161,7 +191,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             )
         }
         guard copyStatus == noErr else {
-            return -1
+            return webRTCCodecError
         }
 
         var sampleBuffer: CMSampleBuffer?
@@ -183,7 +213,13 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             sampleBufferOut: &sampleBuffer
         )
         guard sampleStatus == noErr, let sampleBuffer else {
-            return -1
+            return webRTCCodecError
+        }
+
+        let frameTimestampNs: Int64 = if encodedImage.captureTimeMs > 0 {
+            encodedImage.captureTimeMs * 1_000_000
+        } else {
+            (Int64(encodedImage.timeStamp) * 100_000) / 9
         }
 
         var decodeStatus: OSStatus = noErr
@@ -193,25 +229,43 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
             sampleBuffer: sampleBuffer,
             flags: [],
             infoFlagsOut: &outputFlags
-        ) { [weak self] status, _, imageBuffer, _, _ in
-            guard let self else { return }
+        ) { status, _, imageBuffer, _, _ in
             decodeStatus = status
             guard status == noErr, let imageBuffer else { return }
             let rtcBuffer = RTCCVPixelBuffer(pixelBuffer: imageBuffer)
             let frame = RTCVideoFrame(
                 buffer: rtcBuffer,
                 rotation: encodedImage.rotation,
-                timeStampNs: encodedImage.captureTimeMs * 1_000_000
+                timeStampNs: frameTimestampNs
             )
             frame.timeStamp = Int32(bitPattern: encodedImage.timeStamp)
-            self.callback?(frame)
+            activeCallback?(frame)
         }
 
         if callStatus != noErr || decodeStatus != noErr {
+            let errStatus = (callStatus != noErr) ? callStatus : decodeStatus
+            lock.lock()
+            defer { lock.unlock() }
+            if errStatus == vtInvalidSessionErr || errStatus == vtVideoDecoderMalfunctionErr {
+                consecutiveResetFailures += 1
+                tearDownSessionLocked()
+                if consecutiveResetFailures < maxConsecutiveVTSessionResets {
+                    return webRTCCodecOKRequestKeyframe
+                }
+                failed = true
+                return webRTCCodecError
+            }
+            if errStatus == vtVideoDecoderBadDataErr && encodedImage.frameType != .videoFrameKey {
+                return webRTCCodecOKRequestKeyframe
+            }
             failed = true
-            return -1
+            return webRTCCodecError
         }
-        return 0
+
+        lock.lock()
+        consecutiveResetFailures = 0
+        lock.unlock()
+        return webRTCCodecOK
     }
 
     private func parseConfigHeader(_ data: Data) -> ParsedVideoFrameHeader? {
@@ -223,8 +277,8 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         }
     }
 
-    private func configureSession(width: Int, height: Int, atomName: String, configBox: Data) -> Bool {
-        tearDownSession()
+    private func configureSessionLocked(width: Int, height: Int, atomName: String, configBox: Data) -> Bool {
+        tearDownSessionLocked()
 
         let atoms: [String: Data] = [atomName: configBox]
         let extensions: [CFString: Any] = [
@@ -269,7 +323,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
         return true
     }
 
-    private func tearDownSession() {
+    private func tearDownSessionLocked() {
         if let activeSession = session {
             VTDecompressionSessionWaitForAsynchronousFrames(activeSession)
             VTDecompressionSessionInvalidate(activeSession)
@@ -285,6 +339,7 @@ private final class VideoToolboxStreamDecoder: NSObject, RTCVideoDecoder {
 private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
     private let primary: RTCVideoDecoder
     private let fallback: RTCVideoDecoder
+    private let lock = NSLock()
     private var usingFallback = false
     private var savedCallback: RTCVideoDecoderCallback?
     private var savedCores: Int32 = 4
@@ -296,8 +351,11 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
     }
 
     func setCallback(_ callback: @escaping RTCVideoDecoderCallback) {
+        lock.lock()
         savedCallback = callback
-        if usingFallback {
+        let isFallback = usingFallback
+        lock.unlock()
+        if isFallback {
             fallback.setCallback(callback)
         } else {
             primary.setCallback(callback)
@@ -305,25 +363,32 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
     }
 
     func startDecode(withNumberOfCores numberOfCores: Int32) -> Int {
+        lock.lock()
         savedCores = numberOfCores
-        if usingFallback {
+        let isFallback = usingFallback
+        lock.unlock()
+        if isFallback {
             return fallback.startDecode(withNumberOfCores: numberOfCores)
         }
         let rc = primary.startDecode(withNumberOfCores: numberOfCores)
-        if rc != 0 {
-            switchToFallback()
-            return 0
+        if rc < 0 {
+            return switchToFallback()
         }
         return rc
     }
 
     func release() -> Int {
-        let rc = usingFallback ? fallback.release() : primary.release()
-        return rc
+        lock.lock()
+        let isFallback = usingFallback
+        lock.unlock()
+        return isFallback ? fallback.release() : primary.release()
     }
 
     func implementationName() -> String {
-        usingFallback ? fallback.implementationName() : primary.implementationName()
+        lock.lock()
+        let isFallback = usingFallback
+        lock.unlock()
+        return isFallback ? fallback.implementationName() : primary.implementationName()
     }
 
     func decode(
@@ -332,7 +397,10 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
         codecSpecificInfo info: RTCCodecSpecificInfo?,
         renderTimeMs: Int64
     ) -> Int {
-        if usingFallback {
+        lock.lock()
+        let isFallback = usingFallback
+        lock.unlock()
+        if isFallback {
             return fallback.decode(
                 encodedImage,
                 missingFrames: missingFrames,
@@ -346,8 +414,11 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
             codecSpecificInfo: info,
             renderTimeMs: renderTimeMs
         )
-        if rc != 0 {
-            switchToFallback()
+        if rc < 0 {
+            let fallbackStartRc = switchToFallback()
+            if fallbackStartRc < 0 {
+                return fallbackStartRc
+            }
             if encodedImage.frameType == .videoFrameKey {
                 return fallback.decode(
                     encodedImage,
@@ -356,18 +427,26 @@ private final class DeskPeerFallbackVideoDecoder: NSObject, RTCVideoDecoder {
                     renderTimeMs: renderTimeMs
                 )
             }
-            return -1
+            return webRTCCodecOKRequestKeyframe
         }
         return rc
     }
 
-    private func switchToFallback() {
-        guard !usingFallback else { return }
+    @discardableResult
+    private func switchToFallback() -> Int {
+        lock.lock()
+        if usingFallback {
+            lock.unlock()
+            return webRTCCodecOK
+        }
         usingFallback = true
+        let cb = savedCallback
+        let cores = savedCores
+        lock.unlock()
         _ = primary.release()
-        if let cb = savedCallback {
+        if let cb {
             fallback.setCallback(cb)
         }
-        _ = fallback.startDecode(withNumberOfCores: savedCores)
+        return fallback.startDecode(withNumberOfCores: cores)
     }
 }

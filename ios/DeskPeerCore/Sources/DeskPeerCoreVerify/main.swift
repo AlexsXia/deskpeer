@@ -407,6 +407,45 @@ struct DeskPeerCoreVerify {
         let av1Seq = Data([0x0A, 0x07, 0x0A, 0x2E, 0xE7, 0xFD, 0x67, 0xC0, 0x00])
         let parsedAV1 = VideoCodecConfigParser.parseAV1SequenceHeader(av1Seq)
         expect(parsedAV1?.width == 2560 && parsedAV1?.height == 1440 && parsedAV1?.configAtomName == "av1C" && parsedAV1?.configBox.first == 0x81, "parseAV1SequenceHeader extracts 2560x1440 and av1C box")
+        let prefixedAV1 = Data([0xFF, 0xEE, 0xDD]) + av1Seq
+        expect(VideoCodecConfigParser.parseAV1SequenceHeader(prefixedAV1.dropFirst(3)) == parsedAV1, "parseAV1SequenceHeader handles non-zero startIndex Data slices")
+        let prefixedVP9 = Data([0xFF, 0xEE, 0xDD]) + vp9Key
+        expect(VideoCodecConfigParser.parseVP9Keyframe(prefixedVP9.dropFirst(3)) == parsedVP9, "parseVP9Keyframe handles non-zero startIndex Data slices")
+        let vp9FourK = Data([0x82, 0x49, 0x83, 0x42, 0x20, 0xEF, 0xF0, 0x86, 0xF0, 0x00])
+        let parsedFourK = VideoCodecConfigParser.parseVP9Keyframe(vp9FourK)
+        expect(parsedFourK?.width == 3840 && parsedFourK?.height == 2160 && parsedFourK?.configBox[5] == 51 && parsedFourK?.configBox[7] == 6 && parsedFourK?.configBox[8] == 6 && parsedFourK?.configBox[9] == 6, "parseVP9Keyframe maps 4K level 51 and BT.601 CICP")
+
+        var prof2Bits = [Int]()
+        func appendSeqBits(_ val: Int, _ count: Int) {
+            for shift in stride(from: count - 1, through: 0, by: -1) {
+                prof2Bits.append((val >> shift) & 1)
+            }
+        }
+        appendSeqBits(2, 3)
+        appendSeqBits(1, 1)
+        appendSeqBits(1, 1)
+        appendSeqBits(0, 5)
+        appendSeqBits(7, 4)
+        appendSeqBits(7, 4)
+        appendSeqBits(127, 8)
+        appendSeqBits(127, 8)
+        appendSeqBits(0, 3)
+        appendSeqBits(0, 3)
+        appendSeqBits(1, 1)
+        appendSeqBits(0, 1)
+        appendSeqBits(0, 1)
+        appendSeqBits(0, 1)
+        appendSeqBits(0, 1)
+        while prof2Bits.count % 8 != 0 { prof2Bits.append(0) }
+        var prof2Payload = Data()
+        for idx in stride(from: 0, to: prof2Bits.count, by: 8) {
+            var b: UInt8 = 0
+            for j in 0..<8 { b = (b << 1) | UInt8(prof2Bits[idx + j]) }
+            prof2Payload.append(b)
+        }
+        let prof2OBU = Data([0x0A, UInt8(prof2Payload.count)]) + prof2Payload
+        let parsedProf2 = VideoCodecConfigParser.parseAV1SequenceHeader(prof2OBU)
+        expect(parsedProf2?.width == 128 && parsedProf2?.height == 128 && parsedProf2?.configBox[2] == 0x48, "parseAV1SequenceHeader handles Profile 2 10-bit defaults")
 
         let p720 = ResolutionPreset.p720.targetDimensions(monitorWidth: 2560, monitorHeight: 1440)
         expect(p720.width == 1280 && p720.height == 720, "ResolutionPreset.p720 scales 1440p cleanly")

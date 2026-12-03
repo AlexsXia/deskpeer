@@ -71,7 +71,7 @@ private class LowLatencyHardwareVideoDecoderFactory(
     private fun findHardwareCodecForType(type: VideoCodecMimeType): MediaCodecInfo? {
         for (info in codecList) {
             if (info.isEncoder) continue
-            if (MediaCodecUtils.isSoftwareOnly(info)) continue
+            if (!MediaCodecUtils.isHardwareAccelerated(info)) continue
             if (!MediaCodecUtils.codecSupportsType(info, type)) continue
             val caps = runCatching { info.getCapabilitiesForType(type.mimeType()) }.getOrNull() ?: continue
             if (MediaCodecUtils.selectColorFormat(MediaCodecUtils.DECODER_COLOR_FORMATS, caps) != null) {
@@ -82,18 +82,41 @@ private class LowLatencyHardwareVideoDecoderFactory(
     }
 }
 
-private class LowLatencyMediaCodecWrapperFactory : MediaCodecWrapperFactory {
-    private val base = MediaCodecWrapperFactoryImpl()
-
+private class LowLatencyMediaCodecWrapperFactory(
+    private val base: MediaCodecWrapperFactory = MediaCodecWrapperFactoryImpl(),
+) : MediaCodecWrapperFactory {
     override fun createByCodecName(name: String): MediaCodecWrapper {
-        return LowLatencyMediaCodecWrapper(base.createByCodecName(name), name)
+        return LowLatencyMediaCodecWrapper(base, base.createByCodecName(name), name)
     }
 }
 
-private class LowLatencyMediaCodecWrapper(
-    private val delegate: MediaCodecWrapper,
+internal class LowLatencyMediaCodecWrapper(
+    private val base: MediaCodecWrapperFactory,
+    initialDelegate: MediaCodecWrapper,
     private val codecName: String,
 ) : MediaCodecWrapper {
+    private data class BackupConfig(
+        val format: MediaFormat,
+        val surface: Surface?,
+        val crypto: MediaCrypto?,
+        val flags: Int,
+    )
+
+    private var delegate: MediaCodecWrapper = initialDelegate
+    private var appliedLowLatency = false
+    private var lastBackupConfig: BackupConfig? = null
+
+    private fun isRecoverableCodecFailure(ex: Exception): Boolean {
+        return ex is IllegalArgumentException || ex is IllegalStateException || ex is MediaCodec.CodecException
+    }
+
+    private fun recreateAndConfigureBackup(cfg: BackupConfig) {
+        runCatching { delegate.release() }
+        delegate = base.createByCodecName(codecName)
+        appliedLowLatency = false
+        delegate.configure(cfg.format, cfg.surface, cfg.crypto, cfg.flags)
+    }
+
     override fun configure(
         format: MediaFormat,
         surface: Surface?,
@@ -101,6 +124,8 @@ private class LowLatencyMediaCodecWrapper(
         flags: Int,
     ) {
         val backupFormat = snapshotBasicVideoFormat(format)
+        val backupConfig = BackupConfig(backupFormat, surface, crypto, flags)
+        lastBackupConfig = backupConfig
         val tunedFormat = snapshotBasicVideoFormat(format).apply {
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             val caps = runCatching {
@@ -115,18 +140,31 @@ private class LowLatencyMediaCodecWrapper(
                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
         }
+        appliedLowLatency = true
         try {
             delegate.configure(tunedFormat, surface, crypto, flags)
         } catch (ex: Exception) {
-            if (ex !is IllegalArgumentException && ex !is IllegalStateException && ex !is MediaCodec.CodecException) {
+            if (!isRecoverableCodecFailure(ex)) {
                 throw ex
             }
-            Log.w("DeskPeerDecoder", "low-latency MediaFormat rejected by $codecName; retrying stock format", ex)
-            delegate.configure(backupFormat, surface, crypto, flags)
+            Log.w("DeskPeerDecoder", "low-latency MediaFormat rejected by $codecName; recreating and retrying stock format", ex)
+            recreateAndConfigureBackup(backupConfig)
         }
     }
 
-    override fun start() = delegate.start()
+    override fun start() {
+        try {
+            delegate.start()
+        } catch (ex: Exception) {
+            val backup = lastBackupConfig
+            if (!appliedLowLatency || backup == null || !isRecoverableCodecFailure(ex)) {
+                throw ex
+            }
+            Log.w("DeskPeerDecoder", "low-latency start() rejected by $codecName; recreating and retrying stock format", ex)
+            recreateAndConfigureBackup(backup)
+            delegate.start()
+        }
+    }
     override fun flush() = delegate.flush()
     override fun stop() = delegate.stop()
     override fun release() = delegate.release()
@@ -155,7 +193,7 @@ private fun snapshotBasicVideoFormat(src: MediaFormat): MediaFormat {
     val mime = src.getString(MediaFormat.KEY_MIME) ?: "video/raw"
     val width = if (src.containsKey(MediaFormat.KEY_WIDTH)) src.getInteger(MediaFormat.KEY_WIDTH) else 1
     val height = if (src.containsKey(MediaFormat.KEY_HEIGHT)) src.getInteger(MediaFormat.KEY_HEIGHT) else 1
-    val copy = MediaFormat.createVideoFormat(mime, width, height)
+    val copy = MediaFormat.createVideoFormat(mime, width, height) ?: MediaFormat()
     if (src.containsKey(MediaFormat.KEY_COLOR_FORMAT)) {
         copy.setInteger(MediaFormat.KEY_COLOR_FORMAT, src.getInteger(MediaFormat.KEY_COLOR_FORMAT))
     }
