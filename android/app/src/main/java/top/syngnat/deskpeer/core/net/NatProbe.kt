@@ -109,7 +109,7 @@ object NatProbe {
         invalidate()
     }
 
-    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 700L, forceRefresh: Boolean = false): NatProbeResult {
+    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 900L, forceRefresh: Boolean = false): NatProbeResult {
         val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
         val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|net=${networkGeneration.get()}"
         val now = System.currentTimeMillis()
@@ -168,12 +168,13 @@ object NatProbe {
         val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
 
         DatagramSocket(0).use { sock1 ->
-            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 180)) ?: return NatProbeResult()
+            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 260)) ?: return NatProbeResult()
             var r2: Pair<String, Int>? = null
             if (sAddr != null && !(sAddr.address == pAddr.address && sAddr.port == pAddr.port)) {
-                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 160))
+                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 320))
             }
             if (r2 == null) {
+                var mismatch: Pair<String, Int>? = null
                 for (endpoint in FALLBACK_STUN_ENDPOINTS) {
                     val left = deadlineMs - System.currentTimeMillis()
                     if (left <= 60L) break
@@ -182,8 +183,19 @@ object NatProbe {
                     if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
                     if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
                     if (sAddr != null && candAddr.address == sAddr.address && candAddr.port == sAddr.port) continue
-                    r2 = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 220))
-                    if (r2 != null) break
+                    val hit = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 260))
+                    if (hit != null) {
+                        if (hit.first == r1.first) {
+                            r2 = hit
+                            break
+                        }
+                        if (mismatch == null) {
+                            mismatch = hit
+                        }
+                    }
+                }
+                if (r2 == null && mismatch != null) {
+                    r2 = mismatch
                 }
             }
             if (r2 == null) {

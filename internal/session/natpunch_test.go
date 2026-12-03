@@ -87,8 +87,16 @@ func TestBuildPunchPortsForHint(t *testing.T) {
 	w1Rand := buildPunchPortsForHint(40000, 1, NATHint{
 		PeerType: protocol.NATTypeSymmetricRandom,
 	})
-	if len(w1Rand) != 104 {
-		t.Fatalf("symmetric-random wave 1 len = %d, want 104", len(w1Rand))
+	if len(w1Rand) != 256 {
+		t.Fatalf("symmetric-random wave 1 len = %d, want 256", len(w1Rand))
+	}
+
+	w1SymToCone := buildPunchPortsForHint(40000, 1, NATHint{
+		LocalType: protocol.NATTypeSymmetricRandom,
+		PeerType:  protocol.NATTypeCone,
+	})
+	if len(w1SymToCone) != 0 {
+		t.Fatalf("symmetric->cone wrong-port probe len = %d, want 0", len(w1SymToCone))
 	}
 
 	w1Default := buildPunchPortsForHint(40000, 1, NATHint{PeerType: protocol.NATTypeCone})
@@ -528,32 +536,68 @@ type simNATSwitch struct {
 	nat3STUNMap map[int]int     // localPort -> STUN mapped port (when nat3Offset != 0)
 	nat3PeerMap map[int]int     // localPort -> peer mapped port (when nat3Offset != 0)
 	nat3NextPub int
-	nat4STUNMap map[int]int // localPort -> STUN mapped port (e.g. 40000)
-	nat4PeerMap map[int]int // localPort -> peer mapped port (40000 + offset)
-	nat4NextPub int
+	nat4STUNMap   map[int]int // localPort -> STUN mapped port (e.g. 40000)
+	nat4PeerMap   map[int]int // localPort -> peer mapped port (40000 + offset)
+	nat4NextPub   int
+	nat4Random    bool
+	nat4RandState uint64
+	nat4RandMap   map[string]int
+	nat4RandOwner map[int]int
+	nat4RandUsed  map[int]bool
 }
 
 func newSimNATSwitch(nat4Offset int) *simNATSwitch {
 	return &simNATSwitch{
-		stunIP:      net.IPv4(192, 0, 2, 1),
-		stunPort:    3478,
-		nat3LAN:     net.IPv4(192, 168, 10, 10),
-		nat3Pub:     net.IPv4(203, 0, 113, 10),
-		nat4LAN:     net.IPv4(10, 0, 10, 20),
-		nat4Pub:     net.IPv4(198, 51, 100, 20),
-		nat4Offset:  nat4Offset,
-		nextPort:    51000,
-		nat3Sockets: make(map[int]*simUDPConn),
-		nat4Sockets: make(map[int]*simUDPConn),
-		nat3Allowed: make(map[string]bool),
-		nat4Allowed: make(map[string]bool),
-		nat3STUNMap: make(map[int]int),
-		nat3PeerMap: make(map[int]int),
-		nat3NextPub: 30000,
-		nat4STUNMap: make(map[int]int),
-		nat4PeerMap: make(map[int]int),
-		nat4NextPub: 40000,
+		stunIP:        net.IPv4(192, 0, 2, 1),
+		stunPort:      3478,
+		nat3LAN:       net.IPv4(192, 168, 10, 10),
+		nat3Pub:       net.IPv4(203, 0, 113, 10),
+		nat4LAN:       net.IPv4(10, 0, 10, 20),
+		nat4Pub:       net.IPv4(198, 51, 100, 20),
+		nat4Offset:    nat4Offset,
+		nextPort:      51000,
+		nat3Sockets:   make(map[int]*simUDPConn),
+		nat4Sockets:   make(map[int]*simUDPConn),
+		nat3Allowed:   make(map[string]bool),
+		nat4Allowed:   make(map[string]bool),
+		nat3STUNMap:   make(map[int]int),
+		nat3PeerMap:   make(map[int]int),
+		nat3NextPub:   30000,
+		nat4STUNMap:   make(map[int]int),
+		nat4PeerMap:   make(map[int]int),
+		nat4NextPub:   40000,
+		nat4RandState: 0x9e3779b97f4a7c15,
+		nat4RandMap:   make(map[string]int),
+		nat4RandOwner: make(map[int]int),
+		nat4RandUsed:  make(map[int]bool),
 	}
+}
+
+func (s *simNATSwitch) nextRandomNAT4PortLocked() int {
+	for {
+		// SplitMix64 step for uniform deterministic ports across [1024, 65535].
+		s.nat4RandState += 0x9e3779b97f4a7c15
+		z := s.nat4RandState
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		z ^= z >> 31
+		port := 1024 + int(z%uint64(65535-1024+1))
+		if !s.nat4RandUsed[port] {
+			s.nat4RandUsed[port] = true
+			return port
+		}
+	}
+}
+
+func (s *simNATSwitch) nat4PublicPortLocked(localPort int, dstIP net.IP, dstPort int) int {
+	key := strconv.Itoa(localPort) + "|" + dstIP.String() + ":" + strconv.Itoa(dstPort)
+	if p, ok := s.nat4RandMap[key]; ok {
+		return p
+	}
+	p := s.nextRandomNAT4PortLocked()
+	s.nat4RandMap[key] = p
+	s.nat4RandOwner[p] = localPort
+	return p
 }
 
 func (s *simNATSwitch) hostNet(role simRole) transport.Net {
@@ -572,11 +616,12 @@ func (s *simNATSwitch) bind(role simRole) *simUDPConn {
 		table = s.nat4Sockets
 	}
 	c := &simUDPConn{
-		sw:     s,
-		role:   role,
-		local:  &net.UDPAddr{IP: append(net.IP(nil), ip...), Port: port},
-		rxCh:   make(chan simPacket, 256),
-		closed: make(chan struct{}),
+		sw:         s,
+		role:       role,
+		local:      &net.UDPAddr{IP: append(net.IP(nil), ip...), Port: port},
+		rxCh:       make(chan simPacket, 256),
+		closed:     make(chan struct{}),
+		deadlineCh: make(chan struct{}, 1),
 	}
 	table[port] = c
 	return c
@@ -625,13 +670,17 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 			s.nat3Allowed[natRuleKey(extPort, s.stunIP, s.stunPort)] = true
 		} else {
 			extIP = s.nat4Pub
-			p, ok := s.nat4STUNMap[fromPort]
-			if !ok {
-				p = s.nat4NextPub
-				s.nat4NextPub += s.nat4Offset + 10
-				s.nat4STUNMap[fromPort] = p
+			if s.nat4Random {
+				extPort = s.nat4PublicPortLocked(fromPort, dstIP4, dst.Port)
+			} else {
+				p, ok := s.nat4STUNMap[fromPort]
+				if !ok {
+					p = s.nat4NextPub
+					s.nat4NextPub += s.nat4Offset + 10
+					s.nat4STUNMap[fromPort] = p
+				}
+				extPort = p
 			}
-			extPort = p
 			targetSock = s.nat4Sockets[fromPort]
 			s.nat4Allowed[natRuleKey(extPort, s.stunIP, s.stunPort)] = true
 		}
@@ -667,19 +716,25 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 				s.mu.Unlock()
 				return
 			}
-			// Find local NAT4 socket owning dst.Port (could be nat4PeerMap or nat4STUNMap)
+			// Find local NAT4 socket owning dst.Port (could be nat4RandOwner, nat4PeerMap, or nat4STUNMap)
 			var dstSock *simUDPConn
-			for lp, pubP := range s.nat4PeerMap {
-				if pubP == dst.Port {
+			if s.nat4Random {
+				if lp, ok := s.nat4RandOwner[dst.Port]; ok {
 					dstSock = s.nat4Sockets[lp]
-					break
 				}
-			}
-			if dstSock == nil {
-				for lp, pubP := range s.nat4STUNMap {
+			} else {
+				for lp, pubP := range s.nat4PeerMap {
 					if pubP == dst.Port {
 						dstSock = s.nat4Sockets[lp]
 						break
+					}
+				}
+				if dstSock == nil {
+					for lp, pubP := range s.nat4STUNMap {
+						if pubP == dst.Port {
+							dstSock = s.nat4Sockets[lp]
+							break
+						}
 					}
 				}
 			}
@@ -694,18 +749,24 @@ func (s *simNATSwitch) send(role simRole, fromPort int, dst *net.UDPAddr, data [
 		return
 	}
 
-	// NAT4 outbound (Sequential Symmetric NAT):
-	// Sending to NAT3 public IP uses STUNPort + nat4Offset (not STUNPort!).
-	pubPort, ok := s.nat4PeerMap[fromPort]
-	if !ok {
-		stunBase, hasStun := s.nat4STUNMap[fromPort]
-		if !hasStun {
-			stunBase = s.nat4NextPub
-			s.nat4NextPub += s.nat4Offset + 10
-			s.nat4STUNMap[fromPort] = stunBase
+	// NAT4 outbound (Symmetric NAT):
+	// Sending to NAT3 public IP uses STUNPort + nat4Offset or independent random port.
+	var pubPort int
+	if s.nat4Random {
+		pubPort = s.nat4PublicPortLocked(fromPort, dstIP4, dst.Port)
+	} else {
+		var ok bool
+		pubPort, ok = s.nat4PeerMap[fromPort]
+		if !ok {
+			stunBase, hasStun := s.nat4STUNMap[fromPort]
+			if !hasStun {
+				stunBase = s.nat4NextPub
+				s.nat4NextPub += s.nat4Offset + 10
+				s.nat4STUNMap[fromPort] = stunBase
+			}
+			pubPort = stunBase + s.nat4Offset
+			s.nat4PeerMap[fromPort] = pubPort
 		}
-		pubPort = stunBase + s.nat4Offset
-		s.nat4PeerMap[fromPort] = pubPort
 	}
 	s.nat4Allowed[natRuleKey(pubPort, dstIP4, dst.Port)] = true
 	if dstIP4.Equal(s.nat3Pub) {
@@ -866,13 +927,14 @@ func (h *simHostNet) CreateListenConfig(*net.ListenConfig) transport.ListenConfi
 }
 
 type simUDPConn struct {
-	sw     *simNATSwitch
-	role   simRole
-	local  *net.UDPAddr
-	rxCh   chan simPacket
-	closed chan struct{}
-	once   sync.Once
-	isDead atomic.Bool
+	sw         *simNATSwitch
+	role       simRole
+	local      *net.UDPAddr
+	rxCh       chan simPacket
+	closed     chan struct{}
+	deadlineCh chan struct{}
+	once       sync.Once
+	isDead     atomic.Bool
 
 	mu           sync.Mutex
 	readDeadline time.Time
@@ -903,6 +965,12 @@ func (c *simUDPConn) SetDeadline(t time.Time) error {
 	c.mu.Lock()
 	c.readDeadline = t
 	c.mu.Unlock()
+	if c.deadlineCh != nil {
+		select {
+		case c.deadlineCh <- struct{}{}:
+		default:
+		}
+	}
 	return nil
 }
 func (c *simUDPConn) SetReadDeadline(t time.Time) error { return c.SetDeadline(t) }
@@ -911,28 +979,40 @@ func (c *simUDPConn) SetReadBuffer(int) error           { return nil }
 func (c *simUDPConn) SetWriteBuffer(int) error          { return nil }
 
 func (c *simUDPConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
-	var timer *time.Timer
-	var deadlineCh <-chan time.Time
-	c.mu.Lock()
-	dl := c.readDeadline
-	c.mu.Unlock()
-	if !dl.IsZero() {
-		d := time.Until(dl)
-		if d <= 0 {
-			return 0, nil, os.ErrDeadlineExceeded
+	for {
+		var timer *time.Timer
+		var deadlineCh <-chan time.Time
+		c.mu.Lock()
+		dl := c.readDeadline
+		c.mu.Unlock()
+		if !dl.IsZero() {
+			d := time.Until(dl)
+			if d <= 0 {
+				return 0, nil, os.ErrDeadlineExceeded
+			}
+			timer = time.NewTimer(d)
+			deadlineCh = timer.C
 		}
-		timer = time.NewTimer(d)
-		defer timer.Stop()
-		deadlineCh = timer.C
-	}
-	select {
-	case <-c.closed:
-		return 0, nil, io.EOF
-	case <-deadlineCh:
-		return 0, nil, os.ErrDeadlineExceeded
-	case pkt := <-c.rxCh:
-		n := copy(b, pkt.data)
-		return n, pkt.from, nil
+		select {
+		case <-c.closed:
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, nil, io.EOF
+		case <-deadlineCh:
+			return 0, nil, os.ErrDeadlineExceeded
+		case <-c.deadlineCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			continue
+		case pkt := <-c.rxCh:
+			if timer != nil {
+				timer.Stop()
+			}
+			n := copy(b, pkt.data)
+			return n, pkt.from, nil
+		}
 	}
 }
 
