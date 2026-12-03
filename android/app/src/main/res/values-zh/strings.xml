@@ -375,6 +375,9 @@
     <string name="settings_color_light">浅色</string>
     <string name="settings_color_system">跟随系统</string>
     <string name="settings_rtt_ms">%1$d ms</string>
+    <string name="settings_rtt_ms_pop">%1$d ms · %2$s</string>
+    <string name="notice_signal_rtt">信令可达 · %1$s</string>
+    <string name="notice_signal_offline">无法连接信令服务器</string>
     <string name="error_qr_expired">二维码授权已过期或无效，请在桌面端重新生成。</string>
     <string name="lock_screen_title">解锁 DeskPeer</string>
     <string name="lock_screen_body">需要验证设备锁屏密码以访问已保存设备。</string>

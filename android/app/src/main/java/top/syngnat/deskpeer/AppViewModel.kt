@@ -62,6 +62,7 @@ data class AppUiState(
     val forceSoftwareDecode: Boolean = false,
     val accountPreferences: AccountPreferences = AccountPreferences(),
     val signalRttMs: Long? = null,
+    val signalEdgePop: String? = null,
     val recentGuestCodes: List<String> = emptyList(),
     val trackpadSensitivity: Float = 1.0f,
     val hapticFeedback: Boolean = true,
@@ -151,6 +152,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingGuestPin: String? = null
     @Volatile
     private var registeredControllerId: String? = null
+    @Volatile
+    private var lastSignalPingSuccessMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -474,7 +477,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
-        updateUi { it.copy(busy = true, error = null, notice = null, signalRttMs = null) }
+        updateUi { it.copy(busy = true, error = null, notice = null, signalRttMs = null, signalEdgePop = null) }
+        lastSignalPingSuccessMs = 0L
         viewModelScope.launch {
             runCatching { api.logout() }
             withContext(Dispatchers.IO) {
@@ -491,9 +495,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     notice = app.getString(R.string.server_saved_relogin),
                     busy = false,
                     signalRttMs = null,
+                    signalEdgePop = null,
                 )
             }
-            pingSignaling()
+            pingSignaling(manual = true)
             onDone()
         }
     }
@@ -529,10 +534,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pingSignaling() {
+    fun pingSignaling(manual: Boolean = false) {
+        val now = System.currentTimeMillis()
+        val needsWarmUp = manual || lastSignalPingSuccessMs == 0L || (now - lastSignalPingSuccessMs) >= 60_000L
+        val samples = if (manual) 2 else 1
         viewModelScope.launch {
-            val rtt = runCatching { api.pingHealth() }.getOrNull()
-            updateUi { it.copy(signalRttMs = rtt) }
+            val res = runCatching { api.pingHealthInfo(warmUp = needsWarmUp, samples = samples) }.getOrNull()
+            if (res != null) {
+                lastSignalPingSuccessMs = System.currentTimeMillis()
+                updateUi {
+                    it.copy(
+                        signalRttMs = res.rttMs,
+                        signalEdgePop = res.edgePop,
+                        notice = if (manual) {
+                            app.getString(R.string.notice_signal_rtt, ApiClient.formatRttBadge(res.rttMs, res.edgePop))
+                        } else {
+                            it.notice
+                        },
+                    )
+                }
+            } else {
+                updateUi {
+                    it.copy(
+                        signalRttMs = null,
+                        signalEdgePop = null,
+                        notice = if (manual) app.getString(R.string.notice_signal_offline) else it.notice,
+                    )
+                }
+            }
         }
     }
 

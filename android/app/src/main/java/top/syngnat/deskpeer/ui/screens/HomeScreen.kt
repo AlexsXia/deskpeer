@@ -136,9 +136,14 @@ fun HomeScreen(
             BrandLockup(compact = true)
             Spacer(Modifier.weight(1f))
             val rtt = uiState.signalRttMs
+            val pop = uiState.signalEdgePop
             if (rtt != null) {
                 StatusPill(
-                    text = stringResource(R.string.settings_rtt_ms, rtt),
+                    text = if (!pop.isNullOrBlank()) {
+                        stringResource(R.string.settings_rtt_ms_pop, rtt, pop)
+                    } else {
+                        stringResource(R.string.settings_rtt_ms, rtt)
+                    },
                     color = p.success,
                 )
             } else {

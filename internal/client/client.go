@@ -476,15 +476,99 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	return resp, err
 }
 
-func (c *Client) PingHealth(ctx context.Context) (time.Duration, error) {
+type HealthPing struct {
+	RTT     time.Duration
+	EdgePOP string
+}
+
+// ParseCloudflareRayPOP extracts the 3-letter Cloudflare edge POP code from a CF-Ray header (e.g. "a64218703bd29afc-AMS" -> "AMS").
+func ParseCloudflareRayPOP(cfRay string) string {
+	trimmed := strings.TrimSpace(cfRay)
+	if trimmed == "" {
+		return ""
+	}
+	idx := strings.LastIndexByte(trimmed, '-')
+	if idx < 0 || idx+1 >= len(trimmed) {
+		return ""
+	}
+	pop := strings.ToUpper(strings.TrimSpace(trimmed[idx+1:]))
+	if len(pop) != 3 {
+		return ""
+	}
+	for i := 0; i < 3; i++ {
+		if pop[i] < 'A' || pop[i] > 'Z' {
+			return ""
+		}
+	}
+	return pop
+}
+
+func (c *Client) PingHealthOnce(ctx context.Context) (HealthPing, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/healthz", nil)
+	if err != nil {
+		return HealthPing{}, err
+	}
 	start := time.Now()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return HealthPing{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return HealthPing{}, decodeHTTPError(resp)
+	}
 	var out struct {
 		Status string `json:"status"`
 	}
-	if err := c.doJSON(ctx, http.MethodGet, "/healthz", "", nil, &out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return HealthPing{}, err
+	}
+	return HealthPing{
+		RTT:     time.Since(start),
+		EdgePOP: ParseCloudflareRayPOP(resp.Header.Get("CF-Ray")),
+	}, nil
+}
+
+func (c *Client) PingHealthInfo(ctx context.Context, warmUp bool, warmSamples int) (HealthPing, error) {
+	first, err := c.PingHealthOnce(ctx)
+	if err != nil {
+		return HealthPing{}, err
+	}
+	if !warmUp || warmSamples <= 0 || first.RTT >= 3*time.Second {
+		return first, nil
+	}
+	best := HealthPing{EdgePOP: first.EdgePOP}
+	haveWarm := false
+	for i := 0; i < warmSamples; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		sampleCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		sample, sampleErr := c.PingHealthOnce(sampleCtx)
+		cancel()
+		if sampleErr != nil {
+			continue
+		}
+		if sample.EdgePOP != "" {
+			best.EdgePOP = sample.EdgePOP
+		}
+		if !haveWarm || sample.RTT < best.RTT {
+			best.RTT = sample.RTT
+			haveWarm = true
+		}
+	}
+	if !haveWarm {
+		return first, nil
+	}
+	return best, nil
+}
+
+func (c *Client) PingHealth(ctx context.Context) (time.Duration, error) {
+	info, err := c.PingHealthOnce(ctx)
+	if err != nil {
 		return 0, err
 	}
-	return time.Since(start), nil
+	return info.RTT, nil
 }
 
 func (c *Client) StartQRAuth(ctx context.Context) (QRAuthStart, error) {

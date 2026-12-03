@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.core.net
 
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +46,11 @@ data class GuestSession(
     val deviceId: String,
     val token: String,
     val target: Device,
+)
+
+data class HealthPingResult(
+    val rttMs: Long,
+    val edgePop: String? = null,
 )
 
 class ApiClient(private val secureStore: SecureStore) {
@@ -264,11 +270,44 @@ class ApiClient(private val secureStore: SecureStore) {
         }.isSuccess
     }
 
-    suspend fun pingHealth(): Long {
+    private suspend fun pingHealthOnce(): HealthPingResult = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
-        request<Map<String, String>>("GET", "/healthz", authenticated = false)
-        return maxOf(1L, (System.nanoTime() - started) / 1_000_000L)
+        val response = executeRaw("GET", "/healthz", null, null)
+        response.use {
+            val text = it.body?.string().orEmpty()
+            if (!it.isSuccessful) {
+                throw parseError(it.code, text)
+            }
+            if (text.isBlank()) {
+                throw ApiException(it.code, "empty_response", "The server returned an empty response")
+            }
+            json.decodeFromString<Map<String, String>>(text)
+            val elapsedMs = maxOf(1L, (System.nanoTime() - started) / 1_000_000L)
+            HealthPingResult(
+                rttMs = elapsedMs,
+                edgePop = parseCloudflareRayPop(it.header("CF-Ray")),
+            )
+        }
     }
+
+    suspend fun pingHealthInfo(warmUp: Boolean = true, samples: Int = 1): HealthPingResult {
+        val first = pingHealthOnce()
+        if (!warmUp || samples <= 0 || first.rttMs >= 3_000L) {
+            return first
+        }
+        val warmResults = mutableListOf<HealthPingResult>()
+        for (i in 0 until samples) {
+            try {
+                warmResults.add(pingHealthOnce())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
+        return selectWarmPingResult(first, warmResults)
+    }
+
+    suspend fun pingHealth(): Long = pingHealthInfo(warmUp = true, samples = 1).rttMs
 
     suspend fun getPreferences(): PreferencesResponse {
         return request(
@@ -467,6 +506,31 @@ class ApiClient(private val secureStore: SecureStore) {
 
     companion object {
         private val QR_ID_REGEX = Regex("^[A-Za-z0-9._-]{4,128}$")
+
+        fun parseCloudflareRayPop(cfRay: String?): String? {
+            val trimmed = cfRay?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val idx = trimmed.lastIndexOf('-')
+            if (idx < 0 || idx + 1 >= trimmed.length) return null
+            val pop = trimmed.substring(idx + 1).trim().uppercase()
+            if (pop.length != 3) return null
+            return if (pop.all { it in 'A'..'Z' }) pop else null
+        }
+
+        fun selectWarmPingResult(
+            first: HealthPingResult,
+            warmSamples: List<HealthPingResult>,
+        ): HealthPingResult {
+            if (warmSamples.isEmpty()) return first
+            val bestRtt = warmSamples.minOf { it.rttMs }
+            val pop = warmSamples.lastOrNull { !it.edgePop.isNullOrBlank() }?.edgePop ?: first.edgePop
+            return HealthPingResult(rttMs = bestRtt, edgePop = pop)
+        }
+
+        fun formatRttBadge(rttMs: Long, edgePop: String?): String {
+            val pop = edgePop?.trim().orEmpty()
+            return if (pop.isNotEmpty()) "$rttMs ms · $pop" else "$rttMs ms"
+        }
 
         fun extractQrSessionId(qrIdOrUri: String): String? {
             val raw = qrIdOrUri.trim()

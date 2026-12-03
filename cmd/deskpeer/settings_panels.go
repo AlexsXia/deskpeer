@@ -222,7 +222,7 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 			tText(c, "Signaling, STUN & ONIE TURN").FontSize(13).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Grow(1)
 			if a.signalOnline && a.signalRTTMs > 0 {
-				pillBadge(c, p, fmt.Sprintf("%d ms", a.signalRTTMs), badgeSuccess)
+				pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
 			}
 		})
 		tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)

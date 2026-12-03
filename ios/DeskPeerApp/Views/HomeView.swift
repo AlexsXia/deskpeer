@@ -49,7 +49,7 @@ struct HomeView: View {
                 BrandLockup(compact: true)
                 Spacer()
                 if let rtt = vm.signalRTTMs {
-                    StatusPill(text: "\(rtt) ms", color: p.success)
+                    StatusPill(text: ApiClient.formatRttBadge(rttMs: rtt, edgePop: vm.signalEdgePop), color: p.success)
                 } else {
                     StatusPill(text: "未连接", color: p.textMuted)
                 }

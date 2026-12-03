@@ -28,6 +28,16 @@ public struct GuestSession: Equatable, Sendable {
     }
 }
 
+public struct HealthPingResult: Equatable, Sendable {
+    public let rttMs: Int
+    public let edgePop: String?
+
+    public init(rttMs: Int, edgePop: String? = nil) {
+        self.rttMs = rttMs
+        self.edgePop = edgePop
+    }
+}
+
 public actor ApiClient {
     public static let defaultServerURL = "https://signal.syngnat.top:8443"
 
@@ -183,16 +193,74 @@ public actor ApiClient {
         return resp
     }
 
-    public func pingHealth() async throws -> Int {
+    public static func parseCloudflareRayPop(_ cfRay: String?) -> String? {
+        let trimmed = cfRay?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty,
+              let idx = trimmed.lastIndex(of: "-") else {
+            return nil
+        }
+        let after = trimmed.index(after: idx)
+        guard after < trimmed.endIndex else { return nil }
+        let pop = trimmed[after...].trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard pop.count == 3,
+              pop.unicodeScalars.allSatisfy({ $0.value >= 65 && $0.value <= 90 }) else {
+            return nil
+        }
+        return pop
+    }
+
+    public static func selectWarmPingResult(first: HealthPingResult, warmSamples: [HealthPingResult]) -> HealthPingResult {
+        guard !warmSamples.isEmpty else { return first }
+        let bestRtt = warmSamples.map(\.rttMs).min() ?? first.rttMs
+        let pop = warmSamples.last(where: { !($0.edgePop ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.edgePop ?? first.edgePop
+        return HealthPingResult(rttMs: bestRtt, edgePop: pop)
+    }
+
+    public static func formatRttBadge(rttMs: Int, edgePop: String?) -> String {
+        let pop = edgePop?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return pop.isEmpty ? "\(rttMs) ms" : "\(rttMs) ms · \(pop)"
+    }
+
+    private func pingHealthOnce() async throws -> HealthPingResult {
+        guard let url = URL(string: baseURL + "/healthz") else {
+            throw ApiException(status: 400, code: "invalid_url", message: "Invalid request URL")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         let start = DispatchTime.now().uptimeNanoseconds
-        let _: [String: String] = try await request(
-            method: "GET",
-            path: "/healthz",
-            body: EmptyBody?.none,
-            authenticated: false
-        )
+        let (data, urlResp) = try await session.data(for: req)
+        guard let http = urlResp as? HTTPURLResponse else {
+            throw ApiException(status: 0, code: "network_error", message: "Invalid HTTP response")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw parseError(status: http.statusCode, data: data)
+        }
+        let _: [String: String] = try Wire.decoder.decode([String: String].self, from: data)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
-        return max(1, elapsedMs)
+        return HealthPingResult(
+            rttMs: max(1, elapsedMs),
+            edgePop: Self.parseCloudflareRayPop(http.value(forHTTPHeaderField: "CF-Ray"))
+        )
+    }
+
+    public func pingHealthInfo(warmUp: Bool = true, samples: Int = 1) async throws -> HealthPingResult {
+        let first = try await pingHealthOnce()
+        if !warmUp || samples <= 0 || first.rttMs >= 3000 {
+            return first
+        }
+        var warmResults: [HealthPingResult] = []
+        for _ in 0..<samples {
+            if Task.isCancelled { break }
+            if let sample = try? await pingHealthOnce() {
+                warmResults.append(sample)
+            }
+        }
+        return Self.selectWarmPingResult(first: first, warmSamples: warmResults)
+    }
+
+    public func pingHealth() async throws -> Int {
+        try await pingHealthInfo(warmUp: true, samples: 1).rttMs
     }
 
     public func getPreferences() async throws -> PreferencesResponse {

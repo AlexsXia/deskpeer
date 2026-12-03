@@ -30,6 +30,7 @@ final class AppViewModel: ObservableObject {
     @Published var user: User?
     @Published var serverURL: String
     @Published var signalRTTMs: Int?
+    @Published var signalEdgePop: String?
     @Published var devices: [Device] = []
     @Published var isBusy = false
     @Published var errorMessage: String?
@@ -62,6 +63,7 @@ final class AppViewModel: ObservableObject {
     private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
     private var pendingInstallFileURL: URL?
+    private var lastSignalPingUptime: TimeInterval = 0
 
     init(store: SecureStoreProtocol = KeychainSecureStore()) {
         self.store = store
@@ -233,8 +235,25 @@ final class AppViewModel: ObservableObject {
         await pingServer()
     }
 
-    func pingServer() async {
-        signalRTTMs = try? await api.pingHealth()
+    func pingServer(manual: Bool = false) async {
+        let now = ProcessInfo.processInfo.systemUptime
+        let needsWarmUp = manual || lastSignalPingUptime == 0 || (now - lastSignalPingUptime) >= 60
+        let samples = manual ? 2 : 1
+        do {
+            let res = try await api.pingHealthInfo(warmUp: needsWarmUp, samples: samples)
+            signalRTTMs = res.rttMs
+            signalEdgePop = res.edgePop
+            lastSignalPingUptime = ProcessInfo.processInfo.systemUptime
+            if manual {
+                showToast("信令可达 · \(ApiClient.formatRttBadge(rttMs: res.rttMs, edgePop: res.edgePop))")
+            }
+        } catch {
+            signalRTTMs = nil
+            signalEdgePop = nil
+            if manual {
+                showToast("无法连接信令服务器")
+            }
+        }
     }
 
     func updateServerURL(_ raw: String) async {
@@ -254,7 +273,9 @@ final class AppViewModel: ObservableObject {
             }
             try await api.configure(baseUrl: normalized)
             serverURL = await api.currentBaseUrl()
-            await pingServer()
+            signalEdgePop = nil
+            lastSignalPingUptime = 0
+            await pingServer(manual: true)
             showToast(changed ? "信令地址已切换，请重新登录" : "信令地址已更新")
         } catch {
             errorMessage = error.localizedDescription

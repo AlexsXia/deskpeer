@@ -1031,6 +1031,8 @@ var zhHansMessages = map[string]string{
 	"Microphone permission is off":                                                                                              "当前会话未授予麦克风权限",
 	"Local cursor shown":                                                                                                        "已显示本地光标",
 	"Local cursor hidden":                                                                                                       "已隐藏本地光标",
+	"Signaling reachable · %s":                                                                                                  "信令可达 · %s",
+	"Signaling server unreachable":                                                                                              "无法连接信令服务器",
 	"Target device is offline (not connected to the signaling server). Check the remote PC's network, proxy, or DeskPeer status.": "目标设备当前未连接到信令服务器，请检查目标电脑的网络、代理设置或 DeskPeer 运行状态。",
 }
 
