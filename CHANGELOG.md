@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.44
+
+### 中文
+
+- 支持固定 9 位设备码跨账号直连与独立无人值守 PIN 验证：服务端与被控端隔离同账号免授权与跨账号访客退避计数，支持桌面、Android 与 iOS 直接输入对方固定设备码 + 6 位无人值守 PIN 建立会话（`internal/store`、`internal/unattended`、`internal/server`、`cmd/deskpeer-agent`、`cmd/deskpeer`、Android、iOS）。
+- 优化 Mac 控制 Windows 鼠标指针跟手度：协议新增 `HideRemoteCursor` 与 `cursor.shape` 同步消息，Windows 被控端通过 `GetCursorInfo` 差异推送原生光标形状并默认关闭视频画面光标叠加（`-draw_mouse 0`）；桌面控制端将指针发送迁至独立后台合并协程（`4ms` 节拍、严格序号单调）并直接渲染原生硬件光标，同时移除 Windows `mouse/move` 热路径的 UIPI 与 200ms 桌面切换阻塞并节流光标位置轮询（`internal/protocol`、`internal/input`、`cmd/deskpeer-agent`、`cmd/deskpeer`）。
+- 修复 Windows 被控端隐私黑屏与断开自动锁屏：在 `internal/privacycurtain` 通过 `magnification.dll`（`MagShowSystemCursor`）在黑屏期间隐藏物理实体鼠标并在退出时可靠恢复；新增跨平台 `internal/screenlock`（支持 Windows `DeskPeerService` `LocalSystem` 服务向活动控制台会话拉起锁屏），并在设置开关变更与所有控制会话结束时正确同步执行。
+- 隐藏默认信令服务器地址（`signal.syngnat.top`）：桌面、Android 与 iOS 登录页与设置页在地址未修改或留空时不再明文展示默认地址，置空自动回退默认节点，用户自定义地址正常回显。
+- 完善桌面端远控交互、文件传输与服务目录：新增自定义功能快捷键与跨系统键位映射面板、分层会话工具栏浮窗与独立持久化文件传输卡片；修复 Windows `LocalSystem` 服务下载目录误落入 `systemprofile` 的问题（`internal/winlock` 回退到活动控制台用户目录）并将文件分片收紧至 `60 KiB`；支持直接退出完整回收子进程树并禁用 Pion mDNS 组播降低 Agent 空闲 CPU 占用（`internal/filetransfer`、`internal/session`、`LESSONS.md`）。
+- 新增 Android 与 iOS 应用内版本检查、后台下载与移动控屏增强：Android 新增 `UpdateDownloadService` 前台下载与 `UpdateDialog` 安装提示弹窗，iOS 在 `DeskPeerCore` 新增 `AppUpdateChecker`、`BackgroundIpaDownloader` 与 `UpdatePromptSheet`，并补齐双端虚拟鼠标模式与手动横竖屏切换。
+
+### English
+
+- Add persistent 9-digit fixed device code cross-account direct connect and standalone unattended PIN verification: isolate internal vs external backoff counters in `internal/store`, `internal/unattended`, `internal/server`, `cmd/deskpeer-agent`, `cmd/deskpeer`, Android, and iOS.
+- Eliminate Mac-to-Windows mouse pointer stutter and sluggishness: extend `internal/protocol` with `HideRemoteCursor` and `cursor.shape` sync, have Windows hosts sample OS cursor shapes via `GetCursorInfo` with `-draw_mouse 0` capture, move Desktop pointer coalescing off the Cocoa main thread into a 250 Hz sequential sender rendering synced native hardware cursors, and remove UIPI / 200 ms desktop-switch stalls from the Windows `mouse/move` hot path (`internal/input`, `cmd/deskpeer-agent`, `cmd/deskpeer`).
+- Fix Windows privacy curtain cursor leak and auto-lock on disconnect: hide the hardware cursor via Magnification API (`MagShowSystemCursor`) while the privacy blackout curtain is active (`internal/privacycurtain`), and add cross-platform `internal/screenlock` (including Windows `LocalSystem` console-session lock) triggered on last session disconnect with reliable host policy sync.
+- Hide the default signaling server URL (`signal.syngnat.top`) across Desktop, Android, and iOS login and settings UIs when unmodified or blank, automatically falling back to the default endpoint while still showing custom user-configured URLs.
+- Upgrade Desktop controls, file transfers, and service paths: add customizable remote session shortcuts, layered toolbar popovers, persistent file transfer status cards, `internal/winlock` active console user download directory fallback for `LocalSystem` services, `60 KiB` SCTP-safe file chunking, clean quit process-tree cleanup, and Pion mDNS multicast disablement (`LESSONS.md` L-010).
+- Add Android and iOS in-app update checks and downloaders (`UpdateDownloadService` / `UpdateDialog`, `AppUpdateChecker` / `BackgroundIpaDownloader` / `UpdatePromptSheet`) alongside virtual mouse mode and manual screen orientation locking.
+
 ## 0.0.43
 
 ### 中文
