@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
@@ -552,6 +553,15 @@ private fun ConnectionSheet(
                 color = p.textPrimary,
                 style = MaterialTheme.typography.headlineMedium,
             )
+            val formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
+            if (formattedDeviceCode.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    stringResource(R.string.device_code_label, formattedDeviceCode),
+                    color = p.textSecondary,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Row(
                 Modifier

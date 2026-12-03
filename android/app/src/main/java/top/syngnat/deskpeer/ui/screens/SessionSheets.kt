@@ -39,6 +39,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -51,11 +53,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +69,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.LiveInputAction
+import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionQuality
@@ -532,7 +537,10 @@ fun QualitySheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GestureGuideSheet(
-    trackpad: Boolean,
+    pointerMode: PointerControlMode,
+    showMouseButtons: Boolean,
+    onPointerModeChange: (PointerControlMode) -> Unit,
+    onShowMouseButtonsChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -545,6 +553,7 @@ fun GestureGuideSheet(
         dragHandle = { SheetHandle() },
     ) {
         CompositionLocalProvider(LocalDeskPeerPalette provides DeskPeer12TDarkPalette) {
+            val sp = LocalDeskPeerPalette.current
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -552,15 +561,79 @@ fun GestureGuideSheet(
                     .padding(horizontal = 22.dp),
             ) {
                 SheetTitle(Icons.Outlined.TouchApp, stringResource(R.string.gestures_title))
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(
-                        if (trackpad) R.string.gestures_mode_trackpad else R.string.gestures_mode_direct,
-                    ),
-                    color = p.stageAccent,
-                    style = MaterialTheme.typography.labelLarge,
+                Spacer(Modifier.height(16.dp))
+                SectionLabel(stringResource(R.string.control_mode_title))
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(sp.stageRaised)
+                        .border(1.dp, sp.stageBorder, RoundedCornerShape(16.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(sp.stageSurface)
+                            .border(1.dp, sp.stageBorder, RoundedCornerShape(12.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        PointerModeSegment(
+                            label = stringResource(R.string.control_mode_direct),
+                            isSelected = pointerMode == PointerControlMode.DIRECT_TOUCH,
+                            onClick = { onPointerModeChange(PointerControlMode.DIRECT_TOUCH) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        PointerModeSegment(
+                            label = stringResource(R.string.control_mode_virtual_mouse),
+                            isSelected = pointerMode == PointerControlMode.VIRTUAL_MOUSE,
+                            onClick = { onPointerModeChange(PointerControlMode.VIRTUAL_MOUSE) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    HorizontalDivider(color = sp.stageBorder, thickness = 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.show_mouse_buttons_title),
+                                color = sp.stageText,
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.show_mouse_buttons_hint),
+                                color = sp.stageMuted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Switch(
+                            checked = showMouseButtons,
+                            onCheckedChange = onShowMouseButtonsChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = sp.accentText,
+                                checkedTrackColor = sp.stageAccent,
+                                uncheckedThumbColor = sp.stageText,
+                                uncheckedTrackColor = sp.stageSurface,
+                                uncheckedBorderColor = sp.stageBorder,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                GestureGuideRow(
+                    stringResource(R.string.gestures_trackpad_title),
+                    stringResource(R.string.gestures_trackpad_body),
                 )
-                Spacer(Modifier.height(14.dp))
                 GestureGuideRow(
                     stringResource(R.string.gestures_scroll_title),
                     stringResource(R.string.gestures_scroll_body),
@@ -581,13 +654,39 @@ fun GestureGuideSheet(
                     stringResource(R.string.gestures_three_finger_title),
                     stringResource(R.string.gestures_three_finger_body),
                 )
-                GestureGuideRow(
-                    stringResource(R.string.gestures_trackpad_title),
-                    stringResource(R.string.gestures_trackpad_body),
-                )
                 Spacer(Modifier.height(26.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun PointerModeSegment(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalDeskPeerPalette.current
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (isSelected) p.stageAccent else Color.Transparent)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .semantics { selected = isSelected }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (isSelected) p.accentText else p.stageText,
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

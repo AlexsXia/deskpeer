@@ -33,6 +33,8 @@ fun RemoteGestureLayer(
     panOffset: Offset = Offset.Zero,
     onTransformChange: (Float, Offset) -> Unit = { _, _ -> },
     onCursorChange: (Float, Float) -> Unit = { _, _ -> },
+    leftDragLocked: Boolean = false,
+    onReleaseDragLock: () -> Unit = {},
     onToggleControls: () -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -47,6 +49,8 @@ fun RemoteGestureLayer(
     val currentPanOffset by rememberUpdatedState(panOffset)
     val currentOnTransformChange by rememberUpdatedState(onTransformChange)
     val currentOnCursorChange by rememberUpdatedState(onCursorChange)
+    val currentLeftDragLocked by rememberUpdatedState(leftDragLocked)
+    val currentOnReleaseDragLock by rememberUpdatedState(onReleaseDragLock)
     val currentOnToggleControls by rememberUpdatedState(onToggleControls)
     val currentOnOpenKeyboard by rememberUpdatedState(onOpenKeyboard)
 
@@ -309,7 +313,7 @@ fun RemoteGestureLayer(
 
                         if (currentTrackpad) {
                             if (moved) {
-                                if (dragPending && !trackpadDragging) {
+                                if (dragPending && !trackpadDragging && !currentLeftDragLocked) {
                                     engine.mouseDown("left")
                                     trackpadDragging = true
                                 }
@@ -395,7 +399,11 @@ fun RemoteGestureLayer(
                 if (!longPressTriggered && !threeFingerActionFired) {
                     if (maxPointers == 1 && !moved) {
                         if (currentTrackpad) {
-                            engine.clickLast()
+                            if (currentLeftDragLocked) {
+                                currentOnReleaseDragLock()
+                            } else {
+                                engine.clickLast()
+                            }
                         } else {
                             normalize(start)?.let {
                                 engine.clickAt(it.x, it.y)

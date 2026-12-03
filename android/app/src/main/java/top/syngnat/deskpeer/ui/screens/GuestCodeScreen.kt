@@ -25,7 +25,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -48,6 +51,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,11 +75,13 @@ fun GuestCodeScreen(
     uiState: AppUiState,
     onBack: () -> Unit,
     onSetForceTurn: (Boolean) -> Unit = {},
-    onConnect: (String, Int) -> Unit,
+    onConnect: (String, Int, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     val haptic = LocalHapticFeedback.current
     var digits by rememberSaveable { mutableStateOf("") }
+    var unattendedPin by rememberSaveable { mutableStateOf("") }
+    var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
 
     fun pressKey(key: String) {
@@ -230,11 +237,42 @@ fun GuestCodeScreen(
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.guest_pin_hint),
+                    color = p.textMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(6.dp))
+                DeskPeerTextField(
+                    value = unattendedPin,
+                    onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                    label = stringResource(R.string.guest_pin_label),
+                    enabled = !uiState.busy,
+                    modifier = Modifier.testTag("guest_pin_field"),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done,
+                    ),
+                    visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPin = !showPin }) {
+                            Icon(
+                                if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = stringResource(
+                                    if (showPin) R.string.accessibility_hide_pin else R.string.accessibility_show_pin,
+                                ),
+                                tint = p.textMuted,
+                            )
+                        }
+                    },
+                )
+
                 Spacer(Modifier.height(14.dp))
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
                     text = stringResource(R.string.button_connect_now),
-                    onClick = { onConnect(digits, permissionMode) },
+                    onClick = { onConnect(digits, permissionMode, unattendedPin) },
                     enabled = !uiState.busy && digits.length == 9,
                     loading = uiState.busy,
                     icon = Icons.AutoMirrored.Outlined.ArrowForward,

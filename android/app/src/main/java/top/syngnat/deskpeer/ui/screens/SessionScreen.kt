@@ -3,7 +3,6 @@ package top.syngnat.deskpeer.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -59,6 +58,7 @@ import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
@@ -98,6 +98,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,17 +121,22 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
+import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.TouchGestureMath
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.VirtualMouseMath
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.RemoteGestureLayer
 import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
+import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
+import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
 import top.syngnat.deskpeer.ui.theme.StageBlack
 import top.syngnat.deskpeer.ui.theme.StageAccent
 import top.syngnat.deskpeer.ui.theme.StageBorder
@@ -154,7 +160,11 @@ fun SessionScreen(
     val engine = viewModel.sessionController()
     val activity = remember(context) { context.findActivity() }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
-    var trackpad by rememberSaveable { mutableStateOf(false) }
+    var pointerMode by rememberSaveable { mutableStateOf(PointerControlMode.DEFAULT) }
+    var showMouseButtons by rememberSaveable { mutableStateOf(true) }
+    var leftDragLocked by remember { mutableStateOf(false) }
+    var leftPadHeld by remember { mutableStateOf(false) }
+    var sessionOrientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showInlineKeyboard by rememberSaveable { mutableStateOf(false) }
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
@@ -196,7 +206,6 @@ fun SessionScreen(
     DisposableEffect(activity) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -205,6 +214,46 @@ fun SessionScreen(
             activity.requestedOrientation = originalOrientation
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    LaunchedEffect(activity, sessionOrientation) {
+        activity?.requestedOrientation = sessionOrientation.toAndroidRequestedOrientation()
+    }
+
+    LaunchedEffect(pointerMode, showMouseButtons, showInlineKeyboard, state.permissions.mouse, state.phase) {
+        val padAvailable = state.phase == SessionPhase.CONNECTED &&
+            pointerMode.isVirtualMouse &&
+            showMouseButtons &&
+            state.permissions.mouse &&
+            !showInlineKeyboard
+        if (!padAvailable) {
+            if (leftDragLocked || leftPadHeld) {
+                engine?.mouseUp("left")
+            }
+            leftDragLocked = false
+            leftPadHeld = false
+        }
+    }
+
+    DisposableEffect(engine) {
+        onDispose {
+            if (leftDragLocked || leftPadHeld) {
+                engine?.mouseUp("left")
+            }
+        }
+    }
+
+    LaunchedEffect(stageSize) {
+        if (stageSize.width > 0 && stageSize.height > 0 && zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD) {
+            val (clampedX, clampedY) = TouchGestureMath.clampViewportPan(
+                zoom = zoomScale,
+                panX = panOffset.x,
+                panY = panOffset.y,
+                viewWidth = stageSize.width.toFloat(),
+                viewHeight = stageSize.height.toFloat(),
+            )
+            panOffset = Offset(clampedX, clampedY)
         }
     }
 
@@ -245,7 +294,7 @@ fun SessionScreen(
             )
             RemoteGestureLayer(
                 engine = engine,
-                trackpad = trackpad,
+                trackpad = pointerMode.isVirtualMouse,
                 remoteWidth = remoteWidth,
                 remoteHeight = remoteHeight,
                 sensitivity = appUiState.trackpadSensitivity,
@@ -258,6 +307,13 @@ fun SessionScreen(
                 },
                 onCursorChange = { nx, ny ->
                     virtualCursor = Offset(nx, ny)
+                },
+                leftDragLocked = leftDragLocked,
+                onReleaseDragLock = {
+                    if (leftDragLocked) {
+                        leftDragLocked = false
+                        engine.mouseUp("left")
+                    }
                 },
                 onToggleControls = {
                     controlsVisible = !controlsVisible
@@ -275,35 +331,60 @@ fun SessionScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (trackpad && stageSize.width > 0 && stageSize.height > 0) {
-                val rect = RemoteViewport.fitRect(
-                    stageSize.width.toFloat(),
-                    stageSize.height.toFloat(),
-                    remoteWidth,
-                    remoteHeight,
+            if (pointerMode.isVirtualMouse && stageSize.width > 0 && stageSize.height > 0) {
+                val cursorPoint = VirtualMouseMath.cursorScreenPosition(
+                    normalizedX = virtualCursor.x,
+                    normalizedY = virtualCursor.y,
+                    viewWidthPx = stageSize.width.toFloat(),
+                    viewHeightPx = stageSize.height.toFloat(),
+                    remoteWidth = remoteWidth,
+                    remoteHeight = remoteHeight,
+                    zoomScale = zoomScale,
+                    panXPx = panOffset.x,
+                    panYPx = panOffset.y,
                 )
-                if (rect.width > 0f && rect.height > 0f) {
-                    val unzoomedX = rect.left + virtualCursor.x * rect.width
-                    val unzoomedY = rect.top + virtualCursor.y * rect.height
-                    val cx = stageSize.width / 2f
-                    val cy = stageSize.height / 2f
-                    val screenX = cx + panOffset.x + (unzoomedX - cx) * zoomScale
-                    val screenY = cy + panOffset.y + (unzoomedY - cy) * zoomScale
-                    val dotRadiusPx = with(LocalDensity.current) { 8.dp.toPx() }
-                    Box(
-                        modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    (screenX - dotRadiusPx).roundToInt(),
-                                    (screenY - dotRadiusPx).roundToInt(),
-                                )
-                            }
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(StageAccent.copy(alpha = 0.28f))
-                            .border(2.dp, StageAccent, CircleShape),
+                if (cursorPoint != null) {
+                    VirtualMouseCursor(
+                        screenX = cursorPoint.xPx,
+                        screenY = cursorPoint.yPx,
+                        leftPressed = leftPadHeld || leftDragLocked,
                     )
                 }
+            }
+            if (
+                pointerMode.isVirtualMouse &&
+                showMouseButtons &&
+                state.permissions.mouse &&
+                !showInlineKeyboard &&
+                stageSize.width > 0 &&
+                stageSize.height > 0
+            ) {
+                VirtualMouseButtonPad(
+                    stageSize = stageSize,
+                    controlsVisible = controlsVisible,
+                    leftDragLocked = leftDragLocked,
+                    hapticEnabled = appUiState.hapticFeedback,
+                    onLeftPressChanged = { pressed ->
+                        leftPadHeld = pressed
+                        if (pressed) {
+                            engine.mouseDown("left")
+                        } else {
+                            engine.mouseUp("left")
+                        }
+                    },
+                    onToggleLeftDragLock = {
+                        val nextLocked = !leftDragLocked
+                        leftDragLocked = nextLocked
+                        if (nextLocked) {
+                            engine.mouseDown("left")
+                        } else {
+                            engine.mouseUp("left")
+                        }
+                    },
+                    onRightDown = { engine.mouseDown("right") },
+                    onRightUp = { engine.mouseUp("right") },
+                    onScroll = { delta -> engine.wheel(delta) },
+                )
             }
             if (zoomScale > TouchGestureMath.ZOOM_SNAP_THRESHOLD || controlsVisible) {
                 val zoomInDescription = stringResource(R.string.accessibility_zoom_in)
@@ -506,8 +587,13 @@ fun SessionScreen(
                     }
                     SessionToolRail(
                         state = state,
-                        trackpad = trackpad,
-                        onToggleTrackpad = { trackpad = !trackpad },
+                        pointerMode = pointerMode,
+                        orientation = sessionOrientation,
+                        onTogglePointerMode = { pointerMode = pointerMode.toggled() },
+                        onToggleOrientation = {
+                            sessionOrientation = sessionOrientation.toggled()
+                            dockTouchSeq++
+                        },
                         onLeftClick = { engine?.clickLast("left") },
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { engine?.wheel(120) },
@@ -579,7 +665,10 @@ fun SessionScreen(
     }
     if (showGestures) {
         GestureGuideSheet(
-            trackpad = trackpad,
+            pointerMode = pointerMode,
+            showMouseButtons = showMouseButtons,
+            onPointerModeChange = { pointerMode = it },
+            onShowMouseButtonsChange = { showMouseButtons = it },
             onDismiss = { showGestures = false },
         )
     }
@@ -932,8 +1021,10 @@ private fun SessionTopHud(viewModel: AppViewModel, onDisconnect: () -> Unit) {
 @Composable
 private fun SessionToolRail(
     state: SessionChromeState,
-    trackpad: Boolean,
-    onToggleTrackpad: () -> Unit,
+    pointerMode: PointerControlMode,
+    orientation: SessionOrientation,
+    onTogglePointerMode: () -> Unit,
+    onToggleOrientation: () -> Unit,
     onLeftClick: () -> Unit,
     onRightClick: () -> Unit,
     onScrollUp: () -> Unit,
@@ -944,6 +1035,9 @@ private fun SessionToolRail(
     onGestures: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
+    val orientationStateDesc = stringResource(
+        if (orientation.isLandscape) R.string.session_orientation_landscape else R.string.session_orientation_portrait,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -954,10 +1048,18 @@ private fun SessionToolRail(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HudTool(
-            icon = if (trackpad) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
-            label = stringResource(if (trackpad) R.string.session_tool_trackpad else R.string.session_tool_direct),
-            selected = true,
-            onClick = onToggleTrackpad,
+            icon = if (pointerMode.isVirtualMouse) Icons.Outlined.Mouse else Icons.Outlined.TouchApp,
+            label = stringResource(if (pointerMode.isVirtualMouse) R.string.session_tool_trackpad else R.string.session_tool_direct),
+            selected = pointerMode.isVirtualMouse,
+            onClick = onTogglePointerMode,
+        )
+        HudTool(
+            icon = Icons.Outlined.ScreenRotation,
+            label = stringResource(R.string.session_tool_rotate),
+            selected = orientation.isLandscape,
+            accessibilityLabel = stringResource(R.string.accessibility_rotate_screen),
+            stateText = orientationStateDesc,
+            onClick = onToggleOrientation,
         )
         HudTool(Icons.Outlined.TouchApp, stringResource(R.string.session_tool_left_click), enabled = state.permissions.mouse, onClick = onLeftClick)
         HudTool(Icons.Outlined.Mouse, stringResource(R.string.session_tool_right_click), enabled = state.permissions.mouse, onClick = onRightClick)
@@ -992,6 +1094,8 @@ private fun HudTool(
     selected: Boolean = false,
     enabled: Boolean = true,
     danger: Boolean = false,
+    accessibilityLabel: String? = null,
+    stateText: String? = null,
     onClick: () -> Unit,
 ) {
     val color = when {
@@ -1006,12 +1110,20 @@ private fun HudTool(
             .clip(RoundedCornerShape(15.dp))
             .background(if (selected) StageAccent.copy(alpha = 0.13f) else StageSurface.copy(alpha = 0.94f))
             .border(1.dp, if (selected) StageAccent.copy(alpha = 0.36f) else StageBorder, RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics {
+                if (accessibilityLabel != null) {
+                    contentDescription = accessibilityLabel
+                }
+                if (stateText != null) {
+                    stateDescription = stateText
+                }
+            }
             .padding(horizontal = if (label == null) 12.dp else 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = label ?: stringResource(R.string.session_tool_scroll), tint = color, modifier = Modifier.size(19.dp))
+        Icon(icon, contentDescription = if (label == null && accessibilityLabel == null) stringResource(R.string.session_tool_scroll) else null, tint = color, modifier = Modifier.size(19.dp))
         if (label != null) {
             Spacer(Modifier.height(3.dp))
             Text(label, color = color, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)

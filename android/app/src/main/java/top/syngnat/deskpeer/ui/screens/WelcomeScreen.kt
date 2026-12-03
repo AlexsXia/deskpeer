@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.ui.components.BrandLockup
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
@@ -246,7 +247,12 @@ fun WelcomeScreen(
 @Composable
 private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () -> Unit) {
     val p = LocalDeskPeerPalette.current
-    val changeDescription = stringResource(R.string.accessibility_change_server) + " · " + serverHost(serverUrl)
+    val hostDisplay = if (ApiClient.isDefaultServerUrl(serverUrl)) {
+        stringResource(R.string.default_server_label)
+    } else {
+        serverHost(serverUrl)
+    }
+    val changeDescription = stringResource(R.string.accessibility_change_server) + " · " + hostDisplay
     Row(
         modifier = Modifier
             .widthIn(max = 185.dp)
@@ -267,7 +273,7 @@ private fun ServerSelector(serverUrl: String, signalRttMs: Long?, onClick: () ->
         )
         Spacer(Modifier.size(6.dp))
         Text(
-            text = if (signalRttMs != null) "${serverHost(serverUrl)} · ${signalRttMs}ms" else stringResource(R.string.settings_server),
+            text = if (signalRttMs != null) "$hostDisplay · ${signalRttMs}ms" else stringResource(R.string.settings_server),
             color = p.textSecondary,
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
@@ -288,16 +294,18 @@ private fun ServerConnectionSheet(
     onSave: (String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
-    var server by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
+    var server by rememberSaveable(initialUrl) { mutableStateOf(ApiClient.editableServerUrl(initialUrl)) }
     var error by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val requiredMessage = stringResource(R.string.error_server_required)
     val schemeMessage = stringResource(R.string.error_server_scheme)
 
     fun submit() {
         val value = server.trim().trimEnd('/')
         when {
-            value.isBlank() -> error = requiredMessage
+            value.isBlank() || ApiClient.isDefaultServerUrl(value) -> {
+                error = null
+                onSave("")
+            }
             !value.startsWith("https://") && !(BuildConfig.IS_DEV && value.startsWith("http://")) -> error = schemeMessage
             else -> {
                 error = null
