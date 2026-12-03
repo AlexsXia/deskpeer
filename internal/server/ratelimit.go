@@ -14,9 +14,12 @@ const (
 	registerAttemptWindow = 30 * time.Minute
 	iceAttemptLimit       = 60
 	iceAttemptWindow      = time.Minute
-	codeAttemptLimit      = 30
-	codeAttemptWindow     = time.Minute
-	maxLimiterEntries     = 10_000
+	codeAttemptLimit             = 30
+	codeAttemptWindow            = time.Minute
+	unattendedIPAttemptLimit     = 10
+	unattendedTargetAttemptLimit = 15
+	unattendedAttemptWindow      = 5 * time.Minute
+	maxLimiterEntries            = 10_000
 )
 
 type attemptLimiter struct {

@@ -447,3 +447,137 @@ func TestUserPreferencesLanguageColumnMigration(t *testing.T) {
 		t.Fatalf("migrated prefs = %+v", prefs)
 	}
 }
+
+func TestDeviceCodeGenerationLookupAndMigration(t *testing.T) {
+	path := t.TempDir() + "/device_code.db"
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hash, _ := auth.HashPassword("correct horse battery staple")
+	u, err := s.CreateUser(ctx, "codes@example.com", hash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c1, err := s.CreateDevice(ctx, u.ID, "ctrl-1", "windows", "", DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.CreateDevice(ctx, u.ID, "ctrl-2", "android", "", DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1.DeviceCode != "" || c2.DeviceCode != "" {
+		t.Fatalf("controller devices should have empty DeviceCode, got %q and %q", c1.DeviceCode, c2.DeviceCode)
+	}
+
+	t1, err := s.CreateDevice(ctx, u.ID, "target-1", "windows", "pub-1", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := s.CreateDevice(ctx, u.ID, "target-2", "darwin", "pub-2", DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dev := range []Device{t1, t2} {
+		if len(dev.DeviceCode) != 9 {
+			t.Fatalf("target %s DeviceCode = %q, want 9 digits", dev.ID, dev.DeviceCode)
+		}
+		for i := 0; i < len(dev.DeviceCode); i++ {
+			if dev.DeviceCode[i] < '0' || dev.DeviceCode[i] > '9' {
+				t.Fatalf("target %s DeviceCode = %q, want digits only", dev.ID, dev.DeviceCode)
+			}
+		}
+		exists, err := s.DeviceCodeExists(ctx, dev.DeviceCode)
+		if err != nil || !exists {
+			t.Fatalf("DeviceCodeExists(%q) = (%v, %v), want true", dev.DeviceCode, exists, err)
+		}
+		got, err := s.GetDeviceByCode(ctx, " "+dev.DeviceCode+" ")
+		if err != nil {
+			t.Fatalf("GetDeviceByCode(%q): %v", dev.DeviceCode, err)
+		}
+		if got.ID != dev.ID {
+			t.Fatalf("GetDeviceByCode(%q).ID = %q, want %q", dev.DeviceCode, got.ID, dev.ID)
+		}
+	}
+	if t1.DeviceCode == t2.DeviceCode {
+		t.Fatalf("targets got duplicate code %q", t1.DeviceCode)
+	}
+	if exists, err := s.DeviceCodeExists(ctx, ""); err != nil || exists {
+		t.Fatalf("DeviceCodeExists(\"\") = (%v, %v), want false", exists, err)
+	}
+	if _, err := s.GetDeviceByCode(ctx, "000000000"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetDeviceByCode(unknown) = %v, want ErrNotFound", err)
+	}
+	_ = s.Close()
+
+	// Test migration backfill on a legacy DB lacking device_code.
+	legacyPath := t.TempDir() + "/legacy_device_code.db"
+	rawDB, err := sql.Open("sqlite", legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`
+		CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL, created_at INTEGER NOT NULL);
+		CREATE TABLE devices (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL,
+			platform TEXT NOT NULL,
+			public_key TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'target',
+			group_name TEXT NOT NULL DEFAULT '',
+			favorite INTEGER NOT NULL DEFAULT 0,
+			auth_policy TEXT NOT NULL DEFAULT 'trusted',
+			mac_address TEXT NOT NULL DEFAULT '',
+			last_ip TEXT NOT NULL DEFAULT '',
+			preferred_codec TEXT NOT NULL DEFAULT '',
+			tags TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			last_seen_at INTEGER
+		);
+		INSERT INTO users(id, email, password_hash, role, created_at) VALUES ('u1', 'mig@example.com', 'h', 'user', 1);
+		INSERT INTO devices(id, user_id, name, platform, public_key, role, created_at) VALUES
+			('t-old-1', 'u1', 'Old Target 1', 'windows', 'pk1', 'target', 1),
+			('t-old-2', 'u1', 'Old Target 2', 'linux', 'pk2', 'target', 2),
+			('c-old-1', 'u1', 'Old Ctrl 1', 'android', '', 'controller', 3),
+			('c-old-2', 'u1', 'Old Ctrl 2', 'ios', '', 'controller', 4);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	_ = rawDB.Close()
+
+	migrated, err := Open(legacyPath)
+	if err != nil {
+		t.Fatalf("Open legacy DB: %v", err)
+	}
+	defer migrated.Close()
+
+	oldT1, err := migrated.GetDevice(ctx, "t-old-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldT2, err := migrated.GetDevice(ctx, "t-old-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldC1, err := migrated.GetDevice(ctx, "c-old-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldC2, err := migrated.GetDevice(ctx, "c-old-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldT1.DeviceCode) != 9 || len(oldT2.DeviceCode) != 9 || oldT1.DeviceCode == oldT2.DeviceCode {
+		t.Fatalf("migrated target codes = %q and %q", oldT1.DeviceCode, oldT2.DeviceCode)
+	}
+	if oldC1.DeviceCode != "" || oldC2.DeviceCode != "" {
+		t.Fatalf("migrated controller codes = %q and %q, want empty", oldC1.DeviceCode, oldC2.DeviceCode)
+	}
+	if got, err := migrated.GetDeviceByCode(ctx, oldT1.DeviceCode); err != nil || got.ID != oldT1.ID {
+		t.Fatalf("GetDeviceByCode after migration = (%+v, %v)", got, err)
+	}
+}

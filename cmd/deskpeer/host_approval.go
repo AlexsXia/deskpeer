@@ -28,6 +28,9 @@ func (a *app) watchHostApproval() {
 }
 
 func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool) {
+	if a.quitting.Load() {
+		return
+	}
 	if !open {
 		if a.hostApprovalOpen {
 			a.hostApprovalOpen = false

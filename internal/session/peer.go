@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/transport/v5"
@@ -77,6 +78,12 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetICEMaxBindingRequests(maxBindingReqs)
 	settingEngine.SetInterfaceFilter(allowICEInterface)
 	settingEngine.SetIPFilter(allowICEIP)
+	// DeskPeer uses native Go/Android/iOS clients that advertise IP candidates rather than
+	// browser mDNS (.local) candidates. Disabling Pion's mDNS listener avoids binding port
+	// 5353 multicast sockets (even in ForceRelay mode), prevents LAN Bonjour wakeups and
+	// macOS Local Network prompts, and eliminates upstream pion/mdns/v2 non-backoff readLoop
+	// CPU spins if a host/firewall returns persistent socket errors.
+	settingEngine.SetICEMulticastDNSMode(ice.MulticastDNSModeDisabled)
 
 	var pn *punchNet
 	var puncher *hardNATPuncher

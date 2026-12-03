@@ -11,12 +11,13 @@ When launched, the desktop client starts the bundled Agent from the same package
 Two operating modes:
 
 - **Signed out / anonymous sharing**: The Agent registers a temporary share target with a rotating 9-digit Remote Code without modifying any account device directory. Every incoming remote-code session still requires local user approval.
-- **Signed in**: The Agent reuses the client's protected account session to register a persistent `target` device under the account, supporting device-list connections, trusted same-account access, and 6-digit unattended PINs.
+- **Signed in**: The Agent reuses the client's protected account session to register a persistent `target` device under the account (including a permanent 9-digit `device_code` synced into `managed-guest-code.json`), supporting device-list connections, trusted same-account access, and 6-digit unattended PINs.
 
 Default state and log files in managed mode (under `%APPDATA%\DeskPeer\` on Windows, or the user config directory on macOS/Linux):
 
 - `managed-agent-identity.json`: Managed Agent device identity.
-- `managed-guest-code.json`: Current Remote Code cache.
+- `managed-guest-code.json`: Current temporary Remote Code cache and permanent `device_code`.
+- `unattended.json`: Unattended PIN state and `allow_external` toggle (`DESKPEER_UNATTENDED_PATH` is explicitly passed by the desktop client when starting the managed Agent and syncing Windows service config).
 - `managed-agent.log`: Managed Agent runtime log.
 
 When verifying client or Agent startup changes, confirm that logs contain `share target ready` / `device ready` followed by `agent online`.
@@ -86,7 +87,7 @@ Relative paths inside the JSON file resolve relative to the config file director
 | `DESKPEER_SHARE_ONLY=1` | Anonymous sharing mode without signing in. |
 | `DESKPEER_PARENT_PID` | Parent PID for managed mode; Agent exits when parent disappears. |
 | `DESKPEER_DOWNLOAD_DIR` | File transfer target directory (defaults to `Downloads/DeskPeer`). |
-| `DESKPEER_UNATTENDED_PATH` | Unattended state file; Agent and client must point to the same file. |
+| `DESKPEER_UNATTENDED_PATH` | Unattended state file (PIN hash & `allow_external`); passed automatically by the desktop client to both the managed Agent and Windows service config (`unattended_path` and `env`) so both read/write the same file. |
 | `DESKPEER_FORCE_TURN=1` | Force TURN relay only (diagnostics). |
 | `DESKPEER_TURN_IP` | Override TURN IP when local DNS / Fake-IP (`198.18.0.0/15`) interferes. |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | Minimum wait before allowing automatic relay selection (default `1000` ms; `2000` restores Pion default). |
@@ -94,6 +95,20 @@ Relative paths inside the JSON file resolve relative to the config file director
 | `DESKPEER_DISABLE_NAT_MAP=1` | Disable automatic UPnP / NAT-PMP / PCP port mapping (diagnostics). |
 | `DESKPEER_REPLACE_LOCK_MODE` | Identity lock takeover mode on upgrade/reload (`stale` or `force`). |
 | `DESKPEER_AUTO_APPROVE_ATTENDED=1` | Headless/CI acceptance only; never enable on production machines. |
+
+### Unattended CLI management
+
+Configure or inspect the unattended PIN and external device-code access switch (`allow_external` defaults to `true`):
+
+```sh
+echo "123456" | deskpeer-agent.exe unattended set
+deskpeer-agent.exe unattended allow-external off   # allow unattended PIN from same-account controllers only
+deskpeer-agent.exe unattended allow-external on    # allow external permanent device code + PIN connections
+deskpeer-agent.exe unattended status               # prints enabled=... allow_external=... updated_at=...
+deskpeer-agent.exe unattended disable
+```
+
+Both `SetPassword` and `Disable` preserve the configured `allow_external` preference.
 
 ### Sign-in autostart (Windows)
 

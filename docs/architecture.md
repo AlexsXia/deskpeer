@@ -165,16 +165,17 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ### 5.3 无人值守
 
-- 每台设备可设置独立的 6 位数字无人值守 PIN，PIN 只保存为本机 Argon2id 哈希；Unix 平台状态文件设为 0600，Windows 当前依赖用户配置目录 ACL。
+- 每台设备可设置独立的 6 位数字无人值守 PIN，PIN 只保存为本机 Argon2id 哈希；Unix 平台状态文件设为 0600，Windows 当前依赖用户配置目录 ACL。无人值守默认关闭，用户必须在设备上显式开启。
 - 控制端用目标设备注册的 X25519 公钥加密 PIN，使用 HKDF-SHA256 派生密钥和 AES-GCM 认证加密；服务端无法解密。
 - 加密封装绑定 `<session_id>:<controller_device_id>:<target_device_id>`，跨会话、跨设备重放会失败。
-- Agent 先验证 PIN，再签发 30 秒、单次使用的 offer 授权；错误 PIN 和关闭状态不会创建 PeerConnection。
-- 当前 Agent 进程内连续 5 次失败会阻断无人值守尝试 30 秒；重启后计数重置。无人值守默认关闭，用户必须在设备上显式开启。
+- `unattended.json` 支持 `allow_external` 开关（兼容旧文件默认 `true`），可在桌面端“安全与托管”或 `deskpeer-agent unattended allow-external on|off` 切换。关闭后，仅同账号设备允许使用无人值守 PIN；外部 `guest-*` 设备会被 Agent 拒绝（`External unattended access is disabled on this device.`），且不计入错误退避计数。
+- Agent 先验证 `allow_external` 与 PIN，再签发 30 秒、单次使用的 offer 授权；错误 PIN、关闭状态或外部禁用均不会创建 PeerConnection。
+- 两层限流防护：服务端对 `/ws/guest` 的 `unattended` 会话请求实施双窗口限流（来源 IP `10 次 / 5 分钟`、目标设备 `15 次 / 5 分钟`，超限返回 `too many unattended attempts; try again later`）；Agent 侧 `unattended.Gate` 将同账号与外部 `guest-*` 请求隔离计数，连续 5 次失败后按 `30 秒 / 2 分钟 / 10 分钟 / 30 分钟` 指数退避（成功一次即清零，重启后重置）。
 
 ### 5.4 有人值守确认与同账号直连
 
 - 已登录且属于同一账号的 `controller`/`target` 使用 `trusted` 模式；服务端验证双方账号一致，Agent 不弹本地确认，直接按默认 attended 权限接受（麦克风仍默认关闭）。
-- `trusted` 模式不接受 guest/share 设备；免登录远控码仍强制 `attended` 和本机确认。
+- `trusted` 模式不接受 guest/share 设备；临时访客码与匿名分享码仍强制 `attended` 和本机确认。
 - Agent 收到 `attended` 请求后不会自动接受，而是通过本机审批文件通知 DeskPeer UI；Windows 使用 MyGo 应用内模态框，不弹 Windows 原生窗口。
 - 审批框展示控制方、会话、倒计时和授权范围。屏幕查看始终启用；鼠标、键盘、文本/图片剪贴板、文件剪贴板、文件传输、系统声音和麦克风由机主按会话独立勾选。
 - 审批结果写入本机审批命令文件，除 `allow` / `reject` 外还携带 `permissions`。用户拒绝或 30 秒超时，Agent 发送 `session.reject`，不创建 PeerConnection。
@@ -182,16 +183,19 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - 用户同意前收到的 SDP offer 和 ICE candidate 会暂存在 Agent；同意后才创建 PeerConnection、应用 offer 并回放 candidate。
 - macOS/Linux 暂无应用内授权编辑器时仍使用系统确认框并按默认授权范围处理。`DESKPEER_AUTO_APPROVE_ATTENDED=1` 只用于 headless/CI 自动化，生产设备不得设置。
 
-### 5.5 免登录远控码
+### 5.5 免登录远控码与固定设备码
 
-用于“另一台设备临时控制本机”的场景：
+支持“临时访客分享”和“跨账号/免登录固定设备码 + 无人值守 PIN”两种场景：
 
-1. 目标电脑启动 DeskPeer 后，托管 Agent 即使未登录也会向服务端匿名注册一个临时 target 并领取远控码；登录账号后另有持久化 target。控制端不需要 DeskPeer 账号。
-2. 匿名托管 Agent 注册后由服务端签发临时 share token 和临时 target ID，随即生成 9 位数字远控码，每 8 分钟刷新一次。远控码有效期 10 分钟，服务端只保存带随机服务端密钥的 HMAC-SHA256，不写入 SQLite；Agent 把当前码写入本机 `0600` 的托管远控码状态文件供桌面 UI 展示。
-3. 控制端在访客界面输入远控码。`POST /api/v1/guest/join` 不需要账号，按来源 IP 限制 20 次 / 5 分钟。成功后获得随机访客令牌和临时 `guest-<opaque>` 设备 ID。
-4. 访客令牌与远控码分开过期，默认 12 小时，仅保存在服务端内存。远控码过期只阻止新的加入；服务重启或访客令牌到期后，控制端必须重新输入新的有效远控码。服务端不会把访客设备写入账号设备表。
-5. 访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备；匿名 target 使用 `/ws/share`。访客 `session.request` 强制使用 `attended`，目标端必须本地确认；远控码不能绕过无人值守 PIN 或本地确认。
-6. 远控码在 10 分钟有效期内可重复用于重连；每次建立新会话仍由目标端确认。访客 ID 只存在于内存，不参与账号在线状态广播。
+1. **临时远控码**：目标电脑启动 DeskPeer 后，托管 Agent 即使未登录也会向服务端匿名注册一个临时 share target 并领取 9 位远控码，每 8 分钟刷新一次、有效期 10 分钟；服务端仅在内存保存带随机密钥的 HMAC-SHA256，不写入 SQLite。生成临时码时会避开已分配的永久设备码。
+2. **永久固定设备码（`device_code`）**：已登录注册的 `target` 设备（非 `controller`）会在数据库分配唯一的永久 9 位数字 `device_code`（部分唯一索引 `WHERE device_code != ''`），通过 `deviceJSON` 暴露给所属账号客户端，并由托管 Agent 写入本机 `guest-code.json` 供界面展示。
+3. **匿名/跨账号加入**：控制端无需退出当前账号（或无需登录）即可在快速连接界面输入 9 位远控码（以及可选 6 位无人值守 PIN）。`POST /api/v1/guest/join` 按来源 IP 限制 20 次 / 5 分钟：
+   - 匹配临时远控码时返回 `allow_unattended: false`；
+   - 未命中临时码但匹配在线/已注册目标的 `device_code` 时，通过 `sanitizeGuestTarget` 剥离敏感字段并保留目标 `PublicKey`，返回 `allow_unattended: true`、临时 `guest-<opaque>` 设备 ID 与 12 小时内存访客令牌。
+4. **信令隔离与模式强制**：访客 WebSocket `/ws/guest` 只能路由到已配对的目标设备；匿名 target 使用 `/ws/share`。`/ws/guest` 始终拒绝 `trusted` 模式：
+   - 临时远控码（`allow_unattended=false`）或未填 PIN 时强制走 `attended` 本地确认，不能绕过本机确认；
+   - 仅当目标通过固定 `device_code` 加入（`allow_unattended=true`）且目标 `auth_policy != attended` 时，控制端才可通过 `/ws/guest` 发送加密 PIN 的 `unattended` 请求，由目标端 Agent 解密校验 `allow_external` 与 PIN 哈希，并跳过同账号免解锁标记（不会触发受信任自动解锁）。
+5. 访客令牌默认 12 小时有效，仅保存在服务端内存；访客 ID 不写入账号设备表，也不参与账号在线状态广播。
 
 ## 6. 控制面协议
 

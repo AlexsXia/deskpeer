@@ -11,12 +11,13 @@ DeskPeer 的桌面客户端自带托管版被控进程（Windows 为 `deskpeer-a
 两种运行模式：
 
 - **未登录 / 匿名分享模式**：Agent 使用临时 share target，领取 9 位远控码；不会写入账号设备列表。每次通过远控码发起会话仍要求被控端弹窗人工同意。
-- **登录模式**：Agent 复用客户端保存的受保护会话凭证，将本机注册为当前账号下持久化的 `target` 设备，支持设备列表直连与 6 位无人值守 PIN。
+- **登录模式**：Agent 复用客户端保存的受保护会话凭证，将本机注册为当前账号下持久化的 `target` 设备（含永久 9 位固定 `device_code`），支持设备列表直连、同账号直连与 6 位无人值守 PIN；持久化 `device_code` 也会同步写入 `managed-guest-code.json`。
 
 托管模式的默认状态与日志位置（Windows 为 `%APPDATA%\DeskPeer\`，macOS/Linux 为对应系统用户配置目录）：
 
 - `managed-agent-identity.json`：托管 Agent 的设备身份。
-- `managed-guest-code.json`：当前匿名远控码缓存。
+- `managed-guest-code.json`：当前匿名远控码缓存及永久固定 `device_code`。
+- `unattended.json`：无人值守状态与 `allow_external` 开关（客户端启动托管 Agent 与同步 Windows 服务配置时均会显式传递 `DESKPEER_UNATTENDED_PATH`）。
 - `managed-agent.log`：托管 Agent 运行日志。
 
 排查客户端或 Agent 启动问题时，优先检查日志中是否出现 `share target ready` / `device ready` 与 `agent online`。
@@ -86,7 +87,7 @@ deskpeer-agent doctor --nat
 | `DESKPEER_SHARE_ONLY=1` | 不登录，仅运行匿名分享模式。 |
 | `DESKPEER_PARENT_PID` | 托管模式的父进程 PID；父进程消失后自动退出。 |
 | `DESKPEER_DOWNLOAD_DIR` | 文件接收目录，默认 `Downloads/DeskPeer`。 |
-| `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件；Agent 和控制端必须指向同一路径。 |
+| `DESKPEER_UNATTENDED_PATH` | 无人值守状态文件（含 PIN 哈希与 `allow_external`）；托管 Agent 与 Windows 服务配置文件（`unattended_path` 与 `env`）均由桌面端自动透传，确保读写同一文件。 |
 | `DESKPEER_FORCE_TURN=1` | 强制仅走 TURN relay，供网络诊断使用。 |
 | `DESKPEER_TURN_IP` | 在本地 DNS / Fake-IP（如 `198.18.0.0/15`）干扰时覆盖 TURN 服务器 IP。 |
 | `DESKPEER_RELAY_ACCEPTANCE_MS` | 自动回落时允许选中 relay 候选的最短等待（默认 `1000` 毫秒；设为 `2000` 恢复 Pion 原默认）。 |
@@ -94,6 +95,20 @@ deskpeer-agent doctor --nat
 | `DESKPEER_DISABLE_NAT_MAP=1` | 禁用 UPnP / NAT-PMP / PCP 自动端口映射（排障用）。 |
 | `DESKPEER_REPLACE_LOCK_MODE` | 升级或重载时的进程锁接管策略（`stale` / `force`）。 |
 | `DESKPEER_AUTO_APPROVE_ATTENDED=1` | 仅限 headless / CI 自动化验收使用，生产设备严禁开启。 |
+
+### 无人值守 CLI 管理
+
+可通过子命令配置或查看无人值守 PIN 与外部设备码访问开关（`allow_external` 默认为 `true`）：
+
+```sh
+echo "123456" | deskpeer-agent.exe unattended set
+deskpeer-agent.exe unattended allow-external off   # 仅允许同账号设备使用无人值守 PIN
+deskpeer-agent.exe unattended allow-external on    # 允许外部固定设备码 + PIN 连接
+deskpeer-agent.exe unattended status               # 输出 enabled=... allow_external=... updated_at=...
+deskpeer-agent.exe unattended disable
+```
+
+`SetPassword` 与 `Disable` 会保留已配置的 `allow_external` 偏好。
 
 ### 登录后自启（Windows）
 

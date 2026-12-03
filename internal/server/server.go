@@ -37,9 +37,11 @@ type Server struct {
 	registerLimiter      *attemptLimiter
 	iceLimiter           *attemptLimiter
 	codeLimiter          *attemptLimiter
-	guests               *guestRegistry
-	guestJoinLimiter     *attemptLimiter
-	shares               *shareRegistry
+	guests                  *guestRegistry
+	guestJoinLimiter        *attemptLimiter
+	unattendedIPLimiter     *attemptLimiter
+	unattendedTargetLimiter *attemptLimiter
+	shares                  *shareRegistry
 	shareRegisterLimiter *attemptLimiter
 	qrAuth               *qrAuthRegistry
 	qrStartLimiter       *attemptLimiter
@@ -64,9 +66,11 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		registerLimiter:      newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
 		iceLimiter:           newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
 		codeLimiter:          newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
-		guests:               newGuestRegistry(),
-		guestJoinLimiter:     newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
-		shares:               newShareRegistry(),
+		guests:                  newGuestRegistry(),
+		guestJoinLimiter:        newAttemptLimiter(guestJoinAttempt, guestJoinWindow),
+		unattendedIPLimiter:     newAttemptLimiter(unattendedIPAttemptLimit, unattendedAttemptWindow),
+		unattendedTargetLimiter: newAttemptLimiter(unattendedTargetAttemptLimit, unattendedAttemptWindow),
+		shares:                  newShareRegistry(),
 		shareRegisterLimiter: newAttemptLimiter(shareRegisterAttempt, shareRegisterWindow),
 		qrAuth:               newQRAuthRegistry(),
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),

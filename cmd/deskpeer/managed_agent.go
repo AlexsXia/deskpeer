@@ -27,6 +27,7 @@ type managedAgentState struct {
 	mu       sync.Mutex
 	opMu     sync.Mutex
 	cmd      *exec.Cmd
+	guard    *managedProcessGuard
 	done     chan struct{}
 	prevDone chan struct{}
 	wanted   bool
@@ -181,6 +182,7 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 		"DESKPEER_SESSION_PATH=" + sessionstore.DefaultPath(),
 		"DESKPEER_IDENTITY_PATH=" + managedAgentIdentityPath(),
 		"DESKPEER_GUEST_CODE_PATH=" + managedAgentGuestCodePath(),
+		"DESKPEER_UNATTENDED_PATH=" + unattendedStatePath(),
 		"DESKPEER_LOG_FILE=" + managedAgentLogPath(),
 		"DESKPEER_HOST_SESSION_PATH=" + hostsession.StatePath(),
 		"DESKPEER_HOST_SESSION_COMMAND_PATH=" + hostsession.CommandPath(),
@@ -317,13 +319,15 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 		log.Printf("start managed agent process: %v", err)
 		return
 	}
+	guard := attachManagedAgentProcess(cmd)
 	done := make(chan struct{})
 	a.managed.cmd = cmd
+	a.managed.guard = guard
 	a.managed.done = done
 	a.managed.mu.Unlock()
 
 	log.Printf("managed agent started: %s", cmd.Path)
-	go a.waitManagedAgent(cmd, done)
+	go a.waitManagedAgent(cmd, guard, done)
 	if !shareOnly {
 		go a.watchManagedAgentIdentity()
 	}
@@ -339,8 +343,9 @@ func shouldRespawnManagedAgent(err error) bool {
 	return true
 }
 
-func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
+func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done chan struct{}) {
 	err := cmd.Wait()
+	guard.Close()
 	close(done)
 	cleanupStagedAgentCommand(cmd)
 	respawn := shouldRespawnManagedAgent(err)
@@ -348,6 +353,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 	current := a.managed.cmd == cmd
 	if current {
 		a.managed.cmd = nil
+		a.managed.guard = nil
 		a.managed.done = nil
 	}
 	if a.managed.prevDone == done {
@@ -383,20 +389,30 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, done chan struct{}) {
 }
 
 func (a *app) stopManagedAgent() {
-	_ = hostsession.ClearState(hostsession.StatePath())
-	_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
-	_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
 	a.managed.mu.Lock()
 	a.managed.wanted = false
 	a.managed.gen++
 	cmd := a.managed.cmd
+	guard := a.managed.guard
 	done := a.managed.done
 	a.managed.cmd = nil
+	a.managed.guard = nil
 	a.managed.done = nil
 	if done != nil {
 		a.managed.prevDone = done
 	}
 	a.managed.mu.Unlock()
+	if cmd == nil && a.isWindowsServiceRunning() {
+		return
+	}
+	_ = hostsession.ClearState(hostsession.StatePath())
+	_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
+	_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
+	_ = os.Remove(managedAgentGuestCodePath())
+	if guard != nil {
+		guard.Terminate(cmd, done)
+		return
+	}
 	if cmd != nil && cmd.Process != nil {
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			log.Printf("stop managed agent: %v", err)
@@ -417,9 +433,12 @@ func (a *app) stopManagedAgentAndWait() {
 		case <-done:
 		case <-time.After(2 * time.Second):
 		}
+	}
+	if !a.isWindowsServiceRunning() {
 		_ = hostsession.ClearState(hostsession.StatePath())
 		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
 		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())
+		_ = os.Remove(managedAgentGuestCodePath())
 	}
 }
 

@@ -61,4 +61,28 @@ class ProtocolModelsTest {
     @Test fun remoteCodeDisplayGroupsDigits() {
         assertEquals("123-456-789", top.syngnat.deskpeer.core.net.ApiClient.displayRemoteCode("123 456 789"))
     }
+
+    @Test fun deviceAndGuestJoinDecodeOmittedAndPresentFields() {
+        val deviceOmitted = Wire.json.decodeFromString<Device>(
+            """{"id":"dev-1","name":"Workstation","platform":"windows"}""",
+        )
+        assertEquals("", deviceOmitted.deviceCode)
+
+        val devicePresent = Wire.json.decodeFromString<Device>(
+            """{"id":"dev-1","name":"Workstation","platform":"windows","device_code":"987654321"}""",
+        )
+        assertEquals("987654321", devicePresent.deviceCode)
+
+        val joinOmitted = Wire.json.decodeFromString<GuestJoinResponse>(
+            """{"device_id":"guest-1","token":"tok-1","expires_at":1795847247,"target":{"id":"dev-1","name":"Workstation"}}""",
+        )
+        assertFalse(joinOmitted.allowUnattended)
+        assertEquals("", joinOmitted.target.deviceCode)
+
+        val joinPresent = Wire.json.decodeFromString<GuestJoinResponse>(
+            """{"device_id":"guest-2","token":"tok-2","expires_at":1795847247,"allow_unattended":true,"target":{"id":"dev-2","name":"Mini","device_code":"112233445"}}""",
+        )
+        assertTrue(joinPresent.allowUnattended)
+        assertEquals("112233445", joinPresent.target.deviceCode)
+    }
 }

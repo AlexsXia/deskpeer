@@ -1,0 +1,98 @@
+package top.syngnat.deskpeer.core.session
+
+import kotlinx.serialization.decodeFromString
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.model.GuestJoinResponse
+import top.syngnat.deskpeer.core.model.Permissions
+import top.syngnat.deskpeer.core.model.PublicKeyBundle
+import top.syngnat.deskpeer.core.model.SessionRequestPayload
+import top.syngnat.deskpeer.core.model.Wire
+import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.security.SecureMessageCrypto
+
+internal class SessionSetupException(message: String) : Exception(message)
+
+internal sealed interface GuestJoinInputValidation {
+    data class Valid(val code: String, val pin: String?) : GuestJoinInputValidation
+    data class Invalid(val messageRes: Int) : GuestJoinInputValidation
+}
+
+internal object GuestJoinValidator {
+    fun validateInputs(rawCode: String, rawPin: String): GuestJoinInputValidation {
+        val code = ApiClient.normalizeRemoteCode(rawCode)
+        if (code.length != 9) {
+            return GuestJoinInputValidation.Invalid(R.string.error_remote_code_length)
+        }
+        val pin = rawPin.filter(Char::isDigit)
+        if (pin.isNotEmpty() && pin.length != 6) {
+            return GuestJoinInputValidation.Invalid(R.string.session_error_pin_invalid)
+        }
+        return GuestJoinInputValidation.Valid(code = code, pin = pin.ifEmpty { null })
+    }
+
+    fun validateJoinResponse(pin: String?, join: GuestJoinResponse): Int? {
+        if (!pin.isNullOrEmpty() && !join.allowUnattended) {
+            return R.string.error_guest_code_no_unattended
+        }
+        return null
+    }
+}
+
+internal fun buildSessionRequestPayload(
+    guest: Boolean,
+    pin: String?,
+    target: Device,
+    sessionId: String,
+    localDeviceId: String,
+    capabilities: List<String>,
+    videoCodecs: List<String>,
+    videoCodec: String,
+    transport: String,
+    natType: String? = null,
+    natPortStep: Int? = null,
+    requestedPermissions: Permissions? = null,
+    encryptPin: (normalizedPin: String, targetKey: String, context: String) -> String = { normalizedPin, targetKey, context ->
+        runCatching { Wire.json.decodeFromString<PublicKeyBundle>(targetKey) }
+            .getOrElse { throw IllegalArgumentException("Target device encryption key is invalid") }
+        SecureMessageCrypto.encrypt(
+            publicBundle = targetKey,
+            plaintext = normalizedPin.toByteArray(Charsets.UTF_8),
+            context = context,
+        )
+    },
+    invalidPinMessage: () -> String = { "Unattended PIN must be exactly 6 digits." },
+    missingKeyMessage: () -> String = { "This device has no encryption key. Sign in again on the target PC." },
+): SessionRequestPayload {
+    val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { pin.isNotBlank() }
+    if (normalizedPin.isNullOrBlank()) {
+        return SessionRequestPayload(
+            mode = if (guest) Wire.MODE_ATTENDED else Wire.MODE_TRUSTED,
+            capabilities = capabilities,
+            videoCodecs = videoCodecs,
+            videoCodec = videoCodec,
+            transport = transport,
+            natType = natType,
+            natPortStep = natPortStep,
+            requestedPermissions = requestedPermissions,
+        )
+    }
+    if (normalizedPin.length != 6) {
+        throw SessionSetupException(invalidPinMessage())
+    }
+    val targetKey = target.publicKey?.takeIf { it.isNotBlank() }
+        ?: throw SessionSetupException(missingKeyMessage())
+    val context = SecureMessageCrypto.sessionContext(sessionId, localDeviceId, target.id)
+    val encrypted = encryptPin(normalizedPin, targetKey, context)
+    return SessionRequestPayload(
+        mode = Wire.MODE_UNATTENDED,
+        unattended = encrypted,
+        capabilities = capabilities,
+        videoCodecs = videoCodecs,
+        videoCodec = videoCodec,
+        transport = transport,
+        natType = natType,
+        natPortStep = natPortStep,
+        requestedPermissions = requestedPermissions,
+    )
+}

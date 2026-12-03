@@ -42,7 +42,7 @@ type LocalUIPrefs struct {
 
 func defaultLocalUIPrefs() LocalUIPrefs {
 	return LocalUIPrefs{
-		ServerURL:      defaultServerURL,
+		ServerURL:      "",
 		Language:       "system",
 		AccountPrefs:   client.DefaultAccountPreferences(),
 		ReleaseChannel: "stable",
@@ -143,9 +143,7 @@ func normalizeLangTag(val string) string {
 }
 
 func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
-	if strings.TrimSpace(p.ServerURL) == "" {
-		p.ServerURL = defaultServerURL
-	}
+	p.ServerURL = editableServerURL(p.ServerURL)
 	if strings.TrimSpace(p.Language) == "" {
 		if strings.TrimSpace(p.AccountPrefs.Language) != "" {
 			p.Language = p.AccountPrefs.Language

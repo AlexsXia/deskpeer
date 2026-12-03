@@ -67,6 +67,20 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 			t.Fatalf("%s: expected stale mode to replace holder %+v", name, holder)
 		}
 	}
+
+	prevAlive := parentProcessAliveFn
+	t.Cleanup(func() { parentProcessAliveFn = prevAlive })
+	parentProcessAliveFn = func(pid int) bool { return pid == 500 }
+
+	liveParentHolder := instanceLockMeta{PID: 100, ParentPID: 500, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
+	if shouldReplaceLockHolder(replaceLockModeStale, liveParentHolder, self) {
+		t.Fatal("stale mode must not replace matching binary whose parent DeskPeer is still alive")
+	}
+
+	deadParentHolder := instanceLockMeta{PID: 100, ParentPID: 501, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
+	if !shouldReplaceLockHolder(replaceLockModeStale, deadParentHolder, self) {
+		t.Fatal("stale mode must replace matching binary whose parent DeskPeer is dead")
+	}
 }
 
 func TestReadInstanceLockMetaFallbackToLegacyPID(t *testing.T) {
@@ -159,6 +173,57 @@ func TestAcquireInstanceLockReplacesStaleHolderSubprocess(t *testing.T) {
 	release, err := acquireInstanceLockWithMode(idPath, replaceLockModeStale, nil)
 	if err != nil {
 		t.Fatalf("stale mode with outdated metadata failed: %v", err)
+	}
+	release()
+}
+
+func TestAcquireInstanceLockReplacesOrphanedSameBinarySubprocess(t *testing.T) {
+	idPath := filepath.Join(t.TempDir(), "managed-agent-identity.json")
+	// Spawn a short-lived dummy parent process so we get a guaranteed-dead PID.
+	deadParentCmd := exec.Command(os.Args[0], "-test.run=^TestHelperLockHolderProcess$")
+	if err := deadParentCmd.Run(); err != nil {
+		t.Fatalf("run dummy parent: %v", err)
+	}
+	deadParentPID := deadParentCmd.Process.Pid
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperLockHolderProcess$")
+	cmd.Env = append(
+		os.Environ(),
+		"DESKPEER_TEST_LOCK_IDENTITY="+idPath,
+		"DESKPEER_PARENT_PID="+strconv.Itoa(deadParentPID),
+	)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	helperPID := cmd.Process.Pid
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait helper ready: %v", err)
+	}
+	if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+		t.Fatalf("unexpected helper output %q", line)
+	}
+
+	prevVerify := verifyAgentProcessFn
+	verifyAgentProcessFn = func(pid int) bool { return pid == helperPID }
+	t.Cleanup(func() { verifyAgentProcessFn = prevVerify })
+
+	// Same binary, same mtime, same size — but its parent DeskPeer PID is dead.
+	// Stale mode must take over ownership so DeskPeer can cleanly manage and stop it.
+	release, err := acquireInstanceLockWithMode(idPath, replaceLockModeStale, nil)
+	if err != nil {
+		t.Fatalf("stale mode failed to replace orphaned same-binary agent: %v", err)
 	}
 	release()
 }

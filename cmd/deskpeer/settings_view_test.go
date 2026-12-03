@@ -1,0 +1,285 @@
+package main
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/identity"
+	"syngnat.top/deskpeer/internal/netlink"
+)
+
+func setupSettingsTestLocale(t *testing.T, tag string) {
+	t.Helper()
+	origLocale, origChosen, origSet, origVersion, origIsDev := appLocale, appChosenLocale, appSetLocale, appVersion, appIsDev
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appChosenLocale = origChosen
+		appSetLocale = origSet
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+	appLocale = func() string { return tag }
+	appChosenLocale = func() string { return tag }
+	appSetLocale = func(string) {}
+	appVersion = func() string { return "0.0.2" }
+	appIsDev = func() bool { return false }
+}
+
+func newSettingsTestApp(appearance int) *app {
+	return &app{
+		client:                 client.New(defaultServerURL),
+		appearance:             appearance,
+		activeNav:              navSettings,
+		localUnattendedEnabled: true,
+		user:                   client.User{ID: "u-1", Email: "tester@example.com"},
+		identity:               &identity.Identity{DeviceID: "dev-controller-0000"},
+		localLink:              netlink.LinkInfo{Interface: "en0", SpeedMbps: 1000, Detected: true},
+		localLinkLoaded:        true,
+		settingsBitrateMbps:    500,
+		signalOnline:           true,
+		signalRTTMs:            28,
+		serverURLInput:         "",
+		accountPrefs:           client.DefaultAccountPreferences(),
+	}
+}
+
+func TestNormalizeSettingsCategory(t *testing.T) {
+	for _, tc := range []struct {
+		in   int
+		want int
+	}{
+		{settingsCatAppearance, settingsCatAppearance},
+		{settingsCatMedia, settingsCatMedia},
+		{settingsCatNetwork, settingsCatNetwork},
+		{settingsCatSecurity, settingsCatSecurity},
+		{-1, settingsCatAppearance},
+		{-99, settingsCatAppearance},
+		{4, settingsCatAppearance},
+		{99, settingsCatAppearance},
+	} {
+		if got := normalizeSettingsCategory(tc.in); got != tc.want {
+			t.Fatalf("normalizeSettingsCategory(%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSettingsViewDefaultAndOutOfRangeFallback(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	for _, initialCat := range []int{settingsCatAppearance, -1, 99} {
+		a := newSettingsTestApp(appearanceLight)
+		a.settingsCategory = initialCat
+		tt := ui.NewTester(a.view, 1280, 800)
+
+		if !tt.HasText("Theme Preset & Account Sync") {
+			t.Fatalf("cat=%d: expected Appearance & Language control 'Theme Preset & Account Sync'", initialCat)
+		}
+		if !tt.HasText("Appearance & Display Language") {
+			t.Fatalf("cat=%d: expected 'Appearance & Display Language'", initialCat)
+		}
+		for _, absent := range []string{
+			"Video & Bitrate Pipeline",
+			"Pre-connect Channels",
+			"Signaling, STUN & ONIE TURN",
+			"Window & Tray Behavior",
+			"Identity & Unattended Access",
+			"Privacy, Lock & Startup",
+		} {
+			if tt.HasText(absent) {
+				t.Fatalf("cat=%d: unexpected control %q rendered in Appearance category", initialCat, absent)
+			}
+		}
+	}
+}
+
+func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	a := newSettingsTestApp(appearanceDark)
+	tt := ui.NewTester(a.view, 1280, 800)
+
+	cases := []struct {
+		navLabel     string
+		wantCat      int
+		wantPresent  []string
+		wantAbsent   []string
+	}{
+		{
+			navLabel:    "Video & Channels",
+			wantCat:     settingsCatMedia,
+			wantPresent: []string{"Video & Bitrate Pipeline", "Pre-connect Channels", "Preferred Video Codec"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+		},
+		{
+			navLabel:    "Network & Window",
+			wantCat:     settingsCatNetwork,
+			wantPresent: []string{"Signaling, STUN & ONIE TURN", "Window & Tray Behavior", "ONIE TURN Relay"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Identity & Unattended Access"},
+		},
+		{
+			navLabel:    "Security & Host",
+			wantCat:     settingsCatSecurity,
+			wantPresent: []string{"Identity & Unattended Access", "Privacy, Lock & Startup", "Host privacy blackout screen"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN"},
+		},
+		{
+			navLabel:    "Appearance & Language",
+			wantCat:     settingsCatAppearance,
+			wantPresent: []string{"Theme Preset & Account Sync", "Appearance & Display Language", "Android auto-follows account preset changes."},
+			wantAbsent:  []string{"Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+		},
+	}
+
+	for _, tc := range cases {
+		if err := tt.Click(tc.navLabel); err != nil {
+			t.Fatalf("click %q: %v", tc.navLabel, err)
+		}
+		if a.settingsCategory != tc.wantCat {
+			t.Fatalf("after clicking %q: settingsCategory = %d, want %d", tc.navLabel, a.settingsCategory, tc.wantCat)
+		}
+		for _, text := range tc.wantPresent {
+			if !tt.HasText(text) {
+				t.Fatalf("category %q: missing expected text %q", tc.navLabel, text)
+			}
+		}
+		for _, text := range tc.wantAbsent {
+			if tt.HasText(text) {
+				t.Fatalf("category %q: unexpected text %q from another category", tc.navLabel, text)
+			}
+		}
+	}
+}
+
+func TestSettingsViewRenderPreviews(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	outDir := os.Getenv("DESKPEER_UI_PREVIEW_DIR")
+
+	sizes := []struct {
+		label string
+		w, h  int
+	}{
+		{"1280", 1280, 800},
+		{"1060", 1060, 700},
+	}
+	modes := []struct {
+		suffix string
+		mode   int
+	}{
+		{"light", appearanceLight},
+		{"dark", appearanceDark},
+	}
+	cats := []int{
+		settingsCatAppearance,
+		settingsCatMedia,
+		settingsCatNetwork,
+		settingsCatSecurity,
+	}
+
+	for _, cat := range cats {
+		for _, sz := range sizes {
+			for _, m := range modes {
+				a := newSettingsTestApp(m.mode)
+				a.settingsCategory = cat
+				img := ui.Render(a.view, sz.w, sz.h, 2)
+				if img == nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
+					t.Fatalf("render cat=%d size=%s mode=%s produced empty image", cat, sz.label, m.suffix)
+				}
+				if outDir == "" {
+					continue
+				}
+				if err := os.MkdirAll(outDir, 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", outDir, err)
+				}
+				name := filepath.Join(outDir, "settings_cat"+string(rune('0'+cat))+"_"+sz.label+"_"+m.suffix+".png")
+				f, err := os.Create(name)
+				if err != nil {
+					t.Fatalf("create %s: %v", name, err)
+				}
+				if err := png.Encode(f, img); err != nil {
+					_ = f.Close()
+					t.Fatalf("encode %s: %v", name, err)
+				}
+				_ = f.Close()
+			}
+		}
+	}
+}
+
+func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	if got := signalingDisplayHost(defaultServerURL); got != "Default server" {
+		t.Fatalf("signalingDisplayHost(default) = %q, want %q", got, "Default server")
+	}
+	if got := signalingDisplayHost(""); got != "Default server" {
+		t.Fatalf("signalingDisplayHost(\"\") = %q, want %q", got, "Default server")
+	}
+	if got := signalingDisplayHost("https://custom.example:8443"); got != "custom.example" {
+		t.Fatalf("signalingDisplayHost(custom) = %q, want %q", got, "custom.example")
+	}
+
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
+	a := newSettingsTestApp(appearanceDark)
+	a.settingsCategory = settingsCatNetwork
+	a.initLocalUIPrefs("")
+	if a.serverURLInput != "" {
+		t.Fatalf("serverURLInput = %q, want empty for default server", a.serverURLInput)
+	}
+	if got := a.apiClient().BaseURL(); got != defaultServerURL {
+		t.Fatalf("BaseURL() = %q, want %q", got, defaultServerURL)
+	}
+
+	settingsTester := ui.NewTester(a.view, 1280, 800)
+	if settingsTester.HasText("signal.syngnat.top") {
+		t.Fatal("default server hostname leaked into Settings UI")
+	}
+	if !settingsTester.HasText("Default server") {
+		t.Fatal("expected 'Default server' label in Settings sidebar")
+	}
+
+	loginApp := &app{
+		client:      client.New(defaultServerURL),
+		appearance:  appearanceDark,
+		signalRTTMs: 42,
+	}
+	loginApp.initLocalUIPrefs("")
+	loginTester := ui.NewTester(loginApp.view, 1280, 800)
+	if loginTester.HasText("signal.syngnat.top") {
+		t.Fatal("default server hostname leaked into Login UI")
+	}
+
+	customApp := newSettingsTestApp(appearanceDark)
+	customApp.settingsCategory = settingsCatNetwork
+	customApp.setAPIClient(client.New("https://custom.example:8443"))
+	customApp.serverURLInput = "https://custom.example:8443"
+	customTester := ui.NewTester(customApp.view, 1280, 800)
+	if !customTester.HasText("custom.example") {
+		t.Fatal("expected custom server host in Settings sidebar")
+	}
+
+	switchApp := &app{
+		client: client.New(defaultServerURL),
+	}
+	switchApp.quitting.Store(true)
+	switchApp.initLocalUIPrefs("")
+	switchApp.applyServerURL("https://custom.example:8443")
+	if switchApp.serverURLInput != "https://custom.example:8443" || switchApp.localPrefs.ServerURL != "https://custom.example:8443" {
+		t.Fatalf("custom server not retained: input=%q pref=%q", switchApp.serverURLInput, switchApp.localPrefs.ServerURL)
+	}
+	if got := switchApp.apiClient().BaseURL(); got != "https://custom.example:8443" {
+		t.Fatalf("custom BaseURL() = %q", got)
+	}
+
+	switchApp.applyServerURL("")
+	if switchApp.serverURLInput != "" || switchApp.localPrefs.ServerURL != "" {
+		t.Fatalf("clearing server URL did not reset display/pref: input=%q pref=%q", switchApp.serverURLInput, switchApp.localPrefs.ServerURL)
+	}
+	if got := switchApp.apiClient().BaseURL(); got != defaultServerURL {
+		t.Fatalf("cleared BaseURL() = %q, want %q", got, defaultServerURL)
+	}
+}

@@ -59,6 +59,7 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.update.UpdateError
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
@@ -94,7 +95,7 @@ fun SettingsScreen(
     onOpenUpdateInstallSettings: () -> Unit = {},
 ) {
     val p = LocalDeskPeerPalette.current
-    var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(uiState.serverUrl) }
+    var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(ApiClient.editableServerUrl(uiState.serverUrl)) }
     var qrInput by rememberSaveable { mutableStateOf("") }
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
     val prefs = uiState.accountPreferences
@@ -320,7 +321,7 @@ fun SettingsScreen(
                     PrimaryActionButton(
                         text = stringResource(R.string.action_save),
                         onClick = { onSaveServer(server) },
-                        enabled = !uiState.busy && server.trim().trimEnd('/') != uiState.serverUrl,
+                        enabled = !uiState.busy && ApiClient.editableServerUrl(server) != ApiClient.editableServerUrl(uiState.serverUrl),
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }

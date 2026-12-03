@@ -8,6 +8,9 @@ import (
 )
 
 func signalingDisplayHost(baseURL string) string {
+	if isDefaultServerURL(baseURL) {
+		return tr("Default server")
+	}
 	host := signalingHostLabel(baseURL)
 	if h, port, err := net.SplitHostPort(host); err == nil && (port == "8443" || port == "443") {
 		return h

@@ -5,7 +5,7 @@ import UIKit
 
 private enum LastSessionTarget {
     case device(target: Device, pin: String?, permissions: Permissions?)
-    case guest(code: String, permissions: Permissions)
+    case guest(code: String, pin: String?, permissions: Permissions)
 }
 
 @MainActor
@@ -89,7 +89,7 @@ final class AppViewModel: ObservableObject {
     func updateServerURL(_ raw: String) async {
         errorMessage = nil
         do {
-            let normalized = try ApiClient.validateAndNormalizeBaseURL(raw)
+            let normalized = try ApiClient.resolveBaseURL(raw)
             let changed = normalized != serverURL
             if changed {
                 stopAutoRefresh()
@@ -280,27 +280,38 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, forceTurn: Bool, permissions: Permissions) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, forceTurn: Bool, permissions: Permissions) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = "请输入 9 位远控码"
             return
         }
+        let cleanPin = pin.map { String($0.filter { $0 >= "0" && $0 <= "9" }.prefix(6)) } ?? ""
+        if !cleanPin.isEmpty && cleanPin.count != 6 {
+            errorMessage = "无人值守 PIN 码必须为 6 位数字"
+            return
+        }
+        let effectivePin: String? = cleanPin.isEmpty ? nil : cleanPin
         p2pAutoRetryCount = 0
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
         do {
             let join = try await api.joinGuest(code: normalized)
+            if effectivePin != nil && !join.allowUnattended {
+                await api.clearGuest()
+                errorMessage = "该临时远控码仅支持对方手动确认；无人值守请使用对方的 9 位固定设备码。"
+                return
+            }
             store.pushRecentCode(normalized)
             recentCodes = store.loadRecentCodes()
-            lastSessionTarget = .guest(code: normalized, permissions: permissions)
+            lastSessionTarget = .guest(code: normalized, pin: effectivePin, permissions: permissions)
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
                 target: join.target,
                 controllerName: UIDevice.current.name,
-                pin: nil,
+                pin: effectivePin,
                 guest: true,
                 forceTurn: forceTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
@@ -318,8 +329,8 @@ final class AppViewModel: ObservableObject {
         switch target {
         case .device(let device, let pin, let permissions):
             await connectToDevice(device, pin: pin, forceTurn: true, permissions: permissions)
-        case .guest(let code, let permissions):
-            await connectGuestCode(code, forceTurn: true, permissions: permissions)
+        case .guest(let code, let pin, let permissions):
+            await connectGuestCode(code, pin: pin, forceTurn: true, permissions: permissions)
         }
     }
 

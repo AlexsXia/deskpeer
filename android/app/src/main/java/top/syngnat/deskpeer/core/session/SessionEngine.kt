@@ -1343,39 +1343,12 @@ class SessionEngine(
         } ?: VideoCodec.AUTO
         val hintType = natResult.type.takeIf { it != NatProbeResult.TYPE_UNKNOWN }
         val hintStep = natResult.portStep.takeIf { it != 0 && hintType == NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL }
-        val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { !guest && pin.isNotBlank() }
-        if (guest) {
-            return SessionRequestPayload(
-                mode = Wire.MODE_ATTENDED,
-                capabilities = capabilities,
-                videoCodecs = videoCodecs,
-                videoCodec = requestedCodec.wireValue,
-                transport = if (forceTurn) "turn" else "p2p",
-                natType = hintType,
-                natPortStep = hintStep,
-                requestedPermissions = requestedPermissions,
-            )
-        }
-        if (normalizedPin.isNullOrBlank()) {
-            return SessionRequestPayload(
-                mode = Wire.MODE_TRUSTED,
-                capabilities = capabilities,
-                videoCodecs = videoCodecs,
-                videoCodec = requestedCodec.wireValue,
-                transport = if (forceTurn) "turn" else "p2p",
-                natType = hintType,
-                natPortStep = hintStep,
-                requestedPermissions = requestedPermissions,
-            )
-        }
-        if (normalizedPin.length != 6) throw SessionSetupException(appContext.getString(R.string.session_error_pin_invalid))
-        val targetKey = target.publicKey?.takeIf { it.isNotBlank() }
-            ?: throw SessionSetupException(appContext.getString(R.string.session_error_missing_key))
-        val context = identityManager.sessionContext(sessionId, localDeviceId, target.id)
-        val encrypted = identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
-        return SessionRequestPayload(
-            mode = Wire.MODE_UNATTENDED,
-            unattended = encrypted,
+        return buildSessionRequestPayload(
+            guest = guest,
+            pin = pin,
+            target = target,
+            sessionId = sessionId,
+            localDeviceId = localDeviceId,
             capabilities = capabilities,
             videoCodecs = videoCodecs,
             videoCodec = requestedCodec.wireValue,
@@ -1383,6 +1356,11 @@ class SessionEngine(
             natType = hintType,
             natPortStep = hintStep,
             requestedPermissions = requestedPermissions,
+            encryptPin = { normalizedPin, targetKey, context ->
+                identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
+            },
+            invalidPinMessage = { appContext.getString(R.string.session_error_pin_invalid) },
+            missingKeyMessage = { appContext.getString(R.string.session_error_missing_key) },
         )
     }
 
@@ -2248,5 +2226,3 @@ class SessionEngine(
         }
     }
 }
-
-private class SessionSetupException(message: String) : Exception(message)

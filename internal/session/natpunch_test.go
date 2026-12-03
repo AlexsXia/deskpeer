@@ -1,22 +1,27 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/net/ipv4"
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/natmap"
@@ -1050,5 +1055,329 @@ func TestHardNATPuncherObserveConcurrentWithStopDoesNotPanic(t *testing.T) {
 			h.Stop()
 		}()
 		wg.Wait()
+	}
+}
+
+type stubListenUDPNet struct {
+	transport.Net
+	listenFn func(network string, locAddr *net.UDPAddr) (transport.UDPConn, error)
+}
+
+func (s *stubListenUDPNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
+	return s.listenFn(network, locAddr)
+}
+
+type mockAddrUDPConn struct {
+	mockBufferUDPConn
+	localAddr net.Addr
+}
+
+func (m *mockAddrUDPConn) LocalAddr() net.Addr { return m.localAddr }
+func (m *mockAddrUDPConn) Close() error        { return nil }
+
+func TestPunchNetSkipsWrappingMulticastAndBroadcastSockets(t *testing.T) {
+	t.Run("multicast_v4_preserves_raw_udpconn", func(t *testing.T) {
+		rawConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rawConn.Close()
+
+		pn := newPunchNet(&stubListenUDPNet{
+			listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+				return rawConn, nil
+			},
+		}, nil, false, nil, nil)
+
+		got, err := pn.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, wrapped := got.(*trackedUDPConn); wrapped {
+			t.Fatal("punchNet wrapped IPv4 multicast UDP socket in trackedUDPConn; breaks x/net/ipv4.NewPacketConn")
+		}
+		if got != rawConn {
+			t.Fatalf("expected raw *net.UDPConn to be returned unwrapped")
+		}
+		if _, ok := got.(syscall.Conn); !ok {
+			t.Fatal("returned multicast UDP conn does not implement syscall.Conn")
+		}
+		if socks := pn.punchSockets(0); len(socks) != 0 {
+			t.Fatalf("multicast socket must not be tracked for NAT punching, got %d sockets", len(socks))
+		}
+	})
+
+	t.Run("multicast_v6_preserves_raw_udpconn", func(t *testing.T) {
+		mockConn := &mockAddrUDPConn{localAddr: &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353}}
+		pn := newPunchNet(&stubListenUDPNet{
+			listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+				return mockConn, nil
+			},
+		}, nil, false, nil, nil)
+
+		got, err := pn.ListenUDP("udp6", &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Port: 5353})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != mockConn {
+			t.Fatal("expected IPv6 multicast UDP conn to be returned unwrapped")
+		}
+		if len(mockConn.readTried) != 0 || len(mockConn.writeTried) != 0 {
+			t.Fatalf("multicast UDP conn should not resize socket buffers: read=%v write=%v", mockConn.readTried, mockConn.writeTried)
+		}
+	})
+
+	t.Run("multicast_and_broadcast_local_addr_unwrapped", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			ip   net.IP
+		}{
+			{name: "multicast_local_addr", ip: net.IPv4(224, 0, 0, 251)},
+			{name: "broadcast_local_addr", ip: net.IPv4bcast},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mockConn := &mockAddrUDPConn{localAddr: &net.UDPAddr{IP: tc.ip, Port: 5353}}
+				pn := newPunchNet(&stubListenUDPNet{
+					listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+						return mockConn, nil
+					},
+				}, nil, false, nil, nil)
+
+				got, err := pn.ListenUDP("udp4", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != mockConn {
+					t.Fatalf("expected %s socket to be returned unwrapped", tc.name)
+				}
+				if socks := pn.punchSockets(0); len(socks) != 0 {
+					t.Fatalf("%s socket must not be tracked for NAT punching, got %d", tc.name, len(socks))
+				}
+			})
+		}
+	})
+
+	t.Run("broadcast_loc_addr_with_unspecified_local_addr_unwrapped", func(t *testing.T) {
+		mockConn := &mockAddrUDPConn{localAddr: &net.UDPAddr{IP: net.IPv4zero, Port: 5353}}
+		pn := newPunchNet(&stubListenUDPNet{
+			listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+				return mockConn, nil
+			},
+		}, nil, false, nil, nil)
+
+		got, err := pn.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4bcast, Port: 5353})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != mockConn {
+			t.Fatalf("expected broadcast locAddr socket to be returned unwrapped, got %T", got)
+		}
+		if len(mockConn.readTried) != 0 || len(mockConn.writeTried) != 0 {
+			t.Fatalf("broadcast locAddr should not resize socket buffers: read=%v write=%v", mockConn.readTried, mockConn.writeTried)
+		}
+		if socks := pn.punchSockets(0); len(socks) != 0 {
+			t.Fatalf("broadcast locAddr socket must not be tracked for NAT punching, got %d", len(socks))
+		}
+	})
+
+	t.Run("unicast_v4_still_tracked_and_buffered", func(t *testing.T) {
+		mockConn := &mockAddrUDPConn{localAddr: &net.UDPAddr{IP: net.IPv4(192, 168, 1, 20), Port: 45000}}
+		pn := newPunchNet(&stubListenUDPNet{
+			listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+				return mockConn, nil
+			},
+		}, nil, false, nil, nil)
+
+		got, err := pn.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(192, 168, 1, 20), Port: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, wrapped := got.(*trackedUDPConn); !wrapped {
+			t.Fatal("expected unicast IPv4 ICE socket to be wrapped in trackedUDPConn")
+		}
+		if mockConn.readSet != 4<<20 || mockConn.writeSet != 4<<20 {
+			t.Fatalf("unicast read/write buffers = %d/%d, want 4MiB/4MiB", mockConn.readSet, mockConn.writeSet)
+		}
+		if socks := pn.punchSockets(45000); len(socks) != 1 {
+			t.Fatalf("expected unicast socket on port 45000 to be tracked, got %d", len(socks))
+		}
+	})
+
+	t.Run("bufferedUDPNet_skips_multicast_and_broadcast_buffer_resize", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			locIP   net.IP
+			localIP net.IP
+		}{
+			{name: "multicast", locIP: net.IPv4(224, 0, 0, 251), localIP: net.IPv4(224, 0, 0, 251)},
+			{name: "broadcast_with_unspecified_local", locIP: net.IPv4bcast, localIP: net.IPv4zero},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mockConn := &mockAddrUDPConn{localAddr: &net.UDPAddr{IP: tc.localIP, Port: 5353}}
+				bn := &bufferedUDPNet{
+					Net: &stubListenUDPNet{
+						listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+							return mockConn, nil
+						},
+					},
+				}
+				got, err := bn.ListenUDP("udp4", &net.UDPAddr{IP: tc.locIP, Port: 5353})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != mockConn {
+					t.Fatal("expected bufferedUDPNet to return underlying conn")
+				}
+				if len(mockConn.readTried) != 0 || len(mockConn.writeTried) != 0 {
+					t.Fatalf("bufferedUDPNet should not resize %s buffers: read=%v write=%v", tc.name, mockConn.readTried, mockConn.writeTried)
+				}
+			})
+		}
+	})
+}
+
+func TestPunchNetMulticastSocketWorksWithIPv4PacketConn(t *testing.T) {
+	rawConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pn := newPunchNet(&stubListenUDPNet{
+		listenFn: func(_ string, _ *net.UDPAddr) (transport.UDPConn, error) {
+			return rawConn, nil
+		},
+	}, nil, false, nil, nil)
+
+	got, err := pn.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353})
+	if err != nil {
+		_ = rawConn.Close()
+		t.Fatal(err)
+	}
+
+	pktConn := ipv4.NewPacketConn(got)
+	readErrCh := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 1500)
+		_, _, _, rerr := pktConn.ReadFrom(buf)
+		readErrCh <- rerr
+	}()
+
+	// Verify ReadFrom is genuinely blocked on the socket rather than spinning on errInvalidConn.
+	select {
+	case rerr := <-readErrCh:
+		_ = rawConn.Close()
+		t.Fatalf("ipv4.PacketConn.ReadFrom returned immediately instead of blocking: %v", rerr)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	if err := pktConn.Close(); err != nil {
+		_ = rawConn.Close()
+		t.Fatalf("ipv4.PacketConn.Close() failed (wrapped conn breaks x/net/ipv4): %v", err)
+	}
+
+	select {
+	case rerr := <-readErrCh:
+		if !errors.Is(rerr, net.ErrClosed) {
+			t.Fatalf("ipv4.PacketConn.ReadFrom after Close = %v, want net.ErrClosed", rerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ipv4.PacketConn.ReadFrom did not unblock after Close()")
+	}
+}
+
+func TestPeerDisablesMDNSInP2PAndRelayModes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts Options
+	}{
+		{name: "p2p", opts: Options{P2POnly: true, DisableNATMap: true}},
+		{name: "force_relay", opts: Options{ForceRelay: true, DisableNATMap: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseNet, err := stdnet.NewNet()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var multicastCalls atomic.Int32
+			spyNet := &stubListenUDPNet{
+				Net: baseNet,
+				listenFn: func(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
+					if isMulticastOrBroadcastUDPAddr(locAddr) {
+						multicastCalls.Add(1)
+					}
+					return baseNet.ListenUDP(network, locAddr)
+				},
+			}
+			opts := tc.opts
+			opts.Net = spyNet
+			peer, err := NewWithOptions(client.ICECredentials{}, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := peer.CreateDataChannel(protocol.DataChannelControl, nil); err != nil {
+				_ = peer.Close()
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if _, err := peer.CreateOffer(ctx); err != nil {
+				_ = peer.Close()
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+
+			if calls := multicastCalls.Load(); calls != 0 {
+				_ = peer.Close()
+				t.Fatalf("Peer(%s) opened %d multicast UDP sockets; want 0 with MulticastDNSModeDisabled", tc.name, calls)
+			}
+			var openBuf bytes.Buffer
+			_ = pprof.Lookup("goroutine").WriteTo(&openBuf, 2)
+			openStacks := openBuf.String()
+			if strings.Contains(openStacks, "pion/mdns/v2.(*Conn).readLoop") || strings.Contains(openStacks, "pion/mdns/v2.(*Conn).sweepLoop") {
+				_ = peer.Close()
+				t.Fatalf("Peer(%s) unexpectedly started pion/mdns/v2 goroutines while open", tc.name)
+			}
+
+			if err := peer.Close(); err != nil {
+				t.Fatalf("peer.Close(): %v", err)
+			}
+		})
+	}
+}
+
+func TestPeerCloseDoesNotLeakMDNSReadLoop(t *testing.T) {
+	peer, err := NewWithOptions(client.ICECredentials{}, Options{
+		P2POnly:       true,
+		DisableNATMap: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.CreateDataChannel(protocol.DataChannelControl, nil); err != nil {
+		_ = peer.Close()
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := peer.CreateOffer(ctx); err != nil {
+		_ = peer.Close()
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := peer.Close(); err != nil {
+		t.Fatalf("peer.Close(): %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var buf bytes.Buffer
+		_ = pprof.Lookup("goroutine").WriteTo(&buf, 2)
+		stacks := buf.String()
+		if !strings.Contains(stacks, "pion/mdns/v2.(*Conn).readLoop") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pion/mdns/v2.(*Conn).readLoop goroutine leaked after Peer.Close(); likely spinning on errInvalidConn")
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }

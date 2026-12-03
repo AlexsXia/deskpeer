@@ -6,11 +6,14 @@ import WebRTC
 struct MetalVideoView: UIViewRepresentable {
     let engine: WebRTCSessionEngine
     let trackpadMode: Bool
+    let leftDragLocked: Bool
     let remoteWidth: Int?
     let remoteHeight: Int?
     let canMouse: Bool
     let sensitivity: Double
     let hapticEnabled: Bool
+    let onCursorTransformChange: (CGPoint, Double, Double, Double) -> Void
+    let onReleaseDragLock: () -> Void
     let onThreeFingerDown: () -> Void
     let onThreeFingerUp: () -> Void
 
@@ -18,11 +21,14 @@ struct MetalVideoView: UIViewRepresentable {
         Coordinator(
             engine: engine,
             trackpadMode: trackpadMode,
+            leftDragLocked: leftDragLocked,
             remoteWidth: remoteWidth,
             remoteHeight: remoteHeight,
             canMouse: canMouse,
             sensitivity: sensitivity,
             hapticEnabled: hapticEnabled,
+            onCursorTransformChange: onCursorTransformChange,
+            onReleaseDragLock: onReleaseDragLock,
             onThreeFingerDown: onThreeFingerDown,
             onThreeFingerUp: onThreeFingerUp
         )
@@ -76,12 +82,15 @@ struct MetalVideoView: UIViewRepresentable {
 
     func updateUIView(_ uiView: TouchContainerView, context: Context) {
         context.coordinator.trackpadMode = trackpadMode
+        context.coordinator.leftDragLocked = leftDragLocked
         context.coordinator.canMouse = canMouse
         context.coordinator.sensitivity = min(max(sensitivity, 0.5), 2.5)
         context.coordinator.hapticEnabled = hapticEnabled
         if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
             context.coordinator.remoteVideoSize = CGSize(width: rw, height: rh)
         }
+        context.coordinator.onCursorTransformChange = onCursorTransformChange
+        context.coordinator.onReleaseDragLock = onReleaseDragLock
         context.coordinator.onThreeFingerDown = onThreeFingerDown
         context.coordinator.onThreeFingerUp = onThreeFingerUp
     }
@@ -105,14 +114,21 @@ struct MetalVideoView: UIViewRepresentable {
         private let engine: WebRTCSessionEngine
         weak var rendererView: RTCMTLVideoView?
         var trackpadMode: Bool
+        var leftDragLocked: Bool
         var canMouse: Bool
         var sensitivity: Double
         var hapticEnabled: Bool
         var remoteVideoSize: CGSize
+        var onCursorTransformChange: (CGPoint, Double, Double, Double) -> Void
+        var onReleaseDragLock: () -> Void
         var onThreeFingerDown: () -> Void
         var onThreeFingerUp: () -> Void
 
         private var lastCursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
+        private var lastReportedCursor: CGPoint = CGPoint(x: 0.5, y: 0.5)
+        private var lastReportedZoom: Double = TouchGestureMath.minZoom
+        private var lastReportedPanX: Double = 0
+        private var lastReportedPanY: Double = 0
         private var lastPanPoint: CGPoint?
         private var activePanTouchCount: Int = 0
         private var hadMultiTouchInCurrentPan = false
@@ -130,16 +146,20 @@ struct MetalVideoView: UIViewRepresentable {
         init(
             engine: WebRTCSessionEngine,
             trackpadMode: Bool,
+            leftDragLocked: Bool,
             remoteWidth: Int?,
             remoteHeight: Int?,
             canMouse: Bool,
             sensitivity: Double,
             hapticEnabled: Bool,
+            onCursorTransformChange: @escaping (CGPoint, Double, Double, Double) -> Void,
+            onReleaseDragLock: @escaping () -> Void,
             onThreeFingerDown: @escaping () -> Void,
             onThreeFingerUp: @escaping () -> Void
         ) {
             self.engine = engine
             self.trackpadMode = trackpadMode
+            self.leftDragLocked = leftDragLocked
             if let rw = remoteWidth, let rh = remoteHeight, rw > 0, rh > 0 {
                 self.remoteVideoSize = CGSize(width: rw, height: rh)
             } else {
@@ -148,8 +168,32 @@ struct MetalVideoView: UIViewRepresentable {
             self.canMouse = canMouse
             self.sensitivity = min(max(sensitivity, 0.5), 2.5)
             self.hapticEnabled = hapticEnabled
+            self.onCursorTransformChange = onCursorTransformChange
+            self.onReleaseDragLock = onReleaseDragLock
             self.onThreeFingerDown = onThreeFingerDown
             self.onThreeFingerUp = onThreeFingerUp
+        }
+
+        private func notifyCursorTransform() {
+            let eps = 0.0001
+            let changed =
+                abs(lastCursor.x - lastReportedCursor.x) > eps ||
+                abs(lastCursor.y - lastReportedCursor.y) > eps ||
+                abs(zoomScale - lastReportedZoom) > eps ||
+                abs(panX - lastReportedPanX) > 0.25 ||
+                abs(panY - lastReportedPanY) > 0.25
+            guard changed else { return }
+            lastReportedCursor = lastCursor
+            lastReportedZoom = zoomScale
+            lastReportedPanX = panX
+            lastReportedPanY = panY
+            let cursor = lastCursor
+            let zoom = zoomScale
+            let px = panX
+            let py = panY
+            DispatchQueue.main.async { [weak self] in
+                self?.onCursorTransformChange(cursor, zoom, px, py)
+            }
         }
 
         func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
@@ -192,6 +236,7 @@ struct MetalVideoView: UIViewRepresentable {
                 renderer.transform = CGAffineTransform(translationX: panX, y: panY)
                     .scaledBy(x: zoomScale, y: zoomScale)
             }
+            notifyCursorTransform()
         }
 
         private func mapPoint(_ pt: CGPoint, in view: UIView, fallback: CGPoint? = nil) -> CGPoint? {
@@ -223,6 +268,10 @@ struct MetalVideoView: UIViewRepresentable {
 
         @objc func handleTap(_ gr: UITapGestureRecognizer) {
             guard canMouse, let v = gr.view else { return }
+            if trackpadMode && leftDragLocked {
+                onReleaseDragLock()
+                return
+            }
             let target: CGPoint
             if trackpadMode {
                 target = lastCursor
@@ -231,6 +280,7 @@ struct MetalVideoView: UIViewRepresentable {
                 target = mapped
             }
             lastCursor = target
+            notifyCursorTransform()
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
             engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "left"))
@@ -246,6 +296,7 @@ struct MetalVideoView: UIViewRepresentable {
                 target = mapped
             }
             lastCursor = target
+            notifyCursorTransform()
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             for _ in 0..<2 {
                 engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
@@ -263,6 +314,7 @@ struct MetalVideoView: UIViewRepresentable {
                 target = mapped
             }
             lastCursor = target
+            notifyCursorTransform()
             engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
             engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "right"))
             engine.sendInput(InputEvent(type: "mouse", action: "up", x: target.x, y: target.y, button: "right"))
@@ -272,6 +324,7 @@ struct MetalVideoView: UIViewRepresentable {
             guard canMouse, !trackpadMode, gr.state == .began, let v = gr.view else { return }
             guard let target = mapPoint(gr.location(in: v), in: v) else { return }
             lastCursor = target
+            notifyCursorTransform()
             if hapticEnabled {
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
@@ -364,6 +417,7 @@ struct MetalVideoView: UIViewRepresentable {
                         } else if let mapped = mapPoint(pt, in: v, fallback: lastCursor) {
                             anchor = mapped
                             lastCursor = mapped
+                            notifyCursorTransform()
                         } else {
                             anchor = lastCursor
                         }
@@ -397,6 +451,7 @@ struct MetalVideoView: UIViewRepresentable {
                 if !trackpadMode && !directPanningZoomed && canMouse {
                     if let target = mapPoint(pt, in: v) {
                         lastCursor = target
+                        notifyCursorTransform()
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
                         engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))
                         directDragging = true
@@ -414,6 +469,7 @@ struct MetalVideoView: UIViewRepresentable {
                             y: min(max(lastCursor.y + dy, 0.0), 1.0)
                         )
                         lastPanPoint = pt
+                        notifyCursorTransform()
                         engine.sendPointer(InputEvent(type: "mouse", action: "move", x: lastCursor.x, y: lastCursor.y))
                     } else {
                         lastPanPoint = pt
@@ -429,6 +485,7 @@ struct MetalVideoView: UIViewRepresentable {
                     }
                 } else if canMouse, let target = mapPoint(pt, in: v) {
                     lastCursor = target
+                    notifyCursorTransform()
                     if !directDragging {
                         engine.sendInput(InputEvent(type: "mouse", action: "move", x: target.x, y: target.y))
                         engine.sendInput(InputEvent(type: "mouse", action: "down", x: target.x, y: target.y, button: "left"))

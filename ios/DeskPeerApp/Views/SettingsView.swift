@@ -217,7 +217,7 @@ struct SettingsView: View {
                         Image(systemName: "server.rack")
                             .foregroundStyle(p.accent)
                             .padding(.top, 2)
-                        Text("使用 HTTPS 地址，修改后会退出当前账号。")
+                        Text("留空使用默认服务器，或填写 HTTPS 自建地址；修改后会退出当前账号。")
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                         Spacer()
@@ -227,7 +227,7 @@ struct SettingsView: View {
                     }
                     Spacer().frame(height: 12)
                     DeskPeerFieldBox(label: "服务器地址") {
-                        TextField("https://signal.syngnat.top:8443", text: $serverInput)
+                        TextField("留空使用默认服务器", text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
                             .autocorrectionDisabled()
@@ -239,7 +239,7 @@ struct SettingsView: View {
                         }
                         PrimaryActionButton(
                             title: "保存",
-                            disabled: vm.isBusy || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")) == vm.serverURL
+                            disabled: vm.isBusy || ApiClient.editableServerURL(serverInput) == ApiClient.editableServerURL(vm.serverURL)
                         ) {
                             Task { await vm.updateServerURL(serverInput) }
                         }
@@ -334,8 +334,11 @@ struct SettingsView: View {
         }
         .background(p.bg.ignoresSafeArea())
         .onAppear {
-            serverInput = vm.serverURL
+            serverInput = ApiClient.editableServerURL(vm.serverURL)
             sensitivitySlider = vm.trackpadSensitivity
+        }
+        .onChange(of: vm.serverURL) { newValue in
+            serverInput = ApiClient.editableServerURL(newValue)
         }
         .sheet(isPresented: $showQrSheet) {
             QrScannerSheet { payload in

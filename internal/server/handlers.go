@@ -433,6 +433,7 @@ type deviceJSON struct {
 	Platform       string `json:"platform"`
 	PublicKey      string `json:"public_key,omitempty"`
 	Role           string `json:"role"`
+	DeviceCode     string `json:"device_code,omitempty"`
 	GroupName      string `json:"group_name,omitempty"`
 	Favorite       bool   `json:"favorite,omitempty"`
 	AuthPolicy     string `json:"auth_policy,omitempty"`
@@ -452,6 +453,7 @@ func toDeviceJSON(device store.Device) deviceJSON {
 		Platform:       device.Platform,
 		PublicKey:      device.PublicKey,
 		Role:           device.Role,
+		DeviceCode:     device.DeviceCode,
 		GroupName:      device.GroupName,
 		Favorite:       device.Favorite,
 		AuthPolicy:     device.AuthPolicy,
@@ -465,6 +467,16 @@ func toDeviceJSON(device store.Device) deviceJSON {
 		out.LastSeenAt = device.LastSeenAt.UTC().Format(time.RFC3339)
 	}
 	return out
+}
+
+func sanitizeGuestTarget(d store.Device) store.Device {
+	d.LastIP = ""
+	d.MACAddress = ""
+	d.GroupName = ""
+	d.Tags = ""
+	d.Favorite = false
+	d.DeviceCode = ""
+	return d
 }
 
 type updateDeviceRequest struct {

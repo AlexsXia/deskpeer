@@ -103,6 +103,7 @@ func (a *agent) runGuestCodeLoop(ctx context.Context, deviceID string, create fu
 		a.guestCodeMu.Lock()
 		state := guestcode.State{
 			Code:           result.Code,
+			DeviceCode:     result.Target.DeviceCode,
 			ExpiresAt:      result.ExpiresAt,
 			TargetID:       targetID,
 			TargetName:     deviceName(),

@@ -96,9 +96,14 @@ class ApiClient(private val secureStore: SecureStore) {
         .build()
 
     fun configure(baseUrl: String) {
-        val normalized = validateAndNormalizeBaseUrl(baseUrl)
+        val trimmed = baseUrl.trim().trimEnd('/')
+        val normalized = if (isDefaultServerUrl(trimmed)) {
+            validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+        } else {
+            validateAndNormalizeBaseUrl(trimmed)
+        }
         this.baseUrl = normalized
-        secureStore.setServerUrl(normalized)
+        secureStore.setServerUrl(if (isDefaultServerUrl(normalized)) "" else normalized)
     }
 
     fun restoreRefreshToken() {
@@ -480,6 +485,17 @@ class ApiClient(private val secureStore: SecureStore) {
         fun displayRemoteCode(raw: String): String {
             val digits = normalizeRemoteCode(raw)
             return digits.chunked(3).joinToString("-")
+        }
+
+        fun isDefaultServerUrl(raw: String): Boolean {
+            val trimmed = raw.trim().trimEnd('/')
+            return trimmed.isBlank() ||
+                trimmed.equals(BuildConfig.DEFAULT_SERVER_URL.trimEnd('/'), ignoreCase = true)
+        }
+
+        fun editableServerUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (isDefaultServerUrl(trimmed)) "" else trimmed
         }
 
         fun validateAndNormalizeBaseUrl(raw: String): String {

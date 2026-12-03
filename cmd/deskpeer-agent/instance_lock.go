@@ -25,13 +25,15 @@ var errAgentAlreadyRunning = errors.New("deskpeer-agent is already running for t
 var (
 	verifyAgentProcessFn    = verifyAgentProcess
 	terminateAgentProcessFn = terminateAgentProcess
+	parentProcessAliveFn    = parentProcessAlive
 )
 
 type instanceLockMeta struct {
-	PID     int    `json:"pid"`
-	Exe     string `json:"exe,omitempty"`
-	MTimeNS int64  `json:"mtime_ns,omitempty"`
-	Size    int64  `json:"size,omitempty"`
+	PID       int    `json:"pid"`
+	ParentPID int    `json:"parent_pid,omitempty"`
+	Exe       string `json:"exe,omitempty"`
+	MTimeNS   int64  `json:"mtime_ns,omitempty"`
+	Size      int64  `json:"size,omitempty"`
 }
 
 func instanceLockPath(identityFilePath string) string {
@@ -48,6 +50,11 @@ func instanceLockMetaPath(lockPath string) string {
 
 func currentExecutableMeta() instanceLockMeta {
 	meta := instanceLockMeta{PID: os.Getpid()}
+	if rawParent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_PID")); rawParent != "" {
+		if ppid, err := strconv.Atoi(rawParent); err == nil && ppid > 0 && ppid != meta.PID {
+			meta.ParentPID = ppid
+		}
+	}
 	exe, err := os.Executable()
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return meta
@@ -89,6 +96,9 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 	case replaceLockModeForce:
 		return true
 	case replaceLockModeStale:
+		if holder.ParentPID > 0 && holder.ParentPID != self.ParentPID && !parentProcessAliveFn(holder.ParentPID) {
+			return true
+		}
 		return holder.Exe == "" || holder.Exe != self.Exe || holder.MTimeNS != self.MTimeNS || holder.Size != self.Size
 	default:
 		return false

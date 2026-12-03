@@ -30,6 +30,7 @@
     <string name="error_registration_disabled">当前服务器已关闭注册。</string>
     <string name="error_rate_limited">尝试次数过多，请稍后再试。</string>
     <string name="error_guest_session_missing">请先加入远控码再开始会话。</string>
+    <string name="error_guest_code_no_unattended">临时远控码不支持无人值守 PIN。请使用设备固定识别码，或清空 PIN 后请求对方确认。</string>
     <string name="error_https_required">服务器地址必须使用 HTTPS。</string>
     <string name="server_saved_relogin">服务器已保存，请重新登录。</string>
 
@@ -78,6 +79,7 @@
     <string name="refresh_devices">刷新设备</string>
     <string name="connection_sheet_eyebrow">连接方式</string>
     <string name="connection_sheet_title">连接“%1$s”</string>
+    <string name="device_code_label">设备识别码：%1$s</string>
     <string name="unattended_option_title">无人值守 PIN</string>
     <string name="unattended_option_body">电脑已开启 6 位无人值守 PIN 时，可直接连接。</string>
     <string name="label_unattended_pin">无人值守 PIN</string>
@@ -87,10 +89,12 @@
 
     <string name="guest_eyebrow">临时访问</string>
     <string name="guest_title">输入远控码</string>
-    <string name="guest_subtitle">输入电脑上显示的 9 位远控码。电脑端仍需确认本次会话。</string>
+    <string name="guest_subtitle">输入电脑的 9 位设备识别码或临时远控码。已开启无人值守时可填写 PIN 直连，否则需电脑端确认。</string>
     <string name="label_remote_code">远控码</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">只输入数字，空格和横线会被自动忽略。</string>
+    <string name="guest_pin_label">无人值守 PIN（可选）</string>
+    <string name="guest_pin_hint">使用设备识别码免确认连接时，输入 6 位无人值守 PIN。</string>
     <string name="button_connect_now">立即连接</string>
     <string name="guest_privacy">远控码会很快过期，此连接不会获得账号权限。</string>
 
@@ -100,7 +104,8 @@
     <string name="settings_not_signed_in">访客会话</string>
     <string name="settings_signed_in">已登录</string>
     <string name="settings_server">服务器</string>
-    <string name="settings_server_hint">使用 HTTPS 地址，修改后会退出当前账号。</string>
+    <string name="default_server_label">默认服务器</string>
+    <string name="settings_server_hint">留空使用默认服务器，或填写自定义 HTTPS 地址。修改后会退出当前账号。</string>
     <string name="settings_connection">连接</string>
     <string name="settings_use_turn">使用 TURN 中继</string>
     <string name="settings_use_turn_hint">默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。</string>
@@ -118,7 +123,7 @@
     <string name="server_sheet_title">服务器连接</string>
     <string name="server_sheet_eyebrow">自托管控制面</string>
     <string name="server_sheet_body">填写你的 DeskPeer 控制面地址。切换服务器会退出当前账号；访客远控码仍无需账号。</string>
-    <string name="server_sheet_hint">例如：https://signal.example.com:8443</string>
+    <string name="server_sheet_hint">留空使用默认服务器，或填写自建地址（例如：https://signal.example.com:8443）。</string>
     <string name="server_sheet_dev_hint">开发版还允许使用 http:// 连接本地测试服务器。</string>
     <string name="error_server_required">请输入服务器地址。</string>
     <string name="error_server_scheme">请使用 HTTPS 服务器地址。</string>
@@ -139,8 +144,25 @@
     <string name="session_dock_menu">控制菜单</string>
     <string name="session_dock_keyboard">弹出键盘</string>
     <string name="session_dock_collapse">收起菜单</string>
-    <string name="session_tool_direct">触摸</string>
-    <string name="session_tool_trackpad">触控板</string>
+    <string name="session_tool_direct">屏幕触控</string>
+    <string name="session_tool_trackpad">鼠标指针</string>
+    <string name="control_mode_title">操作模式</string>
+    <string name="control_mode_direct">屏幕触控</string>
+    <string name="control_mode_virtual_mouse">鼠标指针</string>
+    <string name="show_mouse_buttons_title">显示鼠标按键</string>
+    <string name="show_mouse_buttons_hint">在鼠标指针模式下显示可拖动的左键、滚轮、右键与拖拽锁悬浮面板。</string>
+    <string name="virtual_mouse_pad_title">虚拟鼠标</string>
+    <string name="virtual_mouse_drag_handle">拖动虚拟鼠标面板</string>
+    <string name="virtual_mouse_drag_lock">切换左键拖拽锁</string>
+    <string name="virtual_mouse_drag_lock_short">拖拽锁</string>
+    <string name="virtual_mouse_drag_locked">已锁定</string>
+    <string name="virtual_mouse_drag_unlocked">未锁定</string>
+    <string name="virtual_mouse_left_button">虚拟鼠标左键</string>
+    <string name="virtual_mouse_right_button">虚拟鼠标右键</string>
+    <string name="virtual_mouse_scroll_wheel">虚拟鼠标滚轮</string>
+    <string name="session_tool_rotate">旋转</string>
+    <string name="session_orientation_portrait">竖屏</string>
+    <string name="session_orientation_landscape">横屏</string>
     <string name="session_tool_left_click">左键</string>
     <string name="session_tool_right_click">右键</string>
     <string name="session_tool_scroll">滚轮</string>
@@ -203,6 +225,8 @@
 
     <string name="accessibility_back">返回</string>
     <string name="accessibility_backspace">退格</string>
+    <string name="accessibility_show_pin">显示 PIN</string>
+    <string name="accessibility_hide_pin">隐藏 PIN</string>
     <string name="accessibility_toggle_favorite">收藏或取消收藏</string>
     <string name="accessibility_settings">打开设置</string>
     <string name="accessibility_qr_scan">扫码授权登录</string>
@@ -212,15 +236,16 @@
     <string name="accessibility_logo">DeskPeer 标志</string>
     <string name="accessibility_video">远程电脑画面</string>
     <string name="accessibility_controls">显示或隐藏远程控制栏</string>
+    <string name="accessibility_rotate_screen">旋转屏幕</string>
     <string name="accessibility_disconnect">断开会话</string>
     <string name="accessibility_reset_zoom">重置画面缩放</string>
     <string name="accessibility_zoom_in">放大画面</string>
     <string name="accessibility_zoom_out">缩小画面</string>
     <string name="accessibility_mark">DeskPeer</string>
     <string name="session_reset_zoom">重置缩放</string>
-    <string name="gestures_title">触控与手势指南</string>
-    <string name="gestures_mode_direct">当前模式：触摸直控</string>
-    <string name="gestures_mode_trackpad">当前模式：触控板（精准指针）</string>
+    <string name="gestures_title">操作模式与手势指南</string>
+    <string name="gestures_mode_direct">当前模式：屏幕触控</string>
+    <string name="gestures_mode_trackpad">当前模式：鼠标指针（虚拟鼠标）</string>
     <string name="gestures_scroll_title">双指同向滑动：页面滚动</string>
     <string name="gestures_scroll_body">双指一起上下或左右滑动即可滚动指针所在窗口，放大画面后依然可以直接双指滚动。</string>
     <string name="gestures_zoom_title">双指捏合/张开：缩放画面</string>
@@ -231,8 +256,8 @@
     <string name="gestures_click_body">单指轻点为左键点击；单指长按或双指轻点为右键。</string>
     <string name="gestures_three_finger_title">三指快捷手势</string>
     <string name="gestures_three_finger_body">三指下滑或三指轻点显隐工具栏，三指上滑快速呼出键盘。</string>
-    <string name="gestures_trackpad_title">触控板模式精准拖拽</string>
-    <string name="gestures_trackpad_body">开启触控板模式后单指移动光标，双击不松拖动即可精确框选文字或拖动细小滚动条。</string>
+    <string name="gestures_trackpad_title">鼠标指针模式（虚拟鼠标）</string>
+    <string name="gestures_trackpad_body">单指滑动精准移动屏幕上的虚拟箭头指针；可配合悬浮的左键、滚轮、右键与“拖拽锁”面板完成按住拖动与滚动。</string>
     <string name="session_status_preparing">正在准备安全会话</string>
     <string name="session_status_waiting_remote">等待远程电脑确认</string>
     <string name="session_status_remote_answer">正在应用远程应答</string>

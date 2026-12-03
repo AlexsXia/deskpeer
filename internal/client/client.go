@@ -43,6 +43,7 @@ type Device struct {
 	Platform       string `json:"platform"`
 	PublicKey      string `json:"public_key,omitempty"`
 	Role           string `json:"role"`
+	DeviceCode     string `json:"device_code,omitempty"`
 	GroupName      string `json:"group_name,omitempty"`
 	Favorite       bool   `json:"favorite,omitempty"`
 	AuthPolicy     string `json:"auth_policy,omitempty"`
@@ -538,10 +539,11 @@ type GuestCode struct {
 }
 
 type GuestJoin struct {
-	DeviceID  string `json:"device_id"`
-	Token     string `json:"token"`
-	ExpiresAt int64  `json:"expires_at"`
-	Target    Device `json:"target"`
+	DeviceID        string `json:"device_id"`
+	Token           string `json:"token"`
+	ExpiresAt       int64  `json:"expires_at"`
+	AllowUnattended bool   `json:"allow_unattended,omitempty"`
+	Target          Device `json:"target"`
 }
 
 func (c *Client) CreateGuestCode(ctx context.Context, deviceID string) (GuestCode, error) {

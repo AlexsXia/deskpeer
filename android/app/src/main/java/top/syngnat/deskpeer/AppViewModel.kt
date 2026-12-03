@@ -33,6 +33,8 @@ import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.ApiException
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
+import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
+import top.syngnat.deskpeer.core.session.GuestJoinValidator
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
@@ -146,12 +148,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSessionGuest: Boolean = false
     private var lastSessionPermissions: Permissions? = null
     private var p2pAutoRetryCount: Int = 0
+    private var pendingGuestPin: String? = null
     @Volatile
     private var registeredControllerId: String? = null
 
     init {
         viewModelScope.launch {
             SessionServiceBus.disconnectRequests.collect {
+                pendingGuestPin = null
                 sessionEngine?.close()
                 SessionForegroundService.stop(app)
             }
@@ -271,18 +275,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun joinGuest(rawCode: String, onSuccess: () -> Unit) {
+    fun joinGuest(rawCode: String, rawPin: String = "", onSuccess: () -> Unit) {
         if (_uiState.value.busy) return
-        val code = ApiClient.normalizeRemoteCode(rawCode)
-        if (code.length != 9) {
-            updateUi { it.copy(error = app.getString(R.string.error_remote_code_length)) }
+        val validation = GuestJoinValidator.validateInputs(rawCode, rawPin)
+        if (validation is GuestJoinInputValidation.Invalid) {
+            updateUi { it.copy(error = app.getString(validation.messageRes)) }
             return
         }
+        val valid = validation as GuestJoinInputValidation.Valid
+        pendingGuestPin = null
         viewModelScope.launch {
             updateUi { it.copy(busy = true, error = null, notice = null) }
             try {
-                api.joinGuest(code)
-                val updatedCodes = secureStore.addRecentGuestCode(code)
+                val join = api.joinGuest(valid.code)
+                val responseError = GuestJoinValidator.validateJoinResponse(valid.pin, join)
+                if (responseError != null) {
+                    api.clearGuest()
+                    pendingGuestPin = null
+                    updateUi { it.copy(error = app.getString(responseError)) }
+                    return@launch
+                }
+                pendingGuestPin = valid.pin
+                val updatedCodes = secureStore.addRecentGuestCode(valid.code)
                 updateUi {
                     it.copy(
                         guestMode = true,
@@ -325,7 +339,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val perms = guestPermissionsForMode(permissionMode)
-        launchEngine(target, pin = null, guest = true, requestedPermissions = perms)
+        launchEngine(target, pin = pendingGuestPin, guest = true, requestedPermissions = perms)
         onStarted()
     }
 
@@ -342,11 +356,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnectSession() {
+        pendingGuestPin = null
         sessionEngine?.close()
         SessionForegroundService.stop(app)
     }
 
     fun leaveSession(onDone: () -> Unit) {
+        pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
         lastSessionTarget = null
@@ -383,6 +399,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             updateUi { it.copy(busy = true) }
             runCatching { api.logout() }
+            pendingGuestPin = null
             sessionEngine?.close()
             sessionEngine = null
             lastSessionTarget = null
@@ -411,7 +428,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun saveServerUrl(raw: String, onDone: () -> Unit) {
         if (_uiState.value.busy) return
         val normalized = try {
-            ApiClient.validateAndNormalizeBaseUrl(raw)
+            if (ApiClient.isDefaultServerUrl(raw)) {
+                ApiClient.validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+            } else {
+                ApiClient.validateAndNormalizeBaseUrl(raw)
+            }
         } catch (_: Throwable) {
             updateUi { it.copy(error = app.getString(R.string.error_https_required)) }
             return
@@ -424,6 +445,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefsUpdateJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
+        pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
         registeredControllerId = null

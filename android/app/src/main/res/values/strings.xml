@@ -30,6 +30,7 @@
     <string name="error_registration_disabled">Registration is disabled on this server.</string>
     <string name="error_rate_limited">Too many attempts. Wait a moment and try again.</string>
     <string name="error_guest_session_missing">Join a remote code before starting the session.</string>
+    <string name="error_guest_code_no_unattended">Temporary remote codes do not support unattended PIN. Use the device\'s 9-digit code or clear the PIN.</string>
     <string name="error_https_required">The server address must use HTTPS.</string>
     <string name="server_saved_relogin">Server saved. Sign in again.</string>
 
@@ -78,6 +79,7 @@
     <string name="refresh_devices">Refresh devices</string>
     <string name="connection_sheet_eyebrow">Connection</string>
     <string name="connection_sheet_title">Start “%1$s”</string>
+    <string name="device_code_label">Device code: %1$s</string>
     <string name="unattended_option_title">Unattended PIN</string>
     <string name="unattended_option_body">Connect directly when the PC has enabled a 6-digit unattended PIN.</string>
     <string name="label_unattended_pin">Unattended PIN</string>
@@ -87,10 +89,12 @@
 
     <string name="guest_eyebrow">TEMP ACCESS</string>
     <string name="guest_title">Enter the remote code</string>
-    <string name="guest_subtitle">Use the 9-digit code shown on the PC. Approval is still required on that computer.</string>
+    <string name="guest_subtitle">Enter the 9-digit device code or temporary remote code. Add an unattended PIN if enabled, or wait for approval.</string>
     <string name="label_remote_code">Remote code</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">Digits only. Spaces and dashes are ignored.</string>
+    <string name="guest_pin_label">Unattended PIN (optional)</string>
+    <string name="guest_pin_hint">Enter the 6-digit PIN when connecting with a device code without approval.</string>
     <string name="button_connect_now">Connect now</string>
     <string name="guest_privacy">The code expires quickly. You will not get account access.</string>
 
@@ -100,7 +104,8 @@
     <string name="settings_not_signed_in">Guest session</string>
     <string name="settings_signed_in">Signed in</string>
     <string name="settings_server">Server</string>
-    <string name="settings_server_hint">Use an HTTPS address. Changing it signs you out.</string>
+    <string name="default_server_label">Default server</string>
+    <string name="settings_server_hint">Leave blank to use the default server, or enter a custom HTTPS address. Changing it signs you out.</string>
     <string name="settings_connection">Connection</string>
     <string name="settings_use_turn">Use TURN relay</string>
     <string name="settings_use_turn_hint">Off by default. P2P direct only; turn this on to manually route new sessions through TURN.</string>
@@ -118,7 +123,7 @@
     <string name="server_sheet_title">Server connection</string>
     <string name="server_sheet_eyebrow">SELF-HOSTED ENDPOINT</string>
     <string name="server_sheet_body">Point the app at your DeskPeer control plane. Switching servers signs out the current account; guest remote-code access stays account-free.</string>
-    <string name="server_sheet_hint">Example: https://signal.example.com:8443</string>
+    <string name="server_sheet_hint">Leave blank to use the default server, or enter a custom endpoint (e.g. https://signal.example.com:8443).</string>
     <string name="server_sheet_dev_hint">Development builds also accept http:// for a local test server.</string>
     <string name="error_server_required">Enter a server address.</string>
     <string name="error_server_scheme">Use an HTTPS server address.</string>
@@ -140,7 +145,24 @@
     <string name="session_dock_keyboard">Keyboard</string>
     <string name="session_dock_collapse">Hide controls</string>
     <string name="session_tool_direct">Touch</string>
-    <string name="session_tool_trackpad">Trackpad</string>
+    <string name="session_tool_trackpad">Pointer</string>
+    <string name="control_mode_title">Control mode</string>
+    <string name="control_mode_direct">Direct touch</string>
+    <string name="control_mode_virtual_mouse">Mouse pointer</string>
+    <string name="show_mouse_buttons_title">Show mouse buttons</string>
+    <string name="show_mouse_buttons_hint">Floating left, right, scroll wheel, and drag-lock pad in pointer mode.</string>
+    <string name="virtual_mouse_pad_title">Virtual mouse</string>
+    <string name="virtual_mouse_drag_handle">Drag virtual mouse pad</string>
+    <string name="virtual_mouse_drag_lock">Toggle left-button drag lock</string>
+    <string name="virtual_mouse_drag_lock_short">Drag</string>
+    <string name="virtual_mouse_drag_locked">Locked</string>
+    <string name="virtual_mouse_drag_unlocked">Unlocked</string>
+    <string name="virtual_mouse_left_button">Virtual left mouse button</string>
+    <string name="virtual_mouse_right_button">Virtual right mouse button</string>
+    <string name="virtual_mouse_scroll_wheel">Virtual scroll wheel</string>
+    <string name="session_tool_rotate">Rotate</string>
+    <string name="session_orientation_portrait">Portrait</string>
+    <string name="session_orientation_landscape">Landscape</string>
     <string name="session_tool_left_click">Left</string>
     <string name="session_tool_right_click">Right</string>
     <string name="session_tool_scroll">Scroll</string>
@@ -203,6 +225,8 @@
 
     <string name="accessibility_back">Go back</string>
     <string name="accessibility_backspace">Backspace</string>
+    <string name="accessibility_show_pin">Show PIN</string>
+    <string name="accessibility_hide_pin">Hide PIN</string>
     <string name="accessibility_toggle_favorite">Toggle favorite</string>
     <string name="accessibility_settings">Open settings</string>
     <string name="accessibility_qr_scan">Scan QR to sign in</string>
@@ -212,15 +236,16 @@
     <string name="accessibility_logo">DeskPeer logo</string>
     <string name="accessibility_video">Remote computer screen</string>
     <string name="accessibility_controls">Show or hide remote controls</string>
+    <string name="accessibility_rotate_screen">Rotate screen</string>
     <string name="accessibility_disconnect">Disconnect remote session</string>
     <string name="accessibility_reset_zoom">Reset screen zoom</string>
     <string name="accessibility_zoom_in">Zoom in</string>
     <string name="accessibility_zoom_out">Zoom out</string>
     <string name="accessibility_mark">DeskPeer</string>
     <string name="session_reset_zoom">Reset zoom</string>
-    <string name="gestures_title">Touch &amp; gesture guide</string>
-    <string name="gestures_mode_direct">Current mode: Touch</string>
-    <string name="gestures_mode_trackpad">Current mode: Trackpad</string>
+    <string name="gestures_title">Controls &amp; gesture guide</string>
+    <string name="gestures_mode_direct">Current mode: Direct touch</string>
+    <string name="gestures_mode_trackpad">Current mode: Mouse pointer (virtual mouse)</string>
     <string name="gestures_scroll_title">2-finger drag: Scroll page</string>
     <string name="gestures_scroll_body">Move 2 fingers together vertically or horizontally to scroll under your fingers, even while zoomed in.</string>
     <string name="gestures_zoom_title">2-finger pinch: Zoom in / out</string>
@@ -231,8 +256,8 @@
     <string name="gestures_click_body">1-finger tap = left click; 1-finger long press or 2-finger tap = right click.</string>
     <string name="gestures_three_finger_title">3-finger quick actions</string>
     <string name="gestures_three_finger_body">3-finger swipe down or tap toggles the toolbar; 3-finger swipe up opens the keyboard.</string>
-    <string name="gestures_trackpad_title">Trackpad mode</string>
-    <string name="gestures_trackpad_body">Move the cursor precisely with 1 finger, double-tap &amp; drag to select text or grab tiny scrollbars.</string>
+    <string name="gestures_trackpad_title">Mouse pointer mode</string>
+    <string name="gestures_trackpad_body">Move the virtual arrow cursor with 1 finger. Use the floating Left / Scroll / Right buttons or Drag lock for effortless holding and dragging.</string>
     <string name="session_status_preparing">Preparing secure session</string>
     <string name="session_status_waiting_remote">Waiting for approval on the remote PC</string>
     <string name="session_status_remote_answer">Applying remote answer</string>

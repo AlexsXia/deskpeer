@@ -256,12 +256,10 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		a.showToast(tr("Phone / tablet remote control is not supported yet"), badgeNeutral)
 		return
 	}
-	useUnattended := a.unattendedConnect
-	pin := unattended.NormalizePIN(a.unattendedPassword)
-	if attempt > 0 {
-		useUnattended = unattendedOverride
-		pin = unattended.NormalizePIN(pinOverride)
-	} else {
+	useUnattended, pin, normalizeWorkbench := resolveSessionUnattended(
+		a.guestMode, a.guestSessionPIN, attempt, unattendedOverride, pinOverride, a.unattendedConnect, a.unattendedPassword,
+	)
+	if normalizeWorkbench {
 		a.unattendedPassword = pin
 	}
 	a.sessionAuthErr = ""
@@ -545,20 +543,25 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		default:
 			cs.status = "Waiting for remote approval…"
 		}
-		if !a.isCurrentStart(seq) {
+		if !a.isCurrentStart(seq) || a.quitting.Load() {
 			cs.close()
 			return
 		}
 		commitCh := make(chan bool, 1)
 		a.update(func() {
-			if !a.isCurrentStart(seq) || a.session != nil {
+			if !a.isCurrentStart(seq) || a.session != nil || a.quitting.Load() {
 				commitCh <- false
 				return
 			}
 			a.session = cs
 			commitCh <- true
 		})
-		if !<-commitCh {
+		var committed bool
+		select {
+		case committed = <-commitCh:
+		case <-ctx.Done():
+		}
+		if !committed {
 			cs.close()
 			return
 		}
@@ -1290,6 +1293,7 @@ func (a *app) ensureLocalDeviceForUser(ctx context.Context, userID string, devic
 
 func (a *app) sessionView(c *ui.Context) {
 	cs := a.session
+	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	bar := c.TitleBar()
 	h := max(bar.Height, float32(40))
 	// Remote desktop video stage intentionally uses a dedicated dark chrome surface
@@ -1326,7 +1330,7 @@ func (a *app) sessionView(c *ui.Context) {
 					if !access.Mouse && !access.Keyboard {
 						pillBadge(c, p, "View only", badgeNeutral)
 					}
-					if cs.status != "" {
+					if !stageStatus.Visible && cs.status != "" {
 						statusLine := cs.status
 						cs.mu.Lock()
 						pathLabel := cs.pathLabel
@@ -1409,7 +1413,7 @@ func (a *app) sessionView(c *ui.Context) {
 				}
 				ui.Box(c).Height(1).WidthPercent(100).Shrink(0).Background(p.Border)
 			}
-			if cs != nil {
+			if cs != nil && !stageStatus.Visible {
 				if _, warning := cs.activeRemoteWarning(); warning != "" {
 					ui.Row(c).WidthPercent(100).Shrink(0).Padding(7, 12).Gap(8).AlignItems(ui.Center).Background(p.WarningSoft).Children(func() {
 						ui.Icon(c, alertSVG).Size(15, 15).TextColor(p.Warning)
@@ -1427,21 +1431,21 @@ func (a *app) sessionView(c *ui.Context) {
 						imageView := ui.Image(c, cs.bitmap).
 							Fill().
 							Fit(ui.Contain).
-							Bind(&cs.screen).
-							Focusable().
-							AutoFocus().
-							TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
-						if cs.shouldHideLocalCursor() {
-							imageView = imageView.Cursor(ui.CursorNone)
+							Bind(&cs.screen)
+						if !stageStatus.Visible {
+							imageView = imageView.
+								Focusable().
+								AutoFocus().
+								TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16})
+							if cs.shouldHideLocalCursor() {
+								imageView = imageView.Cursor(ui.CursorNone)
+							}
+							imageView.HandleInput(func(ev ui.InputEvent) bool {
+								return cs.handleInput(c, ev)
+							})
 						}
-						imageView.HandleInput(func(ev ui.InputEvent) bool {
-							return cs.handleInput(c, ev)
-						})
-					} else {
-						ui.Column(c).Fill().Center().Gap(6).Children(func() {
-							tText(c, "Waiting for screen…").FontSize(12.5).TextColor(p.TextMuted)
-						})
 					}
+					renderSessionStageOverlay(c, p, stageStatus, a.closeSession)
 				})
 				if cs != nil {
 					cs.diagnosticsDrawer(c, p)
@@ -2718,7 +2722,11 @@ func (cs *controllerSession) close() {
 	cs.mu.Lock()
 	cs.inputReady = false
 	cs.unattendedPIN = ""
+	decoderCancel := cs.videoDecoderCancel
 	cs.mu.Unlock()
+	if decoderCancel != nil {
+		decoderCancel()
+	}
 	cs.cancelPendingPointerMove()
 	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()

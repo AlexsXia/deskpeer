@@ -1095,3 +1095,241 @@ func countAuthTokenRows(t *testing.T, dbPath string) int {
 	}
 	return n
 }
+
+func TestFixedDeviceCodeJoinAndUnattendedRouting(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Create User A target with sensitive metadata that must be sanitized for guests.
+	target, err := env.store.CreateDevice(ctx, env.user.ID, "UserA-PC", "windows", "pub-target-a", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(target.DeviceCode) != 9 {
+		t.Fatalf("target.DeviceCode = %q, want 9 digits", target.DeviceCode)
+	}
+	grp := "SecretGroup"
+	fav := true
+	mac := "aa:bb:cc:dd:ee:ff"
+	ip := "10.20.30.40"
+	tags := "private,prod"
+	if _, err := env.store.UpdateDeviceMetadata(ctx, env.user.ID, target.ID, store.DevicePatch{
+		GroupName:  &grp,
+		Favorite:   &fav,
+		MACAddress: &mac,
+		LastIP:     &ip,
+		Tags:       &tags,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	accessA, _, err := env.store.CreateAuthToken(ctx, env.user.ID, store.TokenAccess, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetConn := dialWS(t, env.http.URL, accessA)
+	defer targetConn.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, targetConn, protocol.TypeClientHello, "", target.ID, "", protocol.ClientHelloPayload{
+		Platform: "windows", DeviceName: "UserA-PC",
+	})
+	readUntilType(t, targetConn, protocol.TypePresenceUpdate, 5*time.Second)
+
+	// User B exists as a separate account whose device list must remain untouched.
+	userBHash, err := auth.HashPassword("user-b-password-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userB, err := env.store.CreateUser(ctx, "userb@example.com", userBHash, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	accessB, _, err := env.store.CreateAuthToken(ctx, userB.ID, store.TokenAccess, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Join via User A's fixed 9-digit device_code.
+	status, body := env.request(http.MethodPost, "/api/v1/guest/join", "", map[string]string{"code": target.DeviceCode})
+	if status != http.StatusOK {
+		t.Fatalf("fixed code join status = %d body=%s", status, body)
+	}
+	var joined struct {
+		DeviceID        string     `json:"device_id"`
+		Token           string     `json:"token"`
+		AllowUnattended bool       `json:"allow_unattended"`
+		Target          deviceJSON `json:"target"`
+	}
+	if err := json.Unmarshal(body, &joined); err != nil {
+		t.Fatal(err)
+	}
+	if !joined.AllowUnattended {
+		t.Fatalf("expected allow_unattended=true, body=%s", body)
+	}
+	if !joined.Target.Online || joined.Target.ID != target.ID {
+		t.Fatalf("unexpected joined target: %+v", joined.Target)
+	}
+	if joined.Target.LastIP != "" || joined.Target.MACAddress != "" || joined.Target.GroupName != "" || joined.Target.Tags != "" || joined.Target.Favorite || joined.Target.DeviceCode != "" {
+		t.Fatalf("private metadata leaked in guest join response: %+v", joined.Target)
+	}
+
+	guestConn := dialGuestWS(t, env.http.URL, joined.Token)
+	defer guestConn.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, guestConn, protocol.TypeClientHello, "", joined.DeviceID, "", protocol.ClientHelloPayload{
+		Platform: "android", DeviceName: "UserB-Phone",
+	})
+
+	// Trusted mode is always forbidden on /ws/guest.
+	trustedID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, trustedID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode: protocol.SessionModeTrusted,
+	})
+	errEnv := readUntilType(t, guestConn, protocol.TypeError, 5*time.Second)
+	if errEnv.SessionID != trustedID {
+		t.Fatalf("expected error for trusted session, got %#v", errEnv)
+	}
+
+	// Unattended without encrypted PIN payload is rejected.
+	emptyPinID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, emptyPinID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode: protocol.SessionModeUnattended,
+	})
+	errEnv = readUntilType(t, guestConn, protocol.TypeError, 5*time.Second)
+	if errEnv.SessionID != emptyPinID {
+		t.Fatalf("expected error for empty unattended PIN, got %#v", errEnv)
+	}
+
+	// Unattended with encrypted PIN payload forwards to User A's target.
+	unattendedID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, unattendedID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode:       protocol.SessionModeUnattended,
+		Unattended: "encrypted-pin-blob",
+	})
+	forwarded := readUntilType(t, targetConn, protocol.TypeSessionRequest, 5*time.Second)
+	if forwarded.SessionID != unattendedID || forwarded.DeviceID != joined.DeviceID || forwarded.TargetDeviceID != target.ID {
+		t.Fatalf("bad forwarded fixed-code unattended request: %#v", forwarded)
+	}
+	var forwardedPayload protocol.SessionRequestPayload
+	if err := forwarded.DecodePayload(&forwardedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if forwardedPayload.Mode != protocol.SessionModeUnattended || forwardedPayload.Unattended != "encrypted-pin-blob" {
+		t.Fatalf("bad forwarded payload: %+v", forwardedPayload)
+	}
+
+	// Cross-account check: User A and User B device lists remain isolated.
+	stB, bodyB := env.request(http.MethodGet, "/api/v1/devices", accessB, nil)
+	if stB != http.StatusOK {
+		t.Fatalf("user B list devices status=%d body=%s", stB, bodyB)
+	}
+	var listB struct {
+		Devices []deviceJSON `json:"devices"`
+	}
+	if err := json.Unmarshal(bodyB, &listB); err != nil {
+		t.Fatal(err)
+	}
+	if len(listB.Devices) != 0 {
+		t.Fatalf("user B device list should remain empty, got %+v", listB.Devices)
+	}
+
+	// AuthPolicy "attended" blocks external unattended requests.
+	attendedPolicy := "attended"
+	if _, err := env.store.UpdateDeviceMetadata(ctx, env.user.ID, target.ID, store.DevicePatch{
+		AuthPolicy: &attendedPolicy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blockedID := protocol.NewID()
+	writeEnvelope(t, guestConn, protocol.TypeSessionRequest, blockedID, joined.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode:       protocol.SessionModeUnattended,
+		Unattended: "encrypted-pin-blob",
+	})
+	errEnv = readUntilType(t, guestConn, protocol.TypeError, 5*time.Second)
+	if errEnv.SessionID != blockedID {
+		t.Fatalf("expected error when auth_policy=attended, got %#v", errEnv)
+	}
+}
+
+func TestExternalUnattendedWSRateLimiting(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	target, err := env.store.CreateDevice(ctx, env.user.ID, "RateTarget", "windows", "pub-rate", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, _, err := env.store.CreateAuthToken(ctx, env.user.ID, store.TokenAccess, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetConn := dialWS(t, env.http.URL, access)
+	defer targetConn.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, targetConn, protocol.TypeClientHello, "", target.ID, "", protocol.ClientHelloPayload{
+		Platform: "windows", DeviceName: "RateTarget",
+	})
+	readUntilType(t, targetConn, protocol.TypePresenceUpdate, 5*time.Second)
+
+	// 1) IP limiter: 10 attempts allowed from same IP, 11th rejected.
+	joinedIP, err := env.server.guests.joinFixedTarget(target, "203.0.113.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guestIPConn := dialGuestWS(t, env.http.URL, joinedIP.Token)
+	defer guestIPConn.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, guestIPConn, protocol.TypeClientHello, "", joinedIP.DeviceID, "", protocol.ClientHelloPayload{
+		Platform: "android", DeviceName: "Attacker-1",
+	})
+
+	for i := 0; i < unattendedIPAttemptLimit; i++ {
+		sid := protocol.NewID()
+		writeEnvelope(t, guestIPConn, protocol.TypeSessionRequest, sid, joinedIP.DeviceID, target.ID, protocol.SessionRequestPayload{
+			Mode:       protocol.SessionModeUnattended,
+			Unattended: "enc",
+		})
+		msg := readUntilType(t, targetConn, protocol.TypeSessionRequest, 5*time.Second)
+		if msg.SessionID != sid {
+			t.Fatalf("attempt %d mismatch: %s != %s", i, msg.SessionID, sid)
+		}
+	}
+	blockedIPSession := protocol.NewID()
+	writeEnvelope(t, guestIPConn, protocol.TypeSessionRequest, blockedIPSession, joinedIP.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode:       protocol.SessionModeUnattended,
+		Unattended: "enc",
+	})
+	errEnv := readUntilType(t, guestIPConn, protocol.TypeError, 5*time.Second)
+	if errEnv.SessionID != blockedIPSession {
+		t.Fatalf("expected IP rate-limit error, got %#v", errEnv)
+	}
+
+	// 2) Target limiter: 10 attempts already used on target; 5 more from a new IP succeed, 16th overall is rejected.
+	joinedIP2, err := env.server.guests.joinFixedTarget(target, "203.0.113.11")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guestIP2Conn := dialGuestWS(t, env.http.URL, joinedIP2.Token)
+	defer guestIP2Conn.Close(websocket.StatusNormalClosure, "bye")
+	writeEnvelope(t, guestIP2Conn, protocol.TypeClientHello, "", joinedIP2.DeviceID, "", protocol.ClientHelloPayload{
+		Platform: "android", DeviceName: "Attacker-2",
+	})
+
+	remainingTarget := unattendedTargetAttemptLimit - unattendedIPAttemptLimit
+	for i := 0; i < remainingTarget; i++ {
+		sid := protocol.NewID()
+		writeEnvelope(t, guestIP2Conn, protocol.TypeSessionRequest, sid, joinedIP2.DeviceID, target.ID, protocol.SessionRequestPayload{
+			Mode:       protocol.SessionModeUnattended,
+			Unattended: "enc",
+		})
+		msg := readUntilType(t, targetConn, protocol.TypeSessionRequest, 5*time.Second)
+		if msg.SessionID != sid {
+			t.Fatalf("remaining attempt %d mismatch: %s != %s", i, msg.SessionID, sid)
+		}
+	}
+	blockedTargetSession := protocol.NewID()
+	writeEnvelope(t, guestIP2Conn, protocol.TypeSessionRequest, blockedTargetSession, joinedIP2.DeviceID, target.ID, protocol.SessionRequestPayload{
+		Mode:       protocol.SessionModeUnattended,
+		Unattended: "enc",
+	})
+	errEnv = readUntilType(t, guestIP2Conn, protocol.TypeError, 5*time.Second)
+	if errEnv.SessionID != blockedTargetSession {
+		t.Fatalf("expected target rate-limit error, got %#v", errEnv)
+	}
+}

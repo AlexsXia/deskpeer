@@ -444,6 +444,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         sendInput(InputEvent(type: "mouse", action: "up", x: x, y: y, button: button))
     }
 
+    public func mouseDownLast(button: String = "left") {
+        let (x, y) = withStateLock { () -> (Double, Double) in
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
+            return (lastCursorX, lastCursorY)
+        }
+        sendInput(InputEvent(type: "mouse", action: "down", x: x, y: y, button: button))
+    }
+
+    public func mouseUpLast(button: String = "left") {
+        let (x, y) = withStateLock { () -> (Double, Double) in
+            pointerFlushWorkItem?.cancel()
+            pointerFlushWorkItem = nil
+            return (lastCursorX, lastCursorY)
+        }
+        sendInput(InputEvent(type: "mouse", action: "up", x: x, y: y, button: button))
+    }
+
     public func wheelLast(delta: Int, deltaX: Int = 0) {
         guard delta != 0 || deltaX != 0 else { return }
         let (x, y) = withStateLock { () -> (Double, Double) in
@@ -618,9 +636,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let mode: String
             var encryptedPin: String?
             let cleanDigits = pin.map { String($0.filter { $0 >= "0" && $0 <= "9" }.prefix(6)) } ?? ""
-            if guest {
-                mode = Wire.modeAttended
-            } else if !cleanDigits.isEmpty {
+            if !cleanDigits.isEmpty {
                 guard cleanDigits.count == 6 else {
                     throw ApiException(status: 400, code: "invalid_pin", message: "无人值守 PIN 码必须为 6 位数字")
                 }
@@ -630,6 +646,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 mode = Wire.modeUnattended
                 let ctx = SecureMessageCrypto.sessionContext(sessionId: sessionId, controllerId: myDeviceId, targetId: target.id)
                 encryptedPin = try SecureMessageCrypto.encrypt(publicBundle: pub, plaintext: Data(cleanDigits.utf8), context: ctx)
+            } else if guest {
+                mode = Wire.modeAttended
             } else {
                 let policy = target.authPolicy.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 mode = (policy == "attended" || policy == "pin") ? Wire.modeAttended : Wire.modeTrusted

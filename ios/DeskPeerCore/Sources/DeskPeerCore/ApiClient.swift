@@ -62,9 +62,9 @@ public actor ApiClient {
     public func guestTarget() -> Device? { guestSession?.target }
 
     public func configure(baseUrl: String) throws {
-        let normalized = try Self.validateAndNormalizeBaseURL(baseUrl)
+        let normalized = try Self.resolveBaseURL(baseUrl, defaultServerURL: Self.defaultServerURL)
         self.baseURL = normalized
-        secureStore.setServerUrl(normalized)
+        secureStore.setServerUrl(Self.editableServerURL(normalized))
     }
 
     public func saveControllerId(_ deviceId: String) {
@@ -284,6 +284,32 @@ public actor ApiClient {
         if let guest = guestSession { return guest.deviceId }
         if let id = secureStore.loadSession()?.controllerDeviceId { return id }
         throw ApiException(status: 409, code: "controller_missing", message: "controller device is not ready")
+    }
+
+    private static func trimServerURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
+    public static func isDefaultServerURL(_ raw: String, defaultServerURL: String = ApiClient.defaultServerURL) -> Bool {
+        let trimmed = trimServerURL(raw)
+        let def = trimServerURL(defaultServerURL)
+        return trimmed.isEmpty || trimmed.caseInsensitiveCompare(def) == .orderedSame
+    }
+
+    public static func editableServerURL(_ raw: String, defaultServerURL: String = ApiClient.defaultServerURL) -> String {
+        let trimmed = trimServerURL(raw)
+        return isDefaultServerURL(trimmed, defaultServerURL: defaultServerURL) ? "" : trimmed
+    }
+
+    public static func resolveBaseURL(_ raw: String, defaultServerURL: String = ApiClient.defaultServerURL) throws -> String {
+        if isDefaultServerURL(raw, defaultServerURL: defaultServerURL) {
+            return try validateAndNormalizeBaseURL(defaultServerURL)
+        }
+        return try validateAndNormalizeBaseURL(raw)
     }
 
     public static func validateAndNormalizeBaseURL(_ raw: String) throws -> String {

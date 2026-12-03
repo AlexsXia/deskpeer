@@ -33,8 +33,12 @@ func (a *app) setCloseBehavior(index int) {
 }
 
 func (a *app) handleWindowClose(e *mygo.CloseEvent) {
-	if a.quitting.Load() || !a.closeToTray {
+	if a.quitting.Load() {
 		a.destroyTray()
+		return
+	}
+	if !a.closeToTray {
+		a.beginQuit()
 		return
 	}
 	if a.hostApprovalOpen {
@@ -50,6 +54,10 @@ func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 }
 
 func (a *app) hideToTray() {
+	if a.hideToTrayFn != nil {
+		a.hideToTrayFn()
+		return
+	}
 	if err := a.ensureTray(); err != nil {
 		log.Printf("tray: %v", err)
 		if a.win != nil {
@@ -122,19 +130,33 @@ func (a *app) trayMenu() *mygo.Menu {
 }
 
 func (a *app) showMainWindow() {
-	if a.win != nil {
-		if a.win.IsMinimized() {
-			a.win.Restore()
-		}
-		a.win.Show()
-		a.win.Focus()
+	if a.quitting.Load() || a.win == nil {
+		return
 	}
+	if a.win.IsMinimized() {
+		a.win.Restore()
+	}
+	a.win.Show()
+	a.win.Focus()
+}
+
+func (a *app) beginQuit() {
+	a.quitting.Store(true)
+	a.destroyTray()
+	a.destroyHostSessionOverlay()
+	a.quitApplication()
+}
+
+func (a *app) quitApplication() {
+	if a.quitAppFn != nil {
+		a.quitAppFn()
+		return
+	}
+	mygo.App.Quit()
 }
 
 func (a *app) quitFromTray() {
-	a.quitting.Store(true)
-	a.destroyTray()
-	mygo.App.Quit()
+	a.beginQuit()
 }
 
 func (a *app) destroyTray() {

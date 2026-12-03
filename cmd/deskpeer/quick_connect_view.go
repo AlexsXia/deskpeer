@@ -10,6 +10,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/guestcode"
+	"syngnat.top/deskpeer/internal/unattended"
 )
 
 // quickConnectView implements D03: Stitch Dual-Wing Guest Share (STAGE-A) + Optical Bridge + Quick Dial (STAGE-B).
@@ -110,6 +111,64 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 							}
 							pillBadge(c, p, waitLbl, waitTone)
 						})
+
+						// Fixed 9-Digit Device Code Card (for permanent device-code + unattended PIN)
+						if fixedCode := a.localFixedDeviceCode(); len(fixedCode) == 9 {
+							fixedDisplay := fmt.Sprintf("%s  ·  %s  ·  %s", fixedCode[0:3], fixedCode[3:6], fixedCode[6:9])
+							elevatedCard(c, p, 12, 15, 8, func() {
+								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+									tText(c, "Fixed device code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+									ui.Box(c).Grow(1)
+									if !a.localUnattendedEnabled {
+										pillBadge(c, p, "PIN off", badgeNeutral)
+									} else if a.localUnattendedAllowExternal {
+										pillBadge(c, p, "PIN on · External", badgeSuccess)
+									} else {
+										pillBadge(c, p, "PIN on · Account only", badgeAccent)
+									}
+								})
+
+								ui.Column(c).WidthPercent(100).Padding(10, 12).Radius(10).Background(recessedBG).Border(1, p.Border).Center().Children(func() {
+									ui.Text(c, fixedDisplay).FontSize(22).FontWeight(700).LetterSpacing(2.0).TextColor(p.Text)
+								})
+
+								fixedHint := "Permanent code · Set an unattended PIN in Security for PIN access"
+								if a.localUnattendedEnabled {
+									if a.localUnattendedAllowExternal {
+										fixedHint = "Permanent code · Unattended PIN & external access enabled"
+									} else {
+										fixedHint = "Permanent code · Unattended PIN enabled for your account only"
+									}
+								}
+								ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+									tText(c, fixedHint).FontSize(10).LineHeight(1.3).TextColor(p.TextMuted).Grow(1)
+									copyFixedLbl := "Copy"
+									if a.fixedCodeCopied == fixedCode {
+										copyFixedLbl = "Copied"
+									}
+									secondaryButton(c, p, copyFixedLbl, copySVG, false, func() {
+										a.copyFixedDeviceCode(fixedCode)
+									}).Height(28).PaddingX(10)
+								})
+							})
+						} else {
+							elevatedCard(c, p, 11, 15, 5, func() {
+								ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
+									tText(c, "Fixed device code").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+									ui.Box(c).Grow(1)
+									if a.user.ID == "" {
+										pillBadge(c, p, "Not signed in", badgeNeutral)
+									} else {
+										pillBadge(c, p, "Starting", badgeNeutral)
+									}
+								})
+								if a.user.ID == "" {
+									tText(c, "Sign in to assign this PC a permanent 9-digit device code for unattended access.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+								} else {
+									tText(c, "Your permanent 9-digit device code will appear once the local Agent finishes registering.").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+								}
+							})
+						}
 
 						// Hero 9-Digit Guest Code Card
 						elevatedCard(c, p, 14, 15, 10, func() {
@@ -229,7 +288,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 										ui.Text(c, "STAGE-B").FontSize(9).FontWeight(700).TextColor(p.Amethyst)
 									})
 								})
-								tText(c, "Enter the 9-digit guest code from the shared PC").FontSize(10.5).TextColor(p.TextMuted)
+								tText(c, "Enter a 9-digit fixed device code or temporary remote code").FontSize(10.5).TextColor(p.TextMuted)
 							})
 							pillBadge(c, p, "CLIENT READY", badgeNeutral)
 						})
@@ -237,6 +296,13 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 						if a.err != "" {
 							errorBanner(c, p, "Unable to connect", a.err)
 						}
+
+						pinErr := a.err == tr("Unattended PIN must be exactly 6 digits.") ||
+							a.err == tr("External unattended access is disabled on this device.") ||
+							a.err == tr("Too many unattended PIN attempts. Please wait and try again.") ||
+							a.err == tr("Unattended access is not enabled or the PIN is incorrect.") ||
+							a.err == tr("This temporary guest code requires local approval. Use the target's permanent 9-digit device code with its unattended PIN.")
+						codeErr := a.err != "" && !pinErr
 
 						// 3-Group Large Display + Synchronized Keyboard Input
 						elevatedCard(c, p, 14, 15, 10, func() {
@@ -282,22 +348,49 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 								}
 							})
 
-							textInputField(c, p, &a.guestCodeInput, textInputOptions{
-								Label:       "Remote code",
-								Placeholder: "123 456 789",
-								Icon:        linkSVG,
-								Height:      36,
-								MaxLength:   11,
-								Format:      formatGuestCodeInputWithCaret,
-								Selection:   &a.guestCodeSelection,
-								Autofill:    ui.AutofillOneTimeCode,
-								HasError:    a.err != "",
-								OnSubmit:    a.connectGuestCode,
-								OnChange: func() {
-									if a.err != "" {
-										a.err = ""
-									}
-								},
+							ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+								tText(c, "9 digits, paste supported (123 456 789)").FontSize(10).TextColor(p.TextMuted)
+								textInputField(c, p, &a.guestCodeInput, textInputOptions{
+									Label:       "Remote code",
+									Placeholder: "123 456 789",
+									Icon:        linkSVG,
+									Height:      36,
+									MaxLength:   11,
+									Format:      formatGuestCodeInputWithCaret,
+									Selection:   &a.guestCodeSelection,
+									Autofill:    ui.AutofillOneTimeCode,
+									HasError:    codeErr,
+									OnSubmit:    a.connectGuestCode,
+									OnChange: func() {
+										if a.err != "" {
+											a.err = ""
+										}
+									},
+								})
+							})
+
+							ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+								tText(c, "Unattended PIN (optional)").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
+								tText(c, "Leave blank for local approval. Enter the 6-digit PIN when connecting to a fixed device code.").FontSize(10).LineHeight(1.3).TextColor(p.TextMuted)
+								passwordInputField(c, p, &a.guestUnattendedPIN, passwordInputOptions{
+									Label:       "Unattended PIN (optional)",
+									Placeholder: "6-digit PIN (optional)",
+									ShowLabel:   "Show unattended PIN",
+									HideLabel:   "Hide unattended PIN",
+									Show:        &a.showGuestUnattendedPIN,
+									Height:      36,
+									Autofill:    ui.AutofillPassword,
+									HasError:    pinErr,
+									OnSubmit:    a.connectGuestCode,
+									OnChange: func() {
+										if pin := unattended.NormalizePIN(a.guestUnattendedPIN); pin != a.guestUnattendedPIN {
+											a.guestUnattendedPIN = pin
+										}
+										if a.err != "" {
+											a.err = ""
+										}
+									},
+								})
 							})
 
 							// Permission Preset & Handshake Security Summary (stacked full-width blocks)
@@ -314,11 +407,15 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 								})
 							})
 
+							pinDigits := unattended.NormalizePIN(a.guestUnattendedPIN)
 							connectLabel := "Connect (P2P)"
+							if len(pinDigits) == unattended.PINLength {
+								connectLabel = "Connect unattended"
+							}
 							if a.busy {
 								connectLabel = "Connecting…"
 							}
-							primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || a.session != nil || len(digits) != 9, a.connectGuestCode).WidthPercent(100).Height(40)
+							primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || a.session != nil, a.connectGuestCode).WidthPercent(100).Height(40)
 						})
 
 						// Recent Dial History (Stitch D03 compact list with Fill button)

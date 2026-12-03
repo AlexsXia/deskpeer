@@ -9,6 +9,8 @@ struct GuestCodeView: View {
     var onBack: (() -> Void)? = nil
 
     @State private var digits = ""
+    @State private var unattendedPin = ""
+    @State private var showPin = false
     @State private var permMode = 0 // 0=full, 1=view, 2=files
     @State private var forceTurn = false
 
@@ -59,7 +61,7 @@ struct GuestCodeView: View {
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(p.textPrimary)
                 Spacer().frame(height: 4)
-                Text("输入电脑上显示的 9 位远控码。电脑端仍需确认本次会话。")
+                Text("输入电脑上的 9 位固定设备码或临时远控码。若使用固定设备码且对方已开启无人值守，可填写 6 位 PIN 码免确认接入。")
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
 
@@ -154,6 +156,38 @@ struct GuestCodeView: View {
 
                     Spacer().frame(height: 14)
 
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("填写对方 6 位无人值守 PIN 时，配合 9 位固定设备码可免确认接入；使用临时远控码请留空。")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                        DeskPeerFieldBox(label: "无人值守 PIN（可选）") {
+                            Group {
+                                if showPin {
+                                    TextField("6 位数字（留空则手动确认）", text: $unattendedPin)
+                                } else {
+                                    SecureField("6 位数字（留空则手动确认）", text: $unattendedPin)
+                                }
+                            }
+                            .keyboardType(.numberPad)
+                            .onChange(of: unattendedPin) { newVal in
+                                let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                                if filtered != newVal {
+                                    unattendedPin = filtered
+                                }
+                            }
+                            Button {
+                                showPin.toggle()
+                            } label: {
+                                Image(systemName: showPin ? "eye.slash" : "eye")
+                                    .foregroundStyle(p.textMuted)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Spacer().frame(height: 14)
+
                     HStack(spacing: 8) {
                         OptionPillChip(label: "完整控制", selected: permMode == 0, filledAccent: false) { permMode = 0 }
                         OptionPillChip(label: "仅观看", selected: permMode == 1, filledAccent: false) { permMode = 1 }
@@ -201,7 +235,14 @@ struct GuestCodeView: View {
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9
                     ) {
-                        Task { await vm.connectGuestCode(digits, forceTurn: forceTurn, permissions: selectedPermissions) }
+                        Task {
+                            await vm.connectGuestCode(
+                                digits,
+                                pin: unattendedPin,
+                                forceTurn: forceTurn,
+                                permissions: selectedPermissions
+                            )
+                        }
                     }
                 }
 
@@ -236,7 +277,7 @@ struct GuestCodeView: View {
                     Image(systemName: "lock")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
-                    Text("远控码会很快过期，此连接不会获得账号权限。")
+                    Text("临时远控码会很快过期，固定设备码需配合无人值守 PIN；此连接不会获得账号权限。")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
                 }

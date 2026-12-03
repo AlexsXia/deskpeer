@@ -2,8 +2,148 @@
 
 package main
 
-import "os/exec"
+import (
+	"errors"
+	"log"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+)
 
-func configureManagedAgentProcess(cmd *exec.Cmd) {}
+const (
+	managedAgentTermGrace = 500 * time.Millisecond
+	managedAgentKillWait  = 500 * time.Millisecond
+)
+
+type managedProcessGuard struct {
+	mu           sync.Mutex
+	pid          int
+	closed       bool
+	terminated   bool
+	terminatedAt time.Time
+}
+
+func configureManagedAgentProcess(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid: true,
+	}
+}
+
+func attachManagedAgentProcess(cmd *exec.Cmd) *managedProcessGuard {
+	if cmd == nil || cmd.Process == nil {
+		return &managedProcessGuard{closed: true}
+	}
+	return &managedProcessGuard{pid: cmd.Process.Pid}
+}
+
+func processGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func (g *managedProcessGuard) Close() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	pid := g.pid
+	terminated := g.terminated
+	terminatedAt := g.terminatedAt
+	g.closed = true
+	g.mu.Unlock()
+
+	if !processGroupAlive(pid) {
+		return
+	}
+	// The direct managed agent exited, but descendant processes (such as ffmpeg)
+	// are still alive in its process group. Wait out the remaining SIGTERM grace
+	// period and then SIGKILL the process group before signalling done.
+	if !terminated {
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		terminatedAt = time.Now()
+	}
+	graceDeadline := terminatedAt.Add(managedAgentTermGrace)
+	for time.Now().Before(graceDeadline) && processGroupAlive(pid) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !processGroupAlive(pid) {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	killDeadline := time.Now().Add(managedAgentKillWait)
+	for time.Now().Before(killDeadline) && processGroupAlive(pid) {
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (g *managedProcessGuard) Terminate(cmd *exec.Cmd, done <-chan struct{}) {
+	if g == nil {
+		killManagedCmdProcess(cmd)
+		return
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	pid := g.pid
+	g.terminated = true
+	if g.terminatedAt.IsZero() {
+		g.terminatedAt = time.Now()
+	}
+	g.mu.Unlock()
+
+	if pid > 0 {
+		// Ask the agent process group to exit gracefully first so deskpeer-agent
+		// can close active sessions and restore any privacy curtain.
+		if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		if done != nil {
+			go func() {
+				timer := time.NewTimer(managedAgentTermGrace)
+				defer timer.Stop()
+				select {
+				case <-done:
+					return
+				case <-timer.C:
+				}
+				g.mu.Lock()
+				alreadyClosed := g.closed
+				g.mu.Unlock()
+				if alreadyClosed {
+					return
+				}
+				if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+				killManagedCmdProcess(cmd)
+			}()
+			return
+		}
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	killManagedCmdProcess(cmd)
+}
+
+func killManagedCmdProcess(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		log.Printf("stop managed agent: %v", err)
+	}
+}
 
 func shouldStageManagedAgent() bool { return false }

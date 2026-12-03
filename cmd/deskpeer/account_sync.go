@@ -96,7 +96,7 @@ func (a *app) refreshLocalLinkSpeedAsync() {
 func (a *app) initLocalUIPrefs(envURL string) {
 	prefs := loadLocalPrefs()
 	if strings.TrimSpace(envURL) != "" {
-		prefs.ServerURL = strings.TrimSpace(envURL)
+		prefs.ServerURL = editableServerURL(envURL)
 	}
 	a.localPrefs = prefs
 	a.accountPrefs = prefs.AccountPrefs
@@ -116,9 +116,9 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	}
 	a.languageIdx = languageStringToIdx(lang)
 	setLanguageByIndex(a.languageIdx)
-	a.serverURLInput = prefs.ServerURL
-	if strings.TrimSpace(prefs.ServerURL) != "" && strings.TrimSpace(envURL) == "" {
-		a.setAPIClient(client.New(prefs.ServerURL))
+	a.serverURLInput = editableServerURL(prefs.ServerURL)
+	if strings.TrimSpace(envURL) == "" {
+		a.setAPIClient(client.New(effectiveServerURL(prefs.ServerURL)))
 	}
 }
 
@@ -560,17 +560,43 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 	}
 }
 
+func isDefaultServerURL(raw string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	return trimmed == "" || strings.EqualFold(trimmed, strings.TrimRight(defaultServerURL, "/"))
+}
+
+func effectiveServerURL(raw string) string {
+	if isDefaultServerURL(raw) {
+		return defaultServerURL
+	}
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+func editableServerURL(raw string) string {
+	if isDefaultServerURL(raw) {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
 func (a *app) applyServerURL(raw string) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
-		return
+	isDefault := isDefaultServerURL(trimmed)
+	target := effectiveServerURL(trimmed)
+	stored := editableServerURL(trimmed)
+	if !isDefault {
+		parsed, err := url.Parse(target)
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			a.showToast(tr("Enter a valid http:// or https:// server URL"), badgeDanger)
+			return
+		}
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		a.showToast(tr("Enter a valid http:// or https:// server URL"), badgeDanger)
-		return
-	}
-	if a.apiClient().BaseURL() == trimmed {
+	if a.apiClient().BaseURL() == target {
+		a.localPrefs.ServerURL = stored
+		a.serverURLInput = stored
+		if err := saveLocalPrefs(a.localPrefs); err != nil {
+			log.Printf("save server URL: %v", err)
+		}
 		a.pingSignalingNow()
 		a.showToast(tr("Testing signaling latency…"), badgeNeutral)
 		return
@@ -579,24 +605,31 @@ func (a *app) applyServerURL(raw string) {
 		a.signOut()
 	}
 	a.stopAccountSync()
-	a.setAPIClient(client.New(trimmed))
+	a.setAPIClient(client.New(target))
 	a.guestClient = nil
 	a.signalOnline = false
 	a.signalRTTMs = 0
 	a.signalingPinged.Store(false)
-	a.localPrefs.ServerURL = trimmed
-	a.serverURLInput = trimmed
+	a.localPrefs.ServerURL = stored
+	a.serverURLInput = stored
 	if err := saveLocalPrefs(a.localPrefs); err != nil {
 		log.Printf("save server URL: %v", err)
 	}
 	a.pingSignalingNow()
-	a.showToast(tr("Signaling endpoint updated"), badgeSuccess)
+	if isDefault {
+		a.showToast(tr("Using default signaling server"), badgeSuccess)
+	} else {
+		a.showToast(tr("Signaling endpoint updated"), badgeSuccess)
+	}
 }
 
 func signalingHostLabel(baseURL string) string {
+	if isDefaultServerURL(baseURL) {
+		return tr("Default server")
+	}
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || u.Host == "" {
-		return "signal.syngnat.top"
+		return tr("Default server")
 	}
 	return u.Host
 }

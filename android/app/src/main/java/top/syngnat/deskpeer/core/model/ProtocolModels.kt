@@ -85,6 +85,7 @@ data class Device(
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("last_seen_at") val lastSeenAt: String? = null,
     val online: Boolean = false,
+    @SerialName("device_code") val deviceCode: String = "",
     @SerialName("group_name") val groupName: String = "",
     val favorite: Boolean = false,
     @SerialName("auth_policy") val authPolicy: String = "trusted",
@@ -211,6 +212,7 @@ data class GuestJoinResponse(
     @SerialName("device_id") val deviceId: String,
     val token: String,
     @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("allow_unattended") val allowUnattended: Boolean = false,
     val target: Device,
 )
 

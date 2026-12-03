@@ -20,6 +20,7 @@ type AuditEvent struct {
 
 type State struct {
 	Code           string       `json:"code"`
+	DeviceCode     string       `json:"device_code,omitempty"`
 	ExpiresAt      int64        `json:"expires_at"`
 	TargetID       string       `json:"target_id,omitempty"`
 	TargetName     string       `json:"target_name,omitempty"`

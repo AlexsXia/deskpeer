@@ -1,0 +1,510 @@
+package top.syngnat.deskpeer.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.TouchGestureMath
+import top.syngnat.deskpeer.core.session.VirtualMouseMath
+import top.syngnat.deskpeer.core.session.VirtualMousePadOffset
+import top.syngnat.deskpeer.ui.theme.StageAccent
+import top.syngnat.deskpeer.ui.theme.StageBorder
+import top.syngnat.deskpeer.ui.theme.StageMuted
+import top.syngnat.deskpeer.ui.theme.StageRaised
+import top.syngnat.deskpeer.ui.theme.StageSurface
+import top.syngnat.deskpeer.ui.theme.StageText
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Classic desktop arrow pointer rendered with hotspot at (0, 0) tip so users in
+ * Virtual Mouse mode can aim accurately over both light and dark remote windows.
+ */
+@Composable
+fun VirtualMouseCursor(
+    screenX: Float,
+    screenY: Float,
+    leftPressed: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier = modifier
+            .offset { IntOffset(screenX.roundToInt(), screenY.roundToInt()) }
+            .size(28.dp),
+    ) {
+        val w = size.width
+        val h = size.height
+
+        if (leftPressed) {
+            drawCircle(
+                color = StageAccent.copy(alpha = 0.28f),
+                radius = w * 0.36f,
+                center = Offset(2f, 2f),
+            )
+            drawCircle(
+                color = StageAccent,
+                radius = w * 0.36f,
+                center = Offset(2f, 2f),
+                style = Stroke(width = 2.dp.toPx()),
+            )
+        }
+
+        val arrow = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(0f, h * 0.80f)
+            lineTo(w * 0.23f, h * 0.62f)
+            lineTo(w * 0.39f, h * 0.94f)
+            lineTo(w * 0.53f, h * 0.87f)
+            lineTo(w * 0.37f, h * 0.56f)
+            lineTo(w * 0.64f, h * 0.55f)
+            close()
+        }
+
+        val shadow = Path().apply {
+            addPath(arrow, Offset(1.5.dp.toPx(), 2.dp.toPx()))
+        }
+        drawPath(shadow, color = Color.Black.copy(alpha = 0.38f))
+
+        drawPath(
+            path = arrow,
+            color = Color.White,
+            style = Stroke(
+                width = 3.2.dp.toPx(),
+                join = StrokeJoin.Round,
+                cap = StrokeCap.Round,
+            ),
+        )
+        drawPath(path = arrow, color = Color(0xFF0E1014))
+    }
+}
+
+/**
+ * Floating virtual mouse button pad with a dedicated drag handle, one-handed left
+ * drag-lock toggle, holdable Left/Right mouse buttons, and a draggable/tappable scroll wheel.
+ */
+@Composable
+fun VirtualMouseButtonPad(
+    stageSize: IntSize,
+    controlsVisible: Boolean,
+    leftDragLocked: Boolean,
+    hapticEnabled: Boolean,
+    onLeftPressChanged: (Boolean) -> Unit,
+    onToggleLeftDragLock: () -> Unit,
+    onRightDown: () -> Unit,
+    onRightUp: () -> Unit,
+    onScroll: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val haptic = LocalHapticFeedback.current
+    val safeDrawing = WindowInsets.safeDrawing
+    val insetLeftPx = safeDrawing.getLeft(density, layoutDirection).toFloat()
+    val insetRightPx = safeDrawing.getRight(density, layoutDirection).toFloat()
+    val insetTopPx = safeDrawing.getTop(density).toFloat()
+    val insetBottomPx = safeDrawing.getBottom(density).toFloat()
+    val marginPx = with(density) { 12.dp.toPx() }
+    val bottomClearancePx = with(density) { (if (controlsVisible) 136.dp else 20.dp).toPx() }
+    val defaultPadWidthPx = with(density) { 216.dp.toPx() }
+    val defaultPadHeightPx = with(density) { 122.dp.toPx() }
+
+    var padSize by remember { mutableStateOf(IntSize.Zero) }
+    val padWidthPx = if (padSize.width > 0) padSize.width.toFloat() else defaultPadWidthPx
+    val padHeightPx = if (padSize.height > 0) padSize.height.toFloat() else defaultPadHeightPx
+    val containerW = stageSize.width.toFloat()
+    val containerH = stageSize.height.toFloat()
+
+    var userPositioned by remember { mutableStateOf(false) }
+    var padOffset by remember {
+        mutableStateOf(
+            VirtualMouseMath.defaultPadOffset(
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                padWidthPx = padWidthPx,
+                padHeightPx = padHeightPx,
+                insetLeftPx = insetLeftPx,
+                insetTopPx = insetTopPx,
+                insetRightPx = insetRightPx,
+                insetBottomPx = insetBottomPx,
+                marginPx = marginPx,
+                bottomClearancePx = bottomClearancePx,
+            ),
+        )
+    }
+
+    LaunchedEffect(containerW, containerH, padWidthPx, padHeightPx, bottomClearancePx, userPositioned) {
+        if (containerW <= 0f || containerH <= 0f) return@LaunchedEffect
+        padOffset = if (!userPositioned) {
+            VirtualMouseMath.defaultPadOffset(
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                padWidthPx = padWidthPx,
+                padHeightPx = padHeightPx,
+                insetLeftPx = insetLeftPx,
+                insetTopPx = insetTopPx,
+                insetRightPx = insetRightPx,
+                insetBottomPx = insetBottomPx,
+                marginPx = marginPx,
+                bottomClearancePx = bottomClearancePx,
+            )
+        } else {
+            VirtualMouseMath.clampPadOffset(
+                xPx = padOffset.xPx,
+                yPx = padOffset.yPx,
+                containerWidthPx = containerW,
+                containerHeightPx = containerH,
+                padWidthPx = padWidthPx,
+                padHeightPx = padHeightPx,
+                insetLeftPx = insetLeftPx,
+                insetTopPx = insetTopPx,
+                insetRightPx = insetRightPx,
+                insetBottomPx = insetBottomPx,
+                marginPx = marginPx,
+            )
+        }
+    }
+
+    var leftButtonHeld by remember { mutableStateOf(false) }
+    var rightButtonHeld by remember { mutableStateOf(false) }
+
+    val latestContainerW by rememberUpdatedState(containerW)
+    val latestContainerH by rememberUpdatedState(containerH)
+    val latestPadW by rememberUpdatedState(padWidthPx)
+    val latestPadH by rememberUpdatedState(padHeightPx)
+    val latestInsetL by rememberUpdatedState(insetLeftPx)
+    val latestInsetT by rememberUpdatedState(insetTopPx)
+    val latestInsetR by rememberUpdatedState(insetRightPx)
+    val latestInsetB by rememberUpdatedState(insetBottomPx)
+    val latestHaptic by rememberUpdatedState(hapticEnabled)
+    val latestLeftDragLocked by rememberUpdatedState(leftDragLocked)
+    val latestOnLeftPressChanged by rememberUpdatedState(onLeftPressChanged)
+    val latestOnToggleLeftDragLock by rememberUpdatedState(onToggleLeftDragLock)
+    val latestOnRightDown by rememberUpdatedState(onRightDown)
+    val latestOnRightUp by rememberUpdatedState(onRightUp)
+    val latestOnScroll by rememberUpdatedState(onScroll)
+
+    val dragHandleDesc = stringResource(R.string.virtual_mouse_drag_handle)
+    val lockDesc = stringResource(R.string.virtual_mouse_drag_lock)
+    val lockStateDesc = stringResource(
+        if (leftDragLocked) R.string.virtual_mouse_drag_locked else R.string.virtual_mouse_drag_unlocked,
+    )
+    val leftDesc = stringResource(R.string.virtual_mouse_left_button)
+    val rightDesc = stringResource(R.string.virtual_mouse_right_button)
+    val scrollDesc = stringResource(R.string.virtual_mouse_scroll_wheel)
+
+    Surface(
+        modifier = modifier
+            .offset { IntOffset(padOffset.xPx.roundToInt(), padOffset.yPx.roundToInt()) }
+            .width(216.dp)
+            .onSizeChanged { padSize = it },
+        shape = RoundedCornerShape(18.dp),
+        color = StageSurface.copy(alpha = 0.90f),
+        shadowElevation = 10.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .border(1.dp, StageBorder, RoundedCornerShape(18.dp))
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    userPositioned = true
+                                    padOffset = VirtualMouseMath.clampPadOffset(
+                                        xPx = padOffset.xPx + dragAmount.x,
+                                        yPx = padOffset.yPx + dragAmount.y,
+                                        containerWidthPx = latestContainerW,
+                                        containerHeightPx = latestContainerH,
+                                        padWidthPx = latestPadW,
+                                        padHeightPx = latestPadH,
+                                        insetLeftPx = latestInsetL,
+                                        insetTopPx = latestInsetT,
+                                        insetRightPx = latestInsetR,
+                                        insetBottomPx = latestInsetB,
+                                        marginPx = marginPx,
+                                    )
+                                },
+                            )
+                        }
+                        .semantics { contentDescription = dragHandleDesc }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DragHandle,
+                        contentDescription = null,
+                        tint = StageMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.virtual_mouse_pad_title),
+                        color = StageMuted,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 32.dp)
+                        .clip(CircleShape)
+                        .background(if (leftDragLocked) StageAccent.copy(alpha = 0.20f) else StageRaised)
+                        .border(
+                            1.dp,
+                            if (leftDragLocked) StageAccent else StageBorder,
+                            CircleShape,
+                        )
+                        .clickable(role = Role.Button) {
+                            if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            latestOnToggleLeftDragLock()
+                        }
+                        .semantics {
+                            contentDescription = lockDesc
+                            stateDescription = lockStateDesc
+                        }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (leftDragLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                        contentDescription = null,
+                        tint = if (leftDragLocked) StageAccent else StageMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.virtual_mouse_drag_lock_short),
+                        color = if (leftDragLocked) StageAccent else StageText,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(72.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val leftActive = leftButtonHeld || leftDragLocked
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (leftActive) StageAccent.copy(alpha = 0.22f) else StageRaised)
+                        .border(1.dp, if (leftActive) StageAccent else StageBorder, RoundedCornerShape(13.dp))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (latestLeftDragLocked) {
+                                    latestOnToggleLeftDragLock()
+                                    waitForUpOrCancellation()
+                                    return@awaitEachGesture
+                                }
+                                leftButtonHeld = true
+                                latestOnLeftPressChanged(true)
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    leftButtonHeld = false
+                                    latestOnLeftPressChanged(false)
+                                }
+                            }
+                        }
+                        .semantics { contentDescription = leftDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.session_tool_left_click),
+                        color = if (leftActive) StageAccent else StageText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(StageRaised)
+                        .border(1.dp, StageBorder, RoundedCornerShape(13.dp))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val startY = down.position.y
+                                var lastY = startY
+                                var accumY = 0f
+                                var dragged = false
+                                val stepPx = 10.dp.toPx()
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    val dy = change.position.y - lastY
+                                    lastY = change.position.y
+                                    if (abs(change.position.y - startY) > viewConfiguration.touchSlop) {
+                                        dragged = true
+                                    }
+                                    accumY += dy
+                                    val step = TouchGestureMath.naturalWheelSteps(
+                                        accumX = 0f,
+                                        accumY = accumY,
+                                        stepPx = stepPx,
+                                        deltaPerStep = 60,
+                                    )
+                                    accumY = step.remainderY
+                                    if (step.deltaY != 0) {
+                                        dragged = true
+                                        latestOnScroll(step.deltaY)
+                                    }
+                                    change.consume()
+                                }
+                                if (!dragged) {
+                                    if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val delta = if (startY < size.height / 2f) 120 else -120
+                                    latestOnScroll(delta)
+                                }
+                            }
+                        }
+                        .semantics { contentDescription = scrollDesc },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = StageMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(
+                        modifier = Modifier
+                            .size(width = 16.dp, height = 2.dp)
+                            .clip(CircleShape)
+                            .background(StageBorder),
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = StageMuted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (rightButtonHeld) StageAccent.copy(alpha = 0.22f) else StageRaised)
+                        .border(1.dp, if (rightButtonHeld) StageAccent else StageBorder, RoundedCornerShape(13.dp))
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                down.consume()
+                                if (latestHaptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                rightButtonHeld = true
+                                latestOnRightDown()
+                                try {
+                                    waitForUpOrCancellation()
+                                } finally {
+                                    rightButtonHeld = false
+                                    latestOnRightUp()
+                                }
+                            }
+                        }
+                        .semantics { contentDescription = rightDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.session_tool_right_click),
+                        color = if (rightButtonHeld) StageAccent else StageText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
