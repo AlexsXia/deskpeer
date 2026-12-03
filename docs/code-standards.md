@@ -49,7 +49,7 @@
 - commit 格式：`emoji type(scope): 中文描述`（如 `🐛 fix(ios,input): ...`、`🔧 chore(ci): ...`）。
 - commit body 写清：根因、用户可见变化、验证命令、未运行项；不把验证结果只留在聊天里。
 - PR 使用 [`.github/pull_request_template.md`](../.github/pull_request_template.md)；没有“旧代码失败/新代码通过”证据的 PR 不进入 review。
-- Agent 开出的 PR 默认保持 Draft，由维护者决定合并与发版。
+- 维护者直接指示发起的 PR 默认创建为 **非草稿（Ready）** 并立即开启 GitHub 自动合并（`gh pr merge --auto --merge`），待 `CI Gate` 全绿后由 GitHub 自动合并入 `main`；无人值守/定时后台巡检（`docs/agents/loops.md`）生成的 PR 仍保持 Draft 且禁止自动合并，正式发版仍需等 `main` 的 `CI Gate` 绿灯。
 
 ## 8. 发布契约
 
