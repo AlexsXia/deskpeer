@@ -66,7 +66,8 @@ func TestPublishHostPresenceAndClear(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host-session.json")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := &agent{hostStatePath: path, log: logger}
-	s := &liveSession{id: "session-1", controllerID: "controller-1", agent: a, hostStartedAt: time.Now().UTC()}
+	s := &liveSession{id: "session-1", controllerID: "controller-1", agent: a}
+	s.hostStartedAt.Store(time.Now().UTC().Unix())
 	s.publishHostPresence()
 	state, err := hostsession.LoadState(path)
 	if err != nil {
@@ -389,8 +390,10 @@ func TestAutoLockOnDisconnectLocksAfterCurtainDisable(t *testing.T) {
 	}
 
 	// If another session is still active, closing an older session must not lock.
-	other := &liveSession{id: "sess-old", agent: a, hostStartedAt: time.Now().UTC()}
-	active := &liveSession{id: "sess-new", agent: a, hostStartedAt: time.Now().UTC()}
+	other := &liveSession{id: "sess-old", agent: a}
+	other.hostStartedAt.Store(time.Now().UTC().Unix())
+	active := &liveSession{id: "sess-new", agent: a}
+	active.hostStartedAt.Store(time.Now().UTC().Unix())
 	a.current = active
 	a.sessionClosed(other)
 	if lockCalls != 1 {

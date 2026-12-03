@@ -33,8 +33,9 @@ type Server struct {
 	argonSem             chan struct{}
 	dummyHashOnce        sync.Once
 	dummyPasswordHash    string
-	loginLimiter         *attemptLimiter
-	registerLimiter      *attemptLimiter
+	loginLimiter            *attemptLimiter
+	loginAccountLimiter     *attemptLimiter
+	registerLimiter         *attemptLimiter
 	iceLimiter           *attemptLimiter
 	codeLimiter          *attemptLimiter
 	guests                  *guestRegistry
@@ -48,6 +49,7 @@ type Server struct {
 	qrPollLimiter        *attemptLimiter
 	qrApproveLimiter     *attemptLimiter
 	trustedProxies       []netip.Prefix
+	cfProxies            []netip.Prefix
 }
 
 func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
@@ -64,6 +66,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		lifecycleCancel:      cancel,
 		argonSem:             make(chan struct{}, 4),
 		loginLimiter:         newAttemptLimiter(loginAttemptLimit, loginAttemptWindow),
+		loginAccountLimiter:  newAttemptLimiter(loginAccountAttemptLimit, loginAccountAttemptWindow),
 		registerLimiter:      newAttemptLimiter(registerAttemptLimit, registerAttemptWindow),
 		iceLimiter:           newAttemptLimiter(iceAttemptLimit, iceAttemptWindow),
 		codeLimiter:          newAttemptLimiter(codeAttemptLimit, codeAttemptWindow),
@@ -77,7 +80,8 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Server {
 		qrStartLimiter:       newAttemptLimiter(qrAuthStartLimit, qrAuthStartWindow),
 		qrPollLimiter:        newAttemptLimiter(qrAuthPollLimit, qrAuthPollWindow),
 		qrApproveLimiter:     newAttemptLimiter(qrAuthApproveLimit, qrAuthApproveWindow),
-		trustedProxies:       buildTrustedProxyPrefixes(cfg.TrustCloudflareProxy, cfg.TrustedProxies),
+		trustedProxies:       parseTrustedProxyPrefixes(cfg.TrustedProxies, logger),
+		cfProxies:            buildCloudflareProxyPrefixes(cfg.TrustCloudflareProxy),
 	}
 	s.startPruneLoop()
 	return s

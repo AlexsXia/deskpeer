@@ -107,7 +107,7 @@ func (a *agent) sendSessionEnd(s *liveSession, reason string) {
 
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
-		s.hostStartedAt = time.Now().UTC()
+		s.hostStartedAt.Store(time.Now().UTC().Unix())
 		if s.ctx != nil {
 			go capture.HoldDisplayAwake(s.ctx)
 		}
@@ -379,7 +379,7 @@ func (s *liveSession) publishHostPresence() {
 		Permissions:           s.currentPermissions(),
 		AuditEvents:           audits,
 		LastReceivedFile:      lastReceived,
-		StartedAt:             s.hostStartedAt.Unix(),
+		StartedAt:             s.hostStartedAt.Load(),
 		UpdatedAt:             time.Now().UTC().Unix(),
 	}
 	if err := hostsession.SaveState(s.agent.hostStatePath, state); err != nil {
@@ -388,7 +388,7 @@ func (s *liveSession) publishHostPresence() {
 }
 
 func (a *agent) sessionClosed(s *liveSession) {
-	wasStarted := s != nil && !s.hostStartedAt.IsZero()
+	wasStarted := s != nil && s.hostStartedAt.Load() > 0
 	a.mu.Lock()
 	if a.current == s {
 		a.current = nil

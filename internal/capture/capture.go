@@ -35,6 +35,10 @@ type Backend interface {
 
 type backend struct{}
 
+// ErrDXGIAccessLost indicates that Windows DXGI Desktop Duplication lost
+// desktop access or output geometry changed, requiring stream reinitialization.
+var ErrDXGIAccessLost = errors.New("DXGI desktop duplication access lost")
+
 func New() Backend {
 	return &backend{}
 }

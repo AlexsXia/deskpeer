@@ -23,7 +23,11 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-var waylandTokenSeq atomic.Uint64
+var (
+	waylandTokenSeq     atomic.Uint64
+	waylandRestoreMu    sync.Mutex
+	waylandRestoreToken string
+)
 
 func isWaylandSessionEnv() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("XDG_SESSION_TYPE")), "wayland") ||
@@ -38,9 +42,9 @@ func shouldUseWaylandPipeWire() bool {
 }
 
 func waylandGstLaunchArgs(nodeID uint32, width, height, fps int) []string {
-	w := max(width, 2) &^ 1
-	h := max(height, 2) &^ 1
-	rate := max(fps, 1)
+	_ = fps
+	w := (max(width, 2) + 1) &^ 1
+	h := (max(height, 2) + 1) &^ 1
 	return []string{
 		"-q",
 		"pipewiresrc",
@@ -53,7 +57,9 @@ func waylandGstLaunchArgs(nodeID uint32, width, height, fps int) []string {
 		"!",
 		"videoscale",
 		"!",
-		fmt.Sprintf("video/x-raw,format=NV12,width=%d,height=%d,framerate=%d/1", w, h, rate),
+		fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d", w, h),
+		"!",
+		"y4menc",
 		"!",
 		"fdsink",
 		"fd=1",
@@ -70,10 +76,10 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor bool,
+	hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
-	if shouldUseWaylandPipeWire() {
+	if allowNativeCapture && shouldUseWaylandPipeWire() {
 		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, hideCursor, stderr)
 		if err == nil {
 			return proc, "wayland-pipewire", nil
@@ -108,8 +114,10 @@ func (p *waylandPortalStream) Close() {
 	}
 	if p.conn != nil {
 		if p.sessionPath != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = p.conn.Object("org.freedesktop.portal.Desktop", p.sessionPath).
-				Call("org.freedesktop.portal.Session.Close", 0).Err
+				CallWithContext(closeCtx, "org.freedesktop.portal.Session.Close", 0).Err
+			cancel()
 		}
 		_ = p.conn.Close()
 		p.conn = nil
@@ -138,7 +146,7 @@ func startWaylandPipeWireCapture(
 
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
-	ffArgs := videoRawStdinArgs("nv12", w, h, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+	ffArgs := videoY4MStdinArgs(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {
@@ -186,17 +194,27 @@ func startWaylandPipeWireCapture(
 	}
 	_ = pipeR.Close()
 
-	return &waylandCaptureProcess{
-		ffCmd:  ffCmd,
-		gstCmd: gstCmd,
-		stdout: stdout,
-		portal: portal,
-	}, nil
+	gstDone := make(chan struct{})
+	proc := &waylandCaptureProcess{
+		ffCmd:   ffCmd,
+		gstCmd:  gstCmd,
+		gstDone: gstDone,
+		stdout:  stdout,
+		portal:  portal,
+	}
+	go func() {
+		defer close(gstDone)
+		proc.gstErr = gstCmd.Wait()
+	}()
+
+	return proc, nil
 }
 
 type waylandCaptureProcess struct {
 	ffCmd    *exec.Cmd
 	gstCmd   *exec.Cmd
+	gstDone  chan struct{}
+	gstErr   error
 	stdout   io.ReadCloser
 	portal   *waylandPortalStream
 	waitOnce sync.Once
@@ -208,15 +226,28 @@ func (p *waylandCaptureProcess) Desktop() string       { return "" }
 
 func (p *waylandCaptureProcess) Wait() error {
 	p.waitOnce.Do(func() {
-		p.waitErr = p.ffCmd.Wait()
-		if p.gstCmd != nil {
-			if p.gstCmd.Process != nil {
-				_ = p.gstCmd.Process.Kill()
+		ffErr := p.ffCmd.Wait()
+		if p.gstDone != nil {
+			timer := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-p.gstDone:
+				timer.Stop()
+			case <-timer.C:
+				if p.gstCmd != nil && p.gstCmd.Process != nil {
+					_ = p.gstCmd.Process.Kill()
+				}
+				<-p.gstDone
 			}
-			_ = p.gstCmd.Wait()
 		}
 		if p.portal != nil {
 			p.portal.Close()
+		}
+		if ffErr != nil && p.gstErr != nil {
+			p.waitErr = fmt.Errorf("%w (gst-launch-1.0: %w)", ffErr, p.gstErr)
+		} else if ffErr == nil && p.gstErr != nil {
+			p.waitErr = fmt.Errorf("gst-launch-1.0: %w", p.gstErr)
+		} else {
+			p.waitErr = ffErr
 		}
 	})
 	return p.waitErr
@@ -277,12 +308,26 @@ func openWaylandScreenCastPortal(ctx context.Context, hideCursor bool) (*wayland
 		"types":        dbus.MakeVariant(uint32(1)), // Monitor
 		"multiple":     dbus.MakeVariant(false),
 		"cursor_mode":  dbus.MakeVariant(cursorMode),
+		"persist_mode": dbus.MakeVariant(uint32(2)),
+	}
+	waylandRestoreMu.Lock()
+	restoreToken := waylandRestoreToken
+	waylandRestoreMu.Unlock()
+	if restoreToken != "" {
+		selectOpts["restore_token"] = dbus.MakeVariant(restoreToken)
 	}
 	if _, _, err := callPortalRequest(portalCtx, sigCh, func() (dbus.ObjectPath, error) {
 		var reqPath dbus.ObjectPath
 		call := portalObj.CallWithContext(portalCtx, "org.freedesktop.portal.ScreenCast.SelectSources", 0, stream.sessionPath, selectOpts)
 		return reqPath, call.Store(&reqPath)
 	}); err != nil {
+		if restoreToken != "" {
+			waylandRestoreMu.Lock()
+			if waylandRestoreToken == restoreToken {
+				waylandRestoreToken = ""
+			}
+			waylandRestoreMu.Unlock()
+		}
 		return nil, fmt.Errorf("ScreenCast.SelectSources: %w", err)
 	}
 
@@ -295,7 +340,19 @@ func openWaylandScreenCastPortal(ctx context.Context, hideCursor bool) (*wayland
 		return reqPath, call.Store(&reqPath)
 	})
 	if err != nil {
+		if restoreToken != "" {
+			waylandRestoreMu.Lock()
+			if waylandRestoreToken == restoreToken {
+				waylandRestoreToken = ""
+			}
+			waylandRestoreMu.Unlock()
+		}
 		return nil, fmt.Errorf("ScreenCast.Start: %w", err)
+	}
+	if newToken, ok := startResults["restore_token"].Value().(string); ok && newToken != "" {
+		waylandRestoreMu.Lock()
+		waylandRestoreToken = newToken
+		waylandRestoreMu.Unlock()
 	}
 	nodeID, ok := extractPortalNodeID(startResults["streams"])
 	if !ok || nodeID == 0 {

@@ -81,7 +81,12 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		t.Fatal("expected DESKPEER_CAPTURE_BACKEND=x11grab to force x11grab")
 	}
 	gst := strings.Join(waylandGstLaunchArgs(42, 1921, 1081, 60), " ")
-	if !strings.Contains(gst, "pipewiresrc fd=3 path=42") || !strings.Contains(gst, "width=1920,height=1080,framerate=60/1") {
-		t.Fatalf("waylandGstLaunchArgs = %s", gst)
+	for _, want := range []string{"pipewiresrc fd=3 path=42", "format=I420,width=1922,height=1082", "y4menc", "fdsink fd=1"} {
+		if !strings.Contains(gst, want) {
+			t.Fatalf("waylandGstLaunchArgs missing %q: %s", want, gst)
+		}
+	}
+	if strings.Contains(gst, "framerate=") {
+		t.Fatalf("waylandGstLaunchArgs must not force fixed framerate caps: %s", gst)
 	}
 }

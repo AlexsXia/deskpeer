@@ -26,11 +26,15 @@ func (a *app) sessionClient() *client.Client {
 }
 
 func (a *app) clearGuestState() {
+	a.guestConnectSeq++
 	a.guestMode = false
 	a.guestLocalID = ""
 	a.guestTarget = client.Device{}
 	a.guestSessionPIN = ""
 	a.guestJoinAllowUnattended = false
+	if a.guestClient != nil {
+		a.guestClient.SetTokens("", "")
+	}
 }
 
 func (a *app) selectNav(nav int) {

@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	loginAttemptLimit     = 20
-	loginAttemptWindow    = 5 * time.Minute
+	loginAttemptLimit         = 20
+	loginAttemptWindow        = 5 * time.Minute
+	loginAccountAttemptLimit  = 20
+	loginAccountAttemptWindow = 10 * time.Minute
 	registerAttemptLimit  = 10
 	registerAttemptWindow = 30 * time.Minute
 	iceAttemptLimit       = 60

@@ -224,7 +224,7 @@ type liveSession struct {
 	autoUnlockOnce   sync.Once
 	trusted          bool
 	done             chan struct{}
-	hostStartedAt    time.Time
+	hostStartedAt    atomic.Int64
 
 	monitorID  atomic.Int32
 	monitorsMu sync.RWMutex
@@ -277,6 +277,9 @@ type liveSession struct {
 	videoCodec          atomic.Value
 	videoCodecs         []protocol.VideoCodec
 	videoPolicyMu       sync.Mutex
+	disableNativeCapture atomic.Bool
+	disabledEncoderMu   sync.Mutex
+	disabledEncoders    map[string]bool
 	ffmpegPath          string
 	lastInputError      atomic.Int64
 	lastPointerSeq      atomic.Uint64
@@ -520,7 +523,7 @@ func run() error {
 		connectedAt := time.Now()
 		logger.Info("agent online", "device_id", deviceID)
 		connCtx, connCancel := context.WithCancel(wsCtx)
-		go a.keepSignalAlive(connCtx, ws)
+		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
 		connCancel()
 		_ = ws.Close()
@@ -535,7 +538,7 @@ func run() error {
 	}
 }
 
-func (a *agent) keepSignalAlive(ctx context.Context, ws *client.SignalConn) {
+func (a *agent) keepSignalAlive(ctx context.Context, connCancel context.CancelFunc, ws *client.SignalConn) {
 	runSignalKeepalive(
 		ctx,
 		signalPingInterval,
@@ -549,7 +552,10 @@ func (a *agent) keepSignalAlive(ctx context.Context, ws *client.SignalConn) {
 			}
 		},
 		func(error) {
-			_ = ws.Close()
+			if connCancel != nil {
+				connCancel()
+			}
+			_ = ws.CloseNow()
 		},
 	)
 }

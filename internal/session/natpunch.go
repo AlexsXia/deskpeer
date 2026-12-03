@@ -42,6 +42,7 @@ type PunchConfig struct {
 	Wave6Delay      time.Duration
 	PacketInterval  time.Duration
 	BirthdaySockets int
+	RandIntN        func(int) int
 }
 
 func defaultPunchConfig() PunchConfig {
@@ -104,6 +105,7 @@ type trackedUDPConn struct {
 	activeDirect     atomic.Int32
 	closed           atomic.Bool
 	closedCh         chan struct{}
+	deadlineNotify   chan struct{}
 	userReadDeadline time.Time
 }
 
@@ -174,6 +176,16 @@ func (c *trackedUDPConn) WriteMsgUDP(b, oob []byte, addr *net.UDPAddr) (int, int
 	return c.UDPConn.WriteMsgUDP(b, oob, addr)
 }
 
+func (c *trackedUDPConn) notifyDeadlineChange() {
+	if c == nil || c.deadlineNotify == nil {
+		return
+	}
+	select {
+	case c.deadlineNotify <- struct{}{}:
+	default:
+	}
+}
+
 func (c *trackedUDPConn) SetReadDeadline(t time.Time) error {
 	c.bridgeMu.Lock()
 	c.userReadDeadline = t
@@ -182,7 +194,15 @@ func (c *trackedUDPConn) SetReadDeadline(t time.Time) error {
 	if !bridged {
 		return c.UDPConn.SetReadDeadline(t)
 	}
+	c.notifyDeadlineChange()
 	return nil
+}
+
+func (c *trackedUDPConn) SetWriteDeadline(t time.Time) error {
+	if route := c.bridge.Load(); route != nil && route.conn != nil {
+		return route.conn.SetWriteDeadline(t)
+	}
+	return c.UDPConn.SetWriteDeadline(t)
 }
 
 func (c *trackedUDPConn) SetDeadline(t time.Time) error {
@@ -193,7 +213,8 @@ func (c *trackedUDPConn) SetDeadline(t time.Time) error {
 	if !bridged {
 		return c.UDPConn.SetDeadline(t)
 	}
-	return c.UDPConn.SetWriteDeadline(t)
+	c.notifyDeadlineChange()
+	return c.SetWriteDeadline(t)
 }
 
 func (c *trackedUDPConn) Close() error {
@@ -352,12 +373,13 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	}
 
 	tc := &trackedUDPConn{
-		UDPConn:  c,
-		net:      n,
-		port:     ua.Port,
-		ip:       append(net.IP(nil), ip4...),
-		onClose:  n.untrackConn,
-		closedCh: make(chan struct{}),
+		UDPConn:        c,
+		net:            n,
+		port:           ua.Port,
+		ip:             append(net.IP(nil), ip4...),
+		onClose:        n.untrackConn,
+		closedCh:       make(chan struct{}),
+		deadlineNotify: make(chan struct{}, 1),
 	}
 	shouldTryMap := false
 	n.mu.Lock()
@@ -639,7 +661,7 @@ func (h *hardNATPuncher) SetRemoteICECredentials(ufrag, pwd string) {
 }
 
 func (h *hardNATPuncher) hasICECredsLocked() bool {
-	return h.localUfrag != "" && h.remoteUfrag != "" && h.remotePwd != ""
+	return h.localUfrag != "" && h.localPwd != "" && h.remoteUfrag != "" && h.remotePwd != ""
 }
 
 func (h *hardNATPuncher) SetPeerNAT(natType string, portStep int) {
@@ -790,7 +812,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 		if len(sockets) == 0 {
 			continue
 		}
-		ports := buildPunchPortsForHintUnique(basePort, w.num, hint, probedPorts)
+		ports := buildPunchPortsForHintUniqueWithRand(basePort, w.num, hint, probedPorts, h.cfg.RandIntN)
 		if stunReady {
 			ports = append([]int{basePort}, ports...)
 		}
@@ -858,25 +880,34 @@ func (h *hardNATPuncher) Stop() {
 }
 
 type portListBuilder struct {
-	seen map[int]struct{}
-	out  []int
-	cap  int
+	seen     map[int]struct{}
+	out      []int
+	cap      int
+	randIntN func(int) int
 }
 
 func newPortListBuilder(basePort, maxPorts int) *portListBuilder {
-	return newPortListBuilderWithSeen(basePort, maxPorts, nil)
+	return newPortListBuilderWithSeenAndRand(basePort, maxPorts, nil, nil)
 }
 
 func newPortListBuilderWithSeen(basePort, maxPorts int, seen map[int]struct{}) *portListBuilder {
+	return newPortListBuilderWithSeenAndRand(basePort, maxPorts, seen, nil)
+}
+
+func newPortListBuilderWithSeenAndRand(basePort, maxPorts int, seen map[int]struct{}, randIntN func(int) int) *portListBuilder {
 	if seen == nil {
 		seen = map[int]struct{}{basePort: {}}
 	} else {
 		seen[basePort] = struct{}{}
 	}
+	if randIntN == nil {
+		randIntN = rand.IntN
+	}
 	return &portListBuilder{
-		seen: seen,
-		out:  make([]int, 0, min(maxPorts, 288)),
-		cap:  maxPorts,
+		seen:     seen,
+		out:      make([]int, 0, min(maxPorts, 288)),
+		cap:      maxPorts,
+		randIntN: randIntN,
 	}
 }
 
@@ -912,12 +943,14 @@ func (b *portListBuilder) addStride(basePort, step, startK, endK int) {
 	}
 }
 
-var punchRandIntN = rand.IntN
-
 func (b *portListBuilder) addRandom(n int) {
+	randFn := b.randIntN
+	if randFn == nil {
+		randFn = rand.IntN
+	}
 	for attempts := n * 2; attempts > 0 && n > 0 && len(b.out) < b.cap; attempts-- {
 		before := len(b.out)
-		b.add(1024 + punchRandIntN(65535-1024+1))
+		b.add(1024 + randFn(65535-1024+1))
 		if len(b.out) > before {
 			n--
 		}
@@ -977,10 +1010,14 @@ func buildDiscoveredSRFLXCandidate(ip net.IP, port int) (webrtc.ICECandidateInit
 }
 
 func buildPunchPorts(basePort, wave int) []int {
+	return buildPunchPortsWithRand(basePort, wave, nil)
+}
+
+func buildPunchPortsWithRand(basePort, wave int, randIntN func(int) int) []int {
 	if basePort <= 0 || basePort > 65535 {
 		return nil
 	}
-	b := newPortListBuilder(basePort, 256)
+	b := newPortListBuilderWithSeenAndRand(basePort, 256, nil, randIntN)
 	switch wave {
 	case 1:
 		// Interleave upward and downward predictions around the STUN-mapped port.
@@ -1007,6 +1044,10 @@ func buildPunchPortsForHint(basePort, wave int, hint NATHint) []int {
 }
 
 func buildPunchPortsForHintUnique(basePort, wave int, hint NATHint, seen map[int]struct{}) []int {
+	return buildPunchPortsForHintUniqueWithRand(basePort, wave, hint, seen, nil)
+}
+
+func buildPunchPortsForHintUniqueWithRand(basePort, wave int, hint NATHint, seen map[int]struct{}, randIntN func(int) int) []int {
 	if basePort <= 0 || basePort > 65535 {
 		return nil
 	}
@@ -1022,7 +1063,7 @@ func buildPunchPortsForHintUnique(basePort, wave int, hint NATHint, seen map[int
 	if h.PeerType == protocol.NATTypeSymmetricRandom && wave >= 5 {
 		maxPorts = 288
 	}
-	b := newPortListBuilderWithSeen(basePort, maxPorts, seen)
+	b := newPortListBuilderWithSeenAndRand(basePort, maxPorts, seen, randIntN)
 
 	switch {
 	case h.PeerType == protocol.NATTypeSymmetricSequential && h.PeerPortStep != 0:
@@ -1065,7 +1106,7 @@ func buildPunchPortsForHintUnique(basePort, wave int, hint NATHint, seen map[int
 		return b.out
 
 	default:
-		return buildPunchPorts(basePort, wave)
+		return buildPunchPortsWithRand(basePort, wave, randIntN)
 	}
 }
 

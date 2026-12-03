@@ -160,7 +160,7 @@ func runShareOnly(baseURL string) error {
 		connectedAt := time.Now()
 		logger.Info("share target online", "device_id", devID)
 		connCtx, connCancel := context.WithCancel(wsCtx)
-		go a.keepSignalAlive(connCtx, ws)
+		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
 		connCancel()
 		_ = ws.Close()

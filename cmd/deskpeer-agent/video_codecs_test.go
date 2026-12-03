@@ -16,6 +16,7 @@ func resetVideoCodecSupportCacheForTest(t *testing.T) {
 	t.Helper()
 	origFind := findFFmpegCandidates
 	origProbe := probeFFmpegEncodersFn
+	origProbeHW := probeHardwareEncoderFn
 	origNow := videoCodecNow
 	reset := func() {
 		videoCodecSupportMu.Lock()
@@ -28,6 +29,7 @@ func resetVideoCodecSupportCacheForTest(t *testing.T) {
 	t.Cleanup(func() {
 		findFFmpegCandidates = origFind
 		probeFFmpegEncodersFn = origProbe
+		probeHardwareEncoderFn = origProbeHW
 		videoCodecNow = origNow
 		reset()
 	})
@@ -185,5 +187,52 @@ func TestParseVideoEncoderSupportPrefersHardwareAV1OverSoftware(t *testing.T) {
 	parsedSW := parseVideoEncoderSupport(" V..... libaom-av1 AOMedia AV1\n V..... libsvtav1 SVT-AV1\n")
 	if got := parsedSW.encoders[protocol.VideoCodecAV1]; got != "libsvtav1" {
 		t.Fatalf("software AV1 encoder = %q, want libsvtav1", got)
+	}
+}
+
+func TestVideoCodecSupportFallsBackToSoftwareAV1WhenHardwareProbeFails(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("desktop-only video codec detection")
+	}
+	resetVideoCodecSupportCacheForTest(t)
+
+	findFFmpegCandidates = func() []string { return []string{"/mixed/ffmpeg"} }
+	probeFFmpegEncodersFn = func(path string) (string, error) {
+		return " V..... av1_nvenc NVIDIA NVENC AV1\n V..... av1_mf MediaFoundation AV1\n V..... libsvtav1 SVT-AV1\n V..... libvpx-vp9 VP9\n V..... libvpx VP8\n", nil
+	}
+	probeHardwareEncoderFn = func(_, enc string) error {
+		return errors.New("no hardware AV1 encoder: " + enc)
+	}
+
+	got := detectVideoCodecSupport()
+	if got.encoders[protocol.VideoCodecAV1] != "libsvtav1" {
+		t.Fatalf("AV1 encoder = %q, want libsvtav1 fallback when HW AV1 fails runtime probe", got.encoders[protocol.VideoCodecAV1])
+	}
+	wantCodecs := []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8}
+	if !reflect.DeepEqual(got.codecs, wantCodecs) {
+		t.Fatalf("codecs = %v, want %v", got.codecs, wantCodecs)
+	}
+}
+
+func TestVideoCodecSupportDropsAV1WhenOnlyFailingHardwareAV1Exists(t *testing.T) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("desktop-only video codec detection")
+	}
+	resetVideoCodecSupportCacheForTest(t)
+
+	findFFmpegCandidates = func() []string { return []string{"/hw-only/ffmpeg"} }
+	probeFFmpegEncodersFn = func(path string) (string, error) {
+		return " V..... av1_nvenc NVIDIA NVENC AV1\n V..... libvpx-vp9 VP9\n", nil
+	}
+	probeHardwareEncoderFn = func(_, enc string) error {
+		return errors.New("driver lacks AV1")
+	}
+
+	got := detectVideoCodecSupport()
+	if got.encoders[protocol.VideoCodecAV1] != "" {
+		t.Fatalf("AV1 encoder = %q, want empty when HW probe fails and no SW AV1 exists", got.encoders[protocol.VideoCodecAV1])
+	}
+	if !reflect.DeepEqual(got.codecs, []protocol.VideoCodec{protocol.VideoCodecVP9}) {
+		t.Fatalf("codecs = %v, want [vp9]", got.codecs)
 	}
 }

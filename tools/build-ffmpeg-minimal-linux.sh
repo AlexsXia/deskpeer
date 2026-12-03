@@ -113,7 +113,7 @@ tar -xjf "$svtav1_archive" --strip-components=1 -C "$svtav1_build"
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     -DCMAKE_INSTALL_PREFIX="$svtav1_prefix" \
-    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- ffbuild/config.log ---"; tail -n 80 ffbuild/config.log 2>/dev/null || true; exit 1; }
+    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- CMakeError.log ---"; tail -n 80 build/CMakeFiles/CMakeError.log 2>/dev/null || true; exit 1; }
   cmake --build build -j"$jobs" >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   cmake --install build >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
@@ -131,13 +131,14 @@ tar -xjf "$dav1d_archive" --strip-components=1 -C "$dav1d_build"
     -Denable_tests=false \
     -Denable_examples=false \
     -Denable_docs=false \
-    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- ffbuild/config.log ---"; tail -n 80 ffbuild/config.log 2>/dev/null || true; exit 1; }
+    >configure.log 2>&1 || { tail -n 120 configure.log; echo "--- meson-log.txt ---"; tail -n 80 build/meson-logs/meson-log.txt 2>/dev/null || true; exit 1; }
   ninja -C build >make.log 2>&1 || { tail -n 160 make.log; exit 1; }
   ninja -C build install >install.log 2>&1 || { tail -n 100 install.log; exit 1; }
 )
 
 xcb_static_pc="$build_root/xcb-static-pc"
 reset_under_root "$xcb_static_pc"
+cc_bin="${CC:-gcc}"
 for pkg in xcb xcb-shm xcb-xfixes xcb-shape; do
   if ! pkg-config --exists "$pkg"; then
     echo "missing required pkg-config package: $pkg" >&2
@@ -148,14 +149,23 @@ for pkg in xcb xcb-shm xcb-xfixes xcb-shape; do
   static_libs=""
   for tok in $(pkg-config --static --libs "$pkg"); do
     case "$tok" in
-      -lxcb|-lxcb-shm|-lxcb-xfixes|-lxcb-shape|-lxcb-render|-lXau|-lXdmcp)
+      -lxcb|-lxcb-*|-lXau|-lXdmcp)
         libname="lib${tok#-l}.a"
-        archive="$(gcc -print-file-name="$libname")"
-        if [[ ! -f "$archive" ]]; then
+        archive="$("$cc_bin" -print-file-name="$libname")"
+        if [[ -z "$archive" || "$archive" == "$libname" || ! -f "$archive" ]]; then
           echo "missing static archive for $tok ($libname)" >&2
           exit 1
         fi
         static_libs="$static_libs -l:$libname"
+        ;;
+      -lbsd|-lmd)
+        libname="lib${tok#-l}.a"
+        archive="$("$cc_bin" -print-file-name="$libname")"
+        if [[ -n "$archive" && "$archive" != "$libname" && -f "$archive" ]]; then
+          static_libs="$static_libs -l:$libname"
+        else
+          static_libs="$static_libs $tok"
+        fi
         ;;
       *)
         static_libs="$static_libs $tok"
@@ -196,7 +206,7 @@ tar -xzf "$ffmpeg_archive" --strip-components=1 -C "$ffmpeg_build"
     --enable-libdav1d \
     --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \
     --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le,pcm_s32le,pcm_f32le \
-    --enable-demuxer=rawvideo,ivf,obu,pcm_s16le \
+    --enable-demuxer=rawvideo,ivf,obu,yuv4mpegpipe,pcm_s16le \
     --enable-muxer=ivf,yuv4mpegpipe,pcm_s16le \
     --enable-parser=vp8,vp9,av1 \
     --enable-filter=scale,format,buffer,buffersink,aresample \
@@ -220,8 +230,9 @@ cp "$ffmpeg_build/ffmpeg" "$dest/ffmpeg"
 chmod 755 "$dest/ffmpeg"
 echo "Dynamic dependencies of $dest/ffmpeg:"
 ldd "$dest/ffmpeg"
-if ldd "$dest/ffmpeg" | grep -Eq 'libxcb.*\.so'; then
-  echo "ERROR: $dest/ffmpeg must not dynamically link libxcb shared objects" >&2
+unexpected_libs="$(ldd "$dest/ffmpeg" | awk '{print $1}' | sed 's|.*/||' | grep '\.so' | grep -Ev '^(linux-vdso\.so\.|ld-linux|libc\.so\.|libm\.so\.|libpthread\.so\.|libdl\.so\.|librt\.so\.|libgcc_s\.so\.)' || true)"
+if [[ -n "$unexpected_libs" ]]; then
+  echo "ERROR: $dest/ffmpeg links unexpected shared libraries: $unexpected_libs" >&2
   exit 1
 fi
 cp "$ffmpeg_build/COPYING.LGPLv2.1" "$dest/LICENSE.txt"

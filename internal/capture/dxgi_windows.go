@@ -20,8 +20,9 @@ const (
 	d3d11CreateBgraSupport uintptr = 0x20
 	d3d11UsageStaging      uint32  = 3
 	d3d11CPUAccessRead     uint32  = 0x20000
-	d3d11MapRead           uintptr = 1
-	dxgiFormatBGRA8UNorm   uint32  = 87
+	d3d11MapRead             uintptr = 1
+	dxgiFormatBGRA8UNorm     uint32  = 87
+	dxgiFormatBGRA8UNormSRGB uint32  = 91
 
 	dxgiOutDuplPointerMonochrome  uint32 = 1
 	dxgiOutDuplPointerColor       uint32 = 2
@@ -171,7 +172,9 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 
 	// IDXGIDevice::GetAdapter is slot 7 (IUnknown 3 + IDXGIObject 4).
 	var adapter *comObject
-	hr, _, _ = comCall(dxgiDev, 7, uintptr(unsafe.Pointer(&adapter)))
+	if dxgiDev.vtbl != nil {
+		hr, _, _ = syscall.SyscallN(dxgiDev.vtbl[7], uintptr(unsafe.Pointer(dxgiDev)), uintptr(unsafe.Pointer(&adapter)))
+	}
 	if !hresultOK(hr) || adapter == nil {
 		comRelease(devCtx)
 		comRelease(device)
@@ -197,7 +200,9 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 
 	// IDXGIOutput1::DuplicateOutput is slot 22.
 	var dupl *comObject
-	hr, _, _ = comCall(output1, 22, uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&dupl)))
+	if output1.vtbl != nil {
+		hr, _, _ = syscall.SyscallN(output1.vtbl[22], uintptr(unsafe.Pointer(output1)), uintptr(unsafe.Pointer(device)), uintptr(unsafe.Pointer(&dupl)))
+	}
 	if !hresultOK(hr) || dupl == nil {
 		comRelease(devCtx)
 		comRelease(device)
@@ -230,9 +235,8 @@ func (s *DXGIDisplayStream) FrameSize() int {
 }
 
 // ReadFrame acquires the next desktop frame up to timeoutMs and writes tightly
-// packed BGRA bytes into out. Returns (true, nil) if a frame was produced (new
-// or keepalive), (false, nil) if still awaiting the first frame, or an error on
-// lost access / fatal failure.
+// packed BGRA bytes into out. Returns (true, nil) if a new frame was produced,
+// (false, nil) on timeout without desktop updates, or an error on lost access / fatal failure.
 func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error) {
 	if s == nil || s.closed.Load() {
 		return false, errors.New("DXGI stream closed")
@@ -242,29 +246,25 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed.Load() || s.dupl == nil {
+	if s.closed.Load() || s.dupl == nil || s.dupl.vtbl == nil {
 		return false, errors.New("DXGI stream closed")
 	}
 
 	var frameInfo dxgiOutDuplFrameInfo
 	var desktopRes *comObject
 	// IDXGIOutputDuplication::AcquireNextFrame is slot 8.
-	hr, _, _ := comCall(
-		s.dupl,
-		8,
+	hr, _, _ := syscall.SyscallN(
+		s.dupl.vtbl[8],
+		uintptr(unsafe.Pointer(s.dupl)),
 		uintptr(timeoutMs),
 		uintptr(unsafe.Pointer(&frameInfo)),
 		uintptr(unsafe.Pointer(&desktopRes)),
 	)
 	if uint32(hr) == dxgiErrWaitTimeout {
-		if !s.hasFrame {
-			return false, nil
-		}
-		copy(out, s.lastBGRA)
-		if !s.hideCursor && s.pointerVis && s.hasPointer {
-			compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)
-		}
-		return true, nil
+		return false, nil
+	}
+	if uint32(hr) == dxgiErrAccessLost {
+		return false, fmt.Errorf("%w: AcquireNextFrame failed: 0x%08x", ErrDXGIAccessLost, uint32(hr))
 	}
 	if !hresultOK(hr) {
 		return false, fmt.Errorf("AcquireNextFrame failed: 0x%08x", uint32(hr))
@@ -272,7 +272,9 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 	defer func() {
 		comRelease(desktopRes)
 		// IDXGIOutputDuplication::ReleaseFrame is slot 14.
-		_, _, _ = comCall(s.dupl, 14)
+		if s.dupl != nil && s.dupl.vtbl != nil {
+			_, _, _ = syscall.SyscallN(s.dupl.vtbl[14], uintptr(unsafe.Pointer(s.dupl)))
+		}
 	}()
 
 	if !s.hideCursor && frameInfo.LastMouseUpdateTime != 0 {
@@ -305,7 +307,7 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 }
 
 func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
-	if needed == 0 || needed > 4<<20 {
+	if needed == 0 || needed > 4<<20 || s.dupl == nil || s.dupl.vtbl == nil {
 		return
 	}
 	if uint32(len(s.pointerBuf)) < needed {
@@ -314,9 +316,9 @@ func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
 	var reqSize uint32
 	var info dxgiOutDuplPointerShapeInfo
 	// IDXGIOutputDuplication::GetFramePointerShape is slot 11.
-	hr, _, _ := comCall(
-		s.dupl,
-		11,
+	hr, _, _ := syscall.SyscallN(
+		s.dupl.vtbl[11],
+		uintptr(unsafe.Pointer(s.dupl)),
 		uintptr(len(s.pointerBuf)),
 		uintptr(unsafe.Pointer(&s.pointerBuf[0])),
 		uintptr(unsafe.Pointer(&reqSize)),
@@ -330,46 +332,56 @@ func (s *DXGIDisplayStream) updatePointerShape(needed uint32) {
 
 func (s *DXGIDisplayStream) copyDesktopResourceLocked(desktopRes *comObject) error {
 	srcTex, hr := comQueryInterface(desktopRes, &iidID3D11Texture2)
-	if !hresultOK(hr) || srcTex == nil {
+	if !hresultOK(hr) || srcTex == nil || srcTex.vtbl == nil {
 		return fmt.Errorf("QueryInterface(ID3D11Texture2D) failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(srcTex)
 
 	var srcDesc d3d11Texture2DDesc
 	// ID3D11Texture2D::GetDesc is slot 10.
-	_, _, _ = comCall(srcTex, 10, uintptr(unsafe.Pointer(&srcDesc)))
+	_, _, _ = syscall.SyscallN(srcTex.vtbl[10], uintptr(unsafe.Pointer(srcTex)), uintptr(unsafe.Pointer(&srcDesc)))
 	if srcDesc.Width == 0 || srcDesc.Height == 0 {
 		return errors.New("DXGI frame texture has zero size")
 	}
+	if srcDesc.Format != dxgiFormatBGRA8UNorm && srcDesc.Format != dxgiFormatBGRA8UNormSRGB {
+		return fmt.Errorf("unsupported DXGI desktop pixel format: %d", srcDesc.Format)
+	}
+	if int(srcDesc.Width) != s.Width || int(srcDesc.Height) != s.Height {
+		return fmt.Errorf("%w: DXGI output dimensions changed (%dx%d -> %dx%d)", ErrDXGIAccessLost, s.Width, s.Height, srcDesc.Width, srcDesc.Height)
+	}
 
-	if s.stagingTex == nil || int(srcDesc.Width) != s.Width || int(srcDesc.Height) != s.Height {
-		if s.stagingTex != nil {
-			comRelease(s.stagingTex)
-			s.stagingTex = nil
-		}
-		if err := s.ensureStagingTextureLocked(srcDesc.Width, srcDesc.Height); err != nil {
+	if s.stagingTex == nil {
+		if err := s.ensureStagingTextureLocked(); err != nil {
 			return err
 		}
 	}
+	if s.devCtx == nil || s.devCtx.vtbl == nil || s.stagingTex == nil {
+		return errors.New("DXGI device context not initialized")
+	}
 
 	// ID3D11DeviceContext::CopyResource is slot 47.
-	_, _, _ = comCall(s.devCtx, 47, uintptr(unsafe.Pointer(s.stagingTex)), uintptr(unsafe.Pointer(srcTex)))
+	_, _, _ = syscall.SyscallN(s.devCtx.vtbl[47], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), uintptr(unsafe.Pointer(srcTex)))
 
 	var mapped d3d11MappedSubresource
 	// ID3D11DeviceContext::Map is slot 14.
-	hr, _, _ = comCall(s.devCtx, 14, uintptr(unsafe.Pointer(s.stagingTex)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
+	hr, _, _ = syscall.SyscallN(s.devCtx.vtbl[14], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&mapped)))
 	if !hresultOK(hr) || mapped.PData == nil {
 		return fmt.Errorf("ID3D11DeviceContext.Map failed: 0x%08x", uint32(hr))
 	}
 	defer func() {
 		// ID3D11DeviceContext::Unmap is slot 15.
-		_, _, _ = comCall(s.devCtx, 15, uintptr(unsafe.Pointer(s.stagingTex)), 0)
+		if s.devCtx != nil && s.devCtx.vtbl != nil && s.stagingTex != nil {
+			_, _, _ = syscall.SyscallN(s.devCtx.vtbl[15], uintptr(unsafe.Pointer(s.devCtx)), uintptr(unsafe.Pointer(s.stagingTex)), 0)
+		}
 	}()
 
 	rowBytes := s.Width * 4
 	pitch := int(mapped.RowPitch)
 	if pitch < rowBytes {
 		return fmt.Errorf("unexpected DXGI row pitch %d < %d", pitch, rowBytes)
+	}
+	if len(s.lastBGRA) < s.Height*rowBytes {
+		return errors.New("DXGI frame cache buffer smaller than frame")
 	}
 	srcBase := unsafe.Slice((*byte)(mapped.PData), pitch*s.Height)
 	for row := 0; row < s.Height; row++ {
@@ -378,10 +390,13 @@ func (s *DXGIDisplayStream) copyDesktopResourceLocked(desktopRes *comObject) err
 	return nil
 }
 
-func (s *DXGIDisplayStream) ensureStagingTextureLocked(width, height uint32) error {
+func (s *DXGIDisplayStream) ensureStagingTextureLocked() error {
+	if s.device == nil || s.device.vtbl == nil {
+		return errors.New("DXGI D3D11 device not initialized")
+	}
 	desc := d3d11Texture2DDesc{
-		Width:          width,
-		Height:         height,
+		Width:          uint32(s.Width),
+		Height:         uint32(s.Height),
 		MipLevels:      1,
 		ArraySize:      1,
 		Format:         dxgiFormatBGRA8UNorm,
@@ -393,16 +408,11 @@ func (s *DXGIDisplayStream) ensureStagingTextureLocked(width, height uint32) err
 	}
 	var tex *comObject
 	// ID3D11Device::CreateTexture2D is slot 5.
-	hr, _, _ := comCall(s.device, 5, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
+	hr, _, _ := syscall.SyscallN(s.device.vtbl[5], uintptr(unsafe.Pointer(s.device)), uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex)))
 	if !hresultOK(hr) || tex == nil {
 		return fmt.Errorf("ID3D11Device.CreateTexture2D failed: 0x%08x", uint32(hr))
 	}
 	s.stagingTex = tex
-	s.Width = int(width)
-	s.Height = int(height)
-	if needed := s.Width * s.Height * 4; len(s.lastBGRA) != needed {
-		s.lastBGRA = make([]byte, needed)
-	}
 	return nil
 }
 
@@ -440,16 +450,23 @@ func selectDXGIOutput(adapter *comObject, monitor Monitor) (*comObject, image.Re
 		}
 	}()
 
+	if adapter == nil || adapter.vtbl == nil {
+		return nil, image.Rectangle{}, errors.New("nil DXGI adapter")
+	}
 	for idx := uint32(0); idx < 16; idx++ {
 		var out *comObject
 		// IDXGIAdapter::EnumOutputs is slot 7.
-		hr, _, _ := comCall(adapter, 7, uintptr(idx), uintptr(unsafe.Pointer(&out)))
+		hr, _, _ := syscall.SyscallN(adapter.vtbl[7], uintptr(unsafe.Pointer(adapter)), uintptr(idx), uintptr(unsafe.Pointer(&out)))
 		if !hresultOK(hr) || out == nil {
 			break
 		}
 		var desc dxgiOutputDesc
 		// IDXGIOutput::GetDesc is slot 7.
-		hr, _, _ = comCall(out, 7, uintptr(unsafe.Pointer(&desc)))
+		if out.vtbl != nil {
+			hr, _, _ = syscall.SyscallN(out.vtbl[7], uintptr(unsafe.Pointer(out)), uintptr(unsafe.Pointer(&desc)))
+		} else {
+			hr = 0x80004003
+		}
 		if !hresultOK(hr) || desc.AttachedToDesktop == 0 {
 			comRelease(out)
 			continue
@@ -500,16 +517,19 @@ func compositeDXGIPointer(
 	cw := int(info.Width)
 	ch := int(info.Height)
 	pitch := int(info.Pitch)
-	if cw <= 0 || ch <= 0 || pitch <= 0 {
+	if width <= 0 || height <= 0 || cw <= 0 || ch <= 0 || pitch <= 0 {
+		return
+	}
+	stride := width * 4
+	if len(bgra) < height*stride {
 		return
 	}
 	if info.Type == dxgiOutDuplPointerMonochrome {
 		ch /= 2
-		if ch <= 0 {
+		if ch <= 0 || (cw+7)/8 > pitch {
 			return
 		}
 	}
-	stride := width * 4
 
 	switch info.Type {
 	case dxgiOutDuplPointerMonochrome:
@@ -621,28 +641,17 @@ func hresultOK(hr uintptr) bool {
 	return int32(hr) >= 0
 }
 
-func comCall(obj *comObject, slot int, args ...uintptr) (uintptr, uintptr, error) {
-	if obj == nil || obj.vtbl == nil {
-		return 0x80004003, 0, errors.New("nil COM object")
-	}
-	fn := obj.vtbl[slot]
-	callArgs := make([]uintptr, 0, len(args)+1)
-	callArgs = append(callArgs, uintptr(unsafe.Pointer(obj)))
-	callArgs = append(callArgs, args...)
-	return syscall.SyscallN(fn, callArgs...)
-}
-
 func comQueryInterface(obj *comObject, iid *windows.GUID) (*comObject, uintptr) {
-	if obj == nil || iid == nil {
+	if obj == nil || obj.vtbl == nil || iid == nil {
 		return nil, 0x80004003
 	}
 	var out *comObject
-	hr, _, _ := comCall(obj, 0, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
+	hr, _, _ := syscall.SyscallN(obj.vtbl[0], uintptr(unsafe.Pointer(obj)), uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
 	return out, hr
 }
 
 func comRelease(obj *comObject) {
-	if obj != nil {
-		_, _, _ = comCall(obj, 2)
+	if obj != nil && obj.vtbl != nil {
+		_, _, _ = syscall.SyscallN(obj.vtbl[2], uintptr(unsafe.Pointer(obj)))
 	}
 }

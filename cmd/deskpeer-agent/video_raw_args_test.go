@@ -41,4 +41,11 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	if !strings.Contains(scaled, "-slices 4") {
 		t.Fatalf("scaled VP8 raw args missing -slices 4: %s", scaled)
 	}
+
+	y4m := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0), " ")
+	for _, want := range []string{"-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080", "format=yuv420p"} {
+		if !strings.Contains(y4m, want) {
+			t.Fatalf("y4m stdin args missing %q: %s", want, y4m)
+		}
+	}
 }
