@@ -32,7 +32,9 @@ func (a *app) persistSession() {
 	}
 	if err := sessionstore.SaveSession(sessionPath(), saved); err != nil {
 		log.Printf("save session: %v", err)
+		return
 	}
+	a.syncWindowsServiceSession(saved)
 }
 
 func (a *app) clearSession() {
@@ -79,6 +81,13 @@ func (a *app) refreshWithFallback(ctx context.Context, refresh string) error {
 	return a.refreshWithFallbackLocked(ctx, refresh)
 }
 
+func (a *app) loadSiblingSession() (sessionstore.Session, bool) {
+	if a != nil && a.siblingSessionLoader != nil {
+		return a.siblingSessionLoader()
+	}
+	return a.loadWindowsServiceSession()
+}
+
 func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) error {
 	currentAccess, currentRefresh, _ := a.client.Session()
 	if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil {
@@ -91,31 +100,51 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 			refresh = latest.RefreshToken
 		}
 	}
+	if sibling, ok := a.loadSiblingSession(); ok {
+		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, sibling, currentAccess); adoptErr != nil {
+			return adoptErr
+		} else if adopted {
+			a.persistSession()
+			return nil
+		}
+		if refresh == currentRefresh && sibling.RefreshToken != "" && sibling.RefreshToken != currentRefresh {
+			refresh = sibling.RefreshToken
+		}
+	}
 	err := a.refreshStoredToken(ctx, refresh)
 	if err == nil || !sessionInvalid(err) {
 		return err
 	}
-	seenRefresh := refresh
+	seen := map[string]bool{refresh: true}
 	for attempt := 0; attempt <= 3; attempt++ {
 		if attempt > 0 {
 			if waitErr := sleepSessionRetry(ctx, sessionDiskRetryDelay); waitErr != nil {
 				return waitErr
 			}
 		}
-		latest, loadErr := sessionstore.LoadSession(sessionPath())
-		if loadErr != nil || latest.RefreshToken == "" || latest.RefreshToken == seenRefresh {
-			continue
+		var candidates []sessionstore.Session
+		if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil && latest.RefreshToken != "" {
+			candidates = append(candidates, latest)
 		}
-		seenRefresh = latest.RefreshToken
-		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, latest, currentAccess); adoptErr != nil {
-			return adoptErr
-		} else if adopted {
-			return nil
+		if sibling, ok := a.loadSiblingSession(); ok && sibling.RefreshToken != "" {
+			candidates = append(candidates, sibling)
 		}
-		if retryErr := a.refreshStoredToken(ctx, latest.RefreshToken); retryErr == nil || !sessionInvalid(retryErr) {
-			return retryErr
-		} else {
-			err = retryErr
+		for _, cand := range candidates {
+			if seen[cand.RefreshToken] {
+				continue
+			}
+			seen[cand.RefreshToken] = true
+			if adopted, adoptErr := a.tryAdoptDiskSession(ctx, cand, currentAccess); adoptErr != nil {
+				return adoptErr
+			} else if adopted {
+				a.persistSession()
+				return nil
+			}
+			if retryErr := a.refreshStoredToken(ctx, cand.RefreshToken); retryErr == nil || !sessionInvalid(retryErr) {
+				return retryErr
+			} else {
+				err = retryErr
+			}
 		}
 	}
 	return err

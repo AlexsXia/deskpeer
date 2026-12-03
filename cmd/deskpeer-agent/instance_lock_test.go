@@ -42,8 +42,22 @@ func TestAcquireInstanceLockPreventsDuplicateSameIdentity(t *testing.T) {
 }
 
 func TestShouldReplaceLockHolder(t *testing.T) {
-	self := instanceLockMeta{PID: 200, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
-	sameOtherPID := instanceLockMeta{PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
+	self := instanceLockMeta{
+		PID:       200,
+		Exe:       "/app/deskpeer-agent",
+		MTimeNS:   1000,
+		Size:      5000,
+		ShareOnly: false,
+		ServerURL: "https://43.139.148.5",
+	}
+	sameOtherPID := instanceLockMeta{
+		PID:       100,
+		Exe:       "/app/deskpeer-agent",
+		MTimeNS:   1000,
+		Size:      5000,
+		ShareOnly: false,
+		ServerURL: "https://43.139.148.5",
+	}
 
 	if shouldReplaceLockHolder(replaceLockModeNone, sameOtherPID, self) {
 		t.Fatal("empty mode must never replace")
@@ -58,26 +72,50 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 		t.Fatal("must never replace self PID")
 	}
 	for name, holder := range map[string]instanceLockMeta{
-		"legacy_no_exe":   {PID: 100},
-		"different_exe":   {PID: 100, Exe: "/other/deskpeer-agent", MTimeNS: 1000, Size: 5000},
-		"different_mtime": {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 999, Size: 5000},
-		"different_size":  {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 4999},
+		"legacy_no_exe":     {PID: 100},
+		"different_exe":     {PID: 100, Exe: "/other/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: "https://43.139.148.5"},
+		"different_mtime":   {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 999, Size: 5000, ShareOnly: false, ServerURL: "https://43.139.148.5"},
+		"different_size":    {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 4999, ShareOnly: false, ServerURL: "https://43.139.148.5"},
+		"share_only_vs_acc": {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: true, ServerURL: "https://43.139.148.5"},
+		"different_server":  {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: "https://old.example"},
 	} {
 		if !shouldReplaceLockHolder(replaceLockModeStale, holder, self) {
 			t.Fatalf("%s: expected stale mode to replace holder %+v", name, holder)
 		}
 	}
 
+	shareSelf := self
+	shareSelf.ShareOnly = true
+	if !shouldReplaceLockHolder(replaceLockModeStale, sameOtherPID, shareSelf) {
+		t.Fatal("stale mode must replace account agent when transitioning to share-only")
+	}
+
 	prevAlive := parentProcessAliveFn
 	t.Cleanup(func() { parentProcessAliveFn = prevAlive })
 	parentProcessAliveFn = func(pid int) bool { return pid == 500 }
 
-	liveParentHolder := instanceLockMeta{PID: 100, ParentPID: 500, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
+	liveParentHolder := instanceLockMeta{
+		PID:       100,
+		ParentPID: 500,
+		Exe:       "/app/deskpeer-agent",
+		MTimeNS:   1000,
+		Size:      5000,
+		ShareOnly: false,
+		ServerURL: "https://43.139.148.5",
+	}
 	if shouldReplaceLockHolder(replaceLockModeStale, liveParentHolder, self) {
 		t.Fatal("stale mode must not replace matching binary whose parent DeskPeer is still alive")
 	}
 
-	deadParentHolder := instanceLockMeta{PID: 100, ParentPID: 501, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000}
+	deadParentHolder := instanceLockMeta{
+		PID:       100,
+		ParentPID: 501,
+		Exe:       "/app/deskpeer-agent",
+		MTimeNS:   1000,
+		Size:      5000,
+		ShareOnly: false,
+		ServerURL: "https://43.139.148.5",
+	}
 	if !shouldReplaceLockHolder(replaceLockModeStale, deadParentHolder, self) {
 		t.Fatal("stale mode must replace matching binary whose parent DeskPeer is dead")
 	}

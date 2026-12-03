@@ -1034,6 +1034,10 @@ var zhHansMessages = map[string]string{
 	"Signaling reachable · %s":                                                                                                  "信令可达 · %s",
 	"Signaling server unreachable":                                                                                              "无法连接信令服务器",
 	"Target device is offline (not connected to the signaling server). Check the remote PC's network, proxy, or DeskPeer status.": "目标设备当前未连接到信令服务器，请检查目标电脑的网络、代理设置或 DeskPeer 运行状态。",
+	"Session expired. Please sign in again.":                                                                                    "登录状态已过期，请重新登录。",
+	"Request timed out. Check your network and try again.":                                                                      "请求超时，请检查网络后重试。",
+	"Request canceled.":                                                                                                         "请求已取消。",
+	"Could not reach the signaling server. Check your network and try again.":                                                   "无法连接到信令服务器，请检查网络后重试。",
 }
 
 var (

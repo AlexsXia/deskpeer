@@ -361,6 +361,8 @@ func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.guests.join(code, ip)
 	if err == nil {
+		_, online := s.hub.get(result.Target.ID)
+		result.Target.Online = online
 		writeJSON(w, http.StatusOK, result)
 		return
 	}

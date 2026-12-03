@@ -678,6 +678,7 @@ func (a *app) applyServerURL(raw string) {
 	if err := saveLocalPrefs(a.localPrefs); err != nil {
 		log.Printf("save server URL: %v", err)
 	}
+	a.restartManagedAgent()
 	a.pingSignaling(true)
 	if isDefault {
 		a.showToast(tr("Using default signaling server"), badgeSuccess)

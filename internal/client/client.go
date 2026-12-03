@@ -161,9 +161,14 @@ func (e *HTTPError) Error() string {
 
 func New(baseURL string) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.IdleConnTimeout = 5 * time.Minute
-	transport.ResponseHeaderTimeout = 15 * time.Second
+	transport.IdleConnTimeout = 45 * time.Second
+	transport.ResponseHeaderTimeout = 8 * time.Second
 	transport.MaxIdleConnsPerHost = 4
+	transport.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout:  15 * time.Second,
+		PingTimeout:      5 * time.Second,
+		WriteByteTimeout: 10 * time.Second,
+	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		http: &http.Client{

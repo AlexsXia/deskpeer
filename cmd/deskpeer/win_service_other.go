@@ -2,7 +2,16 @@
 
 package main
 
-import "syngnat.top/deskpeer/internal/winlock"
+import (
+	"syngnat.top/deskpeer/internal/sessionstore"
+	"syngnat.top/deskpeer/internal/winlock"
+)
+
+func (a *app) syncWindowsServiceSession(_ sessionstore.Session) {}
+
+func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
+	return sessionstore.Session{}, false
+}
 
 func (a *app) isWindowsServiceRunning() bool { return false }
 

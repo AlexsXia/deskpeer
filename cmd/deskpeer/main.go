@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -29,6 +32,7 @@ import (
 	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -39,6 +43,7 @@ type app struct {
 	clientMu             sync.RWMutex
 	client               *client.Client
 	refreshMu            sync.Mutex
+	siblingSessionLoader func() (sessionstore.Session, bool)
 	identityMu           sync.Mutex
 	identity             *identity.Identity
 	verifiedDeviceUserID string
@@ -501,7 +506,7 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 			a.err = ""
 			a.status = fmt.Sprintf(tr("Signed in as %s"), user.Email)
 		}
-		a.startManagedAgent()
+		a.startManagedAgentWithReplaceMode("force")
 		a.startAccountSync()
 		go a.syncAccountPreferences(user.ID)
 	})
@@ -892,6 +897,22 @@ func currentVersion() string {
 	}
 	return version
 }
+var (
+	errorURLPattern     = regexp.MustCompile(`(?i)\b(?:https?|wss?)://[^\s"']+`)
+	errorDialTCPPattern = regexp.MustCompile(`(?i)\bdial tcp\s+\[?[0-9a-f.:]+\]?(?::\d+)?`)
+	errorHostReplacer   = strings.NewReplacer(
+		"43.139.148.5", "signaling server",
+		"signal-direct.syngnat.top", "signaling server",
+		"signal.syngnat.top", "signaling server",
+	)
+)
+
+func sanitizeServerErrorText(msg string) string {
+	redacted := errorURLPattern.ReplaceAllString(msg, "signaling server")
+	redacted = errorDialTCPPattern.ReplaceAllString(redacted, "connect signaling server")
+	return errorHostReplacer.Replace(redacted)
+}
+
 func readableError(err error) string {
 	if err == nil {
 		return ""
@@ -901,6 +922,8 @@ func readableError(err error) string {
 		switch httpErr.Code {
 		case "invalid_credentials":
 			return tr("Invalid email or password.")
+		case "unauthorized", "invalid_refresh_token":
+			return tr("Session expired. Please sign in again.")
 		case "email_taken":
 			return tr("This email is already registered.")
 		case "invalid_email":
@@ -922,6 +945,21 @@ func readableError(err error) string {
 			return tr("The remote PC is not available for sharing.")
 		}
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tr("Request timed out. Check your network and try again.")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return tr("Request timed out. Check your network and try again.")
+	}
+	if errors.Is(err, context.Canceled) {
+		return tr("Request canceled.")
+	}
+	var urlErr *url.Error
+	var opErr *net.OpError
+	if errors.As(err, &urlErr) || errors.As(err, &opErr) {
+		return tr("Could not reach the signaling server. Check your network and try again.")
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "External unattended access is disabled on this device."):
@@ -929,7 +967,7 @@ func readableError(err error) string {
 	case strings.Contains(msg, "too many unattended attempts; try again later"):
 		return tr("Too many unattended PIN attempts. Please wait and try again.")
 	}
-	return msg
+	return sanitizeServerErrorText(msg)
 }
 func (a *app) loadLocalUnattended() {
 	state, err := unattended.Load(unattendedStatePath())
