@@ -112,7 +112,7 @@ func (r *qrAuthRegistry) pruneLocked(now time.Time) {
 }
 
 func (s *Server) handleQRAuthStart(w http.ResponseWriter, r *http.Request) {
-	if !s.qrStartLimiter.Allow(rateLimitIP(r)) {
+	if !s.qrStartLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, qrAuthStartWindow, "too many QR login requests; try again later")
 		return
 	}
@@ -134,7 +134,7 @@ type qrPollRequest struct {
 }
 
 func (s *Server) handleQRAuthPoll(w http.ResponseWriter, r *http.Request) {
-	if !s.qrPollLimiter.Allow(rateLimitIP(r)) {
+	if !s.qrPollLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, qrAuthPollWindow, "too many QR status checks; try again later")
 		return
 	}
@@ -191,7 +191,7 @@ func (s *Server) handleQRAuthApprove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing user")
 		return
 	}
-	if s.qrApproveLimiter != nil && !s.qrApproveLimiter.Allow(rateLimitIP(r)+"|"+user.ID) {
+	if s.qrApproveLimiter != nil && !s.qrApproveLimiter.Allow(s.rateLimitIP(r)+"|"+user.ID) {
 		writeRateLimited(w, qrAuthApproveWindow, "too many QR approval requests; try again later")
 		return
 	}

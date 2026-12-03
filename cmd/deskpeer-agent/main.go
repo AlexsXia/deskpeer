@@ -263,6 +263,10 @@ type liveSession struct {
 	highLossStreak      int
 	lowLossStreak       int
 	lastKeyframeRequest atomic.Int64
+	pliMu               sync.Mutex
+	pliWindowStart      time.Time
+	pliBurstCount       int
+	lastPLIRecovery     time.Time
 	videoRTP            atomic.Bool
 	videoFrameSent      atomic.Bool
 	videoFramesSent     atomic.Uint64
@@ -532,23 +536,22 @@ func run() error {
 }
 
 func (a *agent) keepSignalAlive(ctx context.Context, ws *client.SignalConn) {
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := ws.Ping(pingCtx)
-			cancel()
-			if err != nil {
-				a.log.Warn("signal heartbeat failed", "err", err)
-				_ = ws.Close()
-				return
+	runSignalKeepalive(
+		ctx,
+		signalPingInterval,
+		signalPingTimeout,
+		signalPingRetryDelay,
+		signalPingMaxFailures,
+		ws.Ping,
+		func(consecutive int, err error) {
+			if a.log != nil {
+				a.log.Warn("signal heartbeat failed", "consecutive", consecutive, "err", err)
 			}
-		}
-	}
+		},
+		func(error) {
+			_ = ws.Close()
+		},
+	)
 }
 func (a *agent) dispatchRequest(env protocol.Envelope) {
 	if a.unattendedSem == nil {

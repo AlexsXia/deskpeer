@@ -412,7 +412,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 
 		localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 		if !forceRelay {
-			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 450*time.Millisecond)
+			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 650*time.Millisecond)
 		}
 		log.Printf("session %s local NAT probe: type=%s step=%d", sessionID, localNAT.Type, localNAT.PortStep)
 		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
@@ -2732,7 +2732,7 @@ func (cs *controllerSession) receiveLoop() {
 		case protocol.TypeError:
 			var payload protocol.ErrorPayload
 			_ = env.DecodePayload(&payload)
-			msg := strings.TrimSpace(payload.Message)
+			msg := formatSignalingError(payload.Message)
 			if msg == "" {
 				msg = tr("The remote device reported an error.")
 			}

@@ -317,7 +317,7 @@ func (s *Server) deviceCodeTakenFunc(ctx context.Context) func(string) bool {
 }
 
 func (s *Server) handleGuestCode(w http.ResponseWriter, r *http.Request) {
-	if !s.codeLimiter.Allow(rateLimitIP(r)) {
+	if !s.codeLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, codeAttemptWindow, "too many remote code requests; try again later")
 		return
 	}
@@ -344,7 +344,7 @@ func (s *Server) handleGuestCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
-	ip := rateLimitIP(r)
+	ip := s.rateLimitIP(r)
 	if !s.guestJoinLimiter.Allow(ip) {
 		writeRateLimited(w, guestJoinWindow, "too many remote code attempts; try again later")
 		return
@@ -382,7 +382,7 @@ func (s *Server) handleGuestJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGuestICE(w http.ResponseWriter, r *http.Request) {
-	if !s.iceLimiter.Allow(rateLimitIP(r)) {
+	if !s.iceLimiter.Allow(s.rateLimitIP(r)) {
 		writeRateLimited(w, iceAttemptWindow, "too many ICE requests; try again later")
 		return
 	}
@@ -417,7 +417,7 @@ func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing guest")
 		return
 	}
-	member.ensureRemoteIP(rateLimitIP(r))
+	member.ensureRemoteIP(s.rateLimitIP(r))
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols: []string{"deskpeer.v1"},
 	})

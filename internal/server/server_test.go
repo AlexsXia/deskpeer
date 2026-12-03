@@ -42,7 +42,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, err := auth.HashPassword("correct horse battery staple")
+	hash, err := auth.HashPassword("correct-horse-battery-staple")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestHTTPAuthDevicesICE(t *testing.T) {
 	}
 
 	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "TEST@example.com", Password: "correct horse battery staple",
+		Email: "TEST@example.com", Password: "correct-horse-battery-staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", status, body)
@@ -232,14 +232,45 @@ func TestHTTPRegister(t *testing.T) {
 		t.Fatalf("duplicate registration status = %d", status)
 	}
 	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
-		Email: "short@example.com", Password: "short",
+		Email: "short@example.com", Password: "12345",
 	}); status != http.StatusBadRequest {
 		t.Fatalf("weak password status = %d", status)
+	}
+	if status, body := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "space@example.com", Password: "abc 123",
+	}); status != http.StatusBadRequest || !strings.Contains(string(body), `"weak_password"`) || !strings.Contains(strings.ToLower(string(body)), "space") {
+		t.Fatalf("space password status=%d body=%s", status, body)
+	}
+	if status, body := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
+		Email: "six@example.com", Password: "123456",
+	}); status != http.StatusCreated {
+		t.Fatalf("6-char register status = %d body=%s", status, body)
+	}
+	if status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "six@example.com", Password: "123456",
+	}); status != http.StatusOK {
+		t.Fatalf("6-char login status = %d body=%s", status, body)
 	}
 	if status, _ := env.request(http.MethodPost, "/api/v1/auth/register", "", registerRequest{
 		Email: "not-an-email", Password: "a-strong-password",
 	}); status != http.StatusBadRequest {
 		t.Fatalf("invalid email status = %d", status)
+	}
+}
+
+func TestHTTPLoginAllowsLegacySpacedPassword(t *testing.T) {
+	env := newTestEnv(t)
+	legacyHash, err := auth.HashSecret("legacy pass 123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateUser(context.Background(), "legacy@example.com", legacyHash, "user"); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
+		Email: "legacy@example.com", Password: "legacy pass 123",
+	}); status != http.StatusOK {
+		t.Fatalf("legacy spaced password login status = %d body=%s", status, body)
 	}
 }
 
@@ -275,7 +306,7 @@ func TestHTTPAuthRejectsSQLInjectionPayloads(t *testing.T) {
 	}
 	for _, email := range payloads {
 		status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-			Email: email, Password: "correct horse battery staple",
+			Email: email, Password: "correct-horse-battery-staple",
 		})
 		if status != http.StatusBadRequest {
 			t.Fatalf("login payload %q status = %d body=%s", email, status, body)
@@ -290,7 +321,7 @@ func TestHTTPAuthRejectsSQLInjectionPayloads(t *testing.T) {
 	}
 
 	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "test@example.com", Password: "correct horse battery staple",
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("valid account was affected: status = %d body=%s", status, body)
@@ -351,7 +382,7 @@ func TestHTTPAuthRateLimits(t *testing.T) {
 		t.Fatalf("first login status = %d", status)
 	}
 	if status, _ := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "test@example.com", Password: "correct horse battery staple",
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
 	}); status != http.StatusTooManyRequests {
 		t.Fatalf("rate-limited login status = %d", status)
 	}
@@ -604,7 +635,7 @@ func readUntilType(t *testing.T, conn *websocket.Conn, wanted protocol.Type, tim
 func TestConcurrentRefreshRotationOnlySucceedsOnce(t *testing.T) {
 	env := newTestEnv(t)
 	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "test@example.com", Password: "correct horse battery staple",
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", status, body)
@@ -639,7 +670,7 @@ func TestConcurrentRefreshRotationOnlySucceedsOnce(t *testing.T) {
 func TestLogoutRevokesAccessAndRefreshTokens(t *testing.T) {
 	env := newTestEnv(t)
 	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "test@example.com", Password: "correct horse battery staple",
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", status, body)
@@ -840,7 +871,7 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	env := newTestEnv(t)
 
 	status, body := env.request(http.MethodPost, "/api/v1/auth/login", "", loginRequest{
-		Email: "test@example.com", Password: "correct horse battery staple",
+		Email: "test@example.com", Password: "correct-horse-battery-staple",
 	})
 	if status != http.StatusOK {
 		t.Fatalf("login status = %d body=%s", status, body)

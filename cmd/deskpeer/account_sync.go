@@ -315,13 +315,15 @@ func (a *app) pingSignalingNow() {
 	c := a.apiClient()
 	warmUp := !a.signalingPinged.Load()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		rtt, err := c.PingHealth(ctx)
-		if err == nil && warmUp {
-			if warmRTT, warmErr := c.PingHealth(ctx); warmErr == nil {
+		cancel()
+		if err == nil && warmUp && rtt < 2*time.Second {
+			warmCtx, warmCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			if warmRTT, warmErr := c.PingHealth(warmCtx); warmErr == nil {
 				rtt = warmRTT
 			}
+			warmCancel()
 		}
 		a.update(func() {
 			if a.apiClient() != c {
@@ -463,6 +465,39 @@ func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID strin
 		}
 		connStart := time.Now()
 		connCtx, connCancel := context.WithCancel(ctx)
+		doneKeepalive := make(chan struct{})
+		go func() {
+			defer close(doneKeepalive)
+			consecutive := 0
+			for {
+				wait := 25 * time.Second
+				if consecutive > 0 {
+					wait = 5 * time.Second
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-connCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				pingCtx, pingCancel := context.WithTimeout(connCtx, 10*time.Second)
+				pingErr := ws.Ping(pingCtx)
+				pingCancel()
+				if pingErr == nil {
+					consecutive = 0
+					continue
+				}
+				if connCtx.Err() != nil {
+					return
+				}
+				consecutive++
+				if consecutive >= 2 {
+					_ = ws.Close()
+					return
+				}
+			}
+		}()
 		doneRead := make(chan struct{})
 		go func() {
 			<-connCtx.Done()
@@ -484,6 +519,7 @@ func (a *app) runAccountSyncLoop(ctx context.Context, gen uint64, deviceID strin
 		connCancel()
 		_ = ws.Close()
 		<-doneRead
+		<-doneKeepalive
 		if time.Since(connStart) >= 10*time.Second {
 			backoff = 2 * time.Second
 		} else if backoff < 30*time.Second {

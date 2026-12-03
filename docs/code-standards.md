@@ -41,7 +41,7 @@
 ## 6. 安全、隐私与 Cloudflare 红线
 
 - 不把私钥、密码、TURN secret、Cloudflare API Token、Android keystore、macOS P12、本地 SQLite 数据库提交进代码、测试、日志、PR 或 issue。
-- Cloudflare `signal`、`turn`、`stun` 记录必须保持 DNS-only（灰云），绝不开橙云代理；操作 Cloudflare 优先走 `cf` CLI。
+- Cloudflare `turn`、`stun` 记录必须保持 DNS-only（灰云），绝不开橙云代理；`signal` 仅在服务端启用 `DESKPEER_TRUST_CF_PROXY=1` 后允许接入橙云/Cloudflare for SaaS 优选；操作 Cloudflare 优先走 `cf` CLI。
 - 不得绕过设备授权/同意流程（`internal/consent`）、安全签名（`internal/securemsg`）、隐私黑屏（`internal/privacycurtain`）和更新签名校验。
 
 ## 7. 提交与 PR 记录
