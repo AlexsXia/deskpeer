@@ -172,6 +172,16 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .av1, negotiated: [.av1, .vp8]), .vp8)
         XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .vp9, negotiated: all), .vp8)
         XCTAssertNil(VideoCodecNegotiation.nextFallback(active: .vp8, negotiated: all))
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .av1), 17.0)
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp9), 12.0)
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp8), 12.0)
+        XCTAssertEqual(VideoCodecNegotiation.supportedFpsOptions, [30, 60, 90, 120])
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(30), 30)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(60), 60)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(90), 90)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(120), 120)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(144), 60)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(0), 60)
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         XCTAssertEqual(order, [.vp9, .vp8])
@@ -556,11 +566,30 @@ final class DeskPeerCoreTests: XCTestCase {
             version: "0.0.44",
             ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
             sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-            size: 5
+            size: 5,
+            ipaUrl: "https://example.com/44.ipa"
         )
         let encodedMeta = try BackgroundIpaDownloader.encodePendingMeta(meta)
         let decodedMeta = try BackgroundIpaDownloader.decodePendingMeta(encodedMeta)
         XCTAssertEqual(decodedMeta, meta)
+
+        let rel44 = AppReleaseInfo(
+            version: "0.0.44",
+            tag: "v0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            ipaUrl: URL(string: "https://example.com/44.ipa")!,
+            size: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+        XCTAssertTrue(meta.matches(rel44))
+
+        let bgDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-bg-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bgDir) }
+        let downloader = BackgroundIpaDownloader(sessionIdentifier: "top.syngnat.deskpeer.test.\(UUID().uuidString)", updatesDirectoryURL: bgDir)
+        try downloader.saveResumeDataForTesting(Data("resume".utf8), release: rel44)
+        XCTAssertTrue(downloader.hasResumeData(for: rel44))
+        downloader.cancelDownload()
+        XCTAssertFalse(downloader.hasResumeData(for: rel44))
 
         let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: tempFile) }
@@ -758,7 +787,7 @@ final class DeskPeerCoreTests: XCTestCase {
                 remoteAnswerAtUptime: 100.0,
                 nowUptime: 103.5
             ),
-            7500
+            14500
         )
         XCTAssertEqual(
             PeerNatPunchPlanner.formatP2PDiagnosticSuffix(
@@ -782,5 +811,37 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(json.contains("\"max_bitrate_kbps\":50000"))
         let decoded = try Wire.decoder.decode(ControlMessage.self, from: encoded)
         XCTAssertEqual(decoded.video?.maxBitrateKbps, 50_000)
+    }
+
+    func testIceIpv6PolicyAllowsGlobalUnicastAndPrioritizesOverIpv4() {
+        let globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
+        let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
+        let globalV6Srflx = "candidate:13 1 udp 1685987071 2409:8a00:1::5 50003 typ srflx raddr :: rport 0"
+        let ipv4Srflx = "candidate:14 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50002"
+
+        XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false))
+        XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(globalV6Host))
+        XCTAssertFalse(IceIpv6Policy.isGlobalIpv6Candidate(ipv4Host))
+        for bad in [
+            "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
+            "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
+            "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
+            "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+        ] {
+            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad))
+            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false))
+        }
+        func prio(_ sdp: String) -> UInt32 {
+            UInt32(sdp.split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+        }
+        XCTAssertGreaterThan(
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)),
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        )
+        XCTAssertGreaterThan(
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)),
+            prio(ipv4Srflx)
+        )
     }
 }

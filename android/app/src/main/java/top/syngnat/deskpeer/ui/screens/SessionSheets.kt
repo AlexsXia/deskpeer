@@ -506,6 +506,8 @@ fun QualitySheet(
                 ) {
                     SheetChip(stringResource(R.string.quality_30), quality.fps == 30) { onFps(30) }
                     SheetChip(stringResource(R.string.quality_60), quality.fps == 60) { onFps(60) }
+                    SheetChip(stringResource(R.string.quality_90), quality.fps == 90) { onFps(90) }
+                    SheetChip(stringResource(R.string.quality_120), quality.fps == 120) { onFps(120) }
                 }
                 Spacer(Modifier.height(18.dp))
                 SectionLabel(stringResource(R.string.quality_resolution))

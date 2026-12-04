@@ -48,6 +48,7 @@ object NatProbe {
     private const val POSITIVE_TTL_MS = 5 * 60 * 1000L
     private const val NEGATIVE_TTL_MS = 60 * 1000L
     private val FALLBACK_STUN_ENDPOINTS = listOf(
+        StunEndpoint("stun.chat.bilibili.com", DEFAULT_STUN_PORT),
         StunEndpoint("stun.cloudflare.com", DEFAULT_STUN_PORT),
     )
 
@@ -230,9 +231,10 @@ object NatProbe {
             val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 650)) ?: return NatProbeResult()
             var r2: Pair<String, Int>? = null
             if (sAddr != null && !(sAddr.address == pAddr.address && sAddr.port == pAddr.port)) {
-                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 700))
+                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 420))
             }
-            if (r2 == null) {
+            var usedFallback = false
+            fun queryFallback(): Pair<String, Int>? {
                 var mismatch: Pair<String, Int>? = null
                 for (endpoint in FALLBACK_STUN_ENDPOINTS) {
                     val left = deadlineMs - System.currentTimeMillis()
@@ -242,19 +244,26 @@ object NatProbe {
                     if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
                     if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
                     if (sAddr != null && candAddr.address == sAddr.address && candAddr.port == sAddr.port) continue
-                    val hit = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 500))
+                    val hit = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 400))
                     if (hit != null) {
                         if (hit.first == r1.first) {
-                            r2 = hit
-                            break
+                            return hit
                         }
                         if (mismatch == null) {
                             mismatch = hit
                         }
                     }
                 }
-                if (r2 == null && mismatch != null) {
-                    r2 = mismatch
+                return mismatch
+            }
+            if (r2 == null) {
+                usedFallback = true
+                r2 = queryFallback()
+            }
+            if (r2 != null && r2.first != r1.first && sAddr != null && sAddr.address != pAddr.address && !usedFallback) {
+                val cand = queryFallback()
+                if (cand != null && cand.first == r1.first) {
+                    r2 = cand
                 }
             }
             if (r2 == null) {

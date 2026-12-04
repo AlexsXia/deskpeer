@@ -531,7 +531,7 @@ func TestProbeSplitTunnelRecoversViaSameHostAltPort(t *testing.T) {
 	directPub := net.IPv4(198, 51, 100, 10)
 	overseasProxyPub := net.IPv4(203, 0, 113, 99)
 
-	t.Run("split_tunnel_recovers_cone", func(t *testing.T) {
+	t.Run("adm_same_host_alt_same_port_stays_multi_ip_symmetric", func(t *testing.T) {
 		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
 		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
 		alt := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
@@ -540,8 +540,23 @@ func TestProbeSplitTunnelRecoversViaSameHostAltPort(t *testing.T) {
 		sAddr, _ := net.ResolveUDPAddr("udp4", s.addr)
 		altAddr, _ := net.ResolveUDPAddr("udp4", alt.addr)
 		res := probePair(context.Background(), pAddr, sAddr, altAddr, time.Now())
+		if res.Type != TypeSymmetricRandom || !res.IsMultiIP() {
+			t.Fatalf("got %+v, want TypeSymmetricRandom (same-host alt same port must not misclassify ADM/multi-IP as cone)", res)
+		}
+	})
+
+	t.Run("split_tunnel_recovers_cone_via_distinct_fallback_host", func(t *testing.T) {
+		origFallbacks := defaultFallbackSTUNAddrs
+		t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+
+		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
+		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
+		domesticFallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
+		defaultFallbackSTUNAddrs = []string{domesticFallback.addr}
+
+		res := Probe(context.Background(), p.addr, s.addr)
 		if res.Type != TypeCone || res.PortStep != 0 || res.IsMultiIP() {
-			t.Fatalf("got %+v, want TypeCone via same-host alt port", res)
+			t.Fatalf("got %+v, want TypeCone via distinct domestic fallback host", res)
 		}
 	})
 
@@ -578,4 +593,21 @@ func TestProbeSplitTunnelRecoversViaSameHostAltPort(t *testing.T) {
 			t.Fatalf("got %+v, want TypeSymmetricRandom with IsMultiIP=true", res)
 		}
 	})
+}
+
+func TestWaitOrCachedReusesPrimaryHostFallbackAcrossSecondaryChange(t *testing.T) {
+	prober := NewProber(func(_ context.Context, primary, secondary string) Result {
+		if secondary == "127.0.0.1:9999" {
+			return Result{Type: TypeUnknown, ProbedAt: time.Now()}
+		}
+		return Result{Type: TypeCone, PublicIP: "198.51.100.70", ProbedAt: time.Now()}
+	})
+
+	if got := prober.WarmUp(context.Background(), []string{"stun:43.139.148.5:3478", "stun:stun.chat.bilibili.com:3478"}); got.Type != TypeCone {
+		t.Fatalf("warm-up = %+v, want TypeCone", got)
+	}
+	res := prober.WaitOrCached(context.Background(), []string{"stun:43.139.148.5:3478", "stun:127.0.0.1:9999"}, 200*time.Millisecond)
+	if res.Type != TypeCone {
+		t.Fatalf("WaitOrCached with dead secondary failed to reuse primary host warm result: %+v", res)
+	}
 }

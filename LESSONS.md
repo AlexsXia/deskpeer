@@ -186,3 +186,19 @@
 - **证据**：2026-12-04 用户 Windows 实机录屏复现最小化到托盘后右键点“退出 DeskPeer”需点击两次才退出；核查 `github.com/egoist/mygo@v0.10.0/internal/windows/tray.go:405-411` 与 `modules.go:965-971,1020-1025` 证实该二次弹窗链路。
 - **Seen**：1×（2026-12-04）
 - **正确做法**：通过 `trayController` 接口与 `configureTray(tray, runtime.GOOS)` 隔离 Windows / Darwin / Linux 托盘菜单生命周期，在 `destroyTray()` 中先 `SetMenu(nil)` 再 `Destroy()`，并在 `cmd/deskpeer/close_behavior_test.go` 用模拟 MyGo `Destroy()` 与 `wmRButtonUp` 行为的 `fakeTray` 覆盖回归测试。
+
+### L-022 Windows 共享服务目录禁止被覆盖为仅 `SY+BA` DACL，`deskpeer-agent` 必须先认证再抢锁且支持跨权限 `shareOnly` 协作让锁
+
+- **规则**：`C:\ProgramData\DeskPeer` 共享配置目录及 `service-agent.json`/`service-session.json` 必须通过 `buildSharedServiceSDDL` 同时授予 `SY`、`BA` 与登录用户 SID 完全控制权限（`service.go` 日志与 `unlock-cred.bin` 仅保护文件自身），`DeskPeerService` 启动与活动控制台会话切换时需自动自愈该 DACL；`deskpeer-agent` 账号模式必须先完成 HTTP/Refresh 鉴权再调用 `acquireInstanceLockWithLogger`，禁止在未认证或 401 时强杀运行中的托管实例；`shareOnly` Agent 必须监听 `.yield` 协作让锁标记以便非提权用户态账户 Agent 接管，桌面端 `managedAgentState` 在已登录切回时若当前托管子进程处于 `shareOnly=true` 必须停止替换。
+- **原因**：`newServiceLogger()` 与 `SaveCredential()` 对目录调用 `applyServiceDACL(dir)`/`applyLockedFileDACL(dir)` 把目录 DACL 覆盖为 `SY+BA`（而 SCM `run` 参数未传递 `--owner-sid`），导致 UAC 下非提权桌面端写 `service-session.json` 持续 `ACCESS_DENIED`；叠加旧版 `LocalSystem` 服务以 `DESKPEER_REPLACE_LOCK_MODE=force` 启动并在认证前即抢占并 `TerminateProcess` 健康用户态 `deskpeer-agent`，约每 9 秒打断会话（`peer disconnected`）并高频刷新访客码；此外若桌面端在 `finishAuth` / `restoreSession` 早于 `a.user` 赋值写入后台兜底先拉起了 `shareOnly` 子进程，后续 `a.managed.cmd != nil` 会直接早退而锁死在匿名模式或被 `LocalSystem` 持有锁拒绝退避，造成账号设备“离线（`target device is offline`）”。
+- **证据**：2026-12-04 `v0.0.51` 发布后 Windows 用户实机反馈 `dracula_zz@qq.com`（`DESKTOP-HME4T6D`）临时远控码每 ~10 秒刷新一次、连入画面 `<2s` 报 `peer disconnected`，且多用户移动端看到 Windows 在线却报错“目标设备当前未连接到信令服务器”。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：通过 `cmd/deskpeer-service/dacl_policy.go`、`dacl_windows.go` 与 `sessionRunner` 活动会话自愈修补 DACL，在 `packaging/windows/installer.nsh` 升级后拉起服务完成零干预自愈；在 `cmd/deskpeer-agent/main.go` 将 `acquireInstanceLockWithLogger` 移至认证成功之后，在 `instance_lock_yield.go`/`share.go` 实现 `.yield` 协作让锁；在 `cmd/deskpeer/managed_agent.go` 记录 `shareOnly` 并在 `syncWindowsServiceSession` UI 队列安全检查后强制替换模式。
+
+### L-023 `natprobe` 禁止用同 IP 相同端口覆盖多出口结果且 STUN 回退需优先国内节点，双栈默认优先全局 IPv6 直连并主动穿通 SPI
+
+- **规则**：`internal/natprobe` 在 `ip1 != ip2` 时，必须先查询独立 IP 的国内备用 STUN 节点（`stun.chat.bilibili.com:3478`）区分跨海分流与多公网 IP CGNAT，仅当同主机备选端口（`port+1`）确实返回 `portAlt != port1` 时才用于判定 Port-Dependent 对称 NAT，严禁因 `portAlt == port1` 而把多出口对称 NAT / ADM NAT 误判为 `cone`；Go / Android / iOS 三端对全局单播 IPv6 UDP 候选（`2000::/3`，排除 `fc00::/7` 代理 Fake-IPv6、`fe80::`、Teredo `2001:0::/32` 与 6to4 `2002::/16`）自动提升 ICE 优先级高于 IPv4，Pion 侧通过 `SrflxAcceptanceMinWait(250ms)` 与 `ObserveRemoteIPv6` 主动发包穿通有状态 IPv6 SPI 防火墙。
+- **原因**：`23.132.252.108:3478`（越南 STUN）与中国直连超时后，`1200ms` 二次 STUN 预算耗尽或跨海代理分流回落到 `stun.cloudflare.com:3478`；而 `natprobe` 将同主机 `43.139.148.5:3479` 返回的同端口结果无条件覆盖为 `TypeCone`，把依赖目的 IP 哈希的多出口对称 NAT / ADM NAT 误标为 `cone` 并关闭端口扫描/丢弃非同端口生日包；同时双栈设备上 IPv4 与全局单播 IPv6 并存时默认未给予 IPv6 绝对优先级与家用路由 SPI 洞口主动打洞。
+- **证据**：2026-12-04 实测 `23.132.252.108:3478` 超时、`stun.cloudflare.com:3478` 超时而 `stun.chat.bilibili.com:3478` 稳定 `~58ms` 响应；线上出现 `[NAT: local=symmetric-random, remote=cone; srflx: local=2, remote=2]` 误判；新增 `TestProbeSplitTunnelRecoversViaSameHostAltPort/adm_same_host_alt_same_port_stays_multi_ip_symmetric` 与 `TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall` 验证误判修复及双栈/SPI 下 IPv6 优先建连。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：缩减 `secondarySTUNBudget` 至 `380ms` 并将 `stun.chat.bilibili.com:3478` 置为三端首选回退，全端移动端 P2P 宽限期对齐 Go 的 `18s`；在 Go（`internal/session/ipv6_priority.go`）、Android（`IceIpv6Policy.kt`）与 iOS（`IceIpv6Policy.swift`）统一落地全局 IPv6 校验、优先级塑形与队列前置排序。

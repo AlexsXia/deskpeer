@@ -23,7 +23,7 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 	if requested <= 0 {
 		requested = 60
 	}
-	maxFPS := 60
+	maxFPS := 120
 	if relay || width*height > 2560*1440 {
 		maxFPS = 30
 	}
@@ -183,7 +183,7 @@ func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps in
 }
 
 func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
-	keyframe := min(max(fps*2, 30), 120)
+	keyframe := min(max(fps*2, 30), 240)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	vpxCQ := false

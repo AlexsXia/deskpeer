@@ -512,7 +512,7 @@ class SessionEngine(
             }
         }
         val next = current.copy(
-            fps = fps ?: current.fps,
+            fps = fps?.let(::normalizeVideoFps) ?: current.fps,
             resolution = resolution ?: current.resolution,
             codec = codec ?: current.codec,
         )
@@ -808,9 +808,10 @@ class SessionEngine(
                                     copy
                                 }
                                 if (pending.isNotEmpty()) {
+                                    val ordered = pending.sortedByDescending { IceIpv6Policy.isGlobalIpv6Candidate(it.sdp) }
                                     postWebRtc {
                                         val activePeer = peer ?: return@postWebRtc
-                                        pending.forEach {
+                                        ordered.forEach {
                                             activePeer.addIceCandidate(it)
                                             maybeSchedulePeerSequentialPunch(it.sdpMid, it.sdpMLineIndex, it.sdp)
                                         }
@@ -841,11 +842,12 @@ class SessionEngine(
                     Log.d("DeskPeerSession", "ignoring remote ICE candidate: ${payload.candidate}")
                     return
                 }
-                if (PeerNatPunchPlanner.isSrflxCandidate(payload.candidate)) {
+                val prioritizedSdp = IceIpv6Policy.prioritizeIceCandidateSdp(payload.candidate)
+                if (PeerNatPunchPlanner.isSrflxCandidate(prioritizedSdp)) {
                     remoteSrflxCount.incrementAndGet()
                 }
-                Log.i("DeskPeerSession", "remote ICE candidate: ${payload.candidate}")
-                val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, payload.candidate)
+                Log.i("DeskPeerSession", "remote ICE candidate: $prioritizedSdp")
+                val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, prioritizedSdp)
                 val queued = synchronized(lock) {
                     if (!remoteDescriptionReady) {
                         remoteIceQueue += candidate
@@ -1009,6 +1011,8 @@ class SessionEngine(
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            disableIPv6OnWifi = false
+            maxIPv6Networks = 8
             iceTransportsType = if (forceTurn) {
                 PeerConnection.IceTransportsType.RELAY
             } else {
@@ -1247,7 +1251,7 @@ class SessionEngine(
                                                 localIceQueue.clear()
                                                 copy
                                             }
-                                            queued.forEach(::sendIce)
+                                            queued.sortedByDescending { IceIpv6Policy.isGlobalIpv6Candidate(it.sdp) }.forEach(::sendIce)
                                         }
                                     },
                                     onSetFailure = { failMessage(appContext.getString(R.string.session_error_local_sdp, it)) },
@@ -2123,12 +2127,7 @@ class SessionEngine(
         }
     }
 
-    private fun videoFirstFrameTimeout(codec: VideoCodec): Long = when (codec) {
-        VideoCodec.AUTO -> 8_000L
-        VideoCodec.VP8 -> 8_000L
-        VideoCodec.VP9 -> 8_000L
-        VideoCodec.AV1 -> 10_000L
-    }
+    private fun videoFirstFrameTimeout(codec: VideoCodec): Long = videoFirstFrameWatchdogTimeoutMs(codec)
 
     private inner class RendererFrameSink(
         val track: VideoTrack,
@@ -2198,17 +2197,23 @@ class SessionEngine(
                 Log.d("DeskPeerSession", "ignoring local ICE candidate: ${candidate.sdp}")
                 return
             }
-            if (PeerNatPunchPlanner.isSrflxCandidate(candidate.sdp)) {
+            val prioritizedSdp = IceIpv6Policy.prioritizeIceCandidateSdp(candidate.sdp)
+            val prioritized = if (prioritizedSdp == candidate.sdp) {
+                candidate
+            } else {
+                IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, prioritizedSdp)
+            }
+            if (PeerNatPunchPlanner.isSrflxCandidate(prioritized.sdp)) {
                 localSrflxCount.incrementAndGet()
             }
-            Log.i("DeskPeerSession", "local ICE candidate: ${candidate.sdp}")
+            Log.i("DeskPeerSession", "local ICE candidate: ${prioritized.sdp}")
             val shouldSend = synchronized(lock) {
                 if (offerSent) true else {
-                    localIceQueue += candidate
+                    localIceQueue += prioritized
                     false
                 }
             }
-            if (shouldSend) sendIce(candidate)
+            if (shouldSend) sendIce(prioritized)
         }
 
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit

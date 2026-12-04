@@ -3,9 +3,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"image"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -132,5 +136,52 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		if strings.Contains(joined, unwanted) {
 			t.Fatalf("AV1 args must not contain %q: %s", unwanted, joined)
 		}
+	}
+}
+
+func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testing.T) {
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
+	prevStream := startDarwinDisplayStream
+	prevDelay := darwinSCKRetryDelay
+	prevIndex := avfoundationScreenIndex
+	darwinSCKRetryDelay = time.Millisecond
+	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
+	defer func() {
+		startDarwinDisplayStream = prevStream
+		darwinSCKRetryDelay = prevDelay
+		avfoundationScreenIndex = prevIndex
+	}()
+
+	attempts := 0
+	startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+		attempts++
+		return nil, errors.New("transient SCK error")
+	}
+
+	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
+	_, _, err := startVideoCapture(
+		context.Background(),
+		nil,
+		"/nonexistent/deskpeer-missing-ffmpeg",
+		protocol.VideoCodecAV1,
+		"libsvtav1",
+		monitor,
+		1280,
+		720,
+		60,
+		false,
+		false,
+		100,
+		0,
+		false,
+		false,
+		true,
+		io.Discard,
+	)
+	if err == nil {
+		t.Fatal("expected error from missing ffmpeg after SCK fallback")
+	}
+	if attempts != 2 {
+		t.Fatalf("SCK startup attempts = %d, want 2", attempts)
 	}
 }

@@ -439,7 +439,7 @@ var zhHansMessages = map[string]string{
 	"Disconnecting remote session…":                                                                                  "正在断开远程控制…",
 	"Could not disconnect the remote controller.":                                                                    "无法断开远程控制。",
 	"VP9 / VP8 RTP targets 60 fps. 120/240 fps requests are capped to keep latency low.":                             "VP9 / VP8 RTP 默认目标 60 fps；120/240 fps 请求会自动限速以保持低延迟。",
-	"VP9 / VP8 RTP supports up to 60 fps. High resolution or TURN relay is capped at 30 fps to keep latency stable.": "VP9 / VP8 RTP 最高 60 fps；高分辨率或 TURN 中继会自动限制为 30 fps 以保持稳定延迟。",
+	"Supports up to 120 fps on P2P (60 fps default). TURN relay is capped at 30 fps to keep latency stable.":              "P2P 直连最高支持 120 fps（默认 60 fps）；TURN 中继会自动限制为 30 fps 以保持稳定延迟。",
 	"TURN relay cap 720p":                                                                                            "TURN 中继上限 720p",
 	"%s decoding requires ffmpeg on this PC.":                                                                        "本机需要 ffmpeg 才能解码 %s。",
 	"Could not start the %s decoder.":                                                                                "无法启动 %s 解码器。",

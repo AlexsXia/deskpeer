@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -16,6 +17,28 @@ type serviceConfig struct {
 }
 
 func parseServiceArgs(args []string) (serviceConfig, error) {
+	cfg, err := parseServiceArgsRaw(args)
+	if err != nil {
+		return serviceConfig{}, err
+	}
+	if err := autostart.ValidatePaths(cfg.AgentPath, cfg.ConfigPath); err != nil {
+		return serviceConfig{}, err
+	}
+	return cfg, nil
+}
+
+func parseServiceArgsAllowMissingConfig(args []string) (serviceConfig, error) {
+	cfg, err := parseServiceArgsRaw(args)
+	if err != nil {
+		return serviceConfig{}, err
+	}
+	if _, err := os.Stat(cfg.AgentPath); err != nil {
+		return serviceConfig{}, fmt.Errorf("executable: %w", err)
+	}
+	return cfg, nil
+}
+
+func parseServiceArgsRaw(args []string) (serviceConfig, error) {
 	var cfg serviceConfig
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -59,9 +82,6 @@ func parseServiceArgs(args []string) (serviceConfig, error) {
 		return serviceConfig{}, err
 	}
 	if cfg.ConfigPath, err = filepath.Abs(cfg.ConfigPath); err != nil {
-		return serviceConfig{}, err
-	}
-	if err := autostart.ValidatePaths(cfg.AgentPath, cfg.ConfigPath); err != nil {
 		return serviceConfig{}, err
 	}
 	return cfg, nil

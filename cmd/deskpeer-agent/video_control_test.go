@@ -1,8 +1,13 @@
 package main
 
 import (
+	"image"
+	"io"
+	"log/slog"
 	"testing"
+	"time"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -99,5 +104,51 @@ func TestFileTransferActiveTracksBothDirections(t *testing.T) {
 	session.setOutgoingFileActive(false)
 	if session.fileTransferActive() {
 		t.Fatal("transfer state remained active")
+	}
+}
+
+func TestVideoFallbackResetsDisabledNativeCapture(t *testing.T) {
+	session := &liveSession{
+		videoChanged: make(chan struct{}, 1),
+		videoCodecs:  []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+	}
+	session.videoRTP.Store(true)
+	session.setVideoCodec(protocol.VideoCodecAV1)
+	session.disableNativeCapture.Store(true)
+
+	if !session.fallbackVideo("av1 encoder timed out", protocol.VideoCodecAuto) {
+		t.Fatal("expected AV1 fallback to VP9")
+	}
+	if session.disableNativeCapture.Load() {
+		t.Fatal("expected disableNativeCapture reset to false after codec fallback")
+	}
+}
+
+func TestApplyVideoSettingsCodecSwitchResetsDisabledNativeCapture(t *testing.T) {
+	session := &liveSession{
+		agent:        &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		videoChanged: make(chan struct{}, 1),
+		videoCodecs:  []protocol.VideoCodec{protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+		monitors:     []capture.Monitor{{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60}},
+		monitorsAt:   time.Now(),
+	}
+	session.monitorID.Store(0)
+	session.setVideoCodec(protocol.VideoCodecVP8)
+	session.disableNativeCapture.Store(true)
+
+	// Re-applying the active codec preserves disableNativeCapture so mid-session
+	// fps/resolution tweaks do not thrash back to a failed capture backend.
+	session.applyVideoSettings(&protocol.VideoSettings{Codec: protocol.VideoCodecVP8, FPS: 30})
+	if !session.disableNativeCapture.Load() {
+		t.Fatal("re-applying same codec should keep disableNativeCapture=true")
+	}
+
+	// Switching to a different codec re-enables native capture.
+	session.applyVideoSettings(&protocol.VideoSettings{Codec: protocol.VideoCodecAV1, FPS: 60})
+	if session.currentVideoCodec() != protocol.VideoCodecAV1 {
+		t.Fatalf("codec = %q, want av1", session.currentVideoCodec())
+	}
+	if session.disableNativeCapture.Load() {
+		t.Fatal("expected codec switch to reset disableNativeCapture to false")
 	}
 }

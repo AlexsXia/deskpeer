@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var VideoFPSOptions = []int{30, 60}
+var VideoFPSOptions = []int{30, 60, 90, 120}
 
 type VideoCodec string
 

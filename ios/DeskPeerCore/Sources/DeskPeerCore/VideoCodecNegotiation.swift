@@ -72,6 +72,16 @@ public enum VideoCodecNegotiation {
         return nil
     }
 
+    public static let supportedFpsOptions: [Int] = [30, 60, 90, 120]
+
+    public static func normalizeFps(_ fps: Int) -> Int {
+        supportedFpsOptions.contains(fps) ? fps : 60
+    }
+
+    public static func firstFrameWatchdogSeconds(for codec: VideoCodec) -> TimeInterval {
+        codec == .av1 ? 17.0 : 12.0
+    }
+
     public static func nextFallback(active: VideoCodec, negotiated: [VideoCodec]) -> VideoCodec? {
         switch active {
         case .av1:
@@ -364,7 +374,7 @@ public enum VideoCodecNegotiation {
     }
 
     public static func isIceCandidateAllowed(_ candidate: String, forceTurn: Bool) -> Bool {
-        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) {
+        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) || IceIpv6Policy.isDisallowedIpv6Candidate(candidate) {
             return false
         }
         let isRelay = candidate.lowercased().contains(" typ relay")

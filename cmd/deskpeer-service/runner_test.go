@@ -197,3 +197,61 @@ func TestSessionRunnerRestartsOnConfigOrAgentChange(t *testing.T) {
 	waitKilled(t, second)
 	waitLaunch(t, launcher.launches, 1)
 }
+
+func TestSessionRunnerBacksOffOnRapidExitAndResetsOnSessionUpdate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 16)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 25 * time.Millisecond,
+		configPath:   cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	// Launch #1 and exit immediately (rapid failure 1 -> 25ms backoff).
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exit()
+
+	// Launch #2 and exit immediately (rapid failure 2 -> 50ms backoff).
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exit()
+
+	// Launch #3 and exit immediately (rapid failure 3 -> 100ms backoff).
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exit()
+
+	// Should NOT relaunch immediately within 40ms under backoff.
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected immediate relaunch %d during rapid-exit backoff", sid)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Updating service-session.json clears backoff and relaunches promptly.
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"fresh-longer-token"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, launcher.launches, 1)
+}

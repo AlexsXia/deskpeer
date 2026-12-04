@@ -85,7 +85,7 @@ public enum PeerNatPunchPlanner {
         everConnected: Bool,
         remoteAnswerAtUptime: TimeInterval,
         nowUptime: TimeInterval,
-        graceSeconds: TimeInterval = 11.0
+        graceSeconds: TimeInterval = 18.0
     ) -> Int {
         if forceTurn || everConnected || remoteAnswerAtUptime <= 0 {
             return 0

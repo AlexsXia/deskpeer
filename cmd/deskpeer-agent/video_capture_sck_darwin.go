@@ -17,6 +17,7 @@ import (
 var (
 	startDarwinDisplayStream       = capture.StartDisplayStream
 	startDarwinDisplayStreamFormat = capture.StartDisplayStreamWithFormat
+	darwinSCKRetryDelay            = 300 * time.Millisecond
 )
 
 func shouldUseScreenCaptureKitStream() bool {
@@ -44,9 +45,29 @@ func startVideoCapture(
 		inputPixFmt := "nv12"
 		if chroma444 {
 			inputPixFmt = "bgra"
-			stream, err = startDarwinDisplayStreamFormat(ctx, monitor.ID, width, height, fps, hideCursor, true)
-		} else {
-			stream, err = startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
+		}
+		const maxSCKAttempts = 2
+		for attempt := 0; attempt < maxSCKAttempts; attempt++ {
+			if ctx.Err() != nil {
+				return nil, "", ctx.Err()
+			}
+			if chroma444 {
+				stream, err = startDarwinDisplayStreamFormat(ctx, monitor.ID, width, height, fps, hideCursor, true)
+			} else {
+				stream, err = startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
+			}
+			if err == nil {
+				break
+			}
+			if attempt+1 < maxSCKAttempts && darwinSCKRetryDelay > 0 {
+				timer := time.NewTimer(darwinSCKRetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, "", ctx.Err()
+				case <-timer.C:
+				}
+			}
 		}
 		if err == nil {
 			args := videoRawStdinArgsWithChroma(inputPixFmt, stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)

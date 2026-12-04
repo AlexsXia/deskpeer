@@ -19,12 +19,14 @@ func TestEffectiveVideoFPSCapsSoftwareCodecs(t *testing.T) {
 		relay                    bool
 		want                     int
 	}{
-		{protocol.VideoCodecVP9, 120, 1920, 1080, false, 60},
+		{protocol.VideoCodecVP9, 120, 1920, 1080, false, 120},
+		{protocol.VideoCodecAV1, 90, 2560, 1440, false, 90},
 		{protocol.VideoCodecVP8, 60, 1920, 1080, false, 60},
 		{protocol.VideoCodecVP8, 60, 2048, 1152, false, 60},
 		{protocol.VideoCodecVP9, 60, 2048, 1152, false, 60},
 		{protocol.VideoCodecAV1, 60, 2048, 1152, false, 60},
-		{protocol.VideoCodecVP9, 120, 1280, 720, false, 60},
+		{protocol.VideoCodecVP9, 120, 1280, 720, false, 120},
+		{protocol.VideoCodecVP9, 144, 1920, 1080, false, 120},
 		{protocol.VideoCodecVP9, 120, 1920, 1080, true, 30},
 		{protocol.VideoCodecVP9, 144, 3840, 2160, false, 30},
 		{protocol.VideoCodecVP9, 60, 2560, 1440, false, 60},
@@ -150,6 +152,14 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
 	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
+	}
+	vp9At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 120), " ")
+	if !strings.Contains(vp9At120, "-g 240") || !strings.Contains(vp9At120, "-keyint_min 240") {
+		t.Fatalf("VP9 120fps encoder args missing 2s keyframe interval (-g 240): %s", vp9At120)
+	}
+	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
+	if !strings.Contains(av1At120, "-g 240") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+		t.Fatalf("AV1 120fps encoder args mismatch: %s", av1At120)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
 	if !strings.Contains(av1Clamped, "-b:v 100000000") {

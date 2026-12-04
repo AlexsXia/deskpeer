@@ -75,6 +75,16 @@ fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec
     }
 }
 
+internal val SUPPORTED_VIDEO_FPS_OPTIONS = listOf(30, 60, 90, 120)
+
+internal fun normalizeVideoFps(fps: Int): Int =
+    if (fps in SUPPORTED_VIDEO_FPS_OPTIONS) fps else 60
+
+internal fun videoFirstFrameWatchdogTimeoutMs(codec: VideoCodec): Long = when (codec) {
+    VideoCodec.AV1 -> 17_000L
+    VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AUTO -> 12_000L
+}
+
 fun videoCodecPreferences(
     primary: List<RtpCapabilities.CodecCapability>,
     all: List<RtpCapabilities.CodecCapability>,
@@ -156,8 +166,8 @@ fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     return selected
 }
 
-private const val FALLBACK_PUBLIC_STUN_URL = "stun:stun.cloudflare.com:3478"
-private const val DEFAULT_P2P_PUNCH_GRACE_MS = 11_000L
+private const val FALLBACK_PUBLIC_STUN_URL = "stun:stun.chat.bilibili.com:3478"
+private const val DEFAULT_P2P_PUNCH_GRACE_MS = 18_000L
 
 fun p2pIceServerUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     val selected = selectIceUrls(urls, forceTurn).toMutableList()
@@ -267,6 +277,7 @@ fun isLoopbackOrUnspecifiedIceCandidate(candidate: String): Boolean {
 
 fun isIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
     if (isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate)) return false
+    if (IceIpv6Policy.isDisallowedIpv6Candidate(candidate)) return false
     val isRelay = candidate.lowercase().contains(" typ relay")
     return if (forceTurn) isRelay else !isRelay
 }
