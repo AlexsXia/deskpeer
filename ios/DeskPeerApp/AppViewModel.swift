@@ -53,6 +53,7 @@ final class AppViewModel: ObservableObject {
     let api: ApiClient
     let identity: GeneratedIdentity
     private let updateChecker = AppUpdateChecker()
+    private let networkPathObserver = NetworkPathObserver()
 
     private var refreshTask: Task<Void, Never>?
     private var accountSyncTask: Task<Void, Never>?
@@ -84,6 +85,11 @@ final class AppViewModel: ObservableObject {
                 self?.handleBackgroundDownloadEvent(event)
             }
         }
+        networkPathObserver.start()
+    }
+
+    deinit {
+        networkPathObserver.stop()
     }
 
     var palette: DeskPeerPalette {

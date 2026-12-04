@@ -796,6 +796,11 @@ class SessionEngine(
                             statusDetail = appContext.getString(R.string.session_status_remote_answer),
                         )
                     }
+                    val sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+                        sdp = payload.sdp,
+                        forceRelay = forceTurn,
+                        p2pOnly = !forceTurn,
+                    )
                     connection.setRemoteDescription(
                         simpleSdpObserver(
                             onSetSuccess = {
@@ -832,7 +837,7 @@ class SessionEngine(
                             },
                             onSetFailure = { failMessage(appContext.getString(R.string.session_error_apply_answer, it)) },
                         ),
-                        SessionDescription(SessionDescription.Type.ANSWER, payload.sdp),
+                        SessionDescription(SessionDescription.Type.ANSWER, sanitizedAnswerSdp),
                     )
                 }
             }
@@ -1213,6 +1218,11 @@ class SessionEngine(
                                     onSetSuccess = {
                                         scope.launch {
                                             val socket = synchronized(lock) { signal } ?: return@launch
+                                            val outgoingOfferSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+                                                sdp = description.description,
+                                                forceRelay = forceTurn,
+                                                p2pOnly = !forceTurn,
+                                            )
                                             val sig = if (!guest) {
                                                 runCatching {
                                                     identityManager.signSdpFingerprint(
@@ -1220,7 +1230,7 @@ class SessionEngine(
                                                         fromDeviceId = localDeviceId,
                                                         toDeviceId = target.id,
                                                         role = "offer",
-                                                        sdp = description.description,
+                                                        sdp = outgoingOfferSdp,
                                                     )
                                                 }.getOrElse { err ->
                                                     failMessage(
@@ -1239,7 +1249,7 @@ class SessionEngine(
                                                 sessionId = sessionId,
                                                 deviceId = localDeviceId,
                                                 targetDeviceId = target.id,
-                                                payload = payloadOf(SignalPayload("offer", description.description, sig)),
+                                                payload = payloadOf(SignalPayload("offer", outgoingOfferSdp, sig)),
                                             )
                                             if (!socket.send(offerEnvelope)) {
                                                 failMessage(appContext.getString(R.string.session_error_create_offer, "send failed"))

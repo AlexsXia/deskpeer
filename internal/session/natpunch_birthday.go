@@ -500,7 +500,7 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 			if birthdayCtx.Err() != nil {
 				return false
 			}
-			pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, controlling)
+			pkt, txID, ok := buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd, controlling, punchPrflxPriority, h.tieBreaker)
 			if !ok {
 				continue
 			}

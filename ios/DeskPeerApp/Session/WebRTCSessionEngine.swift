@@ -1006,7 +1006,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     return
                 }
             }
-            let sdp = RTCSessionDescription(type: .answer, sdp: payload.sdp)
+            let sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+                sdp: payload.sdp,
+                forceRelay: forceTurn,
+                p2pOnly: !forceTurn
+            )
+            let sdp = RTCSessionDescription(type: .answer, sdp: sanitizedAnswerSdp)
             let pc = withStateLock { peerConnection }
             pc?.setRemoteDescription(sdp) { [weak self] err in
                 guard let self else { return }
@@ -1182,6 +1187,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             self.state = next
         }
 
+        let outgoingOfferSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+            sdp: chosenOffer.sdp,
+            forceRelay: forceTurn,
+            p2pOnly: !forceTurn
+        )
         let sig: String?
         if guest {
             sig = nil
@@ -1192,7 +1202,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 fromDeviceId: myDeviceId,
                 toDeviceId: target.id,
                 role: "offer",
-                sdp: chosenOffer.sdp
+                sdp: outgoingOfferSdp
             )
         }
         let offerEnv = try Envelope.make(
@@ -1200,7 +1210,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             sessionId: sessionId,
             deviceId: myDeviceId,
             targetDeviceId: target.id,
-            payloadObject: SignalPayload(type: "offer", sdp: chosenOffer.sdp, fingerprintSignature: sig)
+            payloadObject: SignalPayload(type: "offer", sdp: outgoingOfferSdp, fingerprintSignature: sig)
         )
         try await socket.send(offerEnv)
 

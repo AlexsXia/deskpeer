@@ -103,9 +103,9 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		}
 		if baseNet != nil {
 			if hasLocalGlobalIPv6(baseNet) {
-				settingEngine.SetHostAcceptanceMinWait(250 * time.Millisecond)
-				settingEngine.SetPrflxAcceptanceMinWait(250 * time.Millisecond)
+				settingEngine.SetHostAcceptanceMinWait(150 * time.Millisecond)
 				settingEngine.SetSrflxAcceptanceMinWait(450 * time.Millisecond)
+				settingEngine.SetPrflxAcceptanceMinWait(650 * time.Millisecond)
 			}
 			var mapper *natmap.Mapper
 			if !options.DisableNATMap && !natMapDisabledByEnv() {
@@ -442,11 +442,31 @@ func relayAcceptanceMinWait() time.Duration {
 	return time.Duration(milliseconds) * time.Millisecond
 }
 
+func (p *Peer) recordLocalICECandidateForPunch(c *webrtc.ICECandidate) {
+	if p == nil || p.puncher == nil || c == nil || c.Typ != webrtc.ICECandidateTypeSrflx || c.RelatedPort == 0 {
+		return
+	}
+	if addr, ok := parseCandidateAddr(c.Address); ok && addr.Is4() {
+		p.puncher.RecordLocalSrflx(int(c.RelatedPort))
+	}
+}
+
+func (p *Peer) observeRemoteCandidateForPunch(cand string) {
+	if p == nil || p.puncher == nil {
+		return
+	}
+	if typ, proto, ip, port, ok := parseCandidateEndpoint(cand); ok && proto == "udp" {
+		if typ == "srflx" && ip.To4() != nil {
+			p.puncher.ObserveRemoteSrflx(ip, port)
+		} else if (typ == "host" || typ == "srflx") && isGlobalUnicastIPv6(ip) {
+			p.puncher.ObserveRemoteIPv6(ip, port)
+		}
+	}
+}
+
 func (p *Peer) installPeerHooks() {
 	p.pc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c != nil && c.Typ == webrtc.ICECandidateTypeSrflx && c.RelatedPort > 0 && p.puncher != nil {
-			p.puncher.RecordLocalSrflx(int(c.RelatedPort))
-		}
+		p.recordLocalICECandidateForPunch(c)
 		p.cbMu.Lock()
 		fn := p.iceCandFn
 		p.cbMu.Unlock()
@@ -605,12 +625,18 @@ func (p *Peer) OnTrack(fn func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) {
 }
 
 func (p *Peer) SetRemoteOffer(offer webrtc.SessionDescription) error {
-	if err := p.pc.SetRemoteDescription(offer); err != nil {
+	sanitized := offer
+	var embeddedCands []string
+	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(offer.SDP, p.p2pOnly, p.relayOnly)
+	if err := p.pc.SetRemoteDescription(sanitized); err != nil {
 		return fmt.Errorf("set remote offer: %w", err)
 	}
 	if p.puncher != nil {
-		ufrag, pwd := extractICECredentialsFromSDP(offer.SDP)
+		ufrag, pwd := extractICECredentialsFromSDP(sanitized.SDP)
 		p.puncher.SetRemoteICECredentials(ufrag, pwd)
+		for _, cand := range embeddedCands {
+			p.observeRemoteCandidateForPunch(cand)
+		}
 	}
 	return nil
 }
@@ -630,12 +656,14 @@ func (p *Peer) CreateAnswer(ctx context.Context) (webrtc.SessionDescription, err
 	if local == nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
 	}
+	out := *local
+	out.SDP, _ = SanitizeAndPrioritizeSDP(out.SDP, p.p2pOnly, p.relayOnly)
 	if p.puncher != nil {
 		p.puncher.SetControlling(false)
-		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
+		ufrag, pwd := extractICECredentialsFromSDP(out.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}
-	return *local, nil
+	return out, nil
 }
 
 func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, error) {
@@ -653,12 +681,14 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 	if local == nil {
 		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
 	}
+	out := *local
+	out.SDP, _ = SanitizeAndPrioritizeSDP(out.SDP, p.p2pOnly, p.relayOnly)
 	if p.puncher != nil {
 		p.puncher.SetControlling(true)
-		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
+		ufrag, pwd := extractICECredentialsFromSDP(out.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}
-	return *local, nil
+	return out, nil
 }
 
 func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription) (webrtc.SessionDescription, error) {
@@ -668,12 +698,18 @@ func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription)
 	return p.CreateAnswer(ctx)
 }
 func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
-	if err := p.pc.SetRemoteDescription(answer); err != nil {
+	sanitized := answer
+	var embeddedCands []string
+	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(answer.SDP, p.p2pOnly, p.relayOnly)
+	if err := p.pc.SetRemoteDescription(sanitized); err != nil {
 		return fmt.Errorf("set remote answer: %w", err)
 	}
 	if p.puncher != nil {
-		ufrag, pwd := extractICECredentialsFromSDP(answer.SDP)
+		ufrag, pwd := extractICECredentialsFromSDP(sanitized.SDP)
 		p.puncher.SetRemoteICECredentials(ufrag, pwd)
+		for _, cand := range embeddedCands {
+			p.observeRemoteCandidateForPunch(cand)
+		}
 	}
 	return nil
 }
@@ -683,19 +719,17 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 		return nil
 	}
 	candidate = PrioritizeICECandidateInit(candidate)
-	if p.puncher != nil {
-		if typ, proto, ip, port, ok := parseCandidateEndpoint(candidate.Candidate); ok && proto == "udp" {
-			if typ == "srflx" && ip.To4() != nil {
-				p.puncher.ObserveRemoteSrflx(ip, port)
-			} else if (typ == "host" || typ == "srflx") && isGlobalUnicastIPv6(ip) {
-				p.puncher.ObserveRemoteIPv6(ip, port)
-			}
-		}
-	}
+	p.observeRemoteCandidateForPunch(candidate.Candidate)
 	if err := p.pc.AddICECandidate(candidate); err != nil {
 		return fmt.Errorf("add ICE candidate: %w", err)
 	}
 	return nil
+}
+
+// IsAllowedRemoteICECandidate reports whether a remote ICE candidate attribute
+// is permitted under the specified transport mode and IP filter policy.
+func IsAllowedRemoteICECandidate(raw string, p2pOnly, relayOnly bool) bool {
+	return candidateAllowed(raw, p2pOnly && !relayOnly, relayOnly)
 }
 
 func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {
@@ -704,7 +738,11 @@ func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {
 	}
 	fields := strings.Fields(raw)
 	if len(fields) >= 5 {
-		if ip := net.ParseIP(strings.Trim(fields[4], "[]")); ip != nil {
+		if addr, ok := parseCandidateAddr(fields[4]); ok {
+			if addr.Is4In6() {
+				return false
+			}
+			ip := net.IP(addr.AsSlice())
 			if !allowICEIP(ip) || ip.IsLoopback() || ip.IsUnspecified() {
 				return false
 			}

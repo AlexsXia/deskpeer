@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import XCTest
 @testable import DeskPeerCore
@@ -1234,30 +1235,249 @@ final class DeskPeerCoreTests: XCTestCase {
         let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
         let globalV6Srflx = "candidate:13 1 udp 1685987071 2409:8a00:1::5 50003 typ srflx raddr :: rport 0"
         let ipv4Srflx = "candidate:14 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50002"
+        let ipv4TcpHost = "candidate:15 1 tcp 2128609279 192.168.1.142 50004 typ host tcptype active"
+        let ipv6TcpHost = "candidate:16 1 tcp 2128609279 240e:3b0:1234::1 50005 typ host tcptype active"
+        let mdnsHost = "candidate:17 1 udp 2122260223 abcdef01-2345.local 50006 typ host"
+        let zonedGlobalV6 = "candidate:18 1 udp 2122194687 240e:3b0::1%en0 50007 typ host"
 
         XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false))
+        XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(zonedGlobalV6, forceTurn: false))
         XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(globalV6Host))
+        XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(zonedGlobalV6))
         XCTAssertFalse(IceIpv6Policy.isGlobalIpv6Candidate(ipv4Host))
+        XCTAssertFalse(IceIpv6Policy.isIpv4Literal("abcdef01-2345.local"))
+        XCTAssertTrue(IceIpv6Policy.isIpv4Literal("192.168.1.142"))
         for bad in [
             "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
             "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
             "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:22a 1 udp 2122260223 fe80::1%en0 50000 typ host",
+            "candidate:22b 1 udp 2122260223 fd00::1%utun0 50000 typ host",
+            "candidate:22c 1 udp 2122260223 ::1%lo0 50000 typ host",
             "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
             "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+            "candidate:25 1 udp 2122260223 2001:2::1 50000 typ host",
+            "candidate:26 1 udp 2122260223 2001:10::1 50000 typ host",
+            "candidate:27 1 udp 2122260223 2001:20::1 50000 typ host",
+            "candidate:28 1 udp 2122260223 2001:db8::1 50000 typ host",
+            "candidate:29 1 udp 2122260223 3fff::1 50000 typ host",
+            "candidate:30 1 udp 2122260223 ::ffff:192.168.1.10 50000 typ host",
+            "candidate:31 1 udp 2122260223 ::ffff:c0a8:010a 50000 typ host",
         ] {
-            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad))
-            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false))
+            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad), "expected disallowed: \(bad)")
+            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false), "expected blocked: \(bad)")
         }
+        XCTAssertEqual(IceIpv6Policy.prioritizeIceCandidateSdp(ipv6TcpHost), ipv6TcpHost)
+        XCTAssertEqual(IceIpv6Policy.prioritizeIceCandidateSdp(mdnsHost), mdnsHost)
+
         func prio(_ sdp: String) -> UInt32 {
             UInt32(sdp.split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
         }
-        XCTAssertGreaterThan(
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)),
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        let shapedV6Host = prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host))
+        let shapedV6Srflx = prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx))
+        let shapedV4Host = prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        let shapedV4TcpHost = prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4TcpHost))
+        let rfcPrflx: UInt32 = (110 << 24) | (65535 << 8) | 255
+        XCTAssertGreaterThan(shapedV6Host, shapedV6Srflx)
+        XCTAssertGreaterThan(shapedV6Srflx, shapedV4Host)
+        XCTAssertGreaterThan(shapedV4Host, rfcPrflx)
+        XCTAssertGreaterThan(shapedV4Host, prio(ipv4Srflx))
+        XCTAssertLessThan(shapedV4TcpHost, prio(ipv4Srflx))
+    }
+
+    func testPrioritizeAndFilterSdpPreservesLineEndingsAndFiltersCandidates() {
+        for eol in ["\r\n", "\n"] {
+            let lines = [
+                "v=0",
+                "a=fingerprint:sha-256 AA:BB:CC",
+                "a=candidate:1 1 udp 2122260223 192.168.1.10 50000 typ host",
+                "a=candidate:2 1 udp 2122194687 240e:3b0:1234::1 50001 typ host",
+                "a=candidate:3 1 udp 2122260223 fe80::1%en0 50002 typ host",
+                "a=candidate:4 1 udp 2122260223 2001:db8::1 50003 typ host",
+                "a=candidate:5 1 udp 2122260223 ::ffff:192.168.1.10 50004 typ host",
+                "a=candidate:6 1 udp 41885439 23.132.252.108 50005 typ relay",
+                "a=candidate:7 1 tcp 2128609279 192.168.1.10 50006 typ host tcptype active",
+                "a=end-of-candidates",
+            ]
+            let raw = lines.joined(separator: eol) + eol
+            let p2pSdp = IceIpv6Policy.prioritizeAndFilterSdp(sdp: raw, forceRelay: false, p2pOnly: true)
+            if eol == "\n" {
+                XCTAssertFalse(p2pSdp.contains("\r\n"))
+            } else {
+                XCTAssertFalse(p2pSdp.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+            }
+            XCTAssertTrue(p2pSdp.contains("a=fingerprint:sha-256 AA:BB:CC\(eol)"))
+            XCTAssertFalse(p2pSdp.contains("fe80::1%en0"))
+            XCTAssertFalse(p2pSdp.contains("2001:db8::1"))
+            XCTAssertFalse(p2pSdp.contains("::ffff:192.168.1.10"))
+            XCTAssertFalse(p2pSdp.contains("typ relay"))
+
+            let kept = p2pSdp.components(separatedBy: eol).filter { $0.hasPrefix("a=candidate:") }
+            XCTAssertEqual(kept.count, 3)
+            let v4Prio = UInt32(kept[0].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            let v6Prio = UInt32(kept[1].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            let tcp4Prio = UInt32(kept[2].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            XCTAssertGreaterThan(v6Prio, v4Prio)
+            XCTAssertLessThan(tcp4Prio, v4Prio)
+
+            let relaySdp = IceIpv6Policy.prioritizeAndFilterSdp(sdp: raw, forceRelay: true, p2pOnly: false)
+            let relayKept = relaySdp.components(separatedBy: eol).filter { $0.hasPrefix("a=candidate:") }
+            XCTAssertEqual(relayKept.count, 1)
+            XCTAssertTrue(relayKept[0].contains("typ relay"))
+        }
+    }
+
+    func testNatProbeMultiIpSameHostNotErasedAndGenerationSafety() async {
+        let makeXorStunResponse: @Sendable ([UInt8], [UInt8], Int) -> [UInt8] = { txId, ip4, port in
+            let cookie: UInt32 = 0x2112_A442
+            var pkt = [UInt8](repeating: 0, count: 32)
+            pkt[0] = 0x01; pkt[1] = 0x01
+            pkt[2] = 0x00; pkt[3] = 0x0c
+            pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xa4; pkt[7] = 0x42
+            for i in 0..<12 { pkt[8 + i] = txId[i] }
+            pkt[20] = 0x00; pkt[21] = 0x20
+            pkt[22] = 0x00; pkt[23] = 0x08
+            pkt[24] = 0x00; pkt[25] = 0x01
+            let xPort = UInt16(port) ^ UInt16((cookie >> 16) & 0xffff)
+            pkt[26] = UInt8((xPort >> 8) & 0xff)
+            pkt[27] = UInt8(xPort & 0xff)
+            pkt[28] = ip4[0] ^ 0x21
+            pkt[29] = ip4[1] ^ 0x12
+            pkt[30] = ip4[2] ^ 0xa4
+            pkt[31] = ip4[3] ^ 0x42
+            return pkt
+        }
+
+        let startMockStun: @Sendable (Int, @escaping @Sendable (UInt16) -> ([UInt8], Int)) -> (fd: Int32, port: Int) = { port, handler in
+            let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+            sa.sin_port = UInt16(port).bigEndian
+            _ = withUnsafePointer(to: &sa) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &sa) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.getsockname(fd, $0, &len)
+                }
+            }
+            let boundPort = Int(UInt16(bigEndian: sa.sin_port))
+            DispatchQueue.global(qos: .userInitiated).async {
+                var buf = [UInt8](repeating: 0, count: 512)
+                var src = sockaddr_in()
+                var srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                while true {
+                    srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    let n = buf.withUnsafeMutableBytes { raw in
+                        withUnsafeMutablePointer(to: &src) { srcPtr in
+                            srcPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                                Darwin.recvfrom(fd, raw.baseAddress, raw.count, 0, saPtr, &srcLen)
+                            }
+                        }
+                    }
+                    if n <= 0 { break }
+                    guard n >= 20 else { continue }
+                    let txId = Array(buf[8..<20])
+                    let (ip4, mappedPort) = handler(UInt16(bigEndian: src.sin_port))
+                    let resp = makeXorStunResponse(txId, ip4, mappedPort)
+                    _ = resp.withUnsafeBytes { raw in
+                        withUnsafePointer(to: &src) { srcPtr in
+                            srcPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                                Darwin.sendto(fd, raw.baseAddress, resp.count, 0, saPtr, srcLen)
+                            }
+                        }
+                    }
+                }
+            }
+            return (fd, boundPort)
+        }
+
+        // 1. Multi-IP CGNAT on same-IP primary/secondary must NOT be erased by fallback.
+        let s1 = startMockStun(0) { _ in ([198, 51, 100, 10], 41000) }
+        let s2 = startMockStun(0) { _ in ([203, 0, 113, 99], 52000) }
+        let fb = startMockStun(0) { _ in ([198, 51, 100, 10], 41000) }
+        defer {
+            Darwin.close(s1.fd)
+            Darwin.close(s2.fd)
+            Darwin.close(fb.fd)
+        }
+        let multiIpRes = NatProbe.probeEndpoints(
+            primary: StunEndpoint(host: "127.0.0.1", port: s1.port),
+            secondary: StunEndpoint(host: "127.0.0.1", port: s2.port),
+            timeoutMs: 1200,
+            fallbackEndpoints: [StunEndpoint(host: "127.0.0.1", port: fb.port)]
         )
-        XCTAssertGreaterThan(
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)),
-            prio(ipv4Srflx)
-        )
+        XCTAssertEqual(multiIpRes.type, NatProbeResult.typeSymmetricRandom)
+        XCTAssertTrue(multiIpRes.isMultiIp)
+
+        // 2. Generation counter + inflight deduplication in NatProbe.probeCached.
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+            func total() -> Int { lock.withLock { n } }
+        }
+        final class AsyncGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func open() {
+                let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    guard !fired else { return [] }
+                    fired = true
+                    let copy = waiters
+                    waiters.removeAll()
+                    return copy
+                }
+                for w in pending { w.resume() }
+            }
+            func wait() async {
+                await withCheckedContinuation { cont in
+                    let already: Bool = lock.withLock {
+                        if fired { return true }
+                        waiters.append(cont)
+                        return false
+                    }
+                    if already { cont.resume() }
+                }
+            }
+        }
+        let gateStarted = AsyncGate()
+        let gateRelease = DispatchSemaphore(value: 0)
+        let counter = CounterBox()
+        let prober = NatProbe { _, _, _ in
+            if counter.next() == 1 {
+                gateStarted.open()
+                _ = gateRelease.wait(timeout: .now() + .seconds(2))
+                return NatProbeResult(type: NatProbeResult.typeSymmetricRandom, publicIp: "198.51.100.10")
+            }
+            return NatProbeResult(type: NatProbeResult.typeCone, publicIp: "198.51.100.20")
+        }
+        let urls = ["stun:127.0.0.1:3478"]
+        let staleTask = Task.detached { await prober.probeCached(iceUrls: urls, timeoutMs: 1500) }
+        await gateStarted.wait()
+        let joinTask = Task.detached { await prober.probeCached(iceUrls: urls, timeoutMs: 1500) }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(counter.total(), 1)
+        prober.invalidate()
+
+        let fresh = await prober.probeCached(iceUrls: urls, timeoutMs: 1500)
+        XCTAssertEqual(fresh.type, NatProbeResult.typeCone)
+        XCTAssertEqual(fresh.publicIp, "198.51.100.20")
+
+        gateRelease.signal()
+        _ = await staleTask.value
+        _ = await joinTask.value
+
+        let afterStale = await prober.probeCached(iceUrls: urls, timeoutMs: 1500)
+        XCTAssertEqual(afterStale.type, NatProbeResult.typeCone)
+        XCTAssertEqual(afterStale.publicIp, "198.51.100.20")
+        XCTAssertEqual(counter.total(), 2)
+        XCTAssertFalse(NatProbe.localIPFingerprint().contains(":"))
     }
 }

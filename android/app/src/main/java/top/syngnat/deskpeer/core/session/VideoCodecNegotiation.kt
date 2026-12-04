@@ -264,7 +264,7 @@ fun isFakeIpIceCandidate(candidate: String): Boolean {
 fun isLoopbackOrUnspecifiedIceCandidate(candidate: String): Boolean {
     val tokens = candidate.trim().split(Regex("\\s+"))
     if (tokens.size <= 4) return false
-    val host = tokens[4].removePrefix("[").removeSuffix("]").lowercase()
+    val host = tokens[4].removePrefix("[").removeSuffix("]").substringBefore('%').lowercase()
     if (host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0") {
         return true
     }

@@ -26,6 +26,7 @@ const (
 	punchPayloadTag      = "DPNP"
 	punchPrflxPriority   = uint32((110 << 24) | (65535 << 8) | 255)
 	stunBindingSuccess   = uint16(0x0101)
+	stunBindingError     = uint16(0x0111)
 	stunMagicCookie      = uint32(0x2112A442)
 	maxPunchPendingTx    = 4096
 	maxPunchDiscovered   = 4
@@ -653,6 +654,7 @@ type hardNATPuncher struct {
 	mu                      sync.Mutex
 	stopped                 bool
 	controlling             atomic.Bool
+	tieBreaker              uint64
 	hint                    NATHint
 	localSrflxPort          int
 	localSrflxPorts         map[int]struct{}
@@ -683,6 +685,7 @@ func newHardNATPuncher(pn *punchNet, cfg PunchConfig, hint NATHint, logger *slog
 		log:                 logger,
 		ctx:                 ctx,
 		cancel:              cancel,
+		tieBreaker:          rand.Uint64() | 1,
 		localSrflxPorts:     make(map[int]struct{}),
 		localSrflxReady:     make(chan struct{}),
 		credsReady:          make(chan struct{}),
@@ -736,7 +739,8 @@ func (h *hardNATPuncher) handleInboundPacket(pkt []byte, src net.Addr) bool {
 	if h == nil || len(pkt) < 20 {
 		return false
 	}
-	if binary.BigEndian.Uint16(pkt[0:2]) != stunBindingSuccess || binary.BigEndian.Uint32(pkt[4:8]) != stunMagicCookie {
+	msgType := binary.BigEndian.Uint16(pkt[0:2])
+	if (msgType != stunBindingSuccess && msgType != stunBindingError) || binary.BigEndian.Uint32(pkt[4:8]) != stunMagicCookie {
 		return false
 	}
 	var txID [12]byte
@@ -753,7 +757,7 @@ func (h *hardNATPuncher) handleInboundPacket(pkt []byte, src net.Addr) bool {
 		return false
 	}
 	delete(h.pendingTx, txID)
-	if ok && ua != nil && isPublicUnicastIPv4(ua.IP) && ua.Port > 0 && ua.Port <= 65535 && len(h.discoveredRemotes) < maxPunchDiscovered {
+	if msgType == stunBindingSuccess && ok && ua != nil && isPublicUnicastIPv4(ua.IP) && ua.Port > 0 && ua.Port <= 65535 && len(h.discoveredRemotes) < maxPunchDiscovered {
 		key := net.JoinHostPort(ua.IP.To4().String(), strconv.Itoa(ua.Port))
 		if _, seen := h.discoveredRemotes[key]; !seen {
 			h.discoveredRemotes[key] = struct{}{}
@@ -1017,7 +1021,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 			}
 			payload := dpnpPayload
 			if stunReady {
-				if pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, h.controlling.Load()); ok {
+				if pkt, txID, ok := buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd, h.controlling.Load(), punchPrflxPriority, h.tieBreaker); ok {
 					h.recordTxID(txID)
 					payload = pkt
 				}
@@ -1164,14 +1168,21 @@ func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string, controlling
 }
 
 func buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd string, controlling bool, priority uint32) ([]byte, [12]byte, bool) {
+	return buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd, controlling, priority, 0)
+}
+
+func buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd string, controlling bool, priority uint32, tieBreaker uint64) ([]byte, [12]byte, bool) {
 	var empty [12]byte
 	if localUfrag == "" || remoteUfrag == "" || remotePwd == "" {
 		return nil, empty, false
 	}
+	if tieBreaker == 0 {
+		tieBreaker = rand.Uint64() | 1
+	}
 	var priorityBuf [4]byte
 	binary.BigEndian.PutUint32(priorityBuf[:], priority)
 	var tieBreakerBuf [8]byte
-	binary.BigEndian.PutUint64(tieBreakerBuf[:], rand.Uint64()|1)
+	binary.BigEndian.PutUint64(tieBreakerBuf[:], tieBreaker)
 	roleAttr := stun.AttrICEControlled
 	if controlling {
 		roleAttr = stun.AttrICEControlling
@@ -1318,7 +1329,7 @@ func parseCandidateEndpoint(raw string) (typ, proto string, ip net.IP, port int,
 		return "", "", nil, 0, false
 	}
 	proto = strings.ToLower(fields[2])
-	ip = net.ParseIP(strings.Trim(fields[4], "[]"))
+	ip = parseCandidateIP(fields[4])
 	p, err := strconv.Atoi(fields[5])
 	if ip == nil || err != nil || p <= 0 || p > 65535 {
 		return "", "", nil, 0, false

@@ -251,19 +251,91 @@ class VideoCodecNegotiationTest {
             "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
             "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
             "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:22a 1 udp 2122260223 fe80::1%wlan0 50000 typ host",
+            "candidate:22b 1 udp 2122260223 fd00::1%tun0 50000 typ host",
+            "candidate:22c 1 udp 2122260223 ::1%lo 50000 typ host",
             "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
             "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+            "candidate:25 1 udp 2122260223 2001:2::1 50000 typ host",
+            "candidate:26 1 udp 2122260223 2001:10::1 50000 typ host",
+            "candidate:27 1 udp 2122260223 2001:20::1 50000 typ host",
+            "candidate:28 1 udp 2122260223 2001:db8::1 50000 typ host",
+            "candidate:29 1 udp 2122260223 3fff::1 50000 typ host",
+            "candidate:30 1 udp 2122260223 ::ffff:192.168.1.10 50000 typ host",
+            "candidate:31 1 udp 2122260223 ::ffff:c0a8:010a 50000 typ host",
         )) {
             assertTrue("expected disallowed: $bad", IceIpv6Policy.isDisallowedIpv6Candidate(bad))
             assertFalse("expected blocked: $bad", isIceCandidateAllowed(bad, forceTurn = false))
         }
 
+        // Strict ASCII parsing: reject non-ASCII digits, leading zeros, and + signs; preserve .local mDNS hostnames.
+        assertFalse(IceIpv6Policy.isGlobalUnicastIpv6("240e::+1"))
+        assertFalse(IceIpv6Policy.isGlobalUnicastIpv6("240e::192.168.01.1"))
+        assertFalse(IceIpv6Policy.isGlobalUnicastIpv6("240e::١٩٢.168.1.1"))
+        assertFalse(IceIpv6Policy.isIpv4Literal("abcdef01-2345.local"))
+        assertFalse(IceIpv6Policy.isIpv4Literal("192.168.01.1"))
+        assertTrue(IceIpv6Policy.isIpv4Literal("192.168.1.1"))
+
+        val mdnsHost = "candidate:32 1 udp 2122260223 abcdef01-2345.local 50008 typ host"
+        assertEquals(mdnsHost, IceIpv6Policy.prioritizeIceCandidateSdp(mdnsHost))
+
+        val ipv4TcpHost = "candidate:33 1 tcp 2128609279 192.168.1.142 50009 typ host tcptype active"
+        val ipv6TcpHost = "candidate:34 1 tcp 2128609279 240e:3b0:1234::1 50010 typ host tcptype active"
+        assertEquals(ipv6TcpHost, IceIpv6Policy.prioritizeIceCandidateSdp(ipv6TcpHost))
+
         fun prio(sdp: String): Long = sdp.split(Regex("\\s+"))[3].toLong()
         val shapedV6Host = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)
         val shapedV4Host = IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host)
         val shapedV6Srflx = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)
-        assertTrue(prio(shapedV6Host) > prio(shapedV4Host))
-        assertTrue(prio(shapedV6Srflx) > prio(ipv4Srflx))
+        val shapedV4TcpHost = IceIpv6Policy.prioritizeIceCandidateSdp(ipv4TcpHost)
+        val rfcPrflx = (110L shl 24) or (65535L shl 8) or 255L
+        assertTrue(prio(shapedV6Host) > prio(shapedV6Srflx))
+        assertTrue(prio(shapedV6Srflx) > prio(shapedV4Host))
+        assertTrue(prio(shapedV4Host) > rfcPrflx)
+        assertTrue(prio(shapedV4Host) > prio(ipv4Srflx))
+        assertTrue(prio(shapedV4TcpHost) < prio(ipv4Srflx))
+    }
+
+    @Test fun prioritizeAndFilterSdpPreservesLineEndingsAndFiltersEmbeddedCandidates() {
+        for (eol in listOf("\r\n", "\n")) {
+            val raw = listOf(
+                "v=0",
+                "a=fingerprint:sha-256 11:22:33",
+                "a=candidate:1 1 udp 2122260223 192.168.1.10 50000 typ host",
+                "a=candidate:2 1 udp 2122194687 240e:3b0:1234::1 50001 typ host",
+                "a=candidate:3 1 udp 2122260223 fe80::1%wlan0 50002 typ host",
+                "a=candidate:4 1 udp 2122260223 2001:db8::1 50003 typ host",
+                "a=candidate:5 1 udp 2122260223 ::ffff:192.168.1.10 50004 typ host",
+                "a=candidate:6 1 udp 41885439 23.132.252.108 50005 typ relay",
+                "a=candidate:7 1 tcp 2128609279 192.168.1.10 50006 typ host tcptype active",
+                "a=end-of-candidates",
+            ).joinToString(eol) + eol
+
+            val p2pSdp = IceIpv6Policy.prioritizeAndFilterSdp(raw, forceRelay = false, p2pOnly = true)
+            if (eol == "\n") {
+                assertFalse(p2pSdp.contains("\r\n"))
+            } else {
+                assertFalse(p2pSdp.replace("\r\n", "").contains("\n"))
+            }
+            assertTrue(p2pSdp.contains("a=fingerprint:sha-256 11:22:33$eol"))
+            assertFalse(p2pSdp.contains("fe80::1%wlan0"))
+            assertFalse(p2pSdp.contains("2001:db8::1"))
+            assertFalse(p2pSdp.contains("::ffff:192.168.1.10"))
+            assertFalse(p2pSdp.contains("typ relay"))
+
+            val keptLines = p2pSdp.split(eol).filter { it.startsWith("a=candidate:") }
+            assertEquals(3, keptLines.size)
+            val v4Prio = keptLines[0].split(Regex("\\s+"))[3].toLong()
+            val v6Prio = keptLines[1].split(Regex("\\s+"))[3].toLong()
+            val tcp4Prio = keptLines[2].split(Regex("\\s+"))[3].toLong()
+            assertTrue(v6Prio > v4Prio)
+            assertTrue(tcp4Prio < v4Prio)
+
+            val relaySdp = IceIpv6Policy.prioritizeAndFilterSdp(raw, forceRelay = true, p2pOnly = false)
+            val relayKept = relaySdp.split(eol).filter { it.startsWith("a=candidate:") }
+            assertEquals(1, relayKept.size)
+            assertTrue(relayKept[0].contains("typ relay"))
+        }
     }
 
     @Test fun videoFirstFrameWatchdogTimeoutMatchesAgentTimeout() {

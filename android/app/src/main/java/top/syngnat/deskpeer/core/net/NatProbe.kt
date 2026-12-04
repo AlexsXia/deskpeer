@@ -8,7 +8,10 @@ import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +55,7 @@ object NatProbe {
         StunEndpoint("stun.cloudflare.com", DEFAULT_STUN_PORT),
     )
 
-    private class InflightProbe(val key: String) {
+    private class InflightProbe(val key: String, val gen: Long) {
         val latch = CountDownLatch(1)
         @Volatile var result: NatProbeResult = NatProbeResult()
     }
@@ -60,13 +63,26 @@ object NatProbe {
     private val random = SecureRandom()
     private val cacheLock = Any()
     private val networkGeneration = AtomicLong(0L)
+    private val dnsExecutor = Executors.newCachedThreadPool(
+        ThreadFactory { runnable ->
+            Thread(runnable, "deskpeer-natprobe-dns").apply { isDaemon = true }
+        },
+    )
+    private var cacheGen: Long = 0L
     private var cachedKey: String? = null
     private var cachedAtMs: Long = 0L
+    private var cachedNetGen: Long = -1L
     private var cachedResult: NatProbeResult? = null
     private var lastGoodKey: String? = null
     private var lastGoodAtMs: Long = 0L
+    private var lastGoodNetGen: Long = -1L
     private var lastGoodResult: NatProbeResult? = null
     private var inflightProbe: InflightProbe? = null
+
+    @Volatile internal var primaryFallbackPort: Int = DEFAULT_STUN_PORT
+    @Volatile internal var fallbackEndpointsForTest: List<StunEndpoint>? = null
+    @Volatile internal var probeEndpointsOverrideForTest: ((StunEndpoint, StunEndpoint, Long) -> NatProbeResult)? = null
+    @Volatile internal var dnsLookupOverrideForTest: ((String) -> Array<InetAddress>)? = null
 
     fun resolveStunPair(iceUrls: List<String>): Pair<StunEndpoint, StunEndpoint>? {
         val stunCands = mutableListOf<StunEndpoint>()
@@ -109,11 +125,14 @@ object NatProbe {
 
     fun invalidate() {
         synchronized(cacheLock) {
+            cacheGen++
             cachedKey = null
             cachedAtMs = 0L
+            cachedNetGen = -1L
             cachedResult = null
             lastGoodKey = null
             lastGoodAtMs = 0L
+            lastGoodNetGen = -1L
             lastGoodResult = null
             inflightProbe = null
         }
@@ -121,13 +140,14 @@ object NatProbe {
 
     fun cachedType(): String {
         val now = System.currentTimeMillis()
+        val curNetGen = networkGeneration.get()
         synchronized(cacheLock) {
             val prev = cachedResult
-            if (prev != null && prev.type != NatProbeResult.TYPE_UNKNOWN && now - cachedAtMs < POSITIVE_TTL_MS) {
+            if (prev != null && cachedNetGen == curNetGen && prev.type != NatProbeResult.TYPE_UNKNOWN && now - cachedAtMs < POSITIVE_TTL_MS) {
                 return prev.type
             }
             val good = lastGoodResult
-            if (good != null && good.type != NatProbeResult.TYPE_UNKNOWN && now - lastGoodAtMs < POSITIVE_TTL_MS * 6) {
+            if (good != null && lastGoodNetGen == curNetGen && good.type != NatProbeResult.TYPE_UNKNOWN && now - lastGoodAtMs < POSITIVE_TTL_MS * 6) {
                 return good.type
             }
             return NatProbeResult.TYPE_UNKNOWN
@@ -143,18 +163,21 @@ object NatProbe {
 
     fun probeCached(iceUrls: List<String>, timeoutMs: Long = 2200L, forceRefresh: Boolean = false): NatProbeResult {
         val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
-        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|net=${networkGeneration.get()}"
+        val netGen = networkGeneration.get()
+        val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|net=$netGen"
         val now = System.currentTimeMillis()
         var staleFallback: NatProbeResult? = null
         var joinInflight: InflightProbe? = null
         var mine: InflightProbe? = null
+        var startedGen = 0L
         synchronized(cacheLock) {
+            startedGen = cacheGen
             val good = lastGoodResult
-            if (!forceRefresh && good != null && lastGoodKey == key && good.type != NatProbeResult.TYPE_UNKNOWN && now - lastGoodAtMs < POSITIVE_TTL_MS * 6) {
+            if (!forceRefresh && good != null && lastGoodKey == key && lastGoodNetGen == netGen && good.type != NatProbeResult.TYPE_UNKNOWN && now - lastGoodAtMs < POSITIVE_TTL_MS * 6) {
                 staleFallback = good
             }
             val prev = cachedResult
-            if (!forceRefresh && prev != null && cachedKey == key) {
+            if (!forceRefresh && prev != null && cachedKey == key && cachedNetGen == netGen) {
                 val ttl = if (prev.type == NatProbeResult.TYPE_UNKNOWN) NEGATIVE_TTL_MS else POSITIVE_TTL_MS
                 if (now - cachedAtMs < ttl) {
                     if (prev.type != NatProbeResult.TYPE_UNKNOWN) return prev
@@ -163,10 +186,10 @@ object NatProbe {
                 }
             }
             val active = inflightProbe
-            if (!forceRefresh && active != null && active.key == key) {
+            if (!forceRefresh && active != null && active.key == key && active.gen == startedGen) {
                 joinInflight = active
             } else {
-                mine = InflightProbe(key)
+                mine = InflightProbe(key, startedGen)
                 inflightProbe = mine
             }
         }
@@ -182,28 +205,40 @@ object NatProbe {
             return staleFallback ?: NatProbeResult()
         }
         val activeMine = mine!!
-        val result = try {
-            runCatching {
-                probeEndpoints(pair.first, pair.second, timeoutMs)
+        var result = NatProbeResult()
+        var completed = false
+        try {
+            val probeFn = probeEndpointsOverrideForTest
+            result = runCatching {
+                if (probeFn != null) {
+                    probeFn(pair.first, pair.second, timeoutMs)
+                } else {
+                    probeEndpoints(pair.first, pair.second, timeoutMs)
+                }
             }.getOrDefault(NatProbeResult())
+            completed = true
         } finally {
-            activeMine.result = NatProbeResult()
-        }
-        activeMine.result = result
-        synchronized(cacheLock) {
-            if (inflightProbe === activeMine) {
-                inflightProbe = null
+            activeMine.result = result
+            synchronized(cacheLock) {
+                if (inflightProbe === activeMine) {
+                    inflightProbe = null
+                }
+                if (completed && cacheGen == startedGen && networkGeneration.get() == netGen) {
+                    val updatedAt = System.currentTimeMillis()
+                    cachedKey = key
+                    cachedAtMs = updatedAt
+                    cachedNetGen = netGen
+                    cachedResult = result
+                    if (result.type != NatProbeResult.TYPE_UNKNOWN) {
+                        lastGoodKey = key
+                        lastGoodAtMs = updatedAt
+                        lastGoodNetGen = netGen
+                        lastGoodResult = result
+                    }
+                }
             }
-            cachedKey = key
-            cachedAtMs = System.currentTimeMillis()
-            cachedResult = result
-            if (result.type != NatProbeResult.TYPE_UNKNOWN) {
-                lastGoodKey = key
-                lastGoodAtMs = cachedAtMs
-                lastGoodResult = result
-            }
+            activeMine.latch.countDown()
         }
-        activeMine.latch.countDown()
         if (result.type == NatProbeResult.TYPE_UNKNOWN && staleFallback != null) {
             return staleFallback!!
         }
@@ -211,6 +246,10 @@ object NatProbe {
     }
 
     internal fun clearCacheForTest() {
+        primaryFallbackPort = DEFAULT_STUN_PORT
+        fallbackEndpointsForTest = null
+        probeEndpointsOverrideForTest = null
+        dnsLookupOverrideForTest = null
         invalidate()
     }
 
@@ -219,28 +258,47 @@ object NatProbe {
         secondary: StunEndpoint,
         timeoutMs: Long = 2200L,
     ): NatProbeResult {
-        val pAddr = resolveUdp4(primary) ?: return NatProbeResult()
+        val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
+        var pAddr = resolveUdp4(primary, deadlineMs) ?: return NatProbeResult()
         val sAddr = if (secondary.host.equals(primary.host, ignoreCase = true)) {
             InetSocketAddress(pAddr.address, secondary.port)
         } else {
-            resolveUdp4(secondary)
+            resolveUdp4(secondary, deadlineMs)
         }
-        val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
+        var sameHostAlt = if ((sAddr == null || sAddr.address != pAddr.address) && pAddr.port < 65535) {
+            InetSocketAddress(pAddr.address, pAddr.port + 1)
+        } else {
+            null
+        }
 
         DatagramSocket(0).use { sock1 ->
-            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 650)) ?: return NatProbeResult()
+            var r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 650))
+            if (r1 == null && pAddr.port == primaryFallbackPort && pAddr.port < 65535) {
+                val altPrimary = InetSocketAddress(pAddr.address, pAddr.port + 1)
+                val altHit = queryStun(sock1, altPrimary, remainingSlice(deadlineMs, 420))
+                if (altHit != null) {
+                    r1 = altHit
+                    pAddr = altPrimary
+                    if (sameHostAlt != null && sameHostAlt.address == altPrimary.address && sameHostAlt.port == altPrimary.port) {
+                        sameHostAlt = null
+                    }
+                }
+            }
+            if (r1 == null) return NatProbeResult()
+
             var r2: Pair<String, Int>? = null
             if (sAddr != null && !(sAddr.address == pAddr.address && sAddr.port == pAddr.port)) {
                 r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 420))
             }
             var usedFallback = false
+            val fallbacks = fallbackEndpointsForTest ?: FALLBACK_STUN_ENDPOINTS
             fun queryFallback(): Pair<String, Int>? {
                 var mismatch: Pair<String, Int>? = null
-                for (endpoint in FALLBACK_STUN_ENDPOINTS) {
+                for (endpoint in fallbacks) {
                     val left = deadlineMs - System.currentTimeMillis()
                     if (left <= 60L) break
                     if (pAddr.address.isLoopbackAddress && !isLoopbackEndpoint(endpoint)) continue
-                    val candAddr = resolveUdp4(endpoint) ?: continue
+                    val candAddr = resolveUdp4(endpoint, deadlineMs) ?: continue
                     if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
                     if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
                     if (sAddr != null && candAddr.address == sAddr.address && candAddr.port == sAddr.port) continue
@@ -260,10 +318,22 @@ object NatProbe {
                 usedFallback = true
                 r2 = queryFallback()
             }
+            if (r2 == null && sameHostAlt != null) {
+                val altHit = queryStun(sock1, sameHostAlt, remainingSlice(deadlineMs, 400))
+                if (altHit != null && altHit.first == r1.first && altHit.second != r1.second) {
+                    r2 = altHit
+                }
+            }
             if (r2 != null && r2.first != r1.first && sAddr != null && sAddr.address != pAddr.address && !usedFallback) {
                 val cand = queryFallback()
                 if (cand != null && cand.first == r1.first) {
                     r2 = cand
+                }
+            }
+            if (r2 != null && r2.first != r1.first && sameHostAlt != null) {
+                val altHit = queryStun(sock1, sameHostAlt, remainingSlice(deadlineMs, 400))
+                if (altHit != null && altHit.first == r1.first && altHit.second != r1.second) {
+                    r2 = altHit
                 }
             }
             if (r2 == null) {
@@ -435,11 +505,29 @@ object NatProbe {
         return left.coerceAtMost(maxSliceMs).coerceAtLeast(0)
     }
 
-    private fun resolveUdp4(ep: StunEndpoint): InetSocketAddress? {
-        return runCatching {
-            val addr = InetAddress.getAllByName(ep.host).firstOrNull { it is Inet4Address } ?: return null
-            InetSocketAddress(addr, ep.port)
-        }.getOrNull()
+    private fun resolveUdp4(ep: StunEndpoint, deadlineMs: Long): InetSocketAddress? {
+        if (isIpv4Literal(ep.host)) {
+            return runCatching {
+                val addr = InetAddress.getByName(ep.host) as? Inet4Address ?: return null
+                InetSocketAddress(addr, ep.port)
+            }.getOrNull()
+        }
+        val budgetMs = (deadlineMs - System.currentTimeMillis()).coerceAtMost(600L)
+        if (budgetMs <= 0L) return null
+        val lookup = dnsLookupOverrideForTest
+        val future = dnsExecutor.submit(
+            Callable<InetSocketAddress?> {
+                val addrs = if (lookup != null) lookup(ep.host) else InetAddress.getAllByName(ep.host)
+                val addr = addrs.firstOrNull { it is Inet4Address } ?: return@Callable null
+                InetSocketAddress(addr, ep.port)
+            },
+        )
+        return try {
+            future.get(budgetMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            future.cancel(true)
+            null
+        }
     }
 
     private fun parseIceEndpoint(raw: String, fallbackPort: Int): StunEndpoint? {

@@ -2659,34 +2659,7 @@ func (cs *controllerSession) receiveLoop() {
 			if err := env.DecodePayload(&payload); err != nil {
 				continue
 			}
-			typ, proto, addr := session.SummarizeICECandidate(payload.Candidate)
-			log.Printf("session %s remote ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
-			mid := payload.SDPMid
-			index := payload.SDPMLineIndex
-			init := session.PrioritizeICECandidateInit(webrtc.ICECandidateInit{Candidate: payload.Candidate})
-			if mid != "" {
-				init.SDPMid = &mid
-			}
-			if index != 0 || mid != "" {
-				init.SDPMLineIndex = &index
-			}
-			cs.mu.Lock()
-			switch typ {
-			case "host":
-				cs.remoteHostCands++
-			case "srflx":
-				cs.remoteSrflxCands++
-			}
-			if session.IsGlobalIPv6CandidateSDP(init.Candidate) {
-				cs.remoteIPv6Cands++
-			}
-			if !cs.remoteDescriptionReady {
-				cs.pendingRemoteICE = append(cs.pendingRemoteICE, init)
-				cs.mu.Unlock()
-				continue
-			}
-			cs.mu.Unlock()
-			_ = cs.peer.AddICECandidate(init)
+			cs.handleRemoteICECandidate(payload)
 		case protocol.TypeSessionAccept:
 			var payload protocol.SessionAcceptPayload
 			_ = env.DecodePayload(&payload)

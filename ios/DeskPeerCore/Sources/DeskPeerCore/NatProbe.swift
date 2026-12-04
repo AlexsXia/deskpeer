@@ -57,12 +57,23 @@ public final class NatProbe: @unchecked Sendable {
     private static let attrXorMappedAddress: UInt16 = 0x0020
     private static let positiveTTL: TimeInterval = 5 * 60
     private static let negativeTTL: TimeInterval = 60
-    private static let fallbackEndpoints: [StunEndpoint] = [
+    public static let defaultFallbackEndpoints: [StunEndpoint] = [
         StunEndpoint(host: "stun.chat.bilibili.com", port: defaultStunPort),
         StunEndpoint(host: "stun.cloudflare.com", port: defaultStunPort),
     ]
 
+    private struct InflightProbe {
+        let id: UInt64
+        let key: String
+        let gen: UInt64
+        let task: Task<NatProbeResult, Never>
+    }
+
     private let lock = NSLock()
+    private let probeHandler: (@Sendable (StunEndpoint, StunEndpoint, Int) -> NatProbeResult)?
+    private var gen: UInt64 = 0
+    private var nextInflightId: UInt64 = 0
+    private var inflight: InflightProbe?
     private var cachedKey: String?
     private var cachedAt: TimeInterval = 0
     private var cachedResult: NatProbeResult?
@@ -70,10 +81,14 @@ public final class NatProbe: @unchecked Sendable {
     private var lastGoodAt: TimeInterval = 0
     private var lastGoodResult: NatProbeResult?
 
-    public init() {}
+    public init(probeHandler: (@Sendable (StunEndpoint, StunEndpoint, Int) -> NatProbeResult)? = nil) {
+        self.probeHandler = probeHandler
+    }
 
     public func invalidate() {
         lock.withLock {
+            gen &+= 1
+            inflight = nil
             cachedKey = nil
             cachedAt = 0
             cachedResult = nil
@@ -134,8 +149,12 @@ public final class NatProbe: @unchecked Sendable {
         let key = "\(pair.primary.host):\(pair.primary.port)->\(pair.secondary.host):\(pair.secondary.port)|\(Self.localIPFingerprint())"
         let now = Date().timeIntervalSinceReferenceDate
         var staleFallback: NatProbeResult?
-        if !forceRefresh {
-            let cached: NatProbeResult? = lock.withLock {
+        var existingTask: Task<NatProbeResult, Never>?
+        var createdTask: Task<NatProbeResult, Never>?
+
+        let immediateResult: NatProbeResult? = lock.withLock {
+            let curGen = gen
+            if !forceRefresh {
                 if let good = lastGoodResult,
                    lastGoodKey == key,
                    good.type != NatProbeResult.typeUnknown,
@@ -154,38 +173,82 @@ public final class NatProbe: @unchecked Sendable {
                         return prev
                     }
                 }
-                return nil
+                if let active = inflight, active.gen == curGen, active.key == key {
+                    existingTask = active.task
+                    return nil
+                }
             }
-            if let cached {
-                return cached
+
+            nextInflightId &+= 1
+            let taskId = nextInflightId
+            let handler = probeHandler
+            let task = Task.detached(priority: .userInitiated) { [weak self] () -> NatProbeResult in
+                let probed: NatProbeResult
+                if let handler {
+                    probed = handler(pair.primary, pair.secondary, timeoutMs)
+                } else {
+                    probed = Self.probeEndpoints(primary: pair.primary, secondary: pair.secondary, timeoutMs: timeoutMs)
+                }
+                if let self {
+                    let updatedAt = Date().timeIntervalSinceReferenceDate
+                    self.lock.withLock {
+                        if self.inflight?.id == taskId {
+                            self.inflight = nil
+                        }
+                        if self.gen == curGen {
+                            self.cachedKey = key
+                            self.cachedAt = updatedAt
+                            self.cachedResult = probed
+                            if probed.type != NatProbeResult.typeUnknown {
+                                self.lastGoodKey = key
+                                self.lastGoodAt = updatedAt
+                                self.lastGoodResult = probed
+                            }
+                        }
+                    }
+                }
+                return probed
             }
+            inflight = InflightProbe(id: taskId, key: key, gen: curGen, task: task)
+            createdTask = task
+            return nil
         }
 
-        let result: NatProbeResult = await Task.detached(priority: .userInitiated) {
-            Self.probeEndpoints(primary: pair.primary, secondary: pair.secondary, timeoutMs: timeoutMs)
-        }.value
-
-        let updatedAt = Date().timeIntervalSinceReferenceDate
-        lock.withLock {
-            cachedKey = key
-            cachedAt = updatedAt
-            cachedResult = result
-            if result.type != NatProbeResult.typeUnknown {
-                lastGoodKey = key
-                lastGoodAt = updatedAt
-                lastGoodResult = result
-            }
+        if let immediateResult {
+            return immediateResult
         }
+
+        let taskToAwait = existingTask ?? createdTask!
+        let result = await taskToAwait.value
         if result.type == NatProbeResult.typeUnknown, let staleFallback {
             return staleFallback
         }
         return result
     }
 
-    private struct UdpAddress {
+    private struct UdpAddress: @unchecked Sendable {
         var storage: sockaddr_storage
         var length: socklen_t
         var family: sa_family_t { storage.ss_family }
+
+        var port: Int {
+            var copy = storage
+            if family == sa_family_t(AF_INET) {
+                return withUnsafePointer(to: &copy) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sinPtr in
+                        Int(UInt16(bigEndian: sinPtr.pointee.sin_port))
+                    }
+                }
+            }
+            if family == sa_family_t(AF_INET6) {
+                return withUnsafePointer(to: &copy) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6Ptr in
+                        Int(UInt16(bigEndian: sin6Ptr.pointee.sin6_port))
+                    }
+                }
+            }
+            return 0
+        }
 
         var isLoopback: Bool {
             var copy = storage
@@ -233,9 +296,42 @@ public final class NatProbe: @unchecked Sendable {
             var b = other.storage
             return memcmp(&a, &b, Int(length)) == 0
         }
+
+        func ipEquals(_ other: UdpAddress) -> Bool {
+            guard family == other.family else { return false }
+            var a = storage
+            var b = other.storage
+            if family == sa_family_t(AF_INET) {
+                return withUnsafePointer(to: &a) { aPtr in
+                    withUnsafePointer(to: &b) { bPtr in
+                        aPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sa in
+                            bPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sb in
+                                sa.pointee.sin_addr.s_addr == sb.pointee.sin_addr.s_addr
+                            }
+                        }
+                    }
+                }
+            }
+            if family == sa_family_t(AF_INET6) {
+                return withUnsafePointer(to: &a) { aPtr in
+                    withUnsafePointer(to: &b) { bPtr in
+                        aPtr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sa in
+                            bPtr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sb in
+                                withUnsafeBytes(of: sa.pointee.sin6_addr) { aBytes in
+                                    withUnsafeBytes(of: sb.pointee.sin6_addr) { bBytes in
+                                        aBytes.elementsEqual(bBytes)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return false
+        }
     }
 
-    private static func localIPFingerprint() -> String {
+    public static func localIPFingerprint() -> String {
         var ifaddrsPtr: UnsafeMutablePointer<ifaddrs>?
         guard Darwin.getifaddrs(&ifaddrsPtr) == 0, let first = ifaddrsPtr else { return "" }
         defer { Darwin.freeifaddrs(first) }
@@ -246,33 +342,19 @@ public final class NatProbe: @unchecked Sendable {
             let flags = Int32(current.pointee.ifa_flags)
             guard (flags & IFF_UP) != 0,
                   (flags & IFF_LOOPBACK) == 0,
-                  let sa = current.pointee.ifa_addr else {
+                  let sa = current.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET) else {
                 continue
             }
-            if sa.pointee.sa_family == UInt8(AF_INET) {
-                var sin = sockaddr_in()
-                memcpy(&sin, sa, MemoryLayout<sockaddr_in>.size)
-                let addrHost = UInt32(bigEndian: sin.sin_addr.s_addr)
-                let b0 = (addrHost >> 24) & 0xff
-                let b1 = (addrHost >> 16) & 0xff
-                if b0 == 0 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 198 && (b1 == 18 || b1 == 19)) {
-                    continue
-                }
-                addrs.append("\((addrHost >> 24) & 0xff).\((addrHost >> 16) & 0xff).\((addrHost >> 8) & 0xff).\(addrHost & 0xff)")
-            } else if sa.pointee.sa_family == UInt8(AF_INET6) {
-                var sin6 = sockaddr_in6()
-                memcpy(&sin6, sa, MemoryLayout<sockaddr_in6>.size)
-                var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-                let skip: Bool = withUnsafeBytes(of: sin6.sin6_addr) { raw in
-                    let isZero = raw.allSatisfy { $0 == 0 }
-                    let isLoopback = raw.prefix(15).allSatisfy { $0 == 0 } && raw[15] == 1
-                    let isLinkLocal = raw[0] == 0xfe && (raw[1] & 0xc0) == 0x80
-                    return isZero || isLoopback || isLinkLocal
-                }
-                if !skip, Darwin.inet_ntop(AF_INET6, &sin6.sin6_addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil {
-                    addrs.append(String(cString: buf))
-                }
+            var sin = sockaddr_in()
+            memcpy(&sin, sa, MemoryLayout<sockaddr_in>.size)
+            let addrHost = UInt32(bigEndian: sin.sin_addr.s_addr)
+            let b0 = (addrHost >> 24) & 0xff
+            let b1 = (addrHost >> 16) & 0xff
+            if b0 == 0 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 198 && (b1 == 18 || b1 == 19)) {
+                continue
             }
+            addrs.append("\((addrHost >> 24) & 0xff).\((addrHost >> 16) & 0xff).\((addrHost >> 8) & 0xff).\(addrHost & 0xff)")
         }
         return addrs.sorted().joined(separator: ",")
     }
@@ -403,23 +485,45 @@ public final class NatProbe: @unchecked Sendable {
         return (NatProbeResult.typeSymmetricRandom, 0)
     }
 
-    public static func probeEndpoints(primary: StunEndpoint, secondary: StunEndpoint, timeoutMs: Int = 2200) -> NatProbeResult {
-        guard let pAddr = resolveUdp(primary) else {
+    public static func probeEndpoints(
+        primary: StunEndpoint,
+        secondary: StunEndpoint,
+        timeoutMs: Int = 2200,
+        fallbackEndpoints: [StunEndpoint] = NatProbe.defaultFallbackEndpoints,
+        primaryFallbackPort: Int = 3478
+    ) -> NatProbeResult {
+        let deadline = Date().timeIntervalSinceReferenceDate + Double(max(timeoutMs, 150)) / 1000.0
+        guard var pAddr = resolveUdp(primary, deadline: deadline) else {
             return NatProbeResult()
         }
         let sAddr: UdpAddress?
         if secondary.host.lowercased() == primary.host.lowercased() {
             sAddr = pAddr.withUpdatedPort(secondary.port)
         } else {
-            sAddr = resolveUdp(secondary, preferredFamily: pAddr.family)
+            sAddr = resolveUdp(secondary, preferredFamily: pAddr.family, deadline: deadline)
         }
-        let deadline = Date().timeIntervalSinceReferenceDate + Double(max(timeoutMs, 150)) / 1000.0
+        var sameHostAlt: UdpAddress?
+        let initialPrimaryPort = pAddr.port
+        if (sAddr == nil || !(sAddr!.ipEquals(pAddr))) && initialPrimaryPort > 0 && initialPrimaryPort < 65535 {
+            sameHostAlt = pAddr.withUpdatedPort(initialPrimaryPort + 1)
+        }
 
         let sock1 = Darwin.socket(Int32(pAddr.family), SOCK_DGRAM, IPPROTO_UDP)
         guard sock1 >= 0 else { return NatProbeResult() }
         defer { Darwin.close(sock1) }
 
-        guard let r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 650)) else {
+        var r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 650))
+        if r1 == nil && pAddr.port == primaryFallbackPort && pAddr.port < 65535 {
+            let altPrimary = pAddr.withUpdatedPort(pAddr.port + 1)
+            if let altHit = queryStun(socketFd: sock1, dst: altPrimary, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 420)) {
+                r1 = altHit
+                pAddr = altPrimary
+                if let alt = sameHostAlt, alt.equals(altPrimary) {
+                    sameHostAlt = nil
+                }
+            }
+        }
+        guard let r1 else {
             return NatProbeResult()
         }
 
@@ -436,7 +540,7 @@ public final class NatProbe: @unchecked Sendable {
                 if pAddr.isLoopback && !isLoopbackHost(endpoint.host) {
                     continue
                 }
-                guard let candAddr = resolveUdp(endpoint, preferredFamily: pAddr.family) else { continue }
+                guard let candAddr = resolveUdp(endpoint, preferredFamily: pAddr.family, deadline: deadline) else { continue }
                 if candAddr.family != pAddr.family || candAddr.equals(pAddr) {
                     continue
                 }
@@ -461,9 +565,21 @@ public final class NatProbe: @unchecked Sendable {
             usedFallback = true
             r2 = queryFallback()
         }
-        if let currentR2 = r2, currentR2.host != r1.host, let sAddr, !sAddr.equals(pAddr), !usedFallback {
+        if r2 == nil, let alt = sameHostAlt {
+            if let altHit = queryStun(socketFd: sock1, dst: alt, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 400)),
+               altHit.host == r1.host && altHit.port != r1.port {
+                r2 = altHit
+            }
+        }
+        if let currentR2 = r2, currentR2.host != r1.host, let sAddr, !sAddr.ipEquals(pAddr), !usedFallback {
             if let cand = queryFallback(), cand.host == r1.host {
                 r2 = cand
+            }
+        }
+        if let currentR2 = r2, currentR2.host != r1.host, let alt = sameHostAlt {
+            if let altHit = queryStun(socketFd: sock1, dst: alt, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 400)),
+               altHit.host == r1.host && altHit.port != r1.port {
+                r2 = altHit
             }
         }
         guard let r2 else {
@@ -574,7 +690,72 @@ public final class NatProbe: @unchecked Sendable {
         return nil
     }
 
-    private static func resolveUdp(_ ep: StunEndpoint, preferredFamily: sa_family_t? = nil) -> UdpAddress? {
+    private final class ResolveBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UdpAddress?
+
+        func set(_ addr: UdpAddress?) {
+            lock.withLock { value = addr }
+        }
+
+        func get() -> UdpAddress? {
+            lock.withLock { value }
+        }
+    }
+
+    private static func resolveUdpLiteral(_ ep: StunEndpoint, preferredFamily: sa_family_t?) -> UdpAddress? {
+        guard (1...65535).contains(ep.port) else { return nil }
+        let host = ep.host.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t\r\n"))
+        var v4 = in_addr()
+        if host.withCString({ Darwin.inet_pton(AF_INET, $0, &v4) }) == 1 {
+            if let preferredFamily, preferredFamily != sa_family_t(AF_INET) {
+                return nil
+            }
+            var sin = sockaddr_in()
+            sin.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sin.sin_family = sa_family_t(AF_INET)
+            sin.sin_port = UInt16(ep.port).bigEndian
+            sin.sin_addr = v4
+            var storage = sockaddr_storage()
+            memcpy(&storage, &sin, MemoryLayout<sockaddr_in>.size)
+            return UdpAddress(storage: storage, length: socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+        var v6 = in6_addr()
+        if host.withCString({ Darwin.inet_pton(AF_INET6, $0, &v6) }) == 1 {
+            if let preferredFamily, preferredFamily != sa_family_t(AF_INET6) {
+                return nil
+            }
+            var sin6 = sockaddr_in6()
+            sin6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            sin6.sin6_family = sa_family_t(AF_INET6)
+            sin6.sin6_port = UInt16(ep.port).bigEndian
+            sin6.sin6_addr = v6
+            var storage = sockaddr_storage()
+            memcpy(&storage, &sin6, MemoryLayout<sockaddr_in6>.size)
+            return UdpAddress(storage: storage, length: socklen_t(MemoryLayout<sockaddr_in6>.size))
+        }
+        return nil
+    }
+
+    private static func resolveUdp(_ ep: StunEndpoint, preferredFamily: sa_family_t? = nil, deadline: TimeInterval) -> UdpAddress? {
+        if let literal = resolveUdpLiteral(ep, preferredFamily: preferredFamily) {
+            return literal
+        }
+        let leftMs = remainingSliceMs(deadline: deadline, maxSliceMs: 600)
+        guard leftMs > 0 else { return nil }
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResolveBox()
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.set(resolveUdpBlocking(ep, preferredFamily: preferredFamily))
+            semaphore.signal()
+        }
+        if semaphore.wait(timeout: .now() + .milliseconds(leftMs)) == .timedOut {
+            return nil
+        }
+        return box.get()
+    }
+
+    private static func resolveUdpBlocking(_ ep: StunEndpoint, preferredFamily: sa_family_t? = nil) -> UdpAddress? {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_DGRAM

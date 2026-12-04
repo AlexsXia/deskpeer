@@ -18,7 +18,12 @@ type mockSTUNServer struct {
 
 func startMockSTUNServer(t *testing.T, mapper func(src *net.UDPAddr, call int) (net.IP, int), useMappedAttr bool) *mockSTUNServer {
 	t.Helper()
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	return startMockSTUNServerOnAddr(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}, mapper, useMappedAttr)
+}
+
+func startMockSTUNServerOnAddr(t *testing.T, listenAddr *net.UDPAddr, mapper func(src *net.UDPAddr, call int) (net.IP, int), useMappedAttr bool) *mockSTUNServer {
+	t.Helper()
+	conn, err := net.ListenUDP("udp4", listenAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +63,64 @@ func startMockSTUNServer(t *testing.T, mapper func(src *net.UDPAddr, call int) (
 		_ = conn.Close()
 	})
 	return s
+}
+
+func findDistinctLocalIPv4(t *testing.T) net.IP {
+	t.Helper()
+	if c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 2), Port: 0}); err == nil {
+		_ = c.Close()
+		return net.IPv4(127, 0, 0, 2)
+	}
+	ifaces, err := net.Interfaces()
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
+					continue
+				}
+				if c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip4, Port: 0}); err == nil {
+					_ = c.Close()
+					return append(net.IP(nil), ip4...)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func listenConsecutiveLoopbackPorts(t *testing.T) (*net.UDPConn, *net.UDPConn) {
+	t.Helper()
+	for i := 0; i < 64; i++ {
+		c1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p1 := c1.LocalAddr().(*net.UDPAddr).Port
+		if p1 >= 65535 {
+			_ = c1.Close()
+			continue
+		}
+		c2, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p1 + 1})
+		if err != nil {
+			_ = c1.Close()
+			continue
+		}
+		return c1, c2
+	}
+	t.Fatal("failed to allocate consecutive loopback UDP ports")
+	return nil, nil
 }
 
 func encodeMockBindingResponse(txID []byte, ip4 net.IP, port int, useMappedAttr bool) []byte {
@@ -546,17 +609,43 @@ func TestProbeSplitTunnelRecoversViaSameHostAltPort(t *testing.T) {
 	})
 
 	t.Run("split_tunnel_recovers_cone_via_distinct_fallback_host", func(t *testing.T) {
+		distinctIP := findDistinctLocalIPv4(t)
+		if distinctIP == nil {
+			t.Skip("no second local IPv4 address available")
+		}
 		origFallbacks := defaultFallbackSTUNAddrs
 		t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
 
 		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
-		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
+		s := startMockSTUNServerOnAddr(t, &net.UDPAddr{IP: distinctIP, Port: 0}, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
 		domesticFallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
 		defaultFallbackSTUNAddrs = []string{domesticFallback.addr}
 
 		res := Probe(context.Background(), p.addr, s.addr)
 		if res.Type != TypeCone || res.PortStep != 0 || res.IsMultiIP() {
 			t.Fatalf("got %+v, want TypeCone via distinct domestic fallback host", res)
+		}
+	})
+
+	t.Run("multi_ip_cgnat_same_host_alt_port_not_erased_by_fallback", func(t *testing.T) {
+		origFallbacks := defaultFallbackSTUNAddrs
+		t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+
+		var fallbackHits atomic.Int32
+		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
+		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
+		fallback := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+			fallbackHits.Add(1)
+			return directPub, 41000
+		}, false)
+		defaultFallbackSTUNAddrs = []string{fallback.addr}
+
+		res := Probe(context.Background(), p.addr, s.addr)
+		if res.Type != TypeSymmetricRandom || !res.IsMultiIP() {
+			t.Fatalf("got %+v, want TypeSymmetricRandom with IsMultiIP=true when same-IP :3478/:3479 observe different public IPs", res)
+		}
+		if fallbackHits.Load() != 0 {
+			t.Fatalf("fallback STUN was queried %d times for same-IP primary/secondary multi-IP CGNAT", fallbackHits.Load())
 		}
 	})
 
@@ -610,4 +699,119 @@ func TestWaitOrCachedReusesPrimaryHostFallbackAcrossSecondaryChange(t *testing.T
 	if res.Type != TypeCone {
 		t.Fatalf("WaitOrCached with dead secondary failed to reuse primary host warm result: %+v", res)
 	}
+}
+
+func TestProbePrimaryAltPortFallbackUpdatesPrimaryAddrForSymmetricNAT(t *testing.T) {
+	origFallbackPort := primarySTUNFallbackPort
+	origFallbacks := defaultFallbackSTUNAddrs
+	t.Cleanup(func() {
+		primarySTUNFallbackPort = origFallbackPort
+		defaultFallbackSTUNAddrs = origFallbacks
+	})
+
+	silentPrimary, altConn := listenConsecutiveLoopbackPorts(t)
+	defer silentPrimary.Close()
+	primaryPort := silentPrimary.LocalAddr().(*net.UDPAddr).Port
+	altPort := altConn.LocalAddr().(*net.UDPAddr).Port
+	_ = altConn.Close()
+
+	pub := net.IPv4(198, 51, 100, 81)
+	var firstSrcPort atomic.Int32
+	altServer := startMockSTUNServerOnAddr(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: altPort}, func(src *net.UDPAddr, _ int) (net.IP, int) {
+		firstSrcPort.CompareAndSwap(0, int32(src.Port))
+		if int32(src.Port) == firstSrcPort.Load() {
+			// Same socket hitting altPrimary always maps to 45000 under Symmetric NAT;
+			// before the fix, pAddr was not updated so sAddr (= altPrimary) was queried a second
+			// time from conn1 and falsely returned Cone.
+			return pub, 45000
+		}
+		// Second local socket (conn2) querying updated pAddr (= altPrimary) gets stride +2.
+		return pub, 45004
+	}, false)
+
+	fallbackServer := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+		return pub, 45002
+	}, false)
+
+	primarySTUNFallbackPort = primaryPort
+	defaultFallbackSTUNAddrs = []string{fallbackServer.addr}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res := Probe(ctx, silentPrimary.LocalAddr().String(), altServer.addr)
+	if res.Type != TypeSymmetricSequential || res.PortStep != 2 {
+		t.Fatalf("got %+v, want TypeSymmetricSequential step 2 (must not misclassify as Cone when primary falls back to port+1)", res)
+	}
+}
+
+func TestProbeUnresolvableSecondaryUsesSameHostAltPort(t *testing.T) {
+	origFallbacks := defaultFallbackSTUNAddrs
+	t.Cleanup(func() { defaultFallbackSTUNAddrs = origFallbacks })
+	defaultFallbackSTUNAddrs = nil
+
+	c1, c2 := listenConsecutiveLoopbackPorts(t)
+	p1 := c1.LocalAddr().(*net.UDPAddr).Port
+	p2 := c2.LocalAddr().(*net.UDPAddr).Port
+	_ = c1.Close()
+	_ = c2.Close()
+
+	pub := net.IPv4(198, 51, 100, 82)
+	var p1Calls atomic.Int32
+	s1 := startMockSTUNServerOnAddr(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p1}, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+		if p1Calls.Add(1) == 1 {
+			return pub, 46000
+		}
+		return pub, 46004
+	}, false)
+	_ = startMockSTUNServerOnAddr(t, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p2}, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+		return pub, 46002
+	}, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// Invalid port forces sAddr == nil so Probe must populate sameHostAlt (p1+1).
+	res := Probe(ctx, s1.addr, "bad-secondary-no-port")
+	if res.Type != TypeSymmetricSequential || res.PortStep != 2 {
+		t.Fatalf("got %+v, want TypeSymmetricSequential step 2 via sameHostAlt when sAddr is nil", res)
+	}
+}
+
+func TestWaitOrCachedFreshLastGoodReturnsImmediatelyOnSecondaryChange(t *testing.T) {
+	bgStarted := make(chan string, 1)
+	bgDone := make(chan struct{})
+	prober := NewProber(func(_ context.Context, primary, secondary string) Result {
+		if secondary == "23.132.252.108:3478" {
+			select {
+			case bgStarted <- secondary:
+			default:
+			}
+			time.Sleep(150 * time.Millisecond)
+			close(bgDone)
+			return Result{Type: TypeSymmetricSequential, PortStep: 1, PublicIP: "198.51.100.70", ProbedAt: time.Now()}
+		}
+		return Result{Type: TypeCone, PublicIP: "198.51.100.70", ProbedAt: time.Now()}
+	})
+
+	if got := prober.WarmUp(context.Background(), []string{"stun:43.139.148.5:3478", "stun:stun.chat.bilibili.com:3478"}); got.Type != TypeCone {
+		t.Fatalf("warm-up = %+v, want TypeCone", got)
+	}
+
+	start := time.Now()
+	res := prober.WaitOrCached(context.Background(), []string{"stun:43.139.148.5:3478", "stun:23.132.252.108:3478"}, 400*time.Millisecond)
+	elapsed := time.Since(start)
+	if res.Type != TypeCone {
+		t.Fatalf("WaitOrCached = %+v, want immediate TypeCone from fresh lastGood", res)
+	}
+	if elapsed >= 100*time.Millisecond {
+		t.Fatalf("WaitOrCached blocked for %s on secondary URL change, want immediate return", elapsed)
+	}
+	select {
+	case sec := <-bgStarted:
+		if sec != "23.132.252.108:3478" {
+			t.Fatalf("unexpected bg refresh secondary %q", sec)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected background refresh to start for new secondary URL")
+	}
+	<-bgDone
 }

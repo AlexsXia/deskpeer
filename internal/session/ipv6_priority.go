@@ -1,7 +1,9 @@
 package session
 
 import (
+	"errors"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,15 +16,18 @@ import (
 const (
 	maxPunchIPv6Targets    = 8
 	ipv6HostTypePref       = uint32(126)
-	ipv6PunchPrflxPriority = (uint32(114) << 24) | (65535 << 8) | 255
-	ipv6SrflxTypePref      = uint32(112)
-	ipv4HostTypePrefCap    = uint32(108)
+	ipv6PunchPrflxPriority = (uint32(120) << 24) | (65535 << 8) | 255
+	ipv6SrflxTypePref      = uint32(116)
+	ipv4HostTypePrefCap    = uint32(112)
+	ipv4TCPHostTypePrefCap = uint32(99)
 )
 
 // isGlobalUnicastIPv6 reports whether ip is a routable global unicast IPv6
 // address suitable for direct P2P connections. It rejects ULA (fc00::/7,
 // including TUN Fake-IPv6 fdfe::), link-local (fe80::/10), Teredo
-// (2001:0000::/32), 6to4 (2002::/16), loopback, unspecified, and multicast.
+// (2001:0000::/32), 6to4 (2002::/16), RFC 6890 non-globally-reachable special
+// prefixes (2001:2::/48, 2001:10::/28, 2001:20::/28, 2001:db8::/32, 3fff::/20),
+// loopback, unspecified, and multicast.
 func isGlobalUnicastIPv6(ip net.IP) bool {
 	if ip == nil || ip.To4() != nil {
 		return false
@@ -39,19 +44,47 @@ func isGlobalUnicastIPv6(ip net.IP) bool {
 	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00 {
 		return false
 	}
+	// Reject Benchmarking 2001:2::/48 (RFC 5180).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x02 && ip16[4] == 0x00 && ip16[5] == 0x00 {
+		return false
+	}
+	// Reject ORCHID 2001:10::/28 (RFC 4843) and ORCHIDv2 2001:20::/28 (RFC 7343).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ((ip16[3]&0xf0) == 0x10 || (ip16[3]&0xf0) == 0x20) {
+		return false
+	}
+	// Reject Documentation 2001:db8::/32 (RFC 3849).
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x0d && ip16[3] == 0xb8 {
+		return false
+	}
 	// Reject deprecated 6to4 2002::/16.
 	if ip16[0] == 0x20 && ip16[1] == 0x02 {
+		return false
+	}
+	// Reject Documentation 3fff::/20 (RFC 9637).
+	if ip16[0] == 0x3f && ip16[1] == 0xff && (ip16[2]&0xf0) == 0x00 {
 		return false
 	}
 	return true
 }
 
-func parseCandidateIP(rawHost string) net.IP {
+func parseCandidateAddr(rawHost string) (netip.Addr, bool) {
 	host := strings.TrimSpace(strings.Trim(rawHost, "[]"))
 	if base, _, hasZone := strings.Cut(host, "%"); hasZone {
 		host = base
 	}
-	return net.ParseIP(host)
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr, true
+}
+
+func parseCandidateIP(rawHost string) net.IP {
+	addr, ok := parseCandidateAddr(rawHost)
+	if !ok || addr.Is4In6() {
+		return nil
+	}
+	return net.IP(addr.AsSlice())
 }
 
 func iceCandidatePriority(typePref, localPref uint32, component int) uint32 {
@@ -64,9 +97,10 @@ func iceCandidatePriority(typePref, localPref uint32, component int) uint32 {
 	return (typePref << 24) | (localPref << 8) | compPref
 }
 
-// PrioritizeICECandidateSDP adjusts RFC 8445 priority fields on UDP direct
-// candidates so Global Unicast IPv6 host/srflx candidates take strict precedence
-// over IPv4 equivalents while preserving non-UDP and relay priorities.
+// PrioritizeICECandidateSDP adjusts RFC 8445 priority fields on direct
+// candidates so Global Unicast IPv6 UDP host/srflx candidates take strict
+// precedence over IPv4 equivalents (and IPv4 TCP host never outranks UDP
+// direct candidates) while preserving TCP IPv6 and relay priorities.
 func PrioritizeICECandidateSDP(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -79,7 +113,11 @@ func PrioritizeICECandidateSDP(raw string) string {
 		body = body[2:]
 	}
 	fields := strings.Fields(body)
-	if len(fields) < 8 || !strings.EqualFold(fields[2], "udp") {
+	if len(fields) < 8 {
+		return raw
+	}
+	proto := strings.ToLower(fields[2])
+	if proto != "udp" && proto != "tcp" {
 		return raw
 	}
 	comp, compErr := strconv.Atoi(fields[1])
@@ -87,8 +125,8 @@ func PrioritizeICECandidateSDP(raw string) string {
 	if compErr != nil || prioErr != nil {
 		return raw
 	}
-	ip := parseCandidateIP(fields[4])
-	if ip == nil {
+	addr, ok := parseCandidateAddr(fields[4])
+	if !ok || addr.Is4In6() {
 		return raw
 	}
 	candType := ""
@@ -104,24 +142,36 @@ func PrioritizeICECandidateSDP(raw string) string {
 
 	origPrio := uint32(prio64)
 	newPrio := origPrio
-	switch {
-	case isGlobalUnicastIPv6(ip) && candType == "host":
-		desired := iceCandidatePriority(ipv6HostTypePref, 65535, comp)
-		if origPrio < desired {
-			newPrio = desired
+	if proto == "tcp" {
+		if addr.Is4() && candType == "host" {
+			capped := iceCandidatePriority(ipv4TCPHostTypePrefCap, 65535, comp)
+			if origPrio > capped {
+				newPrio = capped
+			}
+		} else {
+			return raw
 		}
-	case isGlobalUnicastIPv6(ip) && candType == "srflx":
-		desired := iceCandidatePriority(ipv6SrflxTypePref, 65535, comp)
-		if origPrio < desired {
-			newPrio = desired
+	} else {
+		ip := net.IP(addr.AsSlice())
+		switch {
+		case addr.Is6() && isGlobalUnicastIPv6(ip) && candType == "host":
+			desired := iceCandidatePriority(ipv6HostTypePref, 65535, comp)
+			if origPrio < desired {
+				newPrio = desired
+			}
+		case addr.Is6() && isGlobalUnicastIPv6(ip) && candType == "srflx":
+			desired := iceCandidatePriority(ipv6SrflxTypePref, 65535, comp)
+			if origPrio < desired {
+				newPrio = desired
+			}
+		case addr.Is4() && candType == "host":
+			capped := iceCandidatePriority(ipv4HostTypePrefCap, 65535, comp)
+			if origPrio > capped {
+				newPrio = capped
+			}
+		default:
+			return raw
 		}
-	case ip.To4() != nil && candType == "host":
-		capped := iceCandidatePriority(ipv4HostTypePrefCap, 65535, comp)
-		if origPrio > capped {
-			newPrio = capped
-		}
-	default:
-		return raw
 	}
 
 	if newPrio == origPrio {
@@ -133,6 +183,54 @@ func PrioritizeICECandidateSDP(raw string) string {
 		return "a=" + rebuilt
 	}
 	return rebuilt
+}
+
+// SanitizeAndPrioritizeSDP filters disallowed embedded a=candidate: lines from
+// rawSDP, rewrites priorities on kept candidates via PrioritizeICECandidateSDP,
+// preserves exact \r\n / \n line endings, and returns the sanitized SDP along
+// with all kept candidate attribute strings (without the leading "a=").
+func SanitizeAndPrioritizeSDP(rawSDP string, p2pOnly, relayOnly bool) (string, []string) {
+	if rawSDP == "" {
+		return "", nil
+	}
+	var out strings.Builder
+	out.Grow(len(rawSDP))
+	var kept []string
+
+	for i := 0; i < len(rawSDP); {
+		nl := strings.IndexByte(rawSDP[i:], '\n')
+		var lineEnd int
+		var eol string
+		if nl < 0 {
+			lineEnd = len(rawSDP)
+			eol = ""
+		} else {
+			lineEnd = i + nl
+			if lineEnd > i && rawSDP[lineEnd-1] == '\r' {
+				lineEnd--
+				eol = "\r\n"
+			} else {
+				eol = "\n"
+			}
+		}
+		line := rawSDP[i:lineEnd]
+		i = lineEnd + len(eol)
+
+		if strings.HasPrefix(line, "a=candidate:") {
+			candAttr := line[2:]
+			if !candidateAllowed(candAttr, p2pOnly, relayOnly) {
+				continue
+			}
+			shaped := PrioritizeICECandidateSDP(line)
+			out.WriteString(shaped)
+			out.WriteString(eol)
+			kept = append(kept, strings.TrimPrefix(shaped, "a="))
+			continue
+		}
+		out.WriteString(line)
+		out.WriteString(eol)
+	}
+	return out.String(), kept
 }
 
 // PrioritizeICECandidateInit returns a copy of init with IPv6-first priority applied.
@@ -239,6 +337,22 @@ func reorderInterfaceIPv6First(ifc *transport.Interface) *transport.Interface {
 	return cloned
 }
 
+func interfaceHasGlobalUnicastIPv6(ifc *transport.Interface) bool {
+	if ifc == nil {
+		return false
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if isGlobalUnicastIPv6(addrIP(addr)) {
+			return true
+		}
+	}
+	return false
+}
+
 func reorderInterfacesIPv6First(ifaces []*transport.Interface) []*transport.Interface {
 	if len(ifaces) == 0 {
 		return ifaces
@@ -247,10 +361,16 @@ func reorderInterfacesIPv6First(ifaces []*transport.Interface) []*transport.Inte
 	for i, ifc := range ifaces {
 		out[i] = reorderInterfaceIPv6First(ifc)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return interfaceHasGlobalUnicastIPv6(out[i]) && !interfaceHasGlobalUnicastIPv6(out[j])
+	})
 	return out
 }
 
 func (n *punchNet) Interfaces() ([]*transport.Interface, error) {
+	if n == nil || n.Net == nil {
+		return nil, errors.New("transport net is nil")
+	}
 	ifaces, err := n.Net.Interfaces()
 	if err != nil {
 		return nil, err
@@ -259,6 +379,9 @@ func (n *punchNet) Interfaces() ([]*transport.Interface, error) {
 }
 
 func (n *punchNet) InterfaceByIndex(idx int) (*transport.Interface, error) {
+	if n == nil || n.Net == nil {
+		return nil, errors.New("transport net is nil")
+	}
 	ifc, err := n.Net.InterfaceByIndex(idx)
 	if err != nil {
 		return nil, err
@@ -267,6 +390,9 @@ func (n *punchNet) InterfaceByIndex(idx int) (*transport.Interface, error) {
 }
 
 func (n *punchNet) InterfaceByName(name string) (*transport.Interface, error) {
+	if n == nil || n.Net == nil {
+		return nil, errors.New("transport net is nil")
+	}
 	ifc, err := n.Net.InterfaceByName(name)
 	if err != nil {
 		return nil, err
@@ -345,6 +471,9 @@ func (h *hardNATPuncher) runIPv6Target(remoteIP net.IP, port int) {
 		if !sleepCtx(h.ctx, 120*time.Millisecond) {
 			return
 		}
+		if len(h.net.ipv6Sockets()) == 0 {
+			return
+		}
 	}
 
 	dst := &net.UDPAddr{IP: remoteIP, Port: port}
@@ -352,13 +481,19 @@ func (h *hardNATPuncher) runIPv6Target(remoteIP net.IP, port int) {
 	var prev time.Duration
 	dpnpPayload := []byte(punchPayloadTag)
 	for _, off := range offsets {
+		if h.ctx.Err() != nil {
+			return
+		}
 		if wait := off - prev; wait > 0 && !sleepCtx(h.ctx, wait) {
 			return
 		}
 		prev = off
+		if h.ctx.Err() != nil {
+			return
+		}
 		sockets := h.net.ipv6Sockets()
 		if len(sockets) == 0 {
-			continue
+			return
 		}
 		h.mu.Lock()
 		localUfrag := h.localUfrag
@@ -368,9 +503,12 @@ func (h *hardNATPuncher) runIPv6Target(remoteIP net.IP, port int) {
 		h.mu.Unlock()
 
 		for _, sock := range sockets {
+			if h.ctx.Err() != nil {
+				return
+			}
 			payload := dpnpPayload
 			if stunReady {
-				if pkt, txID, ok := buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd, h.controlling.Load(), ipv6PunchPrflxPriority); ok {
+				if pkt, txID, ok := buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd, h.controlling.Load(), ipv6PunchPrflxPriority, h.tieBreaker); ok {
 					h.recordTxID(txID)
 					payload = pkt
 				}

@@ -79,8 +79,9 @@ type probeWait struct {
 }
 
 var (
-	defaultOnce   sync.Once
-	defaultProber *Prober
+	defaultOnce             sync.Once
+	defaultProber           *Prober
+	primarySTUNFallbackPort = defaultSTUNPort
 
 	defaultFallbackSTUNAddrs = []string{
 		"stun.chat.bilibili.com:3478",
@@ -271,6 +272,20 @@ func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait tim
 		p.mu.Unlock()
 		if (res.Type == "" || res.Type == TypeUnknown) && hasStale {
 			return staleFallback
+		}
+		return res
+	}
+	if !keyMatches && p.hasLastGood && lastGoodMatches &&
+		p.lastGood.Type != "" && p.lastGood.Type != TypeUnknown &&
+		!cacheExpired(p.lastGood, now) {
+		res := p.lastGood
+		needBgRefresh := hasPair && p.cacheKey != wantKey
+		p.mu.Unlock()
+		if needBgRefresh {
+			urlsCopy := append([]string(nil), iceURLs...)
+			go func() {
+				_ = p.WarmUp(context.Background(), urlsCopy)
+			}()
 		}
 		return res
 	}
@@ -522,7 +537,7 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 	}
 
 	var sameHostAlt *net.UDPAddr
-	if sAddr != nil && !sAddr.IP.Equal(pAddr.IP) && pAddr.Port < 65535 {
+	if (sAddr == nil || !sAddr.IP.Equal(pAddr.IP)) && pAddr.Port < 65535 {
 		sameHostAlt = &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: pAddr.Port + 1}
 	}
 	return probePair(ctx, pAddr, sAddr, sameHostAlt, now)
@@ -536,10 +551,14 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 	defer conn1.Close()
 
 	ip1, port1, ok1 := querySTUN(ctx, conn1, pAddr)
-	if !ok1 && pAddr.Port == defaultSTUNPort {
-		altPrimary := &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: defaultSTUNPort + 1}
+	if !ok1 && pAddr.Port == primarySTUNFallbackPort && pAddr.Port < 65535 {
+		altPrimary := &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: pAddr.Port + 1}
 		if ipAlt, portAlt, okAlt := querySTUN(ctx, conn1, altPrimary); okAlt {
 			ip1, port1, ok1 = ipAlt, portAlt, true
+			pAddr = altPrimary
+			if sameHostAlt != nil && sameHostAlt.IP.Equal(altPrimary.IP) && sameHostAlt.Port == altPrimary.Port {
+				sameHostAlt = nil
+			}
 		}
 	}
 	if !ok1 {
@@ -573,7 +592,7 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 				!(candAddr.IP.Equal(pAddr.IP) && candAddr.Port == pAddr.Port) &&
 				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) &&
 				(!skipSecondary || sAddr == nil || !(candAddr.IP.Equal(sAddr.IP) && candAddr.Port == sAddr.Port)) {
-				candIP, candPort, candOK = querySTUN(candCtx, conn1, candAddr)
+				candIP, candPort, candOK = querySTUNWithBudget(candCtx, conn1, candAddr, singleQueryTimeout)
 			}
 			candCancel()
 			if candOK {
@@ -611,7 +630,7 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 	// consult a distinct domestic fallback IP first to separate split routing from Multi-IP CGNAT.
 	// Only fall back to sameHostAlt if it actively proves port-dependent behavior (portAlt != port1);
 	// never override a distinct-IP mismatch to Cone via sameHostAlt (which misclassifies ADM NAT).
-	if ip1 != ip2 && sAddr != nil && !usedFallback {
+	if ip1 != ip2 && sAddr != nil && !sAddr.IP.Equal(pAddr.IP) && !usedFallback {
 		if mIP, mPort, matched, _, _, _ := queryFallbackMatch(true); matched {
 			ip2, port2 = mIP, mPort
 		}

@@ -392,9 +392,12 @@ public enum VideoCodecNegotiation {
     public static func isLoopbackOrUnspecifiedIceCandidate(_ candidate: String) -> Bool {
         let tokens = candidate.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
         guard tokens.count > 4 else { return false }
-        let host = String(tokens[4])
+        var host = String(tokens[4])
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .lowercased()
+        if let zoneIdx = host.firstIndex(of: "%") {
+            host = String(host[..<zoneIdx])
+        }
         if ["::1", "::", "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0"].contains(host) {
             return true
         }
