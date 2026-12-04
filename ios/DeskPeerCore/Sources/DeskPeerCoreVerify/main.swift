@@ -68,6 +68,22 @@ struct DeskPeerCoreVerify {
         expect(VideoCodec.fromRtpName("video/AV1X") == .av1, "fromRtpName handles MIME prefix and AV1X")
         expect(CryptoError.missingSdpFingerprint.errorDescription?.isEmpty == false, "CryptoError provides localized error description")
 
+        // 2b. SessionBackgroundPolicy transitions & auto-reconnect eligibility
+        var bgPolicy = SessionBackgroundPolicy()
+        expect(bgPolicy.onTransportEvent(.failed) == .handleNormally, "pre-connect failures are not deferred")
+        bgPolicy.markConnected()
+        bgPolicy.onEnterBackground()
+        expect(bgPolicy.onTransportEvent(.disconnected) == .deferUntilForeground, "background disconnected defers until foreground")
+        expect(bgPolicy.onTransportEvent(.closed) == .deferUntilForeground, "background closed defers until foreground")
+        expect(bgPolicy.onEnterForeground(isPeerConnected: false) == .reconnectSession, "foreground triggers reconnect after background drop")
+        var activePolicy = SessionBackgroundPolicy()
+        activePolicy.markConnected()
+        activePolicy.onEnterBackground()
+        expect(activePolicy.onEnterForeground(isPeerConnected: true) == .resumeInPlace, "foreground resumes in place while peer still connected")
+        expect(SessionBackgroundPolicy.shouldAutoReconnect(isGuest: false, hasPin: false), "trusted account auto-reconnects")
+        expect(SessionBackgroundPolicy.shouldAutoReconnect(isGuest: true, hasPin: true), "unattended PIN guest auto-reconnects")
+        expect(!SessionBackgroundPolicy.shouldAutoReconnect(isGuest: true, hasPin: false), "manual approval guest skips silent reconnect")
+
         // 3. Protocol models + Device fingerprint
         let dev = Device(id: "dev-1", name: "Office-PC", platform: "windows", publicKey: "{\"ed25519\":\"abc\"}")
         expect(dev.fingerprintShort() != "UNVERIFIED", "device fingerprint non-empty")
@@ -562,6 +578,15 @@ struct DeskPeerCoreVerify {
                 == " [NAT: local=symmetric-random, remote=cone; srflx: local=1, remote=1]",
             "PeerNatPunchPlanner diagnostic suffix"
         )
+        let videoCfgMsg = ControlMessage(
+            type: "video.settings",
+            video: VideoSettings(fps: 60, width: 1920, height: 1080, codec: "vp9", maxBitrateKbps: 24_000)
+        )
+        let videoCfgData = try Wire.encoder.encode(videoCfgMsg)
+        let videoCfgJson = String(data: videoCfgData, encoding: .utf8) ?? ""
+        expect(videoCfgJson.contains("\"max_bitrate_kbps\":24000"), "VideoSettings encodes max_bitrate_kbps")
+        let videoCfgDecoded = try Wire.decoder.decode(ControlMessage.self, from: videoCfgData)
+        expect(videoCfgDecoded.video?.maxBitrateKbps == 24_000, "VideoSettings decodes max_bitrate_kbps")
 
         print("DeskPeerCoreVerify: all checks passed")
     }

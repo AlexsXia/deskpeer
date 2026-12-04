@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         (application as? DeskPeerApp)?.container?.update?.setAppInForeground(true)
+        viewModel.setAppInForeground(true)
         val state = viewModel.uiState.value
         if (!state.biometricLock || !viewModel.isLoggedInSnapshot()) {
             locked = false
@@ -147,6 +148,9 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         (application as? DeskPeerApp)?.container?.update?.setAppInForeground(false)
+        if (!isChangingConfigurations) {
+            viewModel.setAppInForeground(false)
+        }
         val state = viewModel.uiState.value
         if (!isChangingConfigurations && !awaitingUnlock && state.biometricLock && viewModel.isLoggedInSnapshot()) {
             backgrounded = true

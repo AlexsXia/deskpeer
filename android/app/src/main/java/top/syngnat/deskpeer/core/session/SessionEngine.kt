@@ -165,6 +165,7 @@ class SessionEngine(
     private val forceSoftwareDecode: Boolean = false,
     private val requestedPermissions: Permissions? = null,
     private val preferredCodec: VideoCodec = VideoCodec.AUTO,
+    private val maxBitrateKbps: Int = 0,
     private val initialStatusDetail: String? = null,
     private val forceNatRefresh: Boolean = false,
 ) {
@@ -281,6 +282,9 @@ class SessionEngine(
     @Volatile
     private var requestMode: String = ""
     private val everConnected = AtomicBoolean(false)
+    @Volatile
+    var onForegroundReconnectNeeded: (() -> Unit)? = null
+    private val backgroundPolicy = SessionBackgroundPolicy()
 
     private val lock = Any()
     private var negotiationStarted = false
@@ -1473,7 +1477,13 @@ class SessionEngine(
         sendControl(
             ControlMessage(
                 type = "video.settings",
-                video = VideoSettings(state.quality.fps, width, height, codec.wireValue),
+                video = VideoSettings(
+                    fps = state.quality.fps,
+                    width = width,
+                    height = height,
+                    codec = codec.wireValue,
+                    maxBitrateKbps = maxBitrateKbps.takeIf { it > 0 },
+                ),
             ),
         )
     }
@@ -1924,6 +1934,68 @@ class SessionEngine(
         }
     }
 
+    fun setAppBackgrounded(backgrounded: Boolean) {
+        if (closed.get()) return
+        if (backgrounded) {
+            synchronized(lock) {
+                backgroundPolicy.onEnterBackground()
+                disconnectGraceJob?.cancel()
+                disconnectGraceJob = null
+            }
+            postWebRtc {
+                runCatching { activeVideoTrack?.setEnabled(false) }
+            }
+            runOnMain {
+                videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+                videoWatchdog = null
+                detachActiveRendererSink()
+            }
+            return
+        }
+        val peerConnected = latestPeerState == PeerConnection.PeerConnectionState.CONNECTED ||
+            latestIceState == PeerConnection.IceConnectionState.CONNECTED ||
+            latestIceState == PeerConnection.IceConnectionState.COMPLETED
+        val action = synchronized(lock) {
+            backgroundPolicy.onEnterForeground(peerConnected)
+        }
+        when (action) {
+            ForegroundResumeAction.NONE -> Unit
+            ForegroundResumeAction.RESUME_IN_PLACE -> {
+                postWebRtc {
+                    runCatching { activeVideoTrack?.setEnabled(true) }
+                }
+                runOnMain {
+                    if (closed.get() || hostPaused) return@runOnMain
+                    if (renderer?.isAvailable == true) {
+                        attachActiveRendererSink()
+                    } else {
+                        restartActiveRendererGeneration()
+                    }
+                    sendVideoSettings()
+                }
+            }
+            ForegroundResumeAction.RECONNECT_SESSION -> {
+                val callback = onForegroundReconnectNeeded
+                if (callback != null) {
+                    runOnMain {
+                        if (!closed.get()) {
+                            callback()
+                        }
+                    }
+                } else {
+                    failAfterBackgroundDrop()
+                }
+            }
+        }
+    }
+
+    fun failAfterBackgroundDrop() {
+        val msg = appContext.getString(
+            if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
+        ) + if (forceTurn) "" else p2pDiagSuffix()
+        failMessage(msg, canRetryWithTurn = !forceTurn)
+    }
+
     private fun canArmVideoWatchdog(): Boolean {
         val current = stateFlow.value
         return !closed.get() &&
@@ -2091,12 +2163,22 @@ class SessionEngine(
             latestIceState = state
             if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
                 synchronized(lock) {
+                    backgroundPolicy.markConnected()
                     p2pIceGraceJob?.cancel()
                     p2pIceGraceJob = null
                     peerPunchJob?.cancel()
                     peerPunchJob = null
                 }
             } else if (state == PeerConnection.IceConnectionState.FAILED) {
+                val decision = synchronized(lock) {
+                    backgroundPolicy.onTransportEvent(SessionTransportEvent.FAILED)
+                }
+                if (decision == BackgroundTransportDecision.DEFER_UNTIL_FOREGROUND) {
+                    stateFlow.update {
+                        it.copy(warning = appContext.getString(R.string.session_status_reconnecting_network))
+                    }
+                    return
+                }
                 val msg = appContext.getString(
                     if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
                 ) + if (forceTurn) "" else p2pDiagSuffix()
@@ -2143,6 +2225,7 @@ class SessionEngine(
                 PeerConnection.PeerConnectionState.CONNECTED -> {
                     everConnected.set(true)
                     synchronized(lock) {
+                        backgroundPolicy.onTransportEvent(SessionTransportEvent.CONNECTED)
                         negotiationTimeoutJob?.cancel()
                         negotiationTimeoutJob = null
                         disconnectGraceJob?.cancel()
@@ -2162,8 +2245,14 @@ class SessionEngine(
                     mainHandler.post { maybeArmVideoWatchdog() }
                 }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    val decision = synchronized(lock) {
+                        backgroundPolicy.onTransportEvent(SessionTransportEvent.DISCONNECTED)
+                    }
                     stateFlow.update {
                         it.copy(warning = appContext.getString(R.string.session_status_reconnecting_network))
+                    }
+                    if (decision == BackgroundTransportDecision.DEFER_UNTIL_FOREGROUND) {
+                        return
                     }
                     synchronized(lock) {
                         if (closed.get()) return
@@ -2182,6 +2271,15 @@ class SessionEngine(
                     }
                 }
                 PeerConnection.PeerConnectionState.FAILED -> {
+                    val decision = synchronized(lock) {
+                        backgroundPolicy.onTransportEvent(SessionTransportEvent.FAILED)
+                    }
+                    if (decision == BackgroundTransportDecision.DEFER_UNTIL_FOREGROUND) {
+                        stateFlow.update {
+                            it.copy(warning = appContext.getString(R.string.session_status_reconnecting_network))
+                        }
+                        return
+                    }
                     val msg = appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
                     ) + if (forceTurn) "" else p2pDiagSuffix()
@@ -2192,6 +2290,12 @@ class SessionEngine(
                     }
                 }
                 PeerConnection.PeerConnectionState.CLOSED -> {
+                    val decision = synchronized(lock) {
+                        backgroundPolicy.onTransportEvent(SessionTransportEvent.CLOSED)
+                    }
+                    if (decision == BackgroundTransportDecision.DEFER_UNTIL_FOREGROUND) {
+                        return
+                    }
                     if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
                         stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_closed)) }
                     }

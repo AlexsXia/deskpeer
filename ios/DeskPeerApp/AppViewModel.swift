@@ -39,6 +39,7 @@ final class AppViewModel: ObservableObject {
     @Published var themePreset: String
     @Published var colorMode: String
     @Published var preferredCodec: String
+    @Published var bitrateCapMbps: Int = 0
     @Published var defaultTurn: Bool
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
@@ -59,6 +60,7 @@ final class AppViewModel: ObservableObject {
     private var sessionObserverTask: Task<Void, Never>?
     private var autoRetryTask: Task<Void, Never>?
     private var lastSessionTarget: LastSessionTarget?
+    private var lastSessionForceTurn = false
     private var p2pAutoRetryCount = 0
     private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
@@ -412,7 +414,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, isAutoRetry: Bool = false) async {
+    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         guard target.isRemoteControllable else {
             showToast("手机/平板暂不支持被远程控制")
             return
@@ -430,7 +432,9 @@ final class AppViewModel: ObservableObject {
                 return
             }
             let cleanPin = pin?.isEmpty == false ? pin : nil
+            let effectiveForceTurn = forceTurn ?? defaultTurn
             lastSessionTarget = .device(target: target, pin: cleanPin, permissions: permissions)
+            lastSessionForceTurn = effectiveForceTurn
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
@@ -439,11 +443,12 @@ final class AppViewModel: ObservableObject {
                 controllerEmail: user?.email,
                 pin: cleanPin,
                 guest: false,
-                forceTurn: forceTurn ?? defaultTurn,
+                forceTurn: effectiveForceTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
+                maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 requestedPermissions: permissions,
                 forceNatRefresh: isAutoRetry,
-                initialStatusDetail: isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil
+                initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil)
             )
             attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
@@ -459,7 +464,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = requireUnattended ? "请输入完整的 9 位固定设备码" : "请输入完整的 9 位远控码或固定设备码"
@@ -489,6 +494,7 @@ final class AppViewModel: ObservableObject {
             store.pushRecentCode(normalized)
             recentCodes = store.loadRecentCodes()
             lastSessionTarget = .guest(code: normalized, pin: effectivePin, permissions: permissions)
+            lastSessionForceTurn = forceTurn
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
@@ -498,7 +504,9 @@ final class AppViewModel: ObservableObject {
                 guest: true,
                 forceTurn: forceTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
-                requestedPermissions: permissions
+                maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
+                requestedPermissions: permissions,
+                initialStatusDetail: initialStatusDetail
             )
             attachSession(engine, isGuest: true, resetAutoRetry: true)
         } catch {
@@ -549,6 +557,12 @@ final class AppViewModel: ObservableObject {
     private func attachSession(_ engine: WebRTCSessionEngine, isGuest: Bool, resetAutoRetry: Bool = true) {
         stopAccountSyncLoop()
         disconnectSession(clearGuest: !isGuest, resumeSync: false, resetAutoRetry: resetAutoRetry)
+        engine.onForegroundReconnectNeeded = { [weak self, weak engine] in
+            Task { @MainActor [weak self, weak engine] in
+                guard let self, let engine, self.activeSessionEngine === engine else { return }
+                await self.handleForegroundReconnectIfNeeded(engine: engine)
+            }
+        }
         activeSessionEngine = engine
         activeSessionState = engine.state
         let stream = engine.stateStream()
@@ -578,6 +592,58 @@ final class AppViewModel: ObservableObject {
             }
         }
         engine.start()
+    }
+
+    private func handleForegroundReconnectIfNeeded(engine: WebRTCSessionEngine) async {
+        guard let target = lastSessionTarget else {
+            engine.notifyForegroundReconnectUnavailable()
+            return
+        }
+        switch target {
+        case .device(let device, let pin, let permissions):
+            guard SessionBackgroundPolicy.shouldAutoReconnect(isGuest: false, hasPin: !(pin ?? "").isEmpty) else {
+                engine.notifyForegroundReconnectUnavailable()
+                return
+            }
+            let statusMsg = "从后台返回，正在自动恢复连接…"
+            if var banner = activeSessionState {
+                banner.phase = .connecting
+                banner.warning = nil
+                banner.error = nil
+                banner.statusDetail = statusMsg
+                activeSessionState = banner
+            }
+            await connectToDevice(
+                device,
+                pin: pin,
+                forceTurn: lastSessionForceTurn,
+                permissions: permissions,
+                isAutoRetry: false,
+                initialStatusDetail: statusMsg
+            )
+        case .guest(let code, let pin, let permissions):
+            let hasPin = !(pin ?? "").isEmpty
+            guard SessionBackgroundPolicy.shouldAutoReconnect(isGuest: true, hasPin: hasPin) else {
+                engine.notifyForegroundReconnectUnavailable()
+                return
+            }
+            let statusMsg = "从后台返回，正在自动恢复连接…"
+            if var banner = activeSessionState {
+                banner.phase = .connecting
+                banner.warning = nil
+                banner.error = nil
+                banner.statusDetail = statusMsg
+                activeSessionState = banner
+            }
+            await connectGuestCode(
+                code,
+                pin: pin,
+                requireUnattended: true,
+                forceTurn: lastSessionForceTurn,
+                permissions: permissions,
+                initialStatusDetail: statusMsg
+            )
+        }
     }
 
     private func ensureControllerRegistered() async throws {
@@ -614,6 +680,7 @@ final class AppViewModel: ObservableObject {
         req.themePreset = themePreset
         req.colorMode = colorMode
         req.defaultCodec = preferredCodec
+        req.bitrateCapMbps = bitrateCapMbps
         req.defaultTurn = defaultTurn
         req.updatedAt = ""
         do {
@@ -642,6 +709,7 @@ final class AppViewModel: ObservableObject {
         }
         defaultTurn = prefs.defaultTurn
         store.setDefaultTurn(prefs.defaultTurn)
+        bitrateCapMbps = prefs.bitrateCapMbps
     }
 
     private func startAutoRefresh() {

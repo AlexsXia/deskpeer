@@ -385,6 +385,30 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(landscape.toggled(), .portrait)
     }
 
+    func testSessionBackgroundPolicyTransitionsAndAutoReconnect() {
+        var preConnect = SessionBackgroundPolicy()
+        preConnect.onEnterBackground()
+        XCTAssertEqual(preConnect.onTransportEvent(.failed), .handleNormally)
+        XCTAssertEqual(preConnect.onEnterForeground(isPeerConnected: false), .none)
+
+        var dropped = SessionBackgroundPolicy()
+        dropped.markConnected()
+        dropped.onEnterBackground()
+        XCTAssertEqual(dropped.onTransportEvent(.disconnected), .deferUntilForeground)
+        XCTAssertEqual(dropped.onTransportEvent(.failed), .deferUntilForeground)
+        XCTAssertEqual(dropped.onEnterForeground(isPeerConnected: true), .reconnectSession)
+
+        var intact = SessionBackgroundPolicy()
+        intact.markConnected()
+        intact.onEnterBackground()
+        XCTAssertEqual(intact.onEnterForeground(isPeerConnected: true), .resumeInPlace)
+        XCTAssertEqual(intact.onEnterForeground(isPeerConnected: false), .reconnectSession)
+
+        XCTAssertTrue(SessionBackgroundPolicy.shouldAutoReconnect(isGuest: false, hasPin: false))
+        XCTAssertTrue(SessionBackgroundPolicy.shouldAutoReconnect(isGuest: true, hasPin: true))
+        XCTAssertFalse(SessionBackgroundPolicy.shouldAutoReconnect(isGuest: true, hasPin: false))
+    }
+
     func testVirtualMouseMathAndPointerMode() {
         XCTAssertEqual(PointerControlMode.default, .directTouch)
         XCTAssertEqual(PointerControlMode.directTouch.toggled(), .virtualMouse)
@@ -746,5 +770,17 @@ final class DeskPeerCoreTests: XCTestCase {
             ),
             " [NAT: local=symmetric-random, remote=cone; srflx: local=1, remote=1, multi-ip]"
         )
+    }
+
+    func testVideoSettingsEncodesAndDecodesMaxBitrateKbps() throws {
+        let msg = ControlMessage(
+            type: "video.settings",
+            video: VideoSettings(fps: 60, width: 2560, height: 1440, codec: "av1", maxBitrateKbps: 50_000)
+        )
+        let encoded = try Wire.encoder.encode(msg)
+        let json = String(data: encoded, encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("\"max_bitrate_kbps\":50000"))
+        let decoded = try Wire.decoder.decode(ControlMessage.self, from: encoded)
+        XCTAssertEqual(decoded.video?.maxBitrateKbps, 50_000)
     }
 }

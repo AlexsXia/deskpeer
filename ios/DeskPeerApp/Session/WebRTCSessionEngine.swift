@@ -74,6 +74,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let forceTurn: Bool
     private let forceNatRefresh: Bool
     private let preferredCodec: VideoCodec
+    private let maxBitrateKbps: Int
     private let initialStatusDetail: String?
     private let requestedPermissions: Permissions
     private var requestedFps: Int = 60
@@ -119,6 +120,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var negotiationStarted = false
     private var requestMode: String = ""
     private var everConnected = false
+    private var backgroundPolicy = SessionBackgroundPolicy()
+    private var backgroundCoordinator: SessionBackgroundCoordinator?
+    public var onForegroundReconnectNeeded: (@Sendable () -> Void)?
     private var offerSent = false
     private var remoteDescriptionSet = false
     private var remoteDescriptionSetAtUptime: TimeInterval = 0
@@ -154,6 +158,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guest: Bool,
         forceTurn: Bool,
         preferredCodec: VideoCodec,
+        maxBitrateKbps: Int = 0,
         requestedPermissions: Permissions? = nil,
         forceNatRefresh: Bool = false,
         initialStatusDetail: String? = nil
@@ -170,6 +175,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.forceTurn = forceTurn
         self.forceNatRefresh = forceNatRefresh
         self.preferredCodec = preferredCodec
+        self.maxBitrateKbps = maxBitrateKbps
         self.initialStatusDetail = initialStatusDetail
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
@@ -219,21 +225,72 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func setBackgrounded(_ backgrounded: Bool) {
-        DispatchQueue.main.async {
-            guard !self.isClosed(), self.isBackgrounded != backgrounded else { return }
-            self.isBackgrounded = backgrounded
-            self.activeFrameProxy?.setPaused(backgrounded)
-            if backgrounded {
-                self.videoWatchdog?.cancel()
-                self.videoWatchdog = nil
-            } else {
-                self.syncRendererSinkOnMain()
-                if self.state.phase == .connected && self.state.controlReady {
-                    self.sendVideoSettings()
-                }
-                self.maybeArmVideoWatchdogOnMain()
+        if Thread.isMainThread {
+            applyBackgroundedOnMain(backgrounded)
+        } else {
+            DispatchQueue.main.async {
+                self.applyBackgroundedOnMain(backgrounded)
             }
         }
+    }
+
+    private func applyBackgroundedOnMain(_ backgrounded: Bool) {
+        guard !isClosed() else { return }
+        if !backgrounded {
+            backgroundCoordinator?.endBackgroundGraceTask()
+            let action = withStateLock { () -> ForegroundResumeAction in
+                let peerConnected = latestPeerState == .connected &&
+                    (latestIceState == .connected || latestIceState == .completed)
+                return backgroundPolicy.onEnterForeground(isPeerConnected: peerConnected)
+            }
+            let wasBackgrounded = isBackgrounded
+            isBackgrounded = false
+            switch action {
+            case .reconnectSession:
+                if let reconnect = withStateLock({ onForegroundReconnectNeeded }) {
+                    reconnect()
+                } else {
+                    fail("已从后台返回，连接已断开，请点击重连", canRetryWithTurn: !forceTurn)
+                }
+                return
+            case .none, .resumeInPlace:
+                guard wasBackgrounded else { return }
+                SessionBackgroundCoordinator.setMetalViewsPaused(false, in: videoRenderer)
+                attachedVideoTrack?.isEnabled = true
+                syncRendererSinkOnMain()
+                if state.phase == .connected && state.controlReady {
+                    sendVideoSettings()
+                }
+                maybeArmVideoWatchdogOnMain()
+                if state.warning == "后台保持中，返回后将自动恢复…" {
+                    var next = state
+                    next.warning = nil
+                    state = next
+                }
+                return
+            }
+        }
+
+        withStateLock {
+            backgroundPolicy.onEnterBackground()
+            disconnectGraceWorkItem?.cancel()
+            disconnectGraceWorkItem = nil
+        }
+        let alreadyBackgrounded = isBackgrounded
+        isBackgrounded = true
+        activeFrameProxy?.setPaused(true)
+        videoWatchdog?.cancel()
+        videoWatchdog = nil
+        detachActiveFrameProxyOnMain()
+        attachedVideoTrack?.isEnabled = false
+        SessionBackgroundCoordinator.setMetalViewsPaused(true, in: videoRenderer)
+        if !alreadyBackgrounded {
+            backgroundCoordinator?.beginBackgroundGraceTask()
+        }
+    }
+
+    public func notifyForegroundReconnectUnavailable() {
+        fail("已从后台返回，连接已断开，请点击重连", canRetryWithTurn: !forceTurn)
     }
 
     private func onFirstFrameObservedOnMain(codec: VideoCodec, generation: UInt64, size: CGSize) {
@@ -260,17 +317,39 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func start() {
+        let coordinator = SessionBackgroundCoordinator(
+            onEnterBackground: { [weak self] in
+                self?.setBackgrounded(true)
+            },
+            onEnterForeground: { [weak self] in
+                self?.setBackgrounded(false)
+            }
+        )
+        let startCoordinator = {
+            coordinator.start()
+        }
+        withStateLock {
+            backgroundCoordinator = coordinator
+        }
+        if Thread.isMainThread {
+            startCoordinator()
+        } else {
+            DispatchQueue.main.async(execute: startCoordinator)
+        }
         runTask = Task {
             await connectAndNegotiate()
         }
     }
 
     public func close() {
-        let (wasClosed, socket, pc, runningStats, devId) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String) in
+        let (wasClosed, socket, pc, runningStats, devId, bgCoordinator) = withStateLock { () -> (Bool, SignalSocket?, RTCPeerConnection?, Task<Void, Never>?, String, SessionBackgroundCoordinator?) in
             if closed {
-                return (true, nil, nil, nil, "")
+                return (true, nil, nil, nil, "", nil)
             }
             closed = true
+            let coord = backgroundCoordinator
+            backgroundCoordinator = nil
+            onForegroundReconnectNeeded = nil
             requestTimeoutWorkItem?.cancel()
             requestTimeoutWorkItem = nil
             negotiationTimeoutWorkItem?.cancel()
@@ -298,9 +377,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
             pendingIceCandidates.removeAll()
-            return (false, s, p, runningStats, localDeviceId)
+            return (false, s, p, runningStats, localDeviceId, coord)
         }
         guard !wasClosed else { return }
+
+        bgCoordinator?.stop()
 
         runTask?.cancel()
         runningStats?.cancel()
@@ -593,7 +674,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         sendControl(
             ControlMessage(
                 type: "video.settings",
-                video: VideoSettings(fps: currentFps, width: dims.width, height: dims.height, codec: selected.wireValue)
+                video: VideoSettings(
+                    fps: currentFps,
+                    width: dims.width,
+                    height: dims.height,
+                    codec: selected.wireValue,
+                    maxBitrateKbps: maxBitrateKbps > 0 ? maxBitrateKbps : nil
+                )
             )
         )
     }
@@ -1239,6 +1326,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
         }
         guard let renderer = videoRenderer, let track = attachedVideoTrack else { return }
+        if isBackgrounded {
+            detachActiveFrameProxyOnMain()
+            track.isEnabled = false
+            SessionBackgroundCoordinator.setMetalViewsPaused(true, in: renderer)
+            return
+        }
+        track.isEnabled = true
         detachActiveFrameProxyOnMain()
         let generation = withStateLock { activeVideoGeneration }
         let codec = activeVideoCodec
@@ -1742,24 +1836,26 @@ private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
 
     func setSize(_ size: CGSize) {
         lock.lock()
-        let skip = paused
-        lock.unlock()
-        guard !skip else { return }
+        defer { lock.unlock() }
+        guard !paused else { return }
         target?.setSize(size)
     }
 
     func renderFrame(_ frame: RTCVideoFrame?) {
+        var notifySize: CGSize?
         lock.lock()
-        let skip = paused
-        let alreadyNotified = notified
-        if !skip && !alreadyNotified && frame != nil {
-            notified = true
+        if paused {
+            lock.unlock()
+            return
         }
-        lock.unlock()
-        guard !skip else { return }
+        if !notified, let frame {
+            notified = true
+            notifySize = CGSize(width: Int(frame.width), height: Int(frame.height))
+        }
         target?.renderFrame(frame)
-        if !alreadyNotified, let frame {
-            onFirstFrame(CGSize(width: Int(frame.width), height: Int(frame.height)))
+        lock.unlock()
+        if let notifySize {
+            onFirstFrame(notifySize)
         }
     }
 }
@@ -1782,14 +1878,29 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
-        withStateLock {
+        let deferBg = withStateLock { () -> Bool in
             latestIceState = newState
             if newState == .connected || newState == .completed {
+                backgroundPolicy.markConnected()
                 p2pIceGraceWorkItem?.cancel()
                 p2pIceGraceWorkItem = nil
                 peerPunchWorkItems.forEach { $0.cancel() }
                 peerPunchWorkItems.removeAll()
+                return false
             }
+            if newState == .failed {
+                return backgroundPolicy.onTransportEvent(.failed) == .deferUntilForeground
+            }
+            if newState == .disconnected {
+                return backgroundPolicy.onTransportEvent(.disconnected) == .deferUntilForeground
+            }
+            return false
+        }
+        if deferBg {
+            updateState {
+                $0.warning = "后台保持中，返回后将自动恢复…"
+            }
+            return
         }
         if newState == .failed {
             let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
@@ -1810,6 +1921,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
         case .connected:
             withStateLock {
                 everConnected = true
+                backgroundPolicy.markConnected()
                 negotiationTimeoutWorkItem?.cancel()
                 negotiationTimeoutWorkItem = nil
                 disconnectGraceWorkItem?.cancel()
@@ -1822,7 +1934,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             updateState {
                 $0.phase = .connected
                 $0.statusDetail = self.forceTurn ? "ONIE TURN 中继已连接" : "WebRTC P2P 已直连"
-                if $0.warning == "网络连接暂时中断，正在等待自动恢复…" {
+                if $0.warning == "网络连接暂时中断，正在等待自动恢复…" || $0.warning == "后台保持中，返回后将自动恢复…" {
                     $0.warning = nil
                 }
             }
@@ -1831,13 +1943,27 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             startStatsPolling()
         case .disconnected:
+            let shouldDefer = withStateLock { () -> Bool in
+                let deferIt = backgroundPolicy.onTransportEvent(.disconnected) == .deferUntilForeground
+                if deferIt {
+                    disconnectGraceWorkItem?.cancel()
+                    disconnectGraceWorkItem = nil
+                }
+                return deferIt
+            }
+            if shouldDefer {
+                updateState {
+                    $0.warning = "后台保持中，返回后将自动恢复…"
+                }
+                return
+            }
             updateState {
                 $0.warning = "网络连接暂时中断，正在等待自动恢复…"
             }
             let graceItem = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 let stillNotConnected = self.withStateLock {
-                    !self.closed && self.latestPeerState != .connected
+                    !self.closed && self.latestPeerState != .connected && !self.backgroundPolicy.isBackgrounded
                 }
                 if stillNotConnected {
                     let msg = self.forceTurn
@@ -1857,6 +1983,20 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 }
             }
         case .failed:
+            let shouldDefer = withStateLock { () -> Bool in
+                let deferIt = backgroundPolicy.onTransportEvent(.failed) == .deferUntilForeground
+                if deferIt {
+                    disconnectGraceWorkItem?.cancel()
+                    disconnectGraceWorkItem = nil
+                }
+                return deferIt
+            }
+            if shouldDefer {
+                updateState {
+                    $0.warning = "后台保持中，返回后将自动恢复…"
+                }
+                return
+            }
             let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
             let shouldGrace = withStateLock { !forceTurn && !everConnected }
             if shouldGrace {
@@ -1865,6 +2005,20 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 fail(msg, canRetryWithTurn: !forceTurn)
             }
         case .closed:
+            let shouldDefer = withStateLock { () -> Bool in
+                let deferIt = backgroundPolicy.onTransportEvent(.closed) == .deferUntilForeground
+                if deferIt {
+                    disconnectGraceWorkItem?.cancel()
+                    disconnectGraceWorkItem = nil
+                }
+                return deferIt
+            }
+            if shouldDefer {
+                updateState {
+                    $0.warning = "后台保持中，返回后将自动恢复…"
+                }
+                return
+            }
             let shouldEnd = withStateLock { !closed && !fatalHandled && latestPhase != .error }
             if shouldEnd {
                 updateState {

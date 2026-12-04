@@ -282,6 +282,7 @@
     <string name="session_status_connecting_p2p">正在建立 P2P 直连链路…</string>
     <string name="session_status_retrying_p2p">P2P 直连受阻，正在自动重试一次…</string>
     <string name="session_status_reconnecting_network">网络连接暂时中断，正在等待自动恢复…</string>
+    <string name="session_status_reconnecting_background">正在重新连接会话…</string>
     <string name="session_error_turn_unavailable">已开启 TURN 中继，但未配置可用的 TURN 服务器。</string>
     <string name="session_status_connecting_turn">正在建立 TURN 中继链路…</string>
     <string name="session_status_approved">远程电脑已同意</string>
