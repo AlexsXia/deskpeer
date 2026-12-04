@@ -720,18 +720,31 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var reason: String?
     public var videoCodecs: [String]?
     public var videoCodec: String?
+    public var natType: String?
+    public var natPortStep: Int?
 
     enum CodingKeys: String, CodingKey {
         case accepted, reason
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
+        case natType = "nat_type"
+        case natPortStep = "nat_port_step"
     }
 
-    public init(accepted: Bool, reason: String? = nil, videoCodecs: [String]? = nil, videoCodec: String? = nil) {
+    public init(
+        accepted: Bool,
+        reason: String? = nil,
+        videoCodecs: [String]? = nil,
+        videoCodec: String? = nil,
+        natType: String? = nil,
+        natPortStep: Int? = nil
+    ) {
         self.accepted = accepted
         self.reason = reason
         self.videoCodecs = videoCodecs
         self.videoCodec = videoCodec
+        self.natType = natType
+        self.natPortStep = natPortStep
     }
 
     public init(from decoder: Decoder) throws {
@@ -740,6 +753,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
+        natType = try c.decodeIfPresent(String.self, forKey: .natType)
+        natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
     }
 }
 

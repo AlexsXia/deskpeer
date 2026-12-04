@@ -359,6 +359,21 @@ final class DeskPeerCoreTests: XCTestCase {
         let decoded = try Wire.decoder.decode(SessionRequestPayload.self, from: data)
         XCTAssertEqual(decoded.natType, NatProbeResult.typeCone)
         XCTAssertNil(decoded.natPortStep)
+
+        let acceptPayload = SessionAcceptPayload(
+            accepted: true,
+            videoCodecs: ["av1"],
+            natType: NatProbeResult.typeSymmetricSequential,
+            natPortStep: 2
+        )
+        let acceptData = try Wire.encoder.encode(acceptPayload)
+        let decodedAccept = try Wire.decoder.decode(SessionAcceptPayload.self, from: acceptData)
+        XCTAssertEqual(decodedAccept.natType, NatProbeResult.typeSymmetricSequential)
+        XCTAssertEqual(decodedAccept.natPortStep, 2)
+
+        let omittedAccept = try Wire.decoder.decode(SessionAcceptPayload.self, from: Data(#"{"accepted":true}"#.utf8))
+        XCTAssertNil(omittedAccept.natType)
+        XCTAssertNil(omittedAccept.natPortStep)
     }
 
     func testSessionOrientationDefaultsToPortraitAndToggles() {

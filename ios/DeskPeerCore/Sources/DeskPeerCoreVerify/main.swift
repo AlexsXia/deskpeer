@@ -91,7 +91,16 @@ struct DeskPeerCoreVerify {
         let acceptEnvData = Data(#"{"type":"session.accept","payload":{"accepted":true,"video_codecs":["av1","vp9"]}}"#.utf8)
         let decodedAcceptEnv = try Wire.decoder.decode(Envelope.self, from: acceptEnvData)
         let decodedAccept = try decodedAcceptEnv.decodePayload(SessionAcceptPayload.self)
-        expect(decodedAccept?.accepted == true && decodedAccept?.videoCodecs == ["av1", "vp9"], "SessionAcceptPayload decodes without optional fields")
+        expect(
+            decodedAccept?.accepted == true && decodedAccept?.videoCodecs == ["av1", "vp9"] && decodedAccept?.natType == nil && decodedAccept?.natPortStep == nil,
+            "SessionAcceptPayload decodes without optional fields"
+        )
+        let acceptWithNatData = Data(#"{"type":"session.accept","payload":{"accepted":true,"video_codecs":["av1"],"nat_type":"symmetric-sequential","nat_port_step":2}}"#.utf8)
+        let decodedAcceptWithNat = try Wire.decoder.decode(Envelope.self, from: acceptWithNatData).decodePayload(SessionAcceptPayload.self)
+        expect(
+            decodedAcceptWithNat?.accepted == true && decodedAcceptWithNat?.natType == "symmetric-sequential" && decodedAcceptWithNat?.natPortStep == 2,
+            "SessionAcceptPayload decodes nat_type and nat_port_step"
+        )
         _ = permsData
 
         let partialPerms = try Wire.decoder.decode(Permissions.self, from: Data(#"{"screen":true,"mouse":true}"#.utf8))
