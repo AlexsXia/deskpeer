@@ -355,6 +355,17 @@ class VideoCodecNegotiationTest {
         assertEquals(60, normalizeVideoFps(0))
     }
 
+    @Test fun normalizeSessionBitrateCapMbpsClampsManualRangeAndAllowsAuto() {
+        assertEquals(0, SessionQuality().maxBitrateMbps)
+        assertEquals(0, normalizeSessionBitrateCapMbps(0))
+        assertEquals(0, normalizeSessionBitrateCapMbps(-5))
+        assertEquals(4, normalizeSessionBitrateCapMbps(1))
+        assertEquals(4, normalizeSessionBitrateCapMbps(4))
+        assertEquals(24, normalizeSessionBitrateCapMbps(24))
+        assertEquals(100, normalizeSessionBitrateCapMbps(100))
+        assertEquals(100, normalizeSessionBitrateCapMbps(250))
+    }
+
     @Test fun stalePendingCodecStatusAllowsFastHostFallbackWhenPendingRemoved() {
         // In-flight stale status while host still advertises pending codec: ignore within window.
         assertTrue(

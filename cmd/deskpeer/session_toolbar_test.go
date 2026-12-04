@@ -410,3 +410,69 @@ func TestRenderSessionToolbarShowcase(t *testing.T) {
 	cs.updateFileTransfer("send", "f1", "架构设计方案.pdf", "4.2 MB / 12.8 MB · 33%", 4200, 12800, true, badgeAccent, 0)
 	save("session_file_transfer.png")
 }
+
+func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a := newSettingsTestApp(appearanceDark)
+	a.quitting.Store(true)
+	a.accountPrefs.BitrateCapMbps = 0
+	a.accountPrefs.DefaultCodec = "auto"
+
+	cs := &controllerSession{
+		app:             a,
+		targetName:      "Office-Win11",
+		bitmap:          ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720))),
+		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 60, Primary: true}},
+		selectedMonitor: 0,
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native (2560x1440)", Width: 2560, Height: 1440},
+			{Name: "1080p", Width: 1920, Height: 1080},
+			{Name: "720p", Width: 1280, Height: 720},
+		},
+		videoFPSIndex:          1,
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+		videoCodecIndex:        0,
+		videoRelay:             true,
+		forceRelay:             true,
+		displayPopoverOpen:     true,
+		permissions:            protocol.AllPermissions(),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+	}
+	cs.videoRelayActive.Store(true)
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	tt := ui.NewTester(a.sessionView, 1200, 760)
+	if !tt.HasText("Bitrate Cap") {
+		t.Fatal("expected Bitrate Cap control inside legacy session Display popover")
+	}
+	if !tt.HasText("Codec") {
+		t.Fatal("expected Codec control inside legacy session Display popover")
+	}
+	if tt.HasText("TURN relay cap 720p") {
+		t.Fatal("unexpected stale TURN relay cap 720p badge in Display popover")
+	}
+
+	if err := tt.Click("24M"); err != nil {
+		t.Fatalf("click 24M bitrate preset: %v", err)
+	}
+	if a.accountPrefs.BitrateCapMbps != 24 {
+		t.Fatalf("accountPrefs.BitrateCapMbps = %d, want 24", a.accountPrefs.BitrateCapMbps)
+	}
+	vs, ok := cs.currentVideoSettings()
+	if !ok || vs.MaxBitrateKbps != 24_000 {
+		t.Fatalf("currentVideoSettings() = (%+v, %v), want MaxBitrateKbps=24000", vs, ok)
+	}
+
+	cs.applyVideoCodecChoice(2) // VP9
+	if got := cs.currentVideoCodecPreference(); got != protocol.VideoCodecVP9 {
+		t.Fatalf("currentVideoCodecPreference = %q, want vp9", got)
+	}
+	if a.accountPrefs.DefaultCodec != "vp9" {
+		t.Fatalf("accountPrefs.DefaultCodec = %q, want vp9", a.accountPrefs.DefaultCodec)
+	}
+}

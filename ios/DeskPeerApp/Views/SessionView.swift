@@ -130,6 +130,7 @@ struct SessionView: View {
                 negotiatedCodecs: state.negotiatedVideoCodecs,
                 requestedFps: state.requestedFps,
                 resolutionPreset: state.resolutionPreset,
+                bitrateCapMbps: state.bitrateCapMbps,
                 pathLabel: state.pathLabel,
                 rttMs: state.rttMs,
                 width: state.frameWidth,
@@ -148,6 +149,11 @@ struct SessionView: View {
                 },
                 onSelectCodec: { codec in
                     engine.selectCodec(codec)
+                    Task { await vm.setPreferredCodec(codec.wireValue) }
+                },
+                onSelectBitrateMbps: { mbps in
+                    engine.selectBitrateCapMbps(mbps)
+                    Task { await vm.setBitrateCapMbps(mbps) }
                 },
                 onRetryWithTurn: {
                     showQuality = false

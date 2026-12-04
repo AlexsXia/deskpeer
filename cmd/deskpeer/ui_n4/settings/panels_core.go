@@ -89,36 +89,10 @@ func renderMediaPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, ac
 	s := st.Settings
 	kit.Card(c, tok, 20, 22, 14, func() {
 		kit.SectionHeader(c, tok,
-			act.Translate("Video & Bitrate Pipeline"),
-			act.Translate("Select default hardware/software codec and upper bandwidth ceiling."),
-			func() {
-				kit.StatusPill(c, tok, fmt.Sprintf("%d Mbps", s.BitrateMbps), styles.ToneAccent, false)
-			},
+			act.Translate("Session Channels & Display"),
+			act.Translate("Configure default pre-connect channels. Video codec and bitrate cap are adjusted live in the control session Display menu."),
+			nil,
 		)
-
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
-			ui.Text(c, act.Translate("Preferred codec")).FontSize(styles.TextSM).FontWeight(500).TextColor(tok.ColorTextSecondary)
-			ui.Box(c).Grow(1)
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: "AUTO"},
-				{Label: "VP8"},
-				{Label: "VP9"},
-				{Label: "AV1"},
-			}, s.CodecIdx, false, true, reduceMotion, act.Settings.SetCodecIdx)
-		})
-
-		kit.Groove(c, tok, 12, 14, 8, styles.RadiusMD, func() {
-			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, act.Translate("Bitrate cap")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
-				if s.LinkSpeedLabel != "" {
-					kit.StatusPill(c, tok, s.LinkSpeedLabel, styles.ToneNeutral, false)
-				}
-				kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Re-detect link bandwidth"), 26, true, false, reduceMotion, act.Settings.RefreshLinkSpeed)
-				ui.Box(c).Grow(1)
-				ui.Text(c, fmt.Sprintf("%d Mbps", s.BitrateMbps)).FontSize(styles.TextMD).FontWeight(700).TextColor(tok.ColorTextPrimary)
-			})
-			kit.BitrateSlider(c, tok, act.Translate("Bitrate cap"), s.BitrateMbps, s.MinBitrateMbps, s.MaxBitrateMbps, s.MidBitrateMbps, act.Settings.ChangeBitrate, act.Settings.CommitBitrate)
-		})
 
 		ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 			ui.Text(c, act.Translate("Default pre-connect channels")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextSecondary)
@@ -146,6 +120,12 @@ func renderMediaPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, ac
 					})
 				})
 			})
+		})
+
+		kit.GrooveRow(c, tok, 10, 14, 10, styles.RadiusMD, func() {
+			ui.Box(c).Width(7).Height(7).Radius(styles.RadiusPill).Background(tok.ColorSuccessIndicator).Shrink(0)
+			ui.Text(c, act.Translate("Adjust video codec and bitrate cap directly from the Display menu while controlling a remote device.")).
+				FontSize(styles.TextSM).TextColor(tok.ColorTextSecondary).Grow(1).LineHeight(1.4)
 		})
 	})
 }

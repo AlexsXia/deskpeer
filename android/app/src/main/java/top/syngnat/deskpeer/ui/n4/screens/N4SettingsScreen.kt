@@ -55,7 +55,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
  * Includes themePreset (N4 / 12T / Classic) + colorMode sync, defaultPointerMode,
- * defaultCodec (Auto / AV1 / VP9 / VP8), trackpad sensitivity, TURN, sw-decode, biometric lock,
+ * trackpad sensitivity, TURN, sw-decode, biometric lock,
  * Desktop QR login approval, server RTT/URL, and in-app APK updater.
  */
 @Composable
@@ -230,21 +230,6 @@ fun N4SettingsScreen(
                     Text("1.0x", color = n4.textSecondary, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold, modifier = Modifier.offset(x = midX))
                     Text("2.5x", color = n4.textMuted, fontSize = N4TokensGen.TextXs, modifier = Modifier.align(Alignment.CenterEnd))
                 }
-                Spacer(Modifier.height(N4TokensGen.SpaceS2))
-
-                Text(
-                    text = stringResource(R.string.settings_default_codec),
-                    color = n4.textSecondary,
-                    fontSize = N4TokensGen.TextXs,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(N4TokensGen.SpaceS1))
-                val codecs = listOf("auto", "av1", "vp9", "vp8")
-                N4SegmentedRow(
-                    items = listOf("AUTO", "AV1", "VP9", "VP8"),
-                    selectedIndex = codecs.indexOf(prefs.defaultCodec.lowercase()).coerceAtLeast(0),
-                    onSelect = { idx -> onUpdatePreferences(prefs.copy(defaultCodec = codecs[idx])) },
-                )
                 Spacer(Modifier.height(N4TokensGen.SpaceS3))
 
                 N4ToggleRow(

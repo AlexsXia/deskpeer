@@ -232,54 +232,6 @@ func renderFileTransferCard(c *ui.Context, tok styles.Tokens, ft uibridge.FileTr
 	})
 }
 
-func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
-	if st.OpenPopover == "" {
-		return
-	}
-	ui.Box(c).Key("session-pop-dismiss").Absolute().Left(0).Top(0).Right(0).Bottom(0).ZIndex(10).OnClick(act.ClosePopovers)
-	pop := ui.Box(c).Absolute().Top(56).Right(18).Width(290).ZIndex(11)
-	motion.ApplyPopoverTransition(pop, "session-pop:"+st.OpenPopover, reduceMotion).Children(func() {
-		kit.HeroCard(c, tok, 14, 16, 10, func() {
-			switch st.OpenPopover {
-			case "display":
-				ui.Text(c, act.Translate("Display & quality")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				for _, m := range st.Monitors {
-					mon := m
-					kit.ListRow(c, tok, mon.Label, mon.Active, func() { act.SelectMonitor(mon.Index) }, func() {
-						ui.Text(c, mon.Label).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).Grow(1)
-						if mon.Active {
-							ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorSuccess)
-						}
-					})
-				}
-				kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-					{Label: act.Translate("Fit")},
-					{Label: "1:1"},
-				}, st.FitMode, true, false, reduceMotion, act.SetFitMode)
-				kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-					{Label: "Auto"}, {Label: "Smooth"}, {Label: "HD"}, {Label: "Ultra"},
-				}, st.QualityPreset, true, false, reduceMotion, act.SetQualityPreset)
-
-			case "audio":
-				ui.Text(c, act.Translate("Audio & microphone")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				kit.ToggleRow(c, tok, act.Translate("Remote sound"), "", st.AudioEnabled, false, reduceMotion, act.ToggleAudio)
-				kit.ToggleRow(c, tok, act.Translate("Microphone"), st.MicLabel, st.MicEnabled, !st.MicSupported, reduceMotion, act.ToggleMic)
-
-			case "actions":
-				ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
-				kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
-				kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
-				kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
-				kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
-				if st.PrivacyAvail {
-					kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)
-				}
-			}
-		})
-	})
-}
-
 func metricWell(c *ui.Context, tok styles.Tokens, label, val string, tone styles.Tone, reduceMotion bool) {
 	ui.Box(c).Grow(1).Children(func() {
 		kit.Groove(c, tok, 10, 12, 3, styles.RadiusMD, func() {

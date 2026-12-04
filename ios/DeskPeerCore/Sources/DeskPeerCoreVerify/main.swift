@@ -200,6 +200,16 @@ struct DeskPeerCoreVerify {
             "supportedFpsOptions and normalizeFps support 30/60/90/120"
         )
         expect(
+            SessionMediaPolicy.normalizeBitrateCapMbps(0) == 0 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(-1) == 0 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(2) == 4 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(4) == 4 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(24) == 24 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(100) == 100 &&
+            SessionMediaPolicy.normalizeBitrateCapMbps(500) == 100,
+            "normalizeBitrateCapMbps allows 0 (auto) and clamps manual cap to 4..100"
+        )
+        expect(
             VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
                 reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
             ) &&

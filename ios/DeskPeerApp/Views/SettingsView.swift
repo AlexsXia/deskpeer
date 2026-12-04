@@ -261,7 +261,7 @@ struct SettingsView: View {
 
                 // 6. Media & P2P/TURN Transport Policy
                 Spacer().frame(height: 18)
-                SectionLabel(text: "连接与视频编码")
+                SectionLabel(text: "连接方式")
                 Spacer().frame(height: 8)
                 PaperPanel(padding: 16) {
                     HStack(spacing: 12) {
@@ -280,26 +280,6 @@ struct SettingsView: View {
                         ))
                         .labelsHidden()
                         .tint(p.accent)
-                    }
-
-                    Spacer().frame(height: 14)
-                    Text("默认视频编码（按 AV1 → VP9 → VP8 协商）")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(p.textMuted)
-                    Spacer().frame(height: 8)
-                    HStack(spacing: 8) {
-                        OptionPillChip(label: "自动", selected: vm.preferredCodec == "auto") {
-                            Task { await vm.setPreferredCodec("auto") }
-                        }
-                        OptionPillChip(label: "AV1", selected: vm.preferredCodec == "av1") {
-                            Task { await vm.setPreferredCodec("av1") }
-                        }
-                        OptionPillChip(label: "VP9", selected: vm.preferredCodec == "vp9") {
-                            Task { await vm.setPreferredCodec("vp9") }
-                        }
-                        OptionPillChip(label: "VP8", selected: vm.preferredCodec == "vp8") {
-                            Task { await vm.setPreferredCodec("vp8") }
-                        }
                     }
                 }
 

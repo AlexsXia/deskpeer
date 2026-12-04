@@ -2240,23 +2240,8 @@ func (s *liveSession) currentVideoSettings() protocol.VideoSettings {
 	return s.applyVideoSettings(nil)
 }
 
-const (
-	relayMaxFrameWidth  = 1280
-	relayMaxFrameHeight = 720
-)
-
-func videoFrameSize(settings protocol.VideoSettings, relay bool) (int, int) {
+func videoFrameSize(settings protocol.VideoSettings, _ bool) (int, int) {
 	width, height := settings.Width, settings.Height
-	if relay && width > 0 && height > 0 {
-		if width > relayMaxFrameWidth {
-			height = max(2, height*relayMaxFrameWidth/width)
-			width = relayMaxFrameWidth
-		}
-		if height > relayMaxFrameHeight {
-			width = max(2, width*relayMaxFrameHeight/height)
-			height = relayMaxFrameHeight
-		}
-	}
 	// YUV 4:2:0 needs whole chroma pairs.
 	if width > 1 {
 		width &^= 1

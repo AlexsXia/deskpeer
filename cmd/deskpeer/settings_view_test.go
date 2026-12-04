@@ -99,7 +99,9 @@ func TestSettingsViewDefaultAndOutOfRangeFallback(t *testing.T) {
 			t.Fatalf("cat=%d: expected 'Appearance & Display Language'", initialCat)
 		}
 		for _, absent := range []string{
-			"Video & Bitrate Pipeline",
+			"Session Channels & Display",
+			"Preferred Video Codec",
+			"Bitrate Cap",
 			"Pre-connect Channels",
 			"Signaling, STUN & ONIE TURN",
 			"Window & Tray Behavior",
@@ -128,32 +130,32 @@ func TestSettingsViewSidebarCategorySwitching(t *testing.T) {
 		{
 			navLabel:    "Video & Channels",
 			wantCat:     settingsCatMedia,
-			wantPresent: []string{"Video & Bitrate Pipeline", "Pre-connect Channels", "Preferred Video Codec"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Keyboard & Interception Policy", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+			wantPresent: []string{"Session Channels & Display", "Pre-connect Channels", "Sharp Text (4:4:4)"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Preferred Video Codec", "Bitrate Cap", "Keyboard & Interception Policy", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
 		},
 		{
 			navLabel:    "Shortcuts & Keyboard",
 			wantCat:     settingsCatShortcuts,
 			wantPresent: []string{"Keyboard & Interception Policy", "Remote Session Shortcuts", "Toggle Full Screen"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Session Channels & Display", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
 		},
 		{
 			navLabel:    "Network & Window",
 			wantCat:     settingsCatNetwork,
 			wantPresent: []string{"Signaling, STUN & ONIE TURN", "Window & Tray Behavior", "ONIE TURN Relay"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Identity & Unattended Access"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Session Channels & Display", "Identity & Unattended Access"},
 		},
 		{
 			navLabel:    "Security & Host",
 			wantCat:     settingsCatSecurity,
 			wantPresent: []string{"Identity & Unattended Access", "Privacy, Lock & Startup", "Host privacy blackout screen"},
-			wantAbsent:  []string{"Theme Preset & Account Sync", "Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN"},
+			wantAbsent:  []string{"Theme Preset & Account Sync", "Session Channels & Display", "Signaling, STUN & ONIE TURN"},
 		},
 		{
 			navLabel:    "Appearance & Language",
 			wantCat:     settingsCatAppearance,
 			wantPresent: []string{"Theme Preset & Account Sync", "Appearance & Display Language", "Android auto-follows account preset changes."},
-			wantAbsent:  []string{"Video & Bitrate Pipeline", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
+			wantAbsent:  []string{"Session Channels & Display", "Signaling, STUN & ONIE TURN", "Identity & Unattended Access"},
 		},
 	}
 

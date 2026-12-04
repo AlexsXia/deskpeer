@@ -1232,9 +1232,6 @@ func (cs *controllerSession) handleControl(data []byte) {
 				}
 				if message.Video != nil && activeCodec != protocol.VideoCodecAuto {
 					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
-					if message.Relay && message.Video.Width <= 1280 && message.Video.Height <= 720 {
-						cs.status += " · " + tr("TURN relay cap 720p")
-					}
 				}
 			})
 		}

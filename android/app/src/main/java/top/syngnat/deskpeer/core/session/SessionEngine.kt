@@ -85,7 +85,11 @@ data class SessionQuality(
     val fps: Int = 60,
     val resolution: ResolutionPreset = ResolutionPreset.NATIVE,
     val codec: VideoCodec = VideoCodec.AUTO,
+    val maxBitrateMbps: Int = 0,
 )
+
+fun normalizeSessionBitrateCapMbps(mbps: Int): Int =
+    if (mbps <= 0) 0 else mbps.coerceIn(4, 100)
 
 data class SessionUiState(
     val targetName: String = "",
@@ -187,7 +191,10 @@ class SessionEngine(
             targetPlatform = target.platform,
             statusDetail = initialStatusDetail.orEmpty(),
             permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true),
-            quality = SessionQuality(codec = preferredCodec),
+            quality = SessionQuality(
+                codec = preferredCodec,
+                maxBitrateMbps = if (maxBitrateKbps > 0) normalizeSessionBitrateCapMbps(maxBitrateKbps / 1000) else 0,
+            ),
         ),
     )
     val state: StateFlow<SessionUiState> = stateFlow
@@ -502,6 +509,7 @@ class SessionEngine(
         fps: Int? = null,
         resolution: ResolutionPreset? = null,
         codec: VideoCodec? = null,
+        maxBitrateMbps: Int? = null,
     ) {
         val current = stateFlow.value.quality
         if (codec != null && codec != VideoCodec.AUTO && codec !in stateFlow.value.negotiatedVideoCodecs) {
@@ -518,6 +526,7 @@ class SessionEngine(
             fps = fps?.let(::normalizeVideoFps) ?: current.fps,
             resolution = resolution ?: current.resolution,
             codec = codec ?: current.codec,
+            maxBitrateMbps = maxBitrateMbps?.let(::normalizeSessionBitrateCapMbps) ?: current.maxBitrateMbps,
         )
         if (codec != null) {
             stickyWarning = false
@@ -1524,7 +1533,7 @@ class SessionEngine(
                     width = width,
                     height = height,
                     codec = codec.wireValue,
-                    maxBitrateKbps = maxBitrateKbps.takeIf { it > 0 },
+                    maxBitrateKbps = (state.quality.maxBitrateMbps * 1000).takeIf { it > 0 },
                 ),
             ),
         )

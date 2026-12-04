@@ -232,6 +232,10 @@
     <string name="quality_fps">帧率</string>
     <string name="quality_resolution">分辨率</string>
     <string name="quality_codec">编码格式</string>
+    <string name="quality_bitrate">码率上限</string>
+    <string name="quality_bitrate_auto">自动</string>
+    <string name="quality_bitrate_auto_value">自动（16 Mbps）</string>
+    <string name="quality_bitrate_mbps">%1$d Mbps</string>
     <string name="quality_codec_active">当前生效：%1$s</string>
     <string name="quality_codec_auto">自动（AV1/VP9/VP8）</string>
     <string name="quality_codec_vp9">VP9</string>
@@ -387,8 +391,6 @@
     <string name="settings_preset_12t">12T 光学跳线台</string>
     <string name="settings_preset_classic">经典蓝石面板</string>
     <string name="settings_default_pointer_mode">默认指针模式</string>
-    <string name="settings_default_codec">默认视频编码器</string>
-    <string name="settings_default_codec_hint">用于新发起的远程会话；自动优先硬件 AV1、VP9 或 VP8。</string>
     <string name="action_paste">粘贴</string>
     <string name="session_switch_turn">切换 TURN 中继重连</string>
     <string name="portrait_deck_title">单手触控舱</string>

@@ -40,6 +40,7 @@ struct SessionChromeSnapshot: Equatable {
     var negotiatedVideoCodecs: [VideoCodec]
     var requestedFps: Int
     var resolutionPreset: ResolutionPreset
+    var bitrateCapMbps: Int
     var frameWidth: Int?
     var frameHeight: Int?
     var videoFrameSeen: Bool
@@ -60,6 +61,7 @@ struct SessionChromeSnapshot: Equatable {
         self.negotiatedVideoCodecs = s.negotiatedVideoCodecs
         self.requestedFps = s.requestedFps
         self.resolutionPreset = s.resolutionPreset
+        self.bitrateCapMbps = s.bitrateCapMbps
         self.frameWidth = s.frameWidth
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
@@ -495,6 +497,12 @@ final class AppViewModel: ObservableObject {
         let normalized = clean.isEmpty ? "auto" : clean
         preferredCodec = normalized
         store.setPreferredCodec(normalized)
+        await syncPreferences()
+    }
+
+    func setBitrateCapMbps(_ mbps: Int) async {
+        let normalized = SessionMediaPolicy.normalizeBitrateCapMbps(mbps)
+        bitrateCapMbps = normalized
         await syncPreferences()
     }
 

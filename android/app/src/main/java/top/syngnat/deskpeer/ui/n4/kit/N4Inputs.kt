@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,6 +235,8 @@ fun N4Slider(
     onValueChangeFinished: () -> Unit,
     valueRange: ClosedFloatingPointRange<Float> = 0.5f..2.5f,
     midValue: Float = 1.0f,
+    step: Float = 0.1f,
+    onStage: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val n4 = LocalN4Palette.current
@@ -243,37 +246,49 @@ fun N4Slider(
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val ratio = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val midRatio = ((midValue - valueRange.start) / span).coerceIn(0f, 1f)
+    val safeStep = step.coerceAtLeast(0.01f)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
 
-    fun updateAt(x: Float, width: Float) {
-        val usable = (width - 24f).coerceAtLeast(1f)
-        val frac = ((x - 12f) / usable).coerceIn(0f, 1f)
-        val snapped = ((valueRange.start + frac * span) * 10f).roundToInt() / 10f
-        onValueChange(snapped.coerceIn(valueRange.start, valueRange.endInclusive))
+    fun updateAt(x: Float, width: Float, padPx: Float) {
+        val usable = (width - padPx * 2f).coerceAtLeast(1f)
+        val frac = ((x - padPx) / usable).coerceIn(0f, 1f)
+        val raw = valueRange.start + frac * span
+        val snapped = (raw / safeStep).roundToInt() * safeStep
+        currentOnValueChange(snapped.coerceIn(valueRange.start, valueRange.endInclusive))
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(36.dp)
-            .pointerInput(valueRange) {
+            .pointerInput(valueRange, safeStep) {
+                val padPx = 12.dp.toPx()
                 detectTapGestures { offset ->
-                    updateAt(offset.x, size.width.toFloat())
-                    onValueChangeFinished()
+                    updateAt(offset.x, size.width.toFloat(), padPx)
+                    currentOnValueChangeFinished()
                 }
             }
-            .pointerInput(valueRange) {
+            .pointerInput(valueRange, safeStep) {
+                val padPx = 12.dp.toPx()
                 detectHorizontalDragGestures(
                     onDragStart = { dragging = true },
-                    onDragEnd = { dragging = false; onValueChangeFinished() },
-                    onDragCancel = { dragging = false; onValueChangeFinished() },
+                    onDragEnd = { dragging = false; currentOnValueChangeFinished() },
+                    onDragCancel = { dragging = false; currentOnValueChangeFinished() },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        updateAt(change.position.x, size.width.toFloat())
+                        updateAt(change.position.x, size.width.toFloat(), padPx)
                     },
                 )
             },
         contentAlignment = Alignment.Center,
     ) {
+        val trackBg = if (onStage) n4.stageRaised else n4.grooveStart
+        val trackBorder = if (onStage) n4.stageBorder else n4.divider
+        val activeFill = if (onStage) n4.stageAccent else n4.primaryStart
+        val notchColor = if (onStage) n4.stageMuted else n4.textMuted
+        val thumbFill = if (onStage) n4.stageText else n4.thumbStart
+        val haloColor = if (onStage) n4.stageAccent else n4.focusRing
         Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
             val padX = 12.dp.toPx()
             val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
@@ -285,23 +300,23 @@ fun N4Slider(
             val midX = padX + trackW * midRatio
 
             // Carved groove track
-            drawRoundRect(n4.grooveStart, Offset(padX, trackTop), Size(trackW, trackH), cr)
-            drawRoundRect(n4.divider, Offset(padX, trackTop), Size(trackW, trackH), cr, style = Stroke(1.dp.toPx()))
+            drawRoundRect(trackBg, Offset(padX, trackTop), Size(trackW, trackH), cr)
+            drawRoundRect(trackBorder, Offset(padX, trackTop), Size(trackW, trackH), cr, style = Stroke(1.dp.toPx()))
 
-            // Active obsidian fill
+            // Active fill
             val fillW = (thumbX - padX).coerceAtLeast(0f)
             if (fillW > 0f) {
-                drawRoundRect(n4.primaryStart, Offset(padX, trackTop), Size(fillW, trackH), cr)
+                drawRoundRect(activeFill, Offset(padX, trackTop), Size(fillW, trackH), cr)
             }
 
-            // Midpoint 1.0x ceramic notch
-            drawRoundRect(n4.textMuted, Offset(midX - 1.dp.toPx(), cy - 6.dp.toPx()), Size(2.dp.toPx(), 12.dp.toPx()), CornerRadius(1.dp.toPx()))
+            // Midpoint ceramic notch
+            drawRoundRect(notchColor, Offset(midX - 1.dp.toPx(), cy - 6.dp.toPx()), Size(2.dp.toPx(), 12.dp.toPx()), CornerRadius(1.dp.toPx()))
 
-            // Porcelain thumb with subtle shadow + blue focus halo
+            // Porcelain thumb with subtle shadow + focus halo
             val rPx = thumbR.toPx()
             drawCircle(n4.cardDrop, radius = rPx + 1.5.dp.toPx(), center = Offset(thumbX, cy + 1.5.dp.toPx()))
-            drawCircle(n4.thumbStart, radius = rPx, center = Offset(thumbX, cy))
-            drawCircle(n4.focusRing, radius = rPx, center = Offset(thumbX, cy), style = Stroke(2.dp.toPx()))
+            drawCircle(thumbFill, radius = rPx, center = Offset(thumbX, cy))
+            drawCircle(haloColor, radius = rPx, center = Offset(thumbX, cy), style = Stroke(2.dp.toPx()))
         }
     }
 }

@@ -29,6 +29,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var negotiatedVideoCodecs: [VideoCodec] = []
     public var requestedFps: Int = 60
     public var resolutionPreset: ResolutionPreset = .native
+    public var bitrateCapMbps: Int = 0
     public var fps: Int?
     public var frameWidth: Int?
     public var frameHeight: Int?
@@ -75,7 +76,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let forceTurn: Bool
     private let forceNatRefresh: Bool
     private let preferredCodec: VideoCodec
-    private let maxBitrateKbps: Int
+    private var maxBitrateKbps: Int
     private let initialStatusDetail: String?
     private let requestedPermissions: Permissions
     private var requestedFps: Int = 60
@@ -176,7 +177,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.forceTurn = forceTurn
         self.forceNatRefresh = forceNatRefresh
         self.preferredCodec = preferredCodec
-        self.maxBitrateKbps = maxBitrateKbps
+        let initialBitrateMbps = maxBitrateKbps > 0 ? SessionMediaPolicy.normalizeBitrateCapMbps(maxBitrateKbps / 1000) : 0
+        self.maxBitrateKbps = initialBitrateMbps > 0 ? initialBitrateMbps * 1000 : 0
         self.initialStatusDetail = initialStatusDetail
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
@@ -187,6 +189,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             permissions: defaultPerms,
             selectedCodecPreference: preferredCodec,
             videoCodec: preferredCodec,
+            bitrateCapMbps: initialBitrateMbps,
             pathLabel: forceTurn ? "TURN" : "P2P"
         )
         super.init()
@@ -685,6 +688,18 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             self.updateState { $0.resolutionPreset = preset }
             if self.state.controlReady {
                 self.sendVideoSettings(resolutionOverride: preset)
+            }
+        }
+    }
+
+    public func selectBitrateCapMbps(_ mbps: Int) {
+        let normalized = SessionMediaPolicy.normalizeBitrateCapMbps(mbps)
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.state.bitrateCapMbps != normalized else { return }
+            self.maxBitrateKbps = normalized > 0 ? normalized * 1000 : 0
+            self.updateState { $0.bitrateCapMbps = normalized }
+            if self.state.controlReady {
+                self.sendVideoSettings()
             }
         }
     }

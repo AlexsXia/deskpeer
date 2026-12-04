@@ -262,7 +262,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 优先使用纯 Go DXGI Desktop Duplication 采集并通过 raw pipe 喂给 FFmpeg（系统权限或桌面不可用时回退 `gdigrab`），macOS 优先使用 ScreenCaptureKit 连续流（回退 `avfoundation`），Linux X11 使用带 SHM 的 `xcbgrab`、Wayland 会话优先通过 `xdg-desktop-portal` + PipeWire 流采集；编码器优先级依次为硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）→ `libsvtav1`、`libvpx-vp9`（true CBR）、`libvpx`（true CBR + `-slices 4`），输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
 
-控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径目标最高 60 fps（最高到 1440p），1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径 1280×720、最高 30 fps、约 5 Mbps。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
+控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径目标最高 60 fps（最高到 1440p），1080p 约 16 Mbps、1440p 约 24 Mbps，4K 编码前先降到 1440p/30；TURN 路径不硬限 720p 分辨率（与 P2P 共享 1440p 编码上限），帧率最高 30 fps、默认码率约 4 Mbps（可在控制会话菜单调节码率上限）。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 1 秒；控制端使用 30 ms RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，在约 2 秒节流内降低码率并在丢包恢复后回升；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 限制约 3 Mbps。
 
 键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。AV1 编码失败时 Agent 先把 `video.status.codec` 切到 VP9（无 VP9 时切 VP8），VP9 失败再切 VP8；VP8 再失败时发送明确的视频错误并停止编码，不再建立 JPEG 屏幕通道。控制端解码器连续失败后通过 `video.fallback.codec` 请求下一档编码（AV1 → VP9 → VP8），收到新的 `video.status` 后切换解码器；VP8 解码也失败时停止视频并显示错误。
 
@@ -298,7 +298,7 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 ### 7.2 编码策略
 
 - Windows/macOS/Linux 屏幕主链路使用 FFmpeg 硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）或 `libsvtav1`、VP9 `libvpx-vp9`、VP8 `libvpx`。`libvpx-vp9`/`libvpx` 通过 `-minrate == -maxrate == -b:v` 锁定 `VPX_CBR`、VP8 启用 `-slices 4` 并发切片解码，统一输出 4:2:0 8-bit、关闭 B 帧，关键帧间隔约 2 秒（持续 PLI 风暴时触发快速恢复）。
-- P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/16 Mbps，不会直接以 4K/36 Mbps 出流。TURN 限制为 1280×720、最高 30 fps，码率约 4 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps，严格受控于 CBR / 上限码率。
+- P2P 有效帧率最高 60 fps；源为 4K 时编码前先缩到 1440p/30，因此 RTP 实际最高档约为 1440p/16 Mbps，不会直接以 4K/36 Mbps 出流。TURN 不再硬限 1280×720 分辨率（最高仍遵循 1440p 编码上限），帧率最高 30 fps、默认码率约 4 Mbps。P2P 码率配置约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps，严格受控于 CBR / 上限码率。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
 - VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 锁定 profile 0。
 - 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 AV1→VP9→VP8 回退；VP8 仍失败则停止视频并上报 `video_failed`，不再生成 JPEG 帧。控制端显示明确错误，不会停留在“等待画面”或静默降级。

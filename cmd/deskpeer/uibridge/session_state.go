@@ -31,34 +31,47 @@ type SessionDiagnosticsState struct {
 }
 
 type SessionState struct {
-	Dark            bool
-	HighContrast    bool
-	ReduceMotion    bool
-	DeviceName      string
-	StatusText      string
-	CompactMeta     string
-	Connected       bool
-	HasVideoFrame   bool
-	ViewOnly        bool
-	KeyboardAllowed bool
-	UIPIWarningText string
-	ForceRelay      bool
-	FitMode         int // 0=fit, 1=original
-	QualityPreset   int // 0=auto, 1=smooth, 2=hd, 3=ultra
-	ActiveCodec     string
-	AudioEnabled    bool
-	MicEnabled      bool
-	MicSupported    bool
-	MicLabel        string
-	ClipboardSync   bool
-	PrivacyCurtain  bool
-	PrivacyAvail    bool
-	Monitors        []MonitorOption
-	OpenPopover     string // "", "display", "audio", "actions"
-	Diagnostics     SessionDiagnosticsState
-	FileTransfer    FileTransferCardState
-	ToastText       string
-	ToastTone       ToastTone
+	Dark              bool
+	HighContrast      bool
+	ReduceMotion      bool
+	DeviceName        string
+	StatusText        string
+	CompactMeta       string
+	Connected         bool
+	HasVideoFrame     bool
+	ViewOnly          bool
+	KeyboardAllowed   bool
+	UIPIWarningText   string
+	ForceRelay        bool
+	FitMode           int // 0=fit, 1=original
+	QualityPreset     int // legacy alias for SelectedResolutionIdx
+	SelectedFPSIdx    int // 0=30, 1=60, 2=90, 3=120
+	Resolutions       []string
+	SelectedResIdx    int
+	ActiveCodec       string
+	CodecOptions      []string
+	SelectedCodecIdx  int
+	BitrateMbps       int
+	BitrateAuto       bool
+	MinBitrateMbps    int
+	MaxBitrateMbps    int
+	MidBitrateMbps    int
+	LinkSpeedLabel    string
+	SharpText444      bool
+	SharpTextDisabled bool
+	AudioEnabled      bool
+	MicEnabled        bool
+	MicSupported      bool
+	MicLabel          string
+	ClipboardSync     bool
+	PrivacyCurtain    bool
+	PrivacyAvail      bool
+	Monitors          []MonitorOption
+	OpenPopover       string // "", "display", "audio", "actions"
+	Diagnostics       SessionDiagnosticsState
+	FileTransfer      FileTransferCardState
+	ToastText         string
+	ToastTone         ToastTone
 }
 
 type SessionActions struct {
@@ -68,7 +81,15 @@ type SessionActions struct {
 	SelectMonitor       func(index int)
 	SetFitMode          func(mode int)
 	SetQualityPreset    func(preset int)
+	SetFPSIdx           func(index int)
+	SetResolutionIdx    func(index int)
 	SetCodec            func(codec string)
+	SetCodecIdx         func(index int)
+	ChangeBitrate       func(mbps int)
+	CommitBitrate       func(mbps int)
+	ResetBitrateAuto    func()
+	RefreshLinkSpeed    func()
+	ToggleSharpText444  func(bool)
 	ToggleAudio         func(bool)
 	ToggleMic           func(bool)
 	ToggleClipboardSync func(bool)
@@ -113,8 +134,32 @@ func (a SessionActions) Safe() SessionActions {
 	if out.SetQualityPreset == nil {
 		out.SetQualityPreset = func(int) {}
 	}
+	if out.SetFPSIdx == nil {
+		out.SetFPSIdx = func(int) {}
+	}
+	if out.SetResolutionIdx == nil {
+		out.SetResolutionIdx = out.SetQualityPreset
+	}
 	if out.SetCodec == nil {
 		out.SetCodec = func(string) {}
+	}
+	if out.SetCodecIdx == nil {
+		out.SetCodecIdx = func(int) {}
+	}
+	if out.ChangeBitrate == nil {
+		out.ChangeBitrate = func(int) {}
+	}
+	if out.CommitBitrate == nil {
+		out.CommitBitrate = func(int) {}
+	}
+	if out.ResetBitrateAuto == nil {
+		out.ResetBitrateAuto = func() {}
+	}
+	if out.RefreshLinkSpeed == nil {
+		out.RefreshLinkSpeed = func() {}
+	}
+	if out.ToggleSharpText444 == nil {
+		out.ToggleSharpText444 = func(bool) {}
 	}
 	if out.ToggleAudio == nil {
 		out.ToggleAudio = func(bool) {}
