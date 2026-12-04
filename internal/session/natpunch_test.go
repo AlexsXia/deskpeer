@@ -252,7 +252,7 @@ func TestBuildSTUNPunchPacketAndSDPExtract(t *testing.T) {
 		t.Fatalf("failed to extract ICE credentials from SDP: ufrag=%q pwd=%q", localUfrag, localPwd)
 	}
 
-	raw, txID, ok := buildSTUNPunchPacket(localUfrag, "remUfrag1", "remPasswordSecret123456")
+	raw, txID, ok := buildSTUNPunchPacket(localUfrag, "remUfrag1", "remPasswordSecret123456", true)
 	if !ok || !stun.IsMessage(raw) {
 		t.Fatalf("expected valid STUN packet, ok=%v len=%d", ok, len(raw))
 	}
@@ -270,11 +270,26 @@ func TestBuildSTUNPunchPacketAndSDPExtract(t *testing.T) {
 	if !msg.Contains(stun.AttrPriority) {
 		t.Fatal("expected STUN PRIORITY attribute")
 	}
+	if !msg.Contains(stun.AttrICEControlling) {
+		t.Fatal("expected STUN ICE-CONTROLLING attribute")
+	}
 	if err := stun.NewShortTermIntegrity("remPasswordSecret123456").Check(msg); err != nil {
 		t.Fatalf("STUN MESSAGE-INTEGRITY check failed: %v", err)
 	}
 	if err := stun.Fingerprint.Check(msg); err != nil {
 		t.Fatalf("STUN FINGERPRINT check failed: %v", err)
+	}
+
+	rawCtrl, _, ok := buildSTUNPunchPacket(localUfrag, "remUfrag1", "remPasswordSecret123456", false)
+	if !ok {
+		t.Fatal("expected valid controlled STUN packet")
+	}
+	msgCtrl := &stun.Message{Raw: rawCtrl}
+	if err := msgCtrl.Decode(); err != nil {
+		t.Fatalf("decode controlled STUN punch packet: %v", err)
+	}
+	if !msgCtrl.Contains(stun.AttrICEControlled) {
+		t.Fatal("expected STUN ICE-CONTROLLED attribute")
 	}
 }
 

@@ -161,11 +161,8 @@ private const val DEFAULT_P2P_PUNCH_GRACE_MS = 11_000L
 
 fun p2pIceServerUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     val selected = selectIceUrls(urls, forceTurn).toMutableList()
-    if (!forceTurn) {
-        val hasCloudflareFallback = selected.any { it.trim().equals(FALLBACK_PUBLIC_STUN_URL, ignoreCase = true) }
-        if (!hasCloudflareFallback && !isLoopbackOnlyIceUrls(selected)) {
-            selected += FALLBACK_PUBLIC_STUN_URL
-        }
+    if (!forceTurn && selected.isEmpty() && !isLoopbackOnlyIceUrls(urls)) {
+        selected += FALLBACK_PUBLIC_STUN_URL
     }
     return selected
 }

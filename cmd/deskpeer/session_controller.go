@@ -422,7 +422,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 
 		localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 		if !forceRelay {
-			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 650*time.Millisecond)
+			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
 		}
 		log.Printf("session %s local NAT probe: type=%s step=%d", sessionID, localNAT.Type, localNAT.PortStep)
 		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
@@ -501,18 +501,16 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				}
 				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
 				if p2pOnly {
-					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.")
+					cs.mu.Lock()
+					diag := formatP2PNetDiag(cs.localNATType, cs.peerNATType, cs.localSrflxCands, cs.remoteSrflxCands)
+					cs.mu.Unlock()
+					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.") + diag
 				} else if forceRelay {
 					message = tr("TURN relay connection failed. Check the relay or switch to P2P.")
 				}
 				cs.failActiveSession(message, "Session failed")
 			case webrtc.PeerConnectionStateClosed:
-				cs.app.update(func() {
-					if cs.app.session == cs {
-						cs.status = "Connection lost"
-						a.closeSession()
-					}
-				})
+				cs.endActiveSessionWithNotice(tr("Remote connection closed unexpectedly."), "Connection lost", "Connection lost")
 			}
 		})
 		peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
@@ -2375,13 +2373,9 @@ func (cs *controllerSession) stopNegotiationTimeout() {
 	}
 }
 
-func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
-	base := negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay)
-	if !hasAnswer || !p2pOnly {
-		return base
-	}
+func formatP2PNetDiag(localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
 	if localNAT == "" && peerNAT == "" && localSrflx == 0 && remoteSrflx == 0 {
-		return base
+		return ""
 	}
 	if localNAT == "" {
 		localNAT = natprobe.TypeUnknown
@@ -2389,7 +2383,15 @@ func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNA
 	if peerNAT == "" {
 		peerNAT = natprobe.TypeUnknown
 	}
-	return fmt.Sprintf("%s [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", base, localNAT, peerNAT, localSrflx, remoteSrflx)
+	return fmt.Sprintf(" [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", localNAT, peerNAT, localSrflx, remoteSrflx)
+}
+
+func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
+	base := negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay)
+	if !hasAnswer || !p2pOnly {
+		return base
+	}
+	return base + formatP2PNetDiag(localNAT, peerNAT, localSrflx, remoteSrflx)
 }
 
 func (cs *controllerSession) handleNegotiationTimeout() {
@@ -2472,7 +2474,9 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 	retryPIN := cs.getUnattendedPIN()
 	retryUnattended := retryPIN != ""
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
-	natprobe.Default().Invalidate()
+	if natprobe.Default().Cached().Type == natprobe.TypeUnknown {
+		natprobe.Default().Invalidate()
+	}
 	cs.closeSignalingSync(400 * time.Millisecond)
 	cs.app.update(func() {
 		if cs.app.session != cs {
@@ -2487,6 +2491,26 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended)
 	})
 	return true
+}
+
+func (cs *controllerSession) endActiveSessionWithNotice(errMsg, appStatus, csStatus string) {
+	if cs == nil || cs.app == nil || cs.closed.Load() {
+		return
+	}
+	cs.app.update(func() {
+		if cs.app.session == cs && !cs.closed.Load() {
+			if csStatus != "" {
+				cs.status = csStatus
+			}
+			cs.app.closeSession()
+			if appStatus != "" {
+				cs.app.status = appStatus
+			}
+			if errMsg != "" {
+				cs.app.err = errMsg
+			}
+		}
+	})
 }
 
 func (cs *controllerSession) failActiveSession(reason, appStatus string) {
@@ -2651,12 +2675,15 @@ func (cs *controllerSession) receiveLoop() {
 			})
 			return
 		case protocol.TypeSessionEnd:
-			cs.app.update(func() {
-				if cs.app.session == cs {
-					cs.status = "Closed by peer"
-					cs.app.closeSession()
-				}
-			})
+			var payload protocol.SessionEndPayload
+			_ = env.DecodePayload(&payload)
+			reason := strings.TrimSpace(payload.Reason)
+			notice := tr("The remote device ended the session.")
+			if reason != "" {
+				notice = trf("Remote session ended: %s", formatSignalingError(reason))
+			}
+			log.Printf("session %s ended by peer: reason=%q", cs.id, reason)
+			cs.endActiveSessionWithNotice(notice, "Closed by peer", "Closed by peer")
 			return
 		case protocol.TypeError:
 			var payload protocol.ErrorPayload

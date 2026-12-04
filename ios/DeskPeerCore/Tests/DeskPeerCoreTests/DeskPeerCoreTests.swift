@@ -675,4 +675,61 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(ApiClient.formatRttBadge(rttMs: 245, edgePop: nil), "245 ms")
         XCTAssertEqual(ApiClient.formatRttBadge(rttMs: 245, edgePop: "HKG"), "245 ms · HKG")
     }
+
+    func testNatProbeDualHostAndFakeIpRepair() {
+        let dual = NatProbe.resolveStunPair(iceUrls: [
+            "stun:43.139.148.5:3478",
+            "stun:43.139.148.5:3479",
+            "stun:23.132.252.108:3478",
+        ])
+        XCTAssertEqual(dual?.primary, StunEndpoint(host: "43.139.148.5", port: 3478))
+        XCTAssertEqual(dual?.secondary, StunEndpoint(host: "23.132.252.108", port: 3478))
+
+        let repaired = NatProbe.repairFakeIceUrls([
+            "stun:stun.syngnat.top:3478",
+            "turn:turn.syngnat.top:3478?transport=udp",
+        ]) { host in
+            if host.lowercased() == "turn.syngnat.top" { return ["198.18.0.5"] }
+            if host.lowercased() == "stun.syngnat.top" { return ["23.132.252.108"] }
+            return []
+        }
+        XCTAssertEqual(repaired, [
+            "stun:stun.syngnat.top:3478",
+            "turn:23.132.252.108:3478?transport=udp",
+        ])
+    }
+
+    func testPeerNatPunchPlannerSequentialAndDiagnostics() {
+        let cand = "candidate:2 1 udp 1686052607 203.0.113.10 40000 typ srflx raddr 192.168.1.5 rport 51000"
+        let waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+            peerNatType: NatProbeResult.typeSymmetricSequential,
+            peerNatPortStep: 2,
+            candidateSdp: cand,
+            sdpMid: "0",
+            sdpMLineIndex: 0
+        )
+        XCTAssertEqual(waves.count, 2)
+        let w1Ports = waves[0].compactMap { Int($0.candidateSdp.split(separator: " ")[5]) }
+        XCTAssertEqual(w1Ports, [40002, 40004, 40006, 40008, 40010, 40012, 40014, 40016, 40018, 40020, 39999, 40001])
+
+        XCTAssertEqual(
+            PeerNatPunchPlanner.remainingP2PPunchGraceMs(
+                forceTurn: false,
+                everConnected: false,
+                remoteAnswerAtUptime: 100.0,
+                nowUptime: 103.5
+            ),
+            7500
+        )
+        XCTAssertEqual(
+            PeerNatPunchPlanner.formatP2PDiagnosticSuffix(
+                localNat: "symmetric-random",
+                peerNat: "cone",
+                localSrflx: 1,
+                remoteSrflx: 1,
+                multiIp: true
+            ),
+            " [NAT: local=symmetric-random, remote=cone; srflx: local=1, remote=1, multi-ip]"
+        )
+    }
 }

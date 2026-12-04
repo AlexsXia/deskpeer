@@ -18,6 +18,7 @@ type Config struct {
 	TLSKey               string
 	TURNSecret           string
 	STUNURLs             []string
+	STUNListenAddrs      []string
 	STUNAltListen        string
 	TURNURLs             []string
 	AccessTTL            time.Duration
@@ -39,6 +40,7 @@ func Load() (Config, error) {
 		TLSKey:               envString("DESKPEER_TLS_KEY", ""),
 		TURNSecret:           envString("DESKPEER_TURN_SECRET", ""),
 		STUNURLs:             splitList(envString("DESKPEER_STUN_URLS", "stun:stun.syngnat.top:3478")),
+		STUNListenAddrs:      splitList(envString("DESKPEER_STUN_LISTEN", "")),
 		STUNAltListen:        envString("DESKPEER_STUN_ALT_LISTEN", ""),
 		TURNURLs:             splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
 		AccessTTL:            envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
@@ -78,6 +80,29 @@ func Load() (Config, error) {
 
 func (c Config) TLSConfigured() bool {
 	return c.TLSCert != "" && c.TLSKey != ""
+}
+
+// EffectiveSTUNListenAddrs returns deduplicated non-empty UDP STUN listen addresses
+// combining DESKPEER_STUN_LISTEN and legacy DESKPEER_STUN_ALT_LISTEN in order.
+func (c Config) EffectiveSTUNListenAddrs() []string {
+	seen := make(map[string]struct{}, len(c.STUNListenAddrs)+1)
+	out := make([]string, 0, len(c.STUNListenAddrs)+1)
+	add := func(raw string) {
+		addr := strings.TrimSpace(raw)
+		if addr == "" {
+			return
+		}
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	for _, addr := range c.STUNListenAddrs {
+		add(addr)
+	}
+	add(c.STUNAltListen)
+	return out
 }
 
 func envString(name, fallback string) string {

@@ -1054,6 +1054,9 @@ var zhHansMessages = map[string]string{
 	"The remote device's security key is missing or incomplete. Restart DeskPeer on the remote computer, then try connecting again.":                     "目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。",
 	"Session security signature verification failed. Restart DeskPeer on both devices and try connecting again.":                                        "会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。",
 	"Remote device authentication expired. Sign in again on the remote computer, then reconnect.":                                                       "目标设备登录凭证已过期，请在目标电脑上重新登录 DeskPeer 后再连接。",
+	"Remote connection closed unexpectedly.": "远端连接意外断开，请检查被控端运行状态与网络后重试。",
+	"Remote session ended: %s":               "远端会话已结束：%s",
+	"The remote device ended the session.":   "对端已结束当前远程会话。",
 }
 
 var (

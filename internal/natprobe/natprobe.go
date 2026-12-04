@@ -24,7 +24,7 @@ const (
 	defaultSTUNPort      = 3478
 	defaultProbeTimeout  = 3000 * time.Millisecond
 	singleQueryTimeout   = 650 * time.Millisecond
-	secondarySTUNBudget  = 700 * time.Millisecond
+	secondarySTUNBudget  = 1200 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
 	staleCacheTTL        = 60 * time.Minute
 	negativeCacheTTL     = 2 * time.Minute
@@ -38,12 +38,19 @@ const (
 
 // Result describes the detected NAT mapping behavior and sequential port stride.
 type Result struct {
-	Type          string
-	PortStep      int
-	PublicIP      string
-	PrimaryPort   int
-	SecondaryPort int
-	ProbedAt      time.Time
+	Type              string
+	PortStep          int
+	PublicIP          string
+	SecondaryPublicIP string
+	PrimaryPort       int
+	SecondaryPort     int
+	ProbedAt          time.Time
+}
+
+// IsMultiIP reports whether primary and secondary STUN destinations observed different public IPv4 addresses
+// (for example due to multi-IP CGNAT pools or split-tunnel/proxy routing).
+func (r Result) IsMultiIP() bool {
+	return r.PublicIP != "" && r.SecondaryPublicIP != "" && r.PublicIP != r.SecondaryPublicIP
 }
 
 // Prober performs and caches dual-port STUN NAT classification.
@@ -184,9 +191,6 @@ func DefaultSTUNURLFromServer(serverURL string) string {
 	host := strings.TrimSpace(strings.Trim(parsed.Hostname(), "[]"))
 	if host == "" {
 		return ""
-	}
-	if host == "43.139.148.5" {
-		return "stun:stun.syngnat.top:3478"
 	}
 	if net.ParseIP(host) != nil {
 		return "stun:" + net.JoinHostPort(host, strconv.Itoa(defaultSTUNPort))
@@ -361,9 +365,18 @@ func cacheExpired(res Result, now time.Time) bool {
 	return now.Sub(res.ProbedAt) >= ttl
 }
 
-// ResolveSTUNPair extracts primary and secondary (port+1 or DESKPEER_STUN_ALT_ADDR) STUN UDP endpoints.
+// ResolveSTUNPair extracts primary and secondary STUN UDP endpoints.
+// When multiple stun:/stuns: URLs are configured with distinct hosts, it pairs the primary
+// host with the first different-host STUN endpoint so RFC 5780 can distinguish EIM from ADM NATs;
+// otherwise it falls back to port+1 (or DESKPEER_STUN_ALT_ADDR when set).
 func ResolveSTUNPair(iceURLs []string) (primary, secondary string, ok bool) {
+	type stunCandidate struct {
+		host string
+		port int
+	}
 	altOverride := strings.TrimSpace(os.Getenv("DESKPEER_STUN_ALT_ADDR"))
+	var stunCands []stunCandidate
+	var stunsCands []stunCandidate
 	var fallbackHost string
 	for _, raw := range iceURLs {
 		trimmed := strings.TrimSpace(raw)
@@ -372,27 +385,16 @@ func ResolveSTUNPair(iceURLs []string) (primary, secondary string, ok bool) {
 		case strings.HasPrefix(lower, "stun:"):
 			host, port, valid := splitICEHostPort(trimmed[len("stun:"):], defaultSTUNPort)
 			if valid {
-				primary = net.JoinHostPort(host, strconv.Itoa(port))
-				if altOverride != "" {
-					secondary = altOverride
-				} else if port < 65535 {
-					secondary = net.JoinHostPort(host, strconv.Itoa(port+1))
-				}
-				return primary, secondary, primary != "" && secondary != ""
+				stunCands = append(stunCands, stunCandidate{host: host, port: port})
 			}
 		case strings.HasPrefix(lower, "stuns:"):
 			host, port, valid := splitICEHostPort(trimmed[len("stuns:"):], defaultSTUNPort)
-			if valid && primary == "" {
+			if valid {
 				// STUN over UDP uses standard port 3478 even if stuns URL is present.
 				if port == 5349 {
 					port = defaultSTUNPort
 				}
-				primary = net.JoinHostPort(host, strconv.Itoa(port))
-				if altOverride != "" {
-					secondary = altOverride
-				} else if port < 65535 {
-					secondary = net.JoinHostPort(host, strconv.Itoa(port+1))
-				}
+				stunsCands = append(stunsCands, stunCandidate{host: host, port: port})
 			}
 		case strings.HasPrefix(lower, "turn:") || strings.HasPrefix(lower, "turns:"):
 			if fallbackHost == "" {
@@ -409,8 +411,25 @@ func ResolveSTUNPair(iceURLs []string) (primary, secondary string, ok bool) {
 			}
 		}
 	}
-	if primary != "" && secondary != "" {
-		return primary, secondary, true
+	allCands := append(stunCands, stunsCands...)
+	if len(allCands) > 0 {
+		p := allCands[0]
+		primary = net.JoinHostPort(p.host, strconv.Itoa(p.port))
+		if altOverride != "" {
+			secondary = altOverride
+			return primary, secondary, primary != "" && secondary != ""
+		}
+		for _, c := range allCands[1:] {
+			if !strings.EqualFold(c.host, p.host) {
+				secondary = net.JoinHostPort(c.host, strconv.Itoa(c.port))
+				return primary, secondary, true
+			}
+		}
+		if p.port < 65535 {
+			secondary = net.JoinHostPort(p.host, strconv.Itoa(p.port+1))
+			return primary, secondary, true
+		}
+		return primary, "", false
 	}
 	if fallbackHost == "" {
 		return "", "", false
@@ -532,22 +551,24 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 
 	if ip1 == ip2 && port1 == port2 {
 		return Result{
-			Type:          TypeCone,
-			PortStep:      0,
-			PublicIP:      ip1,
-			PrimaryPort:   port1,
-			SecondaryPort: port2,
-			ProbedAt:      time.Now(),
+			Type:              TypeCone,
+			PortStep:          0,
+			PublicIP:          ip1,
+			SecondaryPublicIP: ip2,
+			PrimaryPort:       port1,
+			SecondaryPort:     port2,
+			ProbedAt:          time.Now(),
 		}
 	}
 	if ip1 != ip2 {
 		return Result{
-			Type:          TypeSymmetricRandom,
-			PortStep:      0,
-			PublicIP:      ip1,
-			PrimaryPort:   port1,
-			SecondaryPort: port2,
-			ProbedAt:      time.Now(),
+			Type:              TypeSymmetricRandom,
+			PortStep:          0,
+			PublicIP:          ip1,
+			SecondaryPublicIP: ip2,
+			PrimaryPort:       port1,
+			SecondaryPort:     port2,
+			ProbedAt:          time.Now(),
 		}
 	}
 
@@ -563,12 +584,13 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 
 	typ, step := classifySymmetric(ip1, port1, port2, ip3, port3, ok3)
 	return Result{
-		Type:          typ,
-		PortStep:      step,
-		PublicIP:      ip1,
-		PrimaryPort:   port1,
-		SecondaryPort: port2,
-		ProbedAt:      time.Now(),
+		Type:              typ,
+		PortStep:          step,
+		PublicIP:          ip1,
+		SecondaryPublicIP: ip2,
+		PrimaryPort:       port1,
+		SecondaryPort:     port2,
+		ProbedAt:          time.Now(),
 	}
 }
 

@@ -349,6 +349,25 @@ var ignoredICEInterfacePrefixes = []string{
 	"bridge",
 }
 
+var ignoredICEInterfaceSubstrings = []string{
+	"vmware",
+	"virtualbox",
+	"zerotier",
+	"radmin",
+	"openvpn",
+	"wireguard",
+	"wintun",
+	"tap-windows",
+	"nordlynx",
+	"hamachi",
+	"clash",
+	"mihomo",
+	"sing-box",
+	"tailscale",
+	"vethernet",
+	"hyper-v",
+}
+
 func allowICEInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
@@ -360,6 +379,11 @@ func allowICEInterface(name string) bool {
 	}
 	for _, prefix := range ignoredICEInterfacePrefixes {
 		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	for _, sub := range ignoredICEInterfaceSubstrings {
+		if strings.Contains(lower, sub) {
 			return false
 		}
 	}
@@ -598,6 +622,7 @@ func (p *Peer) CreateAnswer(ctx context.Context) (webrtc.SessionDescription, err
 		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
 	}
 	if p.puncher != nil {
+		p.puncher.SetControlling(false)
 		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}
@@ -620,6 +645,7 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
 	}
 	if p.puncher != nil {
+		p.puncher.SetControlling(true)
 		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}

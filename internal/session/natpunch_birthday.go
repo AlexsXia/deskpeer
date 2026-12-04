@@ -324,7 +324,7 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 	h.mu.Unlock()
 
 	if preferred == 0 {
-		waitTimer := time.NewTimer(400 * time.Millisecond)
+		waitTimer := time.NewTimer(900 * time.Millisecond)
 		select {
 		case <-h.ctx.Done():
 			waitTimer.Stop()
@@ -358,11 +358,7 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 		return
 	}
 
-	sockets := h.net.punchSockets(preferred)
-	if len(sockets) == 0 {
-		return
-	}
-	primary := sockets[0]
+	primary := h.net.selectPrimarySocket(preferred, remoteIP, basePort)
 	if primary == nil || primary.ip == nil {
 		return
 	}
@@ -476,19 +472,23 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 	}
 
 	dst := &net.UDPAddr{IP: append(net.IP(nil), remoteIP...), Port: basePort}
-	sendInterval := min(h.cfg.PacketInterval, 1*time.Millisecond)
+	sendInterval := h.cfg.PacketInterval
+	if sendInterval > 4*time.Millisecond {
+		sendInterval = 4 * time.Millisecond
+	}
+	controlling := h.controlling.Load()
 	sendBurst := func() bool {
-		for idx, st := range states {
+		for _, st := range states {
 			if birthdayCtx.Err() != nil {
 				return false
 			}
-			pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd)
+			pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, controlling)
 			if !ok {
 				continue
 			}
 			st.recordTx(txID)
 			_, _ = st.sock.WriteToUDP(pkt, dst)
-			if idx%2 == 1 && !sleepCtx(birthdayCtx, sendInterval) {
+			if !sleepCtx(birthdayCtx, sendInterval) {
 				return false
 			}
 		}

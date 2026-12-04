@@ -221,6 +221,29 @@ func TestWindowsInstallerNormalizesDoubledDeskPeerDir(t *testing.T) {
 	}
 }
 
+func TestWindowsInstallerConfiguresFirewallRules(t *testing.T) {
+	nsh := readRepoFile(t, "packaging", "windows", "installer.nsh")
+	customInstallBody := extractNSISBlock(t, nsh, `!macro customInstall`, `!macroend`)
+	customUnInstallBody := extractNSISBlock(t, nsh, `!macro customUnInstall`, `!macroend`)
+
+	for _, want := range []string{
+		`netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe"`,
+		`netsh advfirewall firewall add rule name="DeskPeer Agent" dir=in action=allow program="$INSTDIR\deskpeer-agent.exe"`,
+	} {
+		if !strings.Contains(customInstallBody, want) {
+			t.Errorf("customInstall missing firewall rule %q", want)
+		}
+	}
+	for _, want := range []string{
+		`netsh advfirewall firewall delete rule name="DeskPeer"`,
+		`netsh advfirewall firewall delete rule name="DeskPeer Agent"`,
+	} {
+		if !strings.Contains(customUnInstallBody, want) {
+			t.Errorf("customUnInstall missing firewall cleanup %q", want)
+		}
+	}
+}
+
 func TestWindowsInstallerNSISCompilesWhenMakensisAvailable(t *testing.T) {
 	tool := findMakensis()
 	if tool == "" {

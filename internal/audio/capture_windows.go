@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -63,6 +64,31 @@ func isBufferEmptyError(err error) bool {
 	return errors.As(err, &oleErr) && oleErr.Code() == audclntSBufferEmpty
 }
 
+func activateAudioClient(endpoint *wca.IMMDevice) (*wca.IAudioClient, error) {
+	if endpoint == nil {
+		return nil, errors.New("audio endpoint is nil")
+	}
+	// go-wca@v0.3.0 passes &ctx instead of ctx in IMMDevice::Activate; invoke the COM slot directly with value CLSCTX_ALL.
+	var client *wca.IAudioClient
+	hr, _, _ := syscall.Syscall6(
+		endpoint.VTable().Activate,
+		5,
+		uintptr(unsafe.Pointer(endpoint)),
+		uintptr(unsafe.Pointer(wca.IID_IAudioClient)),
+		uintptr(wca.CLSCTX_ALL),
+		0,
+		uintptr(unsafe.Pointer(&client)),
+		0,
+	)
+	if hr != 0 {
+		return nil, ole.NewError(hr)
+	}
+	if client == nil {
+		return nil, errors.New("activated audio client is nil")
+	}
+	return client, nil
+}
+
 func (windowsCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM) error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -90,8 +116,8 @@ func (windowsCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM
 	}
 	defer endpoint.Release()
 
-	var client *wca.IAudioClient
-	if err := endpoint.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &client); err != nil {
+	client, err := activateAudioClient(endpoint)
+	if err != nil {
 		return fmt.Errorf("activate audio client: %w", err)
 	}
 	defer client.Release()
@@ -99,6 +125,9 @@ func (windowsCapture) Run(ctxDone <-chan struct{}, source Source, onPCM func(PCM
 	var format *wca.WAVEFORMATEX
 	if err := client.GetMixFormat(&format); err != nil {
 		return fmt.Errorf("get mix format: %w", err)
+	}
+	if format == nil {
+		return errors.New("audio mix format is nil")
 	}
 	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if format.NChannels == 0 || format.NBlockAlign == 0 {

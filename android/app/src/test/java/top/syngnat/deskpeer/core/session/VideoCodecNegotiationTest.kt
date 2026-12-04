@@ -198,18 +198,23 @@ class VideoCodecNegotiationTest {
         assertFalse(isLoopbackOrUnspecifiedIceCandidate(relay))
     }
 
-    @Test fun p2pIceServerUrlsAddsCloudflareFallbackOnlyForNonLoopbackP2P() {
+    @Test fun p2pIceServerUrlsPreservesConfiguredStunAndAddsFallbackOnlyWhenEmpty() {
         val urls = listOf(
             "stun:stun.syngnat.top:3478",
             "turn:turn.syngnat.top:3478?transport=udp",
             "turns:turn.syngnat.top:5349?transport=tcp",
         )
         assertEquals(
-            listOf("stun:stun.syngnat.top:3478", "stun:stun.cloudflare.com:3478"),
+            listOf("stun:stun.syngnat.top:3478"),
             p2pIceServerUrls(urls, forceTurn = false),
         )
-        val alreadyPresent = listOf("stun:stun.syngnat.top:3478", "STUN:stun.cloudflare.com:3478")
-        assertEquals(alreadyPresent, p2pIceServerUrls(alreadyPresent, forceTurn = false))
+        val dualStun = listOf("stun:43.139.148.5:3478", "stun:23.132.252.108:3478")
+        assertEquals(dualStun, p2pIceServerUrls(dualStun, forceTurn = false))
+
+        assertEquals(
+            listOf("stun:stun.cloudflare.com:3478"),
+            p2pIceServerUrls(emptyList(), forceTurn = false),
+        )
 
         assertEquals(
             listOf(

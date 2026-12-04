@@ -112,12 +112,21 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var requestTimeoutWorkItem: DispatchWorkItem?
     private var negotiationTimeoutWorkItem: DispatchWorkItem?
     private var disconnectGraceWorkItem: DispatchWorkItem?
+    private var p2pIceGraceWorkItem: DispatchWorkItem?
+    private var peerPunchWorkItems: [DispatchWorkItem] = []
+    private var peerPunchScheduled = false
     private var pointerFlushWorkItem: DispatchWorkItem?
     private var negotiationStarted = false
     private var requestMode: String = ""
     private var everConnected = false
     private var offerSent = false
     private var remoteDescriptionSet = false
+    private var remoteDescriptionSetAtUptime: TimeInterval = 0
+    private var localNatResult = NatProbeResult()
+    private var peerNatType: String = ""
+    private var peerNatPortStep: Int = 0
+    private var localSrflxCount: Int = 0
+    private var remoteSrflxCount: Int = 0
     private var pendingLocalIceCandidates: [RTCIceCandidate] = []
     private var pendingIceCandidates: [RTCIceCandidate] = []
 
@@ -127,6 +136,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var statsRunning = false
     private var latestPhase: SessionPhase = .connecting
     private var latestPeerState: RTCPeerConnectionState = .new
+    private var latestIceState: RTCIceConnectionState = .new
     private var inputSeq: Int64 = 0
     private var lastPointerSentAt: TimeInterval = 0
     private var lastCursorX: Double = 0.5
@@ -267,6 +277,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             negotiationTimeoutWorkItem = nil
             disconnectGraceWorkItem?.cancel()
             disconnectGraceWorkItem = nil
+            p2pIceGraceWorkItem?.cancel()
+            p2pIceGraceWorkItem = nil
+            peerPunchWorkItems.forEach { $0.cancel() }
+            peerPunchWorkItems.removeAll()
             pointerFlushWorkItem?.cancel()
             pointerFlushWorkItem = nil
             statsRunning = false
@@ -634,10 +648,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             async let iceReq = api.ice()
             async let tokenReq = api.signalToken()
-            let ice = try await iceReq
+            let rawIce = try await iceReq
+            let repairedUrls = NatProbe.repairFakeIceUrls(rawIce.urls)
+            let ice = IceCredentials(urls: repairedUrls, username: rawIce.username, credential: rawIce.credential, expiresAt: rawIce.expiresAt)
             let refreshNat = forceNatRefresh
             let natTask: Task<NatProbeResult, Never>? = forceTurn ? nil : Task {
-                await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 700, forceRefresh: refreshNat)
+                await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 2200, forceRefresh: refreshNat)
             }
             defer { natTask?.cancel() }
             let token = try await tokenReq
@@ -695,7 +711,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 requestMode = mode
             }
 
-            let natResult = await awaitNatProbe(natTask, timeoutNanoseconds: 450_000_000)
+            let natResult = await awaitNatProbe(natTask, timeoutNanoseconds: 1_400_000_000)
+            withStateLock {
+                localNatResult = natResult
+            }
             let natHintType = (natResult.type.isEmpty || natResult.type == NatProbeResult.typeUnknown) ? nil : natResult.type
             let natHintStep = natResult.portStep != 0 ? natResult.portStep : nil
 
@@ -859,6 +878,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
                 negotiationStarted = true
                 latestPhase = .negotiating
+                peerNatType = payload?.natType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                peerNatPortStep = payload?.natPortStep ?? 0
                 return false
             }
             if alreadyStarted { return }
@@ -911,6 +932,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         return ([RTCIceCandidate](), nil as RTCPeerConnection?, true)
                     }
                     self.remoteDescriptionSet = true
+                    self.remoteDescriptionSetAtUptime = ProcessInfo.processInfo.systemUptime
                     let copy = self.pendingIceCandidates
                     self.pendingIceCandidates.removeAll()
                     return (copy, self.peerConnection, false)
@@ -918,6 +940,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 guard !isClosed, let activePc else { return }
                 for cand in buffered {
                     activePc.add(cand) { _ in }
+                    self.maybeSchedulePeerSequentialPunch(candidate: cand)
                 }
             }
 
@@ -930,6 +953,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                   VideoCodecNegotiation.isIceCandidateAllowed(trimmedCandidate, forceTurn: forceTurn) else {
                 return
             }
+            let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(trimmedCandidate)
             let candidate = RTCIceCandidate(
                 sdp: trimmedCandidate,
                 sdpMLineIndex: payload.sdpMLineIndex,
@@ -937,6 +961,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             )
             let (canAddNow, pc) = withStateLock { () -> (Bool, RTCPeerConnection?) in
                 if closed { return (false, nil) }
+                if isSrflx { remoteSrflxCount += 1 }
                 let canAdd = remoteDescriptionSet
                 if !canAdd {
                     pendingIceCandidates.append(candidate)
@@ -945,6 +970,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             if canAddNow {
                 pc?.add(candidate) { _ in }
+                maybeSchedulePeerSequentialPunch(candidate: candidate)
             }
 
         case Wire.typeSessionEnd:
@@ -1146,7 +1172,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             } else if self.forceTurn {
                 message = "TURN 中继建连超时，请检查信令与中继服务状态"
             } else {
-                message = "P2P 直连超时，可尝试手动启用 ONIE TURN"
+                message = "P2P 直连超时，可尝试手动启用 ONIE TURN" + self.p2pDiagSuffix()
             }
             self.fail(message, canRetryWithTurn: hasAnswer && !self.forceTurn)
         }
@@ -1392,6 +1418,100 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         return state.negotiatedVideoCodecs.first { remoteVideoTracks[$0] == nil }
     }
 
+    private func maybeSchedulePeerSequentialPunch(candidate: RTCIceCandidate) {
+        let shouldSkip = withStateLock { forceTurn || closed || everConnected || peerPunchScheduled }
+        if shouldSkip { return }
+        let (peerNat, peerStep) = withStateLock { (peerNatType, peerNatPortStep) }
+        let waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+            peerNatType: peerNat,
+            peerNatPortStep: peerStep,
+            candidateSdp: candidate.sdp,
+            sdpMid: candidate.sdpMid,
+            sdpMLineIndex: candidate.sdpMLineIndex
+        )
+        guard !waves.isEmpty else { return }
+        withStateLock {
+            if forceTurn || closed || everConnected || peerPunchScheduled { return }
+            peerPunchScheduled = true
+            let delays: [TimeInterval] = [0.3, 1.5]
+            for (idx, wave) in waves.enumerated() {
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    let activePc = self.withStateLock { () -> RTCPeerConnection? in
+                        if self.closed || self.everConnected { return nil }
+                        return self.peerConnection
+                    }
+                    guard let activePc else { return }
+                    for syn in wave {
+                        activePc.add(RTCIceCandidate(sdp: syn.candidateSdp, sdpMLineIndex: syn.sdpMLineIndex, sdpMid: syn.sdpMid)) { _ in }
+                    }
+                }
+                peerPunchWorkItems.append(item)
+                let delaySec = idx < delays.count ? delays[idx] : 1.5
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delaySec, execute: item)
+            }
+        }
+    }
+
+    private func p2pDiagSuffix() -> String {
+        if forceTurn { return "" }
+        let (nat, peerNat, localSrflx, remoteSrflx) = withStateLock {
+            (localNatResult, peerNatType, localSrflxCount, remoteSrflxCount)
+        }
+        return PeerNatPunchPlanner.formatP2PDiagnosticSuffix(
+            localNat: nat.type,
+            peerNat: peerNat,
+            localSrflx: localSrflx,
+            remoteSrflx: remoteSrflx,
+            multiIp: nat.isMultiIp
+        )
+    }
+
+    private func handleP2PIceFailure(_ reasonMessage: String) {
+        let (shouldFailNow, remainingSec, shouldCreateTimer) = withStateLock { () -> (Bool, TimeInterval, Bool) in
+            if closed || fatalHandled { return (false, 0, false) }
+            let remMs = PeerNatPunchPlanner.remainingP2PPunchGraceMs(
+                forceTurn: forceTurn,
+                everConnected: everConnected,
+                remoteAnswerAtUptime: remoteDescriptionSetAtUptime,
+                nowUptime: ProcessInfo.processInfo.systemUptime
+            )
+            if remMs <= 0 {
+                return (true, 0, false)
+            }
+            if p2pIceGraceWorkItem != nil {
+                return (false, 0, false)
+            }
+            return (false, Double(remMs) / 1000.0, true)
+        }
+        if shouldFailNow {
+            fail(reasonMessage, canRetryWithTurn: !forceTurn)
+            return
+        }
+        guard shouldCreateTimer else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let shouldFail = self.withStateLock {
+                !self.closed &&
+                    !self.everConnected &&
+                    self.latestPeerState != .connected &&
+                    self.latestIceState != .connected &&
+                    self.latestIceState != .completed
+            }
+            if shouldFail {
+                self.fail(reasonMessage, canRetryWithTurn: !self.forceTurn)
+            }
+        }
+        withStateLock {
+            if closed || fatalHandled || p2pIceGraceWorkItem != nil {
+                item.cancel()
+            } else {
+                p2pIceGraceWorkItem = item
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + remainingSec, execute: item)
+            }
+        }
+    }
+
     private func fail(_ message: String, canRetryWithTurn: Bool = false) {
         let (shouldFail, capturedMode, capturedEverConnected, capturedHasAnswer) = withStateLock { () -> (Bool, String, Bool, Bool) in
             if fatalHandled || closed {
@@ -1405,6 +1525,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             negotiationTimeoutWorkItem = nil
             disconnectGraceWorkItem?.cancel()
             disconnectGraceWorkItem = nil
+            p2pIceGraceWorkItem?.cancel()
+            p2pIceGraceWorkItem = nil
+            peerPunchWorkItems.forEach { $0.cancel() }
+            peerPunchWorkItems.removeAll()
             pointerFlushWorkItem?.cancel()
             pointerFlushWorkItem = nil
             return (true, requestMode, everConnected, remoteDescriptionSet)
@@ -1658,8 +1782,23 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+        withStateLock {
+            latestIceState = newState
+            if newState == .connected || newState == .completed {
+                p2pIceGraceWorkItem?.cancel()
+                p2pIceGraceWorkItem = nil
+                peerPunchWorkItems.forEach { $0.cancel() }
+                peerPunchWorkItems.removeAll()
+            }
+        }
         if newState == .failed {
-            fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
+            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
+            let shouldGrace = withStateLock { !forceTurn && !everConnected }
+            if shouldGrace {
+                handleP2PIceFailure(msg)
+            } else {
+                fail(msg, canRetryWithTurn: !forceTurn)
+            }
         }
     }
 
@@ -1675,6 +1814,10 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 negotiationTimeoutWorkItem = nil
                 disconnectGraceWorkItem?.cancel()
                 disconnectGraceWorkItem = nil
+                p2pIceGraceWorkItem?.cancel()
+                p2pIceGraceWorkItem = nil
+                peerPunchWorkItems.forEach { $0.cancel() }
+                peerPunchWorkItems.removeAll()
             }
             updateState {
                 $0.phase = .connected
@@ -1697,10 +1840,10 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                     !self.closed && self.latestPeerState != .connected
                 }
                 if stillNotConnected {
-                    self.fail(
-                        self.forceTurn ? "TURN 中继连接中断" : "P2P 直连已中断，可尝试重新连接或启用 ONIE TURN",
-                        canRetryWithTurn: !self.forceTurn
-                    )
+                    let msg = self.forceTurn
+                        ? "TURN 中继连接中断"
+                        : ("P2P 直连已中断，可尝试重新连接或启用 ONIE TURN" + self.p2pDiagSuffix())
+                    self.fail(msg, canRetryWithTurn: !self.forceTurn)
                 }
             }
             withStateLock {
@@ -1714,7 +1857,13 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 }
             }
         case .failed:
-            fail(forceTurn ? "TURN 中继建连失败" : "P2P 直连失败，可尝试手动启用 ONIE TURN", canRetryWithTurn: !forceTurn)
+            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
+            let shouldGrace = withStateLock { !forceTurn && !everConnected }
+            if shouldGrace {
+                handleP2PIceFailure(msg)
+            } else {
+                fail(msg, canRetryWithTurn: !forceTurn)
+            }
         case .closed:
             let shouldEnd = withStateLock { !closed && !fatalHandled && latestPhase != .error }
             if shouldEnd {
@@ -1732,8 +1881,10 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         guard VideoCodecNegotiation.isIceCandidateAllowed(candidate.sdp, forceTurn: forceTurn) else { return }
+        let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(candidate.sdp)
         let (shouldSend, socket, devId) = withStateLock { () -> (Bool, SignalSocket?, String) in
             if closed { return (false, nil, "") }
+            if isSrflx { localSrflxCount += 1 }
             if !offerSent {
                 pendingLocalIceCandidates.append(candidate)
                 return (false, nil, "")

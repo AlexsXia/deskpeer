@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ const (
 	stunMagicCookie      = uint32(0x2112A442)
 	maxPunchPendingTx    = 4096
 	maxPunchDiscovered   = 4
-	maxPunchTargets      = 2
+	maxPunchTargets      = 4
 	maxNATMappingsPerNet = 4
 )
 
@@ -53,7 +54,7 @@ func defaultPunchConfig() PunchConfig {
 		Wave4Delay:     3500 * time.Millisecond,
 		Wave5Delay:     5500 * time.Millisecond,
 		Wave6Delay:     8000 * time.Millisecond,
-		PacketInterval: 2 * time.Millisecond,
+		PacketInterval: 5 * time.Millisecond,
 	}
 }
 
@@ -476,6 +477,73 @@ func (n *punchNet) punchSockets(preferredPort int) []*trackedUDPConn {
 	return out
 }
 
+func preferredOutboundIPv4(remoteIP net.IP, remotePort int) net.IP {
+	if remoteIP == nil {
+		return nil
+	}
+	ip4 := remoteIP.To4()
+	if ip4 == nil {
+		return nil
+	}
+	if remotePort <= 0 {
+		remotePort = 3478
+	}
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: ip4, Port: remotePort})
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return ua.IP.To4()
+	}
+	return nil
+}
+
+func (n *punchNet) selectPrimarySocket(preferredPort int, remoteIP net.IP, remotePort int) *trackedUDPConn {
+	return n.selectPrimarySocketWithHint(preferredPort, preferredOutboundIPv4(remoteIP, remotePort))
+}
+
+func (n *punchNet) selectPrimarySocketWithHint(preferredPort int, preferredIP net.IP) *trackedUDPConn {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if preferredPort > 0 {
+		if tc, ok := n.conns[preferredPort]; ok {
+			return tc
+		}
+	}
+	if len(n.conns) == 0 {
+		return nil
+	}
+	cands := make([]*trackedUDPConn, 0, len(n.conns))
+	for _, tc := range n.conns {
+		if tc != nil && tc.ip != nil {
+			cands = append(cands, tc)
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].port < cands[j].port
+	})
+	if pref4 := preferredIP.To4(); pref4 != nil {
+		for _, tc := range cands {
+			if tc.ip.Equal(pref4) {
+				return tc
+			}
+		}
+	}
+	for _, tc := range cands {
+		if !tc.ip.IsLoopback() {
+			return tc
+		}
+	}
+	return cands[0]
+}
+
 func (n *punchNet) closeMappings() {
 	n.mu.Lock()
 	n.closed = true
@@ -522,6 +590,7 @@ type hardNATPuncher struct {
 
 	mu                sync.Mutex
 	stopped           bool
+	controlling       atomic.Bool
 	hint              NATHint
 	localSrflxPort    int
 	localSrflxReady   chan struct{}
@@ -567,6 +636,13 @@ func (h *hardNATPuncher) SetOnDiscover(fn func(net.IP, int)) {
 	h.mu.Lock()
 	h.onDiscover = fn
 	h.mu.Unlock()
+}
+
+func (h *hardNATPuncher) SetControlling(v bool) {
+	if h == nil {
+		return
+	}
+	h.controlling.Store(v)
 }
 
 func (h *hardNATPuncher) recordTxID(txID [12]byte) {
@@ -830,7 +906,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 			}
 			payload := dpnpPayload
 			if stunReady {
-				if pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd); ok {
+				if pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, h.controlling.Load()); ok {
 					h.recordTxID(txID)
 					payload = pkt
 				}
@@ -972,18 +1048,25 @@ func extractICECredentialsFromSDP(sdp string) (ufrag, pwd string) {
 	return ufrag, pwd
 }
 
-func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string) ([]byte, [12]byte, bool) {
+func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string, controlling bool) ([]byte, [12]byte, bool) {
 	var empty [12]byte
 	if localUfrag == "" || remoteUfrag == "" || remotePwd == "" {
 		return nil, empty, false
 	}
 	var priorityBuf [4]byte
 	binary.BigEndian.PutUint32(priorityBuf[:], punchPrflxPriority)
+	var tieBreakerBuf [8]byte
+	binary.BigEndian.PutUint64(tieBreakerBuf[:], rand.Uint64()|1)
+	roleAttr := stun.AttrICEControlled
+	if controlling {
+		roleAttr = stun.AttrICEControlling
+	}
 	msg, err := stun.Build(
 		stun.BindingRequest,
 		stun.TransactionID,
 		stun.NewUsername(remoteUfrag+":"+localUfrag),
 		stun.RawAttribute{Type: stun.AttrPriority, Value: priorityBuf[:]},
+		stun.RawAttribute{Type: roleAttr, Value: tieBreakerBuf[:]},
 		stun.NewShortTermIntegrity(remotePwd),
 		stun.Fingerprint,
 	)
@@ -1014,10 +1097,14 @@ func buildPunchPorts(basePort, wave int) []int {
 }
 
 func buildPunchPortsWithRand(basePort, wave int, randIntN func(int) int) []int {
+	return buildPunchPortsWithSeenAndRand(basePort, wave, nil, randIntN)
+}
+
+func buildPunchPortsWithSeenAndRand(basePort, wave int, seen map[int]struct{}, randIntN func(int) int) []int {
 	if basePort <= 0 || basePort > 65535 {
 		return nil
 	}
-	b := newPortListBuilderWithSeenAndRand(basePort, 256, nil, randIntN)
+	b := newPortListBuilderWithSeenAndRand(basePort, 256, seen, randIntN)
 	switch wave {
 	case 1:
 		// Interleave upward and downward predictions around the STUN-mapped port.
@@ -1106,7 +1193,7 @@ func buildPunchPortsForHintUniqueWithRand(basePort, wave int, hint NATHint, seen
 		return b.out
 
 	default:
-		return buildPunchPortsWithRand(basePort, wave, randIntN)
+		return buildPunchPortsWithSeenAndRand(basePort, wave, seen, randIntN)
 	}
 }
 

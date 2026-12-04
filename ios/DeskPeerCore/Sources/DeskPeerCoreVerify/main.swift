@@ -536,6 +536,24 @@ struct DeskPeerCoreVerify {
         expect(ApiClient.formatRttBadge(rttMs: 220, edgePop: nil) == "220 ms", "formatRttBadge without POP")
         expect(ApiClient.formatRttBadge(rttMs: 220, edgePop: "HKG") == "220 ms · HKG", "formatRttBadge with POP")
 
+        let dualStun = NatProbe.resolveStunPair(iceUrls: ["stun:43.139.148.5:3478", "stun:23.132.252.108:3478"])
+        expect(dualStun?.primary.host == "43.139.148.5" && dualStun?.secondary.host == "23.132.252.108", "NatProbe dual-host resolveStunPair")
+        let repairedUrls = NatProbe.repairFakeIceUrls(["stun:stun.syngnat.top:3478", "turn:turn.syngnat.top:3478?transport=udp"]) { host in
+            host.lowercased() == "turn.syngnat.top" ? ["198.18.0.5"] : ["23.132.252.108"]
+        }
+        expect(repairedUrls[1] == "turn:23.132.252.108:3478?transport=udp", "NatProbe repairs Fake-IP TURN URL")
+        let waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+            peerNatType: NatProbeResult.typeSymmetricSequential,
+            peerNatPortStep: 2,
+            candidateSdp: "candidate:2 1 udp 1686052607 203.0.113.10 40000 typ srflx raddr 192.168.1.5 rport 51000"
+        )
+        expect(waves.count == 2 && waves[0].count == 12, "PeerNatPunchPlanner sequential waves")
+        expect(
+            PeerNatPunchPlanner.formatP2PDiagnosticSuffix(localNat: "symmetric-random", peerNat: "cone", localSrflx: 1, remoteSrflx: 1)
+                == " [NAT: local=symmetric-random, remote=cone; srflx: local=1, remote=1]",
+            "PeerNatPunchPlanner diagnostic suffix"
+        )
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

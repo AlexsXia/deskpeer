@@ -928,7 +928,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             requestedPermissions = requestedPermissions,
             preferredCodec = preferredCodec,
             initialStatusDetail = initialStatusDetail,
-            forceNatRefresh = !resetRetry,
+            forceNatRefresh = !resetRetry && !NatProbe.hasKnownCachedResult(),
         )
         sessionEngine = engine
         sessionJob?.cancel()

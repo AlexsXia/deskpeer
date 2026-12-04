@@ -253,6 +253,16 @@ class SessionEngine(
     private var negotiationTimeoutJob: Job? = null
     private var disconnectGraceJob: Job? = null
     private var p2pIceGraceJob: Job? = null
+    private var peerPunchJob: Job? = null
+    private var peerPunchScheduled = false
+    @Volatile
+    private var localNatResult: NatProbeResult = NatProbeResult()
+    @Volatile
+    private var peerNatType: String = ""
+    @Volatile
+    private var peerNatPortStep: Int = 0
+    private val localSrflxCount = AtomicLong(0L)
+    private val remoteSrflxCount = AtomicLong(0L)
     @Volatile
     private var remoteDescriptionReadyAtMs: Long = 0L
     private val channels = mutableMapOf<String, DataChannel>()
@@ -362,8 +372,9 @@ class SessionEngine(
             scope.launch { receiveSignals(socket) }
             scope.launch { collectStats() }
             if (closed.get()) return
-            val natResult = withTimeoutOrNull(900L) { natDeferred.await() } ?: NatProbeResult()
-            Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep}")
+            val natResult = withTimeoutOrNull(1400L) { natDeferred.await() } ?: NatProbeResult()
+            localNatResult = natResult
+            Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep} multiIp=${natResult.isMultiIp}")
             sendSessionRequest(buildRequestPayload(natResult))
         } catch (error: CancellationException) {
             if (closed.get()) return
@@ -635,6 +646,8 @@ class SessionEngine(
             disconnectGraceJob = null
             p2pIceGraceJob?.cancel()
             p2pIceGraceJob = null
+            peerPunchJob?.cancel()
+            peerPunchJob = null
             val currentSignal = signal
             signal = null
             currentSignal
@@ -793,7 +806,10 @@ class SessionEngine(
                                 if (pending.isNotEmpty()) {
                                     postWebRtc {
                                         val activePeer = peer ?: return@postWebRtc
-                                        pending.forEach { activePeer.addIceCandidate(it) }
+                                        pending.forEach {
+                                            activePeer.addIceCandidate(it)
+                                            maybeSchedulePeerSequentialPunch(it.sdpMid, it.sdpMLineIndex, it.sdp)
+                                        }
                                     }
                                 }
                                 stateFlow.update {
@@ -821,6 +837,9 @@ class SessionEngine(
                     Log.d("DeskPeerSession", "ignoring remote ICE candidate: ${payload.candidate}")
                     return
                 }
+                if (PeerNatPunchPlanner.isSrflxCandidate(payload.candidate)) {
+                    remoteSrflxCount.incrementAndGet()
+                }
                 Log.i("DeskPeerSession", "remote ICE candidate: ${payload.candidate}")
                 val candidate = IceCandidate(payload.sdpMid, payload.sdpMLineIndex, payload.candidate)
                 val queued = synchronized(lock) {
@@ -833,6 +852,7 @@ class SessionEngine(
                 }
                 if (!queued) {
                     postWebRtc { peer?.addIceCandidate(candidate) }
+                    maybeSchedulePeerSequentialPunch(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
                 }
             }
             Wire.TYPE_SESSION_ACCEPT -> {
@@ -844,6 +864,8 @@ class SessionEngine(
                     failMessage(appContext.getString(R.string.session_error_remote_declined))
                     return
                 }
+                peerNatType = payload.natType?.trim().orEmpty()
+                peerNatPortStep = payload.natPortStep ?: 0
                 val shouldNegotiate = synchronized(lock) {
                     requestTimeoutJob?.cancel()
                     requestTimeoutJob = null
@@ -916,7 +938,7 @@ class SessionEngine(
                 !forceTurn -> R.string.session_error_p2p_ice_timeout
                 else -> R.string.session_error_ice_timeout
             }
-            val message = appContext.getString(reasonRes)
+            val message = appContext.getString(reasonRes) + if (hasAnswer && !forceTurn) p2pDiagSuffix() else ""
             Log.w("DeskPeerSession", "media negotiation timed out (hasAnswer=$hasAnswer)")
             failMessage(message, canRetryWithTurn = hasAnswer && !forceTurn)
         }
@@ -2071,11 +2093,13 @@ class SessionEngine(
                 synchronized(lock) {
                     p2pIceGraceJob?.cancel()
                     p2pIceGraceJob = null
+                    peerPunchJob?.cancel()
+                    peerPunchJob = null
                 }
             } else if (state == PeerConnection.IceConnectionState.FAILED) {
                 val msg = appContext.getString(
                     if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
-                )
+                ) + if (forceTurn) "" else p2pDiagSuffix()
                 if (!forceTurn && !everConnected.get()) {
                     handleP2PIceFailure(msg)
                 } else {
@@ -2091,6 +2115,9 @@ class SessionEngine(
             if (!isIceCandidateAllowed(candidate.sdp, forceTurn)) {
                 Log.d("DeskPeerSession", "ignoring local ICE candidate: ${candidate.sdp}")
                 return
+            }
+            if (PeerNatPunchPlanner.isSrflxCandidate(candidate.sdp)) {
+                localSrflxCount.incrementAndGet()
             }
             Log.i("DeskPeerSession", "local ICE candidate: ${candidate.sdp}")
             val shouldSend = synchronized(lock) {
@@ -2122,6 +2149,8 @@ class SessionEngine(
                         disconnectGraceJob = null
                         p2pIceGraceJob?.cancel()
                         p2pIceGraceJob = null
+                        peerPunchJob?.cancel()
+                        peerPunchJob = null
                     }
                     stateFlow.update {
                         it.copy(
@@ -2145,7 +2174,7 @@ class SessionEngine(
                                 failMessage(
                                     appContext.getString(
                                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
-                                    ),
+                                    ) + if (forceTurn) "" else p2pDiagSuffix(),
                                     canRetryWithTurn = !forceTurn,
                                 )
                             }
@@ -2155,7 +2184,7 @@ class SessionEngine(
                 PeerConnection.PeerConnectionState.FAILED -> {
                     val msg = appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
-                    )
+                    ) + if (forceTurn) "" else p2pDiagSuffix()
                     if (!forceTurn && !everConnected.get()) {
                         handleP2PIceFailure(msg)
                     } else {
@@ -2200,6 +2229,60 @@ class SessionEngine(
             SessionErrorKind.REMOTE_AUTH_EXPIRED -> appContext.getString(R.string.session_error_remote_auth_expired)
             SessionErrorKind.OTHER -> trimmed.ifEmpty { appContext.getString(fallbackRes) }
         }
+    }
+
+    private fun maybeSchedulePeerSequentialPunch(sdpMid: String?, sdpMLineIndex: Int, candidateSdp: String) {
+        if (forceTurn || closed.get() || everConnected.get()) return
+        val scheduled = synchronized(lock) {
+            if (peerPunchScheduled) {
+                false
+            } else {
+                val waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+                    peerNatType = peerNatType,
+                    peerNatPortStep = peerNatPortStep,
+                    candidateSdp = candidateSdp,
+                    sdpMid = sdpMid,
+                    sdpMLineIndex = sdpMLineIndex,
+                )
+                if (waves.isEmpty()) {
+                    false
+                } else {
+                    peerPunchScheduled = true
+                    peerPunchJob?.cancel()
+                    peerPunchJob = scope.launch {
+                        val delays = listOf(300L, 1200L)
+                        for ((idx, wave) in waves.withIndex()) {
+                            delay(delays.getOrElse(idx) { 1200L })
+                            if (closed.get() || everConnected.get()) return@launch
+                            postWebRtc {
+                                val activePeer = peer ?: return@postWebRtc
+                                if (closed.get() || everConnected.get()) return@postWebRtc
+                                Log.i("DeskPeerSession", "injecting ${wave.size} sequential-NAT srflx candidates (wave ${idx + 1})")
+                                wave.forEach { syn ->
+                                    activePeer.addIceCandidate(IceCandidate(syn.sdpMid, syn.sdpMLineIndex, syn.candidateSdp))
+                                }
+                            }
+                        }
+                    }
+                    true
+                }
+            }
+        }
+        if (scheduled) {
+            Log.i("DeskPeerSession", "scheduled sequential peer punch (peerNat=$peerNatType step=$peerNatPortStep)")
+        }
+    }
+
+    private fun p2pDiagSuffix(): String {
+        if (forceTurn) return ""
+        val nat = localNatResult
+        return PeerNatPunchPlanner.formatP2PDiagnosticSuffix(
+            localNat = nat.type,
+            peerNat = peerNatType,
+            localSrflx = localSrflxCount.get().toInt(),
+            remoteSrflx = remoteSrflxCount.get().toInt(),
+            multiIp = nat.isMultiIp,
+        )
     }
 
     private fun handleP2PIceFailure(reasonMessage: String) {

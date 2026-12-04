@@ -562,3 +562,49 @@ func TestTrackedUDPConnSetReadDeadlineWakesBlockedReadBridged(t *testing.T) {
 		t.Fatal("ReadFromUDP stayed blocked after shortening SetReadDeadline on bridged trackedUDPConn")
 	}
 }
+
+func TestUnknownPeerScannerDeduplicatesAcrossWaves(t *testing.T) {
+	seen := map[int]struct{}{40000: {}}
+	rng := rand.New(rand.NewPCG(7, 19))
+	hint := NATHint{LocalType: protocol.NATTypeCone, PeerType: protocol.NATTypeUnknown}
+	allPorts := make(map[int]struct{})
+	for wave := 1; wave <= 6; wave++ {
+		ports := buildPunchPortsForHintUniqueWithRand(40000, wave, hint, seen, rng.IntN)
+		if len(ports) == 0 {
+			t.Fatalf("wave %d returned 0 ports", wave)
+		}
+		for _, p := range ports {
+			if p == 40000 {
+				t.Fatalf("wave %d included base port 40000", wave)
+			}
+			if _, dup := allPorts[p]; dup {
+				t.Fatalf("wave %d repeated already-probed port %d", wave, p)
+			}
+			allPorts[p] = struct{}{}
+		}
+	}
+}
+
+func TestSelectPrimarySocketWithHintIsDeterministic(t *testing.T) {
+	pn := &punchNet{
+		conns: map[int]*trackedUDPConn{
+			52001: {port: 52001, ip: net.IPv4(172, 16, 0, 10)},
+			51002: {port: 51002, ip: net.IPv4(192, 168, 1, 50)},
+			50003: {port: 50003, ip: net.IPv4(127, 0, 0, 1)},
+		},
+	}
+	for i := 0; i < 20; i++ {
+		got := pn.selectPrimarySocketWithHint(0, net.IPv4(192, 168, 1, 50))
+		if got == nil || got.port != 51002 {
+			t.Fatalf("iter %d: selectPrimarySocketWithHint = %#v, want port 51002", i, got)
+		}
+		gotPreferredPort := pn.selectPrimarySocketWithHint(52001, net.IPv4(192, 168, 1, 50))
+		if gotPreferredPort == nil || gotPreferredPort.port != 52001 {
+			t.Fatalf("iter %d: preferred port override = %#v, want port 52001", i, gotPreferredPort)
+		}
+		gotFallback := pn.selectPrimarySocketWithHint(0, nil)
+		if gotFallback == nil || gotFallback.port != 51002 {
+			t.Fatalf("iter %d: nil preferredIP fallback = %#v, want non-loopback lowest port 51002", i, gotFallback)
+		}
+	}
+}

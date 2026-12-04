@@ -61,7 +61,14 @@ func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
 }
 
 func TestAllowICEInterfaceFiltersVirtualAndTunnelAdapters(t *testing.T) {
-	rejected := []string{"docker0", "veth123abc", "br-0a1b2c", "virbr0", "utun3", "tun0", "tap0", "tailscale0", "wg0", "vmnet8", "vboxnet0", "Meta", "Clash", "mihomo", "vEthernet (WSL)", "awdl0", "llw0", "bridge0"}
+	rejected := []string{
+		"docker0", "veth123abc", "br-0a1b2c", "virbr0", "utun3", "tun0", "tap0",
+		"tailscale0", "wg0", "vmnet8", "vboxnet0", "Meta", "Clash", "mihomo",
+		"vEthernet (WSL)", "awdl0", "llw0", "bridge0",
+		"VMware Network Adapter VMnet8", "VirtualBox Host-Only Ethernet Adapter",
+		"ZeroTier One [8056c2e21c000001]", "Radmin VPN", "WireGuard Tunnel",
+		"OpenVPN Data Channel Offload", "Tailscale Tunnel",
+	}
 	for _, name := range rejected {
 		if allowICEInterface(name) {
 			t.Fatalf("allowICEInterface(%q) = true, want false", name)

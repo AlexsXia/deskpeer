@@ -140,8 +140,8 @@ func TestProbeSymmetricRandom(t *testing.T) {
 		s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return pub, 28765 }, false)
 
 		res := Probe(context.Background(), s1.addr, s2.addr)
-		if res.Type != TypeSymmetricRandom || res.PortStep != 0 {
-			t.Fatalf("got %+v, want symmetric-random", res)
+		if res.Type != TypeSymmetricRandom || res.PortStep != 0 || res.IsMultiIP() {
+			t.Fatalf("got %+v, want symmetric-random without multi-IP", res)
 		}
 	})
 
@@ -150,8 +150,8 @@ func TestProbeSymmetricRandom(t *testing.T) {
 		s2 := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return net.IPv4(198, 51, 100, 32), 30002 }, false)
 
 		res := Probe(context.Background(), s1.addr, s2.addr)
-		if res.Type != TypeSymmetricRandom || res.PortStep != 0 {
-			t.Fatalf("got %+v, want symmetric-random", res)
+		if res.Type != TypeSymmetricRandom || res.PortStep != 0 || !res.IsMultiIP() {
+			t.Fatalf("got %+v, want symmetric-random with IsMultiIP=true", res)
 		}
 	})
 }
@@ -183,6 +183,11 @@ func TestResolveSTUNPair(t *testing.T) {
 	p, s, ok = ResolveSTUNPair([]string{"turn:turn.syngnat.top:3478?transport=tcp"})
 	if !ok || p != "stun.syngnat.top:3478" || s != "stun.syngnat.top:3479" {
 		t.Fatalf("derived turn URL pair = %q, %q, %v", p, s, ok)
+	}
+
+	p, s, ok = ResolveSTUNPair([]string{"stun:43.139.148.5:3478", "stun:43.139.148.5:3479", "stun:23.132.252.108:3478"})
+	if !ok || p != "43.139.148.5:3478" || s != "23.132.252.108:3478" {
+		t.Fatalf("dual-host stun URL pair = %q, %q, %v", p, s, ok)
 	}
 
 	t.Setenv("DESKPEER_STUN_ALT_ADDR", "127.0.0.1:9999")
@@ -240,7 +245,7 @@ func TestDefaultSTUNURLFromServer(t *testing.T) {
 		want string
 	}{
 		{in: "https://signal.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
-		{in: "https://43.139.148.5", want: "stun:stun.syngnat.top:3478"},
+		{in: "https://43.139.148.5", want: "stun:43.139.148.5:3478"},
 		{in: "http://SIGNAL.example.org/ws", want: "stun:stun.example.org:3478"},
 		{in: "https://stun.syngnat.top:8443", want: "stun:stun.syngnat.top:3478"},
 		{in: "https://example.com:8443", want: "stun:stun.example.com:3478"},
@@ -351,8 +356,8 @@ func TestProbeFallsBackWhenSecondaryUnresponsive(t *testing.T) {
 		if res.Type != TypeSymmetricSequential || res.PortStep != 1 {
 			t.Fatalf("got %+v, want symmetric-sequential step 1 via fallback", res)
 		}
-		if elapsed > 1200*time.Millisecond {
-			t.Fatalf("sequential fallback took %s, expected < 1200ms", elapsed)
+		if elapsed > 1800*time.Millisecond {
+			t.Fatalf("sequential fallback took %s, expected < 1800ms", elapsed)
 		}
 	})
 }
