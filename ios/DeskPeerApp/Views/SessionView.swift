@@ -1841,7 +1841,7 @@ struct VirtualMouseButtonPadLayer: View {
 
 // MARK: - Preserved System & 3rd-party IME Bridge
 
-private final class RemoteImeTextField: UITextField {
+final class RemoteImeTextField: UITextField {
     var onBackspace: (() -> Void)?
 
     // Always report text present so third-party iOS IMEs (Gboard, Doubao, Sogou, etc.) still emit deleteBackward().
