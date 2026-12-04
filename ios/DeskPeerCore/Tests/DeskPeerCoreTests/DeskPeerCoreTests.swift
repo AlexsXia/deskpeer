@@ -1,3 +1,5 @@
+import CryptoKit
+import Foundation
 import XCTest
 @testable import DeskPeerCore
 
@@ -596,6 +598,420 @@ final class DeskPeerCoreTests: XCTestCase {
         try Data("hello".utf8).write(to: tempFile)
         XCTAssertTrue(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"))
         XCTAssertFalse(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "0000000000000000000000000000000000000000000000000000000000000000"))
+    }
+
+    func testResumableUpdateAndBackgroundDownloaderHardening() async throws {
+        // Parse Content-Range bounds & strong ETag & safe path validation
+        let validRange = AppUpdateChecker.parseContentRange("bytes 900-999/1000")
+        XCTAssertEqual(validRange?.start, 900)
+        XCTAssertEqual(validRange?.end, 999)
+        XCTAssertEqual(validRange?.total, 1000)
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-10/10"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-0/0"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 10-5/20"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-\(Int64.max)/*"))
+
+        XCTAssertFalse(AppUpdateChecker.isStrongETag("W/\"weak\""))
+        XCTAssertFalse(AppUpdateChecker.isStrongETag("w/\"weak\""))
+        XCTAssertFalse(AppUpdateChecker.isStrongETag(""))
+        XCTAssertTrue(AppUpdateChecker.isStrongETag("\"strong\""))
+
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-xctest-upd-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+        for unsafeName in ["", " ", ".", "..", "../evil.ipa", "sub/evil.ipa", "sub\\evil.ipa", "a..b.ipa", "bad\0.ipa"] {
+            XCTAssertFalse(AppUpdateChecker.isSafeUpdateFileName(unsafeName))
+            XCTAssertNil(AppUpdateChecker.resolveSafeUpdateFileURL(in: workDir, fileName: unsafeName))
+        }
+        XCTAssertNotNil(AppUpdateChecker.resolveSafeUpdateFileURL(in: workDir, fileName: "deskpeer-ios-0.0.53-unsigned.ipa"))
+
+        let defaultDir = try AppUpdateChecker.defaultUpdatesDirectory()
+        XCTAssertTrue(defaultDir.path.contains("Application Support"))
+        XCTAssertEqual(defaultDir.lastPathComponent, "deskpeer-updates")
+        let excluded = (try? defaultDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+        XCTAssertTrue(excluded)
+
+        let sampleBytes = Data((0..<4096).map { UInt8(($0 * 17 + 5) & 0xff) })
+        let sampleSha = SHA256.hash(data: sampleBytes).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(
+            AppUpdateChecker.parseSha256Sums("\(sampleSha)  deskpeer-ios-0.0.53-unsigned.ipa\n", assetName: "deskpeer-ios-0.0.53-unsigned.ipa"),
+            sampleSha
+        )
+
+        let nilMeta = BackgroundIpaDownloader.PendingDownloadMeta(version: "0.0.53", ipaName: "a.ipa", sha256: nil, size: 10, ipaUrl: "https://example.com/a.ipa")
+        let nilRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "a.ipa", ipaUrl: URL(string: "https://example.com/a.ipa")!, size: 10, sha256: nil)
+        XCTAssertFalse(nilMeta.matches(nilRel))
+
+        final class TestStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest, TestStubURLProtocol, URLProtocolClient) -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let client, let h = Self.handler else { return }
+                h(request, self, client)
+            }
+            override func stopLoading() {}
+        }
+
+        final class CounterBox: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            var ifRanges: [String] = []
+            var encodings: [String] = []
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [TestStubURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let checker = AppUpdateChecker(repo: "Syngnat/deskpeer", urlSession: session)
+
+        // 1. checkForUpdate fails closed when digest and SHA256SUMS are absent
+        TestStubURLProtocol.handler = { req, proto, client in
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[{"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100}]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.checkForUpdate(currentVersion: "0.0.50")
+            XCTFail("Expected checksumMismatch when no checksum source exists")
+        } catch AppUpdateError.checksumMismatch {
+        }
+
+        // 2. checkForUpdate does NOT swallow SHA256SUMS HTTP 500
+        TestStubURLProtocol.handler = { req, proto, client in
+            if req.url!.absoluteString.contains("SHA256SUMS") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[
+              {"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100},
+              {"name":"SHA256SUMS","browser_download_url":"https://example.com/SHA256SUMS","size":100}
+            ]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.checkForUpdate(currentVersion: "0.0.50")
+            XCTFail("Expected network error when SHA256SUMS returns 500")
+        } catch AppUpdateError.network {
+        }
+
+        // 3. checkForUpdate resolves SHA256SUMS cleanly
+        TestStubURLProtocol.handler = { req, proto, client in
+            if req.url!.absoluteString.contains("SHA256SUMS") {
+                let body = Data("\(sampleSha)  deskpeer-ios-0.0.99-unsigned.ipa\n".utf8)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: body)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[
+              {"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100},
+              {"name":"SHA256SUMS","browser_download_url":"https://example.com/SHA256SUMS","size":100}
+            ]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let resolved = try await checker.checkForUpdate(currentVersion: "0.0.50")
+        XCTAssertEqual(resolved?.sha256, sampleSha)
+
+        // 4. downloadIpa fails closed on nil sha256 and unsafe ipaName
+        do {
+            _ = try await checker.downloadIpa(nilRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+            XCTFail("Expected checksumMismatch on nil sha256")
+        } catch AppUpdateError.checksumMismatch {
+        }
+
+        let badNameRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "../evil.ipa", ipaUrl: URL(string: "https://example.com/evil.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        do {
+            _ = try await checker.downloadIpa(badNameRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+            XCTFail("Expected downloadFailed on unsafe ipaName")
+        } catch AppUpdateError.downloadFailed {
+        }
+
+        // 5. Weak ETag + empty ETag fallback to Last-Modified, Accept-Encoding: identity, bounded sub-range 206
+        let lastMod = "Wed, 02 Dec 2026 10:00:00 GMT"
+        let chunkRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "chunk.ipa", ipaUrl: URL(string: "https://example.com/chunk.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(1024).write(to: workDir.appendingPathComponent("chunk.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(
+            url: chunkRel.ipaUrl.absoluteString,
+            sha256: sampleSha,
+            totalSize: Int64(sampleBytes.count),
+            etag: "W/\"weak\"",
+            lastModified: lastMod
+        )).write(to: workDir.appendingPathComponent("chunk.ipa.part.meta"))
+        let box = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            box.lock.withLock {
+                box.count += 1
+                box.ifRanges.append(req.value(forHTTPHeaderField: "If-Range") ?? "")
+                box.encodings.append(req.value(forHTTPHeaderField: "Accept-Encoding") ?? "")
+            }
+            let rng = req.value(forHTTPHeaderField: "Range") ?? "bytes=0-"
+            let start = Int(rng.replacingOccurrences(of: "bytes=", with: "").replacingOccurrences(of: "-", with: "")) ?? 0
+            let end = min(start + 1023, sampleBytes.count - 1)
+            let slice = sampleBytes[start...end]
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 206,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "ETag": "W/\"weak\"",
+                    "Last-Modified": lastMod,
+                    "Content-Range": "bytes \(start)-\(end)/\(sampleBytes.count)",
+                    "Content-Length": "\(slice.count)"
+                ]
+            )!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: Data(slice))
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let chunked = try await checker.downloadIpa(chunkRel, updatesDirectory: workDir, maxAutoRetries: 0, retryBackoffMs: []) { _ in }
+        XCTAssertEqual(try Data(contentsOf: chunked), sampleBytes)
+        XCTAssertEqual(box.count, 3)
+        XCTAssertEqual(box.ifRanges.first, lastMod)
+        XCTAssertTrue(box.encodings.allSatisfy { $0 == "identity" })
+
+        // 6. Corrupt 100%-sized .part auto-recovers once
+        let corruptRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "corrupt.ipa", ipaUrl: URL(string: "https://example.com/corrupt.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try Data(repeating: 0xCD, count: sampleBytes.count).write(to: workDir.appendingPathComponent("corrupt.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: corruptRel.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count))).write(to: workDir.appendingPathComponent("corrupt.ipa.part.meta"))
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let recovered = try await checker.downloadIpa(corruptRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(try Data(contentsOf: recovered), sampleBytes)
+
+        // 7. 206 strong ETag mismatch & 416 expectedSize mismatch recover cleanly
+        let etagRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "etag.ipa", ipaUrl: URL(string: "https://example.com/etag.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(1024).write(to: workDir.appendingPathComponent("etag.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: etagRel.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count), etag: "\"old\"")).write(to: workDir.appendingPathComponent("etag.ipa.part.meta"))
+        let etagCounter = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = etagCounter.lock.withLock { etagCounter.count += 1; return etagCounter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"new\"", "Content-Range": "bytes 1024-\(sampleBytes.count - 1)/\(sampleBytes.count)"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data(sampleBytes.dropFirst(1024)))
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"new\"", "Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let etagFile = try await checker.downloadIpa(etagRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(etagCounter.count, 2)
+        XCTAssertEqual(try Data(contentsOf: etagFile), sampleBytes)
+
+        let rel416 = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "m416.ipa", ipaUrl: URL(string: "https://example.com/m416.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(2048).write(to: workDir.appendingPathComponent("m416.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: rel416.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count))).write(to: workDir.appendingPathComponent("m416.ipa.part.meta"))
+        let c416 = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = c416.lock.withLock { c416.count += 1; return c416.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes */2048"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let f416 = try await checker.downloadIpa(rel416, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(c416.count, 2)
+        XCTAssertEqual(try Data(contentsOf: f416), sampleBytes)
+
+        // 8. Max bytes cap & Task cancellation cleanup
+        let cappedRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "cap.ipa", ipaUrl: URL(string: "https://example.com/cap.ipa")!, size: 0, sha256: sampleSha)
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.downloadIpa(cappedRel, updatesDirectory: workDir, maxAutoRetries: 0, maxBytes: 1024) { _ in }
+            XCTFail("Expected downloadFailed when exceeding maxBytes")
+        } catch AppUpdateError.downloadFailed {
+        }
+
+        let cancelRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "cancel.ipa", ipaUrl: URL(string: "https://example.com/cancel.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes.prefix(512))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+                client.urlProtocol(proto, didFailWithError: URLError(.cancelled))
+            }
+        }
+        let cancelTask = Task {
+            try await checker.downloadIpa(cancelRel, updatesDirectory: workDir, maxAutoRetries: 2, retryBackoffMs: []) { _ in }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        cancelTask.cancel()
+        do {
+            _ = try await cancelTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workDir.appendingPathComponent("cancel.ipa.part").path))
+
+        // 9. BackgroundIpaDownloader fail-closed missing meta, cancel+restart, and 403 resume retry
+        final class TestEventCollector: @unchecked Sendable {
+            let lock = NSLock()
+            var events: [BackgroundIpaDownloader.Event] = []
+            func push(_ e: BackgroundIpaDownloader.Event) {
+                lock.withLock { events.append(e) }
+            }
+            func reset() {
+                lock.withLock { events.removeAll() }
+            }
+            func waitUntil(timeout: TimeInterval = 5.0, predicate: ([BackgroundIpaDownloader.Event]) -> Bool) async -> [BackgroundIpaDownloader.Event] {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    let snapshot = lock.withLock { events }
+                    if predicate(snapshot) { return snapshot }
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                return lock.withLock { events }
+            }
+        }
+
+        let bgDir = workDir.appendingPathComponent("bg", isDirectory: true)
+        let bgCfg = URLSessionConfiguration.ephemeral
+        bgCfg.protocolClasses = [TestStubURLProtocol.self]
+        let bg = BackgroundIpaDownloader(
+            sessionIdentifier: "top.syngnat.deskpeer.xctest.\(UUID().uuidString)",
+            updatesDirectoryURL: bgDir,
+            sessionConfiguration: bgCfg
+        )
+        defer { bg.invalidate() }
+        let collector = TestEventCollector()
+        bg.setEventHandler { collector.push($0) }
+
+        bg.startDownload(release: nilRel)
+        let nilEvs = await collector.waitUntil { $0.contains { if case .failed = $0 { return true }; return false } }
+        XCTAssertTrue(nilEvs.contains { if case .failed = $0 { return true }; return false })
+
+        collector.reset()
+        try FileManager.default.createDirectory(at: bgDir, withIntermediateDirectories: true)
+        let orphanFile = bgDir.appendingPathComponent("orphan.tmp")
+        try sampleBytes.write(to: orphanFile)
+        let dummySession = URLSession(configuration: .ephemeral)
+        let dummyTask = dummySession.downloadTask(with: URL(string: "https://example.com/orphan.ipa")!)
+        bg.urlSession(dummySession, downloadTask: dummyTask, didFinishDownloadingTo: orphanFile)
+        let orphanEvs = await collector.waitUntil { $0.contains { if case .failed = $0 { return true }; return false } }
+        XCTAssertTrue(orphanEvs.contains { if case .failed = $0 { return true }; return false })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFile.path))
+        dummySession.invalidateAndCancel()
+
+        // Cancel + immediate restart
+        collector.reset()
+        let bgRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "bg53.ipa", ipaUrl: URL(string: "https://example.com/bg53.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        let bgCounter = CounterBox()
+        let bgStarted = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = bgCounter.lock.withLock { bgCounter.count += 1; return bgCounter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: sampleBytes.prefix(256))
+                bgStarted.lock.withLock { bgStarted.count = 1 }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+                    client.urlProtocol(proto, didFailWithError: URLError(.cancelled))
+                }
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        bg.startDownload(release: bgRel)
+        for _ in 0..<60 {
+            if bgStarted.lock.withLock({ bgStarted.count > 0 }) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        bg.cancelDownload()
+        bg.startDownload(release: bgRel)
+        let restartEvs = await collector.waitUntil { $0.contains { if case .completed = $0 { return true }; return false } }
+        let completedURL: URL? = restartEvs.compactMap { if case .completed(let u, _) = $0 { return u }; return nil }.first
+        XCTAssertNotNil(completedURL)
+        XCTAssertEqual(try Data(contentsOf: completedURL!), sampleBytes)
+        XCTAssertFalse(restartEvs.contains { if case .failed = $0 { return true }; return false })
+
+        // Expired resumeData 403 -> auto fresh retry -> completed
+        let bg403Dir = workDir.appendingPathComponent("bg403", isDirectory: true)
+        let bg403Cfg = URLSessionConfiguration.ephemeral
+        bg403Cfg.protocolClasses = [TestStubURLProtocol.self]
+        let bg403 = BackgroundIpaDownloader(
+            sessionIdentifier: "top.syngnat.deskpeer.xctest403.\(UUID().uuidString)",
+            updatesDirectoryURL: bg403Dir,
+            sessionConfiguration: bg403Cfg
+        )
+        defer { bg403.invalidate() }
+        collector.reset()
+        bg403.setEventHandler { collector.push($0) }
+
+        let rel403 = AppReleaseInfo(version: "0.0.54", tag: "v0.0.54", ipaName: "bg54.ipa", ipaUrl: URL(string: "https://example.com/bg54.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        let s403Counter = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = s403Counter.lock.withLock { s403Counter.count += 1; return s403Counter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/xml"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data("<Error><Code>AccessDenied</Code></Error>".utf8))
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let fakeTmp = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-xctest-resume-\(UUID().uuidString).tmp")
+        try sampleBytes.prefix(512).write(to: fakeTmp)
+        defer { try? FileManager.default.removeItem(at: fakeTmp) }
+        let plistDict: [String: Any] = [
+            "NSURLSessionResumeInfoVersion": 2,
+            "NSURLSessionDownloadURL": rel403.ipaUrl.absoluteString,
+            "NSURLSessionResumeBytesReceived": 512,
+            "NSURLSessionResumeInfoTempFileName": fakeTmp.lastPathComponent,
+            "NSURLSessionResumeEntityTag": "\"s3-v1\""
+        ]
+        let syntheticResume = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .binary, options: 0)
+        try bg403.saveResumeDataForTesting(syntheticResume, release: rel403)
+        bg403.startDownload(release: rel403)
+        let evs403 = await collector.waitUntil { $0.contains { if case .completed = $0 { return true }; return false } }
+        let url403: URL? = evs403.compactMap { if case .completed(let u, _) = $0 { return u }; return nil }.first
+        XCTAssertNotNil(url403)
+        XCTAssertEqual(try Data(contentsOf: url403!), sampleBytes)
+        XCTAssertEqual(s403Counter.count, 2)
     }
 
     func testSignalErrorFormatter() {

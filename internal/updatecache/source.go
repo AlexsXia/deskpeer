@@ -2,19 +2,13 @@ package updatecache
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +25,9 @@ const (
 	defaultHeaderTimeout  = 30 * time.Second
 	defaultMaxAutoRetries = 3
 	defaultUserAgent      = "mygo-updater"
+	defaultMaxUpdateBytes = int64(1 << 30) // 1 GiB hard cap
+	maxRedirects          = 10
+	maxSubRangeChunks     = 4096
 )
 
 var defaultRetryBackoff = []time.Duration{
@@ -73,14 +70,7 @@ type Options struct {
 	MaxAutoRetries   int
 	DisableAutoRetry bool
 	RetryBackoff     []time.Duration
-}
-
-type partMeta struct {
-	URL          string `json:"url"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
-	TotalSize    int64  `json:"total_size,omitempty"`
-	UpdatedAt    int64  `json:"updated_at"`
+	MaxBytes         int64
 }
 
 // ResumableSource implements mygo.UpdateSource with persistent .part caching,
@@ -92,6 +82,7 @@ type ResumableSource struct {
 	stallTimeout   time.Duration
 	maxAutoRetries int
 	retryBackoff   []time.Duration
+	maxBytes       int64
 
 	mu           sync.Mutex
 	resumedBytes atomic.Int64
@@ -106,14 +97,6 @@ func DefaultManifestURL(repo, goos, goarch string) string {
 	return "https://github.com/" + repo + "/releases/latest/download/update-" + goos + "-" + goarch + ".json"
 }
 
-// DefaultCacheDir returns the OS cache directory used for partial update archives.
-func DefaultCacheDir() string {
-	if dir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(dir) != "" {
-		return filepath.Join(dir, "DeskPeer", "updates")
-	}
-	return filepath.Join(os.TempDir(), "DeskPeer", "updates")
-}
-
 // NewResumableSource creates a resumable update source with safe defaults.
 func NewResumableSource(opts Options) *ResumableSource {
 	manifestURL := strings.TrimSpace(opts.ManifestURL)
@@ -124,12 +107,32 @@ func NewResumableSource(opts Options) *ResumableSource {
 	if cacheDir == "" {
 		cacheDir = DefaultCacheDir()
 	}
-	client := opts.Client
-	if client == nil {
+	var client *http.Client
+	if opts.Client == nil {
 		tr := netproxy.Transport().Clone()
 		tr.ResponseHeaderTimeout = defaultHeaderTimeout
 		client = &http.Client{Transport: tr}
+	} else {
+		cloned := *opts.Client
+		client = &cloned
 	}
+	origCheckRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("%w: stopped after %d redirects", errInsecureURL, maxRedirects)
+		}
+		if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("%w: refusing redirect downgrade from https to %s", errInsecureURL, req.URL.Scheme)
+		}
+		if err := validateUpdateURL(req.URL.String()); err != nil {
+			return err
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(req, via)
+		}
+		return nil
+	}
+
 	stallTimeout := opts.StallTimeout
 	if stallTimeout <= 0 {
 		stallTimeout = defaultStallTimeout
@@ -145,6 +148,10 @@ func NewResumableSource(opts Options) *ResumableSource {
 	if len(backoff) == 0 {
 		backoff = defaultRetryBackoff
 	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 || maxBytes > defaultMaxUpdateBytes {
+		maxBytes = defaultMaxUpdateBytes
+	}
 	return &ResumableSource{
 		manifestURL:    manifestURL,
 		cacheDir:       cacheDir,
@@ -152,6 +159,7 @@ func NewResumableSource(opts Options) *ResumableSource {
 		stallTimeout:   stallTimeout,
 		maxAutoRetries: maxRetries,
 		retryBackoff:   append([]time.Duration(nil), backoff...),
+		maxBytes:       maxBytes,
 	}
 }
 
@@ -162,34 +170,6 @@ func (s *ResumableSource) ActiveResumedBytes() int64 {
 		return 0
 	}
 	return s.resumedBytes.Load()
-}
-
-// PurgeAll deletes all partial archive and metadata files from CacheDir.
-func (s *ResumableSource) PurgeAll() error {
-	if s == nil {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resumedBytes.Store(0)
-	entries, err := os.ReadDir(s.cacheDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	var firstErr error
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".meta.json") {
-			continue
-		}
-		if err := os.Remove(filepath.Join(s.cacheDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
 }
 
 // Manifest fetches the platform update manifest JSON stream with transient retries.
@@ -205,8 +185,11 @@ func (s *ResumableSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, 
 		resp, reqCancel, err := s.doRequest(ctx, s.manifestURL, http.Header{})
 		if err != nil {
 			lastErr = err
+			if errors.Is(err, errInsecureURL) {
+				return nil, &DownloadError{Op: "manifest", Err: err}
+			}
 		} else if resp.StatusCode == http.StatusOK {
-			return wrapStallReader(resp.Body, reqCancel, s.stallTimeout), nil
+			return wrapStallReader(resp.Body, reqCancel, s.stallTimeout, true), nil
 		} else {
 			_ = resp.Body.Close()
 			reqCancel()
@@ -247,9 +230,10 @@ func (s *ResumableSource) Open(ctx context.Context, rawURL string) (io.ReadClose
 
 	if cachedSize > 0 && meta.TotalSize > 0 && cachedSize == meta.TotalSize {
 		s.resumedBytes.Store(cachedSize)
-		f, err := os.Open(partPath)
-		if err == nil {
-			return &localPartReader{f: f}, nil
+		if info, err := os.Lstat(partPath); err == nil && info.Mode().IsRegular() && info.Size() == cachedSize {
+			if f, err := os.Open(partPath); err == nil {
+				return &localPartReader{f: f}, nil
+			}
 		}
 		cachedSize = 0
 		s.resumedBytes.Store(0)
@@ -266,12 +250,11 @@ func (s *ResumableSource) openWithRangeProbe(
 ) (io.ReadCloser, error) {
 	for fallbacks := 0; fallbacks < 2; fallbacks++ {
 		headers := http.Header{}
+		headers.Set("Accept-Encoding", "identity")
 		if cachedSize > 0 {
 			headers.Set("Range", fmt.Sprintf("bytes=%d-", cachedSize))
-			if meta.ETag != "" {
-				headers.Set("If-Range", meta.ETag)
-			} else if meta.LastModified != "" {
-				headers.Set("If-Range", meta.LastModified)
+			if ifRange := ifRangeValidator(meta); ifRange != "" {
+				headers.Set("If-Range", ifRange)
 			}
 		}
 
@@ -288,8 +271,8 @@ func (s *ResumableSource) openWithRangeProbe(
 				s.removePartFiles(partPath, metaPath)
 				continue
 			}
-			start, _, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
-			if !ok || start != cachedSize {
+			start, end, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+			if !ok || start != cachedSize || end < start || strongETagsConflict(meta.ETag, resp.Header.Get("ETag")) {
 				_ = resp.Body.Close()
 				reqCancel()
 				s.removePartFiles(partPath, metaPath)
@@ -297,11 +280,36 @@ func (s *ResumableSource) openWithRangeProbe(
 				meta = partMeta{URL: rawURL}
 				continue
 			}
-			if total <= 0 && resp.ContentLength > 0 {
-				total = cachedSize + resp.ContentLength
+			effectiveTotal := total
+			if effectiveTotal <= 0 && resp.ContentLength > 0 {
+				sum, okAdd := checkedAddInt64(cachedSize, resp.ContentLength)
+				if !okAdd {
+					_ = resp.Body.Close()
+					reqCancel()
+					s.removePartFiles(partPath, metaPath)
+					cachedSize = 0
+					meta = partMeta{URL: rawURL}
+					continue
+				}
+				effectiveTotal = sum
 			}
-			newMeta := mergeResponseMeta(rawURL, resp.Header, total, meta)
-			_ = writeMeta(metaPath, newMeta)
+			if (meta.TotalSize > 0 && effectiveTotal > 0 && effectiveTotal != meta.TotalSize) ||
+				(meta.TotalSize > 0 && end >= meta.TotalSize) {
+				_ = resp.Body.Close()
+				reqCancel()
+				s.removePartFiles(partPath, metaPath)
+				cachedSize = 0
+				meta = partMeta{URL: rawURL}
+				continue
+			}
+			if effectiveTotal > s.maxBytes || end >= s.maxBytes {
+				_ = resp.Body.Close()
+				reqCancel()
+				s.removePartFiles(partPath, metaPath)
+				return nil, &DownloadError{Op: "open", Err: fmt.Errorf("update archive exceeds max allowed size (%d)", s.maxBytes)}
+			}
+			newMeta := mergeResponseMeta(rawURL, resp.Header, effectiveTotal, meta)
+			_ = s.writeMeta(metaPath, newMeta)
 			s.resumedBytes.Store(cachedSize)
 			return &resumableReader{
 				ctx:             ctx,
@@ -312,12 +320,19 @@ func (s *ResumableSource) openWithRangeProbe(
 				meta:            newMeta,
 				offset:          cachedSize,
 				totalSize:       newMeta.TotalSize,
+				rangeEnd:        end,
 				prefixRemaining: cachedSize,
-				respBody:        wrapStallReader(resp.Body, reqCancel, s.stallTimeout),
+				respBody:        wrapStallReader(resp.Body, reqCancel, s.stallTimeout, false),
 				reqCancel:       reqCancel,
 			}, nil
 
 		case http.StatusOK:
+			if resp.ContentLength > s.maxBytes {
+				_ = resp.Body.Close()
+				reqCancel()
+				s.removePartFiles(partPath, metaPath)
+				return nil, &DownloadError{Op: "open", Err: fmt.Errorf("update archive exceeds max allowed size (%d)", s.maxBytes)}
+			}
 			s.removePartFiles(partPath, metaPath)
 			f, err := os.OpenFile(partPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
@@ -330,7 +345,7 @@ func (s *ResumableSource) openWithRangeProbe(
 				total = resp.ContentLength
 			}
 			newMeta := mergeResponseMeta(rawURL, resp.Header, total, partMeta{URL: rawURL})
-			_ = writeMeta(metaPath, newMeta)
+			_ = s.writeMeta(metaPath, newMeta)
 			s.resumedBytes.Store(0)
 			return &resumableReader{
 				ctx:        ctx,
@@ -341,8 +356,9 @@ func (s *ResumableSource) openWithRangeProbe(
 				meta:       newMeta,
 				offset:     0,
 				totalSize:  newMeta.TotalSize,
+				rangeEnd:   -1,
 				appendFile: f,
-				respBody:   wrapStallReader(resp.Body, reqCancel, s.stallTimeout),
+				respBody:   wrapStallReader(resp.Body, reqCancel, s.stallTimeout, true),
 				reqCancel:  reqCancel,
 			}, nil
 
@@ -350,14 +366,15 @@ func (s *ResumableSource) openWithRangeProbe(
 			contentRange := resp.Header.Get("Content-Range")
 			_ = resp.Body.Close()
 			reqCancel()
-			_, _, total, ok := parseContentRange(contentRange)
-			if ok && total > 0 && cachedSize == total {
+			start, _, total, ok := parseContentRange(contentRange)
+			if ok && start == -1 && total > 0 && cachedSize == total && (meta.TotalSize <= 0 || total == meta.TotalSize) && total <= s.maxBytes {
 				newMeta := mergeResponseMeta(rawURL, resp.Header, total, meta)
-				_ = writeMeta(metaPath, newMeta)
+				_ = s.writeMeta(metaPath, newMeta)
 				s.resumedBytes.Store(cachedSize)
-				f, err := os.Open(partPath)
-				if err == nil {
-					return &localPartReader{f: f}, nil
+				if info, err := os.Lstat(partPath); err == nil && info.Mode().IsRegular() && info.Size() == cachedSize {
+					if f, err := os.Open(partPath); err == nil {
+						return &localPartReader{f: f}, nil
+					}
 				}
 			}
 			s.removePartFiles(partPath, metaPath)
@@ -396,6 +413,9 @@ func (s *ResumableSource) doRequestWithRetry(ctx context.Context, rawURL string,
 			lastErr = fmt.Errorf("HTTP %d from update server", resp.StatusCode)
 		} else {
 			lastErr = err
+			if errors.Is(err, errInsecureURL) {
+				return nil, nil, &DownloadError{Op: "request", Err: err}
+			}
 		}
 		if attempt < s.maxAutoRetries {
 			if err := sleepWithContext(ctx, s.backoffDuration(attempt)); err != nil {
@@ -431,52 +451,6 @@ func (s *ResumableSource) doRequest(ctx context.Context, rawURL string, headers 
 	return resp, cancel, nil
 }
 
-func (s *ResumableSource) inspectCacheLocked(rawURL, partPath, metaPath string) (int64, partMeta) {
-	meta, err := readMeta(metaPath)
-	if err != nil || meta.URL != rawURL {
-		_ = os.Remove(partPath)
-		_ = os.Remove(metaPath)
-		return 0, partMeta{URL: rawURL}
-	}
-	info, err := os.Stat(partPath)
-	if err != nil || info.IsDir() || info.Size() <= 0 {
-		_ = os.Remove(partPath)
-		_ = os.Remove(metaPath)
-		return 0, partMeta{URL: rawURL}
-	}
-	if meta.TotalSize > 0 && info.Size() > meta.TotalSize {
-		_ = os.Remove(partPath)
-		_ = os.Remove(metaPath)
-		return 0, partMeta{URL: rawURL}
-	}
-	return info.Size(), meta
-}
-
-func (s *ResumableSource) pruneStaleLocked(activeKey string) {
-	entries, err := os.ReadDir(s.cacheDir)
-	if err != nil {
-		return
-	}
-	partName := activeKey + ".part"
-	metaName := activeKey + ".meta.json"
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == partName || name == metaName {
-			continue
-		}
-		if strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".meta.json") {
-			_ = os.Remove(filepath.Join(s.cacheDir, name))
-		}
-	}
-}
-
-func (s *ResumableSource) removePartFiles(partPath, metaPath string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_ = os.Remove(partPath)
-	_ = os.Remove(metaPath)
-}
-
 func (s *ResumableSource) backoffDuration(attempt int) time.Duration {
 	if attempt < 0 || len(s.retryBackoff) == 0 {
 		return 500 * time.Millisecond
@@ -485,287 +459,6 @@ func (s *ResumableSource) backoffDuration(attempt int) time.Duration {
 		return s.retryBackoff[len(s.retryBackoff)-1]
 	}
 	return s.retryBackoff[attempt]
-}
-
-type localPartReader struct {
-	f *os.File
-}
-
-func (r *localPartReader) Read(p []byte) (int, error) {
-	return r.f.Read(p)
-}
-
-func (r *localPartReader) Close() error {
-	return r.f.Close()
-}
-
-type resumableReader struct {
-	ctx      context.Context
-	src      *ResumableSource
-	rawURL   string
-	partPath string
-	metaPath string
-	meta     partMeta
-
-	offset          int64
-	totalSize       int64
-	prefixRemaining int64
-	prefixFile      *os.File
-	appendFile      *os.File
-	respBody        io.ReadCloser
-	reqCancel       context.CancelFunc
-	autoRetries     int
-	closed          bool
-}
-
-func (r *resumableReader) Read(p []byte) (int, error) {
-	if r.closed {
-		return 0, io.ErrClosedPipe
-	}
-	if r.ctx.Err() != nil {
-		return 0, r.ctx.Err()
-	}
-
-	if r.prefixRemaining > 0 {
-		if r.prefixFile == nil {
-			f, err := os.Open(r.partPath)
-			if err != nil {
-				return 0, &DownloadError{Op: "open cached prefix", Err: err}
-			}
-			r.prefixFile = f
-		}
-		chunk := p
-		if int64(len(chunk)) > r.prefixRemaining {
-			chunk = p[:r.prefixRemaining]
-		}
-		n, err := r.prefixFile.Read(chunk)
-		r.prefixRemaining -= int64(n)
-		if r.prefixRemaining == 0 || errors.Is(err, io.EOF) {
-			_ = r.prefixFile.Close()
-			r.prefixFile = nil
-			if r.prefixRemaining > 0 {
-				return n, &DownloadError{Op: "read cached prefix", Err: io.ErrUnexpectedEOF}
-			}
-			err = nil
-		}
-		if err != nil {
-			return n, &DownloadError{Op: "read cached prefix", Err: err}
-		}
-		if n > 0 {
-			return n, nil
-		}
-	}
-
-	for {
-		if r.ctx.Err() != nil {
-			return 0, r.ctx.Err()
-		}
-		if r.appendFile == nil {
-			f, err := os.OpenFile(r.partPath, os.O_WRONLY|os.O_CREATE, 0o600)
-			if err != nil {
-				return 0, &DownloadError{Op: "open part append", Err: err}
-			}
-			if err := f.Truncate(r.offset); err != nil {
-				_ = f.Close()
-				return 0, &DownloadError{Op: "truncate part file", Err: err}
-			}
-			if _, err := f.Seek(r.offset, io.SeekStart); err != nil {
-				_ = f.Close()
-				return 0, &DownloadError{Op: "seek part file", Err: err}
-			}
-			r.appendFile = f
-		}
-
-		n, err := r.respBody.Read(p)
-		if n > 0 {
-			if _, werr := r.appendFile.Write(p[:n]); werr != nil {
-				return 0, &DownloadError{Op: "write part file", Err: werr}
-			}
-			r.offset += int64(n)
-		}
-
-		if err == nil {
-			return n, nil
-		}
-		if errors.Is(err, io.EOF) {
-			if r.totalSize > 0 && r.offset < r.totalSize {
-				err = io.ErrUnexpectedEOF
-			} else {
-				_ = r.appendFile.Sync()
-				_ = r.appendFile.Close()
-				r.appendFile = nil
-				return n, io.EOF
-			}
-		}
-
-		if r.ctx.Err() != nil {
-			return n, r.ctx.Err()
-		}
-		if r.appendFile != nil {
-			_ = r.appendFile.Sync()
-		}
-		if r.autoRetries >= r.src.maxAutoRetries {
-			return n, &DownloadError{Op: "stream update", Err: err}
-		}
-
-		if r.reconnect() {
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		if r.ctx.Err() != nil {
-			return n, r.ctx.Err()
-		}
-		return n, &DownloadError{Op: "stream update", Err: err}
-	}
-}
-
-func (r *resumableReader) reconnect() bool {
-	r.closeActiveResponse()
-	for r.autoRetries < r.src.maxAutoRetries {
-		delay := r.src.backoffDuration(r.autoRetries)
-		r.autoRetries++
-		if err := sleepWithContext(r.ctx, delay); err != nil {
-			return false
-		}
-		headers := http.Header{}
-		headers.Set("Range", fmt.Sprintf("bytes=%d-", r.offset))
-		if r.meta.ETag != "" {
-			headers.Set("If-Range", r.meta.ETag)
-		} else if r.meta.LastModified != "" {
-			headers.Set("If-Range", r.meta.LastModified)
-		}
-		resp, reqCancel, err := r.src.doRequest(r.ctx, r.rawURL, headers)
-		if err != nil {
-			continue
-		}
-		if resp.StatusCode == http.StatusPartialContent {
-			start, _, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
-			if ok && start == r.offset {
-				if total > 0 {
-					r.totalSize = total
-				}
-				r.meta = mergeResponseMeta(r.rawURL, resp.Header, r.totalSize, r.meta)
-				_ = writeMeta(r.metaPath, r.meta)
-				r.respBody = wrapStallReader(resp.Body, reqCancel, r.src.stallTimeout)
-				r.reqCancel = reqCancel
-				return true
-			}
-		}
-		if resp.StatusCode == http.StatusOK {
-			// Upstream asset changed mid-download; clear stale part and fail so caller retries cleanly from byte 0.
-			_ = resp.Body.Close()
-			reqCancel()
-			if r.appendFile != nil {
-				_ = r.appendFile.Close()
-				r.appendFile = nil
-			}
-			r.src.removePartFiles(r.partPath, r.metaPath)
-			return false
-		}
-		_ = resp.Body.Close()
-		reqCancel()
-	}
-	return false
-}
-
-func (r *resumableReader) closeActiveResponse() {
-	if r.respBody != nil {
-		_ = r.respBody.Close()
-		r.respBody = nil
-	}
-	if r.reqCancel != nil {
-		r.reqCancel()
-		r.reqCancel = nil
-	}
-}
-
-func (r *resumableReader) Close() error {
-	if r.closed {
-		return nil
-	}
-	r.closed = true
-	var firstErr error
-	if r.prefixFile != nil {
-		if err := r.prefixFile.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		r.prefixFile = nil
-	}
-	if r.appendFile != nil {
-		if err := r.appendFile.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		r.appendFile = nil
-	}
-	if r.respBody != nil {
-		if err := r.respBody.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-		r.respBody = nil
-	}
-	if r.reqCancel != nil {
-		r.reqCancel()
-		r.reqCancel = nil
-	}
-	return firstErr
-}
-
-type stallReader struct {
-	body   io.ReadCloser
-	cancel context.CancelFunc
-	timer  *time.Timer
-	limit  time.Duration
-}
-
-func wrapStallReader(body io.ReadCloser, cancel context.CancelFunc, limit time.Duration) io.ReadCloser {
-	if limit <= 0 {
-		return body
-	}
-	return &stallReader{
-		body:   body,
-		cancel: cancel,
-		timer:  time.AfterFunc(limit, cancel),
-		limit:  limit,
-	}
-}
-
-func (s *stallReader) Read(p []byte) (int, error) {
-	n, err := s.body.Read(p)
-	if n > 0 {
-		s.timer.Reset(s.limit)
-	}
-	return n, err
-}
-
-func (s *stallReader) Close() error {
-	s.timer.Stop()
-	err := s.body.Close()
-	s.cancel()
-	return err
-}
-
-func validateUpdateURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return err
-	}
-	if u.Scheme == "https" {
-		return nil
-	}
-	if u.Scheme == "http" && isLoopback(u.Hostname()) {
-		return nil
-	}
-	return fmt.Errorf("refusing to download %s: updates need HTTPS", rawURL)
-}
-
-func isLoopback(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func isRetryableStatus(code int) bool {
@@ -784,95 +477,4 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
-}
-
-func cacheKey(rawURL string) string {
-	sum := sha256.Sum256([]byte(rawURL))
-	return hex.EncodeToString(sum[:])[:24]
-}
-
-func mergeResponseMeta(rawURL string, h http.Header, total int64, prev partMeta) partMeta {
-	meta := partMeta{
-		URL:          rawURL,
-		ETag:         strings.TrimSpace(h.Get("ETag")),
-		LastModified: strings.TrimSpace(h.Get("Last-Modified")),
-		TotalSize:    total,
-		UpdatedAt:    time.Now().Unix(),
-	}
-	if meta.ETag == "" {
-		meta.ETag = prev.ETag
-	}
-	if meta.LastModified == "" {
-		meta.LastModified = prev.LastModified
-	}
-	if meta.TotalSize <= 0 {
-		meta.TotalSize = prev.TotalSize
-	}
-	return meta
-}
-
-func readMeta(path string) (partMeta, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return partMeta{}, err
-	}
-	var m partMeta
-	if err := json.Unmarshal(data, &m); err != nil {
-		return partMeta{}, err
-	}
-	return m, nil
-}
-
-func writeMeta(path string, m partMeta) error {
-	data, err := json.Marshal(m)
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-// parseContentRange parses HTTP Content-Range headers such as:
-// - "bytes 900-999/1000"
-// - "bytes 900-999/*"
-// - "bytes */1000" (ok=true, start=-1, end=-1, total=1000)
-func parseContentRange(header string) (start, end, total int64, ok bool) {
-	header = strings.TrimSpace(header)
-	if len(header) < 6 || !strings.EqualFold(header[:6], "bytes ") {
-		return 0, 0, 0, false
-	}
-	spec := strings.TrimSpace(header[6:])
-	rangePart, totalPart, found := strings.Cut(spec, "/")
-	if !found {
-		return 0, 0, 0, false
-	}
-	total = -1
-	totalPart = strings.TrimSpace(totalPart)
-	if totalPart != "*" {
-		n, err := strconv.ParseInt(totalPart, 10, 64)
-		if err != nil || n < 0 {
-			return 0, 0, 0, false
-		}
-		total = n
-	}
-	rangePart = strings.TrimSpace(rangePart)
-	if rangePart == "*" {
-		if total < 0 {
-			return 0, 0, 0, false
-		}
-		return -1, -1, total, true
-	}
-	startStr, endStr, found := strings.Cut(rangePart, "-")
-	if !found {
-		return 0, 0, 0, false
-	}
-	start, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
-	end, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
-	if err1 != nil || err2 != nil || start < 0 || end < start {
-		return 0, 0, 0, false
-	}
-	return start, end, total, true
 }
