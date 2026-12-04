@@ -83,7 +83,7 @@ type app struct {
 	closePromptOpen      bool
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
-	tray                 *mygo.Tray
+	tray                 trayController
 	quitAppFn            func()
 	hideToTrayFn         func()
 	destroyHostOverlayFn func()

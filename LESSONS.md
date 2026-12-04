@@ -178,3 +178,11 @@
 - **证据**：2026-12-04 用户反馈 + 广州信令库与日志核验：`dracula_zz@qq.com` 账号下 `DESKTOP-HME4T6D (controller)` 当日 14:25 在线而 `DESKTOP-HME4T6D` (`target`) 离线约 19 小时零上线记录；`z1078354986@gmail.com` 库中存在两条同机同平台 `zzrdeMacBook-Pro.local` (`8749·C571` 与 `FAE0·0D09`) 且另一 darwin 设备 `2307708b...` 每 4 秒触发 `device connection replaced`；Retina MBP `1512×982` 下手选 `1080p` 仍输出 `1512×982`；`jimboo7339@foxmail.com` 等用户出现 `[NAT: local=symmetric-random, remote=cone; srflx: local=2,remote=2]`（`natprobe` 跨海分流误判及多轮扫描时间漂移超 15s / 生日包总量与多网卡挑选问题）。
 - **Seen**：1×（2026-12-04）
 - **正确做法**：分治落地并各自配套单测：`internal/capture` 物理/逻辑双尺寸、`cmd/deskpeer-agent/instance_lock.go` 规范锁与 `ensureDevice` 公钥复用/fail-closed、`cmd/deskpeer/managed_agent_service_policy.go` 服务回退判定，以及 `internal/natprobe` 同主机备选端口复核与 `internal/session` 墙钟波次/多网卡 candidate-port 协同打洞。
+
+### L-021 Windows 托盘 `OnRightClick` 禁止手动再调 `PopUpMenu()`，`destroyTray` 必须在 `Destroy()` 前先清空 `SetMenu(nil)`
+
+- **规则**：使用 MyGo 托盘菜单时，`cmd/deskpeer/close_behavior.go` 的 `configureTray` 必须按平台分流：Windows 仅在 `OnRightClick` 中调用 `tray.SetMenu(a.trayMenu())`（不得调用 `tray.PopUpMenu()` 或 `defer tray.SetMenu(nil)`），macOS 仍由 `OnRightClick` 调 `PopUpMenu()` 并 `defer SetMenu(nil)`，Linux 直接 `SetMenu`；同时 `destroyTray()` 必须在调用 `a.tray.Destroy()` 之前先执行 `a.tray.SetMenu(nil)`。
+- **原因**：`mygo@v0.10.0/internal/windows/tray.go:405-411` 处理 `WM_RBUTTONUP` 时会先回调 `t.h.RightClicked()`，紧接着只要 `t.menu != nil` 就会自动再调用 `t.PopUpMenu(t.menu)`。此前 Windows 与 macOS 共用回调，在 `OnRightClick` 中手动调用 `tray.PopUpMenu()`；当用户在首个弹窗中点击“退出 DeskPeer”时，`quitFromTray()` → `destroyTray()` 先把 `mygo.Tray.native` 置 `nil`，导致后续 `defer tray.SetMenu(nil)` 被 `Tray.do` 空跳过、底层 Windows `t.menu` 仍为非空，回到 `tray.go:409` 后立即再弹出一轮模态菜单，必须点两次“退出 DeskPeer”才能结束事件循环。
+- **证据**：2026-12-04 用户 Windows 实机录屏复现最小化到托盘后右键点“退出 DeskPeer”需点击两次才退出；核查 `github.com/egoist/mygo@v0.10.0/internal/windows/tray.go:405-411` 与 `modules.go:965-971,1020-1025` 证实该二次弹窗链路。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：通过 `trayController` 接口与 `configureTray(tray, runtime.GOOS)` 隔离 Windows / Darwin / Linux 托盘菜单生命周期，在 `destroyTray()` 中先 `SetMenu(nil)` 再 `Destroy()`，并在 `cmd/deskpeer/close_behavior_test.go` 用模拟 MyGo `Destroy()` 与 `wmRButtonUp` 行为的 `fakeTray` 覆盖回归测试。

@@ -192,6 +192,14 @@ func closeChoiceCard(c *ui.Context, p palette, titleKey, subtitleKey string, rec
 	}
 }
 
+type trayController interface {
+	SetMenu(*mygo.Menu)
+	PopUpMenu()
+	OnClick(func()) func()
+	OnRightClick(func()) func()
+	Destroy()
+}
+
 func (a *app) hideToTray() {
 	if a.hideToTrayFn != nil {
 		a.hideToTrayFn()
@@ -229,18 +237,41 @@ func (a *app) ensureTray() error {
 	if err != nil {
 		return err
 	}
-	if runtime.GOOS == "linux" {
+	a.configureTray(tray, runtime.GOOS)
+	a.tray = tray
+	return nil
+}
+
+func (a *app) configureTray(tray trayController, goos string) {
+	if tray == nil {
+		return
+	}
+	switch goos {
+	case "linux":
 		tray.SetMenu(a.trayMenu())
-	} else {
+	case "windows":
 		tray.OnClick(a.showMainWindow)
 		tray.OnRightClick(func() {
+			if a.quitting.Load() {
+				tray.SetMenu(nil)
+				return
+			}
+			// MyGo's Windows backend opens t.menu itself right after
+			// RightClicked() returns; calling PopUpMenu() here would show a
+			// second menu if Quit/Destroy clears the tray during the first.
+			tray.SetMenu(a.trayMenu())
+		})
+	default:
+		tray.OnClick(a.showMainWindow)
+		tray.OnRightClick(func() {
+			if a.quitting.Load() {
+				return
+			}
 			tray.SetMenu(a.trayMenu())
 			defer tray.SetMenu(nil)
 			tray.PopUpMenu()
 		})
 	}
-	a.tray = tray
-	return nil
 }
 
 func (a *app) trayMenu() *mygo.Menu {
@@ -309,6 +340,7 @@ func (a *app) destroyTray() {
 	if a.tray == nil {
 		return
 	}
+	a.tray.SetMenu(nil)
 	a.tray.Destroy()
 	a.tray = nil
 }
