@@ -156,8 +156,8 @@ fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     return selected
 }
 
-private const val FALLBACK_PUBLIC_STUN_URL = "stun:stun.cloudflare.com:3478"
-private const val DEFAULT_P2P_PUNCH_GRACE_MS = 11_000L
+private const val FALLBACK_PUBLIC_STUN_URL = "stun:stun.chat.bilibili.com:3478"
+private const val DEFAULT_P2P_PUNCH_GRACE_MS = 18_000L
 
 fun p2pIceServerUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     val selected = selectIceUrls(urls, forceTurn).toMutableList()
@@ -267,6 +267,7 @@ fun isLoopbackOrUnspecifiedIceCandidate(candidate: String): Boolean {
 
 fun isIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
     if (isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate)) return false
+    if (IceIpv6Policy.isDisallowedIpv6Candidate(candidate)) return false
     val isRelay = candidate.lowercase().contains(" typ relay")
     return if (forceTurn) isRelay else !isRelay
 }

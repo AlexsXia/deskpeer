@@ -23,8 +23,8 @@ const (
 
 	defaultSTUNPort      = 3478
 	defaultProbeTimeout  = 3000 * time.Millisecond
-	singleQueryTimeout   = 650 * time.Millisecond
-	secondarySTUNBudget  = 1200 * time.Millisecond
+	singleQueryTimeout   = 350 * time.Millisecond
+	secondarySTUNBudget  = 380 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
 	staleCacheTTL        = 60 * time.Minute
 	negativeCacheTTL     = 2 * time.Minute
@@ -65,6 +65,7 @@ type Prober struct {
 	cached              Result
 	hasCache            bool
 	lastGoodKey         string
+	lastGoodPrimaryKey  string
 	lastGood            Result
 	hasLastGood         bool
 	inflight            *probeWait
@@ -82,6 +83,7 @@ var (
 	defaultProber *Prober
 
 	defaultFallbackSTUNAddrs = []string{
+		"stun.chat.bilibili.com:3478",
 		"stun.cloudflare.com:3478",
 	}
 )
@@ -130,6 +132,7 @@ func (p *Prober) Invalidate() {
 	p.cached = Result{}
 	p.hasCache = false
 	p.lastGoodKey = ""
+	p.lastGoodPrimaryKey = ""
 	p.lastGood = Result{}
 	p.hasLastGood = false
 	p.mu.Unlock()
@@ -137,6 +140,18 @@ func (p *Prober) Invalidate() {
 
 func probeCacheKey(primary, secondary, fingerprint string) string {
 	return primary + "|" + secondary + "|" + fingerprint
+}
+
+func probePrimaryCacheKey(primary, fingerprint string) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(primary))
+	if err != nil {
+		host = strings.TrimSpace(primary)
+	}
+	host = strings.ToLower(strings.Trim(host, "[]"))
+	if host == "" {
+		return ""
+	}
+	return host + "|" + fingerprint
 }
 
 func localIPv4Fingerprint() string {
@@ -204,6 +219,18 @@ func DefaultSTUNURLFromServer(serverURL string) string {
 	return "stun:" + net.JoinHostPort(host, strconv.Itoa(defaultSTUNPort))
 }
 
+// DefaultWarmUpSTUNURLs returns STUN URLs suited for startup NAT probing against
+// the server host plus a distinct domestic public STUN endpoint so warm-up covers
+// Endpoint-Independent vs. Address-Dependent Mapping without relying solely on
+// same-host alternate ports.
+func DefaultWarmUpSTUNURLs(serverURL string) []string {
+	primary := DefaultSTUNURLFromServer(serverURL)
+	if primary == "" {
+		return nil
+	}
+	return []string{primary, "stun:" + defaultFallbackSTUNAddrs[0]}
+}
+
 // WaitOrCached returns a fresh cached result if present, or triggers WarmUp in the
 // background and waits up to maxWait before falling back to a recent stale result or unknown.
 func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait time.Duration) Result {
@@ -219,13 +246,17 @@ func (p *Prober) WaitOrCached(ctx context.Context, iceURLs []string, maxWait tim
 	primary, secondary, hasPair := ResolveSTUNPair(iceURLs)
 	fp := localIPv4Fingerprint()
 	wantKey := ""
+	wantPrimaryKey := ""
 	if hasPair {
 		wantKey = probeCacheKey(primary, secondary, fp)
+		wantPrimaryKey = probePrimaryCacheKey(primary, fp)
 	}
 
 	p.mu.Lock()
 	keyMatches := !hasPair || p.cacheKey == "" || p.cacheKey == wantKey
-	if p.hasLastGood && (!hasPair || p.lastGoodKey == "" || p.lastGoodKey == wantKey) &&
+	lastGoodMatches := !hasPair || p.lastGoodKey == "" || p.lastGoodKey == wantKey ||
+		(wantPrimaryKey != "" && p.lastGoodPrimaryKey == wantPrimaryKey)
+	if p.hasLastGood && lastGoodMatches &&
 		p.lastGood.Type != "" && p.lastGood.Type != TypeUnknown &&
 		!p.lastGood.ProbedAt.IsZero() && now.Sub(p.lastGood.ProbedAt) < staleCacheTTL {
 		staleFallback = p.lastGood
@@ -334,6 +365,7 @@ func (p *Prober) WarmUp(ctx context.Context, iceURLs []string) Result {
 			p.hasCache = true
 			if res.Type != TypeUnknown {
 				p.lastGoodKey = wantKey
+				p.lastGoodPrimaryKey = probePrimaryCacheKey(primary, fp)
 				p.lastGood = res
 				p.hasLastGood = true
 			}
@@ -504,19 +536,24 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 	defer conn1.Close()
 
 	ip1, port1, ok1 := querySTUN(ctx, conn1, pAddr)
+	if !ok1 && pAddr.Port == defaultSTUNPort {
+		altPrimary := &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: defaultSTUNPort + 1}
+		if ipAlt, portAlt, okAlt := querySTUN(ctx, conn1, altPrimary); okAlt {
+			ip1, port1, ok1 = ipAlt, portAlt, true
+		}
+	}
 	if !ok1 {
 		return Result{Type: TypeUnknown, ProbedAt: time.Now()}
 	}
 
-	// Query secondary STUN port first with enough budget for cross-region RTT (e.g. 110-180ms)
-	// before resolving external fallback STUN hosts, avoiding premature fallbacks and extra mappings.
+	// Query secondary STUN port first within budget before falling back to alternate public STUN hosts.
 	var ip2 string
 	var port2 int
 	var ok2 bool
 	if sAddr != nil && !(sAddr.IP.Equal(pAddr.IP) && sAddr.Port == pAddr.Port) {
 		ip2, port2, ok2 = querySTUNWithBudget(ctx, conn1, sAddr, secondarySTUNBudget)
 	}
-	if !ok2 {
+	queryFallbackMatch := func(skipSecondary bool) (string, int, bool, string, int, bool) {
 		var mismatchIP string
 		var mismatchPort int
 		var hasMismatch bool
@@ -527,7 +564,7 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 			if pAddr.IP.IsLoopback() && !isLoopbackTarget(fallbackAddr) {
 				continue
 			}
-			candCtx, candCancel := context.WithTimeout(ctx, 300*time.Millisecond)
+			candCtx, candCancel := context.WithTimeout(ctx, singleQueryTimeout)
 			candAddr, candErr := resolveUDP4(candCtx, fallbackAddr)
 			var candIP string
 			var candPort int
@@ -535,33 +572,52 @@ func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now 
 			if candErr == nil &&
 				!(candAddr.IP.Equal(pAddr.IP) && candAddr.Port == pAddr.Port) &&
 				!(pAddr.IP.IsLoopback() && !candAddr.IP.IsLoopback()) &&
-				(sAddr == nil || !(candAddr.IP.Equal(sAddr.IP) && candAddr.Port == sAddr.Port)) {
+				(!skipSecondary || sAddr == nil || !(candAddr.IP.Equal(sAddr.IP) && candAddr.Port == sAddr.Port)) {
 				candIP, candPort, candOK = querySTUN(candCtx, conn1, candAddr)
 			}
 			candCancel()
 			if candOK {
 				if candIP == ip1 {
-					ip2, port2, ok2 = candIP, candPort, true
-					break
+					return candIP, candPort, true, "", 0, false
 				}
 				if !hasMismatch {
 					mismatchIP, mismatchPort, hasMismatch = candIP, candPort, true
 				}
 			}
 		}
-		if !ok2 && hasMismatch {
-			ip2, port2, ok2 = mismatchIP, mismatchPort, true
+		return "", 0, false, mismatchIP, mismatchPort, hasMismatch
+	}
+	usedFallback := false
+	if !ok2 {
+		usedFallback = true
+		if mIP, mPort, matched, misIP, misPort, hasMis := queryFallbackMatch(true); matched {
+			ip2, port2, ok2 = mIP, mPort, true
+		} else if hasMis {
+			ip2, port2, ok2 = misIP, misPort, true
+		}
+	}
+	if !ok2 && sameHostAlt != nil {
+		// Even if all distinct secondary/fallback IPs are blocked, port+1 on the primary
+		// host still exposes Port-Dependent Symmetric NAT when mapped ports diverge.
+		if ipAlt, portAlt, okAlt := querySTUNWithBudget(ctx, conn1, sameHostAlt, singleQueryTimeout); okAlt && ipAlt == ip1 && portAlt != port1 {
+			ip2, port2, ok2 = ipAlt, portAlt, true
 		}
 	}
 	if !ok2 {
 		return Result{Type: TypeUnknown, PublicIP: ip1, PrimaryPort: port1, ProbedAt: time.Now()}
 	}
 
-	// If primary and secondary STUN live on different hosts (e.g. domestic Guangzhou vs overseas proxy/VPN split),
-	// ip1 != ip2 may reflect split-tunnel routing rather than multi-IP CGNAT. Double-check the primary host's
-	// alternate port (port+1) before concluding SymmetricRandom.
+	// If primary and secondary STUN live on different hosts (e.g. domestic vs overseas split-tunnel proxy),
+	// consult a distinct domestic fallback IP first to separate split routing from Multi-IP CGNAT.
+	// Only fall back to sameHostAlt if it actively proves port-dependent behavior (portAlt != port1);
+	// never override a distinct-IP mismatch to Cone via sameHostAlt (which misclassifies ADM NAT).
+	if ip1 != ip2 && sAddr != nil && !usedFallback {
+		if mIP, mPort, matched, _, _, _ := queryFallbackMatch(true); matched {
+			ip2, port2 = mIP, mPort
+		}
+	}
 	if ip1 != ip2 && sameHostAlt != nil {
-		if ipAlt, portAlt, okAlt := querySTUNWithBudget(ctx, conn1, sameHostAlt, singleQueryTimeout); okAlt && ipAlt == ip1 {
+		if ipAlt, portAlt, okAlt := querySTUNWithBudget(ctx, conn1, sameHostAlt, singleQueryTimeout); okAlt && ipAlt == ip1 && portAlt != port1 {
 			ip2 = ipAlt
 			port2 = portAlt
 		}

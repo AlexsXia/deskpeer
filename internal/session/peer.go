@@ -83,6 +83,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetICEMaxBindingRequests(maxBindingReqs)
 	settingEngine.SetInterfaceFilter(allowICEInterface)
 	settingEngine.SetIPFilter(allowICEIP)
+	settingEngine.SetHostAcceptanceMinWait(0)
 	// DeskPeer uses native Go/Android/iOS clients that advertise IP candidates rather than
 	// browser mDNS (.local) candidates. Disabling Pion's mDNS listener avoids binding port
 	// 5353 multicast sockets (even in ForceRelay mode), prevents LAN Bonjour wakeups and
@@ -102,6 +103,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 			}
 		}
 		if baseNet != nil {
+			if hasLocalGlobalIPv6(baseNet) {
+				settingEngine.SetSrflxAcceptanceMinWait(250 * time.Millisecond)
+				settingEngine.SetPrflxAcceptanceMinWait(250 * time.Millisecond)
+			}
 			var mapper *natmap.Mapper
 			if !options.DisableNATMap && !natMapDisabledByEnv() {
 				mapper = options.NATMapper
@@ -398,10 +403,13 @@ func allowICEIP(ip net.IP) bool {
 	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return false
 	}
-	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
-		return false
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+			return false
+		}
+		return true
 	}
-	return true
+	return ip.IsLoopback() || isGlobalUnicastIPv6(ip)
 }
 
 func envBoolTrue(key string) bool {
@@ -674,9 +682,14 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 	if !candidateAllowed(candidate.Candidate, p.p2pOnly, p.relayOnly) {
 		return nil
 	}
+	candidate = PrioritizeICECandidateInit(candidate)
 	if p.puncher != nil {
-		if typ, proto, ip, port, ok := parseCandidateEndpoint(candidate.Candidate); ok && typ == "srflx" && proto == "udp" {
-			p.puncher.ObserveRemoteSrflx(ip, port)
+		if typ, proto, ip, port, ok := parseCandidateEndpoint(candidate.Candidate); ok && proto == "udp" {
+			if typ == "srflx" && ip.To4() != nil {
+				p.puncher.ObserveRemoteSrflx(ip, port)
+			} else if (typ == "host" || typ == "srflx") && isGlobalUnicastIPv6(ip) {
+				p.puncher.ObserveRemoteIPv6(ip, port)
+			}
 		}
 	}
 	if err := p.pc.AddICECandidate(candidate); err != nil {
@@ -824,13 +837,13 @@ func (p *Peer) CollectTelemetry() TelemetrySnapshot {
 	}
 	if selErr == nil && selectedPair != nil {
 		if selectedPair.Local != nil {
-			out.LocalCandidate = fmt.Sprintf("%s %s:%d", selectedPair.Local.Typ.String(), selectedPair.Local.Address, selectedPair.Local.Port)
+			out.LocalCandidate = fmt.Sprintf("%s %s", selectedPair.Local.Typ.String(), net.JoinHostPort(selectedPair.Local.Address, strconv.Itoa(int(selectedPair.Local.Port))))
 			if selectedPair.Local.Typ == webrtc.ICECandidateTypeRelay {
 				out.RelayActive = true
 			}
 		}
 		if selectedPair.Remote != nil {
-			out.RemoteCandidate = fmt.Sprintf("%s %s:%d", selectedPair.Remote.Typ.String(), selectedPair.Remote.Address, selectedPair.Remote.Port)
+			out.RemoteCandidate = fmt.Sprintf("%s %s", selectedPair.Remote.Typ.String(), net.JoinHostPort(selectedPair.Remote.Address, strconv.Itoa(int(selectedPair.Remote.Port))))
 			if selectedPair.Remote.Typ == webrtc.ICECandidateTypeRelay {
 				out.RelayActive = true
 			}

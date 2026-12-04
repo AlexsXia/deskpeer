@@ -588,6 +588,15 @@ struct DeskPeerCoreVerify {
         let videoCfgDecoded = try Wire.decoder.decode(ControlMessage.self, from: videoCfgData)
         expect(videoCfgDecoded.video?.maxBitrateKbps == 24_000, "VideoSettings decodes max_bitrate_kbps")
 
+        let globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
+        let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
+        expect(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false), "allow global unicast IPv6 host")
+        expect(!VideoCodecNegotiation.isIceCandidateAllowed("candidate:20 1 udp 2122 2001:0::1 50000 typ host", forceTurn: false), "reject Teredo IPv6")
+        expect(!VideoCodecNegotiation.isIceCandidateAllowed("candidate:21 1 udp 2122 fdfe:dcba::1 50000 typ host", forceTurn: false), "reject ULA Fake-IPv6")
+        let shapedV6 = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host).split(whereSeparator: { $0.isWhitespace })
+        let shapedV4 = IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host).split(whereSeparator: { $0.isWhitespace })
+        expect((UInt32(shapedV6[3]) ?? 0) > (UInt32(shapedV4[3]) ?? 0), "prioritize global IPv6 host over IPv4 host")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

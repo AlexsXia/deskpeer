@@ -159,7 +159,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 2. 服务端检查账号、设备归属、并发额度和设备在线状态。
 3. 同账号的已登录 `controller`/`target` 使用 `trusted` 会话由 Agent 直接接受；访客/远控码仍选择人工同意，无人值守 PIN 单独验证。
 4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate；SDP 不再等待完整 ICE gathering，候选采用 trickle 方式增量发送，早到的候选在远端描述就绪前缓存。
-5. 默认只尝试 host/srflx 直连；TURN 不会被自动启用。用户显式选择 TURN 后，才使用服务端下发的临时 TURN 凭证。
+5. 默认只尝试 host/srflx 直连（双栈环境优先全局单播 IPv6 host/srflx 并主动穿通有状态 IPv6 SPI 防火墙，NAT 探测失效/跨区回退优先使用独立国内 STUN 节点）；TURN 不会被自动启用，仅用户显式选择后才使用短期 TURN 凭证。
 6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
 7. 连接建立后，被控端 Agent 把本地受控状态（仅会话 ID、控制器 ID、传输类型和时间）写入用户配置目录并定期心跳。桌面端显示常驻置顶提示条和系统通知；机主可在提示条或主窗口点击断开，命令只由本机 Agent 消费，Agent 向控制端发送 `session.end` 后关闭 PeerConnection。媒体、输入和凭据不会写入该状态文件。
 

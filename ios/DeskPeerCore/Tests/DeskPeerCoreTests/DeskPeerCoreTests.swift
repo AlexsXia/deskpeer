@@ -758,7 +758,7 @@ final class DeskPeerCoreTests: XCTestCase {
                 remoteAnswerAtUptime: 100.0,
                 nowUptime: 103.5
             ),
-            7500
+            14500
         )
         XCTAssertEqual(
             PeerNatPunchPlanner.formatP2PDiagnosticSuffix(
@@ -782,5 +782,37 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(json.contains("\"max_bitrate_kbps\":50000"))
         let decoded = try Wire.decoder.decode(ControlMessage.self, from: encoded)
         XCTAssertEqual(decoded.video?.maxBitrateKbps, 50_000)
+    }
+
+    func testIceIpv6PolicyAllowsGlobalUnicastAndPrioritizesOverIpv4() {
+        let globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
+        let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
+        let globalV6Srflx = "candidate:13 1 udp 1685987071 2409:8a00:1::5 50003 typ srflx raddr :: rport 0"
+        let ipv4Srflx = "candidate:14 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50002"
+
+        XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false))
+        XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(globalV6Host))
+        XCTAssertFalse(IceIpv6Policy.isGlobalIpv6Candidate(ipv4Host))
+        for bad in [
+            "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
+            "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
+            "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
+            "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+        ] {
+            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad))
+            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false))
+        }
+        func prio(_ sdp: String) -> UInt32 {
+            UInt32(sdp.split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+        }
+        XCTAssertGreaterThan(
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)),
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        )
+        XCTAssertGreaterThan(
+            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)),
+            prio(ipv4Srflx)
+        )
     }
 }
