@@ -37,6 +37,7 @@ type LocalUIPrefs struct {
 	RecentDialCodes      []RecentDialEntry         `json:"recent_dial_codes,omitempty"`
 	ReleaseChannel       string                    `json:"release_channel"`
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
+	CloseBehavior        string                    `json:"close_behavior,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 }
@@ -138,6 +139,17 @@ func saveLocalPrefsToPath(path string, prefs LocalUIPrefs) error {
 	return renameErr
 }
 
+func normalizeCloseBehaviorPref(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "tray":
+		return "tray"
+	case "exit":
+		return "exit"
+	default:
+		return ""
+	}
+}
+
 func normalizeLangTag(val string) string {
 	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "zh-hans", "zh", "zh-cn":
@@ -187,6 +199,7 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 		p.RecentDialCodes = p.RecentDialCodes[:maxRecentDialCodes]
 	}
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
+	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
 	return p
 }
 

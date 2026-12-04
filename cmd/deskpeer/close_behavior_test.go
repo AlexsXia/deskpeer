@@ -11,16 +11,43 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 )
+
+func stubClosePrefHooks(t *testing.T, hasSaved bool, savedVal bool) *bool {
+	t.Helper()
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "ui-prefs.json"))
+	stored := savedVal
+	present := hasSaved
+	origGet, origSet := appGetCloseToTrayPref, appSetCloseToTrayPref
+	t.Cleanup(func() {
+		appGetCloseToTrayPref = origGet
+		appSetCloseToTrayPref = origSet
+	})
+	appGetCloseToTrayPref = func(dst *bool) bool {
+		if !present {
+			return false
+		}
+		*dst = stored
+		return true
+	}
+	appSetCloseToTrayPref = func(v bool) error {
+		present = true
+		stored = v
+		return nil
+	}
+	return &stored
+}
 
 func TestHandleWindowCloseExitDirectlyQuitsApp(t *testing.T) {
 	quitCalls := 0
 	destroyOverlayCalls := 0
 	hideCalls := 0
 	a := &app{
+		closeBehaviorChosen:  true,
 		closeToTray:          false,
 		quitAppFn:            func() { quitCalls++ },
 		destroyHostOverlayFn: func() { destroyOverlayCalls++ },
@@ -50,9 +77,10 @@ func TestHandleWindowCloseExitDirectlyQuitsApp(t *testing.T) {
 func TestHandleWindowCloseExitDirectlyWithHostApprovalOpenStillQuits(t *testing.T) {
 	quitCalls := 0
 	a := &app{
-		closeToTray:      false,
-		hostApprovalOpen: true,
-		quitAppFn:        func() { quitCalls++ },
+		closeBehaviorChosen: true,
+		closeToTray:         false,
+		hostApprovalOpen:    true,
+		quitAppFn:           func() { quitCalls++ },
 	}
 
 	ev := &mygo.CloseEvent{}
@@ -73,9 +101,10 @@ func TestHandleWindowCloseMinimizeToTrayPreventsCloseAndKeepsRunning(t *testing.
 	quitCalls := 0
 	hideCalls := 0
 	a := &app{
-		closeToTray:  true,
-		quitAppFn:    func() { quitCalls++ },
-		hideToTrayFn: func() { hideCalls++ },
+		closeBehaviorChosen: true,
+		closeToTray:         true,
+		quitAppFn:           func() { quitCalls++ },
+		hideToTrayFn:        func() { hideCalls++ },
 	}
 
 	ev := &mygo.CloseEvent{}
@@ -111,6 +140,135 @@ func TestHandleWindowCloseAlreadyQuittingDoesNotReenterQuit(t *testing.T) {
 	}
 	if quitCalls != 0 {
 		t.Fatalf("quitAppFn calls = %d, want 0 when already quitting", quitCalls)
+	}
+}
+
+func TestHandleWindowCloseFirstInstallPromptsAndPersists(t *testing.T) {
+	storedTray := stubClosePrefHooks(t, false, false)
+
+	// 1. Fresh install: clicking X opens prompt without quitting or hiding (idle and during remote session).
+	quitCalls := 0
+	hideCalls := 0
+	a := &app{
+		localPrefs:        defaultLocalUIPrefs(),
+		session:           &controllerSession{},
+		hostSessionActive: true,
+		quitAppFn:         func() { quitCalls++ },
+		hideToTrayFn:      func() { hideCalls++ },
+	}
+	a.loadClosePreference()
+	if a.closeBehaviorChosen || a.closeBehavior != -1 {
+		t.Fatalf("expected unchosen fresh-install preference, got chosen=%v behavior=%d", a.closeBehaviorChosen, a.closeBehavior)
+	}
+
+	ev := &mygo.CloseEvent{}
+	a.handleWindowClose(ev)
+	if !ev.DefaultPrevented() || !a.closePromptOpen || quitCalls != 0 || hideCalls != 0 {
+		t.Fatalf("expected close prevented & prompt opened on fresh install, prevented=%v prompt=%v quit=%d hide=%d", ev.DefaultPrevented(), a.closePromptOpen, quitCalls, hideCalls)
+	}
+
+	// 2. Confirm "Minimize to tray": persists to localPrefs & legacy pref, hides immediately.
+	a.confirmFirstCloseBehavior(true)
+	if a.closePromptOpen || !a.closeBehaviorChosen || !a.closeToTray || a.closeBehavior != 0 {
+		t.Fatalf("unexpected state after tray confirm: prompt=%v chosen=%v tray=%v behavior=%d", a.closePromptOpen, a.closeBehaviorChosen, a.closeToTray, a.closeBehavior)
+	}
+	if !*storedTray || hideCalls != 1 || quitCalls != 0 {
+		t.Fatalf("expected storedTray=true hideCalls=1 quitCalls=0, got %v %d %d", *storedTray, hideCalls, quitCalls)
+	}
+
+	// Reload into a fresh app instance and close while remote control is active: must minimize to tray without prompting.
+	reloaded := &app{
+		localPrefs:        loadLocalPrefs(),
+		session:           &controllerSession{},
+		hostSessionActive: true,
+		quitAppFn:         func() { quitCalls++ },
+		hideToTrayFn:      func() { hideCalls++ },
+	}
+	reloaded.loadClosePreference()
+	if !reloaded.closeBehaviorChosen || !reloaded.closeToTray || reloaded.closeBehavior != 0 {
+		t.Fatalf("expected reloaded tray preference, got chosen=%v tray=%v behavior=%d", reloaded.closeBehaviorChosen, reloaded.closeToTray, reloaded.closeBehavior)
+	}
+	ev2 := &mygo.CloseEvent{}
+	reloaded.handleWindowClose(ev2)
+	if !ev2.DefaultPrevented() || reloaded.closePromptOpen || hideCalls != 2 || quitCalls != 0 {
+		t.Fatalf("expected direct minimize to tray without prompt during remote control, prevented=%v prompt=%v hide=%d quit=%d", ev2.DefaultPrevented(), reloaded.closePromptOpen, hideCalls, quitCalls)
+	}
+
+	// 3. Reset to fresh install and confirm "Exit directly": persists and quits directly on reload even during remote control.
+	_ = stubClosePrefHooks(t, false, false)
+	aExit := &app{
+		localPrefs:   defaultLocalUIPrefs(),
+		quitAppFn:    func() { quitCalls++ },
+		hideToTrayFn: func() { hideCalls++ },
+	}
+	aExit.loadClosePreference()
+	aExit.confirmFirstCloseBehavior(false)
+	if aExit.closePromptOpen || !aExit.closeBehaviorChosen || aExit.closeToTray || aExit.closeBehavior != 1 || quitCalls != 1 {
+		t.Fatalf("unexpected exit confirm state: prompt=%v chosen=%v tray=%v behavior=%d quitCalls=%d", aExit.closePromptOpen, aExit.closeBehaviorChosen, aExit.closeToTray, aExit.closeBehavior, quitCalls)
+	}
+
+	reloadedExit := &app{
+		localPrefs:        loadLocalPrefs(),
+		session:           &controllerSession{},
+		hostSessionActive: true,
+		quitAppFn:         func() { quitCalls++ },
+		hideToTrayFn:      func() { hideCalls++ },
+	}
+	reloadedExit.loadClosePreference()
+	if !reloadedExit.closeBehaviorChosen || reloadedExit.closeToTray || reloadedExit.closeBehavior != 1 {
+		t.Fatalf("expected reloaded exit preference, got chosen=%v tray=%v behavior=%d", reloadedExit.closeBehaviorChosen, reloadedExit.closeToTray, reloadedExit.closeBehavior)
+	}
+	ev3 := &mygo.CloseEvent{}
+	reloadedExit.handleWindowClose(ev3)
+	if ev3.DefaultPrevented() || reloadedExit.closePromptOpen || !reloadedExit.quitting.Load() || quitCalls != 2 {
+		t.Fatalf("expected direct exit without prompt during remote control, prevented=%v prompt=%v quitting=%v quitCalls=%d", ev3.DefaultPrevented(), reloadedExit.closePromptOpen, reloadedExit.quitting.Load(), quitCalls)
+	}
+}
+
+func TestLoadClosePreferenceMigratesLegacyPreference(t *testing.T) {
+	// Legacy close_to_tray=true migrates without prompting.
+	_ = stubClosePrefHooks(t, true, true)
+	aTray := &app{localPrefs: defaultLocalUIPrefs()}
+	aTray.loadClosePreference()
+	if !aTray.closeBehaviorChosen || !aTray.closeToTray || aTray.closeBehavior != 0 {
+		t.Fatalf("expected legacy tray migrated, got chosen=%v tray=%v behavior=%d", aTray.closeBehaviorChosen, aTray.closeToTray, aTray.closeBehavior)
+	}
+	if got := loadLocalPrefs().CloseBehavior; got != "tray" {
+		t.Fatalf("migrated CloseBehavior = %q, want tray", got)
+	}
+
+	// Legacy close_to_tray=false migrates without prompting.
+	_ = stubClosePrefHooks(t, true, false)
+	aExit := &app{localPrefs: defaultLocalUIPrefs()}
+	aExit.loadClosePreference()
+	if !aExit.closeBehaviorChosen || aExit.closeToTray || aExit.closeBehavior != 1 {
+		t.Fatalf("expected legacy exit migrated, got chosen=%v tray=%v behavior=%d", aExit.closeBehaviorChosen, aExit.closeToTray, aExit.closeBehavior)
+	}
+	if got := loadLocalPrefs().CloseBehavior; got != "exit" {
+		t.Fatalf("migrated CloseBehavior = %q, want exit", got)
+	}
+}
+
+func TestCloseBehaviorPromptModalRendersAndEscDismisses(t *testing.T) {
+	stubTestLocale(t, "zh")
+	a := &app{
+		closePromptOpen: true,
+	}
+	tt := ui.NewTester(func(c *ui.Context) {
+		p := a.resolvePalette(c, false)
+		ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Children(func() {
+			a.closeBehaviorPromptModal(c, p)
+		})
+	}, 720, 560)
+	if !a.closePromptOpen {
+		t.Fatal("expected closePromptOpen true after initial render")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if a.closePromptOpen {
+		t.Fatal("expected Escape to dismiss close behavior prompt modal")
+	}
+	if a.closeBehaviorChosen {
+		t.Fatal("expected Escape dismiss not to mark closeBehaviorChosen")
 	}
 }
 

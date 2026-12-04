@@ -342,7 +342,7 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 		}
 	}
 	reorderTimeout := func() time.Duration {
-		return videoReorderTimeout(cs.videoRelayActive.Load())
+		return videoReorderTimeoutForRTT(cs.videoRelayActive.Load(), time.Duration(cs.measuredRTTMicros.Load())*time.Microsecond)
 	}
 	syncTimer := func() {
 		timeout := reorderTimeout()
@@ -468,6 +468,19 @@ func videoReorderTimeout(relay bool) time.Duration {
 		return 180 * time.Millisecond
 	}
 	return 100 * time.Millisecond
+}
+
+func videoReorderTimeoutForRTT(relay bool, rtt time.Duration) time.Duration {
+	base := videoReorderTimeout(relay)
+	if rtt <= 0 {
+		return base
+	}
+	if relay {
+		dynamic := 2*rtt + 50*time.Millisecond
+		return max(base, min(dynamic, 350*time.Millisecond))
+	}
+	dynamic := rtt + rtt/2 + 45*time.Millisecond
+	return max(base, min(dynamic, 260*time.Millisecond))
 }
 
 func newVideoIVFWriter(dst io.Writer, codec protocol.VideoCodec, width, height int) (*ivfwriter.IVFWriter, error) {

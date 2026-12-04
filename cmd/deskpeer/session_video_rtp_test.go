@@ -201,6 +201,28 @@ func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
 	if got := videoReorderTimeout(true); got != 180*time.Millisecond {
 		t.Fatalf("videoReorderTimeout(true) = %s, want 180ms", got)
 	}
+	// Low/unknown RTT keeps the baseline 100ms P2P / 180ms relay floors.
+	if got := videoReorderTimeoutForRTT(false, 0); got != 100*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 0) = %s, want 100ms", got)
+	}
+	if got := videoReorderTimeoutForRTT(false, 10*time.Millisecond); got != 100*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 10ms) = %s, want 100ms", got)
+	}
+	// Higher WAN P2P RTT (e.g. 80ms) expands enough for 1st-attempt NACK recovery (>120ms).
+	if got := videoReorderTimeoutForRTT(false, 80*time.Millisecond); got != 165*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 80ms) = %s, want 165ms", got)
+	}
+	// Extreme RTT stays capped so frozen streams do not stall indefinitely.
+	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 260*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 260ms", got)
+	}
+	// High-RTT relay (e.g. 110ms ONIE TURN) expands enough for a 2nd NACK attempt.
+	if got := videoReorderTimeoutForRTT(true, 110*time.Millisecond); got != 270*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(true, 110ms) = %s, want 270ms", got)
+	}
+	if got := videoReorderTimeoutForRTT(true, 500*time.Millisecond); got != 350*time.Millisecond {
+		t.Fatalf("videoReorderTimeoutForRTT(true, 500ms) = %s, want 350ms", got)
+	}
 }
 
 func TestRTPFrameAssemblerAV1MultiOBUAndMidBatchGap(t *testing.T) {

@@ -50,7 +50,11 @@ func videoRawStdinArgs(
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "nobuffer",
-		"-use_wallclock_as_timestamps", "1",
+	}
+	if encoder != "libsvtav1" {
+		args = append(args, "-use_wallclock_as_timestamps", "1")
+	}
+	args = append(args,
 		"-f", "rawvideo",
 		"-pixel_format", inputPixelFormat,
 		"-video_size", fmt.Sprintf("%dx%d", srcWidth, srcHeight),
@@ -58,7 +62,7 @@ func videoRawStdinArgs(
 		"-i", "pipe:0",
 		"-an",
 		"-vf", vf,
-	}
+	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
 }
@@ -76,12 +80,16 @@ func videoY4MStdinArgs(
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "nobuffer",
-		"-use_wallclock_as_timestamps", "1",
+	}
+	if encoder != "libsvtav1" {
+		args = append(args, "-use_wallclock_as_timestamps", "1")
+	}
+	args = append(args,
 		"-f", "yuv4mpegpipe",
 		"-i", "pipe:0",
 		"-an",
 		"-vf", vf,
-	}
+	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
 	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
 }

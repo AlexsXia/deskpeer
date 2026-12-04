@@ -77,6 +77,34 @@ func TestWorkflowGateContracts(t *testing.T) {
 	}
 }
 
+func TestMinimalFFmpegSVTAV1SmokeContracts(t *testing.T) {
+	files := [][]string{
+		{"tools", "build-ffmpeg-minimal.ps1"},
+		{"tools", "build-ffmpeg-minimal-linux.sh"},
+		{"tools", "build-ffmpeg-minimal-macos.sh"},
+		{".github", "workflows", "release.yml"},
+	}
+	const wantSmokeSnippet = "-fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1"
+	for _, parts := range files {
+		content := readRepoFile(t, parts...)
+		rel := filepath.Join(parts...)
+		if !strings.Contains(content, wantSmokeSnippet) {
+			t.Fatalf("%s missing required SVT-AV1 smoke-test flags %q", rel, wantSmokeSnippet)
+		}
+		if strings.Contains(content, "-fps_mode cfr") {
+			t.Fatalf("%s must not use -fps_mode cfr in minimal FFmpeg smoke checks (see L-018)", rel)
+		}
+	}
+
+	ps1Raw, err := os.ReadFile(repoPath("tools", "build-ffmpeg-minimal.ps1"))
+	if err != nil {
+		t.Fatalf("read build-ffmpeg-minimal.ps1: %v", err)
+	}
+	if !strings.Contains(string(ps1Raw), "\r\n") {
+		t.Fatal("tools/build-ffmpeg-minimal.ps1 must retain CRLF line endings")
+	}
+}
+
 func TestReleaseVersionSyncContract(t *testing.T) {
 	var mygoCfg struct {
 		Version string `json:"version"`

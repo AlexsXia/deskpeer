@@ -12,17 +12,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/hostsession"
-	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
-const (
-	hostSessionNotificationID = "deskpeer-host-session"
-	hostSessionOverlayWidth   = 740
-	hostSessionPillHeight     = 76
-	hostSessionExpandedHeight = 320
-)
+const hostSessionNotificationID = "deskpeer-host-session"
 
 func (a *app) watchHostSession() {
 	lastActive := false
@@ -53,6 +47,7 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 	}
 	wasActive := a.hostSessionActive
 	wasDisconnecting := a.hostSessionDisconnecting
+	prevSessionID := a.hostSession.SessionID
 	a.hostSessionActive = active
 	a.hostSession = state
 	if !active {
@@ -60,9 +55,16 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 		a.hostSessionOverlayHiddenID = ""
 		a.lastNotifiedHostFileID = ""
 		a.hostShieldExpanded = false
+		a.hostOverlayExpanded = false
+		a.hostOverlayVisible = false
+		a.hostFilePickerOpen = false
 		a.destroyHostSessionOverlay()
 		a.closeHostSessionNotification()
 	} else {
+		if !wasActive || (state.SessionID != "" && prevSessionID != state.SessionID) {
+			a.hostOverlayExpanded = false
+			a.hostShieldExpanded = false
+		}
 		if !wasActive {
 			a.showHostSessionNotification()
 		}
@@ -218,126 +220,11 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 				a.toggleHostInputPause(!a.hostSession.Paused)
 			}).Height(28)
 			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
+			if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
+				sessionToolButton(c, p, "Show floating dock", false, false, false, a.restoreHostSessionOverlay).Height(28)
+			}
 			sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(28)
 		})
-}
-
-// hostSessionOverlayView implements D06: 12T Obsidian Floating Pill & Expanded Shield Console.
-func (a *app) hostSessionOverlayView(c *ui.Context) {
-	p := a.resolvePalette(c, false)
-	caller := a.hostSession.ControllerName
-	if caller == "" {
-		caller = approvalShortID(a.hostSession.ControllerID)
-	}
-	elapsed := hostSessionElapsed(a.hostSession)
-	statusText := caller + " · " + elapsed
-	if a.hostSession.RTTMs > 0 {
-		statusText += fmt.Sprintf(" · %.0fms", a.hostSession.RTTMs)
-	}
-
-	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Background(p.WindowBG).Children(func() {
-		ui.Column(c).Fill().Background(p.CardBG).Border(1, p.AccentSoftBorder).Children(func() {
-			// Top Floating Pill Row
-			ui.Row(c).WidthPercent(100).Height(hostSessionPillHeight).Padding(10, 14).Gap(9).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).Gap(9).AlignItems(ui.Center).DragWindow().Children(func() {
-					ui.Column(c).Width(34).Height(34).Radius(17).Background(p.AccentSoft).Border(1, p.AccentBorder).Center().Shrink(0).Children(func() {
-						ui.Icon(c, shieldSVG).Size(17, 17).TextColor(p.Accent)
-					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						tText(c, "Remote session active").FontSize(12.5).FontWeight(700).TextColor(p.Text).SingleLine()
-						ui.Text(c, statusText).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-					})
-				})
-
-				pauseLabel := "Pause Remote Input"
-				if a.hostSession.Paused {
-					pauseLabel = "Resume Remote Input"
-				}
-				sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
-					a.toggleHostInputPause(!a.hostSession.Paused)
-				}).Height(30)
-				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(30)
-
-				shieldBtnLabel := "Expand Shield"
-				if a.hostShieldExpanded {
-					shieldBtnLabel = "Collapse Shield"
-				}
-				sessionToolButton(c, p, shieldBtnLabel, a.hostShieldExpanded, false, false, func() {
-					a.hostShieldExpanded = !a.hostShieldExpanded
-					a.resizeHostSessionOverlay()
-				}).Height(30)
-
-				sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).Height(30)
-			})
-
-			// Expanded Shield Panel (Local Input Priority, Live Channels, Audit Feed)
-			if a.hostShieldExpanded {
-				ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-				ui.Row(c).Grow(1).WidthPercent(100).Padding(12, 14).Gap(14).Children(func() {
-					ui.Column(c).Grow(1).Gap(8).Children(func() {
-						if privacycurtain.Supported() {
-							curtainOn := a.hostSession.PrivacyCurtain
-							compactToggleRow(c, p, "Privacy Curtain", "Cover local displays in black while controlled (Ctrl+Alt+P to exit).", &curtainOn, func(v bool) {
-								a.toggleHostPrivacyCurtain(v)
-							})
-						}
-						prioOn := a.hostSession.LocalInputPriority
-						compactToggleRow(c, p, "Local Input Priority", "Yield remote pointer whenever local mouse/keys move.", &prioOn, func(v bool) {
-							a.toggleHostLocalPriority(v)
-						})
-					})
-					ui.Column(c).Grow(1).Gap(6).Children(func() {
-						tText(c, "Allowed permissions").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted)
-						perms := a.hostSession.Permissions
-						ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-							filterChip(c, p, "Mouse control", perms.Mouse, func() {
-								perms.Mouse = !perms.Mouse
-								a.updateHostLivePermissions(perms)
-							})
-							filterChip(c, p, "Keyboard input", perms.Keyboard, func() {
-								perms.Keyboard = !perms.Keyboard
-								a.updateHostLivePermissions(perms)
-							})
-						})
-						ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-							filterChip(c, p, "Clipboard", perms.Clipboard, func() {
-								perms.Clipboard = !perms.Clipboard
-								a.updateHostLivePermissions(perms)
-							})
-							filterChip(c, p, "File transfer", perms.Files, func() {
-								perms.Files = !perms.Files
-								a.updateHostLivePermissions(perms)
-							})
-							filterChip(c, p, "System audio", perms.AudioSystem, func() {
-								perms.AudioSystem = !perms.AudioSystem
-								a.updateHostLivePermissions(perms)
-							})
-						})
-						ui.Box(c).Height(2)
-						tText(c, "Audit Feed").FontSize(10).FontWeight(700).TextColor(p.TextMuted)
-						if len(a.hostSession.AuditEvents) == 0 {
-							tText(c, "Session monitored · E2EE active").FontSize(10).TextColor(p.TextMuted)
-						} else {
-							ev := a.hostSession.AuditEvents[0]
-							ui.Text(c, time.Unix(ev.Timestamp, 0).Local().Format("15:04:05")+" · "+ev.Kind+" · "+ev.Summary).FontSize(10).TextColor(p.Accent).SingleLine()
-						}
-					})
-				})
-			}
-		})
-	})
-}
-
-func (a *app) resizeHostSessionOverlay() {
-	if a.hostSessionWin == nil {
-		return
-	}
-	h := hostSessionPillHeight
-	if a.hostShieldExpanded {
-		h = hostSessionExpandedHeight
-	}
-	a.hostSessionWin.SetSize(hostSessionOverlayWidth, h)
-	a.hostSessionWin.Update(func() {})
 }
 
 func hostSessionElapsed(state hostsession.State) string {
@@ -421,24 +308,31 @@ func (a *app) chooseHostFileToSend() {
 	if parent == nil {
 		parent = a.win
 	}
+	a.hostFilePickerOpen = true
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: parent, Title: tr("Send a file to the controller")})
 		if err != nil {
 			a.update(func() {
+				a.hostFilePickerOpen = false
 				a.err = tr("File picker: ") + err.Error()
 			})
 			return
 		}
 		if len(paths) == 0 {
+			a.update(func() {
+				a.hostFilePickerOpen = false
+			})
 			return
 		}
 		if err := hostsession.EnqueueSendFile(hostsession.CommandQueueDir(hostsession.CommandPath()), sessionID, paths[0]); err != nil {
 			a.update(func() {
+				a.hostFilePickerOpen = false
 				a.err = tr("Could not send the file.")
 			})
 			return
 		}
 		a.update(func() {
+			a.hostFilePickerOpen = false
 			a.status = tr("File request sent.")
 			a.err = ""
 		})
@@ -478,7 +372,7 @@ func (a *app) refreshHostSessionSurfaces() {
 }
 
 func (a *app) showHostSessionNotification() {
-	if !mygo.NotificationsSupported() {
+	if a.showHostOverlayFn != nil || !mygo.NotificationsSupported() {
 		return
 	}
 	a.closeHostSessionNotification()
@@ -489,10 +383,16 @@ func (a *app) showHostSessionNotification() {
 		Group: "deskpeer-host-session",
 	})
 	note.OnClick(func() {
-		a.showMainWindow()
-		if a.win != nil {
-			a.win.Focus()
-		}
+		a.update(func() {
+			if a.hostSessionActive && !a.hostSession.PrivacyCurtain {
+				a.restoreHostSessionOverlay()
+				return
+			}
+			a.showMainWindow()
+			if a.win != nil {
+				a.win.Focus()
+			}
+		})
 	})
 	a.hostSessionNote = note
 	go func() {
@@ -516,10 +416,16 @@ func (a *app) notifyHostFileReceived(rf hostsession.ReceivedFile) {
 		Group: "deskpeer-file-transfer",
 	})
 	note.OnClick(func() {
-		a.showMainWindow()
-		if a.win != nil {
-			a.win.Focus()
-		}
+		a.update(func() {
+			if a.hostSessionActive && !a.hostSession.PrivacyCurtain {
+				a.restoreHostSessionOverlay()
+				return
+			}
+			a.showMainWindow()
+			if a.win != nil {
+				a.win.Focus()
+			}
+		})
 	})
 	go func() {
 		if err := note.Show(); err != nil && !errors.Is(err, mygo.ErrNotificationsDenied) {
@@ -540,42 +446,25 @@ func (a *app) showHostSessionOverlay() {
 	if a.quitting.Load() {
 		return
 	}
-	if a.hostSessionWin == nil {
-		opts := mygo.WindowOptions{
-			Title:             "DeskPeer remote session",
-			Width:             hostSessionOverlayWidth,
-			Height:            hostSessionPillHeight,
-			MinWidth:          hostSessionOverlayWidth,
-			MaxWidth:          hostSessionOverlayWidth,
-			MinHeight:         hostSessionPillHeight,
-			MaxHeight:         hostSessionExpandedHeight,
-			Hidden:            true,
-			Frameless:         true,
-			AlwaysOnTop:       true,
-			SkipTaskbar:       true,
-			DisableResize:     true,
-			DisableMinimize:   true,
-			DisableMaximize:   true,
-			DisableClose:      true,
-			DisableFullScreen: true,
-			CornerRadius:      16,
-			BackgroundColor:   "light-dark(#F6F2F9, #1D1821)",
-			Content:           ui.View(a.hostSessionOverlayView),
-		}
-		if display := mygo.Screen.PrimaryDisplay(); display.WorkArea.Width > 0 {
-			opts.X = display.WorkArea.X + (display.WorkArea.Width-hostSessionOverlayWidth)/2
-			opts.Y = display.WorkArea.Y + 18
-		}
-		a.hostSessionWin = mygo.NewWindow(opts)
+	if a.showHostOverlayFn != nil {
+		a.showHostOverlayFn()
+		a.hostOverlayVisible = true
+		return
 	}
+	a.ensureHostSessionOverlayWindow()
 	a.hostSessionWin.Update(func() {})
-	a.hostSessionWin.ShowInactive()
+	if !a.hostOverlayVisible {
+		a.hostSessionWin.ShowInactive()
+		a.hostOverlayVisible = true
+	}
 }
 
 func (a *app) hideCurrentHostSessionOverlay() {
 	if a.hostSession.SessionID != "" {
 		a.hostSessionOverlayHiddenID = a.hostSession.SessionID
 	}
+	a.hostOverlayExpanded = false
+	a.hostShieldExpanded = false
 	a.hideHostSessionOverlay()
 	a.refreshHostSessionSurfaces()
 }
@@ -583,18 +472,25 @@ func (a *app) hideCurrentHostSessionOverlay() {
 func (a *app) restoreHostSessionOverlay() {
 	a.hostSessionOverlayHiddenID = ""
 	if a.hostSessionActive {
+		a.hostOverlayExpanded = true
 		a.showHostSessionOverlay()
+		a.applyHostOverlayBounds()
+		if a.hostSessionWin != nil {
+			a.hostSessionWin.Focus()
+		}
 	}
 	a.refreshHostSessionSurfaces()
 }
 
 func (a *app) hideHostSessionOverlay() {
+	a.hostOverlayVisible = false
 	if a.hostSessionWin != nil {
 		a.hostSessionWin.Hide()
 	}
 }
 
 func (a *app) destroyHostSessionOverlay() {
+	a.hostOverlayVisible = false
 	if a.destroyHostOverlayFn != nil {
 		a.destroyHostOverlayFn()
 	}
@@ -612,6 +508,9 @@ func (a *app) clearHostSessionUI() {
 	a.hostSessionOverlayHiddenID = ""
 	a.lastNotifiedHostFileID = ""
 	a.hostShieldExpanded = false
+	a.hostOverlayExpanded = false
+	a.hostOverlayVisible = false
+	a.hostFilePickerOpen = false
 	a.destroyHostSessionOverlay()
 	a.closeHostSessionNotification()
 }

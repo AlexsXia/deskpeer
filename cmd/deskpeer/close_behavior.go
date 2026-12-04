@@ -9,22 +9,65 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
+	"github.com/egoist/mygo/ui"
 )
 
 const closeToTrayPreference = "close_to_tray"
 
+var (
+	appGetCloseToTrayPref = func(dst *bool) bool { return preferences.Get(closeToTrayPreference, dst) }
+	appSetCloseToTrayPref = func(v bool) error { return preferences.Set(closeToTrayPreference, v) }
+)
+
 func (a *app) loadClosePreference() {
-	a.closeBehavior = 1
-	a.closeToTray = false
-	if preferences.Get(closeToTrayPreference, &a.closeToTray) && a.closeToTray {
+	switch normalizeCloseBehaviorPref(a.localPrefs.CloseBehavior) {
+	case "tray":
+		a.closeBehaviorChosen = true
+		a.closeToTray = true
 		a.closeBehavior = 0
+		return
+	case "exit":
+		a.closeBehaviorChosen = true
+		a.closeToTray = false
+		a.closeBehavior = 1
+		return
 	}
+
+	var savedToTray bool
+	if appGetCloseToTrayPref(&savedToTray) {
+		a.closeBehaviorChosen = true
+		a.closeToTray = savedToTray
+		if savedToTray {
+			a.closeBehavior = 0
+			a.localPrefs.CloseBehavior = "tray"
+		} else {
+			a.closeBehavior = 1
+			a.localPrefs.CloseBehavior = "exit"
+		}
+		if err := saveLocalPrefs(a.localPrefs); err != nil {
+			log.Printf("migrate close behavior preference: %v", err)
+		}
+		return
+	}
+
+	a.closeBehaviorChosen = false
+	a.closeToTray = false
+	a.closeBehavior = -1
 }
 
 func (a *app) setCloseBehavior(index int) {
 	a.closeBehavior = index
 	a.closeToTray = index == 0
-	if err := preferences.Set(closeToTrayPreference, a.closeToTray); err != nil {
+	a.closeBehaviorChosen = true
+	if a.closeToTray {
+		a.localPrefs.CloseBehavior = "tray"
+	} else {
+		a.localPrefs.CloseBehavior = "exit"
+	}
+	if err := saveLocalPrefs(a.localPrefs); err != nil {
+		log.Printf("save local close behavior: %v", err)
+	}
+	if err := appSetCloseToTrayPref(a.closeToTray); err != nil {
 		log.Printf("save close behavior: %v", err)
 	}
 	if !a.closeToTray {
@@ -32,9 +75,27 @@ func (a *app) setCloseBehavior(index int) {
 	}
 }
 
+func (a *app) confirmFirstCloseBehavior(minimizeToTray bool) {
+	a.closePromptOpen = false
+	if minimizeToTray {
+		a.setCloseBehavior(0)
+		a.hideToTray()
+		return
+	}
+	a.setCloseBehavior(1)
+	a.beginQuit()
+}
+
 func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 	if a.quitting.Load() {
 		a.destroyTray()
+		return
+	}
+	if !a.closeBehaviorChosen {
+		e.PreventDefault()
+		a.closePromptOpen = true
+		a.showMainWindow()
+		a.update(func() {})
 		return
 	}
 	if !a.closeToTray {
@@ -51,6 +112,84 @@ func (a *app) handleWindowClose(e *mygo.CloseEvent) {
 	}
 	e.PreventDefault()
 	a.hideToTray()
+}
+
+func (a *app) closeBehaviorPromptModal(c *ui.Context, p palette) {
+	if !a.closePromptOpen {
+		return
+	}
+	open := true
+	modal := ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(10, 8, 14, 0.56))
+		panel.
+			Width(420).
+			MaxWidthPercent(92).
+			Padding(20).
+			Gap(14).
+			Background(p.CardBG).
+			Border(1, p.Border).
+			Radius(16).
+			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.42)).
+			Children(func() {
+				tText(c, "When closing DeskPeer").FontSize(16).FontWeight(700).TextColor(p.Text)
+				tText(c, "Choose what happens when you click the close button. Your choice will be saved and can be changed anytime in Settings.").FontSize(12).LineHeight(1.45).TextColor(p.TextMuted)
+				ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
+					closeChoiceCard(c, p, "Minimize to tray", "Keep DeskPeer running in the system tray to stay reachable.", true, func() {
+						a.confirmFirstCloseBehavior(true)
+					})
+					closeChoiceCard(c, p, "Exit directly", "Close DeskPeer and stop the background remote agent.", false, func() {
+						a.confirmFirstCloseBehavior(false)
+					})
+				})
+				ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+					secondaryButton(c, p, "Cancel", nil, false, func() {
+						a.closePromptOpen = false
+					}).Height(32)
+				})
+			})
+	})
+	modal.Label(tr("When closing DeskPeer"))
+	if !open || modal.Dismissed() {
+		a.closePromptOpen = false
+	}
+}
+
+func closeChoiceCard(c *ui.Context, p palette, titleKey, subtitleKey string, recommended bool, onClick func()) {
+	title := tr(titleKey)
+	subtitle := tr(subtitleKey)
+	btn := ui.ButtonBase(c).
+		Label(title + " — " + subtitle).
+		WidthPercent(100).
+		Padding(11, 13).
+		Radius(12).
+		AlignItems(ui.Start)
+	if recommended {
+		btn.AutoFocus()
+	}
+	bg := p.FlatButtonBG
+	border := p.Border
+	if recommended {
+		bg = p.AccentSoft
+		border = p.AccentSoftBorder
+	}
+	if btn.Pressed() {
+		bg = p.SurfacePressed
+	} else if btn.Hovered() {
+		bg = p.FlatButtonHoverBG
+	}
+	btn.Background(bg).Border(1, border).Children(func() {
+		ui.Column(c).WidthPercent(100).Gap(3).Children(func() {
+			titleColor := p.Text
+			if recommended {
+				titleColor = p.AccentOnSurface
+			}
+			ui.Text(c, title).FontSize(13).FontWeight(650).TextColor(titleColor)
+			ui.Text(c, subtitle).FontSize(11).LineHeight(1.4).TextColor(p.TextMuted)
+		})
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
 }
 
 func (a *app) hideToTray() {
@@ -107,11 +246,18 @@ func (a *app) ensureTray() error {
 func (a *app) trayMenu() *mygo.Menu {
 	var items []*mygo.MenuItem
 	if a.hostSessionActive {
-		if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
-			items = append(items, &mygo.MenuItem{
-				Label: tr("Show bar"),
-				Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.restoreHostSessionOverlay) },
-			})
+		if a.hostSession.SessionID != "" {
+			if a.hostSessionOverlayHiddenID == a.hostSession.SessionID {
+				items = append(items, &mygo.MenuItem{
+					Label: tr("Show floating dock"),
+					Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.restoreHostSessionOverlay) },
+				})
+			} else {
+				items = append(items, &mygo.MenuItem{
+					Label: tr("Hide floating dock"),
+					Click: func(*mygo.MenuItem, *mygo.Window) { a.update(a.hideCurrentHostSessionOverlay) },
+				})
+			}
 		}
 		items = append(items,
 			&mygo.MenuItem{

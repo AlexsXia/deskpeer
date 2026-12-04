@@ -1,0 +1,250 @@
+package main
+
+import (
+	"runtime"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/input"
+)
+
+const (
+	pendingTextKeyMaxAge    = 120 * time.Millisecond
+	postComposeDedupWindow  = 250 * time.Millisecond
+	physicalTextDedupWindow = 80 * time.Millisecond
+)
+
+// pendingTextKey holds a printable KeyDown that is withheld on macOS until
+// AppKit's interpretKeyEvents: finishes deciding whether the IME consumed it
+// (InputCompose / floating candidate / IME-committed text) or typed raw ASCII.
+type pendingTextKey struct {
+	event input.Event
+	key   heldKey
+	uiKey ui.Key
+	at    time.Time
+}
+
+func (cs *controllerSession) inputNow() time.Time {
+	if cs != nil && cs.nowFn != nil {
+		return cs.nowFn()
+	}
+	return time.Now()
+}
+
+func (cs *controllerSession) shouldDeferTextKeys() bool {
+	if cs != nil && cs.deferTextKeys != nil {
+		return *cs.deferTextKeys
+	}
+	return runtime.GOOS == "darwin"
+}
+
+func (cs *controllerSession) clearPendingTextKey() {
+	if cs == nil {
+		return
+	}
+	cs.inputMu.Lock()
+	cs.pendingTextKey = nil
+	cs.inputMu.Unlock()
+}
+
+func (cs *controllerSession) handleComposeInput(text string) bool {
+	composing := text != ""
+	cs.inputMu.Lock()
+	cs.pendingTextKey = nil
+	wasComposing := cs.imeComposing
+	cs.imeComposing = composing
+	if wasComposing && !composing {
+		cs.lastComposeEnded = cs.inputNow()
+	}
+	cs.inputMu.Unlock()
+	return true
+}
+
+func (cs *controllerSession) handleTextInput(text string) bool {
+	if text == "" {
+		return false
+	}
+	cs.inputMu.Lock()
+	now := cs.inputNow()
+	wasComposing := cs.imeComposing
+	composeEnded := cs.lastComposeEnded
+	physicalAt := cs.lastPhysicalKey
+	physicalUIKey := cs.lastPhysicalUIKey
+	pending := cs.pendingTextKey
+	cs.pendingTextKey = nil
+	cs.imeComposing = false
+	if wasComposing {
+		cs.lastComposeEnded = now
+		composeEnded = now
+	}
+	if cs.shouldDeferTextKeys() {
+		if pending != nil && !wasComposing && !hasNonASCII(text) &&
+			now.Sub(pending.at) <= pendingTextKeyMaxAge &&
+			matchesPendingTextKey(text, pending.uiKey) {
+			if cs.heldKeys == nil {
+				cs.heldKeys = make(map[heldKey]bool)
+			}
+			cs.heldKeys[pending.key] = true
+			cs.lastPhysicalKey = now
+			cs.lastPhysicalUIKey = pending.uiKey
+			cs.inputMu.Unlock()
+			cs.sendInput(pending.event)
+			return true
+		}
+		cs.inputMu.Unlock()
+		cs.sendInput(input.Event{Type: "text", Text: text})
+		return true
+	}
+	cs.inputMu.Unlock()
+
+	recentPhysical := !physicalAt.IsZero() && now.Sub(physicalAt) <= physicalTextDedupWindow
+	recentCompose := !composeEnded.IsZero() && now.Sub(composeEnded) <= postComposeDedupWindow
+	physicalAfterCompose := composeEnded.IsZero() || !physicalAt.Before(composeEnded)
+	if !wasComposing && !hasNonASCII(text) && len(text) == 1 &&
+		recentPhysical && physicalAfterCompose &&
+		(!recentCompose || matchesPendingTextKey(text, physicalUIKey)) {
+		// Printable ASCII keydown already emitted the physical keystroke.
+		return true
+	}
+	cs.sendInput(input.Event{Type: "text", Text: text})
+	return true
+}
+
+func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
+	if cs.tryHandleShortcutKeyEvent(ev) {
+		cs.clearPendingTextKey()
+		return true
+	}
+	code := resolveInputKeyCode(ev)
+	action := "down"
+	if ev.Kind == ui.InputKeyUp {
+		action = "up"
+	}
+
+	keyLabel := keyName(ev.Key)
+	if cs.swapCmdCtrl {
+		switch code {
+		case uint32(ui.CodeSuperLeft):
+			code = uint32(ui.CodeControlLeft)
+			keyLabel = "ctrl"
+		case uint32(ui.CodeSuperRight):
+			code = uint32(ui.CodeControlRight)
+			keyLabel = "ctrl"
+		}
+	}
+	event := input.Event{Type: "key", Action: action}
+	if code != 0 {
+		event.Code = code
+	} else if keyLabel != "" {
+		event.Key = keyLabel
+	} else {
+		return false
+	}
+	key := heldKey{Code: event.Code, Key: event.Key}
+	textUIKey := resolvedTextUIKey(ev)
+	textKey := isTextKey(textUIKey)
+
+	cs.inputMu.Lock()
+	if cs.textKeys == nil {
+		cs.textKeys = make(map[uint32]bool)
+	}
+	if cs.heldKeys == nil {
+		cs.heldKeys = make(map[heldKey]bool)
+	}
+	if cs.imeComposing {
+		cs.pendingTextKey = nil
+		if action == "down" {
+			cs.inputMu.Unlock()
+			return true
+		}
+		// Still release keys that were pressed down before IME composition started.
+		if !cs.heldKeys[key] {
+			cs.inputMu.Unlock()
+			return true
+		}
+	}
+	if action == "down" {
+		if cs.shouldDeferTextKeys() && textKey && !hasCommandMods(ev.Mods) {
+			cs.pendingTextKey = &pendingTextKey{
+				event: event,
+				key:   key,
+				uiKey: textUIKey,
+				at:    cs.inputNow(),
+			}
+			cs.inputMu.Unlock()
+			return true
+		}
+		cs.pendingTextKey = nil
+		cs.heldKeys[key] = true
+		if textKey && !hasCommandMods(ev.Mods) {
+			cs.lastPhysicalKey = cs.inputNow()
+			cs.lastPhysicalUIKey = textUIKey
+		}
+	} else {
+		wasHeld := cs.heldKeys[key]
+		delete(cs.heldKeys, key)
+		if cs.pendingTextKey != nil && cs.pendingTextKey.key == key {
+			cs.pendingTextKey = nil
+		}
+		if cs.shouldDeferTextKeys() && textKey && !wasHeld {
+			// Drop orphan KeyUp for a deferred key that was consumed by the IME.
+			cs.inputMu.Unlock()
+			return true
+		}
+	}
+	cs.inputMu.Unlock()
+	cs.sendInput(event)
+	return true
+}
+
+func resolvedTextUIKey(ev ui.InputEvent) ui.Key {
+	if ev.Key != ui.KeyUnknown {
+		return ev.Key
+	}
+	return ev.PhysicalKey
+}
+
+func matchesPendingTextKey(text string, key ui.Key) bool {
+	if len(text) != 1 {
+		return false
+	}
+	b := text[0]
+	if key >= ui.KeyA && key <= ui.KeyZ {
+		offset := byte(key - ui.KeyA)
+		return b == 'a'+offset || b == 'A'+offset
+	}
+	if key >= ui.Key0 && key <= ui.Key9 {
+		const shiftedDigits = ")!@#$%^&*("
+		offset := int(key - ui.Key0)
+		return b == '0'+byte(offset) || b == shiftedDigits[offset]
+	}
+	switch key {
+	case ui.KeySpace:
+		return b == ' '
+	case ui.KeyMinus:
+		return b == '-' || b == '_'
+	case ui.KeyEqual:
+		return b == '=' || b == '+'
+	case ui.KeyBracketLeft:
+		return b == '[' || b == '{'
+	case ui.KeyBracketRight:
+		return b == ']' || b == '}'
+	case ui.KeyBackslash:
+		return b == '\\' || b == '|'
+	case ui.KeySemicolon:
+		return b == ';' || b == ':'
+	case ui.KeyQuote:
+		return b == '\'' || b == '"'
+	case ui.KeyBackquote:
+		return b == '`' || b == '~'
+	case ui.KeyComma:
+		return b == ',' || b == '<'
+	case ui.KeyPeriod:
+		return b == '.' || b == '>'
+	case ui.KeySlash:
+		return b == '/' || b == '?'
+	default:
+		return false
+	}
+}

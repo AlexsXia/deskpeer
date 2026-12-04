@@ -254,6 +254,9 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 			if craftedSegmentedFull(c, p, &a.closeBehavior, tr("Window close behavior"), "Minimize to tray", "Exit directly") {
 				a.setCloseBehavior(a.closeBehavior)
 			}
+			if !a.closeBehaviorChosen {
+				tText(c, "Not set yet — DeskPeer will ask the first time you close the window.").FontSize(10.5).TextColor(p.TextMuted)
+			}
 		})
 	})
 }

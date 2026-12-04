@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"runtime"
 	"strconv"
 	"time"
@@ -111,8 +112,15 @@ func encoderThreads() int {
 }
 
 func videoCaptureFPSArgs(encoder string, fps int) []string {
+	_ = fps
 	if encoder == "libsvtav1" {
-		return []string{"-fps_mode", "cfr", "-r", strconv.Itoa(max(fps, 1))}
+		// Pass captured frames through 1:1 without CFR frame duplication while
+		// SVT-AV1 receives its explicit nominal rate via fps-num/fps-denom in
+		// -svtav1-params. Using -fps_mode cfr -r <fps> on capture backends
+		// (gdigrab/avfoundation/x11grab or raw pipes) causes FFmpeg to synthesize
+		// exponential duplicate frames whenever capture or CPU encoding is slower
+		// than <fps>, collapsing effective FPS and inflating frame size spikes.
+		return []string{"-fps_mode", "passthrough"}
 	}
 	return []string{"-fps_mode", "vfr"}
 }
@@ -163,7 +171,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", "rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
+			"-svtav1-params", fmt.Sprintf("rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=%d:fps-denom=1", max(fps, 1)),
 		)
 	case "libaom-av1":
 		args = append(args,

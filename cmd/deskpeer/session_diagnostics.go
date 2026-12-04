@@ -49,6 +49,7 @@ func (cs *controllerSession) telemetryLoop() {
 			cs.prevSampleAt = now
 			cs.telemetry = snap
 			if snap.RTTMs > 0 {
+				cs.measuredRTTMicros.Store(int64(snap.RTTMs * 1000))
 				cs.rttHistory = append(cs.rttHistory, snap.RTTMs)
 				if len(cs.rttHistory) > maxRTTHistoryPoints {
 					cs.rttHistory = cs.rttHistory[len(cs.rttHistory)-maxRTTHistoryPoints:]

@@ -109,6 +109,26 @@ func VideoCodecParameters(codec protocol.VideoCodec) ([]webrtc.RTPCodecParameter
 	}, nil
 }
 
+// VideoReceiverCodecParameters returns the primary video codec parameters
+// without RFC 4588 RTX for Pion receive-only transceivers.
+//
+// Pion's RTPReceiver unwraps RTX packets on a separate repairStreamChannel that
+// bypasses the primary stream's nack.GeneratorInterceptor receiveLog and RTCP
+// ReceiverReport loss counter; negotiating RTX on a Pion receiver causes every
+// lost packet to remain permanently missing in receiveLog and be re-NACKed
+// repeatedly until it falls out of the 4096-packet window (7x-10x UDP storm).
+// Without RTX in the Go controller's offer, the agent's NACK responder resends
+// directly on the primary SSRC so receiveLog marks recovered packets immediately,
+// while newVideoMediaEngine still keeps RTX registered for Android/iOS (libwebrtc)
+// offers.
+func VideoReceiverCodecParameters(codec protocol.VideoCodec) ([]webrtc.RTPCodecParameters, error) {
+	params, err := VideoCodecParameters(codec)
+	if err != nil {
+		return nil, err
+	}
+	return params[:1], nil
+}
+
 func VideoCodecFromMime(mime string) protocol.VideoCodec {
 	switch strings.ToLower(strings.TrimSpace(mime)) {
 	case strings.ToLower(webrtc.MimeTypeVP9):

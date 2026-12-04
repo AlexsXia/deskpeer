@@ -70,6 +70,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
+	// Match the 4096-packet NACK window so high-bitrate 1440p60 keyframes
+	// (200-400 packets/frame) retransmitted on the primary SSRC are not
+	// silently rejected by RFC 3711's default 64-packet SRTP replay window.
+	settingEngine.SetSRTPReplayProtectionWindow(4096)
 	maxBindingReqs := defaultICEMaxBindingRequests
 	if options.ICEMaxBindingRequests > 0 {
 		maxBindingReqs = options.ICEMaxBindingRequests
@@ -141,8 +145,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		mediaEngine,
 		interceptorRegistry,
 		webrtc.WithNackGeneratorOptions(
-			nack.GeneratorInterval(10*time.Millisecond),
+			nack.GeneratorInterval(15*time.Millisecond),
 			nack.GeneratorSize(4096),
+			nack.GeneratorSkipLastN(2),
+			nack.GeneratorMaxNacksPerPacket(16),
 		),
 		webrtc.WithNackResponderOptions(
 			nack.ResponderSize(4096),
@@ -516,7 +522,7 @@ func SummarizeICECandidate(raw string) (typ, proto, addr string) {
 }
 
 func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {
-	parameters, err := VideoCodecParameters(codec)
+	parameters, err := VideoReceiverCodecParameters(codec)
 	if err != nil {
 		return err
 	}
