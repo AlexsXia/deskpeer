@@ -52,7 +52,7 @@ func fileFingerprint(path string) string {
 		return ""
 	}
 	info, err := os.Stat(path)
-	if err != nil {
+	if err != nil || info.Size() == 0 {
 		return ""
 	}
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())

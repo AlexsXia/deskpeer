@@ -340,6 +340,28 @@ func TestSessionRunnerDoesNotKillRunningChildOnSessionRefresh(t *testing.T) {
 	}
 }
 
+func writeTestFileAtomic(t *testing.T, path string, data []byte) {
+	t.Helper()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+}
+
 func TestSessionRunnerYieldBackoffOnExitCode3AndResetsOnUpdate(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "service-agent.json")
@@ -384,9 +406,7 @@ func TestSessionRunnerYieldBackoffOnExitCode3AndResetsOnUpdate(t *testing.T) {
 	}
 
 	// Updating service-session.json resets yield backoff immediately.
-	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"updated-session-token"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFileAtomic(t, sessionPath, []byte(`{"refresh_token":"updated-session-token"}`))
 	waitLaunch(t, launcher.launches, 1)
 
 	// Yield again and confirm config update also resets yield backoff immediately.
@@ -396,9 +416,7 @@ func TestSessionRunnerYieldBackoffOnExitCode3AndResetsOnUpdate(t *testing.T) {
 		t.Fatalf("unexpected second relaunch (session=%d) during yield backoff", sid)
 	case <-time.After(75 * time.Millisecond):
 	}
-	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5","device_name":"Updated"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeTestFileAtomic(t, cfgPath, []byte(`{"url":"https://43.139.148.5","device_name":"Updated"}`))
 	waitLaunch(t, launcher.launches, 1)
 }
 
