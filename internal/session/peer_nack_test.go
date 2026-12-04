@@ -474,7 +474,13 @@ func TestPeerNACKRecoversKeyframeBurstBeyondDefaultSRTPReplayWindow(t *testing.T
 
 	go pumpCandidates(ctx, ctrlCands, agent.AddICECandidate)
 	go pumpCandidates(ctx, agentCands, controller.AddICECandidate)
+	burstSent := make(chan struct{})
 	go func() {
+		select {
+		case <-burstSent:
+		case <-ctx.Done():
+			return
+		}
 		buf := make([]byte, 8192)
 		for {
 			if _, _, err := videoSender.Read(buf); err != nil {
@@ -545,6 +551,7 @@ func TestPeerNACKRecoversKeyframeBurstBeyondDefaultSRTPReplayWindow(t *testing.T
 	const droppedSeq = uint16(10)
 	targetWireIndex := udpSent.Load() + int64(droppedSeq-burstStart+1)
 	go func() {
+		defer close(burstSent)
 		for seq := uint16(burstStart); seq < burstStart+burstPackets; seq++ {
 			if seq == droppedSeq {
 				dropEvery.Store(targetWireIndex)
