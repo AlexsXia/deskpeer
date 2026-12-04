@@ -32,6 +32,13 @@ public enum RemoteCodeFormatter {
 
 public enum InputMappings {
     public static let keyboardCapabilities = ["screen", "input"]
+    public static let systemActionShowAllWindows = "show_all_windows"
+    public static let systemActionShowDesktop = "show_desktop"
+
+    public enum SystemActionDispatch: Equatable, Sendable {
+        case controlChannel
+        case keyboardFallback
+    }
 
     public static let modifiers: [(label: String, wire: String)] = [
         ("Ctrl", "ctrl"),
@@ -43,6 +50,45 @@ public enum InputMappings {
     public static func isMacPlatform(_ platform: String) -> Bool {
         let normalized = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized == "darwin" || normalized == "macos"
+    }
+
+    public static func isLinuxPlatform(_ platform: String) -> Bool {
+        platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "linux"
+    }
+
+    public static func resolveSystemActionDispatch(
+        supportedActions: Set<String>,
+        controlReady: Bool,
+        action: String
+    ) -> SystemActionDispatch {
+        let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if controlReady && supportedActions.contains(normalized) {
+            return .controlChannel
+        }
+        return .keyboardFallback
+    }
+
+    public static func systemActionFallbackShortcut(forPlatform platform: String, action: String) -> Shortcut? {
+        switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case systemActionShowAllWindows:
+            if isMacPlatform(platform) {
+                return Shortcut(label: "Ctrl+↑", modifiers: ["ctrl"], key: "up")
+            }
+            if isLinuxPlatform(platform) {
+                return Shortcut(label: "Super", modifiers: [], key: "win")
+            }
+            return Shortcut(label: "Win+Tab", modifiers: ["win"], key: "tab")
+        case systemActionShowDesktop:
+            if isMacPlatform(platform) {
+                return Shortcut(label: "F11", modifiers: [], key: "f11")
+            }
+            if isLinuxPlatform(platform) {
+                return Shortcut(label: "Super+D", modifiers: ["win"], key: "d")
+            }
+            return Shortcut(label: "Win+D", modifiers: ["win"], key: "d")
+        default:
+            return nil
+        }
     }
 
     public static func modifiers(forPlatform platform: String) -> [(label: String, wire: String)] {

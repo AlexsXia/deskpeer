@@ -344,6 +344,8 @@ struct N4SessionView: View {
                             onTogglePointerMode: { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck: { portraitSplitDeck.toggle() },
                             onToggleOrientation: { sessionOrientation = sessionOrientation.toggled(); dockTouchSeq += 1 },
+                            onShowAllWindows: { engine.triggerSystemAction(InputMappings.systemActionShowAllWindows) },
+                            onShowDesktop: { engine.triggerSystemAction(InputMappings.systemActionShowDesktop) },
                             onKeyboard: { controlsVisible = false; keyboardOpen = true },
                             onMonitor: { activeDrawer = .monitors },
                             onQuality: { activeDrawer = .quality },

@@ -59,3 +59,53 @@ func TestControlCursorRoundTrip(t *testing.T) {
 		t.Fatalf("decoded = %#v", got)
 	}
 }
+
+func TestControlSystemActionAndPermissionsRoundTrip(t *testing.T) {
+	if !IsValidSystemAction(SystemActionShowAllWindows) || !IsValidSystemAction(SystemActionShowDesktop) {
+		t.Fatal("expected built-in system actions to be valid")
+	}
+	if IsValidSystemAction("unknown") {
+		t.Fatal("unexpected validity for unknown system action")
+	}
+
+	actionPayload, err := json.Marshal(ControlMessage{
+		Type:   ControlSystemAction,
+		Action: SystemActionShowAllWindows,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotAction ControlMessage
+	if err := json.Unmarshal(actionPayload, &gotAction); err != nil {
+		t.Fatal(err)
+	}
+	if gotAction.Type != ControlSystemAction || gotAction.Action != SystemActionShowAllWindows {
+		t.Fatalf("decoded action = %#v", gotAction)
+	}
+
+	perms := AllPermissions()
+	permPayload, err := json.Marshal(ControlMessage{
+		Type:          ControlPermissions,
+		Permissions:   &perms,
+		SystemActions: SupportedSystemActions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotPerm ControlMessage
+	if err := json.Unmarshal(permPayload, &gotPerm); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotPerm.SystemActions) != 2 || gotPerm.SystemActions[0] != SystemActionShowAllWindows || gotPerm.SystemActions[1] != SystemActionShowDesktop {
+		t.Fatalf("decoded system_actions = %#v", gotPerm.SystemActions)
+	}
+
+	// Legacy permissions message without system_actions must still decode cleanly.
+	var legacyPerm ControlMessage
+	if err := json.Unmarshal([]byte(`{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}`), &legacyPerm); err != nil {
+		t.Fatal(err)
+	}
+	if legacyPerm.Permissions == nil || !legacyPerm.Permissions.Keyboard || len(legacyPerm.SystemActions) != 0 {
+		t.Fatalf("decoded legacy permissions = %#v", legacyPerm)
+	}
+}

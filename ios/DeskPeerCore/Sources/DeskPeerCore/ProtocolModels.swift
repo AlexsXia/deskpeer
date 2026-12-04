@@ -935,10 +935,13 @@ public struct ControlMessage: Codable, Sendable {
     public var message: String?
     public var code: String?
     public var permissions: Permissions?
+    public var action: String?
+    public var systemActions: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, permissions
+        case type, monitors, enabled, video, transport, relay, codec, codecs, message, code, permissions, action
         case monitorId = "monitor_id"
+        case systemActions = "system_actions"
     }
 
     public init(
@@ -953,7 +956,9 @@ public struct ControlMessage: Codable, Sendable {
         codecs: [String]? = nil,
         message: String? = nil,
         code: String? = nil,
-        permissions: Permissions? = nil
+        permissions: Permissions? = nil,
+        action: String? = nil,
+        systemActions: [String]? = nil
     ) {
         self.type = type
         self.monitors = monitors
@@ -967,6 +972,8 @@ public struct ControlMessage: Codable, Sendable {
         self.message = message
         self.code = code
         self.permissions = permissions
+        self.action = action
+        self.systemActions = systemActions
     }
 
     public init(from decoder: Decoder) throws {
@@ -983,6 +990,8 @@ public struct ControlMessage: Codable, Sendable {
         message = try c.decodeIfPresent(String.self, forKey: .message)
         code = try c.decodeIfPresent(String.self, forKey: .code)
         permissions = try c.decodeIfPresent(Permissions.self, forKey: .permissions)
+        action = try c.decodeIfPresent(String.self, forKey: .action)
+        systemActions = try c.decodeIfPresent([String].self, forKey: .systemActions)
     }
 }
 

@@ -70,6 +70,8 @@ const (
 	ShieldAlert
 	Cpu
 	User
+	AllWindows
+	ShowDesktop
 	maxIconSentinel
 )
 
@@ -129,6 +131,8 @@ var registry = map[Name]*ui.SVG{
 	ShieldAlert:   wrapStrokeSVG(`<path d="M12 3l7.5 3v5.5c0 4.6-3.2 7.9-7.5 9.5-4.3-1.6-7.5-4.9-7.5-9.5V6L12 3z"/><path d="M12 8.5v4"/><circle cx="12" cy="15.8" r="0.8" fill="currentColor" stroke="none"/>`),
 	Cpu:           wrapStrokeSVG(`<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9h3.5M2.5 15h3.5M18 9h3.5M18 15h3.5"/>`),
 	User:          wrapStrokeSVG(`<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20.2c1.2-3.3 4-5.2 7.2-5.2s6 1.9 7.2 5.2"/>`),
+	AllWindows:    wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12.5" x2="21" y2="12.5"/><line x1="13" y1="4" x2="13" y2="12.5"/><line x1="9" y1="12.5" x2="9" y2="20"/><line x1="15" y1="12.5" x2="15" y2="20"/>`),
+	ShowDesktop:   wrapStrokeSVG(`<rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/><circle cx="7.5" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="7.5" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="11.2" r="0.85" fill="currentColor" stroke="none"/>`),
 }
 
 func SVG(name Name) *ui.SVG {

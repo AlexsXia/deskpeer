@@ -251,6 +251,60 @@ struct DeskPeerCoreVerify {
         expect(InputMappings.shortcuts(forPlatform: "darwin").contains(where: { $0.label == "Cmd+C" && $0.modifiers == ["win"] && $0.key == "c" }), "macOS shortcut Cmd+C")
         expect(InputMappings.modifiers(forPlatform: "windows").first?.label == "Ctrl", "Windows displays Ctrl first")
         expect(InputMappings.shortcuts(forPlatform: "linux").contains(where: { $0.label == "Ctrl+C" && $0.modifiers == ["ctrl"] && $0.key == "c" }), "Linux shortcut Ctrl+C")
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.modifiers == ["win"] &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.key == "tab",
+            "Windows fallback show_all_windows is Win+Tab"
+        )
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowDesktop)?.modifiers == ["win"] &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowDesktop)?.key == "d",
+            "Windows fallback show_desktop is Win+D"
+        )
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionShowAllWindows)?.modifiers == ["ctrl"] &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionShowAllWindows)?.key == "up",
+            "macOS fallback show_all_windows is Ctrl+Up"
+        )
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "macos", action: InputMappings.systemActionShowDesktop)?.key == "f11",
+            "macOS fallback show_desktop is F11"
+        )
+        expect(
+            InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowAllWindows)?.key == "win" &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.modifiers == ["win"] &&
+                InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.key == "d",
+            "Linux fallback system actions"
+        )
+        expect(
+            InputMappings.resolveSystemActionDispatch(
+                supportedActions: [InputMappings.systemActionShowAllWindows, InputMappings.systemActionShowDesktop],
+                controlReady: true,
+                action: InputMappings.systemActionShowAllWindows
+            ) == .controlChannel,
+            "advertised system action dispatches on control channel"
+        )
+        expect(
+            InputMappings.resolveSystemActionDispatch(
+                supportedActions: [],
+                controlReady: true,
+                action: InputMappings.systemActionShowAllWindows
+            ) == .keyboardFallback,
+            "legacy agent falls back to keyboard shortcut"
+        )
+        let systemActionData = try Wire.encoder.encode(ControlMessage(type: "system.action", action: InputMappings.systemActionShowDesktop))
+        let decodedSystemAction = try Wire.decoder.decode(ControlMessage.self, from: systemActionData)
+        expect(decodedSystemAction.type == "system.action" && decodedSystemAction.action == InputMappings.systemActionShowDesktop, "ControlMessage roundtrips system.action")
+        let permsWithActions = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true},"system_actions":["show_all_windows","show_desktop"]}"#.utf8)
+        )
+        expect(permsWithActions.systemActions == ["show_all_windows", "show_desktop"], "ControlMessage decodes system_actions")
+        let legacyPermsMsg = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}"#.utf8)
+        )
+        expect(legacyPermsMsg.systemActions == nil, "ControlMessage decodes legacy permissions without system_actions")
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         expect(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false) == ["stun:stun.syngnat.top:3478"], "STUN derivation")

@@ -93,4 +93,26 @@ class ProtocolModelsTest {
         assertTrue(joinPresent.allowUnattended)
         assertEquals("112233445", joinPresent.target.deviceCode)
     }
+
+    @Test fun controlMessageRoundTripsSystemActionsAndLegacyPermissions() {
+        val actionJson = Wire.json.encodeToString(
+            ControlMessage.serializer(),
+            ControlMessage(type = "system.action", action = "show_all_windows"),
+        )
+        assertTrue(actionJson.contains("\"action\":\"show_all_windows\""))
+        assertFalse(actionJson.contains("null"))
+        val decodedAction = Wire.json.decodeFromString<ControlMessage>(actionJson)
+        assertEquals("system.action", decodedAction.type)
+        assertEquals("show_all_windows", decodedAction.action)
+
+        val permsWithActions = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true},"system_actions":["show_all_windows","show_desktop"]}""",
+        )
+        assertEquals(listOf("show_all_windows", "show_desktop"), permsWithActions.systemActions)
+
+        val legacyPerms = Wire.json.decodeFromString<ControlMessage>(
+            """{"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}""",
+        )
+        assertEquals(null, legacyPerms.systemActions)
+    }
 }

@@ -29,7 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Mouse
@@ -162,6 +164,8 @@ fun N4SessionToolRail(
     onTogglePointerMode: () -> Unit,
     onToggleSplitDeck: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onShowAllWindows: () -> Unit,
+    onShowDesktop: () -> Unit,
     onKeyboard: () -> Unit,
     onMonitor: () -> Unit,
     onQuality: () -> Unit,
@@ -193,6 +197,8 @@ fun N4SessionToolRail(
             N4RailButton(stringResource(R.string.portrait_deck_toggle), Icons.Outlined.Splitscreen, portraitSplitDeck, onToggleSplitDeck)
         }
         if (state.permissions.keyboard) {
+            N4RailButton(stringResource(R.string.session_tool_all_windows), Icons.Outlined.GridView, false, onShowAllWindows)
+            N4RailButton(stringResource(R.string.session_tool_show_desktop), Icons.Outlined.DesktopWindows, false, onShowDesktop)
             N4RailButton(stringResource(R.string.session_tool_keyboard), Icons.Outlined.Keyboard, false, onKeyboard)
         }
         N4RailButton(stringResource(R.string.session_tool_rotate), Icons.Outlined.ScreenRotation, false, onToggleOrientation)

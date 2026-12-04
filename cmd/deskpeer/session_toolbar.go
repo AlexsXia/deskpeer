@@ -142,7 +142,7 @@ func styleSessionPopoverPanel(p palette, panel ui.Element, anchor ui.Element) {
 		Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, 0.52))
 }
 
-func sessionPopoverActionRow(c *ui.Context, p palette, title, subtitle, shortcutHint string, disabled bool, onClick func()) {
+func sessionPopoverActionRow(c *ui.Context, p palette, icon *ui.SVG, title, subtitle, shortcutHint string, disabled bool, onClick func()) {
 	btn := ui.ButtonBase(c).
 		Label(tr(title)).
 		WidthPercent(100).
@@ -159,11 +159,17 @@ func sessionPopoverActionRow(c *ui.Context, p palette, title, subtitle, shortcut
 		}
 	}
 	titleColor := p.Text
+	iconColor := p.TextMuted
 	if disabled {
 		titleColor = p.TextMuted
 	}
 	btn.Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+			if icon != nil {
+				ui.Box(c).Width(16).Height(16).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).Children(func() {
+					ui.Icon(c, icon).Size(15, 15).TextColor(iconColor)
+				})
+			}
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
 				tText(c, title).FontSize(12).FontWeight(600).TextColor(titleColor)
 				if strings.TrimSpace(subtitle) != "" {
@@ -407,12 +413,34 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 	ui.Column(c).Width(304).Padding(14, 14).Gap(10).Children(func() {
 		tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+			allWindowsSub := "View and switch all open remote windows."
+			showDesktopSub := "Minimize open windows to reveal the remote desktop."
 			cadSub := "Send system security attention sequence to remote PC."
 			if !access.Keyboard {
+				allWindowsSub = "Permission off"
+				showDesktopSub = "Permission off"
 				cadSub = "Permission off"
 			}
 			sessionPopoverActionRow(
-				c, p, "Send Ctrl+Alt+Del", cadSub,
+				c, p, allWindowsSVG, "Show All Windows", allWindowsSub,
+				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowAllWindows),
+				!access.Keyboard,
+				func() {
+					cs.actionsPopoverOpen = false
+					cs.sendShowAllWindows()
+				},
+			)
+			sessionPopoverActionRow(
+				c, p, showDesktopSVG, "Show Desktop", showDesktopSub,
+				remoteSystemActionHint(cs.targetPlatform, protocol.SystemActionShowDesktop),
+				!access.Keyboard,
+				func() {
+					cs.actionsPopoverOpen = false
+					cs.sendShowDesktop()
+				},
+			)
+			sessionPopoverActionRow(
+				c, p, shieldSVG, "Send Ctrl+Alt+Del", cadSub,
 				shortcutHintLabel(scPrefs, shortcutSendCtrlAltDel),
 				!access.Keyboard,
 				func() {
@@ -421,7 +449,7 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 				},
 			)
 			sessionPopoverActionRow(
-				c, p, "Toggle Full Screen", "",
+				c, p, monitorSVG, "Toggle Full Screen", "",
 				shortcutHintLabel(scPrefs, shortcutToggleFullscreen),
 				false,
 				func() {

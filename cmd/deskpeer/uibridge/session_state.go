@@ -40,6 +40,7 @@ type SessionState struct {
 	Connected       bool
 	HasVideoFrame   bool
 	ViewOnly        bool
+	KeyboardAllowed bool
 	UIPIWarningText string
 	ForceRelay      bool
 	FitMode         int // 0=fit, 1=original
@@ -72,6 +73,8 @@ type SessionActions struct {
 	ToggleMic           func(bool)
 	ToggleClipboardSync func(bool)
 	TogglePrivacy       func(bool)
+	SendShowAllWindows  func()
+	SendShowDesktop     func()
 	SendCtrlAltDel      func()
 	SendLockScreen      func()
 	SendFile            func()
@@ -124,6 +127,12 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.TogglePrivacy == nil {
 		out.TogglePrivacy = func(bool) {}
+	}
+	if out.SendShowAllWindows == nil {
+		out.SendShowAllWindows = func() {}
+	}
+	if out.SendShowDesktop == nil {
+		out.SendShowDesktop = func() {}
 	}
 	if out.SendCtrlAltDel == nil {
 		out.SendCtrlAltDel = func() {}

@@ -41,6 +41,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var pathLabel: String = "P2P"
     public var controlReady: Bool = false
     public var inputReady: Bool = false
+    public var supportedSystemActions: Set<String> = []
 }
 
 public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
@@ -426,6 +427,35 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             return
         }
         ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    public func triggerSystemAction(_ action: String) {
+        guard isInputAllowed(eventType: "key") else { return }
+        let normalized = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let snapshot = state
+        let canSendControl = withStateLock { !closed && controlChannel?.readyState == .open }
+        if InputMappings.resolveSystemActionDispatch(
+            supportedActions: snapshot.supportedSystemActions,
+            controlReady: snapshot.controlReady && canSendControl,
+            action: normalized
+        ) == .controlChannel {
+            sendControl(ControlMessage(type: "system.action", action: normalized))
+            return
+        }
+        guard let fallback = InputMappings.systemActionFallbackShortcut(
+            forPlatform: snapshot.targetPlatform,
+            action: normalized
+        ) else {
+            return
+        }
+        for mod in fallback.modifiers {
+            sendInput(InputEvent(type: "key", action: "down", key: mod))
+        }
+        sendInput(InputEvent(type: "key", action: "down", key: fallback.key))
+        sendInput(InputEvent(type: "key", action: "up", key: fallback.key))
+        for mod in fallback.modifiers.reversed() {
+            sendInput(InputEvent(type: "key", action: "up", key: mod))
+        }
     }
 
     public func sendInput(_ event: InputEvent) {
@@ -2145,6 +2175,10 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             if let perms = msg.permissions {
                 var next = self.state
                 next.permissions = perms
+                let actions = (msg.systemActions ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                    .filter { !$0.isEmpty }
+                next.supportedSystemActions = Set(actions)
                 self.state = next
             }
             switch msg.type {
