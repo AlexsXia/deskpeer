@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.54
+
+### 中文
+
+- 移除 TURN 中继 720p 分辨率硬限制：被控端在 TURN 中继模式下不再强制降分辨率至 `1280×720`（保留全局 `2560×1440` 编码器上限与帧率/码率保护策略），并移除桌面端状态栏与显示菜单中的 `TURN relay cap 720p` 提示。
+- 全端将「码率上限」与「视频编码格式」从客户端设置页移至远控会话菜单（Desktop / Android / iOS，覆盖 N4 与旧版界面）：在控制会话的显示/画质菜单中实时调节码率（滑块 + 预设档位 + 自动）与编码格式，改动立即下发 `video.settings` 并同步持久化到账号偏好；设置页收拢为连接与通道等低频默认项。
+- 全端控制画面菜单新增「展开所有窗口」与「显示桌面」一键系统操作（Desktop / Agent / Android / iOS）：新增跨端控制协议 `system.action`（`show_all_windows` / `show_desktop`）与 `permissions.system_actions` 能力通告，Windows / macOS / Linux 被控端原生触发系统视图/桌面切换，连接旧版被控端时自动回退至平台快捷键。
+- 落地全端 N4 瓷感（Ceramic）前端体系与 UI 架构护栏：Desktop、Android 与 iOS 统一 `ui-spec` 跨端设计 Token 与动效规范，保留旧版界面回退并修复 iOS 远控会话系统输入法桥接编译问题。
+
+### English
+
+- Remove the hard 720p resolution cap over TURN relay: `deskpeer-agent` no longer forces TURN relay streams down to `1280×720` (while keeping the universal `2560×1440` codec cap and relay FPS/bitrate protections), and desktop session status/toolbar UI removes the obsolete `TURN relay cap 720p` badge.
+- Move bitrate cap and video codec controls from client Settings into active remote-control session menus across Desktop, Android, and iOS (both N4 and legacy UIs): live adjustments immediately send `video.settings` and sync to account preferences (`default_codec`, `bitrate_cap_mbps`), leaving Settings focused on low-frequency connection and channel defaults.
+- Add "Show All Windows" and "Show Desktop" one-click system actions to remote session menus across Desktop, Agent, Android, and iOS via `system.action` (`show_all_windows` / `show_desktop`) and `permissions.system_actions` capability advertisement, with automatic per-OS shortcut fallback for legacy agents.
+- Roll out the cross-platform N4 Ceramic UI system and automated `repoguard` UI architecture guardrails across Desktop, Android, and iOS with legacy UI fallback and iOS session IME bridge fixes.
+
 ## 0.0.53
 
 ### 中文

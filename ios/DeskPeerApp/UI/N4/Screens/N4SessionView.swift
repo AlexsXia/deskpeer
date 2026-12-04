@@ -13,6 +13,8 @@ struct N4SessionView: View {
     let initialHaptics: Bool
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
+    let onCodecChange: (VideoCodec) -> Void
+    let onBitrateChange: (Int) -> Void
     let onRetryWithTurn: () -> Void
     let onDisconnect: () -> Void
 
@@ -52,6 +54,8 @@ struct N4SessionView: View {
         initialHaptics: Bool,
         onSensitivityChange: @escaping (Double) -> Void,
         onHapticsChange: @escaping (Bool) -> Void,
+        onCodecChange: @escaping (VideoCodec) -> Void = { _ in },
+        onBitrateChange: @escaping (Int) -> Void = { _ in },
         onRetryWithTurn: @escaping () -> Void,
         onDisconnect: @escaping () -> Void
     ) {
@@ -63,6 +67,8 @@ struct N4SessionView: View {
         self.initialHaptics = initialHaptics
         self.onSensitivityChange = onSensitivityChange
         self.onHapticsChange = onHapticsChange
+        self.onCodecChange = onCodecChange
+        self.onBitrateChange = onBitrateChange
         self.onRetryWithTurn = onRetryWithTurn
         self.onDisconnect = onDisconnect
         self._pointerMode = State(initialValue: initialPointerMode == "virtual_mouse" ? .virtualMouse : .directTouch)
@@ -132,7 +138,8 @@ struct N4SessionView: View {
                 },
                 onFps: { engine.selectFps($0) },
                 onResolution: { engine.selectResolution($0) },
-                onCodec: { engine.selectCodec($0) },
+                onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
+                onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
                 onRetryWithTurn: {
                     activeDrawer = .none
                     onRetryWithTurn()

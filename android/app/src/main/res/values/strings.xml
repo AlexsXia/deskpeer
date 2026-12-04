@@ -232,6 +232,10 @@
     <string name="quality_fps">Frame rate</string>
     <string name="quality_resolution">Resolution</string>
     <string name="quality_codec">Encoding format</string>
+    <string name="quality_bitrate">Bitrate cap</string>
+    <string name="quality_bitrate_auto">Auto</string>
+    <string name="quality_bitrate_auto_value">Auto (16 Mbps)</string>
+    <string name="quality_bitrate_mbps">%1$d Mbps</string>
     <string name="quality_codec_active">Active: %1$s</string>
     <string name="quality_codec_auto">Auto (AV1/VP9/VP8)</string>
     <string name="quality_codec_vp9">VP9</string>
@@ -387,8 +391,6 @@
     <string name="settings_preset_12t">12T Workbench</string>
     <string name="settings_preset_classic">Classic Slate</string>
     <string name="settings_default_pointer_mode">Default pointer mode</string>
-    <string name="settings_default_codec">Preferred video codec</string>
-    <string name="settings_default_codec_hint">Used for new remote sessions; Auto selects hardware AV1, VP9, or VP8.</string>
     <string name="action_paste">Paste</string>
     <string name="session_switch_turn">Switch to TURN relay</string>
     <string name="portrait_deck_title">Thumb trackpad</string>

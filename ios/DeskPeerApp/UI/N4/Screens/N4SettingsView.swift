@@ -114,19 +114,6 @@ struct N4SettingsView: View {
                     .frame(height: 16)
                     .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                     .foregroundStyle(n4.textMuted)
-                    Spacer().frame(height: N4TokensGen.spaceS3)
-
-                    Text("默认视频编码器")
-                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        .foregroundStyle(n4.textSecondary)
-                    Spacer().frame(height: 6)
-                    let codecs = ["auto", "av1", "vp9", "vp8"]
-                    N4SegmentedRow(
-                        items: ["AUTO", "AV1", "VP9", "VP8"],
-                        selectedIndex: codecs.firstIndex(of: vm.preferredCodec.lowercased()) ?? 0
-                    ) { idx in
-                        Task { await vm.setPreferredCodec(codecs[idx]) }
-                    }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4ToggleRow(

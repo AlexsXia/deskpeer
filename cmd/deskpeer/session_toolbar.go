@@ -313,15 +313,9 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 			})
 
 			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-				cs.mu.Lock()
-				relay := cs.videoRelay
-				cs.mu.Unlock()
 				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
 					tText(c, "Resolution").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
 					ui.Box(c).Grow(1)
-					if relay {
-						pillBadge(c, p, "TURN relay cap 720p", badgeNeutral)
-					}
 				})
 				ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
 					for idx, preset := range cs.resolutionPresets {
@@ -354,16 +348,13 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					selectedIdx := cs.clampedVideoCodecIndex(len(labels))
 					codec := ui.Segmented(c, &selectedIdx, labels...).
 						Label(tr("Codec")).
-						Tooltip(tr("Auto uses VP8 for lower latency. Select VP9 explicitly for higher compression. AV1 is experimental."))
+						Tooltip(tr("Auto selects AV1 → VP9 → VP8 by device support. Select a codec explicitly to switch live."))
 					if codec.Changed() {
-						selectedIdx = clampSegmentedIndex(selectedIdx, len(labels))
-						cs.setVideoCodecIndex(selectedIdx)
-						cs.preferredVideoCodec = choices[selectedIdx]
-						cs.status = tr("Codec: ") + labels[selectedIdx]
-						cs.sendVideoSettings()
+						cs.applyVideoCodecChoice(selectedIdx)
 					}
 				})
 			}
+			cs.renderSessionBitrateSection(c, p)
 			relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
 			sharpSub := "Full-chroma VP9 for crisp text on P2P."
 			if relaySharp {
@@ -410,7 +401,7 @@ func (cs *controllerSession) renderAudioPopoverContent(c *ui.Context, p palette,
 }
 
 func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palette, access protocol.Permissions, scPrefs ShortcutPrefs) {
-	ui.Column(c).Width(304).Padding(14, 14).Gap(10).Children(func() {
+	ui.Column(c).Width(340).Padding(14, 14).Gap(10).Children(func() {
 		tText(c, "Quick actions").FontSize(11).FontWeight(700).TextColor(p.TextMuted)
 		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
 			allWindowsSub := "View and switch all open remote windows."

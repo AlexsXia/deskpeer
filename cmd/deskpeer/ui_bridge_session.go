@@ -92,6 +92,46 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		})
 	}
 
+	fpsIdx := cs.videoFPSIndex
+	if fpsIdx < 0 || fpsIdx >= len(protocol.VideoFPSOptions) {
+		fpsIdx = protocol.FPSIndex(60)
+	}
+	st.SelectedFPSIdx = fpsIdx
+
+	if len(cs.resolutionPresets) > 0 {
+		st.Resolutions = make([]string, len(cs.resolutionPresets))
+		for i, preset := range cs.resolutionPresets {
+			st.Resolutions[i] = preset.Name
+		}
+		st.SelectedResIdx = clampSegmentedIndex(cs.videoResolutionIndex, len(cs.resolutionPresets))
+		st.QualityPreset = st.SelectedResIdx
+	}
+
+	choices := cs.videoCodecChoicesSnapshot()
+	if len(choices) > 0 {
+		st.CodecOptions = make([]string, len(choices))
+		for i, codec := range choices {
+			if codec == protocol.VideoCodecAuto {
+				st.CodecOptions[i] = tr("Auto")
+			} else {
+				st.CodecOptions[i] = strings.ToUpper(string(codec))
+			}
+		}
+		st.SelectedCodecIdx = cs.clampedVideoCodecIndex(len(choices))
+		st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
+	}
+
+	curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
+	st.BitrateMbps = curMbps
+	st.BitrateAuto = isAuto
+	st.MinBitrateMbps = minMbps
+	st.MaxBitrateMbps = maxMbps
+	st.MidBitrateMbps = midMbps
+	st.LinkSpeedLabel = linkLbl
+	relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
+	st.SharpText444 = cs.sharpText444 && !relaySharp
+	st.SharpTextDisabled = relaySharp
+
 	tel, rttHist, bitrate := cs.telemetrySnapshot()
 	pathLbl := "P2P"
 	if cs.forceRelay || cs.videoRelayActive.Load() {
@@ -180,7 +220,51 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 			if preset >= 0 && preset < len(cs.resolutionPresets) {
 				cs.videoResolutionIndex = preset
+				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[preset].Name)
 				cs.sendVideoSettings()
+			}
+		},
+		SetFPSIdx: func(idx int) {
+			if cs == nil || idx < 0 || idx >= len(protocol.VideoFPSOptions) {
+				return
+			}
+			cs.videoFPSIndex = idx
+			cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[idx])
+			cs.sendVideoSettings()
+		},
+		SetResolutionIdx: func(idx int) {
+			if cs == nil || idx < 0 || idx >= len(cs.resolutionPresets) {
+				return
+			}
+			if cs.videoResolutionIndex != idx {
+				cs.videoResolutionIndex = idx
+				cs.status = fmt.Sprintf(tr("Resolution: %s"), cs.resolutionPresets[idx].Name)
+				cs.sendVideoSettings()
+			}
+		},
+		SetCodecIdx: func(idx int) {
+			if cs != nil {
+				cs.applyVideoCodecChoice(idx)
+			}
+		},
+		ChangeBitrate: func(v int) {
+			a.settingsBitrateMbps = clampInt(v, desktopBitrateMinMbps, a.effectiveMaxBitrateMbps())
+			a.bitrateSliderDirty = true
+		},
+		CommitBitrate: func(v int) {
+			if cs != nil {
+				cs.applyBitrateCapMbps(v)
+			}
+		},
+		ResetBitrateAuto: func() {
+			if cs != nil {
+				cs.applyBitrateCapMbps(0)
+			}
+		},
+		RefreshLinkSpeed: a.refreshLocalLinkSpeedAsync,
+		ToggleSharpText444: func(_ bool) {
+			if cs != nil {
+				cs.toggleSharpText444()
 			}
 		},
 		ToggleAudio: func(_ bool) {

@@ -54,8 +54,8 @@ func TestVideoFrameSizeRoundsForYUV420(t *testing.T) {
 		t.Fatalf("videoFrameSize = %dx%d, want 1364x768", width, height)
 	}
 	rw, rh := videoFrameSize(protocol.VideoSettings{Width: 1600, Height: 1200}, true)
-	if rw != 960 || rh != 720 {
-		t.Fatalf("relay aspect-preserving videoFrameSize = %dx%d, want 960x720", rw, rh)
+	if rw != 1600 || rh != 1200 {
+		t.Fatalf("relay videoFrameSize = %dx%d, want 1600x1200", rw, rh)
 	}
 }
 

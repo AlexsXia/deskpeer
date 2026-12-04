@@ -674,7 +674,18 @@ fun SessionScreen(
             rttMs = liveState.rttMs,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
-            onCodec = { engine.setQuality(codec = it) },
+            onCodec = { codec ->
+                engine.setQuality(codec = codec)
+                viewModel.updateAccountPreferences(
+                    viewModel.uiState.value.accountPreferences.copy(defaultCodec = codec.wireValue),
+                )
+            },
+            onBitrateMbps = { mbps ->
+                engine.setQuality(maxBitrateMbps = mbps)
+                viewModel.updateAccountPreferences(
+                    viewModel.uiState.value.accountPreferences.copy(bitrateCapMbps = mbps),
+                )
+            },
             onDismiss = { showQuality = false },
         )
     }

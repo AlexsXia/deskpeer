@@ -44,4 +44,11 @@ public struct SessionMediaPolicy {
         }
         return true
     }
+
+    public static func normalizeBitrateCapMbps(_ mbps: Int) -> Int {
+        if mbps <= 0 {
+            return 0
+        }
+        return min(max(mbps, 4), 100)
+    }
 }

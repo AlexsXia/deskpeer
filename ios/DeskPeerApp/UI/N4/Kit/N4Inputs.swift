@@ -115,13 +115,16 @@ struct N4Slider: View {
     @Binding var value: Double
     var range: ClosedRange<Double> = 0.5...2.5
     var midValue: Double = 1.0
+    var step: Double = 0.1
     var onStage: Bool = false
+    var onEditingFinished: (() -> Void)? = nil
     @State private var dragging = false
 
     var body: some View {
         let span = max(range.upperBound - range.lowerBound, 0.001)
         let ratio = min(max((value - range.lowerBound) / span, 0.0), 1.0)
         let midRatio = min(max((midValue - range.lowerBound) / span, 0.0), 1.0)
+        let safeStep = max(step, 0.01)
         let thumbD: CGFloat = dragging ? 22 : 18
         let trackBg = onStage ? n4.stageRaised : n4.grooveStart
         let trackBorder = onStage ? n4.stageBorder : n4.divider
@@ -167,11 +170,13 @@ struct N4Slider: View {
                     .onChanged { g in
                         dragging = true
                         let frac = min(max((Double(g.location.x - pad)) / Double(trackW), 0.0), 1.0)
-                        let snapped = ((range.lowerBound + frac * span) * 10.0).rounded() / 10.0
+                        let raw = range.lowerBound + frac * span
+                        let snapped = (raw / safeStep).rounded() * safeStep
                         value = min(max(snapped, range.lowerBound), range.upperBound)
                     }
                     .onEnded { _ in
                         dragging = false
+                        onEditingFinished?()
                     }
             )
         }

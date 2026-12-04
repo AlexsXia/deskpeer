@@ -185,6 +185,13 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(120), 120)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(144), 60)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(0), 60)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(0), 0)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(-1), 0)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(2), 4)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(4), 4)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(24), 24)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(100), 100)
+        XCTAssertEqual(SessionMediaPolicy.normalizeBitrateCapMbps(500), 100)
         XCTAssertTrue(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
             reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
         ))

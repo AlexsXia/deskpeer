@@ -7,6 +7,7 @@ struct SessionQualitySheet: View {
     let negotiatedCodecs: [VideoCodec]
     let requestedFps: Int
     let resolutionPreset: ResolutionPreset
+    let bitrateCapMbps: Int
     let pathLabel: String
     let rttMs: Int?
     let width: Int?
@@ -20,7 +21,10 @@ struct SessionQualitySheet: View {
     let onSelectFps: (Int) -> Void
     let onSelectResolution: (ResolutionPreset) -> Void
     let onSelectCodec: (VideoCodec) -> Void
+    let onSelectBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
+
+    @State private var bitrateSlider: Double = 16
 
     @Environment(\.deskPeerPalette) private var p
     @Environment(\.dismiss) private var dismiss
@@ -106,6 +110,8 @@ struct SessionQualitySheet: View {
                             }
                         }
 
+                        bitrateSection
+
                         if canRetryWithTurn && !pathLabel.uppercased().contains("TURN") {
                             Button(action: onRetryWithTurn) {
                                 HStack {
@@ -137,6 +143,47 @@ struct SessionQualitySheet: View {
         }
         .preferredColorScheme(.dark)
         .presentationDetents([.medium, .large])
+        .onAppear { syncBitrateSlider(bitrateCapMbps) }
+        .onChange(of: bitrateCapMbps) { syncBitrateSlider($0) }
+    }
+
+    private var bitrateSection: some View {
+        let rounded = Int(bitrateSlider.rounded())
+        let valueLabel = (bitrateCapMbps <= 0 && rounded == 16) ? "自动（16 Mbps）" : "\(rounded) Mbps"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionHeading("码率上限")
+                Spacer()
+                Text(valueLabel)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundColor(p.stageAccent)
+            }
+            Slider(
+                value: $bitrateSlider,
+                in: 4...100,
+                step: 1,
+                onEditingChanged: { editing in
+                    if !editing {
+                        onSelectBitrateMbps(SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded())))
+                    }
+                }
+            )
+            .tint(p.stageAccent)
+            HStack(spacing: 8) {
+                choiceChip(title: "自动", selected: bitrateCapMbps <= 0) {
+                    onSelectBitrateMbps(0)
+                }
+                ForEach([8, 16, 24, 50], id: \.self) { mbps in
+                    choiceChip(title: "\(mbps)M", selected: bitrateCapMbps == mbps) {
+                        onSelectBitrateMbps(mbps)
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncBitrateSlider(_ capMbps: Int) {
+        bitrateSlider = Double(capMbps > 0 ? min(max(capMbps, 4), 100) : 16)
     }
 
     private var diagnosticsCard: some View {

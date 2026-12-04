@@ -57,7 +57,13 @@ func renderSidebar(c *ui.Context, tok styles.Tokens, st uibridge.AppState, act u
 					kit.SidebarNavItem(c, tok, icons.Settings, act.Translate("Appearance & Language"), strings.ToUpper(st.ActivePresetID), styles.ToneAccent, s.Category == 0, reduceMotion, func() {
 						act.Settings.SelectCategory(0)
 					})
-					kit.SidebarNavItem(c, tok, icons.Monitor, act.Translate("Video & Channels"), s.CodecLabel, styles.ToneNeutral, s.Category == 1, reduceMotion, func() {
+					chEnabled := 0
+					for _, on := range []bool{s.AllowClipboard, s.AllowFileTransfer, s.AllowAudio, s.AllowInput} {
+						if on {
+							chEnabled++
+						}
+					}
+					kit.SidebarNavItem(c, tok, icons.Monitor, act.Translate("Video & Channels"), fmt.Sprintf("%d/4", chEnabled), styles.ToneNeutral, s.Category == 1, reduceMotion, func() {
 						act.Settings.SelectCategory(1)
 					})
 					scBadge := act.Translate("Off")

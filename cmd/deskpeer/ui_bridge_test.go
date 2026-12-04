@@ -399,3 +399,65 @@ func TestN4CloseBehaviorPromptFlow(t *testing.T) {
 			a.closePromptOpen, a.closeToTray, a.closeBehaviorChosen, hid)
 	}
 }
+
+func TestN4SettingsOmitsCodecAndBitrateAndSessionDisplayHasBoth(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	isolateThemeHooksForTest(t)
+
+	a := newSettingsTestApp(appearanceLight)
+	a.quitting.Store(true)
+	a.accountPrefs.ThemePreset = PresetIDN4
+	a.activeNav = navSettings
+	a.settingsCategory = settingsCatMedia
+
+	settingsTT := ui.NewTester(a.view, 1280, 800)
+	if !settingsTT.HasText("Session Channels & Display") {
+		t.Fatal("expected N4 Settings media panel heading")
+	}
+	for _, forbidden := range []string{"Preferred codec", "Bitrate cap"} {
+		if settingsTT.HasText(forbidden) {
+			t.Fatalf("unexpected %q inside N4 Settings panel; should live in session Display menu", forbidden)
+		}
+	}
+
+	cs := &controllerSession{
+		app:             a,
+		targetName:      "Studio-Mac",
+		monitors:        []protocol.MonitorInfo{{ID: 0, Width: 2560, Height: 1440, RefreshRate: 60, Primary: true}},
+		selectedMonitor: 0,
+		resolutionPresets: []protocol.ResolutionPreset{
+			{Name: "Native", Width: 2560, Height: 1440},
+			{Name: "1080p", Width: 1920, Height: 1080},
+			{Name: "720p", Width: 1280, Height: 720},
+		},
+		videoFPSIndex:          1,
+		videoResolutionIndex:   0,
+		videoCodecChoices:      []protocol.VideoCodec{protocol.VideoCodecAuto, protocol.VideoCodecAV1, protocol.VideoCodecVP9, protocol.VideoCodecVP8},
+		videoCodecIndex:        0,
+		displayPopoverOpen:     true,
+		permissions:            protocol.AllPermissions(),
+		heldKeys:               make(map[heldKey]bool),
+		suppressedShortcutKeys: make(map[uint32]bool),
+	}
+	cs.firstFrameReady.Store(true)
+	a.session = cs
+
+	sessTT := ui.NewTester(a.renderN4SessionView, 1280, 800)
+	for _, want := range []string{"Display & quality", "Codec", "Bitrate cap", "24M", "VP9"} {
+		if !sessTT.HasText(want) {
+			t.Fatalf("expected %q in N4 session Display popover", want)
+		}
+	}
+	if err := sessTT.Click("24M"); err != nil {
+		t.Fatalf("click 24M in N4 session popover: %v", err)
+	}
+	if a.accountPrefs.BitrateCapMbps != 24 {
+		t.Fatalf("N4 session bitrate commit = %d, want 24", a.accountPrefs.BitrateCapMbps)
+	}
+	if err := sessTT.Click("VP9"); err != nil {
+		t.Fatalf("click VP9 in N4 session popover: %v", err)
+	}
+	if a.accountPrefs.DefaultCodec != "vp9" {
+		t.Fatalf("N4 session codec commit = %q, want vp9", a.accountPrefs.DefaultCodec)
+	}
+}

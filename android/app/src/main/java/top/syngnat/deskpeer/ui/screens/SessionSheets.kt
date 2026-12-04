@@ -39,16 +39,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -438,6 +443,7 @@ fun QualitySheet(
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
+    onBitrateMbps: (Int) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -576,6 +582,48 @@ fun QualitySheet(
                         quality.codec == VideoCodec.VP8,
                         enabled = VideoCodec.VP8 in availableCodecs,
                     ) { onCodec(VideoCodec.VP8) }
+                }
+                Spacer(Modifier.height(18.dp))
+                val initialBitrate = (if (quality.maxBitrateMbps > 0) quality.maxBitrateMbps else 16).coerceIn(4, 100).toFloat()
+                var bitrateSlider by remember { mutableFloatStateOf(initialBitrate) }
+                LaunchedEffect(quality.maxBitrateMbps) { bitrateSlider = initialBitrate }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SectionLabel(stringResource(R.string.quality_bitrate))
+                    Text(
+                        text = if (quality.maxBitrateMbps <= 0 && bitrateSlider.roundToInt() == 16) {
+                            stringResource(R.string.quality_bitrate_auto_value)
+                        } else {
+                            stringResource(R.string.quality_bitrate_mbps, bitrateSlider.roundToInt())
+                        },
+                        color = sp.stageAccent,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                Slider(
+                    value = bitrateSlider,
+                    onValueChange = { bitrateSlider = it },
+                    onValueChangeFinished = { onBitrateMbps(bitrateSlider.roundToInt().coerceIn(4, 100)) },
+                    valueRange = 4f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = sp.stageAccent,
+                        activeTrackColor = sp.stageAccent,
+                        inactiveTrackColor = sp.stageBorder,
+                    ),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SheetChip(stringResource(R.string.quality_bitrate_auto), quality.maxBitrateMbps <= 0) { onBitrateMbps(0) }
+                    listOf(8, 16, 24, 50).forEach { mbps ->
+                        SheetChip(stringResource(R.string.quality_bitrate_mbps, mbps), quality.maxBitrateMbps == mbps) {
+                            onBitrateMbps(mbps)
+                        }
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 Text(stringResource(R.string.quality_hint), color = sp.stageMuted, style = MaterialTheme.typography.bodyMedium)
