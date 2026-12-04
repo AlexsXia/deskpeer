@@ -37,6 +37,8 @@ public protocol SecureStoreProtocol: Sendable {
     func setTrackpadSensitivity(_ value: Double)
     func hapticFeedback() -> Bool
     func setHapticFeedback(_ enabled: Bool)
+    func defaultPointerMode() -> String
+    func setDefaultPointerMode(_ mode: String)
 }
 
 public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -52,6 +54,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var turnValue: Bool = false
     private var sensitivityValue: Double = 1.0
     private var hapticValue: Bool = true
+    private var defaultPointerModeValue: String = "direct_touch"
 
     public init(identity: GeneratedIdentity? = nil) {
         self.identityValue = identity
@@ -178,6 +181,17 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         lock.lock(); defer { lock.unlock() }
         hapticValue = enabled
     }
+
+    public func defaultPointerMode() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return defaultPointerModeValue
+    }
+
+    public func setDefaultPointerMode(_ mode: String) {
+        lock.lock(); defer { lock.unlock() }
+        defaultPointerModeValue = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual_mouse"
+            ? "virtual_mouse" : "direct_touch"
+    }
 }
 
 public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable {
@@ -195,6 +209,7 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         static let defaultTurn = "deskpeer.default_turn"
         static let trackpadSensitivity = "deskpeer.trackpad_sensitivity"
         static let hapticFeedback = "deskpeer.haptic_feedback"
+        static let defaultPointerMode = "deskpeer.default_pointer_mode"
         static let sessionAccount = "session.v1"
         static let identityAccount = "identity.v1"
     }
@@ -324,6 +339,17 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
 
     public func setHapticFeedback(_ enabled: Bool) {
         defaults.set(enabled, forKey: Keys.hapticFeedback)
+    }
+
+    public func defaultPointerMode() -> String {
+        let raw = defaults.string(forKey: Keys.defaultPointerMode)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return raw == "virtual_mouse" ? "virtual_mouse" : "direct_touch"
+    }
+
+    public func setDefaultPointerMode(_ mode: String) {
+        let normalized = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual_mouse"
+            ? "virtual_mouse" : "direct_touch"
+        defaults.set(normalized, forKey: Keys.defaultPointerMode)
     }
 
     private func readKeychain(account: String) -> Data? {

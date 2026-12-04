@@ -254,7 +254,11 @@ run_ios() {
     swift run DeskPeerCoreVerify
   )
   echo "==> [ios] swiftc -parse DeskPeerApp"
-  swiftc -parse "$REPO_ROOT"/ios/DeskPeerApp/*.swift "$REPO_ROOT"/ios/DeskPeerApp/*/*.swift
+  local swift_files=()
+  while IFS= read -r f; do
+    [[ -n "$f" ]] && swift_files+=("$f")
+  done < <(find "$REPO_ROOT/ios/DeskPeerApp" -type f -name '*.swift' | LC_ALL=C sort)
+  swiftc -parse "${swift_files[@]}"
 
   if command -v xcodebuild >/dev/null 2>&1 && xcodebuild -version >/dev/null 2>&1; then
     echo "==> [ios] full Xcode detected: running swift test"

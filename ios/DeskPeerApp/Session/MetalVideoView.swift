@@ -16,6 +16,8 @@ struct MetalVideoView: UIViewRepresentable {
     let onReleaseDragLock: () -> Void
     let onThreeFingerDown: () -> Void
     let onThreeFingerUp: () -> Void
+    var zoomCommandSeq: Int = 0
+    var requestedZoom: Double? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -93,6 +95,10 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.onReleaseDragLock = onReleaseDragLock
         context.coordinator.onThreeFingerDown = onThreeFingerDown
         context.coordinator.onThreeFingerUp = onThreeFingerUp
+        if let targetZoom = requestedZoom, zoomCommandSeq != context.coordinator.lastZoomCommandSeq {
+            context.coordinator.lastZoomCommandSeq = zoomCommandSeq
+            context.coordinator.applyExternalZoom(targetZoom, in: uiView)
+        }
     }
 
     final class TouchContainerView: UIView {
@@ -142,6 +148,7 @@ struct MetalVideoView: UIViewRepresentable {
         private var lastPinchCenter: CGPoint?
         private var lastPinchScale: CGFloat = 1.0
         private var pinchZoomActive = false
+        var lastZoomCommandSeq: Int = 0
 
         init(
             engine: WebRTCSessionEngine,
@@ -214,6 +221,19 @@ struct MetalVideoView: UIViewRepresentable {
                 return true
             }
             return false
+        }
+
+        func applyExternalZoom(_ targetZoom: Double, in view: UIView) {
+            let clamped = min(max(targetZoom, TouchGestureMath.minZoom), TouchGestureMath.maxZoom)
+            if clamped <= TouchGestureMath.zoomSnapThreshold {
+                zoomScale = TouchGestureMath.minZoom
+                panX = 0
+                panY = 0
+            } else {
+                zoomScale = clamped
+            }
+            reapplyZoomTransform(in: view)
+            notifyCursorTransform()
         }
 
         func reapplyZoomTransform(in view: UIView) {

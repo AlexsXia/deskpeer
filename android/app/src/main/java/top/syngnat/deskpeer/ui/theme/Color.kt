@@ -1,6 +1,7 @@
 package top.syngnat.deskpeer.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
 data class DeskPeerPalette(
     val id: String,
@@ -138,11 +139,77 @@ val DeskPeerClassicLightPalette = DeskPeer12TLightPalette.copy(
     accentText = Color(0xFFFFFFFF),
 )
 
+val DeskPeerN4LightPalette = DeskPeer12TLightPalette.copy(
+    id = "n4",
+    dark = false,
+    bg = N4TokensGen.LightCanvasBg,
+    surface = N4TokensGen.SurfaceHeroCardLightStart,
+    surfaceAlt = N4TokensGen.SurfaceGrooveRecessedLightStart,
+    surfaceHover = N4TokensGen.SurfaceKeycapLightLightEnd,
+    border = N4TokensGen.LightDivider,
+    controlBorder = N4TokensGen.ChamferHoverCardLightMid,
+    textPrimary = N4TokensGen.LightTextPrimary,
+    textSecondary = N4TokensGen.LightTextSecondary,
+    textMuted = N4TokensGen.LightTextMuted,
+    accent = N4TokensGen.SurfacePrimaryObsidianLightStart,
+    accentSoft = N4TokensGen.SurfaceKeycapLightLightStart,
+    accentBorder = N4TokensGen.ChamferFocusRingLightStart,
+    accentText = N4TokensGen.LightTextOnPrimary,
+    success = N4TokensGen.LightSuccess,
+    successSoft = N4TokensGen.LightSuccessSoft,
+    warning = N4TokensGen.LightWarning,
+    warningSoft = N4TokensGen.LightWarningSoft,
+    danger = N4TokensGen.LightDanger,
+    dangerSoft = N4TokensGen.LightDangerSoft,
+    stageBlack = N4TokensGen.LightStageBg,
+    stageSurface = N4TokensGen.LightStageSurface,
+    stageRaised = N4TokensGen.LightStageRaised,
+    stageBorder = N4TokensGen.LightStageBorder,
+    stageText = N4TokensGen.LightStageText,
+    stageMuted = N4TokensGen.LightStageMuted,
+    stageAccent = N4TokensGen.LightStageAccent,
+    stageDanger = N4TokensGen.DarkDanger,
+)
+
+val DeskPeerN4DarkPalette = DeskPeer12TDarkPalette.copy(
+    id = "n4",
+    dark = true,
+    bg = N4TokensGen.DarkCanvasBg,
+    surface = N4TokensGen.SurfaceHeroCardDarkStart,
+    surfaceAlt = N4TokensGen.SurfaceGrooveRecessedDarkStart,
+    surfaceHover = N4TokensGen.SurfaceKeycapLightDarkStart,
+    border = N4TokensGen.DarkDivider,
+    controlBorder = N4TokensGen.ChamferHoverCardDarkMid,
+    textPrimary = N4TokensGen.DarkTextPrimary,
+    textSecondary = N4TokensGen.DarkTextSecondary,
+    textMuted = N4TokensGen.DarkTextMuted,
+    accent = N4TokensGen.SurfacePrimaryObsidianDarkStart,
+    accentSoft = N4TokensGen.SurfaceKeycapLightDarkStart,
+    accentBorder = N4TokensGen.ChamferFocusRingDarkStart,
+    accentText = N4TokensGen.DarkTextOnPrimary,
+    success = N4TokensGen.DarkSuccess,
+    successSoft = N4TokensGen.DarkSuccessSoft,
+    warning = N4TokensGen.DarkWarning,
+    warningSoft = N4TokensGen.DarkWarningSoft,
+    danger = N4TokensGen.DarkDanger,
+    dangerSoft = N4TokensGen.DarkDangerSoft,
+    stageBlack = N4TokensGen.DarkStageBg,
+    stageSurface = N4TokensGen.DarkStageSurface,
+    stageRaised = N4TokensGen.DarkStageRaised,
+    stageBorder = N4TokensGen.DarkStageBorder,
+    stageText = N4TokensGen.DarkStageText,
+    stageMuted = N4TokensGen.DarkStageMuted,
+    stageAccent = N4TokensGen.DarkStageAccent,
+    stageDanger = N4TokensGen.DarkDanger,
+)
+
 object ThemePresetRegistry {
+    const val PRESET_N4 = "n4"
     const val PRESET_12T = "12t"
     const val PRESET_CLASSIC = "classic"
 
     fun normalizePresetId(id: String?): String = when (id?.trim()?.lowercase()) {
+        PRESET_N4 -> PRESET_N4
         PRESET_CLASSIC -> PRESET_CLASSIC
         PRESET_12T -> PRESET_12T
         else -> PRESET_12T
@@ -150,6 +217,7 @@ object ThemePresetRegistry {
 
     fun resolve(presetId: String?, darkTheme: Boolean): DeskPeerPalette {
         return when (normalizePresetId(presetId)) {
+            PRESET_N4 -> if (darkTheme) DeskPeerN4DarkPalette else DeskPeerN4LightPalette
             PRESET_CLASSIC -> if (darkTheme) DeskPeerClassicDarkPalette else DeskPeerClassicLightPalette
             else -> if (darkTheme) DeskPeer12TDarkPalette else DeskPeer12TLightPalette
         }

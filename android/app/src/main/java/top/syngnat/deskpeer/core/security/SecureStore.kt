@@ -85,6 +85,17 @@ class SecureStore(context: Context) {
         plainPrefs.edit { putBoolean(KEY_BIOMETRIC_LOCK, enabled) }
     }
 
+    val defaultPointerMode: String
+        get() = when (plainPrefs.getString(KEY_DEFAULT_POINTER_MODE, "direct_touch")?.trim()?.lowercase()) {
+            "virtual_mouse" -> "virtual_mouse"
+            else -> "direct_touch"
+        }
+
+    fun setDefaultPointerMode(mode: String) {
+        val normalized = if (mode.trim().equals("virtual_mouse", ignoreCase = true)) "virtual_mouse" else "direct_touch"
+        plainPrefs.edit { putString(KEY_DEFAULT_POINTER_MODE, normalized) }
+    }
+
     fun loadRecentGuestCodes(): List<String> {
         val raw = plainPrefs.getString(KEY_RECENT_GUEST_CODES, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrElse { emptyList() }
@@ -207,6 +218,7 @@ class SecureStore(context: Context) {
         private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
         private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
+        private const val KEY_DEFAULT_POINTER_MODE = "default_pointer_mode"
         private const val KEY_RECENT_GUEST_CODES = "recent_guest_codes_v1"
     }
 }

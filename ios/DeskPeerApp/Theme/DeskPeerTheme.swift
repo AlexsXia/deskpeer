@@ -171,11 +171,81 @@ public struct DeskPeerPalette: Sendable {
         stageDanger: paper12T.stageDanger
     )
 
+    public static let n4Light = DeskPeerPalette(
+        id: "n4",
+        dark: false,
+        bg: N4TokensGen.lightCanvasBg,
+        surface: N4TokensGen.surfaceHeroCardLightStart,
+        surfaceAlt: N4TokensGen.surfaceGrooveRecessedLightStart,
+        surfaceHover: N4TokensGen.surfaceKeycapLightLightEnd,
+        border: N4TokensGen.lightDivider,
+        controlBorder: N4TokensGen.chamferHoverCardLightMid,
+        textPrimary: N4TokensGen.lightTextPrimary,
+        textSecondary: N4TokensGen.lightTextSecondary,
+        textMuted: N4TokensGen.lightTextMuted,
+        accent: N4TokensGen.surfacePrimaryObsidianLightStart,
+        accentSoft: N4TokensGen.surfaceKeycapLightLightStart,
+        accentBorder: N4TokensGen.chamferFocusRingLightStart,
+        accentText: N4TokensGen.lightTextOnPrimary,
+        amethyst: paper12T.amethyst,
+        amethystSoft: paper12T.amethystSoft,
+        success: N4TokensGen.lightSuccess,
+        successSoft: N4TokensGen.lightSuccessSoft,
+        warning: N4TokensGen.lightWarning,
+        warningSoft: N4TokensGen.lightWarningSoft,
+        danger: N4TokensGen.lightDanger,
+        dangerSoft: N4TokensGen.lightDangerSoft,
+        stageBlack: N4TokensGen.lightStageBg,
+        stageSurface: N4TokensGen.lightStageSurface,
+        stageRaised: N4TokensGen.lightStageRaised,
+        stageBorder: N4TokensGen.lightStageBorder,
+        stageText: N4TokensGen.lightStageText,
+        stageMuted: N4TokensGen.lightStageMuted,
+        stageAccent: N4TokensGen.lightStageAccent,
+        stageDanger: N4TokensGen.darkDanger
+    )
+
+    public static let n4Dark = DeskPeerPalette(
+        id: "n4",
+        dark: true,
+        bg: N4TokensGen.darkCanvasBg,
+        surface: N4TokensGen.surfaceHeroCardDarkStart,
+        surfaceAlt: N4TokensGen.surfaceGrooveRecessedDarkStart,
+        surfaceHover: N4TokensGen.surfaceKeycapLightDarkStart,
+        border: N4TokensGen.darkDivider,
+        controlBorder: N4TokensGen.chamferHoverCardDarkMid,
+        textPrimary: N4TokensGen.darkTextPrimary,
+        textSecondary: N4TokensGen.darkTextSecondary,
+        textMuted: N4TokensGen.darkTextMuted,
+        accent: N4TokensGen.surfacePrimaryObsidianDarkStart,
+        accentSoft: N4TokensGen.surfaceKeycapLightDarkStart,
+        accentBorder: N4TokensGen.chamferFocusRingDarkStart,
+        accentText: N4TokensGen.darkTextOnPrimary,
+        amethyst: obsidian12T.amethyst,
+        amethystSoft: obsidian12T.amethystSoft,
+        success: N4TokensGen.darkSuccess,
+        successSoft: N4TokensGen.darkSuccessSoft,
+        warning: N4TokensGen.darkWarning,
+        warningSoft: N4TokensGen.darkWarningSoft,
+        danger: N4TokensGen.darkDanger,
+        dangerSoft: N4TokensGen.darkDangerSoft,
+        stageBlack: N4TokensGen.darkStageBg,
+        stageSurface: N4TokensGen.darkStageSurface,
+        stageRaised: N4TokensGen.darkStageRaised,
+        stageBorder: N4TokensGen.darkStageBorder,
+        stageText: N4TokensGen.darkStageText,
+        stageMuted: N4TokensGen.darkStageMuted,
+        stageAccent: N4TokensGen.darkStageAccent,
+        stageDanger: N4TokensGen.darkDanger
+    )
+
     public static let obsidianDark = obsidian12T
     public static let paperLight = paper12T
 
     public static func resolve(preset: String, dark: Bool) -> DeskPeerPalette {
         switch preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "n4":
+            return dark ? n4Dark : n4Light
         case "classic":
             return dark ? classicDark : classicLight
         default:

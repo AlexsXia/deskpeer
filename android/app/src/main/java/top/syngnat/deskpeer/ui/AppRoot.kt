@@ -5,6 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +43,14 @@ import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.ui.components.BootScreen
 import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
+import top.syngnat.deskpeer.ui.n4.kit.N4BottomBar
+import top.syngnat.deskpeer.ui.n4.motion.N4Motion
+import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
+import top.syngnat.deskpeer.ui.n4.screens.N4GuestCodeScreen
+import top.syngnat.deskpeer.ui.n4.screens.N4HomeScreen
+import top.syngnat.deskpeer.ui.n4.screens.N4SessionScreen
+import top.syngnat.deskpeer.ui.n4.screens.N4SettingsScreen
+import top.syngnat.deskpeer.ui.n4.screens.N4WelcomeScreen
 import top.syngnat.deskpeer.ui.screens.GuestCodeScreen
 import top.syngnat.deskpeer.ui.screens.HomeScreen
 import top.syngnat.deskpeer.ui.screens.SessionScreen
@@ -132,6 +144,7 @@ private fun AppNavigation(
     val currentRoute = navBackStackEntry?.destination?.route ?: startDestination
     val showBottomBar = shouldShowBottomBar(currentRoute)
     val rootUiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val useN4 = rootUiState.accountPreferences.themePreset.equals("n4", ignoreCase = true)
 
     LaunchedEffect(showBottomBar) {
         onBottomBarVisibleChanged(showBottomBar)
@@ -156,93 +169,174 @@ private fun AppNavigation(
         NavHost(
             navController = navController,
             startDestination = startDestination,
+            enterTransition = {
+                if (useN4) {
+                    fadeIn(tween(N4MotionTokensGen.POP_IN_MS)) + slideInVertically(N4Motion.softSpring()) { it / 28 }
+                } else {
+                    fadeIn(tween(150))
+                }
+            },
+            exitTransition = { fadeOut(tween(N4MotionTokensGen.POP_OUT_MS)) },
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             composable(ROUTE_WELCOME) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                WelcomeScreen(
-                    uiState = uiState,
-                    onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
-                    onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
-                    onGuest = { navigateToRoot(ROUTE_GUEST) },
-                    onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
-                    onPingServer = { viewModel.pingSignaling(manual = true) },
-                    applyBottomInsets = false,
-                )
+                if (useN4) {
+                    N4WelcomeScreen(
+                        uiState = uiState,
+                        onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onGuest = { navigateToRoot(ROUTE_GUEST) },
+                        onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
+                        onPingServer = { viewModel.pingSignaling(manual = true) },
+                        applyBottomInsets = false,
+                    )
+                } else {
+                    WelcomeScreen(
+                        uiState = uiState,
+                        onLogin = { email, password -> viewModel.login(email, password, onSuccess = ::goHome) },
+                        onRegister = { email, password -> viewModel.register(email, password, onSuccess = ::goHome) },
+                        onGuest = { navigateToRoot(ROUTE_GUEST) },
+                        onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
+                        onPingServer = { viewModel.pingSignaling(manual = true) },
+                        applyBottomInsets = false,
+                    )
+                }
             }
             composable(ROUTE_HOME) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                HomeScreen(
-                    uiState = uiState,
-                    onRefresh = viewModel::refreshDevices,
-                    onOpenGuest = { navigateToRoot(ROUTE_GUEST) },
-                    onOpenSettings = { navigateToRoot(ROUTE_SETTINGS) },
-                    onToggleFavorite = viewModel::toggleFavoriteDevice,
-                    onSetForceTurn = viewModel::setForceTurn,
-                    onApproveQrLogin = viewModel::approveQrLogin,
-                    onShowNotice = viewModel::showNotice,
-                    onConnect = { device, pin ->
-                        viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
-                    },
-                    showBottomBar = false,
-                    applyBottomInsets = false,
-                )
+                if (useN4) {
+                    N4HomeScreen(
+                        uiState = uiState,
+                        onRefresh = viewModel::refreshDevices,
+                        onOpenGuest = { navigateToRoot(ROUTE_GUEST) },
+                        onToggleFavorite = viewModel::toggleFavoriteDevice,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
+                        onApproveQrLogin = viewModel::approveQrLogin,
+                        onShowNotice = viewModel::showNotice,
+                        onConnect = { device, pin ->
+                            viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
+                        },
+                        applyBottomInsets = false,
+                    )
+                } else {
+                    HomeScreen(
+                        uiState = uiState,
+                        onRefresh = viewModel::refreshDevices,
+                        onOpenGuest = { navigateToRoot(ROUTE_GUEST) },
+                        onOpenSettings = { navigateToRoot(ROUTE_SETTINGS) },
+                        onToggleFavorite = viewModel::toggleFavoriteDevice,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onApproveQrLogin = viewModel::approveQrLogin,
+                        onShowNotice = viewModel::showNotice,
+                        onConnect = { device, pin ->
+                            viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
+                        },
+                        showBottomBar = false,
+                        applyBottomInsets = false,
+                    )
+                }
             }
             composable(ROUTE_GUEST) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-                GuestCodeScreen(
-                    uiState = uiState,
-                    onBack = null,
-                    onSetForceTurn = viewModel::setForceTurn,
-                    onClearError = viewModel::consumeError,
-                    onConnect = { code, permissionMode, pin, unattendedMode ->
-                        viewModel.joinGuest(code, pin, requireUnattended = unattendedMode) {
-                            viewModel.connectGuest(permissionMode) {
-                                navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
+                if (useN4) {
+                    N4GuestCodeScreen(
+                        uiState = uiState,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onClearError = viewModel::consumeError,
+                        onConnect = { code, permissionMode, pin, unattendedMode ->
+                            viewModel.joinGuest(code, pin, requireUnattended = unattendedMode) {
+                                viewModel.connectGuest(permissionMode) {
+                                    navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
+                                }
                             }
-                        }
-                    },
-                    applyBottomInsets = false,
-                )
+                        },
+                        applyBottomInsets = false,
+                    )
+                } else {
+                    GuestCodeScreen(
+                        uiState = uiState,
+                        onBack = null,
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onClearError = viewModel::consumeError,
+                        onConnect = { code, permissionMode, pin, unattendedMode ->
+                            viewModel.joinGuest(code, pin, requireUnattended = unattendedMode) {
+                                viewModel.connectGuest(permissionMode) {
+                                    navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
+                                }
+                            }
+                        },
+                        applyBottomInsets = false,
+                    )
+                }
             }
             composable(ROUTE_SETTINGS) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-                SettingsScreen(
-                    uiState = uiState,
-                    onBack = null,
-                    onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
-                    onSetForceTurn = viewModel::setForceTurn,
-                    onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
-                    onUpdatePreferences = viewModel::updateAccountPreferences,
-                    onUpdateTouchSettings = viewModel::updateTouchSettings,
-                    onApproveQrLogin = viewModel::approveQrLogin,
-                    onPingServer = { viewModel.pingSignaling(manual = true) },
-                    onSignIn = { navigateToRoot(routeForTab(MobileTab.PRIMARY, viewModel.isLoggedInSnapshot())) },
-                    onSignOut = { viewModel.logout { goWelcome() } },
-                    updateState = updateState,
-                    onCheckUpdate = viewModel::checkForUpdates,
-                    onDownloadUpdate = viewModel::downloadUpdate,
-                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
-                    onCancelUpdateDownload = viewModel::cancelUpdateDownload,
-                    onOpenUpdateDialog = viewModel::openUpdateDialog,
-                    onDismissUpdateDialog = viewModel::dismissUpdateDialog,
-                    onInstallUpdate = viewModel::installUpdate,
-                    onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
-                    applyBottomInsets = false,
-                )
+                if (useN4) {
+                    N4SettingsScreen(
+                        uiState = uiState,
+                        updateState = updateState,
+                        onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
+                        onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
+                        onUpdatePreferences = viewModel::updateAccountPreferences,
+                        onUpdateTouchSettings = viewModel::updateTouchSettings,
+                        onApproveQrLogin = viewModel::approveQrLogin,
+                        onPingServer = { viewModel.pingSignaling(manual = true) },
+                        onSignIn = { navigateToRoot(routeForTab(MobileTab.PRIMARY, viewModel.isLoggedInSnapshot())) },
+                        onSignOut = { viewModel.logout { goWelcome() } },
+                        onCheckUpdate = viewModel::checkForUpdates,
+                        onDownloadUpdate = viewModel::downloadUpdate,
+                        onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                        onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onDismissUpdateDialog = viewModel::dismissUpdateDialog,
+                        onInstallUpdate = viewModel::installUpdate,
+                        onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
+                        applyBottomInsets = false,
+                    )
+                } else {
+                    SettingsScreen(
+                        uiState = uiState,
+                        onBack = null,
+                        onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
+                        onSetForceTurn = viewModel::setForceTurn,
+                        onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
+                        onUpdatePreferences = viewModel::updateAccountPreferences,
+                        onUpdateTouchSettings = viewModel::updateTouchSettings,
+                        onApproveQrLogin = viewModel::approveQrLogin,
+                        onPingServer = { viewModel.pingSignaling(manual = true) },
+                        onSignIn = { navigateToRoot(routeForTab(MobileTab.PRIMARY, viewModel.isLoggedInSnapshot())) },
+                        onSignOut = { viewModel.logout { goWelcome() } },
+                        updateState = updateState,
+                        onCheckUpdate = viewModel::checkForUpdates,
+                        onDownloadUpdate = viewModel::downloadUpdate,
+                        onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                        onCancelUpdateDownload = viewModel::cancelUpdateDownload,
+                        onOpenUpdateDialog = viewModel::openUpdateDialog,
+                        onDismissUpdateDialog = viewModel::dismissUpdateDialog,
+                        onInstallUpdate = viewModel::installUpdate,
+                        onOpenUpdateInstallSettings = viewModel::openUpdateInstallSettings,
+                        applyBottomInsets = false,
+                    )
+                }
             }
             composable(ROUTE_SESSION) {
                 val hasSession by viewModel.hasSession.collectAsStateWithLifecycle()
                 if (hasSession) {
-                    SessionScreen(
-                        viewModel = viewModel,
-                        onExit = {
-                            val wasGuest = viewModel.uiState.value.guestMode
-                            val destination = postSessionDestination(viewModel.isLoggedInSnapshot(), wasGuest)
-                            viewModel.leaveSession { navigateToRoot(destination) }
-                        },
-                    )
+                    val onExitSession: () -> Unit = {
+                        val wasGuest = viewModel.uiState.value.guestMode
+                        val destination = postSessionDestination(viewModel.isLoggedInSnapshot(), wasGuest)
+                        viewModel.leaveSession { navigateToRoot(destination) }
+                    }
+                    if (useN4) {
+                        N4SessionScreen(viewModel = viewModel, onExit = onExitSession)
+                    } else {
+                        SessionScreen(viewModel = viewModel, onExit = onExitSession)
+                    }
                 } else {
                     LaunchedEffect(Unit) {
                         if (!navController.popBackStack()) {
@@ -253,16 +347,29 @@ private fun AppNavigation(
             }
         }
         if (showBottomBar) {
-            DeskPeerBottomBar(
-                selected = tabForRoute(currentRoute),
-                loggedIn = rootUiState.loggedIn,
-                onSelect = { tab ->
-                    val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
-                    if (currentRoute != dest) {
-                        navigateToRoot(dest)
-                    }
-                },
-            )
+            if (useN4) {
+                N4BottomBar(
+                    selected = tabForRoute(currentRoute),
+                    loggedIn = rootUiState.loggedIn,
+                    onSelect = { tab ->
+                        val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
+                        if (currentRoute != dest) {
+                            navigateToRoot(dest)
+                        }
+                    },
+                )
+            } else {
+                DeskPeerBottomBar(
+                    selected = tabForRoute(currentRoute),
+                    loggedIn = rootUiState.loggedIn,
+                    onSelect = { tab ->
+                        val dest = routeForTab(tab, viewModel.isLoggedInSnapshot())
+                        if (currentRoute != dest) {
+                            navigateToRoot(dest)
+                        }
+                    },
+                )
+            }
         }
     }
 }

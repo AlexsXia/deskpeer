@@ -102,7 +102,7 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "paintpalette")
                             .foregroundStyle(p.accent)
-                        Text(vm.themePreset == "classic" ? "经典蓝石面板" : "12T 光学跳线台")
+                        Text(vm.themePreset == "n4" ? "N4 柔光陶瓷" : (vm.themePreset == "classic" ? "经典蓝石面板" : "12T 光学跳线台"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(p.textPrimary)
                             .lineLimit(1)
@@ -113,10 +113,13 @@ struct SettingsView: View {
                         .foregroundStyle(p.textMuted)
                     Spacer().frame(height: 12)
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "12T 光学跳线台", selected: vm.themePreset != "classic") {
+                        OptionPillChip(label: "N4 瓷感", selected: vm.themePreset == "n4") {
+                            Task { await vm.setThemePreset("n4") }
+                        }
+                        OptionPillChip(label: "12T", selected: vm.themePreset != "classic" && vm.themePreset != "n4") {
                             Task { await vm.setThemePreset("12t") }
                         }
-                        OptionPillChip(label: "经典蓝石面板", selected: vm.themePreset == "classic") {
+                        OptionPillChip(label: "Classic", selected: vm.themePreset == "classic") {
                             Task { await vm.setThemePreset("classic") }
                         }
                     }
