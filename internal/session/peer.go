@@ -103,7 +103,7 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		}
 		if baseNet != nil {
 			if hasLocalGlobalIPv6(baseNet) {
-				settingEngine.SetHostAcceptanceMinWait(150 * time.Millisecond)
+				settingEngine.SetHostAcceptanceMinWait(250 * time.Millisecond)
 				settingEngine.SetSrflxAcceptanceMinWait(450 * time.Millisecond)
 				settingEngine.SetPrflxAcceptanceMinWait(650 * time.Millisecond)
 			}
