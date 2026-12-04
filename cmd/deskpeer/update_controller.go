@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"syngnat.top/deskpeer/internal/updatecache"
 )
 
 type updatePhase uint8
@@ -28,6 +29,7 @@ const (
 type updateState struct {
 	checkInFlight atomic.Bool
 	busyPhase     atomic.Bool
+	source        atomic.Pointer[updatecache.ResumableSource]
 
 	open      bool
 	phase     updatePhase
@@ -45,10 +47,36 @@ type updateState struct {
 	cancel context.CancelFunc
 }
 
+func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
+	if src := a.updates.source.Load(); src != nil {
+		return src
+	}
+	src := updatecache.NewResumableSource(updatecache.Options{})
+	if a.updates.source.CompareAndSwap(nil, src) {
+		mygo.Updater.SetSource(src)
+		return src
+	}
+	return a.updates.source.Load()
+}
+
+func (a *app) resumedUpdateBytes() int64 {
+	if src := a.updates.source.Load(); src != nil {
+		return src.ActiveResumedBytes()
+	}
+	return 0
+}
+
+func (a *app) purgeUpdateCache() {
+	if src := a.updates.source.Load(); src != nil {
+		_ = src.PurgeAll()
+	}
+}
+
 func (a *app) startUpdateChecks() {
 	if a.applyUpdatePreview() {
 		return
 	}
+	a.ensureUpdateSource()
 	go func() {
 		if canMoveMacAppToApplications() {
 			a.update(func() {
@@ -81,6 +109,7 @@ func (a *app) openUpdateDrawer() {
 }
 
 func (a *app) checkForUpdates(show bool) {
+	a.ensureUpdateSource()
 	if !show && a.updates.busyPhase.Load() {
 		return
 	}
@@ -202,6 +231,15 @@ func (a *app) downloadUpdate() {
 		err := release.Install(ctx, func(downloaded, total int64) {
 			a.update(func() { a.recordUpdateProgress(seq, downloaded, total) })
 		})
+		switch {
+		case err == nil, errors.Is(err, context.Canceled):
+			a.purgeUpdateCache()
+		default:
+			var dlErr *updatecache.DownloadError
+			if !errors.As(err, &dlErr) {
+				a.purgeUpdateCache()
+			}
+		}
 		a.update(func() {
 			if a.updates.downloadSeq != seq {
 				return
@@ -238,7 +276,12 @@ func (a *app) recordUpdateProgress(seq uint64, downloaded, total int64) {
 	if a.updates.startedAt.IsZero() {
 		a.updates.startedAt = now
 	}
-	if a.updates.sampledAt.IsZero() {
+	resumed := a.resumedUpdateBytes()
+	if resumed > 0 && downloaded <= resumed {
+		a.updates.sampledAt = time.Time{}
+		a.updates.lastBytes = downloaded
+		a.updates.speed = 0
+	} else if a.updates.sampledAt.IsZero() {
 		a.updates.sampledAt = now
 		a.updates.lastBytes = downloaded
 	} else if elapsed := now.Sub(a.updates.sampledAt).Seconds(); elapsed >= 0.25 {

@@ -1,6 +1,14 @@
 package main
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"syngnat.top/deskpeer/internal/updatecache"
+)
 
 func TestUpdateProgressClamps(t *testing.T) {
 	a := &app{}
@@ -73,5 +81,85 @@ func TestSelectLocalizedReleaseNotes(t *testing.T) {
 	enOnly := "### English\n\n- English only note"
 	if got := selectLocalizedReleaseNotes(enOnly, "zh-Hans"); got != "- English only note" {
 		t.Fatalf("enOnly fallback got = %q", got)
+	}
+}
+
+func TestRecordUpdateProgressDoesNotSpikeSpeedDuringResumedPrefix(t *testing.T) {
+	payload := make([]byte, 1000)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=900-" {
+			http.Error(w, "missing range", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Range", "bytes 900-999/1000")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[900:])
+	}))
+	defer srv.Close()
+
+	cacheDir := filepath.Join(t.TempDir(), "updates")
+	src := updatecache.NewResumableSource(updatecache.Options{
+		CacheDir:         cacheDir,
+		Client:           srv.Client(),
+		DisableAutoRetry: true,
+	})
+	// Prime a 900-byte .part file by opening an endpoint that drops after 900 bytes,
+	// or drive ActiveResumedBytes directly through two opens.
+	srvDrop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=900-" {
+			w.Header().Set("Content-Range", "bytes 900-999/1000")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[900:])
+			return
+		}
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload[:900])
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}
+	}))
+	defer srvDrop.Close()
+
+	rc1, err := src.Open(t.Context(), srvDrop.URL+"/pkg.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 2048)
+	for {
+		_, rerr := rc1.Read(buf)
+		if rerr != nil {
+			break
+		}
+	}
+	_ = rc1.Close()
+
+	rc2, err := src.Open(t.Context(), srvDrop.URL+"/pkg.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc2.Close()
+
+	a := &app{}
+	a.updates.source.Store(src)
+	a.updates.downloadSeq = 1
+	a.updates.phase = updateDownloading
+
+	a.recordUpdateProgress(1, 900, 1000)
+	if got := a.updateProgress(); got != 0.9 {
+		t.Fatalf("updateProgress at resumed offset = %v, want 0.9", got)
+	}
+	if a.updates.speed != 0 {
+		t.Fatalf("expected speed == 0 during resumed prefix replay, got %v", a.updates.speed)
+	}
+
+	// Simulate first live bytes arriving after the resumed prefix, then 300ms later.
+	a.recordUpdateProgress(1, 910, 1000)
+	a.updates.sampledAt = a.updates.sampledAt.Add(-500 * time.Millisecond)
+	a.recordUpdateProgress(1, 960, 1000)
+	if a.updates.speed <= 0 {
+		t.Fatalf("expected positive download speed after resumed prefix, got %v", a.updates.speed)
 	}
 }

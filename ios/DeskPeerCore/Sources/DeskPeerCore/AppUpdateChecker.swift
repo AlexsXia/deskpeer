@@ -406,100 +406,337 @@ public struct AppUpdateChecker: Sendable {
         return Self.parseSha256Sums(text, assetName: assetName)
     }
 
+    public struct PartMeta: Codable, Equatable, Sendable {
+        public let url: String
+        public let sha256: String?
+        public let totalSize: Int64
+        public let etag: String?
+        public let lastModified: String?
+
+        public init(url: String, sha256: String?, totalSize: Int64, etag: String? = nil, lastModified: String? = nil) {
+            self.url = url
+            self.sha256 = sha256
+            self.totalSize = totalSize
+            self.etag = etag
+            self.lastModified = lastModified
+        }
+    }
+
+    public static func parseContentRange(_ header: String?) -> (start: Int64, end: Int64, total: Int64)? {
+        guard let raw = header?.trimmingCharacters(in: .whitespacesAndNewlines),
+              raw.count > 6,
+              raw.prefix(6).lowercased() == "bytes " else {
+            return nil
+        }
+        let spec = String(raw.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let slashParts = spec.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard slashParts.count == 2 else { return nil }
+        let rangePart = String(slashParts[0]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let totalPart = String(slashParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let total: Int64
+        if totalPart == "*" {
+            total = -1
+        } else if let parsedTotal = Int64(totalPart), parsedTotal >= 0 {
+            total = parsedTotal
+        } else {
+            return nil
+        }
+
+        if rangePart == "*" {
+            guard total >= 0 else { return nil }
+            return (-1, -1, total)
+        }
+        let dashParts = rangePart.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        guard dashParts.count == 2,
+              let start = Int64(String(dashParts[0]).trimmingCharacters(in: .whitespacesAndNewlines)),
+              let end = Int64(String(dashParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)),
+              start >= 0,
+              end >= start else {
+            return nil
+        }
+        return (start, end, total)
+    }
+
     public func downloadIpa(
         _ release: AppReleaseInfo,
+        updatesDirectory: URL? = nil,
+        maxAutoRetries: Int = 3,
+        retryBackoffMs: [UInt64] = [500, 1500, 3000],
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        let updatesDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-updates", isDirectory: true)
+        let updatesDir = updatesDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-updates", isDirectory: true)
         try FileManager.default.createDirectory(at: updatesDir, withIntermediateDirectories: true)
 
         let targetURL = updatesDir.appendingPathComponent(release.ipaName)
         let partURL = updatesDir.appendingPathComponent("\(release.ipaName).part")
-        try? FileManager.default.removeItem(at: partURL)
-        try? FileManager.default.removeItem(at: targetURL)
+        let metaURL = updatesDir.appendingPathComponent("\(release.ipaName).part.meta")
 
-        var req = URLRequest(url: release.ipaUrl)
-        req.timeoutInterval = 120
-        req.setValue("DeskPeer-iOS/\(release.version)", forHTTPHeaderField: "User-Agent")
-
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
-        do {
-            (bytes, response) = try await urlSession.bytes(for: req)
-        } catch {
-            throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
-        }
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+        func clearPartAndMeta() {
+            try? FileManager.default.removeItem(at: partURL)
+            try? FileManager.default.removeItem(at: metaURL)
         }
 
-        let expectedBytes: Int64 = {
-            if response.expectedContentLength > 0 {
-                return response.expectedContentLength
-            }
-            return release.size
-        }()
+        func readPartMeta() -> PartMeta? {
+            guard let data = try? Data(contentsOf: metaURL) else { return nil }
+            return try? JSONDecoder().decode(PartMeta.self, from: data)
+        }
 
-        FileManager.default.createFile(atPath: partURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: partURL)
-        var cleanedUp = false
-        defer {
-            try? handle.close()
-            if !cleanedUp && FileManager.default.fileExists(atPath: partURL.path) {
-                try? FileManager.default.removeItem(at: partURL)
+        func writePartMeta(_ meta: PartMeta) {
+            if let data = try? JSONEncoder().encode(meta) {
+                try? data.write(to: metaURL, options: .atomic)
             }
         }
 
-        do {
-            var hasher = SHA256()
-            var buffer = Data()
-            buffer.reserveCapacity(65536)
-            var received: Int64 = 0
-            var lastBucket = -1
-
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                buffer.append(byte)
-                if buffer.count >= 65536 {
-                    try handle.write(contentsOf: buffer)
-                    hasher.update(data: buffer)
-                    received += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
-                    if expectedBytes > 0 {
-                        let progress = min(1.0, max(0.0, Double(received) / Double(expectedBytes)))
-                        let bucket = Int(progress * 100.0)
-                        if bucket != lastBucket {
-                            lastBucket = bucket
-                            onProgress(progress)
-                        }
-                    }
-                }
+        func inspectExistingBytes() -> (Int64, PartMeta?) {
+            guard let meta = readPartMeta(),
+                  meta.url == release.ipaUrl.absoluteString,
+                  meta.sha256?.lowercased() == release.sha256?.lowercased(),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: partURL.path),
+                  let size = (attrs[.size] as? NSNumber)?.int64Value,
+                  size > 0 else {
+                clearPartAndMeta()
+                return (0, nil)
             }
-            if !buffer.isEmpty {
-                try handle.write(contentsOf: buffer)
-                hasher.update(data: buffer)
-                received += Int64(buffer.count)
-                buffer.removeAll()
+            let limit = release.size > 0 ? release.size : meta.totalSize
+            if limit > 0 && size > limit {
+                clearPartAndMeta()
+                return (0, nil)
             }
-            try handle.close()
+            return (size, meta)
+        }
 
+        if FileManager.default.fileExists(atPath: targetURL.path) {
+            if let expected = release.sha256,
+               (try? BackgroundIpaDownloader.verifyFileSha256(at: targetURL, expected: expected)) == true {
+                clearPartAndMeta()
+                onProgress(1.0)
+                return targetURL
+            }
+            try? FileManager.default.removeItem(at: targetURL)
+        }
+
+        var (existingBytes, meta) = inspectExistingBytes()
+        let knownTotal = release.size > 0 ? release.size : (meta?.totalSize ?? 0)
+        if existingBytes > 0 && knownTotal > 0 && existingBytes == knownTotal {
             if let expectedHash = release.sha256 {
-                let actualHash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-                if actualHash != expectedHash.lowercased() {
+                let valid = try BackgroundIpaDownloader.verifyFileSha256(at: partURL, expected: expectedHash)
+                if !valid {
+                    clearPartAndMeta()
                     throw AppUpdateError.checksumMismatch
                 }
             }
-
+            try? FileManager.default.removeItem(at: targetURL)
             try FileManager.default.moveItem(at: partURL, to: targetURL)
-            cleanedUp = true
+            clearPartAndMeta()
             onProgress(1.0)
             return targetURL
-        } catch let err as AppUpdateError {
-            throw err
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+        }
+
+        let retriesAllowed = max(0, maxAutoRetries)
+        var attempt = 0
+        var fallbacks = 0
+
+        while true {
+            try Task.checkCancellation()
+            var req = URLRequest(url: release.ipaUrl)
+            req.timeoutInterval = 120
+            req.setValue("DeskPeer-iOS/\(release.version)", forHTTPHeaderField: "User-Agent")
+            if existingBytes > 0 {
+                req.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
+                if let ifRange = meta?.etag ?? meta?.lastModified, !ifRange.isEmpty {
+                    req.setValue(ifRange, forHTTPHeaderField: "If-Range")
+                }
+            }
+
+            do {
+                let (bytes, response) = try await urlSession.bytes(for: req)
+                guard let http = response as? HTTPURLResponse else {
+                    throw AppUpdateError.downloadFailed("下载安装包失败：无效响应。")
+                }
+
+                var append = false
+                var initialBytes: Int64 = 0
+                var expectedBytes: Int64 = 0
+
+                switch http.statusCode {
+                case 206:
+                    guard existingBytes > 0,
+                          let parsed = Self.parseContentRange(http.value(forHTTPHeaderField: "Content-Range")),
+                          parsed.start == existingBytes else {
+                        clearPartAndMeta()
+                        existingBytes = 0
+                        meta = nil
+                        if fallbacks < 1 {
+                            fallbacks += 1
+                            continue
+                        }
+                        throw AppUpdateError.downloadFailed("下载安装包失败（HTTP 206 Range 校验失败）。")
+                    }
+                    append = true
+                    initialBytes = existingBytes
+                    if parsed.total > 0 {
+                        expectedBytes = parsed.total
+                    } else if response.expectedContentLength > 0 {
+                        expectedBytes = existingBytes + response.expectedContentLength
+                    } else if release.size > 0 {
+                        expectedBytes = release.size
+                    } else {
+                        expectedBytes = meta?.totalSize ?? 0
+                    }
+                    let newMeta = PartMeta(
+                        url: release.ipaUrl.absoluteString,
+                        sha256: release.sha256,
+                        totalSize: expectedBytes,
+                        etag: http.value(forHTTPHeaderField: "ETag") ?? meta?.etag,
+                        lastModified: http.value(forHTTPHeaderField: "Last-Modified") ?? meta?.lastModified
+                    )
+                    writePartMeta(newMeta)
+                    meta = newMeta
+
+                case 200:
+                    clearPartAndMeta()
+                    existingBytes = 0
+                    append = false
+                    initialBytes = 0
+                    expectedBytes = response.expectedContentLength > 0 ? response.expectedContentLength : release.size
+                    let newMeta = PartMeta(
+                        url: release.ipaUrl.absoluteString,
+                        sha256: release.sha256,
+                        totalSize: expectedBytes,
+                        etag: http.value(forHTTPHeaderField: "ETag"),
+                        lastModified: http.value(forHTTPHeaderField: "Last-Modified")
+                    )
+                    writePartMeta(newMeta)
+                    meta = newMeta
+
+                case 416:
+                    let parsed = Self.parseContentRange(http.value(forHTTPHeaderField: "Content-Range"))
+                    if let parsed, parsed.start == -1, parsed.total > 0, existingBytes == parsed.total {
+                        if let expectedHash = release.sha256 {
+                            let valid = try BackgroundIpaDownloader.verifyFileSha256(at: partURL, expected: expectedHash)
+                            if !valid {
+                                clearPartAndMeta()
+                                throw AppUpdateError.checksumMismatch
+                            }
+                        }
+                        try? FileManager.default.removeItem(at: targetURL)
+                        try FileManager.default.moveItem(at: partURL, to: targetURL)
+                        clearPartAndMeta()
+                        onProgress(1.0)
+                        return targetURL
+                    }
+                    clearPartAndMeta()
+                    existingBytes = 0
+                    meta = nil
+                    if fallbacks < 1 {
+                        fallbacks += 1
+                        continue
+                    }
+                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP 416）。")
+
+                case 404, 410:
+                    clearPartAndMeta()
+                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+
+                case 429, 500...599:
+                    throw NSError(domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse, userInfo: [
+                        NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"
+                    ])
+
+                default:
+                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                }
+
+                if !append || !FileManager.default.fileExists(atPath: partURL.path) {
+                    FileManager.default.createFile(atPath: partURL.path, contents: nil)
+                }
+                let handle = try FileHandle(forWritingTo: partURL)
+                var received = initialBytes
+                var lastBucket = -1
+                var handleClosed = false
+                defer {
+                    if !handleClosed {
+                        try? handle.close()
+                    }
+                }
+                if append {
+                    try handle.seekToEnd()
+                    if expectedBytes > 0 {
+                        let initialProgress = min(1.0, max(0.0, Double(received) / Double(expectedBytes)))
+                        lastBucket = Int(initialProgress * 100.0)
+                        onProgress(initialProgress)
+                    }
+                }
+
+                var buffer = Data()
+                buffer.reserveCapacity(65536)
+                do {
+                    for try await byte in bytes {
+                        try Task.checkCancellation()
+                        buffer.append(byte)
+                        if buffer.count >= 65536 {
+                            try handle.write(contentsOf: buffer)
+                            received += Int64(buffer.count)
+                            buffer.removeAll(keepingCapacity: true)
+                            if expectedBytes > 0 {
+                                let progress = min(1.0, max(0.0, Double(received) / Double(expectedBytes)))
+                                let bucket = Int(progress * 100.0)
+                                if bucket != lastBucket {
+                                    lastBucket = bucket
+                                    onProgress(progress)
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    if !(error is CancellationError), !buffer.isEmpty {
+                        try? handle.write(contentsOf: buffer)
+                        try? handle.synchronize()
+                        buffer.removeAll()
+                    }
+                    throw error
+                }
+                if !buffer.isEmpty {
+                    try handle.write(contentsOf: buffer)
+                    received += Int64(buffer.count)
+                    buffer.removeAll()
+                }
+                try handle.synchronize()
+                try handle.close()
+                handleClosed = true
+
+                if expectedBytes > 0 && received < expectedBytes {
+                    throw URLError(.networkConnectionLost)
+                }
+
+                if let expectedHash = release.sha256 {
+                    let valid = try BackgroundIpaDownloader.verifyFileSha256(at: partURL, expected: expectedHash)
+                    if !valid {
+                        clearPartAndMeta()
+                        throw AppUpdateError.checksumMismatch
+                    }
+                }
+
+                try? FileManager.default.removeItem(at: targetURL)
+                try FileManager.default.moveItem(at: partURL, to: targetURL)
+                clearPartAndMeta()
+                onProgress(1.0)
+                return targetURL
+            } catch let err as AppUpdateError {
+                throw err
+            } catch is CancellationError {
+                clearPartAndMeta()
+                throw CancellationError()
+            } catch {
+                (existingBytes, meta) = inspectExistingBytes()
+                if attempt >= retriesAllowed {
+                    throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                }
+                let delayMs = retryBackoffMs[min(attempt, retryBackoffMs.count - 1)]
+                attempt += 1
+                try await Task.sleep(nanoseconds: delayMs * 1_000_000)
+            }
         }
     }
 
