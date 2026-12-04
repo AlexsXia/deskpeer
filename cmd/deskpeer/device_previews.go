@@ -278,6 +278,22 @@ func (cs *controllerSession) captureYUVPreview(src *ui.YUVImage) {
 	}()
 }
 
+func (cs *controllerSession) captureRGBAPreview(src *image.RGBA) {
+	if src == nil || len(src.Pix) == 0 || !cs.reservePreviewCapture() {
+		return
+	}
+	if !cs.previewBusy.CompareAndSwap(false, true) {
+		return
+	}
+	clone := image.NewRGBA(src.Bounds())
+	copy(clone.Pix, src.Pix)
+	owner, deviceID := cs.previewOwner, cs.targetID
+	go func() {
+		defer cs.previewBusy.Store(false)
+		cs.app.storeDevicePreview(owner, deviceID, clone)
+	}()
+}
+
 func (cs *controllerSession) captureImagePreview(src image.Image) {
 	if src == nil || !cs.reservePreviewCapture() {
 		return

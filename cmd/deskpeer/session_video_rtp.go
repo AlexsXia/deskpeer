@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"log"
 	"math"
@@ -516,7 +517,7 @@ func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []str
 		// Keep 1:1 input-to-output frames; otherwise a 90 kHz IVF timebase with a
 		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
 		"-fps_mode", "passthrough",
-		"-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe", "pipe:1",
+		"-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1",
 	)
 }
 
@@ -743,6 +744,7 @@ func (cs *controllerSession) requestVideoKeyframe(track *webrtc.TrackRemote) {
 
 type decodedVideoFrame struct {
 	image  *ui.YUVImage
+	rgba   *image.RGBA
 	buffer []byte
 }
 
@@ -752,13 +754,11 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 	if err != nil {
 		return err
 	}
-	width, height, err := parseY4MHeader(header)
+	width, height, yuv444, fullRange, err := parseY4MHeaderFormat(header)
 	if err != nil {
 		return err
 	}
-	chromaWidth, chromaHeight := (width+1)/2, (height+1)/2
-	frameSize := width*height + 2*chromaWidth*chromaHeight
-	var uvScratch []byte
+	var yuvScratch []byte
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil
@@ -772,35 +772,76 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 		}
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "YUV4MPEG2") {
-			width, height, err = parseY4MHeader(line)
+			width, height, yuv444, fullRange, err = parseY4MHeaderFormat(line)
 			if err != nil {
 				return err
 			}
-			chromaWidth, chromaHeight = (width+1)/2, (height+1)/2
-			frameSize = width*height + 2*chromaWidth*chromaHeight
 			continue
 		}
 		if !strings.HasPrefix(line, "FRAME") {
 			return fmt.Errorf("unexpected Y4M frame header %q", line)
 		}
+
+		if yuv444 {
+			planeSize := width * height
+			yuvBytes := 3 * planeSize
+			if cap(yuvScratch) < yuvBytes {
+				yuvScratch = make([]byte, yuvBytes)
+			}
+			raw := yuvScratch[:yuvBytes]
+			if _, err := io.ReadFull(reader, raw); err != nil {
+				return err
+			}
+			rgbaBytes := planeSize * 4
+			var frame []byte
+			select {
+			case frame = <-cs.videoFree:
+			default:
+			}
+			if cap(frame) < rgbaBytes {
+				frame = make([]byte, rgbaBytes)
+			} else {
+				frame = frame[:rgbaBytes]
+			}
+			convertYUV444ToRGBA(
+				frame,
+				raw[:planeSize],
+				raw[planeSize:2*planeSize],
+				raw[2*planeSize:3*planeSize],
+				width, height, fullRange,
+			)
+			cs.queueVideoFrame(&decodedVideoFrame{
+				rgba: &image.RGBA{
+					Pix:    frame,
+					Stride: width * 4,
+					Rect:   image.Rect(0, 0, width, height),
+				},
+				buffer: frame,
+			})
+			continue
+		}
+
+		chromaWidth, chromaHeight := (width+1)/2, (height+1)/2
+		ySize := width * height
+		cSize := chromaWidth * chromaHeight
+		frameSize := ySize + 2*cSize
 		var frame []byte
 		select {
 		case frame = <-cs.videoFree:
 		default:
-			frame = make([]byte, frameSize)
 		}
-		if len(frame) != frameSize {
+		if cap(frame) < frameSize {
 			frame = make([]byte, frameSize)
+		} else {
+			frame = frame[:frameSize]
 		}
-		ySize := width * height
-		cSize := chromaWidth * chromaHeight
 		if _, err := io.ReadFull(reader, frame[:ySize]); err != nil {
 			return err
 		}
-		if cap(uvScratch) < 2*cSize {
-			uvScratch = make([]byte, 2*cSize)
+		if cap(yuvScratch) < 2*cSize {
+			yuvScratch = make([]byte, 2*cSize)
 		}
-		uv := uvScratch[:2*cSize]
+		uv := yuvScratch[:2*cSize]
 		if _, err := io.ReadFull(reader, uv); err != nil {
 			return err
 		}
@@ -808,9 +849,10 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 		// decoder goroutine so UI main thread UpdateYUV uploads without CPU conversion.
 		interleaveChromaNV12(frame[ySize:], uv[:cSize], uv[cSize:])
 		img := &ui.YUVImage{
-			Format: ui.NV12,
-			Width:  width,
-			Height: height,
+			Format:    ui.NV12,
+			Width:     width,
+			Height:    height,
+			FullRange: fullRange,
 			Planes: [3][]byte{
 				frame[:ySize],
 				frame[ySize:],
@@ -820,6 +862,46 @@ func (cs *controllerSession) readY4MFrames(ctx context.Context, src io.Reader) e
 			Matrix:  ui.BT709,
 		}
 		cs.queueVideoFrame(&decodedVideoFrame{image: img, buffer: frame})
+	}
+}
+
+func convertYUV444ToRGBA(dst, yPlane, uPlane, vPlane []byte, width, height int, fullRange bool) {
+	pixels := width * height
+	if pixels <= 0 || len(dst) < pixels*4 || len(yPlane) < pixels || len(uPlane) < pixels || len(vPlane) < pixels {
+		return
+	}
+	if fullRange {
+		for i := 0; i < pixels; i++ {
+			yy := int32(yPlane[i]) << 16
+			uu := int32(uPlane[i]) - 128
+			vv := int32(vPlane[i]) - 128
+			r := clampByte((yy + 103206*vv + 32768) >> 16)
+			g := clampByte((yy - 12276*uu - 30679*vv + 32768) >> 16)
+			b := clampByte((yy + 121609*uu + 32768) >> 16)
+			off := i * 4
+			dst[off] = r
+			dst[off+1] = g
+			dst[off+2] = b
+			dst[off+3] = 255
+		}
+		return
+	}
+	for i := 0; i < pixels; i++ {
+		yy := int32(yPlane[i]) - 16
+		if yy < 0 {
+			yy = 0
+		}
+		yScaled := 76309 * yy
+		uu := int32(uPlane[i]) - 128
+		vv := int32(vPlane[i]) - 128
+		r := clampByte((yScaled + 117489*vv + 32768) >> 16)
+		g := clampByte((yScaled - 13975*uu - 34925*vv + 32768) >> 16)
+		b := clampByte((yScaled + 138438*uu + 32768) >> 16)
+		off := i * 4
+		dst[off] = r
+		dst[off+1] = g
+		dst[off+2] = b
+		dst[off+3] = 255
 	}
 }
 
@@ -843,26 +925,37 @@ func interleaveChromaNV12(dst, u, v []byte) {
 }
 
 func parseY4MHeader(header string) (int, int, error) {
+	w, h, _, _, err := parseY4MHeaderFormat(header)
+	return w, h, err
+}
+
+func parseY4MHeaderFormat(header string) (int, int, bool, bool, error) {
 	fields := strings.Fields(strings.TrimSpace(header))
 	if len(fields) == 0 || fields[0] != "YUV4MPEG2" {
-		return 0, 0, fmt.Errorf("unexpected Y4M header %q", strings.TrimSpace(header))
+		return 0, 0, false, false, fmt.Errorf("unexpected Y4M header %q", strings.TrimSpace(header))
 	}
 	width, height := 0, 0
+	yuv444 := false
+	fullRange := false
 	for _, field := range fields[1:] {
 		switch {
 		case strings.HasPrefix(field, "W"):
 			_, _ = fmt.Sscanf(field, "W%d", &width)
 		case strings.HasPrefix(field, "H"):
 			_, _ = fmt.Sscanf(field, "H%d", &height)
+		case field == "C444", strings.HasPrefix(field, "C444"), strings.EqualFold(field, "XYSCSS=444"):
+			yuv444 = true
+		case strings.EqualFold(field, "XCOLORRANGE=FULL"):
+			fullRange = true
 		}
 	}
 	if width <= 0 || height <= 0 {
-		return 0, 0, fmt.Errorf("Y4M header has no frame size: %q", strings.TrimSpace(header))
+		return 0, 0, false, false, fmt.Errorf("Y4M header has no frame size: %q", strings.TrimSpace(header))
 	}
 	if width > maxY4MWidth || height > maxY4MHeight || int64(width)*int64(height) > maxY4MPixels {
-		return 0, 0, fmt.Errorf("Y4M frame size %dx%d exceeds the supported limit", width, height)
+		return 0, 0, false, false, fmt.Errorf("Y4M frame size %dx%d exceeds the supported limit", width, height)
 	}
-	return width, height, nil
+	return width, height, yuv444, fullRange, nil
 }
 
 func (cs *controllerSession) queueVideoFrame(frame *decodedVideoFrame) {
@@ -910,20 +1003,28 @@ func (cs *controllerSession) videoDisplayLoop() {
 			done := make(chan struct{})
 			sessionWin.Update(func() {
 				if cs.bitmap != nil {
-					cs.bitmap.UpdateYUV(frame.image)
+					if frame.rgba != nil {
+						cs.bitmap.Update(frame.rgba)
+					} else if frame.image != nil {
+						cs.bitmap.UpdateYUV(frame.image)
+					}
 				}
 				close(done)
 			})
 			select {
 			case <-done:
-				// MyGo reads I420 planes until the next UpdateYUV. Keep the
+				// MyGo reads frame planes until the next Update / UpdateYUV. Keep the
 				// frame that is on screen and recycle it after the next
 				// upload has replaced it.
 				if previous != nil {
 					cs.recycleVideoBuffer(previous)
 				}
 				previous = frame
-				cs.captureYUVPreview(frame.image)
+				if frame.rgba != nil {
+					cs.captureRGBAPreview(frame.rgba)
+				} else if frame.image != nil {
+					cs.captureYUVPreview(frame.image)
+				}
 				cs.renderedFrameCount.Add(1)
 				cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
 				decodedFrames++
@@ -937,13 +1038,22 @@ func (cs *controllerSession) videoDisplayLoop() {
 					decodedFrames = 0
 					lastReport = time.Now()
 					cs.expireRemoteWarningIfNeeded()
-					width, height := frame.image.Width, frame.image.Height
+					var width, height int
+					if frame.rgba != nil {
+						width, height = frame.rgba.Bounds().Dx(), frame.rgba.Bounds().Dy()
+					} else if frame.image != nil {
+						width, height = frame.image.Width, frame.image.Height
+					}
+					chromaLabel := ""
+					if frame.rgba != nil {
+						chromaLabel = " 4:4:4"
+					}
 					cs.mu.Lock()
 					codec := cs.activeVideoCodec
 					cs.mu.Unlock()
 					cs.updateSessionUI(func() {
 						if cs.app.session == cs {
-							cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), fps, width, height)
+							cs.status = fmt.Sprintf("%s%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), chromaLabel, fps, width, height)
 						}
 					})
 				}

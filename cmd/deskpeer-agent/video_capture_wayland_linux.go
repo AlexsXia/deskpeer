@@ -42,9 +42,17 @@ func shouldUseWaylandPipeWire() bool {
 }
 
 func waylandGstLaunchArgs(nodeID uint32, width, height, fps int) []string {
+	return waylandGstLaunchArgsWithChroma(nodeID, width, height, fps, false)
+}
+
+func waylandGstLaunchArgsWithChroma(nodeID uint32, width, height, fps int, chroma444 bool) []string {
 	_ = fps
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
+	gstFmt := "I420"
+	if chroma444 {
+		gstFmt = "Y444"
+	}
 	return []string{
 		"-q",
 		"pipewiresrc",
@@ -57,7 +65,7 @@ func waylandGstLaunchArgs(nodeID uint32, width, height, fps int) []string {
 		"!",
 		"videoscale",
 		"!",
-		fmt.Sprintf("video/x-raw,format=I420,width=%d,height=%d", w, h),
+		fmt.Sprintf("video/x-raw,format=%s,width=%d,height=%d", gstFmt, w, h),
 		"!",
 		"y4menc",
 		"!",
@@ -76,11 +84,11 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor, allowNativeCapture bool,
+	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseWaylandPipeWire() {
-		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, hideCursor, stderr)
+		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor, stderr)
 		if err == nil {
 			return proc, "wayland-pipewire", nil
 		}
@@ -89,7 +97,7 @@ func startVideoCapture(
 		}
 	}
 
-	args := videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, hideCursor)
+	args := videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor)
 	proc, err := startCaptureProcess(ctx, ffmpegPath, args, stderr)
 	if err != nil {
 		return nil, "", err
@@ -132,7 +140,7 @@ func startWaylandPipeWireCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor bool,
+	chroma444, hideCursor bool,
 	stderr io.Writer,
 ) (captureProcess, error) {
 	gstPath, err := exec.LookPath("gst-launch-1.0")
@@ -146,7 +154,7 @@ func startWaylandPipeWireCapture(
 
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
-	ffArgs := videoY4MStdinArgs(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+	ffArgs := videoY4MStdinArgsWithChroma(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)
 
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {
@@ -154,7 +162,7 @@ func startWaylandPipeWireCapture(
 		return nil, err
 	}
 
-	gstCmd := exec.CommandContext(ctx, gstPath, waylandGstLaunchArgs(portal.nodeID, w, h, fps)...)
+	gstCmd := exec.CommandContext(ctx, gstPath, waylandGstLaunchArgsWithChroma(portal.nodeID, w, h, fps, chroma444)...)
 	gstCmd.ExtraFiles = []*os.File{portal.pwFD}
 	gstCmd.Stdout = pipeW
 	gstCmd.Stderr = stderr

@@ -129,11 +129,12 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		s.sendVideoPolicy()
 
+		chroma444 := effectiveChroma444(settings, codec, encoder, relay)
 		hideCursor := s.effectiveHideRemoteCursor(settings)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
 		allowNative := !s.disableNativeCapture.Load()
-		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, hideCursor, allowNative, stderr)
+		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, chroma444, hideCursor, allowNative, stderr)
 		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
@@ -143,7 +144,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if hideCursor {
 			go s.runCursorShapeSync(procCtx)
 		}
-		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "desktop", proc.Desktop())
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool

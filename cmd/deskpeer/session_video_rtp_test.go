@@ -421,3 +421,73 @@ func TestPeriodicPLIAndDecoderStallWatchdog(t *testing.T) {
 		t.Fatal("isDecoderOutputStalled did not trigger at threshold")
 	}
 }
+
+func TestParseY4MHeaderFormatC444AndRange(t *testing.T) {
+	w, h, yuv444, fullRange, err := parseY4MHeaderFormat("YUV4MPEG2 W1920 H1080 F60:1 Ip A0:0 C444 XYSCSS=444 XCOLORRANGE=LIMITED\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w != 1920 || h != 1080 || !yuv444 || fullRange {
+		t.Fatalf("parsed C444 limited = (%dx%d, yuv444=%v, full=%v)", w, h, yuv444, fullRange)
+	}
+
+	_, _, yuv444Full, fullRangeTrue, err := parseY4MHeaderFormat("YUV4MPEG2 W1280 H720 F30:1 C444 XCOLORRANGE=FULL\n")
+	if err != nil || !yuv444Full || !fullRangeTrue {
+		t.Fatalf("parsed C444 full = (yuv444=%v, full=%v, err=%v)", yuv444Full, fullRangeTrue, err)
+	}
+
+	_, _, c420, _, err := parseY4MHeaderFormat("YUV4MPEG2 W1920 H1080 F60:1 C420jpeg\n")
+	if err != nil || c420 {
+		t.Fatalf("parsed C420 = (yuv444=%v, err=%v)", c420, err)
+	}
+}
+
+func TestConvertYUV444ToRGBAAccuracy(t *testing.T) {
+	// 2x1 limited range BT.709: pixel 0 black (Y=16,U=128,V=128), pixel 1 white (Y=235,U=128,V=128).
+	dst := make([]byte, 2*4)
+	convertYUV444ToRGBA(dst, []byte{16, 235}, []byte{128, 128}, []byte{128, 128}, 2, 1, false)
+	if dst[0] != 0 || dst[1] != 0 || dst[2] != 0 || dst[3] != 255 {
+		t.Fatalf("black RGBA = %v, want [0 0 0 255]", dst[:4])
+	}
+	if dst[4] != 255 || dst[5] != 255 || dst[6] != 255 || dst[7] != 255 {
+		t.Fatalf("white RGBA = %v, want [255 255 255 255]", dst[4:8])
+	}
+
+	// BT.709 limited red (Y=63, U=102, V=240).
+	red := make([]byte, 4)
+	convertYUV444ToRGBA(red, []byte{63}, []byte{102}, []byte{240}, 1, 1, false)
+	if red[0] < 250 || red[1] > 4 || red[2] > 4 || red[3] != 255 {
+		t.Fatalf("red RGBA = %v, want near [255 0 0 255]", red)
+	}
+}
+
+func TestReadY4MFramesQueuesRGBAForC444AndHandlesSwitching(t *testing.T) {
+	cs := &controllerSession{videoFrames: make(chan *decodedVideoFrame, 4), videoFree: make(chan []byte, 4)}
+	var data bytes.Buffer
+	// Frame 1: C444 2x2 (12 bytes payload -> 16 bytes RGBA)
+	data.WriteString("YUV4MPEG2 W2 H2 F60:1 C444 XCOLORRANGE=LIMITED\nFRAME\n")
+	data.Write([]byte{
+		235, 235, 16, 16, // Y
+		128, 128, 128, 128, // U
+		128, 128, 128, 128, // V
+	})
+	// Frame 2: dynamic transition back to C420 2x2 (6 bytes payload -> NV12 ui.YUVImage)
+	data.WriteString("YUV4MPEG2 W2 H2 F60:1 C420jpeg\nFRAME\n")
+	data.Write([]byte{16, 32, 64, 128, 90, 210})
+
+	if err := cs.readY4MFrames(context.Background(), &data); err != nil {
+		t.Fatal(err)
+	}
+	f1 := <-cs.videoFrames
+	if f1.rgba == nil || f1.image != nil || f1.rgba.Bounds().Dx() != 2 || f1.rgba.Bounds().Dy() != 2 {
+		t.Fatalf("expected RGBA frame for C444, got %#v", f1)
+	}
+	if f1.rgba.Pix[0] != 255 || f1.rgba.Pix[8] != 0 {
+		t.Fatalf("unexpected C444 RGBA luma pixels: %v", f1.rgba.Pix)
+	}
+
+	f2 := <-cs.videoFrames
+	if f2.image == nil || f2.rgba != nil || f2.image.Format != ui.NV12 {
+		t.Fatalf("expected NV12 ui.YUVImage after transition to C420, got %#v", f2)
+	}
+}

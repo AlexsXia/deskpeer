@@ -39,13 +39,13 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor, allowNativeCapture bool,
+	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseDXGICapture() {
 		stream, err := capture.StartDXGIDisplayStream(monitor, hideCursor)
 		if err == nil {
-			args := videoRawStdinArgs("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+			args := videoRawStdinArgsWithChroma("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)
 			keepaliveInterval := dxgiKeepaliveInterval(encoder)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
@@ -66,7 +66,7 @@ func startVideoCapture(
 		}
 	}
 
-	args := videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, hideCursor)
+	args := videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor)
 	proc, err := startCaptureProcess(ctx, ffmpegPath, args, stderr)
 	if err != nil {
 		return nil, "", err

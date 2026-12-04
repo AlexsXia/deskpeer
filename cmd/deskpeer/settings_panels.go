@@ -191,6 +191,23 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 				}).Grow(1).Padding(0, 6)
 			}
 		})
+
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+		prevSharp444 := a.localPrefs.SharpText444
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(10).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				tText(c, "Sharp Text (4:4:4)").FontSize(12).FontWeight(600).TextColor(p.Text)
+				tText(c, "Full-chroma VP9 for crisp text on P2P.").FontSize(10).TextColor(p.TextMuted)
+			})
+			tToggle(c, &a.localPrefs.SharpText444, "Sharp Text (4:4:4)")
+		})
+		if a.localPrefs.SharpText444 != prevSharp444 {
+			_ = saveLocalPrefs(a.localPrefs)
+			if a.session != nil && a.session.sharpText444 != a.localPrefs.SharpText444 {
+				a.session.sharpText444 = a.localPrefs.SharpText444
+				go a.session.sendVideoSettings()
+			}
+		}
 	})
 
 	// Card B: Pre-connect Channels
