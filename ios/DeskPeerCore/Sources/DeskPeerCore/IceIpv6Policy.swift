@@ -3,8 +3,8 @@ import Foundation
 
 public enum IceIpv6Policy {
     private static let ipv6HostTypePref: UInt32 = 126
-    private static let ipv4HostTypePrefCap: UInt32 = 124
-    private static let ipv6SrflxTypePref: UInt32 = 102
+    private static let ipv4HostTypePrefCap: UInt32 = 108
+    private static let ipv6SrflxTypePref: UInt32 = 112
 
     public static func isGlobalUnicastIpv6(_ host: String) -> Bool {
         var clean = host.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1160,12 +1160,16 @@ func extractICECredentialsFromSDP(sdp string) (ufrag, pwd string) {
 }
 
 func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string, controlling bool) ([]byte, [12]byte, bool) {
+	return buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd, controlling, punchPrflxPriority)
+}
+
+func buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd string, controlling bool, priority uint32) ([]byte, [12]byte, bool) {
 	var empty [12]byte
 	if localUfrag == "" || remoteUfrag == "" || remotePwd == "" {
 		return nil, empty, false
 	}
 	var priorityBuf [4]byte
-	binary.BigEndian.PutUint32(priorityBuf[:], punchPrflxPriority)
+	binary.BigEndian.PutUint32(priorityBuf[:], priority)
 	var tieBreakerBuf [8]byte
 	binary.BigEndian.PutUint64(tieBreakerBuf[:], rand.Uint64()|1)
 	roleAttr := stun.AttrICEControlled

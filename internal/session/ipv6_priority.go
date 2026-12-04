@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	maxPunchIPv6Targets = 8
-	ipv6HostTypePref    = uint32(126)
-	ipv4HostTypePrefCap = uint32(124)
-	ipv6SrflxTypePref   = uint32(102)
+	maxPunchIPv6Targets    = 8
+	ipv6HostTypePref       = uint32(126)
+	ipv6PunchPrflxPriority = (uint32(114) << 24) | (65535 << 8) | 255
+	ipv6SrflxTypePref      = uint32(112)
+	ipv4HostTypePrefCap    = uint32(108)
 )
 
 // isGlobalUnicastIPv6 reports whether ip is a routable global unicast IPv6
@@ -209,6 +210,70 @@ func addrIP(addr net.Addr) net.IP {
 	}
 }
 
+func reorderInterfaceIPv6First(ifc *transport.Interface) *transport.Interface {
+	if ifc == nil {
+		return nil
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil || len(addrs) <= 1 {
+		return ifc
+	}
+	var v6First, rest []net.Addr
+	for _, addr := range addrs {
+		if isGlobalUnicastIPv6(addrIP(addr)) {
+			v6First = append(v6First, addr)
+		} else {
+			rest = append(rest, addr)
+		}
+	}
+	if len(v6First) == 0 || len(rest) == 0 {
+		return ifc
+	}
+	cloned := transport.NewInterface(ifc.Interface)
+	for _, addr := range v6First {
+		cloned.AddAddress(addr)
+	}
+	for _, addr := range rest {
+		cloned.AddAddress(addr)
+	}
+	return cloned
+}
+
+func reorderInterfacesIPv6First(ifaces []*transport.Interface) []*transport.Interface {
+	if len(ifaces) == 0 {
+		return ifaces
+	}
+	out := make([]*transport.Interface, len(ifaces))
+	for i, ifc := range ifaces {
+		out[i] = reorderInterfaceIPv6First(ifc)
+	}
+	return out
+}
+
+func (n *punchNet) Interfaces() ([]*transport.Interface, error) {
+	ifaces, err := n.Net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	return reorderInterfacesIPv6First(ifaces), nil
+}
+
+func (n *punchNet) InterfaceByIndex(idx int) (*transport.Interface, error) {
+	ifc, err := n.Net.InterfaceByIndex(idx)
+	if err != nil {
+		return nil, err
+	}
+	return reorderInterfaceIPv6First(ifc), nil
+}
+
+func (n *punchNet) InterfaceByName(name string) (*transport.Interface, error) {
+	ifc, err := n.Net.InterfaceByName(name)
+	if err != nil {
+		return nil, err
+	}
+	return reorderInterfaceIPv6First(ifc), nil
+}
+
 func (n *punchNet) ipv6Sockets() []*trackedUDPConn {
 	if n == nil {
 		return nil
@@ -305,7 +370,7 @@ func (h *hardNATPuncher) runIPv6Target(remoteIP net.IP, port int) {
 		for _, sock := range sockets {
 			payload := dpnpPayload
 			if stunReady {
-				if pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, h.controlling.Load()); ok {
+				if pkt, txID, ok := buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd, h.controlling.Load(), ipv6PunchPrflxPriority); ok {
 					h.recordTxID(txID)
 					payload = pkt
 				}

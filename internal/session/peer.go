@@ -83,7 +83,6 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetICEMaxBindingRequests(maxBindingReqs)
 	settingEngine.SetInterfaceFilter(allowICEInterface)
 	settingEngine.SetIPFilter(allowICEIP)
-	settingEngine.SetHostAcceptanceMinWait(0)
 	// DeskPeer uses native Go/Android/iOS clients that advertise IP candidates rather than
 	// browser mDNS (.local) candidates. Disabling Pion's mDNS listener avoids binding port
 	// 5353 multicast sockets (even in ForceRelay mode), prevents LAN Bonjour wakeups and
@@ -104,8 +103,9 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		}
 		if baseNet != nil {
 			if hasLocalGlobalIPv6(baseNet) {
-				settingEngine.SetSrflxAcceptanceMinWait(250 * time.Millisecond)
+				settingEngine.SetHostAcceptanceMinWait(250 * time.Millisecond)
 				settingEngine.SetPrflxAcceptanceMinWait(250 * time.Millisecond)
+				settingEngine.SetSrflxAcceptanceMinWait(450 * time.Millisecond)
 			}
 			var mapper *natmap.Mapper
 			if !options.DisableNATMap && !natMapDisabledByEnv() {

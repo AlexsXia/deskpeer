@@ -9,8 +9,8 @@ package top.syngnat.deskpeer.core.session
  */
 object IceIpv6Policy {
     private const val IPV6_HOST_TYPE_PREF = 126L
-    private const val IPV4_HOST_TYPE_PREF_CAP = 124L
-    private const val IPV6_SRFLX_TYPE_PREF = 102L
+    private const val IPV4_HOST_TYPE_PREF_CAP = 108L
+    private const val IPV6_SRFLX_TYPE_PREF = 112L
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun isGlobalUnicastIpv6(rawHost: String): Boolean {
