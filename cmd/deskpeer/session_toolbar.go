@@ -35,6 +35,9 @@ func compactSessionMeta(cs *controllerSession) string {
 			parts = append(parts, fmt.Sprintf("%dfps", settings.FPS))
 		}
 	}
+	if cs.videoChroma444Active.Load() {
+		parts = append(parts, "4:4:4")
+	}
 	if cs.forceRelay || cs.videoRelayActive.Load() {
 		parts = append(parts, "TURN")
 	} else {
@@ -346,6 +349,17 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					}
 				})
 			}
+			relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
+			sharpSub := "Full-chroma VP9 for crisp text on P2P."
+			if relaySharp {
+				sharpSub = "Disabled on TURN relay"
+			}
+			sessionPopoverToggleRow(
+				c, p, "Sharp Text (4:4:4)", sharpSub,
+				"",
+				cs.sharpText444 && !relaySharp, relaySharp,
+				cs.toggleSharpText444,
+			)
 		}
 
 		if len(cs.monitors) == 0 && len(cs.resolutionPresets) == 0 {

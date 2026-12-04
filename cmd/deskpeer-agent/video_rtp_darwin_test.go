@@ -32,8 +32,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-deadline realtime",
 		"-cpu-used 8",
 		"-qmin 4",
-		"-qmax 52",
-		"-crf 24",
+		"-qmax 38",
+		"-crf 16",
 		"-undershoot-pct 95",
 		"-tile-columns 2",
 		"-row-mt 1",
@@ -44,7 +44,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-maxrate 12000000",
 		"-threads",
 		"-g 120",
-		"scale=1920:1080:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
+		"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -76,7 +76,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }
@@ -120,7 +120,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {

@@ -38,6 +38,7 @@ type LocalUIPrefs struct {
 	ReleaseChannel       string                    `json:"release_channel"`
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
 	CloseBehavior        string                    `json:"close_behavior,omitempty"`
+	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 }

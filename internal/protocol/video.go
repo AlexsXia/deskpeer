@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 var VideoFPSOptions = []int{30, 60}
@@ -16,13 +17,30 @@ const (
 	VideoCodecAV1  VideoCodec = "av1"
 )
 
+const (
+	ChromaSubsampling420 = "420"
+	ChromaSubsampling444 = "444"
+)
+
 type VideoSettings struct {
-	FPS              int        `json:"fps"`
-	Width            int        `json:"width"`
-	Height           int        `json:"height"`
-	Codec            VideoCodec `json:"codec,omitempty"`
-	MaxBitrateKbps   int        `json:"max_bitrate_kbps,omitempty"`
-	HideRemoteCursor bool       `json:"hide_remote_cursor,omitempty"`
+	FPS               int        `json:"fps"`
+	Width             int        `json:"width"`
+	Height            int        `json:"height"`
+	Codec             VideoCodec `json:"codec,omitempty"`
+	MaxBitrateKbps    int        `json:"max_bitrate_kbps,omitempty"`
+	ChromaSubsampling string     `json:"chroma_subsampling,omitempty"`
+	HideRemoteCursor  bool       `json:"hide_remote_cursor,omitempty"`
+}
+
+// NormalizeChromaSubsampling normalizes the optional chroma subsampling wire
+// value. Default 4:2:0 is omitted on the wire so older peers stay compatible.
+func NormalizeChromaSubsampling(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case ChromaSubsampling444:
+		return ChromaSubsampling444
+	default:
+		return ""
+	}
 }
 
 type ResolutionPreset struct {
@@ -189,6 +207,7 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 		return out
 	}
 	out.Codec = NormalizeVideoCodec(settings.Codec)
+	out.ChromaSubsampling = NormalizeChromaSubsampling(settings.ChromaSubsampling)
 	out.HideRemoteCursor = settings.HideRemoteCursor
 	if FPSIndex(settings.FPS) >= 0 {
 		out.FPS = settings.FPS

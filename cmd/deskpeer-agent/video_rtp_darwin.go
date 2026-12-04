@@ -21,24 +21,35 @@ func videoCaptureArgsWithCap(codec protocol.VideoCodec, encoder string, monitor 
 }
 
 func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, hideCursor bool) []string {
+	return videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false, hideCursor)
+}
+
+func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, chroma444, hideCursor bool) []string {
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
 	captureCursor := "1"
 	if hideCursor {
 		captureCursor = "0"
 	}
+	inputPixFmt := "nv12"
+	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
+	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	if chroma444 && targetPixFmt == "yuv444p" {
+		inputPixFmt = "bgr0"
+		vf = fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", width, height)
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-fflags", "nobuffer",
 		"-f", "avfoundation",
-		"-pixel_format", "nv12",
+		"-pixel_format", inputPixFmt,
 		"-framerate", strconv.Itoa(fps),
 		"-capture_cursor", captureCursor,
 		"-drop_late_frames", "1",
 		"-i", fmt.Sprintf("Capture screen %d:none", screenIdx),
 		"-an",
-		"-vf", fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, videoCapturePixelFormat(encoder)),
+		"-vf", vf,
 	}
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
+	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
 }

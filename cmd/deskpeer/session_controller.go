@@ -92,6 +92,7 @@ type controllerSession struct {
 	videoTransport         string
 	videoRelay             bool
 	videoRelayActive       atomic.Bool
+	videoChroma444Active   atomic.Bool
 	measuredRTTMicros      atomic.Int64
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
@@ -134,6 +135,7 @@ type controllerSession struct {
 	renderedFPS            atomic.Int32
 	hasMeasuredFPS         atomic.Bool
 	showLocalCursor    bool
+	sharpText444       bool
 	remoteCursorHidden bool
 	remoteCursorShape  string
 	swapCmdCtrl        bool
@@ -455,7 +457,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -1167,6 +1169,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.videoTransport = message.Transport
 		cs.videoRelay = message.Relay
 		cs.videoRelayActive.Store(message.Relay)
+		cs.videoChroma444Active.Store(message.Video != nil && message.Video.ChromaSubsampling == protocol.ChromaSubsampling444)
 		cs.activeVideoCodec = message.Codec
 		if cs.activeVideoCodec == protocol.VideoCodecAuto {
 			if message.Video != nil {
@@ -1488,13 +1491,18 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 	if cs.app != nil && cs.app.accountPrefs.BitrateCapMbps > 0 {
 		maxBitrateKbps = cs.app.accountPrefs.BitrateCapMbps * 1000
 	}
+	chroma := ""
+	if cs.sharpText444 && !cs.videoRelayActive.Load() {
+		chroma = protocol.ChromaSubsampling444
+	}
 	return protocol.VideoSettings{
-		FPS:              protocol.VideoFPSOptions[cs.videoFPSIndex],
-		Width:            preset.Width,
-		Height:           preset.Height,
-		Codec:            cs.currentVideoCodecPreference(),
-		MaxBitrateKbps:   maxBitrateKbps,
-		HideRemoteCursor: !cs.showLocalCursor,
+		FPS:               protocol.VideoFPSOptions[cs.videoFPSIndex],
+		Width:             preset.Width,
+		Height:            preset.Height,
+		Codec:             cs.currentVideoCodecPreference(),
+		MaxBitrateKbps:    maxBitrateKbps,
+		ChromaSubsampling: chroma,
+		HideRemoteCursor:  !cs.showLocalCursor,
 	}, true
 }
 
@@ -1708,6 +1716,24 @@ func (cs *controllerSession) toggleLocalCursor() {
 		return
 	}
 	cs.showLocalCursor = !cs.showLocalCursor
+	cs.sendVideoSettings()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleSharpText444() {
+	if cs == nil {
+		return
+	}
+	cs.sharpText444 = !cs.sharpText444
+	if cs.app != nil {
+		cs.app.localPrefs.SharpText444 = cs.sharpText444
+		_ = saveLocalPrefs(cs.app.localPrefs)
+	}
+	if cs.sharpText444 {
+		cs.status = tr("Sharp Text (4:4:4): On")
+	} else {
+		cs.status = tr("Sharp Text (4:4:4): Off")
+	}
 	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }

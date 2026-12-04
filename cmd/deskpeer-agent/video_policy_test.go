@@ -98,8 +98,8 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"libvpx-vp9",
 		"-cpu-used 8",
 		"-qmin 4",
-		"-qmax 52",
-		"-crf 24",
+		"-qmax 38",
+		"-crf 16",
 		"-tile-columns 2",
 		"-threads ",
 		"-b:v 16000000",
@@ -122,8 +122,8 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-cpu-used 10",
 		"-slices 4",
 		"-qmin 4",
-		"-qmax 52",
-		"-crf 22",
+		"-qmax 38",
+		"-crf 16",
 		"-screen-content-mode 1",
 		"-auto-alt-ref 0",
 		"-threads ",
@@ -148,16 +148,40 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
 	if !strings.Contains(av1Clamped, "-b:v 100000000") {
 		t.Fatalf("AV1 bitrate > 100 Mbps was not clamped to encoder max: %s", av1Clamped)
 	}
+	av1MF := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_mf", 24_000_000, 60), " ")
+	if !strings.Contains(av1MF, "-quality 90") {
+		t.Fatalf("av1_mf encoder args missing -quality 90: %s", av1MF)
+	}
 	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
 	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") || !strings.Contains(nvenc, "-maxrate 24000000") {
 		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
+	}
+
+	// High-bitrate VP9 (>= 24 Mbps) tightens CRF/qmax and supports Profile 1 yuv444p.
+	vp9444 := strings.Join(videoEncoderArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", 50_000_000, 60, true), " ")
+	for _, want := range []string{"-profile:v 1", "-pix_fmt yuv444p", "-crf 12", "-qmax 32", "-b:v 50000000"} {
+		if !strings.Contains(vp9444, want) {
+			t.Fatalf("VP9 444 high-bitrate args missing %q: %s", want, vp9444)
+		}
+	}
+	if got := videoScaleFilter(2560, 1440, 1920, 1080, "bgra", "yuv444p"); got != "scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p" {
+		t.Fatalf("videoScaleFilter = %q", got)
+	}
+	if !effectiveChroma444(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecVP9, "libvpx-vp9", false) {
+		t.Fatal("expected effectiveChroma444=true for P2P libvpx-vp9")
+	}
+	if effectiveChroma444(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecVP9, "libvpx-vp9", true) {
+		t.Fatal("expected effectiveChroma444=false on TURN relay")
+	}
+	if effectiveChroma444(protocol.VideoSettings{ChromaSubsampling: protocol.ChromaSubsampling444}, protocol.VideoCodecAV1, "libsvtav1", false) {
+		t.Fatal("expected effectiveChroma444=false on libsvtav1")
 	}
 }
 

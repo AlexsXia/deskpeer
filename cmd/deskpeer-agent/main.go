@@ -1650,6 +1650,14 @@ func (s *liveSession) sendVideoPolicy() {
 	settings := s.currentVideoSettings()
 	relay := s.relayTransport.Load()
 	codec := s.currentVideoCodec()
+	encoder := ""
+	if s.agent != nil {
+		encoder = s.agent.videoEncoder(codec)
+	}
+	chroma := ""
+	if effectiveChroma444(settings, codec, encoder, relay) {
+		chroma = protocol.ChromaSubsampling444
+	}
 	width, height := videoFrameSizeForCodec(settings, relay, codec)
 	transport := protocol.VideoTransport(codec)
 	fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay)
@@ -1659,11 +1667,12 @@ func (s *liveSession) sendVideoPolicy() {
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
 		Video: &protocol.VideoSettings{
-			FPS:              fps,
-			Width:            width,
-			Height:           height,
-			Codec:            codec,
-			HideRemoteCursor: s.effectiveHideRemoteCursor(settings),
+			FPS:               fps,
+			Width:             width,
+			Height:            height,
+			Codec:             codec,
+			ChromaSubsampling: chroma,
+			HideRemoteCursor:  s.effectiveHideRemoteCursor(settings),
 		},
 	})
 }
@@ -1681,10 +1690,11 @@ func (s *liveSession) handleControl(data []byte) {
 			var preserved *protocol.VideoSettings
 			if prev := s.videoSettings.Load(); prev != nil {
 				preserved = &protocol.VideoSettings{
-					FPS:              prev.FPS,
-					Codec:            prev.Codec,
-					MaxBitrateKbps:   prev.MaxBitrateKbps,
-					HideRemoteCursor: prev.HideRemoteCursor,
+					FPS:               prev.FPS,
+					Codec:             prev.Codec,
+					MaxBitrateKbps:    prev.MaxBitrateKbps,
+					ChromaSubsampling: prev.ChromaSubsampling,
+					HideRemoteCursor:  prev.HideRemoteCursor,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
 				preserved = &protocol.VideoSettings{Codec: codec}
@@ -2215,6 +2225,11 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	if len(s.videoCodecs) > 0 {
 		active := prevCodec
 		requested := normalized.Codec
+		if normalized.ChromaSubsampling == protocol.ChromaSubsampling444 &&
+			!s.relayTransport.Load() &&
+			protocol.VideoCodecSupported(protocol.VideoCodecVP9, s.videoCodecs) {
+			requested = protocol.VideoCodecVP9
+		}
 		switch {
 		case requested == protocol.VideoCodecAuto:
 			active = protocol.AutoVideoCodec(s.videoCodecs)

@@ -23,6 +23,19 @@ func videoRawStdinArgs(
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
 ) []string {
+	return videoRawStdinArgsWithChroma(inputPixelFormat, srcWidth, srcHeight, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false)
+}
+
+func videoRawStdinArgsWithChroma(
+	inputPixelFormat string,
+	srcWidth, srcHeight int,
+	codec protocol.VideoCodec,
+	encoder string,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps int,
+	chroma444 bool,
+) []string {
 	if srcWidth <= 0 {
 		srcWidth = width
 	}
@@ -30,22 +43,8 @@ func videoRawStdinArgs(
 		srcHeight = height
 	}
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
-	targetPixFmt := videoCapturePixelFormat(encoder)
-
-	var vf string
-	if srcWidth == width && srcHeight == height {
-		if inputPixelFormat == targetPixFmt {
-			vf = "format=" + targetPixFmt
-		} else if inputPixelFormat == "nv12" {
-			vf = fmt.Sprintf("scale=in_color_matrix=bt709:out_color_matrix=bt709,format=%s", targetPixFmt)
-		} else {
-			vf = fmt.Sprintf("scale=out_color_matrix=bt709,format=%s", targetPixFmt)
-		}
-	} else if inputPixelFormat == "nv12" {
-		vf = fmt.Sprintf("scale=%d:%d:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
-	} else {
-		vf = fmt.Sprintf("scale=%d:%d:flags=bilinear:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
-	}
+	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
+	vf := videoScaleFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt)
 
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
@@ -64,7 +63,7 @@ func videoRawStdinArgs(
 		"-vf", vf,
 	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
+	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
 }
 
 func videoY4MStdinArgs(
@@ -74,9 +73,20 @@ func videoY4MStdinArgs(
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
 ) []string {
+	return videoY4MStdinArgsWithChroma(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, false)
+}
+
+func videoY4MStdinArgsWithChroma(
+	codec protocol.VideoCodec,
+	encoder string,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps int,
+	chroma444 bool,
+) []string {
 	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
-	targetPixFmt := videoCapturePixelFormat(encoder)
-	vf := fmt.Sprintf("scale=%d:%d:flags=bilinear:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
+	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "nobuffer",
@@ -91,7 +101,7 @@ func videoY4MStdinArgs(
 		"-vf", vf,
 	)
 	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
-	return append(args, videoEncoderArgs(codec, encoder, bitrate, fps)...)
+	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
 }
 
 type rawPipeCaptureProcess struct {

@@ -14,7 +14,10 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-var startDarwinDisplayStream = capture.StartDisplayStream
+var (
+	startDarwinDisplayStream       = capture.StartDisplayStream
+	startDarwinDisplayStreamFormat = capture.StartDisplayStreamWithFormat
+)
 
 func shouldUseScreenCaptureKitStream() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKPEER_CAPTURE_BACKEND")), "avfoundation")
@@ -30,13 +33,23 @@ func startVideoCapture(
 	width, height, fps int,
 	relay, fileActive bool,
 	scale, maxBitrateKbps int,
-	hideCursor, allowNativeCapture bool,
+	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseScreenCaptureKitStream() {
-		stream, err := startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
+		var (
+			stream *capture.DisplayStream
+			err    error
+		)
+		inputPixFmt := "nv12"
+		if chroma444 {
+			inputPixFmt = "bgra"
+			stream, err = startDarwinDisplayStreamFormat(ctx, monitor.ID, width, height, fps, hideCursor, true)
+		} else {
+			stream, err = startDarwinDisplayStream(ctx, monitor.ID, width, height, fps, hideCursor)
+		}
 		if err == nil {
-			args := videoRawStdinArgs("nv12", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+			args := videoRawStdinArgsWithChroma(inputPixFmt, stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
 				return pumpDarwinSCKFrames(pumpCtx, stream, stdin)
@@ -56,7 +69,7 @@ func startVideoCapture(
 		}
 	}
 
-	args := videoCaptureArgsWithOptions(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, hideCursor)
+	args := videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor)
 	proc, err := startCaptureProcess(ctx, ffmpegPath, args, stderr)
 	if err != nil {
 		return nil, "", err

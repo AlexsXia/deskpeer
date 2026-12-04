@@ -24,7 +24,7 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=60:fps-denom=1",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=60:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -89,6 +89,10 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		if !strings.Contains(gst, want) {
 			t.Fatalf("waylandGstLaunchArgs missing %q: %s", want, gst)
 		}
+	}
+	gst444 := strings.Join(waylandGstLaunchArgsWithChroma(42, 1921, 1081, 60, true), " ")
+	if !strings.Contains(gst444, "format=Y444,width=1922,height=1082") {
+		t.Fatalf("waylandGstLaunchArgsWithChroma(444) = %s", gst444)
 	}
 	if strings.Contains(gst, "framerate=") {
 		t.Fatalf("waylandGstLaunchArgs must not force fixed framerate caps: %s", gst)
