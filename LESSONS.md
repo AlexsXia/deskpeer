@@ -57,7 +57,7 @@
 - **原因**：核心会话与主界面文件已超过 1000–2900 行，把新状态机、平台补丁和 UI 交互继续堆进同一文件会放大并发与生命周期回归概率，也降低可读性与可测性。
 - **证据**：2026-12-02 行数审计：`cmd/deskpeer/session_controller.go`（2978 行）、`cmd/deskpeer-agent/main.go`（2294 行）、`SessionEngine.kt`（2188 行）、`SessionView.swift`（1524 行）、`WebRTCSessionEngine.swift`（1460 行）、`SessionScreen.kt`（1152 行）、`cmd/deskpeer/devices_view.go`（1078 行）。
 - **Seen**：1×（2026-12-02，种子审计；后续按真实复发日期累加）
-- **正确做法**：新建生产源文件推荐 ≤ 400 行、上限 800 行；触碰上述超标文件时把新策略/解析/视图拆到同包或同目录新文件，旧文件只做接线。
+- **正确做法**：新建生产源文件推荐 ≤ 400 行、上限 800 行（新版前端手写文件由 `internal/repoguard/ui_architecture_test.go` 强制限制 `≤ 400` 行且单函数 `≤ 150` 行）；触碰上述超标文件时把新策略/解析/视图拆到同包或同目录新文件，旧文件只做接线，且桌面旧 UI 文件不得突破 `TestLegacyUIFilesDoNotBloat` 行数上限。
 
 ### L-006 多端并发状态、锁接管与 UI 线程队列必须显式覆盖竞态
 
@@ -226,3 +226,37 @@
 - **证据**：2026-12-04 广州信令服 `access.log` 与 `audit_events` 实证 `jimboo7339@foxmail.com` 设备 `YW020100010100` 在同一分钟内交替以 `222.133.26.227` 和 `222.174.58.11` 访问 `43.139.148.5`，手机端 `0.0.52` 多次 P2P 在 `18s` ICE 超时断开；新增 Go `TestRecordLocalSrflxWithIPDeduplicatesSingleWANAndPreservesDualWAN`、`TestObserveRemoteSrflxReservesSlotsAcrossDistinctWANIPs`、`TestReserveBirthdaySocketCountForIPNeverStarvesSecondWANIP`，Android `planPeerPunchWavesGeneratesRandomBirthdaySprayForSymmetricRandomAndMultiIp` 与 iOS `testPeerNatPunchPlannerRandomAndMultiIpWaves`。
 - **Seen**：1×（2026-12-04）
 - **正确做法**：多线/对称 NAT 排查同时核对服务端 STUN 多样性、Go 按 IP 去重与公平配额、移动端随机端口喷射与弱连通 ICE 节奏四环缺一不可。
+
+### L-027 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
+
+- **规则**：桌面端与移动端新版前端必须在独立目录（`cmd/deskpeer/ui_n4/`、`android/.../ui/n4/`、`ios/.../UI/N4/`）实现并与旧版（`12t` / `classic` / `legacy`）共用唯一业务与媒体内核；视觉与动效令牌只允许修改 `ui-spec/` 并由 `tools/gen-ui-spec` 生成，禁止手改 `*_gen.go` / `*Gen.kt` / `*Gen.swift`、禁止 `internal/ui/desktop/` 导入任何业务包、禁止在 `styles` / `icons` / `motion` 外裸写色值、SVG、阴影、渐变或动画参数、禁止 `ui_n4` 跨 feature 子包互引，且手写新 UI 文件严格 `≤ 400` 行、单函数 `≤ 150` 行。
+- **原因**：旧版桌面 UI 长期将色值字面量、阴影渐变、内联 SVG、状态桥接与业务渲染混写在超大 `*_view.go` 文件中，导致前端改版容易退化成“半新半旧缝合怪”、三端令牌漂移，且容易出现高频 FPS/RTT 或心跳刷新触发整树重建、窗口隐藏至托盘仍持续后台轮询等问题。
+- **证据**：2026-12-03 N4 前端整理与重构基线（见 [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](docs/plans/2026-12-03-ui-standards-and-refactor.md)、[`ui-spec/README.md`](ui-spec/README.md)、[`ui-spec/motion/README.md`](ui-spec/motion/README.md)）：旧桌面 5 个核心 UI 文件（`session_controller.go`、`devices_view.go`、`components.go`、`quick_connect_view.go`、`home_view.go`）已膨胀至 600–3260 行级别，现已通过 [`internal/repoguard/ui_architecture_test.go`](internal/repoguard/ui_architecture_test.go) 固化 5 项自动化门禁（`TestUISpecGeneratedFilesInSync`、`TestDesktopUIArchitectureRules`、`TestLegacyUIFilesDoNotBloat`、`TestMobileN4DirectoriesCleanWhenPresent`、`TestUIArchitectureASTViolationDetectors`）。
+- **Seen**：1×（2026-12-04，N4 前端架构规范与 AST 门禁收口；后续按真实违规/回归日期累加）
+- **正确做法**：修改样式/动效令牌只编辑 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，运行 `go run ./tools/gen-ui-spec`（三端用 `-target all`）并用 `-check` 校验同步；桌面新页面仅消费 `internal/ui/desktop/{styles,icons,motion,kit}` 与 `cmd/deskpeer/uibridge` 只读快照/回调；高频指标仅局部更新叶子节点、窗口不可见时停纯视觉轮询并遵循 `ReduceMotion` 降级；提交前必跑 `go test -count=1 ./internal/repoguard`（已纳入 `tools/verify-local.sh` 与 `CI Gate`）。
+
+### L-028 状态切换时布局必须稳定：共享元素不随模式重建，容器高度与兄弟位置要平滑跟随，禁止整块跳动
+
+- **规则**：同一页面内的模式/子标签切换（登录 ↔ 注册 ↔ 扫码、分段控件、条件行显隐）不得让未变化的元素位移、闪烁或重建：
+  1. 禁止用模式值作为**整块内容**的 `Key`/`ApplyPageTransition` 键；两种模式共享的输入框、按钮必须保持同一身份，只对“真正不同的内容种类”换键，且换键时只做原位淡入淡出（`motion.ApplyContentSwap`，先出后进、无 Y 位移），禁止新旧内容反向位移叠加；
+  2. 条件显隐的行（确认密码、提示文案、错误 Banner）必须用显式 `Key` + `motion.ApplyCollapseTransition` 展开收起，不得插入在未加 `Key` 的兄弟之前导致兄弟身份错位；
+  3. 高度会变的容器用 `motion.ApplyHeightFollow` 让高度弹簧跟随，其下方兄弟用 `motion.ApplyLayoutFollow` 平滑位移；MyGo 的 `ElementTransition` 是“布局后插值”（FLIP），父容器和兄弟不会自动跟随，必须各自声明；
+  4. 内容高度随模式变化的卡片禁止垂直居中（`.Center()` / `Justify(Center)`），改为顶部锚定，只向下生长；
+  5. 随模式改变文案的标题/副标题要预留最大行数高度并用 `motion.ApplyTextSwap` 交叉淡化；选中态不得改变字重/字号等影响宽度的属性（只改颜色与滑块）。
+- **原因**：MyGo 换 `Key` 即视为旧元素离场、新元素入场，旧元素 Exit 副本与新元素 Enter 在同一位置反向运动形成重影；外层 `.Center()` 使卡片高度每变化 `Δ` 顶边就瞬移 `Δ/2`，而 `HeroCard` 未声明高度过渡，导致外框硬切而内容在动画。
+- **证据**：2026-12-04 用户真机反馈“新版登录页切换创建账户时登录框整个跳来跳去、动效很别扭”。核查 `cmd/deskpeer/ui_n4/auth/page.go`：`motion.ApplyPageTransition(authBody, a.Mode, …)` 以 `Mode` 为键重建整个表单（邮箱/密码框也淡出再上浮）；外层 `ui.Column(c)…MinHeight(580).Center()` 垂直居中，注册比登录高约 88px → 卡片顶边瞬移约 44px，扫码约 +120px → 瞬移约 60px；三种模式副标题长度不同可在 1/2 行间切换；`internal/ui/desktop/kit/actions.go` `SegmentedGroove` 选中项字重 600→700 改变非全宽 Tab 宽度。守卫测试 `cmd/deskpeer/ui_n4/auth/page_test.go`（`TestAuthModeSwitchKeepsCardAndSharedFieldsStill` / `TestAuthModeSwitchKeepsAnchorsWithReduceMotion`）在旧代码上 FAIL：切到“Create account”第 0 帧分段控件 `y=170.5 → 127.2`（瞬移 43.3px）；修复后 PASS：登录 ↔ 注册 ↔ 扫码全程 45 帧锚点位移 `≤ 0.5px`，卡片下方引导条逐帧平滑跟随（`419.7 → 506.3`，无单帧跳变）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：按上述 5 条修改 `auth/page.go` 并在 `internal/ui/desktop/motion/layout.go` 提供 `ApplyHeightFollow` / `ApplyLayoutFollow` / `ApplyContentSwap` / `ApplyTextSwap`；用 `ui.NewTester` + `Advance` 逐帧采样写回归测试，断言模式切换全过程中分段控件与邮箱框的 Y 坐标不变（守卫测试见 `cmd/deskpeer/ui_n4/auth/page_test.go`）。新增页面凡有模式切换，提交前同样补一条“切换前后锚点元素坐标不变”的 Tester 断言。
+
+### L-029 N4 视觉质感：克制立体层级、整数像素、最小字号与悬停不缩放，声明的字体必须真实加载
+
+- **规则**：
+  1. 新拟态凸起/凹陷只留给页面主卡片等 1–2 个焦点元素；输入框、分段槽、次级按钮用平面浅填充 + 1px 细线，避免“卡片 → 凹槽 → 滑块 → 凹槽 → 凸按钮”四层以上嵌套浮雕；
+  2. 描边、阴影偏移与模糊使用整数像素（1px 描边、禁止 `0.5` 级 blur），字号使用整数（最小 12px，标签 12/500、正文 13–14/400、标题 18–20/600），禁止 10px 粗体中文标签；
+  3. 悬停反馈只改颜色/阴影（≤ 120ms），带文字或全宽元素禁止悬停缩放与亚像素位移；按压缩放仅用于小尺寸控件且不低于 0.97；弹簧默认 `bounce = 0`；
+  4. 焦点态必须可辨识（2px 实色焦点环或品牌强调色），不得只用灰色渐变倒角表达；
+  5. `ui-spec` 声明的字体族必须在对应端真实注册加载，否则令牌改为与实际回退字体一致。
+- **原因**：每个 Surface 同时叠加 145° 渐变填充、1.1–1.5px 渐变倒角描边与 2–3 层黑白对向阴影，一屏数十条明暗边显得脏且过时；小数描边/字号与悬停 `Scale 1.012` 在 Windows 100%/125% 缩放下触发抗锯齿与文字重采样发虚；画布与卡片亮度差过小、焦点环为灰色导致层级与焦点难辨。
+- **证据**：2026-12-04 用户反馈“新版前端 UI 质感很差”。核查 `ui-spec/styles/n4-tokens.json`：倒角宽 `1.1/1.15/1.2/1.35/1.5`、`heroElevation` 含 `blur 0.5` 内阴影与 `(8,10)` / `(-6,-6)` 黑白对向阴影、字号 `xs 10.0` / `sm 11.5`；`internal/ui/desktop/motion/helpers.go` `ApplyTactilePose` 悬停 `Pose{Y:-1.1, Scale:1.012}`；`cmd/deskpeer/ui_n4/auth/page.go` 字段标签 `TextXS + FontWeight(700)`；令牌 `sansFamily: "Noto Sans SC"` 但桌面端全仓无任何字体注册代码。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：质感调整属于跨端令牌变更，只改 `ui-spec/styles/n4-tokens.json` / `ui-spec/motion/motion-tokens.json` 后 `go run ./tools/gen-ui-spec -target all` 并 `-check`，三端同步截图对比验收；`motion.ApplyTactilePose` 去除悬停缩放、弹簧 bounce 归零；在未完成令牌整改前，新页面不得再新增嵌套浮雕层或小于 12px 的文字。

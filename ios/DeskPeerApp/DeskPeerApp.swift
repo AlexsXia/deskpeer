@@ -37,54 +37,105 @@ struct DeskPeerApp: App {
 private struct RootContentView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @EnvironmentObject private var vm: AppViewModel
     @State private var selectedTab: AppTab = .devices
 
-    private var p: DeskPeerPalette {
-        let dark: Bool
+    private var isDarkMode: Bool {
         switch vm.colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "light":
-            dark = false
+            return false
         case "dark":
-            dark = true
+            return true
         default:
-            dark = (systemColorScheme == .dark)
+            return systemColorScheme == .dark
         }
-        return DeskPeerPalette.resolve(preset: vm.themePreset, dark: dark)
+    }
+
+    private var useN4: Bool {
+        vm.themePreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "n4"
+    }
+
+    private var p: DeskPeerPalette {
+        DeskPeerPalette.resolve(preset: vm.themePreset, dark: isDarkMode)
+    }
+
+    private var n4: N4Palette {
+        N4Palette.resolve(dark: isDarkMode)
     }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             if let engine = vm.activeSessionEngine {
-                SessionView(engine: engine)
+                if useN4 {
+                    N4SessionView(
+                        engine: engine,
+                        chromeStore: vm.sessionChromeStore,
+                        telemetry: vm.sessionTelemetry,
+                        initialPointerMode: vm.defaultPointerMode,
+                        initialSensitivity: vm.trackpadSensitivity,
+                        initialHaptics: vm.hapticFeedback,
+                        onSensitivityChange: { vm.setTrackpadSensitivity($0) },
+                        onHapticsChange: { vm.setHapticFeedback($0) },
+                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                        onDisconnect: { vm.disconnectSession() }
+                    )
                     .id(ObjectIdentifier(engine))
+                } else {
+                    SessionView(engine: engine)
+                        .id(ObjectIdentifier(engine))
+                }
             } else {
                 VStack(spacing: 0) {
                     Group {
                         switch selectedTab {
                         case .devices:
                             if vm.user == nil {
-                                WelcomeView(onOpenGuest: { selectedTab = .guestCode })
+                                if useN4 {
+                                    N4WelcomeView(onOpenGuest: { selectedTab = .guestCode })
+                                } else {
+                                    WelcomeView(onOpenGuest: { selectedTab = .guestCode })
+                                }
                             } else {
-                                HomeView(
-                                    onOpenGuest: { selectedTab = .guestCode },
-                                    onOpenSettings: { selectedTab = .settings }
-                                )
+                                if useN4 {
+                                    N4HomeView(onOpenGuest: { selectedTab = .guestCode })
+                                } else {
+                                    HomeView(
+                                        onOpenGuest: { selectedTab = .guestCode },
+                                        onOpenSettings: { selectedTab = .settings }
+                                    )
+                                }
                             }
                         case .guestCode:
-                            GuestCodeView()
+                            if useN4 {
+                                N4GuestCodeView()
+                            } else {
+                                GuestCodeView()
+                            }
                         case .settings:
-                            SettingsView(
-                                onOpenSignIn: { selectedTab = .devices },
-                                onSignedOut: { selectedTab = .devices }
-                            )
+                            if useN4 {
+                                N4SettingsView(
+                                    onOpenSignIn: { selectedTab = .devices },
+                                    onSignedOut: { selectedTab = .devices }
+                                )
+                            } else {
+                                SettingsView(
+                                    onOpenSignIn: { selectedTab = .devices },
+                                    onSignedOut: { selectedTab = .devices }
+                                )
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(useN4 ? N4Motion.soft(reduced: reducedMotion) : nil, value: selectedTab)
 
-                    DeskPeerBottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
+                    if useN4 {
+                        N4BottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
+                    } else {
+                        DeskPeerBottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
+                    }
                 }
-                .background(p.bg.ignoresSafeArea())
+                .background((useN4 ? n4.canvasBg : p.bg).ignoresSafeArea())
             }
 
             if let toast = vm.toastMessage, !toast.isEmpty {
@@ -103,6 +154,7 @@ private struct RootContentView: View {
             }
         }
         .environment(\.deskPeerPalette, p)
+        .environment(\.n4Palette, n4)
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 vm.presentPendingInstallIfNeeded()

@@ -11,7 +11,8 @@
 | 跨端 Wire 协议与安全消息 | `internal/protocol/`、`internal/securemsg/`、`internal/auth/`、`Android ProtocolModels.kt`、`iOS ProtocolModels.swift` | [architecture.md](../architecture.md) |
 | NAT 探测、打洞与 WebRTC 会话 | `internal/natprobe/`、`internal/natmap/`、`internal/session/`、`internal/netlink/` | [architecture.md](../architecture.md) |
 | 被控端 Agent 与系统服务 | `cmd/deskpeer-agent/`、`cmd/deskpeer-service/`、`internal/hostsession/`、`internal/consent/` | [agent.md](../agent.md) |
-| 桌面端 MyGo UI 与会话控制 | `cmd/deskpeer/`、`internal/client/` | [platforms.md](../platforms.md) |
+| 桌面端 MyGo UI 与会话控制 | `cmd/deskpeer/`、`cmd/deskpeer/uibridge/`、`cmd/deskpeer/ui_n4/`、`internal/ui/desktop/`、`internal/client/` | [platforms.md](../platforms.md)、[2026-12-03-ui-standards-and-refactor.md](../plans/2026-12-03-ui-standards-and-refactor.md) |
+| 跨端 UI 令牌真源与架构门禁 | `ui-spec/`、`internal/uispec/`、`tools/gen-ui-spec/`、`internal/repoguard/ui_architecture_test.go` | [ui-spec/README.md](../../ui-spec/README.md)、[ui-spec/motion/README.md](../../ui-spec/motion/README.md) |
 | 音视频采集、精简 FFmpeg 与编解码协商 | `internal/capture/`、`internal/audio/`、`internal/videostream/`、`internal/mediaexec/`、`tools/build-ffmpeg-minimal*` | [architecture.md](../architecture.md) |
 | 跨平台输入注入与隐私黑屏 | `internal/input/`、`internal/privacycurtain/`、`internal/clipboard/`、`internal/filetransfer/` | [platforms.md](../platforms.md) |
 | Android 控制端 | `android/app/src/main/java/top/syngnat/deskpeer/` | [android.md](../android.md) |

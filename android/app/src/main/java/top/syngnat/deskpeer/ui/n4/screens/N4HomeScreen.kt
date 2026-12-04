@@ -1,0 +1,344 @@
+package top.syngnat.deskpeer.ui.n4.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import top.syngnat.deskpeer.AppUiState
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.components.QrScannerDialog
+import top.syngnat.deskpeer.ui.n4.kit.N4Background
+import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
+import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
+import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
+import top.syngnat.deskpeer.ui.n4.kit.N4RaisedCard
+import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
+import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
+import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
+import top.syngnat.deskpeer.ui.n4.kit.N4TextField
+import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
+import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+
+@Composable
+fun N4HomeScreen(
+    uiState: AppUiState,
+    onRefresh: () -> Unit,
+    onOpenGuest: () -> Unit,
+    onToggleFavorite: (Device) -> Unit,
+    onSetForceTurn: (Boolean) -> Unit,
+    onSetDefaultPointerMode: (String) -> Unit,
+    onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
+    onShowNotice: (String) -> Unit,
+    onConnect: (Device, String?) -> Unit,
+    applyBottomInsets: Boolean = false,
+) {
+    val n4 = LocalN4Palette.current
+    val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
+    var selectedDevice by remember { mutableStateOf<Device?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterTab by rememberSaveable { mutableIntStateOf(0) }
+    var showQrScanner by rememberSaveable { mutableStateOf(false) }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scanned ->
+                showQrScanner = false
+                onApproveQrLogin(scanned) { }
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
+
+    val filteredDevices = remember(uiState.devices, searchQuery, filterTab) {
+        val q = searchQuery.trim().lowercase()
+        uiState.devices.filter { d ->
+            val okFilter = when (filterTab) {
+                1 -> d.online
+                2 -> d.favorite
+                else -> true
+            }
+            val okQuery = q.isEmpty() ||
+                d.name.lowercase().contains(q) ||
+                d.deviceCode.lowercase().contains(q) ||
+                d.groupName.lowercase().contains(q)
+            okFilter && okQuery
+        }
+    }
+
+    N4Background(applyBottomInsets = applyBottomInsets) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = N4TokensGen.SpaceS4, vertical = N4TokensGen.SpaceS3),
+            verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
+        ) {
+            item {
+                N4HomeHeader(
+                    uiState = uiState,
+                    onScanQr = { showQrScanner = true },
+                    onRefresh = onRefresh,
+                )
+            }
+            if (uiState.busy) {
+                item {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = n4.focusRing,
+                        trackColor = n4.grooveStart,
+                    )
+                }
+            }
+            item {
+                N4TextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = "",
+                    placeholder = stringResource(R.string.search_devices_hint),
+                )
+            }
+            item {
+                val onlineCount = uiState.devices.count { it.online }
+                val favCount = uiState.devices.count { it.favorite }
+                N4SegmentedRow(
+                    items = listOf(
+                        "${stringResource(R.string.filter_all)} (${uiState.devices.size})",
+                        "${stringResource(R.string.filter_online)} ($onlineCount)",
+                        "${stringResource(R.string.filter_favorites)} ($favCount)",
+                    ),
+                    selectedIndex = filterTab,
+                    onSelect = { filterTab = it },
+                )
+            }
+            if (filteredDevices.isEmpty()) {
+                item {
+                    N4HeroCard(padding = N4TokensGen.SpaceS5) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                        ) {
+                            Icon(Icons.Outlined.Computer, contentDescription = null, tint = n4.textMuted, modifier = Modifier.size(34.dp))
+                            Text(
+                                text = stringResource(R.string.devices_empty_title),
+                                color = n4.textPrimary,
+                                fontSize = N4TokensGen.TextMd,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = stringResource(R.string.devices_empty_body),
+                                color = n4.textSecondary,
+                                fontSize = N4TokensGen.TextSm,
+                            )
+                            Spacer(Modifier.height(N4TokensGen.SpaceS2))
+                            Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+                                N4SecondaryButton(
+                                    text = stringResource(R.string.action_refresh),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onRefresh,
+                                )
+                                N4PrimaryButton(
+                                    text = stringResource(R.string.bottom_code),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = onOpenGuest,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(filteredDevices, key = { it.id }) { device ->
+                    N4DeviceRowCard(
+                        device = device,
+                        onToggleFavorite = { onToggleFavorite(device) },
+                        onSelect = {
+                            if (!device.isRemoteControllable) {
+                                onShowNotice(unsupportedMobileNotice)
+                            } else {
+                                selectedDevice = device
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    selectedDevice?.let { device ->
+        N4ConnectionPrepSheet(
+            device = device,
+            forceTurn = uiState.forceTurn,
+            defaultPointerMode = uiState.defaultPointerMode,
+            onSetForceTurn = onSetForceTurn,
+            onSetDefaultPointerMode = onSetDefaultPointerMode,
+            onDismiss = { selectedDevice = null },
+            onConnect = { pin ->
+                selectedDevice = null
+                onConnect(device, pin)
+            },
+        )
+    }
+}
+
+@Composable
+private fun N4HomeHeader(
+    uiState: AppUiState,
+    onScanQr: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+        ) {
+            N4BrandMark(34.dp)
+            Text(
+                text = stringResource(R.string.home_greeting),
+                color = n4.textPrimary,
+                fontSize = N4TokensGen.TextLg,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val rtt = uiState.signalRttMs?.let { ApiClient.formatRttBadge(it, uiState.signalEdgePop) }
+                ?: stringResource(R.string.signal_offline)
+            N4StatusPill(
+                text = rtt,
+                fg = if (uiState.signalRttMs != null) n4.success else n4.textMuted,
+                bg = if (uiState.signalRttMs != null) n4.successSoft else n4.grooveStart,
+                dotColor = if (uiState.signalRttMs != null) n4.successIndicator else n4.textMuted,
+            )
+            IconButton(onClick = onScanQr) {
+                Icon(Icons.Outlined.QrCodeScanner, contentDescription = stringResource(R.string.accessibility_qr_scan), tint = n4.textPrimary)
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.accessibility_refresh), tint = n4.textPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun N4DeviceRowCard(
+    device: Device,
+    onToggleFavorite: () -> Unit,
+    onSelect: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    N4RaisedCard(
+        modifier = Modifier.clickable(onClick = onSelect),
+        padding = N4TokensGen.SpaceS4,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
+        ) {
+            val badgeShape = RoundedCornerShape(N4TokensGen.RadiusMd)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(badgeShape)
+                    .background(n4.keycapBrush(), badgeShape)
+                    .border(BorderStroke(n4.rimWidth, n4.chamferBrush(n4.chamferKeycap)), badgeShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (device.isMobilePlatform) Icons.Outlined.Smartphone else Icons.Outlined.Computer,
+                    contentDescription = null,
+                    tint = if (device.online) n4.textPrimary else n4.textMuted,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (device.online) n4.successIndicator else n4.textMuted),
+                    )
+                    Text(
+                        text = device.name,
+                        color = n4.textPrimary,
+                        fontSize = N4TokensGen.TextBase,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                val code = RemoteCodeFormatter.format(device.deviceCode).ifBlank { device.platform.uppercase() }
+                Text(
+                    text = "${device.platform.uppercase()} · $code",
+                    color = n4.textMuted,
+                    fontSize = N4TokensGen.TextXs,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (device.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                    contentDescription = stringResource(R.string.accessibility_toggle_favorite),
+                    tint = if (device.favorite) n4.warning else n4.textMuted,
+                )
+            }
+            N4StatusPill(
+                text = stringResource(if (device.online) R.string.action_connect else R.string.device_offline),
+                fg = if (device.online) n4.textOnPrimary else n4.textMuted,
+                bg = if (device.online) n4.primaryStart else n4.grooveStart,
+            )
+        }
+    }
+}
+

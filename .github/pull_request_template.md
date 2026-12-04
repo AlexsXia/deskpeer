@@ -51,4 +51,4 @@
 
 ## UI 与多语言（涉及界面时）
 
-<!-- 桌面 UI 需附 modern-web-guidance 检索与适配说明（### Modern Web Guidance）、截图或录屏，以及中英文资源同步情况。 -->
+<!-- 桌面 UI 需注明所依据的 LESSONS.md UI 条目（### UI Lessons，如 L-027 / L-028 / L-029）、截图或录屏，以及中英文资源同步情况。 -->

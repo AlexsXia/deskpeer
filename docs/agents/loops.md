@@ -27,7 +27,7 @@
 
 对每个可处理的 bug：
 1. 确认 issue 已被维护者标记可执行，不抢他人已认领的 issue。
-2. 先写一个在旧代码上真实 FAIL 的测试，再做最小修复；桌面 UI 修改前必须按 AGENTS.md 执行 modern-web-guidance。
+2. 先写一个在旧代码上真实 FAIL 的测试，再做最小修复；桌面 UI 修改前必须先读 LESSONS.md 中全部 UI 条目（L-027 / L-028 / L-029 及后续新增）。
 3. 核对三端协议（internal/protocol、Android ProtocolModels.kt、iOS ProtocolModels.swift）与兄弟平台实现。
 4. 跑受影响 Go 包（涉及并发时加 -race）、go vet ./...、internal/repoguard，以及受影响的 Android/iOS 检查；逐条记录未运行项。
 5. 在独立 worktree 开 Draft PR，按 .github/pull_request_template.md 填齐证据；不合并、不发版。

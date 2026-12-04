@@ -1,0 +1,178 @@
+import SwiftUI
+import UIKit
+
+/// Obsidian adaptive drawer for remote sessions:
+/// - Landscape: right slide-over drawer (M04/M05)
+/// - Portrait: bottom sheet overlay
+struct N4StageAdaptiveDrawer<Content: View>: View {
+    @Environment(\.n4Palette) private var n4
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    let visible: Bool
+    let landscape: Bool
+    let title: String
+    let onDismiss: () -> Void
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        ZStack(alignment: landscape ? .trailing : .bottom) {
+            if visible {
+                n4.stageBg.opacity(0.56)
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: onDismiss)
+                    .transition(.opacity)
+
+                let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusXl, style: .continuous)
+                VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
+                    HStack {
+                        Text(title)
+                            .font(.system(size: N4TokensGen.textMd, weight: .semibold))
+                            .foregroundStyle(n4.stageText)
+                        Spacer()
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(n4.stageMuted)
+                                .frame(width: 32, height: 32)
+                                .background(n4.stageRaised, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Rectangle().fill(n4.stageBorder).frame(height: 1)
+                    ScrollView {
+                        content()
+                    }
+                }
+                .padding(N4TokensGen.spaceS4)
+                .frame(maxWidth: landscape ? 390 : .infinity, maxHeight: landscape ? .infinity : 460)
+                .background(n4.stageSurface, in: shape)
+                .overlay(shape.stroke(n4.chamferGradient(n4.chamferStage), lineWidth: n4.rimWidth))
+                .padding(landscape ? EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 8) : EdgeInsets(top: 0, leading: 8, bottom: 8, trailing: 8))
+                .transition(landscape ? .move(edge: .trailing) : .move(edge: .bottom))
+            }
+        }
+        .animation(N4Motion.sideSheet(reduced: reducedMotion), value: visible)
+    }
+}
+
+struct N4StageChip: View {
+    @Environment(\.n4Palette) private var n4
+    let label: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                .foregroundStyle(selected ? n4.stageAccent : n4.stageText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .padding(.horizontal, N4TokensGen.spaceS2)
+                .background(selected ? n4.stageAccent.opacity(0.18) : n4.stageRaised, in: shape)
+                .overlay(shape.stroke(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// M06-3 Portrait One-Handed Split Thumb Trackpad Deck for iOS.
+struct N4PortraitSplitDeck: View {
+    @Environment(\.n4Palette) private var n4
+    let sensitivity: Double
+    let hapticEnabled: Bool
+    let dragLocked: Bool
+    let canControlMouse: Bool
+    let onMoveDelta: (_ dxNorm: Double, _ dyNorm: Double) -> Void
+    let onScroll: (_ dy: Int) -> Void
+    let onLeftClick: () -> Void
+    let onRightClick: () -> Void
+    let onToggleDragLock: () -> Void
+
+    @State private var lastTranslation: CGSize = .zero
+
+    var body: some View {
+        let padShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusLg, style: .continuous)
+        let btnShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+
+        VStack(spacing: N4TokensGen.spaceS2) {
+            GeometryReader { geo in
+                ZStack {
+                    padShape.fill(n4.stageRaised)
+                    padShape.stroke(n4.stageBorder, lineWidth: 1)
+                    VStack(spacing: 4) {
+                        Text("单手触控舱")
+                            .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                            .foregroundStyle(n4.stageText)
+                        Text("单指移动 · 轻点左键 · 右侧按钮滚轮与拖拽锁")
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.stageMuted)
+                    }
+                    .allowsHitTesting(false)
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard canControlMouse else { return }
+                            let dx = value.translation.width - lastTranslation.width
+                            let dy = value.translation.height - lastTranslation.height
+                            lastTranslation = value.translation
+                            let w = max(Double(geo.size.width), 160.0)
+                            let h = max(Double(geo.size.height), 120.0)
+                            onMoveDelta((Double(dx) / w) * sensitivity * 1.4, (Double(dy) / h) * sensitivity * 1.4)
+                        }
+                        .onEnded { value in
+                            let moved = hypot(value.translation.width, value.translation.height)
+                            lastTranslation = .zero
+                            if canControlMouse && moved < 10 {
+                                if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                                onLeftClick()
+                            }
+                        }
+                )
+            }
+            .frame(height: 146)
+
+            HStack(spacing: N4TokensGen.spaceS2) {
+                deckButton(title: "左键", active: false, shape: btnShape) {
+                    if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                    onLeftClick()
+                }
+                deckButton(title: dragLocked ? "已锁拖拽" : "拖拽锁", active: dragLocked, shape: btnShape) {
+                    if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+                    onToggleDragLock()
+                }
+                deckButton(title: "滚↑", active: false, shape: btnShape) {
+                    onScroll(120)
+                }
+                deckButton(title: "滚↓", active: false, shape: btnShape) {
+                    onScroll(-120)
+                }
+                deckButton(title: "右键", active: false, shape: btnShape) {
+                    if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+                    onRightClick()
+                }
+            }
+        }
+        .padding(.horizontal, N4TokensGen.spaceS3)
+        .padding(.vertical, N4TokensGen.spaceS2)
+        .background(n4.stageSurface)
+        .overlay(Rectangle().fill(n4.stageBorder).frame(height: 1), alignment: .top)
+    }
+
+    private func deckButton(title: String, active: Bool, shape: RoundedRectangle, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .foregroundStyle(active ? n4.stageAccent : n4.stageText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, minHeight: 42)
+                .background(active ? n4.stageAccent.opacity(0.18) : n4.stageRaised, in: shape)
+                .overlay(shape.stroke(active ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canControlMouse)
+    }
+}

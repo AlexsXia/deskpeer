@@ -1,0 +1,290 @@
+package top.syngnat.deskpeer.ui.n4.screens
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import org.webrtc.RendererCommon
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.DockAnchor
+import top.syngnat.deskpeer.core.session.FloatingDockMath
+import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.ui.components.TextureViewRenderer
+import top.syngnat.deskpeer.ui.n4.motion.N4Motion
+import top.syngnat.deskpeer.ui.n4.motion.N4MotionTokensGen
+import top.syngnat.deskpeer.ui.n4.motion.rememberN4ReducedMotion
+import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
+import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+import kotlin.math.roundToInt
+
+@Composable
+fun N4FloatingDock(
+    stageSize: IntSize,
+    anchor: DockAnchor,
+    controlsVisible: Boolean,
+    keyboardAllowed: Boolean,
+    dimmed: Boolean,
+    onToggleControls: () -> Unit,
+    onOpenKeyboard: () -> Unit,
+    onAnchorChange: (Boolean, Float) -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val reduced = rememberN4ReducedMotion()
+    val density = LocalDensity.current
+    val layoutDir = LocalLayoutDirection.current
+    val insets = WindowInsets.safeDrawing
+    val insetL = insets.getLeft(density, layoutDir).toFloat()
+    val insetT = insets.getTop(density).toFloat()
+    val insetR = insets.getRight(density, layoutDir).toFloat()
+    val insetB = insets.getBottom(density).toFloat()
+    val dockW = with(density) { 46.dp.toPx() }
+    val dockH = with(density) { (if (keyboardAllowed) 94.dp else 48.dp).toPx() }
+    val marginPx = with(density) { N4MotionTokensGen.DOCK_EDGE_MARGIN_DP.dp.toPx() }
+
+    val targetOffset = FloatingDockMath.anchorToOffset(
+        anchor = anchor,
+        containerWidthPx = stageSize.width.toFloat(),
+        containerHeightPx = stageSize.height.toFloat(),
+        dockWidthPx = dockW,
+        dockHeightPx = dockH,
+        insetLeftPx = insetL,
+        insetTopPx = insetT,
+        insetRightPx = insetR,
+        insetBottomPx = insetB,
+        marginPx = marginPx,
+    )
+    var dragging by remember { mutableStateOf(false) }
+    var dragX by remember(targetOffset.xPx) { mutableFloatStateOf(targetOffset.xPx) }
+    var dragY by remember(targetOffset.yPx) { mutableFloatStateOf(targetOffset.yPx) }
+    val animX by animateFloatAsState(if (dragging) dragX else targetOffset.xPx, N4Motion.dockSnapSpring(reduced), label = "n4_dock_x")
+    val animY by animateFloatAsState(if (dragging) dragY else targetOffset.yPx, N4Motion.dockSnapSpring(reduced), label = "n4_dock_y")
+    val alpha by animateFloatAsState(
+        if (dimmed && !dragging) N4MotionTokensGen.DOCK_IDLE_ALPHA else N4MotionTokensGen.DOCK_ACTIVE_ALPHA,
+        N4Motion.feedbackTween(reduced),
+        label = "n4_dock_alpha",
+    )
+
+    val shape = RoundedCornerShape(N4TokensGen.RadiusPill)
+    Column(
+        modifier = Modifier
+            .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
+            .alpha(alpha)
+            .clip(shape)
+            .background(n4.stageSurface.copy(alpha = 0.94f), shape)
+            .border(1.dp, n4.stageBorder, shape)
+            .pointerInput(stageSize, dockW, dockH, insetL, insetT, insetR, insetB) {
+                detectDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = {
+                        dragging = false
+                        val snapped = FloatingDockMath.snapToEdge(
+                            xPx = dragX,
+                            yPx = dragY,
+                            containerWidthPx = stageSize.width.toFloat(),
+                            containerHeightPx = stageSize.height.toFloat(),
+                            dockWidthPx = dockW,
+                            dockHeightPx = dockH,
+                            insetLeftPx = insetL,
+                            insetTopPx = insetT,
+                            insetRightPx = insetR,
+                            insetBottomPx = insetB,
+                            marginPx = marginPx,
+                        )
+                        onAnchorChange(snapped.onRightEdge, snapped.yFraction)
+                    },
+                    onDragCancel = { dragging = false },
+                    onDrag = { change, amount ->
+                        change.consume()
+                        val clamped = FloatingDockMath.clampOffset(
+                            xPx = dragX + amount.x,
+                            yPx = dragY + amount.y,
+                            containerWidthPx = stageSize.width.toFloat(),
+                            containerHeightPx = stageSize.height.toFloat(),
+                            dockWidthPx = dockW,
+                            dockHeightPx = dockH,
+                            insetLeftPx = insetL,
+                            insetTopPx = insetT,
+                            insetRightPx = insetR,
+                            insetBottomPx = insetB,
+                            marginPx = marginPx,
+                        )
+                        dragX = clamped.xPx
+                        dragY = clamped.yPx
+                    },
+                )
+            }
+            .padding(vertical = 6.dp, horizontal = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (controlsVisible) n4.stageAccent.copy(alpha = 0.2f) else n4.stageRaised, CircleShape)
+                .clickable(onClick = onToggleControls),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (controlsVisible) Icons.Outlined.Close else Icons.Outlined.Tune,
+                contentDescription = stringResource(R.string.session_dock_menu),
+                tint = if (controlsVisible) n4.stageAccent else n4.stageText,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (keyboardAllowed) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(n4.stageRaised, CircleShape)
+                    .clickable(onClick = onOpenKeyboard),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Outlined.Keyboard, contentDescription = stringResource(R.string.session_dock_keyboard), tint = n4.stageText, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun N4VideoSurface(
+    engine: SessionEngine,
+    remoteW: Int,
+    remoteH: Int,
+    zoomScale: Float,
+    panOffset: Offset,
+) {
+    val context = LocalContext.current
+    val egl = engine.eglBaseContext ?: return
+    val renderer = remember(engine) {
+        TextureViewRenderer(context).apply {
+            init(
+                egl,
+                object : RendererCommon.RendererEvents {
+                    override fun onFirstFrameRendered() = engine.onRendererFirstFrame()
+                    override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) =
+                        engine.onRendererResolutionChanged(width, height, rotation)
+                },
+            )
+        }
+    }
+    DisposableEffect(engine, renderer) {
+        engine.attachRenderer(renderer)
+        onDispose { engine.releaseRenderer(renderer) }
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = panOffset.x
+                    translationY = panOffset.y
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            val aspect = if (remoteW > 0 && remoteH > 0) remoteW.toFloat() / remoteH.toFloat() else 16f / 9f
+            val containerAspect = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else aspect
+            val mod = if (containerAspect > aspect) Modifier.fillMaxHeight().aspectRatio(aspect) else Modifier.fillMaxWidth().aspectRatio(aspect)
+            AndroidView(factory = { renderer }, modifier = mod)
+        }
+    }
+}
+
+@Composable
+fun N4ZoomPill(
+    zoomScale: Float,
+    bottomPadding: Int,
+    onStep: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val n4 = LocalN4Palette.current
+    val label = "${(zoomScale * 10f).roundToInt() / 10f}x"
+    Row(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(end = 14.dp, bottom = bottomPadding.dp)
+            .clip(CircleShape)
+            .background(n4.stageSurface.copy(alpha = 0.94f), CircleShape)
+            .border(1.dp, n4.stageBorder, CircleShape)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(32.dp).clip(CircleShape).clickable { onStep(zoomScale - 0.5f) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Remove, contentDescription = stringResource(R.string.accessibility_zoom_out), tint = n4.stageText, modifier = Modifier.size(16.dp))
+        }
+        Text(
+            text = label,
+            color = if (zoomScale > 1.05f) n4.stageAccent else n4.stageText,
+            fontSize = N4TokensGen.TextXs,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable { onStep(if (zoomScale > 1.05f) 1f else 2f) }
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        )
+        Box(
+            modifier = Modifier.size(32.dp).clip(CircleShape).clickable { onStep(zoomScale + 0.5f) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Add, contentDescription = stringResource(R.string.accessibility_zoom_in), tint = n4.stageText, modifier = Modifier.size(16.dp))
+        }
+    }
+}

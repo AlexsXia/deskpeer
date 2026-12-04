@@ -5,6 +5,7 @@ import "strings"
 const (
 	PresetID12T     = "12t"
 	PresetIDClassic = "classic"
+	PresetIDN4      = "n4"
 )
 
 // ThemePreset describes an account-synced UI theme, layout, and interaction preset.
@@ -33,6 +34,14 @@ var registeredThemePresets = []ThemePreset{
 		DescriptionZH:     "紧凑直观的经典双栏设备管理视图（随账号偏好同步切换）",
 		DescriptionEN:     "Compact classic workbench layout (synced via account preferences)",
 		DefaultAppearance: "dark",
+	},
+	{
+		ID:                PresetIDN4,
+		NameZH:            "N4 柔光陶瓷",
+		NameEN:            "N4 Ceramic Neumorphism",
+		DescriptionZH:     "单色柔光陶瓷新拟态与 145° 重点灰金属倒角界面（新版独立前端，支持随时切回旧版）",
+		DescriptionEN:     "Soft monochrome ceramic neumorphism with 145° weighted-gray chamfer edges (new UI)",
+		DefaultAppearance: "light",
 	},
 }
 

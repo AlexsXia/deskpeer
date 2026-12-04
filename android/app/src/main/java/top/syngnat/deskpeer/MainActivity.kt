@@ -39,6 +39,10 @@ import top.syngnat.deskpeer.service.UpdateDownloadService
 import top.syngnat.deskpeer.ui.AppRoot
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
+import top.syngnat.deskpeer.ui.n4.kit.N4BrandMark
+import top.syngnat.deskpeer.ui.n4.kit.N4HeroCard
+import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
+import top.syngnat.deskpeer.ui.n4.styles.ProvideN4Theme
 import top.syngnat.deskpeer.ui.theme.DeskPeerTheme
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
@@ -82,38 +86,70 @@ class MainActivity : ComponentActivity() {
                 themePreset = prefs.themePreset,
                 colorMode = prefs.colorMode,
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    AppRoot(viewModel)
-                    if (locked) {
-                        val p = LocalDeskPeerPalette.current
-                        Box(
-                            modifier = Modifier.fillMaxSize().background(p.bg),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                modifier = Modifier.widthIn(max = 320.dp).padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                ProvideN4Theme(colorMode = prefs.colorMode) {
+                    val useN4 = prefs.themePreset.equals("n4", ignoreCase = true)
+                    Box(Modifier.fillMaxSize()) {
+                        AppRoot(viewModel)
+                        if (locked) {
+                            val p = LocalDeskPeerPalette.current
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(p.bg),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                DeskPeerMark(54.dp)
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    stringResource(R.string.lock_screen_title),
-                                    color = p.textPrimary,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Text(
-                                    stringResource(R.string.lock_screen_body),
-                                    color = p.textSecondary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                PrimaryActionButton(
-                                    text = stringResource(R.string.lock_screen_unlock),
-                                    onClick = ::promptDeviceUnlock,
-                                )
+                                if (useN4) {
+                                    N4HeroCard(modifier = Modifier.widthIn(max = 336.dp).padding(24.dp), padding = 24.dp) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            N4BrandMark(56.dp)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                stringResource(R.string.lock_screen_title),
+                                                color = p.textPrimary,
+                                                style = MaterialTheme.typography.headlineMedium,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Text(
+                                                stringResource(R.string.lock_screen_body),
+                                                color = p.textSecondary,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            N4PrimaryButton(
+                                                text = stringResource(R.string.lock_screen_unlock),
+                                                onClick = ::promptDeviceUnlock,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier.widthIn(max = 320.dp).padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        DeskPeerMark(54.dp)
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            stringResource(R.string.lock_screen_title),
+                                            color = p.textPrimary,
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Text(
+                                            stringResource(R.string.lock_screen_body),
+                                            color = p.textSecondary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        PrimaryActionButton(
+                                            text = stringResource(R.string.lock_screen_unlock),
+                                            onClick = ::promptDeviceUnlock,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

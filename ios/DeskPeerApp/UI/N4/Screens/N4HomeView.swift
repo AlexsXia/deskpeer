@@ -1,0 +1,266 @@
+import DeskPeerCore
+import SwiftUI
+
+struct N4HomeView: View {
+    @EnvironmentObject private var vm: AppViewModel
+    @Environment(\.n4Palette) private var n4
+    let onOpenGuest: () -> Void
+
+    @State private var searchQuery = ""
+    @State private var filterTab = 0
+    @State private var selectedDevice: Device?
+    @State private var showQrScanner = false
+    @FocusState private var searchFocused: Bool
+
+    private var filteredDevices: [Device] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return vm.devices.filter { d in
+            let matchesFilter: Bool
+            switch filterTab {
+            case 1: matchesFilter = d.online
+            case 2: matchesFilter = d.favorite
+            default: matchesFilter = true
+            }
+            let matchesQuery = q.isEmpty ||
+                d.name.lowercased().contains(q) ||
+                d.deviceCode.lowercased().contains(q) ||
+                d.groupName.lowercased().contains(q)
+            return matchesFilter && matchesQuery
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
+                headerRow
+                N4FieldBox(label: "", focused: searchFocused) {
+                    HStack(spacing: N4TokensGen.spaceS2) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(n4.textMuted)
+                        TextField("搜索设备名、分组或 9 位设备码…", text: $searchQuery)
+                            .focused($searchFocused)
+                    }
+                }
+                let onlineCount = vm.devices.filter(\.online).count
+                let favCount = vm.devices.filter(\.favorite).count
+                N4SegmentedRow(
+                    items: ["全部 (\(vm.devices.count))", "在线 (\(onlineCount))", "常用 (\(favCount))"],
+                    selectedIndex: filterTab
+                ) { filterTab = $0 }
+
+                if filteredDevices.isEmpty {
+                    emptyStateCard
+                } else {
+                    LazyVStack(spacing: N4TokensGen.spaceS3) {
+                        ForEach(filteredDevices) { device in
+                            deviceCard(device)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, N4TokensGen.spaceS4)
+            .padding(.vertical, N4TokensGen.spaceS3)
+        }
+        .refreshable {
+            await vm.refreshDevicesAndPreferences()
+        }
+        .background(n4.canvasBg.ignoresSafeArea())
+        .sheet(isPresented: $showQrScanner) {
+            QrScannerSheet { payload in
+                Task { await vm.approveQr(codeOrUri: payload) }
+            }
+        }
+        .sheet(item: $selectedDevice) { device in
+            N4ConnectionPrepSheet(device: device) { pin, forceTurn in
+                selectedDevice = nil
+                Task {
+                    await vm.connectToDevice(device, pin: pin, forceTurn: forceTurn)
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: N4TokensGen.spaceS2) {
+            N4BrandMark(size: 34)
+            Text("我的设备")
+                .font(.system(size: N4TokensGen.textLg, weight: .bold))
+                .foregroundStyle(n4.textPrimary)
+            Spacer()
+            let rtt = vm.signalRTTMs.map { ApiClient.formatRttBadge(rttMs: $0, edgePop: vm.signalEdgePop) } ?? "未连接"
+            N4StatusPill(
+                text: rtt,
+                fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
+                bg: vm.signalRTTMs != nil ? n4.successSoft : n4.grooveStart,
+                dotColor: vm.signalRTTMs != nil ? n4.successIndicator : n4.textMuted
+            )
+            Button { showQrScanner = true } label: {
+                Image(systemName: "qrcode.viewfinder")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(n4.textPrimary)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+            Button {
+                Task { await vm.refreshDevicesAndPreferences() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(n4.textPrimary)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var emptyStateCard: some View {
+        N4HeroCard(padding: N4TokensGen.spaceS5) {
+            VStack(spacing: N4TokensGen.spaceS2) {
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 32))
+                    .foregroundStyle(n4.textMuted)
+                Text("暂无可用电脑")
+                    .font(.system(size: N4TokensGen.textMd, weight: .semibold))
+                    .foregroundStyle(n4.textPrimary)
+                Text("在电脑端安装并登录同一个 DeskPeer 账号后，设备会自动出现在此处。")
+                    .font(.system(size: N4TokensGen.textSm))
+                    .foregroundStyle(n4.textSecondary)
+                    .multilineTextAlignment(.center)
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                HStack(spacing: N4TokensGen.spaceS2) {
+                    N4SecondaryButton(title: "刷新列表") {
+                        Task { await vm.refreshDevicesAndPreferences() }
+                    }
+                    N4PrimaryButton(title: "输入远控码", action: onOpenGuest)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func deviceCard(_ device: Device) -> some View {
+        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+            HStack(spacing: N4TokensGen.spaceS3) {
+                let badgeShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+                Image(systemName: device.isMobilePlatform ? "iphone" : "desktopcomputer")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(device.online ? n4.textPrimary : n4.textMuted)
+                    .frame(width: 40, height: 40)
+                    .background(n4.keycapGradient, in: badgeShape)
+                    .overlay(badgeShape.stroke(n4.chamferGradient(n4.chamferKeycap), lineWidth: n4.rimWidth))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(device.online ? n4.successIndicator : n4.textMuted)
+                            .frame(width: 8, height: 8)
+                        Text(device.name)
+                            .font(.system(size: N4TokensGen.textBase, weight: .semibold))
+                            .foregroundStyle(n4.textPrimary)
+                            .lineLimit(1)
+                    }
+                    let formatted = RemoteCodeFormatter.format(device.deviceCode)
+                    Text("\(device.platform.uppercased()) · \(formatted.isEmpty ? "已绑定" : formatted)")
+                        .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                        .foregroundStyle(n4.textMuted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    Task { await vm.toggleFavorite(device) }
+                } label: {
+                    Image(systemName: device.favorite ? "star.fill" : "star")
+                        .foregroundStyle(device.favorite ? n4.warning : n4.textMuted)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+
+                N4StatusPill(
+                    text: device.online ? "连接" : "离线",
+                    fg: device.online ? n4.textOnPrimary : n4.textMuted,
+                    bg: device.online ? n4.primaryStart : n4.grooveStart
+                )
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !device.isRemoteControllable {
+                    vm.showToast("暂不支持远程控制手机/平板端")
+                } else {
+                    selectedDevice = device
+                }
+            }
+        }
+    }
+}
+
+private struct N4ConnectionPrepSheet: View {
+    @EnvironmentObject private var vm: AppViewModel
+    @Environment(\.n4Palette) private var n4
+    let device: Device
+    let onConnect: (_ pin: String?, _ forceTurn: Bool) -> Void
+
+    @State private var pin = ""
+    @State private var forceTurn = false
+    @State private var pinError = false
+    @FocusState private var pinFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
+            Text("连接 “\(device.name)”")
+                .font(.system(size: N4TokensGen.textLg, weight: .bold))
+                .foregroundStyle(n4.textPrimary)
+            if !device.deviceCode.isEmpty {
+                Text("固定设备码：\(RemoteCodeFormatter.format(device.deviceCode))")
+                    .font(.system(size: N4TokensGen.textSm, design: .monospaced))
+                    .foregroundStyle(n4.textSecondary)
+            }
+
+            N4FieldBox(label: "无人值守 PIN（可选 6 位数字）", focused: pinFocused, isError: pinError) {
+                SecureField("留空直接免确认连接同账号设备", text: $pin)
+                    .keyboardType(.numberPad)
+                    .focused($pinFocused)
+                    .onChange(of: pin) { val in
+                        pin = String(val.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                        pinError = false
+                    }
+            }
+            if pinError {
+                Text("无人值守 PIN 必须为 6 位数字。")
+                    .font(.system(size: N4TokensGen.textXs))
+                    .foregroundStyle(n4.danger)
+            }
+
+            N4SectionLabel(text: "默认指针模式")
+            N4SegmentedRow(
+                items: ["虚拟鼠标指针", "屏幕直接触控"],
+                selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+            ) { idx in
+                vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
+            }
+
+            N4ToggleRow(
+                title: "强制使用 TURN 中继",
+                subtitle: "默认 P2P 直连，复杂网络下可开启手动中继。",
+                isOn: $forceTurn
+            )
+
+            N4PrimaryButton(
+                title: pin.isEmpty ? "立即连接" : "使用 PIN 直连",
+                icon: "arrow.right",
+                disabled: !device.online
+            ) {
+                if !pin.isEmpty && pin.count != 6 {
+                    pinError = true
+                } else {
+                    onConnect(pin.isEmpty ? nil : pin, forceTurn)
+                }
+            }
+            Spacer()
+        }
+        .padding(N4TokensGen.spaceS5)
+        .background(n4.canvasBg.ignoresSafeArea())
+        .onAppear { forceTurn = vm.defaultTurn }
+    }
+}

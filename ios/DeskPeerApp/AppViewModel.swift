@@ -24,6 +24,91 @@ struct DownloadedIpaShareItem: Identifiable {
     let fileURL: URL
 }
 
+struct SessionChromeSnapshot: Equatable {
+    var targetName: String
+    var targetPlatform: String
+    var phase: SessionPhase
+    var statusDetail: String
+    var error: String?
+    var warning: String?
+    var canRetryWithTurn: Bool
+    var permissions: Permissions
+    var monitors: [MonitorInfo]
+    var selectedMonitor: Int?
+    var selectedCodecPreference: VideoCodec
+    var videoCodec: VideoCodec
+    var negotiatedVideoCodecs: [VideoCodec]
+    var requestedFps: Int
+    var resolutionPreset: ResolutionPreset
+    var frameWidth: Int?
+    var frameHeight: Int?
+    var videoFrameSeen: Bool
+
+    init(from s: SessionUiState) {
+        self.targetName = s.targetName
+        self.targetPlatform = s.targetPlatform
+        self.phase = s.phase
+        self.statusDetail = s.statusDetail
+        self.error = s.error
+        self.warning = s.warning
+        self.canRetryWithTurn = s.canRetryWithTurn
+        self.permissions = s.permissions
+        self.monitors = s.monitors
+        self.selectedMonitor = s.selectedMonitor
+        self.selectedCodecPreference = s.selectedCodecPreference
+        self.videoCodec = s.videoCodec
+        self.negotiatedVideoCodecs = s.negotiatedVideoCodecs
+        self.requestedFps = s.requestedFps
+        self.resolutionPreset = s.resolutionPreset
+        self.frameWidth = s.frameWidth
+        self.frameHeight = s.frameHeight
+        self.videoFrameSeen = s.videoFrameSeen
+    }
+}
+
+@MainActor
+final class SessionChromeStore: ObservableObject {
+    @Published var chrome: SessionChromeSnapshot?
+
+    func publish(_ state: SessionUiState?) {
+        let next = state.map(SessionChromeSnapshot.init(from:))
+        if chrome != next {
+            chrome = next
+        }
+    }
+}
+
+@MainActor
+final class SessionTelemetryStore: ObservableObject {
+    @Published var fps: Int?
+    @Published var rttMs: Int?
+    @Published var pathLabel: String = "P2P"
+    @Published var decoderImplementation: String?
+    @Published var framesReceived: Int64?
+    @Published var framesDecoded: Int64?
+    @Published var framesDropped: Int64?
+
+    func publish(_ state: SessionUiState?) {
+        guard let state else {
+            fps = nil
+            rttMs = nil
+            pathLabel = "P2P"
+            decoderImplementation = nil
+            framesReceived = nil
+            framesDecoded = nil
+            framesDropped = nil
+            return
+        }
+        if fps != state.fps { fps = state.fps }
+        if rttMs != state.rttMs { rttMs = state.rttMs }
+        if pathLabel != state.pathLabel { pathLabel = state.pathLabel }
+        if decoderImplementation != state.decoderImplementation { decoderImplementation = state.decoderImplementation }
+        if framesReceived != state.framesReceived { framesReceived = state.framesReceived }
+        if framesDecoded != state.framesDecoded { framesDecoded = state.framesDecoded }
+        if framesDropped != state.framesDropped { framesDropped = state.framesDropped }
+    }
+}
+
 @MainActor
 final class AppViewModel: ObservableObject {
     @Published var isInitialized = false
@@ -43,6 +128,7 @@ final class AppViewModel: ObservableObject {
     @Published var defaultTurn: Bool
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
+    @Published var defaultPointerMode: String
     @Published var activeSessionEngine: WebRTCSessionEngine?
     @Published var activeSessionState: SessionUiState?
     @Published var updateState = UpdateUiState()
@@ -52,6 +138,8 @@ final class AppViewModel: ObservableObject {
     let store: SecureStoreProtocol
     let api: ApiClient
     let identity: GeneratedIdentity
+    let sessionChromeStore = SessionChromeStore()
+    let sessionTelemetry = SessionTelemetryStore()
     private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
 
@@ -80,6 +168,7 @@ final class AppViewModel: ObservableObject {
         self.defaultTurn = store.defaultTurn()
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
+        self.defaultPointerMode = store.defaultPointerMode()
         BackgroundIpaDownloader.shared.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleBackgroundDownloadEvent(event)
@@ -368,11 +457,29 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    private static func normalizeThemePreset(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "n4":
+            return "n4"
+        case "classic":
+            return "classic"
+        default:
+            return "12t"
+        }
+    }
+
     func setThemePreset(_ preset: String) async {
-        let normalized = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "classic" ? "classic" : "12t"
+        let normalized = Self.normalizeThemePreset(preset)
         themePreset = normalized
         store.setThemePreset(normalized)
         await syncPreferences()
+    }
+
+    func setDefaultPointerMode(_ mode: String) {
+        let normalized = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "virtual_mouse"
+            ? "virtual_mouse" : "direct_touch"
+        store.setDefaultPointerMode(normalized)
+        defaultPointerMode = store.defaultPointerMode()
     }
 
     func setColorMode(_ mode: String) async {
@@ -542,6 +649,8 @@ final class AppViewModel: ObservableObject {
         activeSessionEngine?.close()
         activeSessionEngine = nil
         activeSessionState = nil
+        sessionChromeStore.publish(nil)
+        sessionTelemetry.publish(nil)
         if clearGuest {
             Task { await api.clearGuest() }
         }
@@ -571,6 +680,8 @@ final class AppViewModel: ObservableObject {
         }
         activeSessionEngine = engine
         activeSessionState = engine.state
+        sessionChromeStore.publish(engine.state)
+        sessionTelemetry.publish(engine.state)
         let stream = engine.stateStream()
         sessionObserverTask = Task { [weak self] in
             guard let self else { return }
@@ -587,6 +698,8 @@ final class AppViewModel: ObservableObject {
                     retryBanner.canAutoRetryP2P = false
                     retryBanner.statusDetail = "P2P 直连受阻，正在自动重试一次…"
                     self.activeSessionState = retryBanner
+                    self.sessionChromeStore.publish(retryBanner)
+                    self.sessionTelemetry.publish(retryBanner)
                     self.autoRetryTask?.cancel()
                     self.autoRetryTask = Task { @MainActor [weak self] in
                         guard let self, !Task.isCancelled else { return }
@@ -594,7 +707,11 @@ final class AppViewModel: ObservableObject {
                     }
                     return
                 }
-                self.activeSessionState = state
+                self.sessionChromeStore.publish(state)
+                self.sessionTelemetry.publish(state)
+                if self.themePreset != "n4" || self.activeSessionState?.phase != state.phase {
+                    self.activeSessionState = state
+                }
             }
         }
         engine.start()
@@ -700,7 +817,7 @@ final class AppViewModel: ObservableObject {
 
     private func applyAccountPreferences(_ prefs: AccountPreferences) {
         lastAccountPrefs = prefs
-        let preset = prefs.themePreset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "classic" ? "classic" : "12t"
+        let preset = Self.normalizeThemePreset(prefs.themePreset)
         themePreset = preset
         store.setThemePreset(preset)
         if !prefs.colorMode.isEmpty {

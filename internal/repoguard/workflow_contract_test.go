@@ -178,6 +178,8 @@ func TestAgentWorkflowDocsExist(t *testing.T) {
 		{".github", "CODEOWNERS"},
 		{"tools", "verify-local.sh"},
 		{".githooks", "pre-push"},
+		{"ui-spec", "README.md"},
+		{"ui-spec", "motion", "README.md"},
 	}
 
 	for _, parts := range requiredFiles {
@@ -191,9 +193,19 @@ func TestAgentWorkflowDocsExist(t *testing.T) {
 	if !strings.HasPrefix(lessons, "<!-- reviewed-through:") {
 		t.Fatal("LESSONS.md must start with <!-- reviewed-through: marker")
 	}
+	if !strings.Contains(lessons, "ui_architecture_test.go") {
+		t.Fatal("LESSONS.md must reference ui_architecture_test.go")
+	}
+
+	standards := readRepoFile(t, "docs", "code-standards.md")
+	for _, ref := range []string{"ui-spec/README.md", "ui_architecture_test.go"} {
+		if !strings.Contains(standards, ref) {
+			t.Fatalf("docs/code-standards.md must reference %s", ref)
+		}
+	}
 
 	agents := readRepoFile(t, "AGENTS.md")
-	for _, ref := range []string{"LESSONS.md", "docs/code-standards.md", "tools/verify-local.sh"} {
+	for _, ref := range []string{"LESSONS.md", "docs/code-standards.md", "tools/verify-local.sh", "ui-spec/README.md", "ui_architecture_test.go"} {
 		if !strings.Contains(agents, ref) {
 			t.Fatalf("AGENTS.md must reference %s", ref)
 		}

@@ -301,10 +301,16 @@ var registeredThemePresets = []map[string]any{
 		"layout":  "workbench_classic",
 		"default": false,
 	},
+	{
+		"id":      "n4",
+		"name":    "N4 Ceramic Neumorphism",
+		"layout":  "workbench_n4",
+		"default": false,
+	},
 }
 
 func isValidThemePreset(id string) bool {
-	return id == "12t" || id == "classic"
+	return id == "12t" || id == "classic" || id == "n4"
 }
 
 func (s *Server) handleGetPreferences(w http.ResponseWriter, r *http.Request) {

@@ -18,14 +18,22 @@ Before changing code, read in order:
 
 ## UI work
 
-The user requires every UI design and interaction-layout task to consult the `modern-web-guidance` skill before implementation, even though the desktop UI is rendered with MyGo native widgets rather than HTML.
+UI design and interaction guidance lives in the error ledger [`LESSONS.md`](./LESSONS.md) (the external `modern-web-guidance` skill is no longer used). The desktop UI is rendered with MyGo native widgets rather than HTML.
 
 Before changing a window, dialog, form, list, navigation, theme, accessibility behavior, or interaction state:
 
-1. Read the skill instructions at `C:\Users\yangguofeng\.codex\skills\magpie-skills\.skills\modern-web-guidance\SKILL.md`.
-2. Run the required focused `modern-web-guidance` search/retrieve commands for the UI capability being built.
-3. Adapt the guidance to MyGo native UI without adding a WebView.
-4. In the final response, include the required `### Modern Web Guidance` disclosure for retrieved guides that shaped the UI.
+1. Read every UI entry in [`LESSONS.md`](./LESSONS.md) (currently `L-027` architecture & guardrails, `L-028` layout stability & motion, `L-029` visual quality & legibility).
+2. Apply them to MyGo native UI without adding a WebView.
+3. When the change reveals a new UI pitfall, record it in [`LESSONS.md`](./LESSONS.md) first, then fix it.
+4. In the final response, include a `### UI Lessons` disclosure listing which `L-xxx` entries shaped the change.
+
+Frontend architecture & automated guardrails (enforced by [`internal/repoguard/ui_architecture_test.go`](./internal/repoguard/ui_architecture_test.go)):
+
+- Read [`ui-spec/README.md`](./ui-spec/README.md), [`ui-spec/motion/README.md`](./ui-spec/motion/README.md), and [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](./docs/plans/2026-12-03-ui-standards-and-refactor.md) before modifying N4 UI or shared tokens.
+- Keep `ui-spec/` as the single cross-platform token source of truth; never hand-edit generated files (`*_gen.go`, `*Gen.kt`, `*Gen.swift`). Regenerate via `go run ./tools/gen-ui-spec` (or `-target all`) and verify with `go run ./tools/gen-ui-spec -check`.
+- Preserve four-layer physical isolation and legacy fallback: place new N4 UI in `cmd/deskpeer/ui_n4/`, `android/.../ui/n4/`, and `ios/.../UI/N4/` while sharing one business/media core (via `cmd/deskpeer/uibridge` snapshots/actions on desktop).
+- Obey AST guardrails: zero business imports in `internal/ui/desktop/`; no raw color (`ui.Hex`/`RGB`/`RGBA`/`Oklch` or mobile hex literals) outside `styles`; no raw SVG parsing outside `icons`; no raw `.Shadow`/`.InsetShadow`/`.LinearGradient`/`.BorderLinearGradient`/`.Animate`/`.AnimateTo`/`.Spring` or cross-feature imports in `cmd/deskpeer/ui_n4/`; handwritten new UI files `≤ 400` lines and functions `≤ 150` lines; do not grow legacy desktop UI files past `TestLegacyUIFilesDoNotBloat` caps.
+- Verify every UI change with `go test -count=1 ./internal/repoguard` (in addition to `go test ./...` and `bash tools/verify-local.sh`).
 
 ## Engineering
 

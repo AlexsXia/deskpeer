@@ -1493,7 +1493,7 @@ private struct VirtualMouseArrowShape: Shape {
     }
 }
 
-private struct VirtualMouseCursorView: View {
+struct VirtualMouseCursorView: View {
     let leftPressed: Bool
     @Environment(\.deskPeerPalette) private var p
 
@@ -1517,7 +1517,7 @@ private struct VirtualMouseCursorView: View {
     }
 }
 
-private struct VirtualMouseButtonPadLayer: View {
+struct VirtualMouseButtonPadLayer: View {
     let controlsVisible: Bool
     let leftDragLocked: Bool
     let hapticEnabled: Bool
@@ -1841,7 +1841,7 @@ private struct VirtualMouseButtonPadLayer: View {
 
 // MARK: - Preserved System & 3rd-party IME Bridge
 
-private final class RemoteImeTextField: UITextField {
+final class RemoteImeTextField: UITextField {
     var onBackspace: (() -> Void)?
 
     // Always report text present so third-party iOS IMEs (Gboard, Doubao, Sogou, etc.) still emit deleteBackward().
@@ -1857,7 +1857,7 @@ private final class RemoteImeTextField: UITextField {
     }
 }
 
-private struct SystemImeBridgeField: UIViewRepresentable {
+struct SystemImeBridgeField: UIViewRepresentable {
     @Binding var isFocused: Bool
     let onCommitText: (String) -> Void
     let onSpecialKey: (String) -> Void

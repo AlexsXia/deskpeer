@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"time"
@@ -110,6 +111,13 @@ func (a *app) initLocalUIPrefs(envURL string) {
 	if strings.TrimSpace(envURL) != "" {
 		prefs.ServerURL = editableServerURL(envURL)
 	}
+	if envPreset := strings.TrimSpace(os.Getenv("DESKPEER_UI_PRESET")); envPreset != "" {
+		resolved := ResolveThemePreset(envPreset)
+		if strings.EqualFold(resolved.ID, envPreset) {
+			prefs.AccountPrefs.ThemePreset = resolved.ID
+			prefs.AccountPrefs.ColorMode = resolved.DefaultAppearance
+		}
+	}
 	a.localPrefs = prefs
 	a.accountPrefs = prefs.AccountPrefs
 	a.releaseChannel = prefs.ReleaseChannel
@@ -210,7 +218,7 @@ func (a *app) applyAccountPreferences(prefs client.AccountPreferences, persist b
 	a.syncHostAutoLockPolicy(prefs.AutoLockOnDisconnect)
 }
 
-func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUIPrefs) client.AccountPreferences {
+func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUIPrefs, available []client.ThemePresetDescriptor) client.AccountPreferences {
 	if strings.TrimSpace(incoming.Language) == "" {
 		if strings.TrimSpace(local.Language) != "" {
 			incoming.Language = local.Language
@@ -218,6 +226,18 @@ func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUI
 		if (incoming.BitrateCapMbps == 50 && local.AccountPrefs.BitrateCapMbps > 50) ||
 			(incoming.BitrateCapMbps == 24 && local.AccountPrefs.BitrateCapMbps == 0) {
 			incoming.BitrateCapMbps = local.AccountPrefs.BitrateCapMbps
+		}
+	}
+	if local.AccountPrefs.ThemePreset == PresetIDN4 && incoming.ThemePreset != PresetIDN4 && len(available) > 0 {
+		serverSupportsN4 := false
+		for _, p := range available {
+			if strings.EqualFold(strings.TrimSpace(p.ID), PresetIDN4) {
+				serverSupportsN4 = true
+				break
+			}
+		}
+		if !serverSupportsN4 {
+			incoming.ThemePreset = PresetIDN4
 		}
 	}
 	return incoming
@@ -273,7 +293,7 @@ func (a *app) syncAccountPreferences(expectedUserID string) {
 			a.saveAccountPreferencesToServer(a.accountPrefs)
 			return
 		}
-		incoming := preserveLegacyPreferences(resp.Preferences, a.localPrefs)
+		incoming := preserveLegacyPreferences(resp.Preferences, a.localPrefs, resp.AvailablePresets)
 		a.applyAccountPreferences(incoming, true)
 	})
 }
@@ -385,6 +405,9 @@ func (a *app) startHealthMonitor() {
 		for range ticker.C {
 			if a.quitting.Load() {
 				return
+			}
+			if !a.isUIVisible() {
+				continue
 			}
 			a.pingSignalingNow()
 		}
@@ -597,7 +620,7 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			UpdatedAt:             payload.UpdatedAt,
 		}
 		a.update(func() {
-			prefs = preserveLegacyPreferences(prefs, a.localPrefs)
+			prefs = preserveLegacyPreferences(prefs, a.localPrefs, a.availablePresets)
 			if samePreferencesContent(a.accountPrefs, prefs) {
 				a.accountPrefs.UpdatedAt = prefs.UpdatedAt
 				a.localPrefs.AccountPrefs.UpdatedAt = prefs.UpdatedAt

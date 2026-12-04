@@ -1397,6 +1397,10 @@ func (a *app) ensureLocalDeviceForUser(ctx context.Context, userID string, devic
 }
 
 func (a *app) sessionView(c *ui.Context) {
+	if a.isN4Active() {
+		a.renderN4SessionView(c)
+		return
+	}
 	cs := a.session
 	stageStatus := buildSessionStageStatus(cs, a.status, a.err)
 	// Remote desktop video stage intentionally uses a dedicated dark chrome surface

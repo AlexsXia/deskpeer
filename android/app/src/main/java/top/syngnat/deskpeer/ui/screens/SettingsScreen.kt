@@ -198,7 +198,10 @@ fun SettingsScreen(
                 Text(stringResource(R.string.settings_theme_sync_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset != "classic", Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeOptionChip(stringResource(R.string.settings_preset_n4), prefs.themePreset == "n4", Modifier.weight(1f).fillMaxHeight()) {
+                        onUpdatePreferences(prefs.copy(themePreset = "n4"))
+                    }
+                    ThemeOptionChip(stringResource(R.string.settings_preset_12t), prefs.themePreset == "12t" || (prefs.themePreset != "n4" && prefs.themePreset != "classic"), Modifier.weight(1f).fillMaxHeight()) {
                         onUpdatePreferences(prefs.copy(themePreset = "12t"))
                     }
                     ThemeOptionChip(stringResource(R.string.settings_preset_classic), prefs.themePreset == "classic", Modifier.weight(1f).fillMaxHeight()) {

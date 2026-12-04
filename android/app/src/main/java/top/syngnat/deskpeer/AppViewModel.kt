@@ -70,6 +70,7 @@ data class AppUiState(
     val trackpadSensitivity: Float = 1.0f,
     val hapticFeedback: Boolean = true,
     val biometricLock: Boolean = false,
+    val defaultPointerMode: String = "direct_touch",
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -95,6 +96,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             trackpadSensitivity = secureStore.trackpadSensitivity,
             hapticFeedback = secureStore.hapticFeedback,
             biometricLock = secureStore.biometricLock,
+            defaultPointerMode = secureStore.defaultPointerMode,
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -583,8 +585,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAccountPreferences(prefs: AccountPreferences) {
         val rawPreset = prefs.themePreset.trim().lowercase()
+        val normalizedPreset = when (rawPreset) {
+            "n4" -> "n4"
+            "classic" -> "classic"
+            else -> "12t"
+        }
         val normalized = prefs.copy(
-            themePreset = if (rawPreset == "classic") "classic" else "12t",
+            themePreset = normalizedPreset,
             colorMode = prefs.colorMode.trim().lowercase().let { if (it == "light" || it == "dark" || it == "system") it else "dark" },
             defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
             bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),
@@ -654,6 +661,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 biometricLock = biometric,
             )
         }
+    }
+
+    fun setDefaultPointerMode(mode: String) {
+        secureStore.setDefaultPointerMode(mode)
+        updateUi { it.copy(defaultPointerMode = secureStore.defaultPointerMode) }
     }
 
     private fun applyAccountPreferences(prefs: AccountPreferences, fromServer: Boolean = false) {
