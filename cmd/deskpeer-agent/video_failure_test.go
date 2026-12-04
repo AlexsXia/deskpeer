@@ -4,10 +4,34 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func TestVideoFirstFrameTimeoutForBackend(t *testing.T) {
+	cases := []struct {
+		codec   protocol.VideoCodec
+		backend string
+		want    time.Duration
+	}{
+		{protocol.VideoCodecAV1, "sck", 6 * time.Second},
+		{protocol.VideoCodecAV1, "dxgi", 6 * time.Second},
+		{protocol.VideoCodecAV1, "wayland-pipewire", 6 * time.Second},
+		{protocol.VideoCodecVP9, "sck", 5 * time.Second},
+		{protocol.VideoCodecVP8, "dxgi", 5 * time.Second},
+		{protocol.VideoCodecAV1, "avfoundation", 15 * time.Second},
+		{protocol.VideoCodecAV1, "gdigrab", 15 * time.Second},
+		{protocol.VideoCodecVP9, "avfoundation", 10 * time.Second},
+		{protocol.VideoCodecVP8, "x11grab", 10 * time.Second},
+	}
+	for _, tc := range cases {
+		if got := videoFirstFrameTimeoutForBackend(tc.codec, tc.backend); got != tc.want {
+			t.Errorf("videoFirstFrameTimeoutForBackend(%s, %q) = %s, want %s", tc.codec, tc.backend, got, tc.want)
+		}
+	}
+}
 
 func TestHandleMidStreamStallEscalatesNativeThenAltEncoder(t *testing.T) {
 	s := &liveSession{}

@@ -50,6 +50,16 @@ func (s *liveSession) setVideoCodec(codec protocol.VideoCodec) {
 	s.videoCodec.Store(codec)
 }
 
+func (s *liveSession) resetVideoCodecStreamState() {
+	s.videoFrameSent.Store(false)
+	s.videoFrameAt.Store(0)
+	s.videoMidStreamStalls.Store(0)
+	s.pliMu.Lock()
+	s.pliBurstCount = 0
+	s.pliWindowStart = time.Time{}
+	s.pliMu.Unlock()
+}
+
 func (s *liveSession) fallbackVideo(reason string, requested protocol.VideoCodec) bool {
 	return s.fallbackVideoFrom(s.currentVideoCodec(), reason, requested)
 }
@@ -103,10 +113,7 @@ func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason 
 		updated.Codec = next
 		s.videoSettings.Store(&updated)
 	}
-	s.videoFrameSent.Store(false)
-	s.videoFrameAt.Store(0)
-	s.videoMidStreamStalls.Store(0)
-	s.disableNativeCapture.Store(false)
+	s.resetVideoCodecStreamState()
 	s.videoCodecMu.Unlock()
 	if s.agent != nil {
 		s.agent.log.Warn("video codec fallback", "from", current, "to", next, "reason", reason)

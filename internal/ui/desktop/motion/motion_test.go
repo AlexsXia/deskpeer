@@ -22,11 +22,11 @@ func TestSpringOptionsNeverPanicAndSettle(t *testing.T) {
 		}
 	}
 	if SnappySpring().Bounce != 0 || SoftSpring().Bounce != 0 || CarouselSpring().Bounce != 0 {
-		t.Fatalf("N4 springs must default bounce to 0 (L-026): snappy=%v soft=%v carousel=%v",
+		t.Fatalf("N4 springs must default bounce to 0 (L-029): snappy=%v soft=%v carousel=%v",
 			SnappySpring().Bounce, SoftSpring().Bounce, CarouselSpring().Bounce)
 	}
 	if PressScale < 0.97 {
-		t.Fatalf("PressScale = %v, want >= 0.97 (L-026)", PressScale)
+		t.Fatalf("PressScale = %v, want >= 0.97 (L-029)", PressScale)
 	}
 }
 

@@ -55,8 +55,12 @@ func scaledVideoBitrate(base, scale int) int {
 }
 
 func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, maxBitrateKbps int) int {
+	return effectiveVideoBitrateForFPS(width, height, 60, relay, fileActive, scale, maxBitrateKbps)
+}
+
+func effectiveVideoBitrateForFPS(width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int) int {
 	if maxBitrateKbps <= 0 {
-		return scaledVideoBitrate(videoBitrate(width, height, relay, fileActive), scale)
+		return scaledVideoBitrate(videoBitrateForFPS(width, height, fps, relay, fileActive), scale)
 	}
 	targetBps := maxBitrateKbps * 1000
 	if relay {
@@ -122,6 +126,10 @@ func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, 
 }
 
 func videoBitrate(width, height int, relay, fileActive bool) int {
+	return videoBitrateForFPS(width, height, 60, relay, fileActive)
+}
+
+func videoBitrateForFPS(width, height, fps int, relay, fileActive bool) int {
 	bitrate := 0
 	if relay {
 		bitrate = 4_000_000
@@ -136,6 +144,9 @@ func videoBitrate(width, height int, relay, fileActive bool) int {
 			bitrate = 8_000_000
 		default:
 			bitrate = 5_000_000
+		}
+		if fps >= 90 {
+			bitrate = min(bitrate*13/10, maxP2PVideoBitrateBps)
 		}
 	}
 	if fileActive {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,9 +28,17 @@ const (
 )
 
 type updateState struct {
-	checkInFlight atomic.Bool
-	busyPhase     atomic.Bool
-	source        atomic.Pointer[updatecache.ResumableSource]
+	checkInFlight   atomic.Bool
+	busyPhase       atomic.Bool
+	source          atomic.Pointer[updatecache.ResumableSource]
+	installMu       sync.Mutex
+	activeSeq       atomic.Uint64
+	purgeThroughSeq atomic.Uint64
+	purgedSeq       uint64
+
+	// Optional test hooks; nil in production.
+	installRelease func(ctx context.Context, release *mygo.Update, onProgress func(downloaded, total int64)) error
+	dispatchUI     func(fn func())
 
 	open      bool
 	phase     updatePhase
@@ -69,6 +78,22 @@ func (a *app) resumedUpdateBytes() int64 {
 func (a *app) purgeUpdateCache() {
 	if src := a.updates.source.Load(); src != nil {
 		_ = src.PurgeAll()
+	}
+}
+
+func (a *app) dispatchUpdateUI(fn func()) {
+	if a.updates.dispatchUI != nil {
+		a.updates.dispatchUI(fn)
+		return
+	}
+	a.update(fn)
+}
+
+func (a *app) applyPendingUpdatePurgeLocked() {
+	target := a.updates.purgeThroughSeq.Load()
+	if target > a.updates.purgedSeq {
+		a.purgeUpdateCache()
+		a.updates.purgedSeq = target
 	}
 }
 
@@ -216,6 +241,7 @@ func (a *app) downloadUpdate() {
 	release := a.updates.release
 	a.updates.downloadSeq++
 	seq := a.updates.downloadSeq
+	a.updates.activeSeq.Store(seq)
 	a.updates.phase = updateDownloading
 	a.updates.busyPhase.Store(true)
 	a.updates.errorText = ""
@@ -227,12 +253,35 @@ func (a *app) downloadUpdate() {
 	a.updates.lastBytes = 0
 	a.updates.cancel = cancel
 
+	installFn := a.updates.installRelease
+	if installFn == nil {
+		installFn = func(ctx context.Context, rel *mygo.Update, onProgress func(downloaded, total int64)) error {
+			return rel.Install(ctx, onProgress)
+		}
+	}
+
 	go func() {
-		err := release.Install(ctx, func(downloaded, total int64) {
-			a.update(func() { a.recordUpdateProgress(seq, downloaded, total) })
+		a.updates.installMu.Lock()
+		defer a.updates.installMu.Unlock()
+
+		a.applyPendingUpdatePurgeLocked()
+		if ctx.Err() != nil || a.updates.activeSeq.Load() != seq {
+			return
+		}
+
+		err := installFn(ctx, release, func(downloaded, total int64) {
+			a.dispatchUpdateUI(func() { a.recordUpdateProgress(seq, downloaded, total) })
 		})
+		userCanceled := ctx.Err() != nil
 		switch {
-		case err == nil, errors.Is(err, context.Canceled):
+		case userCanceled:
+			if target := a.updates.purgeThroughSeq.Load(); target > a.updates.purgedSeq {
+				a.purgeUpdateCache()
+				a.updates.purgedSeq = target
+			} else {
+				a.purgeUpdateCache()
+			}
+		case err == nil:
 			a.purgeUpdateCache()
 		default:
 			var dlErr *updatecache.DownloadError
@@ -240,13 +289,13 @@ func (a *app) downloadUpdate() {
 				a.purgeUpdateCache()
 			}
 		}
-		a.update(func() {
+		a.dispatchUpdateUI(func() {
 			if a.updates.downloadSeq != seq {
 				return
 			}
 			a.updates.cancel = nil
 			switch {
-			case errors.Is(err, context.Canceled):
+			case userCanceled:
 				a.updates.phase = updateAvailable
 				a.updates.busyPhase.Store(false)
 				a.updates.errorText = ""
@@ -317,6 +366,9 @@ func (a *app) retryUpdate() {
 
 func (a *app) cancelUpdateDownload() {
 	a.updates.downloadSeq++
+	cancelSeq := a.updates.downloadSeq
+	a.updates.activeSeq.Store(cancelSeq)
+	a.updates.purgeThroughSeq.Store(cancelSeq)
 	if a.updates.cancel != nil {
 		a.updates.cancel()
 		a.updates.cancel = nil
@@ -327,6 +379,12 @@ func (a *app) cancelUpdateDownload() {
 	a.updates.downloaded = 0
 	a.updates.total = 0
 	a.updates.speed = 0
+
+	go func() {
+		a.updates.installMu.Lock()
+		defer a.updates.installMu.Unlock()
+		a.applyPendingUpdatePurgeLocked()
+	}()
 }
 
 func (a *app) restartForUpdate() {

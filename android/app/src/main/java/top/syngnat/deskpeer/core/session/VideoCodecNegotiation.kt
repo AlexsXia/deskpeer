@@ -85,6 +85,20 @@ internal fun videoFirstFrameWatchdogTimeoutMs(codec: VideoCodec): Long = when (c
     VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AUTO -> 12_000L
 }
 
+internal fun shouldIgnoreStalePendingCodecStatus(
+    reported: VideoCodec,
+    pending: VideoCodec?,
+    previous: VideoCodec?,
+    statusCodecs: Collection<VideoCodec>,
+    elapsedMs: Long,
+    windowMs: Long = 1_500L,
+): Boolean {
+    if (pending == null || previous == null) return false
+    if (reported != previous) return false
+    if (elapsedMs !in 0L..windowMs) return false
+    return statusCodecs.isEmpty() || pending in statusCodecs
+}
+
 fun videoCodecPreferences(
     primary: List<RtpCapabilities.CodecCapability>,
     all: List<RtpCapabilities.CodecCapability>,
@@ -264,7 +278,7 @@ fun isFakeIpIceCandidate(candidate: String): Boolean {
 fun isLoopbackOrUnspecifiedIceCandidate(candidate: String): Boolean {
     val tokens = candidate.trim().split(Regex("\\s+"))
     if (tokens.size <= 4) return false
-    val host = tokens[4].removePrefix("[").removeSuffix("]").lowercase()
+    val host = tokens[4].removePrefix("[").removeSuffix("]").substringBefore('%').lowercase()
     if (host == "::1" || host == "::" || host == "0:0:0:0:0:0:0:1" || host == "0:0:0:0:0:0:0:0") {
         return true
     }

@@ -1,10 +1,22 @@
 package top.syngnat.deskpeer.core.update
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -18,8 +30,12 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 private class MiniHttpServer(
@@ -27,6 +43,7 @@ private class MiniHttpServer(
 ) : AutoCloseable {
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val port: Int get() = serverSocket.localPort
+    val recordedHeaders = CopyOnWriteArrayList<Map<String, String>>()
     @Volatile
     private var running = true
 
@@ -34,24 +51,28 @@ private class MiniHttpServer(
         thread(isDaemon = true, name = "mini-http-test") {
             while (running) {
                 val socket = runCatching { serverSocket.accept() }.getOrNull() ?: break
-                try {
-                    socket.use { s ->
-                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.US_ASCII))
-                        val requestLine = reader.readLine() ?: return@use
-                        val headers = mutableMapOf<String, String>()
-                        while (true) {
-                            val line = reader.readLine() ?: break
-                            if (line.isEmpty()) break
-                            val idx = line.indexOf(':')
-                            if (idx > 0) {
-                                headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                thread(isDaemon = true, name = "mini-http-conn") {
+                    try {
+                        socket.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.US_ASCII))
+                            val requestLine = reader.readLine() ?: return@use
+                            val headers = mutableMapOf<String, String>()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                val idx = line.indexOf(':')
+                                if (idx > 0) {
+                                    headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                                }
+                            }
+                            if (requestLine.startsWith("GET ")) {
+                                val snapshot = headers.toMap()
+                                recordedHeaders.add(snapshot)
+                                handler(snapshot, s.getOutputStream())
                             }
                         }
-                        if (requestLine.startsWith("GET ")) {
-                            handler(headers, s.getOutputStream())
-                        }
+                    } catch (_: Throwable) {
                     }
-                } catch (_: Throwable) {
                 }
             }
         }
@@ -96,12 +117,12 @@ class ResumableFileDownloaderTest {
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     @Test
-    fun resumesFrom90PercentAfterNetworkDrop() {
+    fun resumesFrom90PercentAfterNetworkDrop() = runBlocking {
         val payload = samplePayload(200 * 1024)
         val sha = sha256Hex(payload)
         val dropAt = (payload.size * 9) / 10
         val requests = AtomicInteger(0)
-        val secondRange = AtomicInteger(0)
+        val secondHeaders = AtomicReference<Map<String, String>?>(null)
         val resumedBytesServed = AtomicLong(0)
 
         MiniHttpServer { headers, out ->
@@ -119,11 +140,7 @@ class ResumableFileDownloaderTest {
                 )
                 return@MiniHttpServer
             }
-            val range = headers["range"]
-            val ifRange = headers["if-range"]
-            assertEquals("bytes=$dropAt-", range)
-            assertEquals("\"apk-v1\"", ifRange)
-            secondRange.incrementAndGet()
+            secondHeaders.set(headers)
             val remaining = payload.size - dropAt
             resumedBytesServed.set(remaining.toLong())
             out.writeHttpResponse(
@@ -184,7 +201,11 @@ class ResumableFileDownloaderTest {
                 onProgress = { received, _ -> progressUpdates.add(received) },
             )
 
-            assertEquals(1, secondRange.get())
+            val hdrs = secondHeaders.get()
+            assertNotNull(hdrs)
+            assertEquals("bytes=$dropAt-", hdrs!!["range"])
+            assertEquals("\"apk-v1\"", hdrs["if-range"])
+            assertEquals("identity", hdrs["accept-encoding"])
             assertEquals((payload.size - dropAt).toLong(), resumedBytesServed.get())
             assertTrue(progressUpdates.first() >= dropAt.toLong())
             assertArrayEquals(payload, partFile.readBytes())
@@ -192,11 +213,12 @@ class ResumableFileDownloaderTest {
     }
 
     @Test
-    fun autoRetriesMidStreamDropWithoutFailing() {
+    fun autoRetriesMidStreamDropWithoutFailing() = runBlocking {
         val payload = samplePayload(128 * 1024)
         val sha = sha256Hex(payload)
         val cut = payload.size / 2
         val requests = AtomicInteger(0)
+        val retryRange = AtomicReference<String?>(null)
 
         MiniHttpServer { headers, out ->
             val n = requests.incrementAndGet()
@@ -213,7 +235,7 @@ class ResumableFileDownloaderTest {
                 )
                 return@MiniHttpServer
             }
-            assertEquals("bytes=$cut-", headers["range"])
+            retryRange.set(headers["range"])
             val remaining = payload.size - cut
             out.writeHttpResponse(
                 statusLine = "206 Partial Content",
@@ -244,12 +266,13 @@ class ResumableFileDownloaderTest {
             )
 
             assertEquals(2, requests.get())
+            assertEquals("bytes=$cut-", retryRange.get())
             assertArrayEquals(payload, partFile.readBytes())
         }
     }
 
     @Test
-    fun fallsBackToFullDownloadWhenServerReturns200OrETagChanges() {
+    fun fallsBackToFullDownloadWhenServerReturns200OrETagChanges() = runBlocking {
         val oldPayload = samplePayload(40 * 1024)
         val newPayload = samplePayload(60 * 1024).also { it[0] = (it[0].toInt() xor 0xff).toByte() }
         val oldSha = sha256Hex(oldPayload)
@@ -301,7 +324,7 @@ class ResumableFileDownloaderTest {
     }
 
     @Test
-    fun handles416AlreadyCompleteAndOversizedPart() {
+    fun handles416AlreadyCompleteAndOversizedPart() = runBlocking {
         val payload = samplePayload(32 * 1024)
         val sha = sha256Hex(payload)
 
@@ -354,6 +377,431 @@ class ResumableFileDownloaderTest {
             )
             assertArrayEquals(payload, partFile.readBytes())
             assertFalse(File(tempFolder.root, "range416.apk.part.meta.tmp").exists())
+        }
+    }
+
+    @Test
+    fun weakETagSkippedInIfRangeAndFallsBackToLastModified() = runBlocking {
+        val payload = samplePayload(8 * 1024)
+        val sha = sha256Hex(payload)
+        val cached = 4 * 1024
+        val lastMod = "Wed, 02 Dec 2026 10:00:00 GMT"
+        val sawHeaders = AtomicReference<Map<String, String>?>(null)
+
+        MiniHttpServer { headers, out ->
+            sawHeaders.set(headers)
+            val remaining = payload.size - cached
+            out.writeHttpResponse(
+                statusLine = "206 Partial Content",
+                headers = listOf(
+                    "ETag" to "W/\"weak-etag\"",
+                    "Last-Modified" to lastMod,
+                    "Content-Range" to "bytes $cached-${payload.size - 1}/${payload.size}",
+                    "Content-Length" to remaining.toString(),
+                ),
+                body = payload,
+                offset = cached,
+                length = remaining,
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "weak.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/weak.apk"
+            partFile.writeBytes(payload.copyOf(cached))
+            metaFile.writeText(
+                """{"url":"$url","sha256":"$sha","totalSize":${payload.size},"etag":"W/\"weak-etag\"","lastModified":"$lastMod"}""",
+            )
+
+            ResumableFileDownloader.download(
+                client = OkHttpClient(),
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                maxAutoRetries = 0,
+            )
+
+            val hdrs = sawHeaders.get()
+            assertNotNull(hdrs)
+            assertEquals(lastMod, hdrs!!["if-range"])
+            assertEquals("identity", hdrs["accept-encoding"])
+            assertArrayEquals(payload, partFile.readBytes())
+        }
+
+        assertFalse(ResumableFileDownloader.isStrongETag("W/\"abc\""))
+        assertFalse(ResumableFileDownloader.isStrongETag("w/\"abc\""))
+        assertFalse(ResumableFileDownloader.isStrongETag("abc"))
+        assertFalse(ResumableFileDownloader.isStrongETag(""))
+        assertTrue(ResumableFileDownloader.isStrongETag("\"strong\""))
+    }
+
+    @Test
+    fun rejects206ETagAndTotalSizeMismatchAndFailsFastAfterFallback() = runBlocking {
+        val oldPayload = samplePayload(10 * 1024)
+        val newPayload = samplePayload(12 * 1024).also { it[0] = (it[0].toInt() xor 0x3c).toByte() }
+        val sha = sha256Hex(newPayload)
+        val requests = AtomicInteger(0)
+
+        MiniHttpServer { headers, out ->
+            val n = requests.incrementAndGet()
+            if (n == 1 && headers["range"] != null) {
+                // Strong ETag conflicts with cached strong ETag!
+                out.writeHttpResponse(
+                    statusLine = "206 Partial Content",
+                    headers = listOf(
+                        "ETag" to "\"different\"",
+                        "Content-Range" to "bytes 5120-${oldPayload.size - 1}/${oldPayload.size}",
+                        "Content-Length" to (oldPayload.size - 5120).toString(),
+                    ),
+                    body = oldPayload,
+                    offset = 5120,
+                    length = oldPayload.size - 5120,
+                )
+                return@MiniHttpServer
+            }
+            out.writeHttpResponse(
+                statusLine = "200 OK",
+                headers = listOf(
+                    "ETag" to "\"different\"",
+                    "Content-Length" to newPayload.size.toString(),
+                ),
+                body = newPayload,
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "mismatch206.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/app.apk"
+            partFile.writeBytes(oldPayload.copyOf(5120))
+            metaFile.writeText(
+                """{"url":"$url","sha256":"$sha","totalSize":${oldPayload.size},"etag":"\"original\""}""",
+            )
+
+            ResumableFileDownloader.download(
+                client = OkHttpClient(),
+                url = url,
+                sha256 = sha,
+                expectedSize = 0L,
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                maxAutoRetries = 0,
+            )
+
+            assertEquals(2, requests.get())
+            assertArrayEquals(newPayload, partFile.readBytes())
+        }
+
+        // Server that always returns malformed 206 must fail fast after 1 fallback without burning retries.
+        val badCalls = AtomicInteger(0)
+        MiniHttpServer { _, out ->
+            badCalls.incrementAndGet()
+            out.writeHttpResponse(
+                statusLine = "206 Partial Content",
+                headers = listOf(
+                    "Content-Range" to "bytes 0-99/100",
+                    "Content-Length" to "100",
+                ),
+                body = ByteArray(100),
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "bad206.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/bad.apk"
+            partFile.writeBytes(ByteArray(50))
+            metaFile.writeText("""{"url":"$url","sha256":"$sha","totalSize":100}""")
+
+            try {
+                ResumableFileDownloader.download(
+                    client = OkHttpClient(),
+                    url = url,
+                    sha256 = sha,
+                    expectedSize = 100L,
+                    userAgent = "DeskPeer-Test",
+                    partFile = partFile,
+                    metaFile = metaFile,
+                    maxAutoRetries = 5,
+                    retryBackoffMs = listOf(10L),
+                )
+                fail("expected IOException on persistent invalid 206")
+            } catch (_: IOException) {
+            }
+            assertEquals("must fail fast without burning retry budget", 2, badCalls.get())
+        }
+    }
+
+    @Test
+    fun parseContentRangeRejectsMalformedBoundsAndSubRange206AdvancesCleanly() = runBlocking {
+        assertNull(ResumableFileDownloader.parseContentRange("bytes 0-10/10"))
+        assertNull(ResumableFileDownloader.parseContentRange("bytes 0-11/10"))
+        assertNull(ResumableFileDownloader.parseContentRange("bytes 0-0/0"))
+        assertNull(ResumableFileDownloader.parseContentRange("bytes 10-5/20"))
+        assertNull(ResumableFileDownloader.parseContentRange("bytes 0-${Long.MAX_VALUE}/*"))
+        assertEquals(ContentRange(0L, 9L, 10L), ResumableFileDownloader.parseContentRange("bytes 0-9/10"))
+        assertEquals(ContentRange(-1L, -1L, 10L), ResumableFileDownloader.parseContentRange("bytes */10"))
+
+        val payload = samplePayload(10 * 1024)
+        val sha = sha256Hex(payload)
+        val chunkSize = 2048
+        val reqs = AtomicInteger(0)
+
+        MiniHttpServer { headers, out ->
+            reqs.incrementAndGet()
+            val start = headers["range"]!!.removePrefix("bytes=").removeSuffix("-").toInt()
+            val end = minOf(start + chunkSize - 1, payload.size - 1)
+            val len = end - start + 1
+            out.writeHttpResponse(
+                statusLine = "206 Partial Content",
+                headers = listOf(
+                    "ETag" to "\"chunked\"",
+                    "Content-Range" to "bytes $start-$end/${payload.size}",
+                    "Content-Length" to len.toString(),
+                ),
+                body = payload,
+                offset = start,
+                length = len,
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "subrange.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/subrange.apk"
+            partFile.writeBytes(payload.copyOf(chunkSize))
+            metaFile.writeText("""{"url":"$url","sha256":"$sha","totalSize":${payload.size},"etag":"\"chunked\""}""")
+
+            ResumableFileDownloader.download(
+                client = OkHttpClient(),
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                maxAutoRetries = 0, // 4 bounded 206 chunks must succeed with 0 retries allowed
+            )
+            assertEquals(4, reqs.get())
+            assertArrayEquals(payload, partFile.readBytes())
+        }
+    }
+
+    @Test
+    fun rejects416WhenTotalMismatchesExpectedSize() = runBlocking {
+        val fullPayload = samplePayload(16 * 1024)
+        val halfPayload = fullPayload.copyOf(8 * 1024)
+        val sha = sha256Hex(fullPayload)
+        val requests = AtomicInteger(0)
+
+        MiniHttpServer { headers, out ->
+            requests.incrementAndGet()
+            if (headers["range"] != null) {
+                // Server reports total == halfPayload.size, which conflicts with expectedSize == fullPayload.size!
+                out.writeHttpResponse(
+                    statusLine = "416 Range Not Satisfiable",
+                    headers = listOf(
+                        "Content-Range" to "bytes */${halfPayload.size}",
+                        "Content-Length" to "0",
+                    ),
+                )
+                return@MiniHttpServer
+            }
+            out.writeHttpResponse(
+                statusLine = "200 OK",
+                headers = listOf("Content-Length" to fullPayload.size.toString()),
+                body = fullPayload,
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "mismatch416.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/app.apk"
+            partFile.writeBytes(halfPayload)
+            metaFile.writeText("""{"url":"$url","sha256":"$sha","totalSize":${fullPayload.size}}""")
+
+            ResumableFileDownloader.download(
+                client = OkHttpClient(),
+                url = url,
+                sha256 = sha,
+                expectedSize = fullPayload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                maxAutoRetries = 0,
+            )
+
+            assertEquals(2, requests.get())
+            assertArrayEquals(fullPayload, partFile.readBytes())
+        }
+    }
+
+    @Test
+    fun enforcesMaxBytesCapAndValidatesSafeUpdateFileNames() = runBlocking {
+        val payload = samplePayload(4096)
+        val sha = sha256Hex(payload)
+
+        MiniHttpServer { _, out ->
+            // Omit Content-Length to verify streaming cap enforcement too.
+            out.writeHttpResponse(
+                statusLine = "200 OK",
+                headers = emptyList(),
+                body = payload,
+            )
+        }.use { server ->
+            val partFile = File(tempFolder.root, "capped.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/big.apk"
+
+            try {
+                ResumableFileDownloader.download(
+                    client = OkHttpClient(),
+                    url = url,
+                    sha256 = sha,
+                    expectedSize = 0L,
+                    userAgent = "DeskPeer-Test",
+                    partFile = partFile,
+                    metaFile = metaFile,
+                    maxAutoRetries = 0,
+                    maxBytes = 2048L,
+                )
+                fail("expected IOException when stream exceeds maxBytes")
+            } catch (_: IOException) {
+            }
+            assertFalse(partFile.exists())
+        }
+
+        val updatesDir = tempFolder.newFolder("safe-updates")
+        val unsafeNames = listOf("", " ", ".", "..", "../evil.apk", "sub/evil.apk", "sub\\evil.apk", "a..b.apk", "bad\u0000.apk", " lead.apk")
+        for (bad in unsafeNames) {
+            assertFalse("expected unsafe: $bad", ResumableFileDownloader.isSafeUpdateFileName(bad))
+            assertNull("expected null resolved path: $bad", ResumableFileDownloader.resolveSafeUpdateFile(updatesDir, bad))
+        }
+        val good = ResumableFileDownloader.resolveSafeUpdateFile(updatesDir, "deskpeer-android-0.0.53-universal.apk")
+        assertNotNull(good)
+        assertEquals(updatesDir.canonicalFile, good!!.parentFile)
+    }
+
+    @Test
+    fun cancelAndImmediateRestartCoordinatorIsRaceFree() = runBlocking {
+        val payload = samplePayload(32 * 1024)
+        val sha = sha256Hex(payload)
+        val firstConnected = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val requestIndex = AtomicInteger(0)
+
+        MiniHttpServer { _, out ->
+            val idx = requestIndex.incrementAndGet()
+            if (idx == 1) {
+                // Stream first half then block so coroutine cancellation must abort the active OkHttp call.
+                out.writeHttpResponse(
+                    statusLine = "200 OK",
+                    headers = listOf("Content-Length" to payload.size.toString()),
+                    body = payload,
+                    offset = 0,
+                    length = 4096,
+                )
+                firstConnected.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+                return@MiniHttpServer
+            }
+            out.writeHttpResponse(
+                statusLine = "200 OK",
+                headers = listOf("Content-Length" to payload.size.toString()),
+                body = payload,
+            )
+        }.use { server ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val coordinator = UpdateDownloadCoordinator(scope)
+            val dir = tempFolder.newFolder("coord")
+            val partFile = File(dir, "app.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            val url = "http://127.0.0.1:${server.port}/app.apk"
+            val client = OkHttpClient()
+
+            val firstCleaned = CompletableDeferred<Unit>()
+            val secondDone = CompletableDeferred<Boolean>()
+            val activeConcurrent = AtomicInteger(0)
+            val maxConcurrent = AtomicInteger(0)
+
+            val job1 = coordinator.startDownload { cancelFlag ->
+                coordinator.operationMutex.withLock {
+                    val c = activeConcurrent.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(c, ::maxOf)
+                    try {
+                        ResumableFileDownloader.download(
+                            client = client,
+                            url = url,
+                            sha256 = sha,
+                            expectedSize = payload.size.toLong(),
+                            userAgent = "DeskPeer-Test",
+                            partFile = partFile,
+                            metaFile = metaFile,
+                            maxAutoRetries = 0,
+                            isCancelled = { cancelFlag.get() },
+                            onCallStarted = { coordinator.registerCall(cancelFlag, it) },
+                        )
+                    } catch (e: CancellationException) {
+                        ResumableFileDownloader.clearPartFiles(partFile, metaFile)
+                        firstCleaned.complete(Unit)
+                        throw e
+                    } finally {
+                        activeConcurrent.decrementAndGet()
+                    }
+                }
+            }
+            assertNotNull(job1)
+            assertTrue("first download did not reach server", firstConnected.await(5, TimeUnit.SECONDS))
+
+            // Cancel first download and IMMEDIATELY start second download!
+            coordinator.cancelDownload()
+            val job2 = coordinator.startDownload { cancelFlag ->
+                coordinator.operationMutex.withLock {
+                    val c = activeConcurrent.incrementAndGet()
+                    maxConcurrent.accumulateAndGet(c, ::maxOf)
+                    try {
+                        assertFalse("new download must get a fresh false cancelFlag", cancelFlag.get())
+                        ResumableFileDownloader.download(
+                            client = client,
+                            url = url,
+                            sha256 = sha,
+                            expectedSize = payload.size.toLong(),
+                            userAgent = "DeskPeer-Test",
+                            partFile = partFile,
+                            metaFile = metaFile,
+                            maxAutoRetries = 0,
+                            isCancelled = { cancelFlag.get() },
+                            onCallStarted = { coordinator.registerCall(cancelFlag, it) },
+                        )
+                        secondDone.complete(true)
+                    } catch (t: Throwable) {
+                        secondDone.completeExceptionally(t)
+                        throw t
+                    } finally {
+                        activeConcurrent.decrementAndGet()
+                    }
+                }
+            }
+            assertNotNull(job2)
+            assertSame("activeJob must point to job2", job2, coordinator.activeJob())
+
+            releaseFirst.countDown()
+            withTimeout(5_000L) {
+                firstCleaned.await()
+                assertTrue(secondDone.await())
+                job2!!.join()
+            }
+            assertEquals(1, maxConcurrent.get())
+            assertArrayEquals(payload, partFile.readBytes())
+            assertNull("activeJob cleared after job2 finishes", coordinator.activeJob())
+
+            // Verify idle cancel runs cleanup under operationMutex.
+            val idleCleaned = CompletableDeferred<Unit>()
+            coordinator.cancelDownload(
+                onIdleCleanup = {
+                    ResumableFileDownloader.clearPartFiles(partFile, metaFile)
+                    idleCleaned.complete(Unit)
+                },
+            )
+            withTimeout(5_000L) { idleCleaned.await() }
+            assertFalse(partFile.exists())
+            scope.cancel()
         }
     }
 }

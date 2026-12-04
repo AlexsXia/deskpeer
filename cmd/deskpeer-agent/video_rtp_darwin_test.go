@@ -185,3 +185,110 @@ func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testi
 		t.Fatalf("SCK startup attempts = %d, want 2", attempts)
 	}
 }
+
+func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T) {
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
+	prevStream := startDarwinDisplayStream
+	prevDelay := darwinSCKRetryDelay
+	prevIndex := avfoundationScreenIndex
+	darwinSCKRetryDelay = time.Millisecond
+	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
+	defer func() {
+		startDarwinDisplayStream = prevStream
+		darwinSCKRetryDelay = prevDelay
+		avfoundationScreenIndex = prevIndex
+	}()
+
+	permanentErrs := []struct {
+		name string
+		err  error
+	}{
+		{"startup_timeout", errors.New("ScreenCaptureKit stream: startup timed out")},
+		{"unsupported_macos", errors.New("ScreenCaptureKit stream requires macOS 13 or newer")},
+		{"cgo_disabled", errors.New("ScreenCaptureKit stream requires CGO")},
+		{"tcc_declined", errors.New("ScreenCaptureKit stream: The user declined TCCs for application, window, display capture")},
+		{"permission_denied", errors.New("ScreenCaptureKit stream: Screen Recording permission denied")},
+	}
+	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
+	for _, tc := range permanentErrs {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts := 0
+			startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+				attempts++
+				return nil, tc.err
+			}
+			_, _, err := startVideoCapture(
+				context.Background(),
+				nil,
+				"/nonexistent/deskpeer-missing-ffmpeg",
+				protocol.VideoCodecAV1,
+				"libsvtav1",
+				monitor,
+				1280,
+				720,
+				60,
+				false,
+				false,
+				100,
+				0,
+				false,
+				false,
+				true,
+				io.Discard,
+			)
+			if err == nil {
+				t.Fatal("expected error from missing ffmpeg after SCK fallback")
+			}
+			if attempts != 1 {
+				t.Fatalf("SCK attempts for %s = %d, want 1 (no retry)", tc.name, attempts)
+			}
+		})
+	}
+
+	t.Run("context_canceled", func(t *testing.T) {
+		attempts := 0
+		ctx, cancel := context.WithCancel(context.Background())
+		startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+			attempts++
+			cancel()
+			return nil, context.Canceled
+		}
+		_, _, err := startVideoCapture(
+			ctx,
+			nil,
+			"/nonexistent/deskpeer-missing-ffmpeg",
+			protocol.VideoCodecAV1,
+			"libsvtav1",
+			monitor,
+			1280,
+			720,
+			60,
+			false,
+			false,
+			100,
+			0,
+			false,
+			false,
+			true,
+			io.Discard,
+		)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if attempts != 1 {
+			t.Fatalf("SCK attempts for canceled ctx = %d, want 1", attempts)
+		}
+	})
+}
+
+func TestDarwinSCKKeepaliveInterval(t *testing.T) {
+	if got := sckKeepaliveInterval("libsvtav1"); got != 100*time.Millisecond {
+		t.Fatalf("sckKeepaliveInterval(libsvtav1) = %s, want 100ms", got)
+	}
+	if got := sckKeepaliveInterval("libvpx-vp9"); got != 500*time.Millisecond {
+		t.Fatalf("sckKeepaliveInterval(libvpx-vp9) = %s, want 500ms", got)
+	}
+	if got := sckKeepaliveInterval("libvpx"); got != 500*time.Millisecond {
+		t.Fatalf("sckKeepaliveInterval(libvpx) = %s, want 500ms", got)
+	}
+}

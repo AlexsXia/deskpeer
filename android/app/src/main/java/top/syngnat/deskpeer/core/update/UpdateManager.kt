@@ -11,12 +11,12 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,7 +24,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
-import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import top.syngnat.deskpeer.BuildConfig
@@ -34,6 +33,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AvailableUpdate(
     val version: String,
@@ -81,11 +81,7 @@ class UpdateManager(context: Context) {
     private val stateFlow = MutableStateFlow(UpdateUiState(currentVersion = currentVersion))
     private val operationMutex = Mutex()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val downloadControlLock = Any()
-    private var activeDownloadJob: Job? = null
-    private var activeDownloadCall: Call? = null
-    @Volatile
-    private var cancelRequested = false
+    private val coordinator = UpdateDownloadCoordinator(appScope, operationMutex)
     @Volatile
     private var appInForeground = true
     @Volatile
@@ -129,6 +125,9 @@ class UpdateManager(context: Context) {
                 release.assets.map { it.name },
                 Build.SUPPORTED_ABIS.firstOrNull().orEmpty(),
             ) ?: throw UpdateException(UpdateError.NO_RELEASE, "Release has no compatible APK")
+            if (!ResumableFileDownloader.isSafeUpdateFileName(apkName)) {
+                throw UpdateException(UpdateError.NO_RELEASE, "Release APK name is unsafe")
+            }
             val apk = release.assets.first { it.name == apkName }
             val checksum = apk.digest?.removePrefix("sha256:")?.lowercase(Locale.US)
                 ?.takeIf { SHA256_REGEX.matches(it) }
@@ -183,41 +182,26 @@ class UpdateManager(context: Context) {
     }
 
     fun startDownloadAndInstall() {
-        synchronized(downloadControlLock) {
-            if (activeDownloadJob?.isActive == true) return
-            cancelRequested = false
-            activeDownloadJob = appScope.launch {
-                try {
-                    downloadAndInstall()
-                } finally {
-                    synchronized(downloadControlLock) {
-                        activeDownloadJob = null
-                    }
-                }
-            }
+        coordinator.startDownload { cancelFlag ->
+            downloadAndInstallInternal(cancelFlag)
         }
     }
 
     fun cancelDownload() {
-        val jobToCancel: Job?
-        val callToCancel: Call?
         val available = stateFlow.value.available
-        synchronized(downloadControlLock) {
-            cancelRequested = true
-            jobToCancel = activeDownloadJob
-            callToCancel = activeDownloadCall
-            activeDownloadJob = null
-            activeDownloadCall = null
-        }
-        callToCancel?.cancel()
-        jobToCancel?.cancel()
-        if (jobToCancel == null && available != null) {
-            appScope.launch(Dispatchers.IO) {
-                val dir = File(appContext.cacheDir, "updates")
-                val part = File(dir, "${available.apkName}.part")
-                ResumableFileDownloader.clearPartFiles(part, ResumableFileDownloader.metaFileFor(part))
-            }
-        }
+        coordinator.cancelDownload(
+            onIdleCleanup = available?.let { update ->
+                {
+                    if (!stateFlow.value.downloading) {
+                        val dir = File(appContext.cacheDir, "updates")
+                        val part = ResumableFileDownloader.resolveSafeUpdateFile(dir, "${update.apkName}.part")
+                        if (part != null) {
+                            ResumableFileDownloader.clearPartFiles(part, ResumableFileDownloader.metaFileFor(part))
+                        }
+                    }
+                }
+            },
+        )
         UpdateDownloadService.stopProgress(appContext)
         stateFlow.update {
             it.copy(
@@ -230,13 +214,29 @@ class UpdateManager(context: Context) {
         }
     }
 
-    suspend fun download() = operationMutex.withLock {
-        downloadLocked()
+    suspend fun download() {
+        val cancelFlag = coordinator.registerDirectCancelFlag()
+        try {
+            operationMutex.withLock {
+                downloadLocked(cancelFlag)
+            }
+        } finally {
+            coordinator.unregisterDirectCancelFlag(cancelFlag)
+        }
     }
 
-    suspend fun downloadAndInstall(): Boolean = operationMutex.withLock {
+    suspend fun downloadAndInstall(): Boolean {
+        val cancelFlag = coordinator.registerDirectCancelFlag()
+        return try {
+            downloadAndInstallInternal(cancelFlag)
+        } finally {
+            coordinator.unregisterDirectCancelFlag(cancelFlag)
+        }
+    }
+
+    private suspend fun downloadAndInstallInternal(cancelFlag: AtomicBoolean): Boolean = operationMutex.withLock {
         val update = stateFlow.value.available
-        val ready = downloadLocked()
+        val ready = downloadLocked(cancelFlag)
         if (!ready) return@withLock false
         if (appInForeground) {
             val started = install()
@@ -251,7 +251,10 @@ class UpdateManager(context: Context) {
         false
     }
 
-    private suspend fun downloadLocked(): Boolean {
+    private suspend fun downloadLocked(cancelFlag: AtomicBoolean): Boolean {
+        if (cancelFlag.get() || !currentCoroutineContext().isActive) {
+            throw CancellationException("Download cancelled")
+        }
         val update = stateFlow.value.available ?: return false
         if (stateFlow.value.downloading) {
             return false
@@ -259,9 +262,12 @@ class UpdateManager(context: Context) {
         if (stateFlow.value.downloaded && downloadedFile?.exists() == true) {
             return true
         }
-        cancelRequested = false
-        val updatesDir = File(appContext.cacheDir, "updates")
-        val partFile = File(updatesDir, "${update.apkName}.part")
+        val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
+        val partFile = ResumableFileDownloader.resolveSafeUpdateFile(updatesDir, "${update.apkName}.part")
+            ?: run {
+                stateFlow.update { it.copy(error = UpdateError.INSTALL) }
+                return false
+            }
         val initialProgress = ResumableFileDownloader.readResumableProgress(
             partFile = partFile,
             metaFile = ResumableFileDownloader.metaFileFor(partFile),
@@ -282,7 +288,7 @@ class UpdateManager(context: Context) {
             )
         }
         return try {
-            val file = withContext(Dispatchers.IO) { downloadAndVerifyApk(update) }
+            val file = withContext(Dispatchers.IO) { downloadAndVerifyApk(update, cancelFlag) }
             downloadedFile = file
             UpdateDownloadService.stopProgress(appContext)
             stateFlow.update {
@@ -306,7 +312,8 @@ class UpdateManager(context: Context) {
         } catch (_: IOException) {
             downloadedFile = null
             UpdateDownloadService.stopProgress(appContext)
-            val err = if (cancelRequested) null else UpdateError.NETWORK
+            val wasCancelled = cancelFlag.get() || !currentCoroutineContext().isActive
+            val err = if (wasCancelled) null else UpdateError.NETWORK
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
             }
@@ -314,7 +321,8 @@ class UpdateManager(context: Context) {
         } catch (_: Throwable) {
             downloadedFile = null
             UpdateDownloadService.stopProgress(appContext)
-            val err = if (cancelRequested) null else UpdateError.UNKNOWN
+            val wasCancelled = cancelFlag.get() || !currentCoroutineContext().isActive
+            val err = if (wasCancelled) null else UpdateError.UNKNOWN
             stateFlow.update {
                 it.copy(downloading = false, downloadProgress = null, downloaded = false, error = err)
             }
@@ -412,10 +420,12 @@ class UpdateManager(context: Context) {
         }
     }
 
-    private fun downloadAndVerifyApk(update: AvailableUpdate): File {
+    private suspend fun downloadAndVerifyApk(update: AvailableUpdate, cancelFlag: AtomicBoolean): File {
         val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
-        val target = File(dir, update.apkName)
-        val temp = File(dir, "${update.apkName}.part")
+        val target = ResumableFileDownloader.resolveSafeUpdateFile(dir, update.apkName)
+            ?: throw UpdateException(UpdateError.INSTALL, "Unsafe APK filename")
+        val temp = ResumableFileDownloader.resolveSafeUpdateFile(dir, "${update.apkName}.part")
+            ?: throw UpdateException(UpdateError.INSTALL, "Unsafe APK part filename")
         val metaFile = ResumableFileDownloader.metaFileFor(temp)
 
         dir.listFiles()?.forEach { child ->
@@ -437,7 +447,7 @@ class UpdateManager(context: Context) {
             target.delete()
         }
 
-        if (cancelRequested) {
+        if (cancelFlag.get() || !currentCoroutineContext().isActive) {
             throw CancellationException("Download cancelled")
         }
 
@@ -451,14 +461,9 @@ class UpdateManager(context: Context) {
                 userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
                 partFile = temp,
                 metaFile = metaFile,
-                isCancelled = { cancelRequested },
+                isCancelled = { cancelFlag.get() },
                 onCallStarted = { call ->
-                    synchronized(downloadControlLock) {
-                        if (call != null && cancelRequested) {
-                            call.cancel()
-                        }
-                        activeDownloadCall = call
-                    }
+                    coordinator.registerCall(cancelFlag, call)
                 },
                 onProgress = { received, total ->
                     if (total > 0L) {
@@ -492,9 +497,7 @@ class UpdateManager(context: Context) {
             target.delete()
             throw t
         } finally {
-            synchronized(downloadControlLock) {
-                activeDownloadCall = null
-            }
+            coordinator.registerCall(cancelFlag, null)
         }
     }
 

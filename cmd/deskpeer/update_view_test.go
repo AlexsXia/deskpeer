@@ -1,12 +1,21 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"syngnat.top/deskpeer/internal/updatecache"
 )
 
@@ -86,25 +95,6 @@ func TestSelectLocalizedReleaseNotes(t *testing.T) {
 
 func TestRecordUpdateProgressDoesNotSpikeSpeedDuringResumedPrefix(t *testing.T) {
 	payload := make([]byte, 1000)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Range") != "bytes=900-" {
-			http.Error(w, "missing range", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Range", "bytes 900-999/1000")
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write(payload[900:])
-	}))
-	defer srv.Close()
-
-	cacheDir := filepath.Join(t.TempDir(), "updates")
-	src := updatecache.NewResumableSource(updatecache.Options{
-		CacheDir:         cacheDir,
-		Client:           srv.Client(),
-		DisableAutoRetry: true,
-	})
-	// Prime a 900-byte .part file by opening an endpoint that drops after 900 bytes,
-	// or drive ActiveResumedBytes directly through two opens.
 	srvDrop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") == "bytes=900-" {
 			w.Header().Set("Content-Range", "bytes 900-999/1000")
@@ -122,6 +112,13 @@ func TestRecordUpdateProgressDoesNotSpikeSpeedDuringResumedPrefix(t *testing.T) 
 		}
 	}))
 	defer srvDrop.Close()
+
+	cacheDir := filepath.Join(t.TempDir(), "updates")
+	src := updatecache.NewResumableSource(updatecache.Options{
+		CacheDir:         cacheDir,
+		Client:           srvDrop.Client(),
+		DisableAutoRetry: true,
+	})
 
 	rc1, err := src.Open(t.Context(), srvDrop.URL+"/pkg.tar.gz")
 	if err != nil {
@@ -161,5 +158,243 @@ func TestRecordUpdateProgressDoesNotSpikeSpeedDuringResumedPrefix(t *testing.T) 
 	a.recordUpdateProgress(1, 960, 1000)
 	if a.updates.speed <= 0 {
 		t.Fatalf("expected positive download speed after resumed prefix, got %v", a.updates.speed)
+	}
+}
+
+func TestUpdateControllerStallPreservesPartAndSetsError(t *testing.T) {
+	payload := make([]byte, 32*1024)
+	for i := range payload {
+		payload[i] = byte((i*19 + 3) & 0xff)
+	}
+	partial := 16 * 1024
+	var attempt atomic.Int32
+	unblockStall := make(chan struct{})
+	defer close(unblockStall)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempt.Add(1) == 1 {
+			w.Header().Set("ETag", `"ctrl-stall"`)
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload[:partial])
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-unblockStall:
+			}
+			return
+		}
+		w.Header().Set("ETag", `"ctrl-stall"`)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", partial, len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)-partial))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[partial:])
+	}))
+	defer srv.Close()
+
+	cacheDir := filepath.Join(t.TempDir(), "updates")
+	src := updatecache.NewResumableSource(updatecache.Options{
+		CacheDir:         cacheDir,
+		Client:           srv.Client(),
+		StallTimeout:     80 * time.Millisecond,
+		DisableAutoRetry: true,
+	})
+
+	var uiMu sync.Mutex
+	phaseChanged := make(chan updatePhase, 8)
+	a := &app{}
+	a.updates.source.Store(src)
+	a.updates.release = &mygo.Update{Version: "0.0.53"}
+	a.updates.phase = updateAvailable
+	a.updates.dispatchUI = func(fn func()) {
+		uiMu.Lock()
+		fn()
+		p := a.updates.phase
+		uiMu.Unlock()
+		select {
+		case phaseChanged <- p:
+		default:
+		}
+	}
+	a.updates.installRelease = func(ctx context.Context, _ *mygo.Update, onProgress func(downloaded, total int64)) error {
+		rc, err := src.Open(ctx, srv.URL+"/pkg.tar.gz")
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		var total int64
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := rc.Read(buf)
+			if n > 0 {
+				total += int64(n)
+				onProgress(total, int64(len(payload)))
+			}
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			if rerr != nil {
+				return rerr
+			}
+		}
+	}
+
+	uiMu.Lock()
+	a.downloadUpdate()
+	uiMu.Unlock()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case p := <-phaseChanged:
+			if p == updateError {
+				goto stalled
+			}
+			if p == updateAvailable {
+				t.Fatal("stall erroneously reset phase to updateAvailable as if user canceled")
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for stall to transition to updateError")
+		}
+	}
+
+stalled:
+	uiMu.Lock()
+	errText := a.updates.errorText
+	uiMu.Unlock()
+	if !strings.Contains(errText, updatecache.ErrDownloadStalled.Error()) {
+		t.Fatalf("errorText = %q, want stall error", errText)
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir cacheDir: %v", err)
+	}
+	hasPart := false
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".part") {
+			hasPart = true
+		}
+	}
+	if !hasPart {
+		t.Fatal("expected .part file preserved after stall timeout")
+	}
+
+	// Retrying after stall resumes from .part and completes to updateReady.
+	uiMu.Lock()
+	a.retryUpdate()
+	uiMu.Unlock()
+
+	deadline = time.After(5 * time.Second)
+	for {
+		select {
+		case p := <-phaseChanged:
+			if p == updateReady {
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for retry after stall to reach updateReady")
+		}
+	}
+}
+
+func TestUpdateControllerCancelAndImmediateRestartSerializesInstallAndPurge(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "updates")
+	src := updatecache.NewResumableSource(updatecache.Options{CacheDir: cacheDir})
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var uiMu sync.Mutex
+	var inFlight atomic.Int32
+	var maxConcurrent atomic.Int32
+	firstStarted := make(chan struct{})
+	firstExited := atomic.Bool{}
+	secondReady := make(chan struct{})
+	var installCount atomic.Int32
+
+	a := &app{}
+	a.updates.source.Store(src)
+	a.updates.release = &mygo.Update{Version: "0.0.53"}
+	a.updates.phase = updateAvailable
+	a.updates.dispatchUI = func(fn func()) {
+		uiMu.Lock()
+		fn()
+		p := a.updates.phase
+		uiMu.Unlock()
+		if p == updateReady {
+			select {
+			case secondReady <- struct{}{}:
+			default:
+			}
+		}
+	}
+	a.updates.installRelease = func(ctx context.Context, _ *mygo.Update, onProgress func(downloaded, total int64)) error {
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+
+		n := installCount.Add(1)
+		if n == 1 {
+			_ = os.WriteFile(filepath.Join(cacheDir, "first.part"), []byte("partial1"), 0o600)
+			close(firstStarted)
+			<-ctx.Done()
+			// Simulate wind-down latency before Install returns.
+			time.Sleep(40 * time.Millisecond)
+			firstExited.Store(true)
+			return ctx.Err()
+		}
+
+		// Second download MUST NOT start until first exited AND its cancel purge completed!
+		if !firstExited.Load() {
+			return errors.New("second install started before first exited")
+		}
+		if _, err := os.Stat(filepath.Join(cacheDir, "first.part")); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("stale first.part still existed when second install started: %v", err)
+		}
+		secondPart := filepath.Join(cacheDir, "second.part")
+		if err := os.WriteFile(secondPart, []byte("partial2"), 0o600); err != nil {
+			return err
+		}
+		time.Sleep(30 * time.Millisecond)
+		if _, err := os.Stat(secondPart); err != nil {
+			return fmt.Errorf("second.part was clobbered by canceled first download purge: %v", err)
+		}
+		onProgress(100, 100)
+		return nil
+	}
+
+	uiMu.Lock()
+	a.downloadUpdate()
+	uiMu.Unlock()
+
+	<-firstStarted
+
+	// Immediately cancel and restart on the UI thread.
+	uiMu.Lock()
+	a.cancelUpdateDownload()
+	a.downloadUpdate()
+	uiMu.Unlock()
+
+	select {
+	case <-secondReady:
+	case <-time.After(5 * time.Second):
+		uiMu.Lock()
+		p, errText := a.updates.phase, a.updates.errorText
+		uiMu.Unlock()
+		t.Fatalf("timed out waiting for restarted download: phase=%v err=%q", p, errText)
+	}
+
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("max concurrent installs = %d, want 1", maxConcurrent.Load())
+	}
+	if installCount.Load() != 2 {
+		t.Fatalf("installCount = %d, want 2", installCount.Load())
 	}
 }

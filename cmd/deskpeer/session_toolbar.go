@@ -291,10 +291,16 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 				tText(c, "Frame rate").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
 				ui.Box(c).Grow(1)
+				if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
+					cs.videoFPSIndex = protocol.FPSIndex(60)
+				}
 				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "90", "120").
 					Label(tr("Frame rate")).
 					Tooltip(tr("Supports up to 120 fps on P2P (60 fps default). TURN relay is capped at 30 fps to keep latency stable."))
 				if fps.Changed() {
+					if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
+						cs.videoFPSIndex = protocol.FPSIndex(60)
+					}
 					cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 					cs.sendVideoSettings()
 				}
@@ -339,12 +345,15 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 						}
 						labels[index] = strings.ToUpper(string(codec))
 					}
-					codec := ui.Segmented(c, &cs.videoCodecIndex, labels...).
+					selectedIdx := cs.clampedVideoCodecIndex(len(labels))
+					codec := ui.Segmented(c, &selectedIdx, labels...).
 						Label(tr("Codec")).
 						Tooltip(tr("Auto uses VP8 for lower latency. Select VP9 explicitly for higher compression. AV1 is experimental."))
 					if codec.Changed() {
-						cs.preferredVideoCodec = cs.currentVideoCodecPreference()
-						cs.status = tr("Codec: ") + labels[cs.videoCodecIndex]
+						selectedIdx = clampSegmentedIndex(selectedIdx, len(labels))
+						cs.setVideoCodecIndex(selectedIdx)
+						cs.preferredVideoCodec = choices[selectedIdx]
+						cs.status = tr("Codec: ") + labels[selectedIdx]
 						cs.sendVideoSettings()
 					}
 				})
@@ -549,4 +558,54 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				},
 			).Tooltip(formatSessionToolTipWithShortcut("Disconnect Session", "", a.shortcutPrefs(), shortcutDisconnect, runtime.GOOS))
 		})
+}
+
+func clampSegmentedIndex(index, count int) int {
+	if count <= 0 || index < 0 || index >= count {
+		return 0
+	}
+	return index
+}
+
+func (cs *controllerSession) clampedVideoCodecIndex(count int) int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	clamped := clampSegmentedIndex(cs.videoCodecIndex, count)
+	if cs.videoCodecIndex != clamped {
+		cs.videoCodecIndex = clamped
+	}
+	return clamped
+}
+
+func (cs *controllerSession) setVideoCodecIndex(index int) {
+	cs.mu.Lock()
+	cs.videoCodecIndex = clampSegmentedIndex(index, len(cs.videoCodecChoices))
+	cs.mu.Unlock()
+}
+
+func (cs *controllerSession) reconcileVideoCodecIndex(activeCodec protocol.VideoCodec) {
+	choices := cs.videoCodecChoicesSnapshot()
+	if len(choices) == 0 {
+		cs.setVideoCodecIndex(0)
+		return
+	}
+	if cs.preferredVideoCodec != "" && cs.preferredVideoCodec != protocol.VideoCodecAuto {
+		for index, choice := range choices {
+			if choice == cs.preferredVideoCodec {
+				cs.setVideoCodecIndex(index)
+				return
+			}
+		}
+		if activeCodec != "" && activeCodec != protocol.VideoCodecAuto {
+			for index, choice := range choices {
+				if choice == activeCodec {
+					cs.preferredVideoCodec = activeCodec
+					cs.setVideoCodecIndex(index)
+					return
+				}
+			}
+		}
+		cs.preferredVideoCodec = protocol.VideoCodecAuto
+	}
+	cs.setVideoCodecIndex(0)
 }

@@ -3,8 +3,9 @@ import Foundation
 
 public enum IceIpv6Policy {
     private static let ipv6HostTypePref: UInt32 = 126
-    private static let ipv4HostTypePrefCap: UInt32 = 108
-    private static let ipv6SrflxTypePref: UInt32 = 112
+    private static let ipv6SrflxTypePref: UInt32 = 116
+    private static let ipv4HostTypePrefCap: UInt32 = 112
+    private static let ipv4TcpHostTypePrefCap: UInt32 = 99
 
     public static func isGlobalUnicastIpv6(_ host: String) -> Bool {
         var clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -28,11 +29,34 @@ public enum IceIpv6Policy {
         if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 {
             return false
         }
+        // Reject Benchmarking 2001:2::/48 (RFC 5180)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x02 && bytes[4] == 0x00 && bytes[5] == 0x00 {
+            return false
+        }
+        // Reject ORCHID 2001:10::/28 (RFC 4843) & ORCHIDv2 2001:20::/28 (RFC 7343)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && ((bytes[3] & 0xf0) == 0x10 || (bytes[3] & 0xf0) == 0x20) {
+            return false
+        }
+        // Reject Documentation 2001:db8::/32 (RFC 3849)
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8 {
+            return false
+        }
         // Reject deprecated 6to4 2002::/16
         if bytes[0] == 0x20 && bytes[1] == 0x02 {
             return false
         }
+        // Reject Documentation 3fff::/20 (RFC 9637)
+        if bytes[0] == 0x3f && bytes[1] == 0xff && (bytes[2] & 0xf0) == 0x00 {
+            return false
+        }
         return true
+    }
+
+    public static func isIpv4Literal(_ host: String) -> Bool {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !clean.contains(":") else { return false }
+        var addr = in_addr()
+        return clean.withCString { Darwin.inet_pton(AF_INET, $0, &addr) == 1 }
     }
 
     public static func isDisallowedIpv6Candidate(_ candidate: String) -> Bool {
@@ -55,8 +79,9 @@ public enum IceIpv6Policy {
         let hasAttrPrefix = trimmed.hasPrefix("a=")
         let body = hasAttrPrefix ? String(trimmed.dropFirst(2)) : trimmed
         var fields = body.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard fields.count >= 8,
-              fields[2].lowercased() == "udp",
+        guard fields.count >= 8 else { return candidate }
+        let proto = fields[2].lowercased()
+        guard proto == "udp" || proto == "tcp",
               let component = Int(fields[1]),
               let origPrio = UInt32(fields[3]) else {
             return candidate
@@ -75,10 +100,17 @@ public enum IceIpv6Policy {
         let clampedComp = min(max(component, 1), 256)
         let compOffset = UInt32(256 - clampedComp)
         let isIpv6 = host.contains(":")
-        let isIpv4 = !isIpv6 && host.contains(".")
+        let isIpv4 = !isIpv6 && isIpv4Literal(host)
 
         let newPrio: UInt32
-        if isIpv6 && isGlobalUnicastIpv6(host) && candType == "host" {
+        if proto == "tcp" {
+            if isIpv4 && candType == "host" {
+                let capped = (ipv4TcpHostTypePrefCap << 24) | (65535 << 8) | compOffset
+                newPrio = min(origPrio, capped)
+            } else {
+                return candidate
+            }
+        } else if isIpv6 && isGlobalUnicastIpv6(host) && candType == "host" {
             let desired = (ipv6HostTypePref << 24) | (65535 << 8) | compOffset
             newPrio = max(origPrio, desired)
         } else if isIpv6 && isGlobalUnicastIpv6(host) && candType == "srflx" {
@@ -95,6 +127,69 @@ public enum IceIpv6Policy {
         fields[3] = String(newPrio)
         let rebuilt = fields.joined(separator: " ")
         return hasAttrPrefix ? "a=\(rebuilt)" : rebuilt
+    }
+
+    public static func prioritizeAndFilterSdp(sdp: String, forceRelay: Bool, p2pOnly: Bool) -> String {
+        guard !sdp.isEmpty else { return sdp }
+        var out = ""
+        out.reserveCapacity(sdp.count)
+
+        let scalars = sdp.unicodeScalars
+        var idx = scalars.startIndex
+        let end = scalars.endIndex
+        while idx < end {
+            let lineStart = idx
+            var lineEnd = idx
+            while lineEnd < end && scalars[lineEnd] != "\n" {
+                lineEnd = scalars.index(after: lineEnd)
+            }
+            let eol: String
+            let contentEnd: String.UnicodeScalarView.Index
+            if lineEnd < end {
+                if lineEnd > lineStart && scalars[scalars.index(before: lineEnd)] == "\r" {
+                    contentEnd = scalars.index(before: lineEnd)
+                    eol = "\r\n"
+                } else {
+                    contentEnd = lineEnd
+                    eol = "\n"
+                }
+                idx = scalars.index(after: lineEnd)
+            } else {
+                contentEnd = end
+                eol = ""
+                idx = end
+            }
+
+            let line = String(scalars[lineStart..<contentEnd])
+            if line.hasPrefix("a=candidate:") {
+                let candAttr = String(line.dropFirst(2))
+                if !isEmbeddedCandidateAllowed(candAttr, forceRelay: forceRelay, p2pOnly: p2pOnly) {
+                    continue
+                }
+                out.append(prioritizeIceCandidateSdp(line))
+                out.append(eol)
+            } else {
+                out.append(line)
+                out.append(eol)
+            }
+        }
+        return out
+    }
+
+    private static func isEmbeddedCandidateAllowed(_ candAttr: String, forceRelay: Bool, p2pOnly: Bool) -> Bool {
+        if VideoCodecNegotiation.isFakeIpIceCandidate(candAttr) ||
+            VideoCodecNegotiation.isLoopbackOrUnspecifiedIceCandidate(candAttr) ||
+            isDisallowedIpv6Candidate(candAttr) {
+            return false
+        }
+        let isRelay = candAttr.lowercased().contains(" typ relay")
+        if forceRelay {
+            return isRelay
+        }
+        if p2pOnly && isRelay {
+            return false
+        }
+        return true
     }
 
     private static func extractCandidateHost(_ candidate: String) -> String? {

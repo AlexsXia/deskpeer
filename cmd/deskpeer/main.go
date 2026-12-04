@@ -656,9 +656,6 @@ func (a *app) signOut() {
 	a.closeSession()
 	a.stopAccountSync()
 	a.stopManagedAgent()
-	if a.isWindowsServiceRunning() {
-		_ = a.syncWindowsServiceConfig(a.client.BaseURL(), true)
-	}
 	a.clearSession()
 	a.localAgent = localAgentState{}
 	a.devices = nil

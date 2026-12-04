@@ -22,7 +22,7 @@ UI design and interaction guidance lives in the error ledger [`LESSONS.md`](./LE
 
 Before changing a window, dialog, form, list, navigation, theme, accessibility behavior, or interaction state:
 
-1. Read every UI entry in [`LESSONS.md`](./LESSONS.md) (currently `L-024` architecture & guardrails, `L-025` layout stability & motion, `L-026` visual quality & legibility).
+1. Read every UI entry in [`LESSONS.md`](./LESSONS.md) (currently `L-027` architecture & guardrails, `L-028` layout stability & motion, `L-029` visual quality & legibility).
 2. Apply them to MyGo native UI without adding a WebView.
 3. When the change reveals a new UI pitfall, record it in [`LESSONS.md`](./LESSONS.md) first, then fix it.
 4. In the final response, include a `### UI Lessons` disclosure listing which `L-xxx` entries shaped the change.

@@ -341,3 +341,41 @@ func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
 		t.Fatalf("file transfer 8M TURN = %d, want 3000000", got)
 	}
 }
+
+func TestHighFPSAutoBitrateBumpRespectsCapsAndExplicitMaxBitrate(t *testing.T) {
+	// 60 fps uses resolution baselines unchanged.
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 60, false, false, 100, 0); got != 12_000_000 {
+		t.Fatalf("1080p60 P2P auto = %d, want 12000000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(2560, 1440, 60, false, false, 100, 0); got != 16_000_000 {
+		t.Fatalf("1440p60 P2P auto = %d, want 16000000", got)
+	}
+
+	// >= 90 fps P2P auto receives a 1.3x bump.
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 90, false, false, 100, 0); got != 15_600_000 {
+		t.Fatalf("1080p90 P2P auto = %d, want 15600000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, false, false, 100, 0); got != 15_600_000 {
+		t.Fatalf("1080p120 P2P auto = %d, want 15600000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(2560, 1440, 120, false, false, 100, 0); got != 20_800_000 {
+		t.Fatalf("1440p120 P2P auto = %d, want 20800000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(1280, 720, 90, false, false, 100, 0); got != 10_400_000 {
+		t.Fatalf("720p90 P2P auto = %d, want 10400000", got)
+	}
+
+	// TURN relay, file transfers, and explicit maxBitrateKbps are never exceeded by the 90/120fps bump.
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, false, 100, 0); got != 4_000_000 {
+		t.Fatalf("1080p120 TURN auto = %d, want 4000000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(2560, 1440, 120, false, true, 100, 0); got != 4_000_000 {
+		t.Fatalf("1440p120 P2P file transfer = %d, want 4000000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, true, 100, 0); got != 3_000_000 {
+		t.Fatalf("1080p120 TURN file transfer = %d, want 3000000", got)
+	}
+	if got := effectiveVideoBitrateForFPS(2560, 1440, 120, false, false, 100, 10_000); got != 10_000_000 {
+		t.Fatalf("1440p120 explicit 10M cap = %d, want 10000000", got)
+	}
+}

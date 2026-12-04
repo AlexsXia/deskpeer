@@ -651,3 +651,96 @@ func TestReserveBirthdaySocketCountCapsSecondaryTargets(t *testing.T) {
 		t.Fatalf("localSrflxPorts count = %d, want 2", len(ports))
 	}
 }
+
+func TestRecordLocalSrflxWithIPDeduplicatesSingleWANAndPreservesDualWAN(t *testing.T) {
+	hSingle := newHardNATPuncher(nil, PunchConfig{}, NATHint{}, nil)
+	wan1 := net.IPv4(198, 51, 100, 10)
+	hSingle.RecordLocalSrflxWithIP(wan1, 51001)
+	hSingle.RecordLocalSrflxWithIP(wan1, 51002)
+	hSingle.RecordLocalSrflxWithIP(wan1, 51003)
+	hSingle.RecordLocalSrflxWithIP(wan1, 51004)
+	singlePorts := hSingle.localSrflxPortsSnapshot()
+	if len(singlePorts) != 1 {
+		t.Fatalf("single-WAN snapshot len = %d, want 1 (%v)", len(singlePorts), singlePorts)
+	}
+	if _, ok := singlePorts[51001]; !ok {
+		t.Fatalf("single-WAN snapshot missing primary socket 51001: %v", singlePorts)
+	}
+
+	hDual := newHardNATPuncher(nil, PunchConfig{}, NATHint{}, nil)
+	wan2 := net.IPv4(203, 0, 113, 20)
+	hDual.RecordLocalSrflxWithIP(wan1, 51001)
+	hDual.RecordLocalSrflxWithIP(wan1, 51002)
+	hDual.RecordLocalSrflxWithIP(wan2, 51003)
+	hDual.RecordLocalSrflxWithIP(wan2, 51004)
+	dualPorts := hDual.localSrflxPortsSnapshot()
+	if len(dualPorts) != 2 {
+		t.Fatalf("dual-WAN snapshot len = %d, want 2 (%v)", len(dualPorts), dualPorts)
+	}
+	if _, ok := dualPorts[51001]; !ok {
+		t.Fatalf("dual-WAN snapshot missing WAN1 socket 51001: %v", dualPorts)
+	}
+	if _, ok := dualPorts[51003]; !ok {
+		t.Fatalf("dual-WAN snapshot missing WAN2 socket 51003: %v", dualPorts)
+	}
+}
+
+func TestObserveRemoteSrflxReservesSlotsAcrossDistinctWANIPs(t *testing.T) {
+	pn := newPunchNet(nil, nil, false, nil, nil)
+	cfg := PunchConfig{
+		InitialDelay:    5 * time.Second,
+		BirthdaySockets: -1,
+	}
+	h := newHardNATPuncher(pn, cfg, NATHint{LocalType: protocol.NATTypeCone, PeerType: protocol.NATTypeSymmetricRandom}, nil)
+	defer h.Stop()
+
+	wan1 := net.IPv4(198, 51, 100, 10)
+	wan2 := net.IPv4(203, 0, 113, 20)
+	// Four ports on WAN1 arrive before any WAN2 candidate.
+	for _, port := range []int{40001, 40002, 40003, 40004} {
+		h.ObserveRemoteSrflx(wan1, port)
+	}
+	// Two ports on WAN2 arrive later and must not be starved by WAN1.
+	h.ObserveRemoteSrflx(wan2, 50001)
+	h.ObserveRemoteSrflx(wan2, 50002)
+
+	h.mu.Lock()
+	wan1Count := h.seenTargetIPCounts[wan1.String()]
+	wan2Count := h.seenTargetIPCounts[wan2.String()]
+	_, hasWAN2First := h.seenTargets[wan2.String()+":50001"]
+	_, hasWAN2Second := h.seenTargets[wan2.String()+":50002"]
+	h.mu.Unlock()
+
+	if wan1Count != maxPunchTargetsPerIP {
+		t.Fatalf("WAN1 target count = %d, want %d", wan1Count, maxPunchTargetsPerIP)
+	}
+	if wan2Count != 2 || !hasWAN2First || !hasWAN2Second {
+		t.Fatalf("WAN2 targets starved: count=%d has1=%v has2=%v", wan2Count, hasWAN2First, hasWAN2Second)
+	}
+}
+
+func TestReserveBirthdaySocketCountForIPNeverStarvesSecondWANIP(t *testing.T) {
+	h := newHardNATPuncher(nil, PunchConfig{}, NATHint{}, nil)
+	hint := NATHint{LocalType: protocol.NATTypeSymmetricRandom, PeerType: protocol.NATTypeCone}
+
+	ok1, _, cnt1 := h.reserveBirthdaySocketCountForIP(hint, "198.51.100.10")
+	if !ok1 || cnt1 != defaultBirthdaySockets {
+		t.Fatalf("WAN1 #1 = (%v, %d), want (true, %d)", ok1, cnt1, defaultBirthdaySockets)
+	}
+	ok2, _, cnt2 := h.reserveBirthdaySocketCountForIP(hint, "198.51.100.10")
+	if !ok2 || cnt2 != 128 {
+		t.Fatalf("WAN1 #2 = (%v, %d), want (true, 128)", ok2, cnt2)
+	}
+	ok3, _, _ := h.reserveBirthdaySocketCountForIP(hint, "198.51.100.10")
+	if ok3 {
+		t.Fatal("WAN1 #3 should be rejected to preserve capacity for a second WAN IP")
+	}
+	okWAN2, _, cntWAN2 := h.reserveBirthdaySocketCountForIP(hint, "203.0.113.20")
+	if !okWAN2 || cntWAN2 != 192 {
+		t.Fatalf("WAN2 #1 = (%v, %d), want (true, 192)", okWAN2, cntWAN2)
+	}
+	okExtra, _, _ := h.reserveBirthdaySocketCountForIP(hint, "203.0.113.20")
+	if okExtra {
+		t.Fatal("4th total birthday launch should be rejected")
+	}
+}

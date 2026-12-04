@@ -59,3 +59,22 @@ func TestParseServiceArgsAllowMissingConfigCreatesInstallFriendlyConfig(t *testi
 		t.Fatalf("cfg = %#v", cfg)
 	}
 }
+
+func TestParseServiceArgsRejectsInvalidOwnerSID(t *testing.T) {
+	dir := t.TempDir()
+	agent := filepath.Join(dir, "deskpeer-agent.exe")
+	config := filepath.Join(dir, "service-agent.json")
+	for _, p := range []string{agent, config} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, badSID := range []string{"S-1-1-0", "S-1-5", "S-1-5-21-100", "not-a-sid"} {
+		if _, err := parseServiceArgs([]string{"--agent", agent, "--config", config, "--owner-sid", badSID}); err == nil {
+			t.Errorf("parseServiceArgs accepted invalid --owner-sid %q", badSID)
+		}
+	}
+	if cfg, err := parseServiceArgs([]string{"--agent", agent, "--config", config, "--owner-sid", "S-1-12-1-10-20-30-40"}); err != nil || cfg.OwnerSID != "S-1-12-1-10-20-30-40" {
+		t.Fatalf("parseServiceArgs rejected valid AzureAD SID: cfg=%#v err=%v", cfg, err)
+	}
+}

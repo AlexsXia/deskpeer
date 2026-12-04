@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultBirthdaySockets = 384
+	defaultBirthdaySockets = 512
 	bridgedPacketBufSize   = 8192
 	bridgeRxQueueSize      = 512
 	stunBindingRequest     = uint16(0x0001)
@@ -252,18 +252,51 @@ func (h *hardNATPuncher) shouldRunBirthdayPunch(hint NATHint) (bool, time.Durati
 }
 
 func (h *hardNATPuncher) reserveBirthdaySocketCount(hint NATHint) (bool, time.Duration, int) {
+	return h.reserveBirthdaySocketCountForIP(hint, "")
+}
+
+func (h *hardNATPuncher) reserveBirthdaySocketCountForIP(hint NATHint, remoteIP string) (bool, time.Duration, int) {
 	run, delay, count := h.shouldRunBirthdayPunch(hint)
 	if !run {
 		return false, 0, 0
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.birthdayTargetsLaunched >= 2 {
+	if remoteIP == "" {
+		if h.birthdayTargetsLaunched >= 2 {
+			return false, 0, 0
+		}
+		h.birthdayTargetsLaunched++
+		if h.birthdayTargetsLaunched == 2 && count > 128 {
+			count = 128
+		}
+		return true, delay, count
+	}
+	if h.birthdayTargetIPs == nil {
+		h.birthdayTargetIPs = make(map[string]int)
+	}
+	ipCount := h.birthdayTargetIPs[remoteIP]
+	if ipCount >= 2 || h.birthdayTargetsLaunched >= 3 {
 		return false, 0, 0
 	}
+	// Reserve the 3rd launch exclusively for a distinct remote WAN IP so a
+	// multi-WAN peer advertising 2+ ports on IP1 cannot starve IP2.
+	if h.birthdayTargetsLaunched == 2 && ipCount > 0 {
+		return false, 0, 0
+	}
+	h.birthdayTargetIPs[remoteIP] = ipCount + 1
 	h.birthdayTargetsLaunched++
-	if h.birthdayTargetsLaunched == 2 && count > 128 {
-		count = 128
+	switch h.birthdayTargetsLaunched {
+	case 2:
+		if ipCount == 0 && count > 192 {
+			count = 192
+		} else if ipCount > 0 && count > 128 {
+			count = 128
+		}
+	case 3:
+		if count > 192 {
+			count = 192
+		}
 	}
 	return true, delay, count
 }
@@ -500,7 +533,7 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 			if birthdayCtx.Err() != nil {
 				return false
 			}
-			pkt, txID, ok := buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd, controlling)
+			pkt, txID, ok := buildSTUNPunchPacketWithOptions(localUfrag, remoteUfrag, remotePwd, controlling, punchPrflxPriority, h.tieBreaker)
 			if !ok {
 				continue
 			}

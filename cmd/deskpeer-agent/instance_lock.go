@@ -110,7 +110,12 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 	case replaceLockModeForce:
 		return true
 	case replaceLockModeStale:
-		if holder.ShareOnly != self.ShareOnly {
+		if self.ShareOnly && !holder.ShareOnly {
+			// Never let an anonymous share-only agent preempt a live signed-in
+			// account agent. Only take over if its parent DeskPeer process is dead.
+			return holder.ParentPID > 0 && holder.ParentPID != self.ParentPID && !parentProcessAliveFn(holder.ParentPID)
+		}
+		if holder.ShareOnly && !self.ShareOnly {
 			return true
 		}
 		if self.ServerURL != "" && holder.ServerURL != self.ServerURL {
@@ -123,6 +128,29 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 	default:
 		return false
 	}
+}
+
+// probeInstanceLock performs a non-destructive check of lockPath before the
+// agent makes any HTTP auth/refresh requests. If another process holds the lock
+// and replacement is not eligible under mode, it returns errAgentAlreadyRunning
+// immediately without touching the lock holder or burning rotating refresh tokens.
+func probeInstanceLock(lockPath, mode string, self instanceLockMeta) error {
+	file, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	if err := lockInstanceFile(file); err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			holder := readInstanceLockMeta(lockPath)
+			if !shouldReplaceLockHolder(mode, holder, self) {
+				return errAgentAlreadyRunning
+			}
+		}
+		return nil
+	}
+	_ = unlockInstanceFile(file)
+	return nil
 }
 
 // acquireInstanceLock takes a non-blocking exclusive OS lock alongside identityFilePath
@@ -175,17 +203,19 @@ func tryReplaceLockHolder(file *os.File, lockPath, mode string, self instanceLoc
 	if !shouldReplaceLockHolder(normalizedMode, holder, self) {
 		return false
 	}
-	if !verifyAgentProcessFn(holder.PID) {
-		return false
-	}
+	// Write the cooperative .yield notice and poll for release BEFORE querying
+	// verifyAgentProcessFn(holder.PID). Across privilege boundaries (for example
+	// a non-elevated user-mode agent replacing a LocalSystem share-only holder),
+	// OpenProcess returns ERROR_ACCESS_DENIED so verifyAgentProcessFn is false,
+	// yet the cooperative .yield handoff still succeeds cleanly.
 	writeInstanceLockYield(lockPath, holder.PID)
 	defer clearInstanceLockYield(lockPath)
-	// Do not abort if TerminateProcess fails (e.g., ERROR_ACCESS_DENIED when a
-	// non-elevated user-mode agent replaces a LocalSystem share-only holder):
-	// the cooperative .yield notice signals runShareOnly to exit and release.
-	_ = terminateAgentProcessFn(holder.PID, false)
+
 	deadline := time.Now().Add(2 * time.Second)
+	coopUntil := time.Now().Add(400 * time.Millisecond)
 	killAt := time.Now().Add(1200 * time.Millisecond)
+	checkedVerify := false
+	verified := false
 	forced := false
 	for time.Now().Before(deadline) {
 		if err := lockInstanceFile(file); err == nil {
@@ -194,7 +224,15 @@ func tryReplaceLockHolder(file *os.File, lockPath, mode string, self instanceLoc
 			}
 			return true
 		}
-		if !forced && !time.Now().Before(killAt) {
+		now := time.Now()
+		if !checkedVerify && !now.Before(coopUntil) {
+			checkedVerify = true
+			verified = verifyAgentProcessFn(holder.PID)
+			if verified {
+				_ = terminateAgentProcessFn(holder.PID, false)
+			}
+		}
+		if verified && !forced && !now.Before(killAt) {
 			forced = true
 			_ = terminateAgentProcessFn(holder.PID, true)
 		}

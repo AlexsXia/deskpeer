@@ -203,7 +203,31 @@
 - **Seen**：1×（2026-12-04）
 - **正确做法**：缩减 `secondarySTUNBudget` 至 `380ms` 并将 `stun.chat.bilibili.com:3478` 置为三端首选回退，全端移动端 P2P 宽限期对齐 Go 的 `18s`；在 Go（`internal/session/ipv6_priority.go`）、Android（`IceIpv6Policy.kt`）与 iOS（`IceIpv6Policy.swift`）统一落地全局 IPv6 校验、优先级塑形与队列前置排序。
 
-### L-024 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
+### L-024 `LocalSystem` 进程绝不能无过滤加载用户可写环境变量，且 `sessionRunner` 与锁探测必须避免误杀在线实例与烧毁单次 Refresh Token
+
+- **规则**：运行于 `NT AUTHORITY\SYSTEM` 的 `deskpeer-agent` 必须通过严格白名单（`agentcfg.ApplySystemSafe`）过滤来自用户可写目录的 `service-agent.json`，且 `ffmpeg.exe` 只能相对于 `os.Executable()` 解析；`C:\ProgramData\DeskPeer` 的用户 ACE 禁止包含 `FILE_DELETE_CHILD`，显式配置 `OwnerSID` 时禁止将其他控制台用户并入 `service-session.json` 权限；`sessionRunner` 在子进程存活期间收到 `service-session.json` 刷新不得杀进程；跨权限 `.yield` 必须先于 `OpenProcess` 校验写入；账户态 Agent 必须在调用 `ensureAuth`/`Refresh` 之前先无损探测实例锁是否允许接管。
+- **原因**：给普通用户授予 `C:\ProgramData\DeskPeer` 与 `service-agent.json` `FA` 权限后，无过滤导入 `DESKPEER_FFMPEG_PATH` 会直接构成 `Standard User -> LocalSystem` 本地提权且 `FILE_DELETE_CHILD` 可删 `service.log`/`unlock-cred.bin`；`sessionRunner` 对存活子进程监听 `service-session.json` 变化会在每 ~15 分钟令牌刷新时直接 `TerminateProcess` 正在远控的 Agent；非提权用户对 `LocalSystem` 调用 `OpenProcess` 必返 `ERROR_ACCESS_DENIED` 令 `.yield` 永不可达；先刷令牌再抢锁会烧毁存活服务 Agent 的单次旋转 Refresh Token。
+- **证据**：2026-12-04 对 `v0.0.52`（`1a9261f..a5873dc`）全量对抗性 CR 核实上述 8 项阻断级缺陷（commit `b438433`，覆盖 `internal/agentcfg/sanitize_test.go`、`cmd/deskpeer-service/runner_test.go`、`cmd/deskpeer-agent/instance_lock_test.go`、`cmd/deskpeer/managed_agent_test.go`）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：坚持最小权限目录/文件分离与 `LocalSystem` 环境变量白名单，运行期令牌刷新仅同步指纹而不强杀健康子进程，跨权限让锁与锁可接管性探测与 OS 强杀解耦。
+
+### L-025 Offer/Answer 内嵌 SDP 候选与断点续传校验必须与 Trickle/完整下载同权防护，显式切编码与 iOS 120FPS 需同步重置渲染与流状态
+
+- **规则**：ICE 候选过滤、RFC 8445 优先级重塑（确保 IPv4 `host` 上限 `112` 高于标准 `prflx=110`）与打洞观测必须同时覆盖 Offer/Answer 内嵌 `a=candidate:` 行与 Trickle 候选，防止 Pion/libwebrtc 因按地址去重而永久锁定原始高优先 IPv4 候选；三端断点续传更新器必须坚持 SHA-256 强制 fail-closed（元数据落 `Application Support`）、将停滞超时（`ErrDownloadStalled`）与用户主动取消（`ctx.Err() != nil`）解耦、在重定向链强制 HTTPS 校验并只对强 ETag 发送 `If-Range`；显式切换编码器必须同步清零 `videoFrameSent`/`videoFrameAt`/PLI 计数，iOS 开放 `90/120 FPS` 必须声明 `CADisableMinimumFrameDurationOnPhone` 并提升 `MTKView.preferredFramesPerSecond`。
+- **原因**：`LocalDescription()` 与 `SetRemoteDescription()` 携带的原始 `a=candidate:` 会绕过 trickle 优先级塑形并在 `candidateBase.Equal` 去重下永久锁死；`ipv4HostTypePrefCap=108 < 110` 与 `PrflxAcceptanceMinWait=250ms` 会导致 IPv4 `prflx` 反而压过 LAN IPv4 `host` 与 IPv6 SPI 打洞；`stallReader` 包装 `context.Canceled` 会让上层误判为用户取消并清空 90% `.part` 缓存；iOS 缺 `CADisableMinimumFrameDurationOnPhone` 与 `MTKView` 帧率设置会让 90/120 FPS 静默锁死 60Hz。
+- **证据**：2026-12-04 对 `v0.0.52` 全量 CR 核实并修复于 commits `fe3d165`（NAT/IPv6/SDP）、`424b57d`（全端断点续传加固）与 `d65e73c`（SCK/PLI/ProMotion/90-120FPS）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：在 Go/Android/iOS 三端提供统一 `SanitizeAndPrioritizeSDP` / `prioritizeAndFilterSdp` 并在发包与收包双侧调用；所有更新下载器统一强校验、强 ETag 与取消隔离；视频编码器切换统一调用 `resetVideoCodecStreamState()`。
+
+### L-026 多线 Multi-WAN / 随机对称 NAT 必须保障多出口 `srflx` 发现、按 IP 公平预留打洞槽位且移动端参与生日端口碰撞
+
+- **规则**：信令侧 `DESKPEER_STUN_URLS` 必须包含多个低延迟国内独立 STUN 端点（如自建 `:3478`/`:3479` 与 `stun.chat.bilibili.com:3478`），确保多线 ECMP/Multi-WAN 宿主机（如同一办公网同时从两个 `/16` 公网 IP 出口）通过 ICE 发现并广播全部公网出口 IP；Go `hardNATPuncher` 必须按本地公网 IP 去重本地 `srflx` 套接字、按对端公网 IP 限额分配 `ObserveRemoteSrflx` 与生日打洞槽位避免第一个 WAN IP 的多端口候选饿死第二 WAN IP；Android / iOS `PeerNatPunchPlanner` 不可只支持 `symmetric-sequential`，必须对 `symmetric-random`（与 `1.5s` 延后的 `unknown`）在最多 2 个对端公网 IP 上分波注入去重随机 `srflx` 候选并收紧弱连通期 `iceCheckMinInterval`/`iceCheckIntervalWeakConnectivity`，才能与被控端生日套接字形成双向生日碰撞。
+- **原因**：线上排查 `jimboo7339@foxmail.com`（办公网双 WAN 出口 `222.133.26.227` 与 `222.174.58.11`，且 `default_turn=0`）时发现三处叠加盲区：（1）生产 `DESKPEER_STUN_URLS` 仅含单个国内 STUN 与 `446ms` 越南节点，导致 Multi-WAN 宿主机只广播一个公网 IP，发往对端的 UDP 落到另一条 WAN 时被对端受限锥型 NAT 100% 丢弃；（2）Go 侧 `maxPunchTargets=4` 与 `birthdayTargetsLaunched=2` 未按对端 IP 隔离，单 IP 多端口候选可直接饿死第二 WAN IP；（3）Android/iOS `PeerNatPunchPlanner` 遇到 `symmetric-random`（或旧端 `unknown`）直接返回空列表，导致即使 Windows 侧开启 384/512 个生日套接字，手机端也只打 1 个端口（碰撞概率 `< 0.6%`）。
+- **证据**：2026-12-04 广州信令服 `access.log` 与 `audit_events` 实证 `jimboo7339@foxmail.com` 设备 `YW020100010100` 在同一分钟内交替以 `222.133.26.227` 和 `222.174.58.11` 访问 `43.139.148.5`，手机端 `0.0.52` 多次 P2P 在 `18s` ICE 超时断开；新增 Go `TestRecordLocalSrflxWithIPDeduplicatesSingleWANAndPreservesDualWAN`、`TestObserveRemoteSrflxReservesSlotsAcrossDistinctWANIPs`、`TestReserveBirthdaySocketCountForIPNeverStarvesSecondWANIP`，Android `planPeerPunchWavesGeneratesRandomBirthdaySprayForSymmetricRandomAndMultiIp` 与 iOS `testPeerNatPunchPlannerRandomAndMultiIpWaves`。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：多线/对称 NAT 排查同时核对服务端 STUN 多样性、Go 按 IP 去重与公平配额、移动端随机端口喷射与弱连通 ICE 节奏四环缺一不可。
+
+### L-027 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
 
 - **规则**：桌面端与移动端新版前端必须在独立目录（`cmd/deskpeer/ui_n4/`、`android/.../ui/n4/`、`ios/.../UI/N4/`）实现并与旧版（`12t` / `classic` / `legacy`）共用唯一业务与媒体内核；视觉与动效令牌只允许修改 `ui-spec/` 并由 `tools/gen-ui-spec` 生成，禁止手改 `*_gen.go` / `*Gen.kt` / `*Gen.swift`、禁止 `internal/ui/desktop/` 导入任何业务包、禁止在 `styles` / `icons` / `motion` 外裸写色值、SVG、阴影、渐变或动画参数、禁止 `ui_n4` 跨 feature 子包互引，且手写新 UI 文件严格 `≤ 400` 行、单函数 `≤ 150` 行。
 - **原因**：旧版桌面 UI 长期将色值字面量、阴影渐变、内联 SVG、状态桥接与业务渲染混写在超大 `*_view.go` 文件中，导致前端改版容易退化成“半新半旧缝合怪”、三端令牌漂移，且容易出现高频 FPS/RTT 或心跳刷新触发整树重建、窗口隐藏至托盘仍持续后台轮询等问题。
@@ -211,7 +235,7 @@
 - **Seen**：1×（2026-12-04，N4 前端架构规范与 AST 门禁收口；后续按真实违规/回归日期累加）
 - **正确做法**：修改样式/动效令牌只编辑 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，运行 `go run ./tools/gen-ui-spec`（三端用 `-target all`）并用 `-check` 校验同步；桌面新页面仅消费 `internal/ui/desktop/{styles,icons,motion,kit}` 与 `cmd/deskpeer/uibridge` 只读快照/回调；高频指标仅局部更新叶子节点、窗口不可见时停纯视觉轮询并遵循 `ReduceMotion` 降级；提交前必跑 `go test -count=1 ./internal/repoguard`（已纳入 `tools/verify-local.sh` 与 `CI Gate`）。
 
-### L-025 状态切换时布局必须稳定：共享元素不随模式重建，容器高度与兄弟位置要平滑跟随，禁止整块跳动
+### L-028 状态切换时布局必须稳定：共享元素不随模式重建，容器高度与兄弟位置要平滑跟随，禁止整块跳动
 
 - **规则**：同一页面内的模式/子标签切换（登录 ↔ 注册 ↔ 扫码、分段控件、条件行显隐）不得让未变化的元素位移、闪烁或重建：
   1. 禁止用模式值作为**整块内容**的 `Key`/`ApplyPageTransition` 键；两种模式共享的输入框、按钮必须保持同一身份，只对“真正不同的内容种类”换键，且换键时只做原位淡入淡出（`motion.ApplyContentSwap`，先出后进、无 Y 位移），禁止新旧内容反向位移叠加；
@@ -224,7 +248,7 @@
 - **Seen**：1×（2026-12-04）
 - **正确做法**：按上述 5 条修改 `auth/page.go` 并在 `internal/ui/desktop/motion/layout.go` 提供 `ApplyHeightFollow` / `ApplyLayoutFollow` / `ApplyContentSwap` / `ApplyTextSwap`；用 `ui.NewTester` + `Advance` 逐帧采样写回归测试，断言模式切换全过程中分段控件与邮箱框的 Y 坐标不变（守卫测试见 `cmd/deskpeer/ui_n4/auth/page_test.go`）。新增页面凡有模式切换，提交前同样补一条“切换前后锚点元素坐标不变”的 Tester 断言。
 
-### L-026 N4 视觉质感：克制立体层级、整数像素、最小字号与悬停不缩放，声明的字体必须真实加载
+### L-029 N4 视觉质感：克制立体层级、整数像素、最小字号与悬停不缩放，声明的字体必须真实加载
 
 - **规则**：
   1. 新拟态凸起/凹陷只留给页面主卡片等 1–2 个焦点元素；输入框、分段槽、次级按钮用平面浅填充 + 1px 细线，避免“卡片 → 凹槽 → 滑块 → 凹槽 → 凸按钮”四层以上嵌套浮雕；

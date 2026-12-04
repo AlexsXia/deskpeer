@@ -74,19 +74,25 @@ func (l windowsLauncher) Launch(sessionID uint32) (childProcess, error) {
 }
 
 type windowsChild struct {
-	mu       sync.Mutex
-	handle   windows.Handle
-	exited   bool
-	done     chan struct{}
-	doneOnce sync.Once
+	mu          sync.Mutex
+	handle      windows.Handle
+	exited      bool
+	exitCode    uint32
+	hasExitCode bool
+	done        chan struct{}
+	doneOnce    sync.Once
 }
 
 func newWindowsChild(handle windows.Handle) *windowsChild {
 	child := &windowsChild{handle: handle, done: make(chan struct{})}
 	go func() {
 		_, _ = windows.WaitForSingleObject(handle, windows.INFINITE)
+		var code uint32
+		hasCode := windows.GetExitCodeProcess(handle, &code) == nil
 		child.mu.Lock()
 		child.exited = true
+		child.exitCode = code
+		child.hasExitCode = hasCode
 		h := child.handle
 		child.handle = 0
 		child.mu.Unlock()
@@ -99,6 +105,12 @@ func newWindowsChild(handle windows.Handle) *windowsChild {
 }
 
 func (c *windowsChild) Done() <-chan struct{} { return c.done }
+
+func (c *windowsChild) ExitCode() (uint32, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exitCode, c.hasExitCode
+}
 
 func (c *windowsChild) Kill() error {
 	c.mu.Lock()
