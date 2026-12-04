@@ -166,7 +166,7 @@ func run(opts options) error {
 		if candidate == nil {
 			return
 		}
-		init := candidate.ToJSON()
+		init := session.PrioritizeICECandidateInit(candidate.ToJSON())
 		localICEMu.Lock()
 		if !localICEReady {
 			pendingLocalICE = append(pendingLocalICE, init)
@@ -287,6 +287,7 @@ func run(opts options) error {
 	pending := append([]webrtc.ICECandidateInit(nil), pendingLocalICE...)
 	pendingLocalICE = nil
 	localICEMu.Unlock()
+	session.SortICECandidatesIPv6First(pending)
 	for _, candidate := range pending {
 		sendLocalICE(candidate)
 	}

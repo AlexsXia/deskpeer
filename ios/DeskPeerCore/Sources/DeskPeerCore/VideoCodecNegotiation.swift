@@ -374,7 +374,7 @@ public enum VideoCodecNegotiation {
     }
 
     public static func isIceCandidateAllowed(_ candidate: String, forceTurn: Bool) -> Bool {
-        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) {
+        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) || IceIpv6Policy.isDisallowedIpv6Candidate(candidate) {
             return false
         }
         let isRelay = candidate.lowercased().contains(" typ relay")

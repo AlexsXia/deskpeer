@@ -58,6 +58,7 @@ public final class NatProbe: @unchecked Sendable {
     private static let positiveTTL: TimeInterval = 5 * 60
     private static let negativeTTL: TimeInterval = 60
     private static let fallbackEndpoints: [StunEndpoint] = [
+        StunEndpoint(host: "stun.chat.bilibili.com", port: defaultStunPort),
         StunEndpoint(host: "stun.cloudflare.com", port: defaultStunPort),
     ]
 
@@ -424,9 +425,10 @@ public final class NatProbe: @unchecked Sendable {
 
         var r2: (host: String, port: Int)?
         if let sAddr, !sAddr.equals(pAddr) {
-            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 700))
+            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 420))
         }
-        if r2 == nil {
+        var usedFallback = false
+        func queryFallback() -> (host: String, port: Int)? {
             var mismatch: (host: String, port: Int)?
             for endpoint in fallbackEndpoints {
                 let leftMs = Int((deadline - Date().timeIntervalSinceReferenceDate) * 1000.0)
@@ -444,18 +446,24 @@ public final class NatProbe: @unchecked Sendable {
                 if let sAddr, candAddr.equals(sAddr) {
                     continue
                 }
-                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 500)) {
+                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 400)) {
                     if hit.host == r1.host {
-                        r2 = hit
-                        break
+                        return hit
                     }
                     if mismatch == nil {
                         mismatch = hit
                     }
                 }
             }
-            if r2 == nil, let mismatch {
-                r2 = mismatch
+            return mismatch
+        }
+        if r2 == nil {
+            usedFallback = true
+            r2 = queryFallback()
+        }
+        if let currentR2 = r2, currentR2.host != r1.host, let sAddr, !sAddr.equals(pAddr), !usedFallback {
+            if let cand = queryFallback(), cand.host == r1.host {
+                r2 = cand
             }
         }
         guard let r2 else {

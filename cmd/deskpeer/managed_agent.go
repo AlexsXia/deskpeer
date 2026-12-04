@@ -24,15 +24,16 @@ import (
 )
 
 type managedAgentState struct {
-	mu       sync.Mutex
-	opMu     sync.Mutex
-	cmd      *exec.Cmd
-	guard    *managedProcessGuard
-	done     chan struct{}
-	prevDone chan struct{}
-	wanted   bool
-	gen      uint64
-	err      string
+	mu        sync.Mutex
+	opMu      sync.Mutex
+	cmd       *exec.Cmd
+	guard     *managedProcessGuard
+	done      chan struct{}
+	prevDone  chan struct{}
+	wanted    bool
+	shareOnly bool
+	gen       uint64
+	err       string
 }
 
 func managedAgentIdentityPath() string {
@@ -257,10 +258,23 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	}
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {
+		sameMode := a.managed.shareOnly == shareOnly
 		a.managed.mu.Unlock()
-		return
+		if sameMode {
+			return
+		}
+		a.stopManagedAgent()
+		if replaceLockMode == "" {
+			replaceLockMode = "force"
+		}
+		a.managed.mu.Lock()
+		if a.managed.cmd != nil {
+			a.managed.mu.Unlock()
+			return
+		}
 	}
 	a.managed.wanted = true
+	a.managed.shareOnly = shareOnly
 	a.managed.err = ""
 	a.managed.gen++
 	gen := a.managed.gen
@@ -358,6 +372,7 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 	a.managed.cmd = cmd
 	a.managed.guard = guard
 	a.managed.done = done
+	a.managed.shareOnly = shareOnly
 	a.managed.mu.Unlock()
 
 	log.Printf("managed agent started: %s", cmd.Path)
@@ -389,6 +404,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 		a.managed.cmd = nil
 		a.managed.guard = nil
 		a.managed.done = nil
+		a.managed.shareOnly = false
 	}
 	if a.managed.prevDone == done {
 		a.managed.prevDone = nil
@@ -432,6 +448,7 @@ func (a *app) stopManagedAgent() {
 	a.managed.cmd = nil
 	a.managed.guard = nil
 	a.managed.done = nil
+	a.managed.shareOnly = false
 	if done != nil {
 		a.managed.prevDone = done
 	}

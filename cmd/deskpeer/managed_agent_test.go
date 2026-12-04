@@ -173,6 +173,51 @@ func TestShouldRespawnManagedAgentSkipsAlreadyRunningExitCode(t *testing.T) {
 	}
 }
 
+func TestHelperSleepManagedAgentProcess(t *testing.T) {
+	if os.Getenv("DESKPEER_TEST_SLEEP_AGENT") != "1" {
+		return
+	}
+	time.Sleep(10 * time.Second)
+}
+
+func TestStartManagedAgentReplacesShareOnlyProcessOnSignIn(t *testing.T) {
+	a := &app{client: client.New("https://deskpeer.test")}
+	a.user.ID = "user-123"
+
+	sleepCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	sleepCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=1")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sleepCmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if sleepCmd.Process != nil {
+			_ = sleepCmd.Process.Kill()
+		}
+		<-done
+	})
+
+	a.managed.mu.Lock()
+	a.managed.cmd = sleepCmd
+	a.managed.done = done
+	a.managed.wanted = true
+	a.managed.shareOnly = true
+	a.managed.mu.Unlock()
+
+	a.startManagedAgentWithReplaceMode("force")
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("startManagedAgentWithReplaceMode did not stop stale shareOnly agent when user signed in")
+	}
+	a.stopManagedAgent()
+}
+
 func envContains(env []string, want string) bool {
 	for _, value := range env {
 		if value == want {

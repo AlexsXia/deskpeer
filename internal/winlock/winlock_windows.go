@@ -161,7 +161,6 @@ func SaveCredential(path, secret string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create credential directory: %w", err)
 	}
-	applyLockedFileDACL(dir)
 
 	plain := []byte(secret)
 	defer clear(plain)

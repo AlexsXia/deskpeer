@@ -178,9 +178,12 @@ func tryReplaceLockHolder(file *os.File, lockPath, mode string, self instanceLoc
 	if !verifyAgentProcessFn(holder.PID) {
 		return false
 	}
-	if err := terminateAgentProcessFn(holder.PID, false); err != nil {
-		return false
-	}
+	writeInstanceLockYield(lockPath, holder.PID)
+	defer clearInstanceLockYield(lockPath)
+	// Do not abort if TerminateProcess fails (e.g., ERROR_ACCESS_DENIED when a
+	// non-elevated user-mode agent replaces a LocalSystem share-only holder):
+	// the cooperative .yield notice signals runShareOnly to exit and release.
+	_ = terminateAgentProcessFn(holder.PID, false)
 	deadline := time.Now().Add(2 * time.Second)
 	killAt := time.Now().Add(1200 * time.Millisecond)
 	forced := false

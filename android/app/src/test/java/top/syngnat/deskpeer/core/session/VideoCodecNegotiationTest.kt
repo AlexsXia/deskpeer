@@ -212,7 +212,7 @@ class VideoCodecNegotiationTest {
         assertEquals(dualStun, p2pIceServerUrls(dualStun, forceTurn = false))
 
         assertEquals(
-            listOf("stun:stun.cloudflare.com:3478"),
+            listOf("stun:stun.chat.bilibili.com:3478"),
             p2pIceServerUrls(emptyList(), forceTurn = false),
         )
 
@@ -231,8 +231,39 @@ class VideoCodecNegotiationTest {
         assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = true, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 2_000L))
         assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = true, remoteAnswerAtMs = 1_000L, nowMs = 2_000L))
         assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 0L, nowMs = 2_000L))
-        assertEquals(7_500L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 4_500L))
-        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 13_000L))
+        assertEquals(14_500L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 4_500L))
+        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 20_000L))
+    }
+
+    @Test fun iceIpv6PolicyAllowsGlobalUnicastAndPrioritizesOverIpv4() {
+        val globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
+        val mobileV6Host = "candidate:11 1 udp 2122194687 2409:8a00:1::5 50001 typ host"
+        val ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
+        val globalV6Srflx = "candidate:13 1 udp 1685987071 2409:8a00:1::5 50003 typ srflx raddr :: rport 0"
+        val ipv4Srflx = "candidate:14 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50002"
+
+        assertTrue(isIceCandidateAllowed(globalV6Host, forceTurn = false))
+        assertTrue(isIceCandidateAllowed(mobileV6Host, forceTurn = false))
+        assertTrue(IceIpv6Policy.isGlobalIpv6Candidate(globalV6Host))
+        assertFalse(IceIpv6Policy.isGlobalIpv6Candidate(ipv4Host))
+
+        for (bad in listOf(
+            "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
+            "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
+            "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
+            "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+        )) {
+            assertTrue("expected disallowed: $bad", IceIpv6Policy.isDisallowedIpv6Candidate(bad))
+            assertFalse("expected blocked: $bad", isIceCandidateAllowed(bad, forceTurn = false))
+        }
+
+        fun prio(sdp: String): Long = sdp.split(Regex("\\s+"))[3].toLong()
+        val shapedV6Host = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)
+        val shapedV4Host = IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host)
+        val shapedV6Srflx = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)
+        assertTrue(prio(shapedV6Host) > prio(shapedV4Host))
+        assertTrue(prio(shapedV6Srflx) > prio(ipv4Srflx))
     }
 
     @Test fun videoFirstFrameWatchdogTimeoutMatchesAgentTimeout() {
