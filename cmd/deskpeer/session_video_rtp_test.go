@@ -239,3 +239,163 @@ func TestRTPFrameAssemblerAV1MultiOBUAndMidBatchGap(t *testing.T) {
 		}
 	})
 }
+
+func TestRTPFrameAssemblerAV1RecoversOnFragmentedFrameHeaderKeyframe(t *testing.T) {
+	// AV1 aggregation header bits: Z(0x80), Y(0x40), W(0x30), N(0x08).
+	// Keyframe OBU_FRAME (type=6 => 0x30, uncompressed first byte 0x10 => frame_type=KEY_FRAME).
+	fragKeyStart := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 20, Timestamp: 18000, Marker: false},
+		Payload: []byte{0x50, 0x30, 0x10, 0xaa, 0xbb},
+	}
+	fragKeyEnd := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 21, Timestamp: 18000, Marker: true},
+		Payload: []byte{0x90, 0xcc, 0xdd},
+	}
+
+	// Before any initial sequence header keyframe is seen, a fragmented OBU_FRAME keyframe without N=1 must be dropped.
+	fresh := newRTPFrameAssembler(protocol.VideoCodecAV1)
+	var freshEmitted [][]*rtp.Packet
+	if !fresh.pushBatch([]*rtp.Packet{fragKeyStart, fragKeyEnd}, false, func(pkts []*rtp.Packet) error {
+		freshEmitted = append(freshEmitted, append([]*rtp.Packet(nil), pkts...))
+		return nil
+	}) {
+		t.Fatal("fresh pushBatch returned false")
+	}
+	if len(freshEmitted) != 0 {
+		t.Fatalf("expected fragmented OBU_FRAME without sequence header dropped initially, got %+v", freshEmitted)
+	}
+
+	// After initial sequence-header keyframe and a packet gap, inter P-frames stay dropped,
+	// while a fragmented OBU_FRAME keyframe (including with obu_has_size_field=1) recovers.
+	recovered := newRTPFrameAssembler(protocol.VideoCodecAV1)
+	var emitted [][]*rtp.Packet
+	write := func(pkts []*rtp.Packet) error {
+		emitted = append(emitted, append([]*rtp.Packet(nil), pkts...))
+		return nil
+	}
+	initSeqKey := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 1, Timestamp: 9000, Marker: true},
+		Payload: []byte{0x18, 0x0a, 0x01, 0x30, 0x10},
+	}
+	if !recovered.pushBatch([]*rtp.Packet{initSeqKey}, false, write) {
+		t.Fatal("initSeqKey pushBatch failed")
+	}
+	if recovered.waitingForKeyframe() {
+		t.Fatal("assembler still waiting for keyframe after initSeqKey")
+	}
+
+	fragPStart := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 10, Timestamp: 12000, Marker: false},
+		Payload: []byte{0x50, 0x30, 0x30, 0x01},
+	}
+	fragPEnd := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 11, Timestamp: 12000, Marker: true},
+		Payload: []byte{0x90, 0x02},
+	}
+	if !recovered.pushBatch([]*rtp.Packet{fragPStart, fragPEnd}, true, write) {
+		t.Fatal("fragP pushBatch failed")
+	}
+	if len(emitted) != 1 || !recovered.waitingForKeyframe() {
+		t.Fatalf("expected gap P-frame dropped and waitingForKeyframe=true, emitted=%d waiting=%v", len(emitted), recovered.waitingForKeyframe())
+	}
+
+	if !recovered.pushBatch([]*rtp.Packet{fragKeyStart, fragKeyEnd}, false, write) {
+		t.Fatal("fragKey pushBatch failed")
+	}
+	if len(emitted) != 2 || recovered.waitingForKeyframe() {
+		t.Fatalf("expected fragmented OBU_FRAME keyframe recovery, emitted=%d waiting=%v", len(emitted), recovered.waitingForKeyframe())
+	}
+
+	// Also verify OBU_FRAME with has_size_field=1 (0x32 + LEB128 size 3 + 0x10).
+	if !recovered.pushBatch([]*rtp.Packet{fragPStart, fragPEnd}, true, write) {
+		t.Fatal("second gap pushBatch failed")
+	}
+	sizedKeyStart := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 30, Timestamp: 27000, Marker: false},
+		Payload: []byte{0x50, 0x32, 0x03, 0x10, 0xaa},
+	}
+	sizedKeyEnd := &rtp.Packet{
+		Header:  rtp.Header{SequenceNumber: 31, Timestamp: 27000, Marker: true},
+		Payload: []byte{0x90, 0xbb},
+	}
+	if !recovered.pushBatch([]*rtp.Packet{sizedKeyStart, sizedKeyEnd}, false, write) {
+		t.Fatal("sizedKey pushBatch failed")
+	}
+	if len(emitted) != 3 || recovered.waitingForKeyframe() {
+		t.Fatalf("expected sized OBU_FRAME keyframe recovery, emitted=%d waiting=%v", len(emitted), recovered.waitingForKeyframe())
+	}
+}
+
+func TestRTPFrameAssemblerWaitingForKeyframeOnGapAndTruncation(t *testing.T) {
+	assembler := newRTPFrameAssembler(protocol.VideoCodecVP8)
+	write := func([]*rtp.Packet) error { return nil }
+
+	key := func(seq uint16, ts uint32) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: ts, Marker: true}, Payload: []byte{0x10, 0x00}}
+	}
+	pStart := func(seq uint16, ts uint32, marker bool) *rtp.Packet {
+		return &rtp.Packet{Header: rtp.Header{SequenceNumber: seq, Timestamp: ts, Marker: marker}, Payload: []byte{0x10, 0x01}}
+	}
+
+	if !assembler.pushBatch([]*rtp.Packet{key(1, 1000)}, false, write) || assembler.waitingForKeyframe() {
+		t.Fatal("expected assembler active after initial keyframe")
+	}
+
+	// 1. Truncated prior frame followed by new timestamp P-frame transitions waitingForKeyframe -> true.
+	if !assembler.pushBatch([]*rtp.Packet{pStart(2, 2000, false), pStart(3, 3000, true)}, false, write) {
+		t.Fatal("truncation pushBatch failed")
+	}
+	if !assembler.waitingForKeyframe() {
+		t.Fatal("expected waitingForKeyframe=true after truncated frame")
+	}
+
+	// Recover with keyframe, then trigger midBatchGap.
+	if !assembler.pushBatch([]*rtp.Packet{key(4, 4000)}, false, write) || assembler.waitingForKeyframe() {
+		t.Fatal("expected recovery on key(4)")
+	}
+	if !assembler.pushBatch([]*rtp.Packet{pStart(5, 5000, true), pStart(7, 6000, true)}, false, write) {
+		t.Fatal("midBatchGap pushBatch failed")
+	}
+	if !assembler.waitingForKeyframe() {
+		t.Fatal("expected waitingForKeyframe=true after midBatchGap")
+	}
+
+	// Recover with keyframe, then trigger explicit gap=true.
+	if !assembler.pushBatch([]*rtp.Packet{key(8, 7000)}, false, write) || assembler.waitingForKeyframe() {
+		t.Fatal("expected recovery on key(8)")
+	}
+	if !assembler.pushBatch([]*rtp.Packet{pStart(10, 8000, true)}, true, write) {
+		t.Fatal("explicit gap pushBatch failed")
+	}
+	if !assembler.waitingForKeyframe() {
+		t.Fatal("expected waitingForKeyframe=true after explicit gap")
+	}
+}
+
+func TestPeriodicPLIAndDecoderStallWatchdog(t *testing.T) {
+	if !shouldRequestPeriodicPLI(true, false, 0) {
+		t.Fatal("shouldRequestPeriodicPLI must be true whenever waiting for keyframe")
+	}
+	if shouldRequestPeriodicPLI(false, false, 10*time.Second) {
+		t.Fatal("shouldRequestPeriodicPLI must stay false before first frame when not waiting for keyframe")
+	}
+	if shouldRequestPeriodicPLI(false, true, videoRenderStallPLIThreshold-time.Millisecond) {
+		t.Fatal("shouldRequestPeriodicPLI triggered before threshold")
+	}
+	if !shouldRequestPeriodicPLI(false, true, videoRenderStallPLIThreshold) {
+		t.Fatal("shouldRequestPeriodicPLI did not trigger at threshold")
+	}
+
+	if isDecoderOutputStalled(false, 10, 10*time.Second) {
+		t.Fatal("isDecoderOutputStalled must stay false before firstFrameReady")
+	}
+	if isDecoderOutputStalled(true, videoDecoderStallMinFrames-1, 10*time.Second) {
+		t.Fatal("isDecoderOutputStalled triggered below min frames")
+	}
+	if isDecoderOutputStalled(true, videoDecoderStallMinFrames, videoDecoderStallTimeout-time.Millisecond) {
+		t.Fatal("isDecoderOutputStalled triggered before stall timeout")
+	}
+	if !isDecoderOutputStalled(true, videoDecoderStallMinFrames, videoDecoderStallTimeout) {
+		t.Fatal("isDecoderOutputStalled did not trigger at threshold")
+	}
+}

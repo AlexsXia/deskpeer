@@ -105,6 +105,7 @@ func (s *liveSession) fallbackVideoFrom(failedCodec protocol.VideoCodec, reason 
 	}
 	s.videoFrameSent.Store(false)
 	s.videoFrameAt.Store(0)
+	s.videoMidStreamStalls.Store(0)
 	s.videoCodecMu.Unlock()
 	if s.agent != nil {
 		s.agent.log.Warn("video codec fallback", "from", current, "to", next, "reason", reason)

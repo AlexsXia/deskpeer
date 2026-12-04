@@ -166,7 +166,7 @@ func nextVideoBitrateScale(current int, fractionLost uint8) int {
 const (
 	rtcpPLIStormWindow          = 6 * time.Second
 	rtcpPLIStormThreshold       = 3
-	rtcpPLIStormRecoveryBackoff = 15 * time.Second
+	rtcpPLIStormRecoveryBackoff = 8 * time.Second
 )
 
 func (s *liveSession) requestKeyframe() {

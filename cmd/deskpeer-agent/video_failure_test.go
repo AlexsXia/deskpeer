@@ -9,6 +9,55 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+func TestHandleMidStreamStallEscalatesNativeThenAltEncoder(t *testing.T) {
+	s := &liveSession{}
+	isDisabled := func(name string) bool {
+		s.disabledEncoderMu.Lock()
+		defer s.disabledEncoderMu.Unlock()
+		return s.disabledEncoders[name]
+	}
+
+	if err := s.handleMidStreamStall(protocol.VideoCodecAV1, "av1_nvenc", "dxgi", true); !errors.Is(err, errVideoReconfigure) {
+		t.Fatalf("1st dxgi stall err = %v, want errVideoReconfigure", err)
+	}
+	if s.disableNativeCapture.Load() {
+		t.Fatal("1st stall disabled native capture prematurely")
+	}
+	if isDisabled("av1_nvenc") {
+		t.Fatal("1st stall disabled encoder prematurely")
+	}
+
+	if err := s.handleMidStreamStall(protocol.VideoCodecAV1, "av1_nvenc", "dxgi", true); !errors.Is(err, errVideoReconfigure) {
+		t.Fatalf("2nd dxgi stall err = %v, want errVideoReconfigure", err)
+	}
+	if !s.disableNativeCapture.Load() {
+		t.Fatal("2nd dxgi stall did not disable native capture")
+	}
+	if isDisabled("av1_nvenc") {
+		t.Fatal("2nd dxgi stall should fall back capture backend before disabling encoder")
+	}
+	if s.videoMidStreamStalls.Load() != 0 {
+		t.Fatalf("stalls counter after native fallback = %d, want 0", s.videoMidStreamStalls.Load())
+	}
+
+	if err := s.handleMidStreamStall(protocol.VideoCodecAV1, "av1_nvenc", "gdigrab", true); !errors.Is(err, errVideoReconfigure) {
+		t.Fatalf("1st gdigrab stall err = %v, want errVideoReconfigure", err)
+	}
+	if isDisabled("av1_nvenc") {
+		t.Fatal("1st gdigrab stall disabled encoder prematurely")
+	}
+
+	if err := s.handleMidStreamStall(protocol.VideoCodecAV1, "av1_nvenc", "gdigrab", true); !errors.Is(err, errVideoReconfigure) {
+		t.Fatalf("2nd gdigrab stall err = %v, want errVideoReconfigure", err)
+	}
+	if !isDisabled("av1_nvenc") {
+		t.Fatal("2nd gdigrab stall did not disable stalled encoder")
+	}
+	if s.videoMidStreamStalls.Load() != 0 {
+		t.Fatalf("stalls counter after encoder fallback = %d, want 0", s.videoMidStreamStalls.Load())
+	}
+}
+
 func TestClassifyVideoFailure(t *testing.T) {
 	cases := []struct {
 		name     string

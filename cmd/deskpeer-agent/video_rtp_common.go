@@ -62,6 +62,10 @@ func isNativeCaptureBackend(backend string) bool {
 	}
 }
 
+const videoMidStreamHealthyReset = 30 * time.Second
+
+var videoMidStreamStallTimeout = 6 * time.Second
+
 func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
 	if codec == protocol.VideoCodecAV1 {
 		return 15 * time.Second
@@ -143,6 +147,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool
+		var lastFrameAt atomic.Int64
+		var midStreamStalled atomic.Bool
+		runStartedAt := time.Now()
 		firstFrameTimer := time.AfterFunc(videoFirstFrameTimeout(codec), func() {
 			if !firstFrameSeen.Load() {
 				firstFrameTimedOut.Store(true)
@@ -169,6 +176,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					}
 					return
 				}
+				lastFrameAt.Store(time.Now().UnixNano())
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()
 				}
@@ -203,16 +211,49 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 		}()
 
+		watchdogDone := make(chan struct{})
+		go func() {
+			defer close(watchdogDone)
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-procCtx.Done():
+					return
+				case now := <-ticker.C:
+					if !firstFrameSeen.Load() {
+						continue
+					}
+					last := lastFrameAt.Load()
+					if last <= 0 {
+						continue
+					}
+					stall := now.Sub(time.Unix(0, last))
+					if stall >= videoMidStreamStallTimeout {
+						if midStreamStalled.CompareAndSwap(false, true) {
+							if logger := s.agent.loggerOrNil(); logger != nil {
+								logger.Warn("video encoder stalled mid-stream; restarting", "codec", codec, "encoder", encoder, "capture", captureBackend, "stall", stall)
+							}
+							cancel()
+						}
+						return
+					}
+				}
+			}
+		}()
+
 		select {
 		case <-ctx.Done():
 			firstFrameTimer.Stop()
 			cancel()
+			<-watchdogDone
 			<-readerDone
 			_ = proc.Wait()
 			return nil
 		case <-s.videoChanged:
 			firstFrameTimer.Stop()
 			cancel()
+			<-watchdogDone
 			<-readerDone
 			_ = proc.Wait()
 			return errVideoReconfigure
@@ -220,10 +261,17 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			firstFrameTimer.Stop()
 			wasCancelled := procCtx.Err() != nil
 			cancel()
+			<-watchdogDone
 			<-readerDone
 			waitErr := proc.Wait()
 			if ctx.Err() != nil {
 				return nil
+			}
+			if !midStreamStalled.Load() && firstFrameSeen.Load() && time.Since(runStartedAt) >= videoMidStreamHealthyReset {
+				s.videoMidStreamStalls.Store(0)
+			}
+			if midStreamStalled.Load() {
+				return s.handleMidStreamStall(codec, encoder, captureBackend, hasAltEncoder)
 			}
 			stderrText := stderr.String()
 			if err == nil {
@@ -276,6 +324,28 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			return fmt.Errorf("%s encoder exited without an error; %s", codec, stderrText)
 		}
 	}
+}
+
+func (s *liveSession) handleMidStreamStall(codec protocol.VideoCodec, encoder, captureBackend string, hasAltEncoder bool) error {
+	stalls := s.videoMidStreamStalls.Add(1)
+	if stalls >= 2 {
+		if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+			if logger := s.agent.loggerOrNil(); logger != nil {
+				logger.Warn("native capture stalled repeatedly mid-stream; falling back to legacy capture", "codec", codec, "encoder", encoder, "backend", captureBackend)
+			}
+			s.videoMidStreamStalls.Store(0)
+			return errVideoReconfigure
+		}
+		if hasAltEncoder {
+			s.disableVideoEncoder(encoder)
+			if logger := s.agent.loggerOrNil(); logger != nil {
+				logger.Warn("encoder stalled repeatedly mid-stream; trying alternate encoder", "codec", codec, "encoder", encoder)
+			}
+			s.videoMidStreamStalls.Store(0)
+			return errVideoReconfigure
+		}
+	}
+	return errVideoReconfigure
 }
 
 func isTransientCaptureStderr(stderrText string) bool {
