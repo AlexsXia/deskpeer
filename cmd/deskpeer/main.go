@@ -957,6 +957,9 @@ func readableError(err error) string {
 	if errors.As(err, &urlErr) || errors.As(err, &opErr) {
 		return tr("Could not reach the signaling server. Check your network and try again.")
 	}
+	if msg, ok := formatIdentityOrSecurityError(err); ok {
+		return msg
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "External unattended access is disabled on this device."):
@@ -1077,9 +1080,18 @@ func unattendedStatePath() string {
 }
 
 func loadIdentity() (*identity.Identity, error) {
-	return identity.LoadOrCreate(identityPath())
+	path := identityPath()
+	id, recovered, err := identity.LoadOrRecover(path)
+	if recovered {
+		log.Printf("local controller identity was incomplete or corrupted; regenerated %s (backup saved as .corrupt)", path)
+	}
+	return id, err
 }
+
 func identityPath() string {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_CONTROLLER_IDENTITY_PATH")); path != "" {
+		return path
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		dir = "."

@@ -53,7 +53,9 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var sensitivityValue: Double = 1.0
     private var hapticValue: Bool = true
 
-    public init() {}
+    public init(identity: GeneratedIdentity? = nil) {
+        self.identityValue = identity
+    }
 
     public func serverUrl(defaultURL: String) -> String {
         lock.lock(); defer { lock.unlock() }
@@ -99,7 +101,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
 
     public func loadOrCreateIdentity() -> GeneratedIdentity {
         lock.lock(); defer { lock.unlock() }
-        if let existing = identityValue { return existing }
+        if let existing = identityValue, SecureMessageCrypto.isValidIdentity(existing) { return existing }
         let created = SecureMessageCrypto.generateIdentity()
         identityValue = created
         return created
@@ -250,7 +252,8 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
     public func loadOrCreateIdentity() -> GeneratedIdentity {
         lock.lock(); defer { lock.unlock() }
         if let data = readKeychain(account: Keys.identityAccount),
-           let existing = try? Wire.decoder.decode(GeneratedIdentity.self, from: data) {
+           let existing = try? Wire.decoder.decode(GeneratedIdentity.self, from: data),
+           SecureMessageCrypto.isValidIdentity(existing) {
             return existing
         }
         let created = SecureMessageCrypto.generateIdentity()

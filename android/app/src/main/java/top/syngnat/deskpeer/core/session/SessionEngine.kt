@@ -765,7 +765,7 @@ class SessionEngine(
                         signature = payload.fingerprintSignature.orEmpty(),
                     )
                     if (!verified) {
-                        failMessage(appContext.getString(R.string.session_error_apply_answer, "DTLS fingerprint verification failed"))
+                        failMessage(appContext.getString(R.string.session_error_signature_verification_failed))
                         return
                     }
                 }
@@ -858,7 +858,7 @@ class SessionEngine(
             }
             Wire.TYPE_SESSION_REJECT -> {
                 val payload = decode<SessionAcceptPayload>(envelope)
-                failMessage(payload?.reason?.takeIf { it.isNotBlank() } ?: "The remote device declined the session")
+                failMessage(formatRemoteSessionError(payload?.reason, R.string.session_error_remote_declined))
             }
             Wire.TYPE_SESSION_END -> {
                 decode<SessionEndPayload>(envelope)
@@ -876,14 +876,7 @@ class SessionEngine(
                 val payload = decode<ErrorPayload>(envelope)
                 Log.w("DeskPeerSession", "signal error code=${payload?.code} message=${payload?.message}")
                 if (stateFlow.value.phase != SessionPhase.CONNECTED) {
-                    val rawMsg = payload?.message?.trim().orEmpty()
-                    val msg = when {
-                        rawMsg.equals("target device is offline", ignoreCase = true) ->
-                            appContext.getString(R.string.session_error_target_offline)
-                        rawMsg.isNotEmpty() -> rawMsg
-                        else -> appContext.getString(R.string.session_error_remote_generic)
-                    }
-                    failMessage(msg)
+                    failMessage(formatRemoteSessionError(payload?.message, R.string.session_error_remote_generic))
                 } else {
                     stateFlow.update { it.copy(warning = appContext.getString(R.string.session_warning_remote_error)) }
                 }
@@ -1198,9 +1191,9 @@ class SessionEngine(
                                                     )
                                                 }.getOrElse { err ->
                                                     failMessage(
-                                                        appContext.getString(
-                                                            R.string.session_error_create_offer,
-                                                            err.message ?: "sign failed",
+                                                        formatRemoteSessionError(
+                                                            err.message,
+                                                            R.string.session_error_local_identity_invalid,
                                                         ),
                                                     )
                                                     return@launch
@@ -2178,6 +2171,18 @@ class SessionEngine(
     private fun canKeyboard(): Boolean {
         val state = stateFlow.value
         return state.phase == SessionPhase.CONNECTED && state.permissions.screen && state.permissions.keyboard
+    }
+
+    private fun formatRemoteSessionError(rawMessage: String?, fallbackRes: Int): String {
+        val trimmed = rawMessage?.trim().orEmpty()
+        return when (SessionErrorClassifier.classify(trimmed)) {
+            SessionErrorKind.TARGET_OFFLINE -> appContext.getString(R.string.session_error_target_offline)
+            SessionErrorKind.SIGNATURE_VERIFICATION_FAILED -> appContext.getString(R.string.session_error_signature_verification_failed)
+            SessionErrorKind.LOCAL_IDENTITY_INVALID -> appContext.getString(R.string.session_error_local_identity_invalid)
+            SessionErrorKind.TARGET_KEY_MISSING -> appContext.getString(R.string.session_error_missing_key)
+            SessionErrorKind.REMOTE_AUTH_EXPIRED -> appContext.getString(R.string.session_error_remote_auth_expired)
+            SessionErrorKind.OTHER -> trimmed.ifEmpty { appContext.getString(fallbackRes) }
+        }
     }
 
     private fun fail(error: Throwable) {

@@ -488,9 +488,26 @@ final class DeskPeerCoreTests: XCTestCase {
             SignalErrorFormatter.format(" target device is offline "),
             "目标设备当前未连接到信令服务器，请检查目标电脑的网络、代理设置或 DeskPeer 运行状态。"
         )
+        XCTAssertTrue(SignalErrorFormatter.format("identity is incomplete").contains("重启 DeskPeer 即可自动重建"))
+        XCTAssertTrue(SignalErrorFormatter.format("Session security verification failed (DTLS fingerprint mismatch).").contains("请重启本机和目标电脑上的 DeskPeer"))
+        XCTAssertTrue(SignalErrorFormatter.format("Remote device authentication expired. Sign in again on the target PC.").contains("请在目标电脑上重新登录"))
+        XCTAssertTrue(SignalErrorFormatter.format("target device has no encryption key").contains("请重启对方电脑上的 DeskPeer"))
         XCTAssertEqual(SignalErrorFormatter.format(nil), "信令服务返回错误")
         XCTAssertEqual(SignalErrorFormatter.format("   "), "信令服务返回错误")
         XCTAssertEqual(SignalErrorFormatter.format(" custom error "), "custom error")
+
+        let validId = SecureMessageCrypto.generateIdentity()
+        let otherId = SecureMessageCrypto.generateIdentity()
+        XCTAssertTrue(SecureMessageCrypto.isValidIdentity(validId))
+        XCTAssertFalse(SecureMessageCrypto.isValidIdentity(GeneratedIdentity(ed25519Private: "", ed25519Public: validId.ed25519Public, x25519Private: validId.x25519Private, x25519Public: validId.x25519Public, createdAt: 0)))
+        XCTAssertFalse(SecureMessageCrypto.isValidIdentity(GeneratedIdentity(ed25519Private: validId.ed25519Private, ed25519Public: otherId.ed25519Public, x25519Private: validId.x25519Private, x25519Public: validId.x25519Public, createdAt: 0)))
+        XCTAssertFalse(SecureMessageCrypto.isValidIdentity(GeneratedIdentity(ed25519Private: validId.ed25519Private, ed25519Public: validId.ed25519Public, x25519Private: validId.x25519Private, x25519Public: otherId.x25519Public, createdAt: 0)))
+
+        let brokenStore = InMemorySecureStore(
+            identity: GeneratedIdentity(ed25519Private: "", ed25519Public: "", x25519Private: "", x25519Public: "", createdAt: 0)
+        )
+        let recovered = brokenStore.loadOrCreateIdentity()
+        XCTAssertTrue(SecureMessageCrypto.isValidIdentity(recovered))
     }
 
     func testVideoCodecConfigParserAndSessionMediaPolicy() {

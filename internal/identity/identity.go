@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -12,6 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+var (
+	ErrIncomplete = errors.New("identity is incomplete")
+	ErrCorrupted  = errors.New("identity is corrupted")
 )
 
 type Identity struct {
@@ -28,6 +34,35 @@ type PublicBundle struct {
 	X25519  string `json:"x25519"`
 }
 
+func (i *Identity) Validate() error {
+	if i == nil {
+		return ErrIncomplete
+	}
+	if strings.TrimSpace(i.Ed25519Private) == "" ||
+		strings.TrimSpace(i.Ed25519Public) == "" ||
+		strings.TrimSpace(i.X25519Private) == "" ||
+		strings.TrimSpace(i.X25519Public) == "" {
+		return ErrIncomplete
+	}
+	edPriv, err := i.SigningKey()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCorrupted, err)
+	}
+	rawEdPub, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(i.Ed25519Public), "="))
+	if err != nil || len(rawEdPub) != ed25519.PublicKeySize || !bytes.Equal(edPriv.Public().(ed25519.PublicKey), rawEdPub) {
+		return fmt.Errorf("%w: ed25519 public key mismatch", ErrCorrupted)
+	}
+	xPriv, err := i.EncryptionKey()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrCorrupted, err)
+	}
+	rawXPub, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(i.X25519Public), "="))
+	if err != nil || len(rawXPub) != 32 || !bytes.Equal(xPriv.PublicKey().Bytes(), rawXPub) {
+		return fmt.Errorf("%w: x25519 public key mismatch", ErrCorrupted)
+	}
+	return nil
+}
+
 func Load(path string) (*Identity, error) {
 	if path == "" {
 		return nil, errors.New("identity path is required")
@@ -36,33 +71,55 @@ func Load(path string) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read identity: %w", err)
 	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("decode identity: %w: file is empty", ErrCorrupted)
+	}
 	var id Identity
 	if err := json.Unmarshal(data, &id); err != nil {
-		return nil, fmt.Errorf("decode identity: %w", err)
+		return nil, fmt.Errorf("decode identity: %w: %v", ErrCorrupted, err)
 	}
-	if id.Ed25519Private == "" || id.X25519Private == "" {
-		return nil, errors.New("identity is incomplete")
+	if err := id.Validate(); err != nil {
+		return nil, err
 	}
 	return &id, nil
 }
 
 func LoadOrCreate(path string) (*Identity, error) {
+	id, _, err := LoadOrRecover(path)
+	return id, err
+}
+
+// LoadOrRecover loads the identity at path, creating a new one if missing or
+// quarantining and regenerating if the stored identity is incomplete or corrupted.
+func LoadOrRecover(path string) (*Identity, bool, error) {
 	id, err := Load(path)
 	if err == nil {
-		return id, nil
+		return id, false, nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+	if errors.Is(err, os.ErrNotExist) {
+		created, genErr := Generate()
+		if genErr != nil {
+			return nil, false, genErr
+		}
+		if saveErr := created.Save(path); saveErr != nil {
+			return nil, false, saveErr
+		}
+		return created, false, nil
 	}
-
-	id, err = Generate()
-	if err != nil {
-		return nil, err
+	if errors.Is(err, ErrIncomplete) || errors.Is(err, ErrCorrupted) {
+		backupPath := path + ".corrupt"
+		_ = os.Remove(backupPath)
+		_ = os.Rename(path, backupPath)
+		created, genErr := Generate()
+		if genErr != nil {
+			return nil, false, genErr
+		}
+		if saveErr := created.Save(path); saveErr != nil {
+			return nil, false, saveErr
+		}
+		return created, true, nil
 	}
-	if err := id.Save(path); err != nil {
-		return nil, err
-	}
-	return id, nil
+	return nil, false, err
 }
 
 func Generate() (*Identity, error) {
@@ -84,6 +141,12 @@ func Generate() (*Identity, error) {
 }
 
 func (i *Identity) Save(path string) error {
+	if path == "" {
+		return errors.New("identity path is required")
+	}
+	if err := i.Validate(); err != nil {
+		return fmt.Errorf("save identity: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create identity directory: %w", err)
 	}

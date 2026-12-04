@@ -1038,6 +1038,12 @@ var zhHansMessages = map[string]string{
 	"Request timed out. Check your network and try again.":                                                                      "请求超时，请检查网络后重试。",
 	"Request canceled.":                                                                                                         "请求已取消。",
 	"Could not reach the signaling server. Check your network and try again.":                                                   "无法连接到信令服务器，请检查网络后重试。",
+	"Could not sign the video offer: ":                                                                                          "无法为视频协商请求签名：",
+	"Local device identity key is empty or corrupted. Restart DeskPeer to regenerate it automatically; if the issue persists, sign out and sign in again.": "本机身份密钥为空或已损坏，重启 DeskPeer 即可自动重建；如仍异常，请退出账号后重新登录。",
+	"Could not read or save the local device identity file. Check disk permissions for the DeskPeer config folder, then restart DeskPeer.":               "无法读取或保存本机身份密钥文件，请检查 DeskPeer 配置目录的读写权限后重启 DeskPeer。",
+	"The remote device's security key is missing or incomplete. Restart DeskPeer on the remote computer, then try connecting again.":                     "目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。",
+	"Session security signature verification failed. Restart DeskPeer on both devices and try connecting again.":                                        "会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。",
+	"Remote device authentication expired. Sign in again on the remote computer, then reconnect.":                                                       "目标设备登录凭证已过期，请在目标电脑上重新登录 DeskPeer 后再连接。",
 }
 
 var (

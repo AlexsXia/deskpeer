@@ -445,9 +445,12 @@ func run() error {
 	}
 	logger.Info("signed in", "user", user.Email)
 
-	id, err := identity.LoadOrCreate(identityPath())
+	id, recovered, err := identity.LoadOrRecover(identityPath())
 	if err != nil {
 		return fmt.Errorf("load identity: %w", err)
+	}
+	if recovered {
+		logger.Warn("agent identity was incomplete or corrupted; regenerated", "path", identityPath())
 	}
 	a := &agent{
 		client: c, identity: id, injector: input.New(), log: logger, forceRelay: envFlag("DESKPEER_FORCE_TURN"),

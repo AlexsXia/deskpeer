@@ -41,9 +41,12 @@ func runShareOnly(baseURL string) error {
 	writeStartupPermissionReport(logger)
 
 	c := client.New(baseURL)
-	id, err := identity.LoadOrCreate(identityPath())
+	id, recovered, err := identity.LoadOrRecover(identityPath())
 	if err != nil {
 		return fmt.Errorf("load identity: %w", err)
+	}
+	if recovered {
+		logger.Warn("share agent identity was incomplete or corrupted; regenerated", "path", identityPath())
 	}
 	publicKey, err := id.PublicBundle()
 	if err != nil {
