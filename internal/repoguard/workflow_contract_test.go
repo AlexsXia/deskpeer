@@ -53,6 +53,7 @@ func TestWorkflowGateContracts(t *testing.T) {
 				"*.tar.gz|update-*.json|install.ps1|install.sh)",
 				"deploy-server:",
 				"needs: [verify, publish]",
+				"scp -C",
 				"deploy/onie/upgrade-server.sh",
 			},
 		},
