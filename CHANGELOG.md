@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.48
+
+### 中文
+
+- 自动迁移历史默认信令地址：Desktop、Agent、Android 与 iOS 统一将旧默认域名（`https://signal.syngnat.top:8443`、`https://signal.syngnat.top`、`https://signal-direct.syngnat.top:8443`、`https://signal-direct.syngnat.top`）识别为默认信令地址，并在启动加载本地配置与同步服务参数时自动清除旧覆盖值、回迁至 `https://43.139.148.5`，避免从 `<= v0.0.45` 升级后与新端落入不同信令服务器导致互相看不到在线。
+- 校验 Windows 旧目录 `DeskPeerService` 与监听 Agent 变更重启：`internal/winlock` 与桌面端新增 SCM 启动参数（`--agent` / `--config`）校验，当发现遗留系统服务仍指向旧安装目录或旧 `agent.json` 时不再放任退让而是直接拉起新版托管 Agent；`deskpeer-service` 同步监听 `deskpeer-agent.exe` 文件变化，升级覆盖后自动重启子进程。
+
+### English
+
+- Automatically migrate legacy default signaling server URLs: recognize retired defaults (`https://signal.syngnat.top:8443`, `https://signal.syngnat.top`, `https://signal-direct.syngnat.top:8443`, `https://signal-direct.syngnat.top`) across Desktop, Agent, Android, and iOS, clearing persisted overrides on startup and service config sync back to `https://43.139.148.5` so upgraded clients no longer split across hubs and appear offline to each other.
+- Detect stale Windows `DeskPeerService` registrations and restart service-managed agents on binary updates: parse and verify Windows SCM `--agent` and `--config` targets against the active installation and `service-agent.json` so Desktop falls back to launching the current managed agent instead of deferring to stale installations, and watch the `deskpeer-agent` binary fingerprint in `deskpeer-service` to automatically restart on upgrades.
+
 ## 0.0.47
 
 ### 中文
