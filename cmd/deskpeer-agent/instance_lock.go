@@ -47,6 +47,10 @@ func instanceLockPath(identityFilePath string) string {
 	if trimmed == "" {
 		trimmed = "identity.json"
 	}
+	base := filepath.Base(trimmed)
+	if base == "agent-identity.json" || base == "managed-agent-identity.json" {
+		return filepath.Join(filepath.Dir(trimmed), "deskpeer-agent.lock")
+	}
 	return trimmed + ".lock"
 }
 
@@ -109,7 +113,7 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 		if holder.ShareOnly != self.ShareOnly {
 			return true
 		}
-		if holder.ServerURL != "" && self.ServerURL != "" && holder.ServerURL != self.ServerURL {
+		if self.ServerURL != "" && holder.ServerURL != self.ServerURL {
 			return true
 		}
 		if holder.ParentPID > 0 && holder.ParentPID != self.ParentPID && !parentProcessAliveFn(holder.ParentPID) {

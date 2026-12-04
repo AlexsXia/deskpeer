@@ -307,6 +307,7 @@ data class VideoSettings(
     val width: Int,
     val height: Int,
     val codec: String? = null,
+    @SerialName("max_bitrate_kbps") val maxBitrateKbps: Int? = null,
 )
 
 @Serializable

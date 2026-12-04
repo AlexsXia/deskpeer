@@ -242,17 +242,18 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	shareOnly := a.user.ID == ""
 	baseURL := a.client.BaseURL()
 	if a.isWindowsServiceRunning() {
-		if err := a.syncWindowsServiceConfig(baseURL, shareOnly); err != nil {
-			log.Printf("sync windows service config: %v", err)
+		syncErr := a.syncWindowsServiceConfig(baseURL, shareOnly)
+		if shouldDeferToWindowsService(true, true, syncErr) {
+			a.managed.mu.Lock()
+			a.managed.wanted = true
+			a.managed.err = ""
+			a.managed.mu.Unlock()
+			if !shareOnly {
+				go a.watchManagedAgentIdentity()
+			}
+			return
 		}
-		a.managed.mu.Lock()
-		a.managed.wanted = true
-		a.managed.err = ""
-		a.managed.mu.Unlock()
-		if !shareOnly {
-			go a.watchManagedAgentIdentity()
-		}
-		return
+		log.Printf("sync windows service config failed (%v); falling back to user-mode managed agent", syncErr)
 	}
 	a.managed.mu.Lock()
 	if a.managed.cmd != nil {

@@ -888,6 +888,7 @@ var zhHansMessages = map[string]string{
 	"Account & Node":                               "账号与本机节点",
 	"Applied by default to newly opened remote sessions.": "新建远程控制会话时将默认启用上述通道权限。",
 	"Link %s":                                      "本机带宽 %s",
+	"Auto %d Mbps":                                 "自动 %d Mbps",
 	"Midpoint":                                     "默认中位",
 	"Midpoint %d Mbps":                             "中位档 %d Mbps",
 	"Max %s":                                       "上限 %s",

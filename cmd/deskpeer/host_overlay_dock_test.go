@@ -1,6 +1,7 @@
 package main
 
 import (
+	"image/color"
 	"math"
 	"testing"
 	"time"
@@ -27,6 +28,17 @@ func stubTestLocale(t *testing.T, loc string) {
 
 func TestHostOverlayBoundsAndAnchorGeometry(t *testing.T) {
 	workArea := mygo.Rectangle{X: 100, Y: 40, Width: 1920, Height: 1000}
+
+	// Platform-aligned window corner radii prevent DWM corner-wedge mismatch on Windows 11.
+	if got := hostOverlayWindowCornerRadiusForOS("windows"); got != 8 {
+		t.Fatalf("windows corner radius = %d, want 8", got)
+	}
+	if got := hostOverlayWindowCornerRadiusForOS("darwin"); got != 14 {
+		t.Fatalf("darwin corner radius = %d, want 14", got)
+	}
+	if got := hostOverlayWindowCornerRadiusForOS("linux"); got != 0 {
+		t.Fatalf("linux corner radius = %d, want 0", got)
+	}
 
 	// Collapsed right dock at default anchor
 	defAnchor := defaultHostOverlayAnchor()
@@ -70,11 +82,11 @@ func TestHostOverlayBoundsAndAnchorGeometry(t *testing.T) {
 	}
 
 	// hostOverlayAnchorFromBounds detects left vs right half & clamps YFraction
-	leftDerived := hostOverlayAnchorFromBounds(workArea, mygo.Rectangle{X: 120, Y: 0, Width: 46, Height: 72})
+	leftDerived := hostOverlayAnchorFromBounds(workArea, mygo.Rectangle{X: 120, Y: 0, Width: hostSessionDockWidth, Height: hostSessionDockHeight})
 	if leftDerived.OnRight || leftDerived.YFraction != 0 {
 		t.Fatalf("expected left edge with YFraction=0, got %+v", leftDerived)
 	}
-	rightDerived := hostOverlayAnchorFromBounds(workArea, mygo.Rectangle{X: 1950, Y: 1200, Width: 46, Height: 72})
+	rightDerived := hostOverlayAnchorFromBounds(workArea, mygo.Rectangle{X: 1950, Y: 1200, Width: hostSessionDockWidth, Height: hostSessionDockHeight})
 	if !rightDerived.OnRight || rightDerived.YFraction != 1 {
 		t.Fatalf("expected right edge with YFraction=1, got %+v", rightDerived)
 	}
@@ -190,13 +202,35 @@ func TestHostOverlayDockViewsRenderAndEscapeCollapses(t *testing.T) {
 		hostDockAnchorSet: true,
 	}
 
-	// 1. Collapsed right dock
+	// 1. Collapsed right dock renders obsidian surface even in light mode, and clicking expands it.
 	ttDockRight := ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight)
-	if img := ttDockRight.Image(); img.Bounds().Dx() != hostSessionDockWidth || img.Bounds().Dy() != hostSessionDockHeight {
-		t.Fatalf("unexpected dock image bounds: %v", img.Bounds())
+	imgRight := ttDockRight.Image()
+	if imgRight.Bounds().Dx() != hostSessionDockWidth || imgRight.Bounds().Dy() != hostSessionDockHeight {
+		t.Fatalf("unexpected dock image bounds: %v", imgRight.Bounds())
+	}
+	corner := color.NRGBAModel.Convert(imgRight.At(0, 0)).(color.NRGBA)
+	if corner.R > 60 || corner.G > 60 || corner.B > 60 {
+		t.Fatalf("expected dark obsidian corner pixel to match window background %s, got %+v", hostOverlaySurfaceHex, corner)
+	}
+
+	// Paused & disconnecting status states also render cleanly.
+	a.hostSession.Paused = true
+	_ = ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight).Image()
+	a.hostSession.Paused = false
+	a.hostSessionDisconnecting = true
+	_ = ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight).Image()
+	a.hostSessionDisconnecting = false
+
+	// Clicking the dock capsule expands the control panel.
+	if err := ttDockRight.Click(tr("Open remote session controls")); err != nil {
+		t.Fatalf("click dock button: %v", err)
+	}
+	if !a.hostOverlayExpanded {
+		t.Fatal("expected clicking dock button to expand control panel")
 	}
 
 	// 2. Collapsed left dock
+	a.hostOverlayExpanded = false
 	a.hostDockAnchor.OnRight = false
 	ttDockLeft := ui.NewTester(a.hostSessionOverlayView, hostSessionDockWidth, hostSessionDockHeight)
 	if img := ttDockLeft.Image(); img.Bounds().Dx() != hostSessionDockWidth || img.Bounds().Dy() != hostSessionDockHeight {

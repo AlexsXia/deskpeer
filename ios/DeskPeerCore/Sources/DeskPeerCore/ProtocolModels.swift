@@ -897,16 +897,19 @@ public struct VideoSettings: Codable, Sendable {
     public var width: Int
     public var height: Int
     public var codec: String?
+    public var maxBitrateKbps: Int?
 
     enum CodingKeys: String, CodingKey {
         case fps, width, height, codec
+        case maxBitrateKbps = "max_bitrate_kbps"
     }
 
-    public init(fps: Int, width: Int, height: Int, codec: String? = nil) {
+    public init(fps: Int, width: Int, height: Int, codec: String? = nil, maxBitrateKbps: Int? = nil) {
         self.fps = fps
         self.width = width
         self.height = height
         self.codec = codec
+        self.maxBitrateKbps = maxBitrateKbps
     }
 
     public init(from decoder: Decoder) throws {
@@ -915,6 +918,7 @@ public struct VideoSettings: Codable, Sendable {
         width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        maxBitrateKbps = try c.decodeIfPresent(Int.self, forKey: .maxBitrateKbps)
     }
 }
 

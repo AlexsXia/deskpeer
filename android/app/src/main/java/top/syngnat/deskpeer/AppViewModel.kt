@@ -36,6 +36,7 @@ import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
+import top.syngnat.deskpeer.core.session.SessionBackgroundPolicy
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
@@ -150,6 +151,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSessionPin: String? = null
     private var lastSessionGuest: Boolean = false
     private var lastSessionPermissions: Permissions? = null
+    private var lastSessionForceTurn: Boolean? = null
+    @Volatile
+    private var appInForeground: Boolean = true
     private var p2pAutoRetryCount: Int = 0
     private var pendingGuestPin: String? = null
     @Volatile
@@ -368,6 +372,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sessionController(): SessionEngine? = sessionEngine
 
+    fun setAppInForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+        sessionEngine?.setAppBackgrounded(!inForeground)
+    }
+
     fun setForceTurn(enabled: Boolean) {
         preferences.edit().putBoolean("force_turn", enabled).apply()
         updateUi { it.copy(forceTurn = enabled) }
@@ -391,6 +400,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionTarget = null
         lastSessionPin = null
         lastSessionGuest = false
+        lastSessionForceTurn = null
         p2pAutoRetryCount = 0
         sessionJob?.cancel()
         sessionJob = null
@@ -476,6 +486,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionTarget = null
         lastSessionPin = null
         lastSessionGuest = false
+        lastSessionForceTurn = null
         lastSessionPermissions = null
         publishSessionState(null)
         sessionJob?.cancel()
@@ -913,8 +924,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionPin = pin
         lastSessionGuest = guest
         lastSessionPermissions = requestedPermissions
+        lastSessionForceTurn = forceTurnOverride
         SessionForegroundService.start(app, target.name)
         val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec) ?: VideoCodec.AUTO
+        val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
         val engine = SessionEngine(
             context = app,
             api = api,
@@ -927,9 +940,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
             requestedPermissions = requestedPermissions,
             preferredCodec = preferredCodec,
+            maxBitrateKbps = maxBitrateKbps,
             initialStatusDetail = initialStatusDetail,
             forceNatRefresh = !resetRetry && !NatProbe.hasKnownCachedResult(),
         )
+        engine.setAppBackgrounded(!appInForeground)
+        engine.onForegroundReconnectNeeded = {
+            if (sessionEngine === engine) {
+                val reconnectTarget = lastSessionTarget
+                val canReconnect = reconnectTarget != null && SessionBackgroundPolicy.shouldAutoReconnect(
+                    isGuest = lastSessionGuest,
+                    hasPin = !lastSessionPin.isNullOrBlank(),
+                )
+                if (canReconnect) {
+                    launchEngine(
+                        target = reconnectTarget!!,
+                        pin = lastSessionPin,
+                        guest = lastSessionGuest,
+                        forceTurnOverride = lastSessionForceTurn,
+                        requestedPermissions = lastSessionPermissions,
+                        resetRetry = true,
+                        initialStatusDetail = app.getString(R.string.session_status_reconnecting_background),
+                    )
+                } else {
+                    engine.failAfterBackgroundDrop()
+                }
+            }
+        }
         sessionEngine = engine
         sessionJob?.cancel()
         publishSessionState(engine.state.value)

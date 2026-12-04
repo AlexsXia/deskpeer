@@ -33,7 +33,12 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 	return requested
 }
 
-const minVideoBitrateScale = 15
+const (
+	minVideoBitrateScale   = 2
+	minVideoBitrateBps     = 1_000_000
+	maxP2PVideoBitrateBps  = 100_000_000
+	maxRelayVideoBitrateBps = 8_000_000
+)
 
 func scaledVideoBitrate(base, scale int) int {
 	if scale <= 0 || scale > 100 {
@@ -42,23 +47,30 @@ func scaledVideoBitrate(base, scale int) int {
 	if scale < minVideoBitrateScale {
 		scale = minVideoBitrateScale
 	}
-	return base * scale / 100
+	scaled := base * scale / 100
+	if base >= minVideoBitrateBps && scaled < minVideoBitrateBps {
+		return minVideoBitrateBps
+	}
+	return scaled
 }
 
 func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, maxBitrateKbps int) int {
-	base := videoBitrate(width, height, relay, fileActive)
-	if maxBitrateKbps > 0 {
-		capBps := maxBitrateKbps * 1000
-		if relay {
-			capBps = max(1_000_000, min(capBps, 8_000_000))
-		} else {
-			capBps = max(1_000_000, min(capBps, 50_000_000))
+	if maxBitrateKbps <= 0 {
+		return scaledVideoBitrate(videoBitrate(width, height, relay, fileActive), scale)
+	}
+	targetBps := maxBitrateKbps * 1000
+	if relay {
+		targetBps = max(minVideoBitrateBps, min(targetBps, maxRelayVideoBitrateBps))
+		if fileActive && targetBps > 3_000_000 {
+			targetBps = 3_000_000
 		}
-		if capBps < base {
-			base = capBps
+	} else {
+		targetBps = max(minVideoBitrateBps, min(targetBps, maxP2PVideoBitrateBps))
+		if fileActive && targetBps > 4_000_000 {
+			targetBps = 4_000_000
 		}
 	}
-	return scaledVideoBitrate(base, scale)
+	return scaledVideoBitrate(targetBps, scale)
 }
 
 func videoCapturePixelFormat(encoder string) string {
@@ -204,8 +216,9 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args, "-pix_fmt", "yuv420p")
 	}
 	if encoder == "libsvtav1" {
+		svtBitrate := min(bitrate, maxP2PVideoBitrateBps)
 		return append(args,
-			"-b:v", strconv.Itoa(bitrate),
+			"-b:v", strconv.Itoa(svtBitrate),
 			"-g", strconv.Itoa(keyframe),
 			"-keyint_min", strconv.Itoa(keyframe),
 			"-bf", "0",

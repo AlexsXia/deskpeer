@@ -990,7 +990,7 @@ jobs:
     name: Deploy signaling server
     needs: [verify, publish]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.verify.outputs.version }}
@@ -1040,6 +1040,9 @@ jobs:
             -i "$key_file"
             -o BatchMode=yes
             -o IdentitiesOnly=yes
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
             -o UserKnownHostsFile="$known_hosts"
             -o StrictHostKeyChecking=yes
           )
@@ -1097,7 +1100,7 @@ jobs:
           PY
 
           remote_bin="/tmp/deskpeer-server-release-${VERSION}"
-          scp "${ssh_opts[@]}" -P "$port" "$stage/deskpeer-server" "${user}@${SIGNAL_SERVER_SSH_HOST}:${remote_bin}"
+          scp -C "${ssh_opts[@]}" -P "$port" "$stage/deskpeer-server" "${user}@${SIGNAL_SERVER_SSH_HOST}:${remote_bin}"
 
           ssh "${ssh_opts[@]}" -p "$port" "${user}@${SIGNAL_SERVER_SSH_HOST}" \
             "sudo DESKPEER_HEALTH_URL='${health_url}' DESKPEER_LOCAL_BIN='${remote_bin}' bash -s -- '${VERSION}'" \

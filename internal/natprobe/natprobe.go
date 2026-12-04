@@ -489,6 +489,14 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 		}
 	}
 
+	var sameHostAlt *net.UDPAddr
+	if sAddr != nil && !sAddr.IP.Equal(pAddr.IP) && pAddr.Port < 65535 {
+		sameHostAlt = &net.UDPAddr{IP: append(net.IP(nil), pAddr.IP...), Port: pAddr.Port + 1}
+	}
+	return probePair(ctx, pAddr, sAddr, sameHostAlt, now)
+}
+
+func probePair(ctx context.Context, pAddr, sAddr, sameHostAlt *net.UDPAddr, now time.Time) Result {
 	conn1, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
 	if err != nil {
 		return Result{Type: TypeUnknown, ProbedAt: now}
@@ -547,6 +555,16 @@ func Probe(ctx context.Context, primaryAddr, secondaryAddr string) Result {
 	}
 	if !ok2 {
 		return Result{Type: TypeUnknown, PublicIP: ip1, PrimaryPort: port1, ProbedAt: time.Now()}
+	}
+
+	// If primary and secondary STUN live on different hosts (e.g. domestic Guangzhou vs overseas proxy/VPN split),
+	// ip1 != ip2 may reflect split-tunnel routing rather than multi-IP CGNAT. Double-check the primary host's
+	// alternate port (port+1) before concluding SymmetricRandom.
+	if ip1 != ip2 && sameHostAlt != nil {
+		if ipAlt, portAlt, okAlt := querySTUNWithBudget(ctx, conn1, sameHostAlt, singleQueryTimeout); okAlt && ipAlt == ip1 {
+			ip2 = ipAlt
+			port2 = portAlt
+		}
 	}
 
 	if ip1 == ip2 && port1 == port2 {

@@ -49,6 +49,14 @@ class ProtocolModelsTest {
         assertEquals("vp8", status.codec)
         assertEquals(listOf("vp9", "vp8"), status.codecs)
         assertEquals("vp8", status.video?.codec)
+
+        val settingsJson = Wire.json.encodeToString(
+            ControlMessage.serializer(),
+            ControlMessage(type = "video.settings", video = VideoSettings(fps = 60, width = 1920, height = 1080, codec = "vp9", maxBitrateKbps = 24_000)),
+        )
+        assertTrue(settingsJson.contains("\"max_bitrate_kbps\":24000"))
+        val decodedSettings = Wire.json.decodeFromString<ControlMessage>(settingsJson)
+        assertEquals(24_000, decodedSettings.video?.maxBitrateKbps)
     }
 
     @Test fun inputEventOmitsUnusedFields() {

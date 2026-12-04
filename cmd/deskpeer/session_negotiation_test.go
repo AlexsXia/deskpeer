@@ -154,6 +154,20 @@ func TestEligibleForSilentP2PRetry(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "guest_attended_blocked",
+			setup: func() *controllerSession {
+				return &controllerSession{app: &app{}, p2pOnly: true, guestMode: true, requestMode: protocol.SessionModeAttended, remoteDescriptionReady: true}
+			},
+			want: false,
+		},
+		{
+			name: "guest_unattended_allowed",
+			setup: func() *controllerSession {
+				return &controllerSession{app: &app{}, p2pOnly: true, guestMode: true, requestMode: protocol.SessionModeUnattended, remoteDescriptionReady: true}
+			},
+			want: true,
+		},
+		{
 			name: "turn_mode_blocked",
 			setup: func() *controllerSession {
 				return &controllerSession{app: baseApp(), p2pOnly: false, requestMode: protocol.SessionModeTrusted, remoteDescriptionReady: true}

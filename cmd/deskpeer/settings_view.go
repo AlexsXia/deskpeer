@@ -70,16 +70,12 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 
 	cat := normalizeSettingsCategory(a.settingsCategory)
 	linkInfo := a.localLinkSnapshot()
-	maxLinkMbps := netlink.ClampLinkMbps(linkInfo.SpeedMbps)
-	midLinkMbps := netlink.DefaultBitrateForLink(maxLinkMbps)
+	maxLinkMbps := a.effectiveMaxBitrateMbps()
+	autoBitrateMbps := a.effectiveAutoBitrateMbps()
 	if !a.bitrateSliderDirty {
-		if a.accountPrefs.BitrateCapMbps <= 0 {
-			a.settingsBitrateMbps = midLinkMbps
-		} else {
-			a.settingsBitrateMbps = clampInt(a.accountPrefs.BitrateCapMbps, netlink.MinLinkMbps, maxLinkMbps)
-		}
+		a.settingsBitrateMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
 	} else {
-		a.settingsBitrateMbps = clampInt(a.settingsBitrateMbps, netlink.MinLinkMbps, maxLinkMbps)
+		a.settingsBitrateMbps = clampInt(a.settingsBitrateMbps, desktopBitrateMinMbps, maxLinkMbps)
 	}
 
 	autoStatus, autoErr := a.autostartSnapshot()
@@ -94,7 +90,7 @@ func (a *app) settingsView(c *ui.Context, p palette) {
 
 	ui.Row(c).Fill().Background(p.WindowBG).Children(func() {
 		a.settingsSidebar(c, p, cat, fp)
-		a.settingsDetailPane(c, p, cat, linkInfo, maxLinkMbps, midLinkMbps, fp, autoStatus, autoErr, autostartOn)
+		a.settingsDetailPane(c, p, cat, linkInfo, maxLinkMbps, autoBitrateMbps, fp, autoStatus, autoErr, autostartOn)
 	})
 }
 
@@ -297,7 +293,7 @@ func settingsNavItem(c *ui.Context, p palette, icon *ui.SVG, label, metaText str
 	return btn
 }
 
-func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo netlink.LinkInfo, maxLinkMbps, midLinkMbps int, fp, autoStatus string, autoErr error, autostartOn bool) {
+func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo netlink.LinkInfo, maxLinkMbps, autoBitrateMbps int, fp, autoStatus string, autoErr error, autostartOn bool) {
 	meta := settingsCategoryInfo(cat)
 
 	ui.Column(c).Grow(1).HeightPercent(100).MinWidth(0).Background(p.WindowBG).Children(func() {
@@ -316,7 +312,7 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 						}
 						def := client.DefaultAccountPreferences()
 						a.bitrateSliderDirty = false
-						a.settingsBitrateMbps = midLinkMbps
+						a.settingsBitrateMbps = autoBitrateMbps
 						a.languageIdx = 0
 						setLanguageByIndex(0)
 						a.saveAccountPreferencesToServer(def)
@@ -336,7 +332,7 @@ func (a *app) settingsDetailPane(c *ui.Context, p palette, cat int, linkInfo net
 			ui.Column(c).WidthPercent(100).MaxWidth(860).Padding(18, 24, 28, 24).Gap(14).Children(func() {
 				switch cat {
 				case settingsCatMedia:
-					a.settingsMediaPanel(c, p, linkInfo, maxLinkMbps, midLinkMbps)
+					a.settingsMediaPanel(c, p, linkInfo, maxLinkMbps, autoBitrateMbps)
 				case settingsCatShortcuts:
 					a.settingsShortcutsPanel(c, p)
 				case settingsCatNetwork:
@@ -368,11 +364,11 @@ func (a *app) currentEditedAccountPrefs() client.AccountPreferences {
 	next.Language = languageIdxToString(a.languageIdx)
 	next.DefaultCodec = codecNameForIdx(a.settingsCodecIdx)
 	maxMbps := a.effectiveMaxBitrateMbps()
-	midMbps := netlink.DefaultBitrateForLink(maxMbps)
-	if a.accountPrefs.BitrateCapMbps <= 0 && a.settingsBitrateMbps == midMbps {
+	autoMbps := a.effectiveAutoBitrateMbps()
+	if a.accountPrefs.BitrateCapMbps <= 0 && a.settingsBitrateMbps == autoMbps {
 		next.BitrateCapMbps = 0
 	} else {
-		next.BitrateCapMbps = clampInt(a.settingsBitrateMbps, netlink.MinLinkMbps, maxMbps)
+		next.BitrateCapMbps = clampInt(a.settingsBitrateMbps, desktopBitrateMinMbps, maxMbps)
 	}
 	next.DefaultAllowClipboard = a.preConnectChannels.Clipboard
 	next.DefaultAllowFiles = a.preConnectChannels.FileTransfer

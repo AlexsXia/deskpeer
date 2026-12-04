@@ -17,8 +17,28 @@ type Monitor struct {
 	ID          int
 	Name        string
 	Bounds      image.Rectangle
+	PixelWidth  int
+	PixelHeight int
 	RefreshRate int
 	Primary     bool
+}
+
+// CaptureWidth returns the physical backing pixel width when available,
+// falling back to the logical display bounds width.
+func (m Monitor) CaptureWidth() int {
+	if m.PixelWidth > 0 {
+		return m.PixelWidth
+	}
+	return m.Bounds.Dx()
+}
+
+// CaptureHeight returns the physical backing pixel height when available,
+// falling back to the logical display bounds height.
+func (m Monitor) CaptureHeight() int {
+	if m.PixelHeight > 0 {
+		return m.PixelHeight
+	}
+	return m.Bounds.Dy()
 }
 
 type Frame struct {
@@ -74,6 +94,10 @@ func (b *backend) Monitors() []Monitor {
 	refreshRates := displayRefreshRatesForMonitors(monitors)
 	for i := range monitors {
 		monitors[i].RefreshRate = refreshRateAt(refreshRates, i)
+		if pw, ph := displayPixelSize(i); pw > 0 && ph > 0 {
+			monitors[i].PixelWidth = pw
+			monitors[i].PixelHeight = ph
+		}
 	}
 	return monitors
 }

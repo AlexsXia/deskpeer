@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultBirthdaySockets = 256
+	defaultBirthdaySockets = 384
 	bridgedPacketBufSize   = 8192
 	bridgeRxQueueSize      = 512
 	stunBindingRequest     = uint16(0x0001)
@@ -251,6 +251,23 @@ func (h *hardNATPuncher) shouldRunBirthdayPunch(hint NATHint) (bool, time.Durati
 	return false, 0, 0
 }
 
+func (h *hardNATPuncher) reserveBirthdaySocketCount(hint NATHint) (bool, time.Duration, int) {
+	run, delay, count := h.shouldRunBirthdayPunch(hint)
+	if !run {
+		return false, 0, 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.birthdayTargetsLaunched >= 2 {
+		return false, 0, 0
+	}
+	h.birthdayTargetsLaunched++
+	if h.birthdayTargetsLaunched == 2 && count > 128 {
+		count = 128
+	}
+	return true, delay, count
+}
+
 type birthdaySocketState struct {
 	sock transport.UDPConn
 	mu   sync.Mutex
@@ -358,7 +375,7 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 		return
 	}
 
-	primary := h.net.selectPrimarySocket(preferred, remoteIP, basePort)
+	primary := h.net.selectPrimarySocketForTarget(preferred, h.localSrflxPortsSnapshot(), remoteIP, basePort)
 	if primary == nil || primary.ip == nil {
 		return
 	}
@@ -471,10 +488,11 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 		}(idx, st)
 	}
 
+	birthdayStart := time.Now()
 	dst := &net.UDPAddr{IP: append(net.IP(nil), remoteIP...), Port: basePort}
 	sendInterval := h.cfg.PacketInterval
-	if sendInterval > 4*time.Millisecond {
-		sendInterval = 4 * time.Millisecond
+	if sendInterval > 2*time.Millisecond {
+		sendInterval = 2 * time.Millisecond
 	}
 	controlling := h.controlling.Load()
 	sendBurst := func() bool {
@@ -500,17 +518,9 @@ func (h *hardNATPuncher) runBirthdayPunch(remoteIP net.IP, basePort int, startDe
 	}
 
 	// Keep short-TTL Symmetric NAT mappings alive across later scanner waves.
-	keepalive1 := h.cfg.Wave4Delay - startDelay
-	if keepalive1 <= 0 {
-		keepalive1 = 2 * time.Second
-	}
-	keepalive2 := h.cfg.Wave6Delay - maxDuration(startDelay, h.cfg.Wave4Delay)
-	if keepalive2 <= 0 {
-		keepalive2 = 2 * time.Second
-	}
-
-	for _, wait := range []time.Duration{keepalive1, keepalive2} {
-		if !sleepCtx(birthdayCtx, wait) {
+	for _, targetDelay := range []time.Duration{h.cfg.Wave3Delay, h.cfg.Wave5Delay} {
+		relTarget := maxDuration(0, targetDelay-startDelay)
+		if wait := time.Until(birthdayStart.Add(relTarget)); wait > 0 && !sleepCtx(birthdayCtx, wait) {
 			return
 		}
 		if !sendBurst() {

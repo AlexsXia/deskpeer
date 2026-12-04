@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/netlink"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func TestThemePresetResolution(t *testing.T) {
@@ -171,5 +173,45 @@ func TestQRMatrixEncodingFinderPatterns(t *testing.T) {
 	// Dark module always set at (size-8, 8)
 	if !mat.At(mat.Size-8, 8) {
 		t.Fatal("dark module missing")
+	}
+}
+
+func TestDesktopBitrateSliderBoundsAndVideoSettings(t *testing.T) {
+	if desktopBitrateMaxMbps != 100 {
+		t.Fatalf("desktopBitrateMaxMbps = %d, want 100", desktopBitrateMaxMbps)
+	}
+	a := &app{
+		localLink: netlink.LinkInfo{SpeedMbps: 518, Interface: "en1"},
+	}
+	if got := a.effectiveMaxBitrateMbps(); got != 100 {
+		t.Fatalf("effectiveMaxBitrateMbps(518) = %d, want 100", got)
+	}
+	a.localLink = netlink.LinkInfo{SpeedMbps: 1000, Interface: "en0"}
+	if got := a.effectiveMaxBitrateMbps(); got != 100 {
+		t.Fatalf("effectiveMaxBitrateMbps(1000) = %d, want 100", got)
+	}
+	if got := a.effectiveBitrateForPref(0); got != desktopBitrateAutoMbps {
+		t.Fatalf("effectiveBitrateForPref(0) = %d, want %d", got, desktopBitrateAutoMbps)
+	}
+	if got := a.effectiveBitrateForPref(261); got != 100 {
+		t.Fatalf("effectiveBitrateForPref(261) = %d, want 100", got)
+	}
+	a.localLink.SpeedMbps = 20
+	if got := a.effectiveMaxBitrateMbps(); got != 20 {
+		t.Fatalf("effectiveMaxBitrateMbps(20) = %d, want 20", got)
+	}
+
+	a.accountPrefs.BitrateCapMbps = 24
+	cs := &controllerSession{
+		app:               a,
+		resolutionPresets: []protocol.ResolutionPreset{{Name: "Native", Width: 1920, Height: 1080}},
+		videoFPSIndex:     protocol.FPSIndex(60),
+	}
+	settings, ok := cs.currentVideoSettings()
+	if !ok {
+		t.Fatal("expected currentVideoSettings ok=true")
+	}
+	if settings.MaxBitrateKbps != 24_000 {
+		t.Fatalf("settings.MaxBitrateKbps = %d, want 24000", settings.MaxBitrateKbps)
 	}
 }

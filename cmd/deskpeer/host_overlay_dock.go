@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -12,14 +13,15 @@ import (
 )
 
 const (
-	hostSessionDockWidth           = 46
-	hostSessionDockHeight          = 72
-	hostSessionPanelWidth          = 360
-	hostSessionPanelCompactHeight  = 204
-	hostSessionPanelShieldHeight   = 446
-	hostSessionEdgeMargin          = 8
-	hostSessionPanelMargin         = 10
-	hostSessionDefaultYFraction    = 0.42
+	hostSessionDockWidth          = 34
+	hostSessionDockHeight         = 68
+	hostSessionPanelWidth         = 348
+	hostSessionPanelCompactHeight = 156
+	hostSessionPanelShieldHeight  = 436
+	hostSessionEdgeMargin         = 6
+	hostSessionPanelMargin        = 10
+	hostSessionDefaultYFraction   = 0.42
+	hostOverlaySurfaceHex         = "#1B1821"
 )
 
 // hostOverlayAnchor tracks which horizontal screen edge the host side dock
@@ -34,6 +36,30 @@ func defaultHostOverlayAnchor() hostOverlayAnchor {
 		OnRight:   true,
 		YFraction: hostSessionDefaultYFraction,
 	}
+}
+
+func hostOverlayWindowCornerRadiusForOS(goos string) int {
+	switch goos {
+	case "darwin":
+		return 14
+	case "windows":
+		// Match Windows 11 DWM DWMWCP_ROUND (8 DIPs) so inner borders align
+		// flush with the native frame instead of exposing pale corner wedges.
+		return 8
+	default:
+		return 0
+	}
+}
+
+func hostOverlayWindowCornerRadius() int {
+	return hostOverlayWindowCornerRadiusForOS(runtime.GOOS)
+}
+
+func hostOverlayContentRadius(win *mygo.Window) float32 {
+	if win != nil {
+		return float32(win.CornerRadius())
+	}
+	return float32(hostOverlayWindowCornerRadius())
 }
 
 func hostOverlaySize(expanded, shieldExpanded bool) (w, h int) {
@@ -191,6 +217,7 @@ func (a *app) ensureHostSessionOverlayWindow() {
 		MaxHeight:         hostSessionPanelShieldHeight,
 		Hidden:            true,
 		Frameless:         true,
+		Panel:             true,
 		AlwaysOnTop:       true,
 		SkipTaskbar:       true,
 		DisableResize:     true,
@@ -198,8 +225,8 @@ func (a *app) ensureHostSessionOverlayWindow() {
 		DisableMaximize:   true,
 		DisableClose:      true,
 		DisableFullScreen: true,
-		CornerRadius:      18,
-		BackgroundColor:   "light-dark(#F6F2F9, #1D1821)",
+		CornerRadius:      hostOverlayWindowCornerRadius(),
+		BackgroundColor:   hostOverlaySurfaceHex,
 		Content:           ui.View(a.hostSessionOverlayView),
 	}
 	win := mygo.NewWindow(opts)
@@ -212,17 +239,45 @@ func (a *app) ensureHostSessionOverlayWindow() {
 	a.hostSessionWin = win
 }
 
-func (a *app) hostOverlayStatusColors(p palette) (accent, border, softBG ui.Color) {
-	accent = p.Accent
-	border = p.AccentBorder
-	softBG = p.AccentSoft
+func hostOverlayPalette(c *ui.Context) palette {
+	hc := c != nil && c.Preferences().HighContrast
+	p := darkPalette(hc, false)
+	surface := ui.Hex(hostOverlaySurfaceHex)
+	p.WindowBG = surface
+	p.CardBG = surface
+	p.Surface = ui.Hex("#25202D")
+	p.SurfaceSubtle = ui.Hex("#211D28")
+	p.SurfaceHover = ui.Hex("#2E2838")
+	p.SurfacePressed = ui.Hex("#383145")
+	p.FlatButtonBG = ui.Hex("#25202D")
+	p.FlatButtonHoverBG = ui.Hex("#2E2838")
+	p.FlatTrackBG = ui.Hex("#25202D")
+	if !hc {
+		p.Border = ui.RGBA(246, 239, 250, 0.09)
+	}
+	return p
+}
+
+func (a *app) hostOverlayStatusVisual(p palette, highContrast bool) (dot, dotHalo, iconColor, borderColor, badgeBG ui.Color) {
 	if a.hostSessionDisconnecting {
-		return p.Danger, p.DangerBorder, p.DangerSoft
+		border := ui.RGBA(251, 113, 133, 0.42)
+		if highContrast {
+			border = p.Danger
+		}
+		return p.Danger, ui.RGBA(251, 113, 133, 0.24), p.Danger, border, p.DangerSoft
 	}
 	if a.hostSession.Paused {
-		return p.Warning, p.WarningBorder, p.WarningSoft
+		border := ui.RGBA(251, 191, 36, 0.38)
+		if highContrast {
+			border = p.Warning
+		}
+		return p.Warning, ui.RGBA(251, 191, 36, 0.24), p.Warning, border, p.WarningSoft
 	}
-	return accent, border, softBG
+	border := ui.RGBA(246, 239, 250, 0.14)
+	if highContrast {
+		border = p.ControlBorder
+	}
+	return p.Success, ui.RGBA(52, 211, 153, 0.22), p.Text, border, ui.RGBA(52, 211, 153, 0.14)
 }
 
 // hostSessionOverlayView renders either the compact side-edge floating dock
@@ -231,71 +286,75 @@ func (a *app) hostSessionOverlayView(c *ui.Context) {
 	if a.hostOverlayExpanded && c.Shortcut(0, ui.KeyEscape) {
 		a.collapseHostSessionOverlay()
 	}
-	p := a.resolvePalette(c, false)
-	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Background(p.WindowBG).Children(func() {
+	p := hostOverlayPalette(c)
+	radius := hostOverlayContentRadius(a.hostSessionWin)
+	ui.Themed(c, p.uiTheme(c.Preferences())).Fill().Background(p.CardBG).Children(func() {
 		if a.hostOverlayExpanded {
-			a.hostSessionExpandedView(c, p)
+			a.hostSessionExpandedView(c, p, radius)
 			return
 		}
-		a.hostSessionDockView(c, p)
+		a.hostSessionDockView(c, p, radius)
 	})
 }
 
-func (a *app) hostSessionDockView(c *ui.Context, p palette) {
-	statusColor, borderColor, softBG := a.hostOverlayStatusColors(p)
-	anchor := a.currentHostOverlayAnchor()
-	chevron := chevronLeftSVG
-	if !anchor.OnRight {
-		chevron = chevronRightSVG
+func (a *app) hostSessionDockView(c *ui.Context, p palette, radius float32) {
+	hc := c.Preferences().HighContrast
+	dot, dotHalo, iconColor, borderColor, _ := a.hostOverlayStatusVisual(p, hc)
+	gripDotColor := ui.RGBA(246, 239, 250, 0.34)
+	if hc {
+		gripDotColor = p.TextMuted
 	}
 
 	ui.Column(c).
 		Fill().
-		Radius(18).
+		Radius(radius).
 		Background(p.CardBG).
-		Border(1.5, borderColor).
-		Padding(5, 4).
+		Border(1, borderColor).
+		Padding(6, 3).
 		Gap(3).
 		AlignItems(ui.Center).
 		Children(func() {
 			ui.Row(c).
-				Width(30).
+				Width(26).
 				Height(10).
 				Center().
+				Gap(2.5).
 				DragWindow().
 				Tooltip(tr("Drag to move")).
 				Children(func() {
-					ui.Box(c).Width(16).Height(3).Radius(1.5).Background(p.TextMuted)
+					for range 3 {
+						ui.Box(c).Width(2).Height(2).Radius(1).Background(gripDotColor)
+					}
 				})
 
 			btn := ui.ButtonBase(c).
 				Label(tr("Open remote session controls")).
 				Tooltip(tr("Open remote session controls")).
-				Width(36).
-				Height(36).
-				Radius(18).
+				Width(26).
+				Height(44).
+				Radius(8).
 				Center()
-			bg := softBG
+			bg := ui.Transparent
 			if btn.Pressed() {
-				bg = p.SurfacePressed
+				bg = ui.RGBA(246, 239, 250, 0.16)
 			} else if btn.Hovered() {
-				bg = p.FlatButtonHoverBG
+				bg = ui.RGBA(246, 239, 250, 0.10)
 			}
 			btn.Background(bg).Children(func() {
-				ui.Box(c).Width(36).Height(36).Center().Children(func() {
-					ui.Icon(c, shieldSVG).Size(17, 17).TextColor(statusColor)
-					ui.Box(c).Absolute().Top(4).Right(4).Width(7).Height(7).Radius(3.5).Background(statusColor)
+				ui.Column(c).Fill().Center().Gap(7).Children(func() {
+					ui.Icon(c, deskpeerLogoSVG).Size(16, 16).TextColor(iconColor)
+					ui.Box(c).Width(10).Height(10).Radius(5).Background(dotHalo).Center().Children(func() {
+						ui.Box(c).Width(5).Height(5).Radius(2.5).Background(dot)
+					})
 				})
 			})
 			if btn.Clicked() {
 				a.expandHostSessionOverlay()
 			}
-
-			ui.Icon(c, chevron).Size(10, 10).TextColor(p.TextMuted)
 		})
 }
 
-func (a *app) hostSessionExpandedView(c *ui.Context, p palette) {
+func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) {
 	caller := a.hostSession.ControllerName
 	if caller == "" {
 		caller = approvalShortID(a.hostSession.ControllerID)
@@ -306,7 +365,8 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette) {
 		statusText += fmt.Sprintf(" · %.0fms", a.hostSession.RTTMs)
 	}
 
-	statusColor, borderColor, softBG := a.hostOverlayStatusColors(p)
+	hc := c.Preferences().HighContrast
+	dot, _, iconColor, borderColor, badgeBG := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if a.hostSession.Paused {
 		titleKey = "Remote mouse & keyboard input paused"
@@ -318,16 +378,19 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette) {
 		collapseChevron = chevronLeftSVG
 	}
 
-	ui.Column(c).Fill().Radius(18).Background(p.CardBG).Border(1, borderColor).Children(func() {
+	ui.Column(c).Fill().Radius(radius).Background(p.CardBG).Border(1, borderColor).Children(func() {
 		// Header row: draggable session status + collapse & hide controls.
 		ui.Row(c).WidthPercent(100).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
-				ui.Column(c).Width(30).Height(30).Radius(15).Background(softBG).Border(1, borderColor).Center().Shrink(0).Children(func() {
-					ui.Icon(c, shieldSVG).Size(15, 15).TextColor(statusColor)
+			ui.Row(c).Grow(1).MinWidth(0).Gap(9).AlignItems(ui.Center).DragWindow().Children(func() {
+				ui.Column(c).Width(28).Height(28).Radius(9).Background(badgeBG).Center().Shrink(0).Children(func() {
+					ui.Icon(c, deskpeerLogoSVG).Size(15, 15).TextColor(iconColor)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 					tText(c, titleKey).FontSize(12).FontWeight(700).TextColor(p.Text).SingleLine()
-					ui.Text(c, statusText).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+					ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(dot).Shrink(0)
+						ui.Text(c, statusText).FontSize(10.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+					})
 				})
 			})
 

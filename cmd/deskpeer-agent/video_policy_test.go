@@ -1,10 +1,14 @@
 package main
 
 import (
+	"image"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
@@ -79,8 +83,11 @@ func TestScaledVideoBitrateClampsAndScales(t *testing.T) {
 	if got := scaledVideoBitrate(16_000_000, 20); got != 3_200_000 {
 		t.Fatalf("20%% scale = %d, want 3200000", got)
 	}
-	if got := scaledVideoBitrate(16_000_000, 1); got != 2_400_000 {
-		t.Fatalf("minimum scale = %d, want 2400000", got)
+	if got := scaledVideoBitrate(16_000_000, 1); got != 1_000_000 {
+		t.Fatalf("minimum scale floor = %d, want 1000000", got)
+	}
+	if got := scaledVideoBitrate(100_000_000, 1); got != 2_000_000 {
+		t.Fatalf("100 Mbps minimum scale = %d, want 2000000", got)
 	}
 }
 
@@ -144,6 +151,10 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
 		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
 	}
+	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
+	if !strings.Contains(av1Clamped, "-b:v 100000000") {
+		t.Fatalf("AV1 bitrate > 100 Mbps was not clamped to encoder max: %s", av1Clamped)
+	}
 	nvenc := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 20_000_000, 60), " ")
 	if !strings.Contains(nvenc, "-tune ull") || !strings.Contains(nvenc, "-zerolatency 1") || !strings.Contains(nvenc, "-maxrate 24000000") {
 		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
@@ -151,17 +162,26 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 }
 
 func TestEffectiveVideoBitrateHonorsMaxCapAndRelayBounds(t *testing.T) {
-	// Upper cap below resolution default caps bitrate down.
+	// Upper cap below resolution default scales bitrate down.
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 5_000); got != 5_000_000 {
 		t.Fatalf("P2P capped bitrate = %d, want 5000000", got)
 	}
-	// High link-speed cap does NOT force 1080p above its resolution default (12 Mbps).
-	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 12_000_000 {
-		t.Fatalf("P2P high-cap bitrate = %d, want 12000000", got)
+	// Explicit P2P user target above resolution default scales up, clamped to 100 Mbps.
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 24_000); got != 24_000_000 {
+		t.Fatalf("P2P raised bitrate = %d, want 24000000", got)
 	}
-	// TURN high-cap does NOT inflate above relay default (4 Mbps), while lower cap caps down.
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 4_000_000 {
-		t.Fatalf("TURN high-cap bitrate = %d, want 4000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 50_000); got != 50_000_000 {
+		t.Fatalf("P2P 50 Mbps bitrate = %d, want 50000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 100_000); got != 100_000_000 {
+		t.Fatalf("P2P 100 Mbps bitrate = %d, want 100000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 100_000_000 {
+		t.Fatalf("P2P high-cap bitrate = %d, want 100000000", got)
+	}
+	// TURN allows scaling up to 8 Mbps ceiling and down to 1 Mbps floor.
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 8_000_000 {
+		t.Fatalf("TURN high-cap bitrate = %d, want 8000000", got)
 	}
 	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 2_000); got != 2_000_000 {
 		t.Fatalf("TURN lower-cap bitrate = %d, want 2000000", got)
@@ -208,5 +228,82 @@ func TestRTPPacingPlanBoundsWindowsSleeps(t *testing.T) {
 		if maxPacing <= 0 || maxPacing > 10*time.Millisecond {
 			t.Fatalf("maxPacing(%d, %d) = %s, want (0, 10ms]", tc.packets, tc.fps, maxPacing)
 		}
+	}
+}
+
+func TestApplyVideoSettingsUsesRetinaPixelDimensions(t *testing.T) {
+	ls := &liveSession{
+		agent: &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		monitors: []capture.Monitor{{
+			ID:          0,
+			Name:        "Display 1",
+			Bounds:      image.Rect(0, 0, 1512, 982),
+			PixelWidth:  3024,
+			PixelHeight: 1964,
+			RefreshRate: 60,
+			Primary:     true,
+		}},
+		monitorsAt: time.Now(),
+	}
+	ls.monitorID.Store(0)
+
+	// Selecting 1080p must NOT clamp down to logical DIP 1512x982.
+	s1080 := ls.applyVideoSettings(&protocol.VideoSettings{FPS: 60, Width: 1920, Height: 1080, Codec: protocol.VideoCodecVP9})
+	if s1080.Width != 1920 || s1080.Height != 1080 {
+		t.Fatalf("1080p settings = %dx%d, want 1920x1080", s1080.Width, s1080.Height)
+	}
+
+	// Native settings must exceed logical 1512x982 and preserve retina aspect ratio within codec cap.
+	native := ls.applyVideoSettings(&protocol.VideoSettings{FPS: 60, Width: 3024, Height: 1964, Codec: protocol.VideoCodecVP9})
+	if native.Width <= 1512 || native.Height <= 982 {
+		t.Fatalf("native retina settings = %dx%d, want > 1512x982", native.Width, native.Height)
+	}
+	cw, ch := videoFrameSizeForCodec(native, false, protocol.VideoCodecVP9)
+	if cw <= 1512 || ch <= 982 || cw > 2560 || ch > 1440 {
+		t.Fatalf("capped retina frame size = %dx%d, want (>1512x982, <=2560x1440)", cw, ch)
+	}
+}
+
+func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
+	// Auto (0) uses resolution baseline.
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 0); got != 16_000_000 {
+		t.Fatalf("auto 1440p P2P = %d, want 16000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 0); got != 12_000_000 {
+		t.Fatalf("auto 1080p P2P = %d, want 12000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 0); got != 4_000_000 {
+		t.Fatalf("auto TURN = %d, want 4000000", got)
+	}
+
+	// Lowering OR raising explicit P2P bitrate target takes effect up to 100 Mbps.
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 8_000); got != 8_000_000 {
+		t.Fatalf("explicit 8M P2P = %d, want 8000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 24_000); got != 24_000_000 {
+		t.Fatalf("explicit 24M P2P = %d, want 24000000", got)
+	}
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 50_000); got != 50_000_000 {
+		t.Fatalf("explicit 50M P2P = %d, want 50000000", got)
+	}
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 100_000); got != 100_000_000 {
+		t.Fatalf("explicit 100M P2P = %d, want 100000000", got)
+	}
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 261_000); got != 100_000_000 {
+		t.Fatalf("clamped 261M P2P = %d, want 100000000", got)
+	}
+
+	// TURN caps at 8 Mbps, and active file transfer yields to 4M (P2P) / 3M (TURN).
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 6_000); got != 6_000_000 {
+		t.Fatalf("explicit 6M TURN = %d, want 6000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 8_000_000 {
+		t.Fatalf("clamped 24M TURN = %d, want 8000000", got)
+	}
+	if got := effectiveVideoBitrate(2560, 1440, false, true, 100, 50_000); got != 4_000_000 {
+		t.Fatalf("file transfer 50M P2P = %d, want 4000000", got)
+	}
+	if got := effectiveVideoBitrate(1920, 1080, true, true, 100, 8_000); got != 3_000_000 {
+		t.Fatalf("file transfer 8M TURN = %d, want 3000000", got)
 	}
 }

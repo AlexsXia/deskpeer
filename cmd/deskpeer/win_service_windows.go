@@ -35,29 +35,17 @@ func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
 
 func windowsServiceConfigNeedsAccountSync(baseURL string) bool {
 	data, err := os.ReadFile(winlock.ServiceConfigPath())
-	if err != nil {
-		return false
-	}
-	var cfg agentcfg.Config
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return false
-	}
-	if strings.TrimSpace(cfg.Env["DESKPEER_SHARE_ONLY"]) != "" {
-		return true
-	}
-	targetURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if targetURL == "" {
-		return false
-	}
-	return strings.TrimRight(strings.TrimSpace(cfg.URL), "/") != targetURL
+	return serviceConfigDataNeedsAccountSync(data, err, baseURL)
 }
 
 func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 	if !a.isWindowsServiceRunning() || saved.RefreshToken == "" {
 		return
 	}
+	fallbackNeeded := false
 	if err := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), saved); err != nil {
 		log.Printf("sync service session: %v", err)
+		fallbackNeeded = true
 	}
 	baseURL := ""
 	if c := a.apiClient(); c != nil {
@@ -66,21 +54,25 @@ func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 	if a.user.ID != "" && windowsServiceConfigNeedsAccountSync(baseURL) {
 		if err := a.syncWindowsServiceConfig(baseURL, false); err != nil {
 			log.Printf("sync windows service config: %v", err)
+			fallbackNeeded = true
 		}
+	}
+	if fallbackNeeded {
+		a.startManagedAgentWithReplaceMode("stale")
 	}
 }
 
 func (a *app) windowsServiceMatchesCurrentInstall() bool {
 	svcCfg, err := winlock.QueryServiceBinaryConfig()
 	if err != nil {
-		log.Printf("query windows service config: %v", err)
-		return true
+		log.Printf("query windows service config (%v); falling back to managed agent", err)
+		return false
 	}
 	agentExe, err := managedAgentExecutable()
 	if err != nil {
 		agentExe = ""
 	}
-	if !winlock.ServiceConfigMatches(svcCfg, agentExe, winlock.ServiceConfigPath()) {
+	if !serviceBinaryConfigMatchesOrFallback(svcCfg, nil, agentExe, winlock.ServiceConfigPath()) {
 		log.Printf("DeskPeerService points to stale target (agent=%q config=%q); falling back to managed agent", svcCfg.AgentPath, svcCfg.ConfigPath)
 		return false
 	}
@@ -170,7 +162,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		_ = os.Remove(winlock.ServiceSessionPath())
 	} else if sess, err := sessionstore.LoadSession(sessionstore.DefaultPath()); err == nil && sess.RefreshToken != "" {
 		if saveErr := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), sess); saveErr != nil {
-			log.Printf("sync service session: %v", saveErr)
+			return fmt.Errorf("sync service session: %w", saveErr)
 		}
 	}
 	if appIsDev() {

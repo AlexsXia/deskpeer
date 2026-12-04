@@ -65,16 +65,27 @@ func (a *app) localLinkSnapshot() netlink.LinkInfo {
 	return info
 }
 
+const (
+	desktopBitrateMinMbps  = 4
+	desktopBitrateAutoMbps = 16
+	desktopBitrateMaxMbps  = 100
+)
+
 func (a *app) effectiveMaxBitrateMbps() int {
-	return netlink.ClampLinkMbps(a.localLinkSnapshot().SpeedMbps)
+	linkMax := netlink.ClampLinkMbps(a.localLinkSnapshot().SpeedMbps)
+	return clampInt(linkMax, desktopBitrateMinMbps, desktopBitrateMaxMbps)
+}
+
+func (a *app) effectiveAutoBitrateMbps() int {
+	return min(desktopBitrateAutoMbps, a.effectiveMaxBitrateMbps())
 }
 
 func (a *app) effectiveBitrateForPref(prefMbps int) int {
 	maxMbps := a.effectiveMaxBitrateMbps()
 	if prefMbps <= 0 {
-		return netlink.DefaultBitrateForLink(maxMbps)
+		return min(desktopBitrateAutoMbps, maxMbps)
 	}
-	return clampInt(prefMbps, netlink.MinLinkMbps, maxMbps)
+	return clampInt(prefMbps, desktopBitrateMinMbps, maxMbps)
 }
 
 func (a *app) refreshLocalLinkSpeedAsync() {

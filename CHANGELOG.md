@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.0.51
+
+### 中文
+
+- 重构被控端侧边悬浮球与展开面板：修复 Windows 11 DWM 8 DIP 圆角与原 18px 内圆角不一致导致的双层边框露白角问题，按平台对齐窗口圆角（Windows `8`、macOS `14`、Linux `0`）并启用原生 `Panel: true` 浮窗属性；将折叠态收窄为 `34×68` 深曜石贴边胶囊（三点拖拽手势 + DeskPeer 图标 + 独立带光晕实时状态圆点），展开态同步收敛为 `348×156` 紧凑控制台与 `348×436` 护盾面板，亮/暗桌面下对比清晰统一。
+- 移动端切后台保活与自动无感重连（iOS & Android）：iOS 在 `willResignActive` / `didEnterBackground` 主线程同步暂停 Metal `MTKView` 与帧代理渲染并持有短暂后台音频会话保护，消除切换微信等 App 时触发 `gpus_ReturnNotPermittedKillClient` 闪退；Android 前台服务新增 10 分钟有界 `PARTIAL_WAKE_LOCK` 防 Doze 断流，双端共享 `SessionBackgroundPolicy` 在后台期间暂缓拆除 WebRTC 会话并于回到前台后原地恢复渲染或为可信设备/无人值守 PIN 会话自动重连。
+- 修复 macOS Retina 清晰度与同机重复在线设备：macOS `capture.Monitor` 新增基于 `CGDisplayCopyDisplayMode` 的物理像素宽高（`CaptureWidth`/`CaptureHeight`），同时保留 `Bounds` 逻辑坐标以维持鼠标精准定位，修复 MacBook Pro Retina `1512×982` 逻辑尺寸导致原生与手动切 `1080p` 仍模糊的问题；统一独立/托管 `deskpeer-agent` 默认身份复用及规范单实例锁（`deskpeer-agent.lock`），并在 `ensureDevice` 禁止列表拉取失败时兜底新建、优先按公钥复用既有记录，消除同机重复在线设备。
+- 修复 Windows 桌面端已在线但被控 Agent 未连接问题：收紧 `DeskPeerService` 检查逻辑（SCM 查询失败或配置/会话同步因权限受限失败时不再误判退让，直接回退拉起用户态托管 Agent），并将 `instance_lock` `stale` 模式扩展至替换缺失 `server_url` 的历史遗留锁持有进程。
+- 修复设置页「最大码率上限」高码率不生效与 Android/iOS 未下发问题：被控端 `effectiveVideoBitrate` 在 P2P 模式下由“仅向下限流”改为按用户显式设定值上下调整（支持 `4–100 Mbps` 实效范围、TURN 保持 `<= 8 Mbps` 保护，`libsvtav1` 同步钳位编码器上限 `<= 100 Mbps`）；桌面端设置滑块与快捷档从虚高的网卡链路速率收敛为真实可生效的 `4–100 Mbps`（`8 / 自动 16 / 50 / 100 Mbps`）；WebRTC SRTP 重放窗口与 NACK 缓冲扩容至 `8192` 包，并新增高码率（`> 32 Mbps`）2 次丢包折半快速降档及 PLI 风暴自动减半保护，避免高码率拥塞卡死；Android 与 iOS `video.settings` 同步携带账号 `bitrate_cap_mbps` 下发的 `max_bitrate_kbps`。
+- 优化国内代理分流下的 P2P NAT 探测与对称 NAT 打洞成功率：`natprobe` 在不同 STUN 主机返回不同公网 IP 时先复核主国内 STUN 节点的 `port+1` 同机备选端口，避免分流代理把锥型/顺序对称 NAT 误判为 `symmetric-random`；打洞波次改为墙钟对齐调度以消除 6 轮波次漂移并按多网卡+本地 `srflx` 端口集合协同选卡、将生日套接字预算提升至 `384`（双目标分层限额）、对同对端 IP 去重随机扫描及支持访客无人值守 PIN 会话静默重试一次（ICE 失败超时微调至 `18s`）。
+- 加固发布流水线跨海信令服部署：`.github/workflows/release.yml` 的 `deploy-server` 任务改用 `scp -C` 传输压缩，在 `ssh_opts` 增加 `ConnectTimeout=20` / `ServerAliveInterval=15` / `ServerAliveCountMax=4` 保活并将任务超时放宽至 `25` 分钟，配套 `repoguard` 契约校验避免跨海推送触发 10 分钟超时取消。
+
+### English
+
+- Redesign host side-edge floating dock & HUD panel: eliminate Windows 11 DWM double-border corner wedges by aligning frameless window and inner border radii per OS (`8` DIP on Windows, `14` on macOS, `0` on Linux) and enabling native `Panel: true` utility-panel behavior; slim the collapsed dock into a `34×68` dark obsidian capsule (3-dot drag grip + DeskPeer mark + halo live status dot) with matching `348×156` compact and `348×436` shield HUD panels.
+- Mobile background session survival and foreground auto-reconnect (iOS & Android): iOS now synchronously pauses Metal `MTKView` and video frame rendering before background suspension with audio/background-task assertion to prevent GPU-kill crashes when switching apps (e.g., WeChat); Android `SessionForegroundService` acquires a bounded 10-minute `PARTIAL_WAKE_LOCK`; both clients adopt `SessionBackgroundPolicy` to defer transient background transport drops and automatically resume or reconnect trusted and unattended-PIN sessions on foreground return.
+- Fix macOS Retina capture resolution and duplicate target registrations: track physical Retina pixel dimensions (`CGDisplayCopyDisplayMode` via `CaptureWidth`/`CaptureHeight`) separately from logical DIP `Monitor.Bounds` (preserving cursor accuracy) so Retina Macs no longer clamp native and `1080p` streams to `1512×982`; canonicalize standalone/managed default `deskpeer-agent` locking (`deskpeer-agent.lock`), reuse existing `managed-agent-identity.json`, fail closed when `ListDevices` errors, and adopt existing target devices matching the local public key.
+- Fix Windows host agent offline while desktop client is online: fail-safe to the user-mode managed agent whenever querying `DeskPeerService` or syncing service config/session fails (e.g. non-admin `ACCESS_DENIED`), and allow `stale` lock replacement for legacy holders missing `server_url`.
+- Make video bitrate cap genuinely effective across all clients: allow explicit P2P bitrate settings to scale both up and down (`4–100 Mbps` in `effectiveVideoBitrate`, keeping `<= 8 Mbps` guard on TURN relay and clamping `libsvtav1` at `<= 100 Mbps`), calibrate Desktop slider bounds and presets to the real `4–100 Mbps` (`8 / Auto 16 / 50 / 100 Mbps`) range instead of inflated NIC link speed, expand SRTP replay and NACK windows to `8192` packets, add fast multiplicative loss backoff (`> 32 Mbps`) plus sustained PLI-storm bitrate halving (`> 24 Mbps`) so high P2P bitrates back off cleanly under congestion, and forward `max_bitrate_kbps` in Android and iOS `video.settings`.
+- Harden P2P NAT classification and symmetric-random hole punching: re-check the primary STUN host's `port+1` endpoint before classifying cross-host IP differences as `symmetric-random` (preventing split-tunnel proxy misclassifications), switch wave scheduling to wall-clock deadlines to prevent timeout overrun, match multi-NIC outbound routes against all local `srflx` sockets, deduplicate per-IP random scanners, raise birthday sockets to `384` with multi-target caps and 18s ICE failure timeout, and allow silent P2P retry on unattended-PIN guest sessions.
+- Harden release server deployment transport: enable `scp -C` compression, SSH keepalives (`ConnectTimeout=20`, `ServerAliveInterval=15`, `ServerAliveCountMax=4`), and raise `timeout-minutes` to `25` on `release.yml` `deploy-server` (guarded by `repoguard`) to prevent cross-border `scp` timeouts.
+
 ## 0.0.50
 
 ### 中文

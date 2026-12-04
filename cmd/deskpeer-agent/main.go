@@ -730,14 +730,24 @@ func (a *agent) ensureDevice(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	devices, err := a.client.ListDevices(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list devices: %w", err)
+	}
 	if a.identity.DeviceID != "" {
-		devices, err := a.client.ListDevices(ctx)
-		if err == nil {
-			for _, device := range devices {
-				if device.ID == a.identity.DeviceID {
-					return device.ID, nil
-				}
+		for _, device := range devices {
+			if device.ID == a.identity.DeviceID {
+				return device.ID, nil
 			}
+		}
+	}
+	for _, device := range devices {
+		if (device.Role == "" || device.Role == "target") && device.PublicKey == publicKey && publicKey != "" {
+			a.identity.DeviceID = device.ID
+			if saveErr := a.identity.Save(identityPath()); saveErr != nil {
+				return "", saveErr
+			}
+			return device.ID, nil
 		}
 	}
 	device, err := a.client.CreateDevice(ctx, deviceName(), runtime.GOOS, publicKey, "target")
@@ -1522,7 +1532,7 @@ func (s *liveSession) sendMonitors() {
 	out := make([]protocol.MonitorInfo, 0, len(monitors))
 	for _, monitor := range monitors {
 		out = append(out, protocol.MonitorInfo{
-			ID: monitor.ID, Name: monitor.Name, Width: monitor.Bounds.Dx(), Height: monitor.Bounds.Dy(), RefreshRate: monitor.RefreshRate, Primary: monitor.Primary,
+			ID: monitor.ID, Name: monitor.Name, Width: monitor.CaptureWidth(), Height: monitor.CaptureHeight(), RefreshRate: monitor.RefreshRate, Primary: monitor.Primary,
 		})
 	}
 	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out}); err != nil {
@@ -2201,7 +2211,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	previous := s.videoSettings.Load()
 	s.videoCodecMu.Lock()
 	prevCodec := s.currentVideoCodec()
-	normalized := protocol.NormalizeVideoSettings(settings, monitor.Bounds.Dx(), monitor.Bounds.Dy(), monitor.RefreshRate)
+	normalized := protocol.NormalizeVideoSettings(settings, monitor.CaptureWidth(), monitor.CaptureHeight(), monitor.RefreshRate)
 	if len(s.videoCodecs) > 0 {
 		active := prevCodec
 		requested := normalized.Codec
@@ -2423,6 +2433,19 @@ func deviceName() string {
 	return "DeskPeer Agent"
 }
 
+func resolveDefaultAgentIdentityPath(configDir string) string {
+	dir := filepath.Join(configDir, "DeskPeer")
+	standalone := filepath.Join(dir, "agent-identity.json")
+	if _, err := os.Stat(standalone); err == nil {
+		return standalone
+	}
+	managed := filepath.Join(dir, "managed-agent-identity.json")
+	if _, err := os.Stat(managed); err == nil {
+		return managed
+	}
+	return standalone
+}
+
 func identityPath() string {
 	if path := strings.TrimSpace(os.Getenv("DESKPEER_IDENTITY_PATH")); path != "" {
 		return path
@@ -2431,7 +2454,7 @@ func identityPath() string {
 	if err != nil {
 		dir = "."
 	}
-	return dir + string(os.PathSeparator) + "DeskPeer" + string(os.PathSeparator) + "agent-identity.json"
+	return resolveDefaultAgentIdentityPath(dir)
 }
 
 func unattendedPath() string {
