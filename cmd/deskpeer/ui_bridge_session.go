@@ -64,6 +64,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ForceRelay = cs.forceRelay
 	access := cs.permissionSnapshot()
 	st.ViewOnly = !access.Mouse && !access.Keyboard
+	st.KeyboardAllowed = access.Keyboard
 	if !stage.Visible {
 		if _, warn := cs.activeRemoteWarning(); warn != "" {
 			st.UIPIWarningText = warn
@@ -190,6 +191,18 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleMic: func(_ bool) {
 			if cs != nil {
 				cs.toggleAudio(audio.SourceMicrophone)
+			}
+		},
+		SendShowAllWindows: func() {
+			if cs != nil {
+				cs.sendShowAllWindows()
+				cs.closeAllSessionPopovers()
+			}
+		},
+		SendShowDesktop: func() {
+			if cs != nil {
+				cs.sendShowDesktop()
+				cs.closeAllSessionPopovers()
 			}
 		},
 		SendCtrlAltDel: func() {

@@ -267,8 +267,10 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 
 			case "actions":
 				ui.Text(c, act.Translate("Remote actions")).FontSize(styles.TextSM).FontWeight(700).TextColor(tok.ColorTextPrimary)
-				kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
-				kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, ReduceMotion: reduceMotion}, act.SendLockScreen)
+				kit.KeycapButton(c, tok, act.Translate("Show All Windows"), kit.ButtonOpts{Icon: icons.AllWindows, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowAllWindows)
+				kit.KeycapButton(c, tok, act.Translate("Show Desktop"), kit.ButtonOpts{Icon: icons.ShowDesktop, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendShowDesktop)
+				kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
+				kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
 				kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
 				if st.PrivacyAvail {
 					kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)

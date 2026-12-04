@@ -89,6 +89,7 @@ data class SessionQuality(
 
 data class SessionUiState(
     val targetName: String = "",
+    val targetPlatform: String = "unknown",
     val phase: SessionPhase = SessionPhase.CONNECTING,
     val statusDetail: String = "",
     val warning: String? = null,
@@ -115,6 +116,7 @@ data class SessionUiState(
     val quality: SessionQuality = SessionQuality(),
     val controlReady: Boolean = false,
     val inputReady: Boolean = false,
+    val supportedSystemActions: Set<String> = emptySet(),
 )
 
 data class SessionChromeState(
@@ -182,6 +184,7 @@ class SessionEngine(
     private val stateFlow = MutableStateFlow(
         SessionUiState(
             targetName = target.name,
+            targetPlatform = target.platform,
             statusDetail = initialStatusDetail.orEmpty(),
             permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true),
             quality = SessionQuality(codec = preferredCodec),
@@ -631,6 +634,25 @@ class SessionEngine(
         sendKeyEvent(key, down = true)
         sendKeyEvent(key, down = false)
         modifiers.asReversed().forEach { sendKeyEvent(it, down = false) }
+    }
+
+    fun triggerSystemAction(action: String) {
+        if (!canKeyboard()) return
+        val normalized = action.trim().lowercase()
+        val snapshot = stateFlow.value
+        if (
+            InputMappings.resolveSystemActionDispatch(
+                supportedActions = snapshot.supportedSystemActions,
+                controlReady = snapshot.controlReady,
+                action = normalized,
+            ) == InputMappings.SystemActionDispatch.CONTROL_CHANNEL &&
+            sendControl(ControlMessage(type = "system.action", action = normalized))
+        ) {
+            return
+        }
+        InputMappings.systemActionFallbackShortcut(target.platform, normalized)?.let { shortcut ->
+            sendShortcut(shortcut.modifiers, shortcut.key)
+        }
     }
 
     fun close(userInitiated: Boolean = true) {
@@ -1420,7 +1442,8 @@ class SessionEngine(
         }.getOrNull() ?: return
         when (message.type) {
             "permissions" -> message.permissions?.let { permissions ->
-                stateFlow.update { it.copy(permissions = permissions) }
+                val actions = message.systemActions.orEmpty().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+                stateFlow.update { it.copy(permissions = permissions, supportedSystemActions = actions) }
             }
             "monitors" -> {
                 val monitors = message.monitors.orEmpty()

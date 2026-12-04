@@ -167,7 +167,7 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(zp.zoomScale, 2.0)
     }
 
-    func testCodecNegotiationAndCandidateFiltering() {
+    func testCodecNegotiationAndCandidateFiltering() throws {
         let all = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9, .av1])
         XCTAssertEqual(all, [.av1, .vp9, .vp8])
         XCTAssertEqual(VideoCodecNegotiation.automaticCodec(negotiated: all), .av1)
@@ -255,6 +255,50 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "darwin").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "macos").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "windows").first?.label, "Ctrl")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.modifiers, ["win"])
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.key, "tab")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowDesktop)?.key, "d")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionShowAllWindows)?.modifiers, ["ctrl"])
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "darwin", action: InputMappings.systemActionShowAllWindows)?.key, "up")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "macos", action: InputMappings.systemActionShowDesktop)?.key, "f11")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowAllWindows)?.key, "win")
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.modifiers, ["win"])
+        XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "linux", action: InputMappings.systemActionShowDesktop)?.key, "d")
+        XCTAssertNil(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: "unknown"))
+        XCTAssertEqual(
+            InputMappings.resolveSystemActionDispatch(
+                supportedActions: [InputMappings.systemActionShowAllWindows, InputMappings.systemActionShowDesktop],
+                controlReady: true,
+                action: InputMappings.systemActionShowDesktop
+            ),
+            .controlChannel
+        )
+        XCTAssertEqual(
+            InputMappings.resolveSystemActionDispatch(
+                supportedActions: [],
+                controlReady: true,
+                action: InputMappings.systemActionShowDesktop
+            ),
+            .keyboardFallback
+        )
+        let encodedSystemAction = try Wire.encoder.encode(ControlMessage(type: "system.action", action: InputMappings.systemActionShowAllWindows))
+        let decodedSystemAction = try Wire.decoder.decode(ControlMessage.self, from: encodedSystemAction)
+        XCTAssertEqual(decodedSystemAction.type, "system.action")
+        XCTAssertEqual(decodedSystemAction.action, InputMappings.systemActionShowAllWindows)
+        let permsWithActions = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data("""
+            {"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true},"system_actions":["show_all_windows","show_desktop"]}
+            """.utf8)
+        )
+        XCTAssertEqual(permsWithActions.systemActions, ["show_all_windows", "show_desktop"])
+        let legacyPerms = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data("""
+            {"type":"permissions","permissions":{"screen":true,"mouse":true,"keyboard":true}}
+            """.utf8)
+        )
+        XCTAssertNil(legacyPerms.systemActions)
 
         let urls = ["turn:turn.syngnat.top:3478?transport=udp", "turns:turn.syngnat.top:5349?transport=tcp"]
         XCTAssertEqual(VideoCodecNegotiation.selectIceUrls(urls: urls, forceTurn: false), ["stun:stun.syngnat.top:3478"])

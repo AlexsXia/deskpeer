@@ -1598,7 +1598,11 @@ func (s *liveSession) sendPermissions() {
 		return
 	}
 	permissions := s.currentPermissions()
-	_ = session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlPermissions, Permissions: &permissions})
+	_ = session.SendControl(control, protocol.ControlMessage{
+		Type:          protocol.ControlPermissions,
+		Permissions:   &permissions,
+		SystemActions: protocol.SupportedSystemActions(),
+	})
 }
 
 func (s *liveSession) sendVideoPolicy() {
@@ -1706,6 +1710,8 @@ func (s *liveSession) handleControl(data []byte) {
 		s.stopVideo()
 	case protocol.ControlFileProgress:
 		s.agent.log.Debug("controller file status", "file_id", message.FileID, "name", message.FileName, "sent", message.Sent, "total", message.Total)
+	case protocol.ControlSystemAction:
+		s.handleSystemAction(message.Action)
 	case protocol.ControlError:
 		s.agent.log.Warn("controller reported error", "message", message.Message)
 	}

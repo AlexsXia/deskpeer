@@ -27,8 +27,30 @@ const (
 	ControlVideoStop      ControlType = "video.stop"
 	ControlCursor         ControlType = "cursor.shape"
 	ControlFileProgress   ControlType = "file.progress"
+	ControlSystemAction   ControlType = "system.action"
 	ControlError          ControlType = "error"
 )
+
+const (
+	SystemActionShowAllWindows = "show_all_windows"
+	SystemActionShowDesktop    = "show_desktop"
+)
+
+func SupportedSystemActions() []string {
+	return []string{
+		SystemActionShowAllWindows,
+		SystemActionShowDesktop,
+	}
+}
+
+func IsValidSystemAction(action string) bool {
+	switch action {
+	case SystemActionShowAllWindows, SystemActionShowDesktop:
+		return true
+	default:
+		return false
+	}
+}
 
 const (
 	ErrorCodeScreenPermission        ErrorCode = "screen_permission_required"
@@ -67,7 +89,9 @@ type ControlMessage struct {
 	FileName    string         `json:"file_name,omitempty"`
 	FilePath    string         `json:"file_path,omitempty"`
 	FileDone    bool           `json:"file_done,omitempty"`
-	Sent        int64          `json:"sent,omitempty"`
-	Total       int64          `json:"total,omitempty"`
-	Permissions *Permissions   `json:"permissions,omitempty"`
+	Sent          int64          `json:"sent,omitempty"`
+	Total         int64          `json:"total,omitempty"`
+	Permissions   *Permissions   `json:"permissions,omitempty"`
+	Action        string         `json:"action,omitempty"`
+	SystemActions []string       `json:"system_actions,omitempty"`
 }

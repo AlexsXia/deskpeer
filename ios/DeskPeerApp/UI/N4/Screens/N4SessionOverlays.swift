@@ -89,6 +89,8 @@ struct N4SessionToolRail: View {
     let onTogglePointerMode: () -> Void
     let onToggleSplitDeck: () -> Void
     let onToggleOrientation: () -> Void
+    let onShowAllWindows: () -> Void
+    let onShowDesktop: () -> Void
     let onKeyboard: () -> Void
     let onMonitor: () -> Void
     let onQuality: () -> Void
@@ -111,6 +113,8 @@ struct N4SessionToolRail: View {
                     railBtn(title: "分屏舱", icon: "rectangle.split.1x2", active: portraitSplitDeck, action: onToggleSplitDeck)
                 }
                 if chrome.permissions.keyboard {
+                    railBtn(title: "展开所有窗口", icon: "rectangle.3.group", active: false, action: onShowAllWindows)
+                    railBtn(title: "显示桌面", icon: "menubar.dock.rectangle", active: false, action: onShowDesktop)
                     railBtn(title: "键盘", icon: "keyboard", active: false, action: onKeyboard)
                 }
                 railBtn(title: "旋屏", icon: "rotate.right", active: false, action: onToggleOrientation)

@@ -87,6 +87,7 @@ type controllerSession struct {
 	rtcpReceivers          map[*webrtc.RTPReceiver]bool
 	inputReady             bool
 	pointerReady           bool
+	remoteSystemActions    map[string]bool
 	remoteVideoTrack       *webrtc.TrackRemote
 	videoReceiver          *webrtc.RTPReceiver
 	lastPLI                atomic.Int64
@@ -1144,6 +1145,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if message.Permissions != nil {
 			cs.setPermissions(*message.Permissions)
 		}
+		cs.setRemoteSystemActions(message.SystemActions)
 	case protocol.ControlMonitors:
 		cs.updateSessionUI(func() {
 			cs.monitors = message.Monitors

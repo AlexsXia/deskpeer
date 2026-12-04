@@ -154,12 +154,30 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 		t.Fatal("expected audioSystemOn=true after clicking System sound")
 	}
 
-	// 4. Open Controls popover, toggle Local cursor, and trigger Send Ctrl+Alt+Del.
+	// 4. Open Controls popover, toggle Local cursor, and trigger Show All Windows, Show Desktop, and Send Ctrl+Alt+Del.
 	if err := tt.Click("Control actions"); err != nil {
 		t.Fatalf("click Control actions: %v", err)
 	}
 	if !cs.actionsPopoverOpen || cs.audioPopoverOpen {
 		t.Fatalf("expected actionsPopoverOpen=true audioPopoverOpen=false, got actions=%v audio=%v", cs.actionsPopoverOpen, cs.audioPopoverOpen)
+	}
+	if err := tt.Click("Show All Windows"); err != nil {
+		t.Fatalf("click Show All Windows: %v", err)
+	}
+	if cs.actionsPopoverOpen {
+		t.Fatal("expected actionsPopoverOpen=false after clicking Show All Windows")
+	}
+	if err := tt.Click("Control actions"); err != nil {
+		t.Fatalf("reopen Control actions for Show Desktop: %v", err)
+	}
+	if err := tt.Click("Show Desktop"); err != nil {
+		t.Fatalf("click Show Desktop: %v", err)
+	}
+	if cs.actionsPopoverOpen {
+		t.Fatal("expected actionsPopoverOpen=false after clicking Show Desktop")
+	}
+	if err := tt.Click("Control actions"); err != nil {
+		t.Fatalf("reopen Control actions for Local cursor and Ctrl+Alt+Del: %v", err)
 	}
 	if err := tt.Click("Local cursor"); err != nil {
 		t.Fatalf("click Local cursor: %v", err)

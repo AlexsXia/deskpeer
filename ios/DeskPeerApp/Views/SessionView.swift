@@ -311,6 +311,16 @@ struct SessionView: View {
                             bumpDockActivity()
                             sessionOrientation = sessionOrientation.toggled()
                         },
+                        onShowAllWindows: {
+                            guard state.permissions.keyboard else { return }
+                            triggerHaptic(.light)
+                            engine.triggerSystemAction(InputMappings.systemActionShowAllWindows)
+                        },
+                        onShowDesktop: {
+                            guard state.permissions.keyboard else { return }
+                            triggerHaptic(.light)
+                            engine.triggerSystemAction(InputMappings.systemActionShowDesktop)
+                        },
                         onToggleKeyboard: {
                             guard state.permissions.keyboard else { return }
                             triggerHaptic(.light)
@@ -938,6 +948,8 @@ private struct SessionToolRail: View {
     let keyboardOpen: Bool
     let onTogglePointerMode: () -> Void
     let onToggleOrientation: () -> Void
+    let onShowAllWindows: () -> Void
+    let onShowDesktop: () -> Void
     let onToggleKeyboard: () -> Void
     let onLeftClick: () -> Void
     let onRightClick: () -> Void
@@ -995,6 +1007,20 @@ private struct SessionToolRail: View {
                         accessibilityLabel: "旋转屏幕",
                         accessibilityValue: isLandscape ? "横屏" : "竖屏",
                         action: onToggleOrientation
+                    )
+                    toolTile(
+                        title: "展开所有窗口",
+                        icon: "rectangle.3.group",
+                        active: false,
+                        disabled: !state.permissions.keyboard,
+                        action: onShowAllWindows
+                    )
+                    toolTile(
+                        title: "显示桌面",
+                        icon: "menubar.dock.rectangle",
+                        active: false,
+                        disabled: !state.permissions.keyboard,
+                        action: onShowDesktop
                     )
                     toolTile(
                         title: "键盘",
@@ -1097,7 +1123,7 @@ private struct SessionToolRail: View {
                 danger ? p.stageDanger :
                     (active ? p.stageBlack : p.stageText)
             )
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
             .frame(minWidth: 60, minHeight: 52)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)

@@ -54,6 +54,7 @@ import kotlinx.coroutines.delay
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
+import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionOrientation
 import top.syngnat.deskpeer.core.session.SessionPhase
@@ -314,6 +315,8 @@ fun N4SessionScreen(
                             onTogglePointerMode = { pointerMode = pointerMode.toggled() },
                             onToggleSplitDeck = { portraitSplitDeck = !portraitSplitDeck },
                             onToggleOrientation = { orientation = orientation.toggled(); dockTouchSeq++ },
+                            onShowAllWindows = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
+                            onShowDesktop = { engine.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                             onKeyboard = { controlsVisible = false; showKeyboard = true },
                             onMonitor = { activeDrawer = N4SessionDrawer.MONITORS },
                             onQuality = { activeDrawer = N4SessionDrawer.QUALITY },

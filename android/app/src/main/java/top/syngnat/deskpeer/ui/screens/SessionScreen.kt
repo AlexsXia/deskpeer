@@ -48,7 +48,9 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -121,6 +123,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.DockAnchor
 import top.syngnat.deskpeer.core.session.DockOffset
 import top.syngnat.deskpeer.core.session.FloatingDockMath
+import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.RemoteViewport
 import top.syngnat.deskpeer.core.session.SessionChromeState
@@ -594,6 +597,8 @@ fun SessionScreen(
                             sessionOrientation = sessionOrientation.toggled()
                             dockTouchSeq++
                         },
+                        onShowAllWindows = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS) },
+                        onShowDesktop = { engine?.triggerSystemAction(InputMappings.SYSTEM_ACTION_SHOW_DESKTOP) },
                         onLeftClick = { engine?.clickLast("left") },
                         onRightClick = { engine?.clickLast("right") },
                         onScrollUp = { engine?.wheel(120) },
@@ -1035,6 +1040,8 @@ private fun SessionToolRail(
     orientation: SessionOrientation,
     onTogglePointerMode: () -> Unit,
     onToggleOrientation: () -> Unit,
+    onShowAllWindows: () -> Unit,
+    onShowDesktop: () -> Unit,
     onLeftClick: () -> Unit,
     onRightClick: () -> Unit,
     onScrollUp: () -> Unit,
@@ -1071,11 +1078,23 @@ private fun SessionToolRail(
             stateText = orientationStateDesc,
             onClick = onToggleOrientation,
         )
+        HudTool(
+            icon = Icons.Outlined.GridView,
+            label = stringResource(R.string.session_tool_all_windows),
+            enabled = state.permissions.keyboard,
+            onClick = onShowAllWindows,
+        )
+        HudTool(
+            icon = Icons.Outlined.DesktopWindows,
+            label = stringResource(R.string.session_tool_show_desktop),
+            enabled = state.permissions.keyboard,
+            onClick = onShowDesktop,
+        )
+        HudTool(Icons.Outlined.Keyboard, stringResource(R.string.session_tool_keyboard), enabled = state.permissions.keyboard, onClick = onKeyboard)
         HudTool(Icons.Outlined.TouchApp, stringResource(R.string.session_tool_left_click), enabled = state.permissions.mouse, onClick = onLeftClick)
         HudTool(Icons.Outlined.Mouse, stringResource(R.string.session_tool_right_click), enabled = state.permissions.mouse, onClick = onRightClick)
         HudTool(Icons.Outlined.KeyboardArrowUp, null, enabled = state.permissions.mouse, onClick = onScrollUp)
         HudTool(Icons.Outlined.KeyboardArrowDown, null, enabled = state.permissions.mouse, onClick = onScrollDown)
-        HudTool(Icons.Outlined.Keyboard, stringResource(R.string.session_tool_keyboard), enabled = state.permissions.keyboard, onClick = onKeyboard)
         HudTool(Icons.Outlined.Monitor, stringResource(R.string.session_tool_monitor), enabled = state.monitors.size > 1, onClick = onMonitor)
         HudTool(Icons.Outlined.Tune, stringResource(R.string.session_tool_quality), onClick = onQuality)
         HudTool(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.session_tool_gestures), onClick = onGestures)

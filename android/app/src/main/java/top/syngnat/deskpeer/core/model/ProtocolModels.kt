@@ -335,6 +335,8 @@ data class ControlMessage(
     val message: String? = null,
     val code: String? = null,
     val permissions: Permissions? = null,
+    val action: String? = null,
+    @SerialName("system_actions") val systemActions: List<String>? = null,
 )
 
 @Serializable
