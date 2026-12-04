@@ -126,6 +126,18 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	if cs.videoResolutionIndex != 1 {
 		t.Fatalf("videoResolutionIndex = %d, want 1", cs.videoResolutionIndex)
 	}
+	if err := tt.Click("90"); err != nil {
+		t.Fatalf("click 90 fps inside Display popover: %v", err)
+	}
+	if cs.videoFPSIndex != protocol.FPSIndex(90) {
+		t.Fatalf("videoFPSIndex after 90 = %d, want %d", cs.videoFPSIndex, protocol.FPSIndex(90))
+	}
+	if err := tt.Click("120"); err != nil {
+		t.Fatalf("click 120 fps inside Display popover: %v", err)
+	}
+	if cs.videoFPSIndex != protocol.FPSIndex(120) {
+		t.Fatalf("videoFPSIndex after 120 = %d, want %d", cs.videoFPSIndex, protocol.FPSIndex(120))
+	}
 
 	// 3. Clicking Audio settings closes Display popover and opens Sound popover.
 	if err := tt.Click("Audio settings"); err != nil {

@@ -172,6 +172,16 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .av1, negotiated: [.av1, .vp8]), .vp8)
         XCTAssertEqual(VideoCodecNegotiation.nextFallback(active: .vp9, negotiated: all), .vp8)
         XCTAssertNil(VideoCodecNegotiation.nextFallback(active: .vp8, negotiated: all))
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .av1), 17.0)
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp9), 12.0)
+        XCTAssertEqual(VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp8), 12.0)
+        XCTAssertEqual(VideoCodecNegotiation.supportedFpsOptions, [30, 60, 90, 120])
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(30), 30)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(60), 60)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(90), 90)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(120), 120)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(144), 60)
+        XCTAssertEqual(VideoCodecNegotiation.normalizeFps(0), 60)
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         XCTAssertEqual(order, [.vp9, .vp8])
@@ -556,11 +566,30 @@ final class DeskPeerCoreTests: XCTestCase {
             version: "0.0.44",
             ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
             sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-            size: 5
+            size: 5,
+            ipaUrl: "https://example.com/44.ipa"
         )
         let encodedMeta = try BackgroundIpaDownloader.encodePendingMeta(meta)
         let decodedMeta = try BackgroundIpaDownloader.decodePendingMeta(encodedMeta)
         XCTAssertEqual(decodedMeta, meta)
+
+        let rel44 = AppReleaseInfo(
+            version: "0.0.44",
+            tag: "v0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            ipaUrl: URL(string: "https://example.com/44.ipa")!,
+            size: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+        XCTAssertTrue(meta.matches(rel44))
+
+        let bgDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-bg-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bgDir) }
+        let downloader = BackgroundIpaDownloader(sessionIdentifier: "top.syngnat.deskpeer.test.\(UUID().uuidString)", updatesDirectoryURL: bgDir)
+        try downloader.saveResumeDataForTesting(Data("resume".utf8), release: rel44)
+        XCTAssertTrue(downloader.hasResumeData(for: rel44))
+        downloader.cancelDownload()
+        XCTAssertFalse(downloader.hasResumeData(for: rel44))
 
         let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: tempFile) }

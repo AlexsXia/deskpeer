@@ -234,4 +234,21 @@ class VideoCodecNegotiationTest {
         assertEquals(7_500L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 4_500L))
         assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 13_000L))
     }
+
+    @Test fun videoFirstFrameWatchdogTimeoutMatchesAgentTimeout() {
+        assertEquals(17_000L, videoFirstFrameWatchdogTimeoutMs(VideoCodec.AV1))
+        assertEquals(12_000L, videoFirstFrameWatchdogTimeoutMs(VideoCodec.VP9))
+        assertEquals(12_000L, videoFirstFrameWatchdogTimeoutMs(VideoCodec.VP8))
+        assertEquals(12_000L, videoFirstFrameWatchdogTimeoutMs(VideoCodec.AUTO))
+    }
+
+    @Test fun normalizeVideoFpsAllowsSupportedRatesAndDefaultsOthers() {
+        assertEquals(listOf(30, 60, 90, 120), SUPPORTED_VIDEO_FPS_OPTIONS)
+        assertEquals(30, normalizeVideoFps(30))
+        assertEquals(60, normalizeVideoFps(60))
+        assertEquals(90, normalizeVideoFps(90))
+        assertEquals(120, normalizeVideoFps(120))
+        assertEquals(60, normalizeVideoFps(144))
+        assertEquals(60, normalizeVideoFps(0))
+    }
 }

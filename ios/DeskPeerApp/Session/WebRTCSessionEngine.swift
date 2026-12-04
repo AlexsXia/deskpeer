@@ -637,7 +637,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func selectFps(_ fps: Int) {
-        let clamped = (fps == 30) ? 30 : 60
+        let clamped = VideoCodecNegotiation.normalizeFps(fps)
         DispatchQueue.main.async {
             guard !self.isClosed(), self.requestedFps != clamped else { return }
             self.requestedFps = clamped
@@ -1362,7 +1362,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func scheduleVideoWatchdogOnMain(codec: VideoCodec, generation: UInt64) {
         guard canArmVideoWatchdogOnMain(), codec == activeVideoCodec else { return }
-        let delaySec: TimeInterval = (codec == .av1) ? 10.0 : 8.0
+        let delaySec = VideoCodecNegotiation.firstFrameWatchdogSeconds(for: codec)
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isClosed(),
                   self.activeVideoCodec == codec,

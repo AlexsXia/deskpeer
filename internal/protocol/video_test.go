@@ -51,6 +51,16 @@ func TestNormalizeVideoSettings(t *testing.T) {
 		t.Fatalf("codec = %q, want vp9", got.Codec)
 	}
 
+	got = NormalizeVideoSettings(&VideoSettings{FPS: 90, Width: 1920, Height: 1080, Codec: VideoCodecAV1}, 2560, 1440, 240)
+	if got.FPS != 90 || got.Codec != VideoCodecAV1 {
+		t.Fatalf("90fps normalized = %#v", got)
+	}
+
+	got = NormalizeVideoSettings(&VideoSettings{FPS: 120, Width: 2560, Height: 1440, Codec: VideoCodecVP9}, 2560, 1440, 240)
+	if got.FPS != 120 || got.Codec != VideoCodecVP9 {
+		t.Fatalf("120fps normalized = %#v", got)
+	}
+
 	got = NormalizeVideoSettings(&VideoSettings{FPS: 144, Width: 9999, Height: 9999}, 2560, 1440, 240)
 	if got.FPS != 60 || got.Width != 2560 || got.Height != 1440 {
 		t.Fatalf("clamped = %#v", got)

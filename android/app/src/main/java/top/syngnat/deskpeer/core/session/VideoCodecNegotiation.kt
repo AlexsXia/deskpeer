@@ -75,6 +75,16 @@ fun nextVideoCodecFallback(active: VideoCodec, negotiated: Collection<VideoCodec
     }
 }
 
+internal val SUPPORTED_VIDEO_FPS_OPTIONS = listOf(30, 60, 90, 120)
+
+internal fun normalizeVideoFps(fps: Int): Int =
+    if (fps in SUPPORTED_VIDEO_FPS_OPTIONS) fps else 60
+
+internal fun videoFirstFrameWatchdogTimeoutMs(codec: VideoCodec): Long = when (codec) {
+    VideoCodec.AV1 -> 17_000L
+    VideoCodec.VP9, VideoCodec.VP8, VideoCodec.AUTO -> 12_000L
+}
+
 fun videoCodecPreferences(
     primary: List<RtpCapabilities.CodecCapability>,
     all: List<RtpCapabilities.CodecCapability>,

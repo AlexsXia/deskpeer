@@ -2240,6 +2240,8 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		}
 		if active != prevCodec {
 			s.setVideoCodec(active)
+			s.disableNativeCapture.Store(false)
+			s.videoMidStreamStalls.Store(0)
 		}
 		normalized.Codec = active
 	}

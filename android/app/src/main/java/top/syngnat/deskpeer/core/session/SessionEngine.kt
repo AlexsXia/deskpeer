@@ -512,7 +512,7 @@ class SessionEngine(
             }
         }
         val next = current.copy(
-            fps = fps ?: current.fps,
+            fps = fps?.let(::normalizeVideoFps) ?: current.fps,
             resolution = resolution ?: current.resolution,
             codec = codec ?: current.codec,
         )
@@ -2123,12 +2123,7 @@ class SessionEngine(
         }
     }
 
-    private fun videoFirstFrameTimeout(codec: VideoCodec): Long = when (codec) {
-        VideoCodec.AUTO -> 8_000L
-        VideoCodec.VP8 -> 8_000L
-        VideoCodec.VP9 -> 8_000L
-        VideoCodec.AV1 -> 10_000L
-    }
+    private fun videoFirstFrameTimeout(codec: VideoCodec): Long = videoFirstFrameWatchdogTimeoutMs(codec)
 
     private inner class RendererFrameSink(
         val track: VideoTrack,
