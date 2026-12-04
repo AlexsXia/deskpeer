@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.0.52
+
+### 中文
+
+- 修复 Windows 临时远控码每 ~10 秒频繁轮换、连入 2 秒即 `peer disconnected` 及账号设备误报离线：移除 `deskpeer-service` 与 `SaveCredential` 对 `C:\ProgramData\DeskPeer` 目录 ACL 的 `SY+BA` 覆盖，服务启动、重装与控制台会话切换自动自愈当前用户 SID 对目录及 `service-agent.json`/`service-session.json` 的读写权限；`deskpeer-agent` 改为先完成账号/Refresh 鉴权再抢占单实例锁（401 不再强杀健康托管实例），新增 `.yield` 协作让锁以解除 `LocalSystem` `shareOnly` 进程与非提权用户态账户 Agent 之间的互锁死锁；修复 `finishAuth` / `restoreSession` 早于用户态设置拉起匿名模式不被替换的问题，并在 NSIS 升级安装后自动拉起 `DeskPeerService` 完成无感自愈。
+- 修复国内无第二公网 STUN 节点下的 NAT 误判并优化 P2P 穿透：收紧跨海 STUN 探测预算并将独立国内 STUN 节点（`stun.chat.bilibili.com:3478`）设为 Go / Android / iOS 三端首选回退，防止失效次节点拖垮整个探针；修复 `natprobe` 将同主机 `port+1` 同端口结果误覆写为 `TypeCone` 的缺陷（准确保留 ADM / 多出口对称 CGNAT 为 `symmetric-random` 以便正确触发打洞），同步复用主节点暖缓存并将移动端 P2P 建连宽限期对齐至 `18s`。
+- 新增全端 IPv6 优先直连方案（Go / Android / iOS）：过滤 ULA / 代理 Fake-IPv6（`fc00::/7`）、链路本地、Teredo 与 6to4 地址后，按 RFC 8445 对全局单播 IPv6（`2000::/3`）UDP `host`/`srflx` 候选自动提权且优先队列发送；Pion 侧设置 `SrflxAcceptanceMinWait(250ms)` 留出 IPv6 握手窗口，并通过 `ObserveRemoteIPv6` 主动向对端 IPv6 发送 ICE STUN 探针穿通家用路由有状态 SPI 防火墙，在双栈条件下优先走直连 IPv6、单栈场景无缝回落 IPv4。
+- macOS ScreenCaptureKit 静止首帧与编解码回退加固：放宽 `SCStream` 启动等待并注入静止桌面第 1 帧种子画面，自动降级或手动切换编解码时重置停顿状态防止锁死，将 Android / iOS 首帧 Watchdog 分别对齐为 AV1 `17s` / VP9·VP8 `12s`。
+- 开放 `90 FPS` 与 `120 FPS` 高帧率选项并支持全端更新包断点续传：协议与三端控制界面扩展 `30 / 60 / 90 / 120 FPS`（P2P 下最高 `120 FPS`，默认仍为 `60 FPS`）；Desktop、Android 与 iOS 更新下载器支持断点续传与校验缓存。
+
+### English
+
+- Fix Windows ~10s guest-code churn, `<2s` session `peer disconnected` drops, and false offline state: stop `newServiceLogger` and `SaveCredential` from overwriting `C:\ProgramData\DeskPeer` directory ACLs to `SY+BA`-only, auto-heal shared directory and JSON ACLs on service startup, reinstall, and console session changes, pass `--owner-sid` on service install, and auto-start `DeskPeerService` after NSIS upgrades; authenticate `deskpeer-agent` before acquiring the instance lock so 401 failures never kill a healthy running agent, add cooperative `.yield` lock handoff between `LocalSystem` `shareOnly` and non-elevated account agents, and ensure `managedAgentState` replaces stale `shareOnly` subprocesses upon sign-in.
+- Fix multi-IP / ADM NAT misclassification and domestic STUN fallback: tighten cross-region secondary STUN budget and prioritize `stun.chat.bilibili.com:3478` as the first domestic fallback across Go, Android, and iOS; stop overwriting distinct-IP STUN mismatches to `cone` from same-host `port+1` equal-port replies (preserving ADM and multi-IP symmetric NAT classification while retaining primary-host warm-cache fallback), and align mobile P2P grace windows to `18s`.
+- Add IPv6-first direct P2P across Go, Android, and iOS: filter ULA/Fake-IPv6 (`fc00::/7`), link-local, Teredo, and 6to4 candidates while prioritizing global unicast IPv6 (`2000::/3`) UDP `host`/`srflx` candidates ahead of IPv4 and sorting buffered candidates IPv6-first; add `SrflxAcceptanceMinWait(250ms)` plus `ObserveRemoteIPv6` SPI pinhole probing on Go so dual-stack peers reliably prefer direct IPv6 paths when available.
+- Harden macOS ScreenCaptureKit static-frame startup and codec switching: extend `SCStream` startup timeout, inject an initial seed frame when desktop pixels are static, reset capture fallback lockouts when switching codecs, and raise Android/iOS first-frame watchdogs (`17s` AV1 / `12s` VP9·VP8).
+- Add `90 FPS` and `120 FPS` streaming options and resumable app update downloads across Desktop, Android, and iOS (keeping `60 FPS` default and `<= 30 FPS` over TURN/above-1440p).
+
 ## 0.0.51
 
 ### 中文
