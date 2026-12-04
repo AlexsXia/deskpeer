@@ -70,8 +70,25 @@ func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 	}
 }
 
+func (a *app) windowsServiceMatchesCurrentInstall() bool {
+	svcCfg, err := winlock.QueryServiceBinaryConfig()
+	if err != nil {
+		log.Printf("query windows service config: %v", err)
+		return true
+	}
+	agentExe, err := managedAgentExecutable()
+	if err != nil {
+		agentExe = ""
+	}
+	if !winlock.ServiceConfigMatches(svcCfg, agentExe, winlock.ServiceConfigPath()) {
+		log.Printf("DeskPeerService points to stale target (agent=%q config=%q); falling back to managed agent", svcCfg.AgentPath, svcCfg.ConfigPath)
+		return false
+	}
+	return true
+}
+
 func (a *app) isWindowsServiceRunning() bool {
-	return winlock.IsServiceRunning()
+	return winlock.IsServiceRunning() && a.windowsServiceMatchesCurrentInstall()
 }
 
 func (a *app) refreshWindowsServiceStatus() winlock.ServiceStatus {
@@ -125,9 +142,7 @@ func windowsServiceExecutable() (string, error) {
 }
 
 func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = defaultServerURL
-	}
+	baseURL = effectiveServerURL(baseURL)
 	downloadDir := sessionDownloadDir()
 	envMap := map[string]string{
 		"DESKPEER_URL":                        baseURL,

@@ -619,9 +619,28 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 	}
 }
 
+var legacyDefaultServerURLs = []string{
+	"https://signal.syngnat.top:8443",
+	"https://signal.syngnat.top",
+	"https://signal-direct.syngnat.top:8443",
+	"https://signal-direct.syngnat.top",
+}
+
+func isLegacyDefaultServerURL(raw string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	for _, legacy := range legacyDefaultServerURLs {
+		if strings.EqualFold(trimmed, legacy) {
+			return true
+		}
+	}
+	return false
+}
+
 func isDefaultServerURL(raw string) bool {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	return trimmed == "" || strings.EqualFold(trimmed, strings.TrimRight(defaultServerURL, "/"))
+	return trimmed == "" ||
+		strings.EqualFold(trimmed, strings.TrimRight(defaultServerURL, "/")) ||
+		isLegacyDefaultServerURL(trimmed)
 }
 
 func effectiveServerURL(raw string) string {

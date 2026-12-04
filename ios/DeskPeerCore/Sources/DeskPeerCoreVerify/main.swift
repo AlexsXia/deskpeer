@@ -207,6 +207,24 @@ struct DeskPeerCoreVerify {
         expect(ApiClient.editableServerURL("https://43.139.148.5/") == "", "default URL hidden from input")
         expect(ApiClient.editableServerURL("https://custom.example:8443/") == "https://custom.example:8443", "custom URL preserved")
         expect((try ApiClient.resolveBaseURL("")) == ApiClient.defaultServerURL, "empty URL resolves to default")
+        for legacy in [
+            "https://signal.syngnat.top:8443",
+            "HTTPS://SIGNAL.SYNGNAT.TOP:8443/",
+            "https://signal.syngnat.top",
+            "https://signal-direct.syngnat.top:8443",
+            "https://signal-direct.syngnat.top/",
+        ] {
+            expect(ApiClient.isLegacyDefaultServerURL(legacy), "legacy URL recognized: \(legacy)")
+            expect(ApiClient.isDefaultServerURL(legacy), "legacy URL counts as default: \(legacy)")
+            expect(ApiClient.editableServerURL(legacy) == "", "legacy URL hidden from input: \(legacy)")
+            expect((try ApiClient.resolveBaseURL(legacy)) == ApiClient.defaultServerURL, "legacy URL resolves to default: \(legacy)")
+        }
+        expect(!ApiClient.isLegacyDefaultServerURL("https://custom.example:8443"), "custom URL not legacy")
+        expect((try ApiClient.resolveBaseURL("https://custom.example:8443/")) == "https://custom.example:8443", "custom URL resolves unchanged")
+        let migratedStore = InMemorySecureStore()
+        migratedStore.setServerUrl("https://signal.syngnat.top:8443")
+        _ = ApiClient(secureStore: migratedStore)
+        expect(migratedStore.serverUrl(defaultURL: ApiClient.defaultServerURL) == ApiClient.defaultServerURL, "ApiClient init clears stored legacy URL")
         var insecureRejected = false
         do {
             _ = try ApiClient.validateAndNormalizeBaseURL("http://signal.syngnat.top:8443")

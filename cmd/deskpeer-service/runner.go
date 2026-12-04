@@ -28,6 +28,7 @@ type sessionRunner struct {
 	pollInterval time.Duration
 	restartDelay time.Duration
 	configPath   string
+	agentPath    string
 }
 
 func fileFingerprint(path string) string {
@@ -58,6 +59,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	var sessionID uint32
 	var retryAt time.Time
 	lastConfigFP := ""
+	lastAgentFP := ""
 	stopChild := func() {
 		if child == nil {
 			return
@@ -78,6 +80,15 @@ func (r *sessionRunner) Run(ctx context.Context) {
 				fp = fileFingerprint(r.configPath)
 				if child != nil && lastConfigFP != "" && fp != "" && fp != lastConfigFP {
 					logger.Info("service config changed; restarting agent")
+					stopChild()
+					retryAt = time.Time{}
+				}
+			}
+			var agentFP string
+			if r.agentPath != "" {
+				agentFP = fileFingerprint(r.agentPath)
+				if child != nil && lastAgentFP != "" && agentFP != "" && agentFP != lastAgentFP {
+					logger.Info("service agent binary changed; restarting agent")
 					stopChild()
 					retryAt = time.Time{}
 				}
@@ -122,6 +133,7 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			child = next
 			sessionID = sid
 			lastConfigFP = fp
+			lastAgentFP = agentFP
 			logger.Info("agent launched", "session", sid)
 		}
 	}

@@ -71,10 +71,16 @@ class ApiClient(private val secureStore: SecureStore) {
         .build()
 
     @Volatile
-    private var baseUrl: String = runCatching {
-        validateAndNormalizeBaseUrl(secureStore.serverUrl)
-    }.getOrElse {
-        validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+    private var baseUrl: String = run {
+        val stored = secureStore.serverUrl
+        if (isLegacyDefaultServerUrl(stored)) {
+            secureStore.setServerUrl("")
+        }
+        runCatching {
+            resolveBaseUrl(stored)
+        }.getOrElse {
+            validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+        }
     }
 
     @Volatile
@@ -102,14 +108,9 @@ class ApiClient(private val secureStore: SecureStore) {
         .build()
 
     fun configure(baseUrl: String) {
-        val trimmed = baseUrl.trim().trimEnd('/')
-        val normalized = if (isDefaultServerUrl(trimmed)) {
-            validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
-        } else {
-            validateAndNormalizeBaseUrl(trimmed)
-        }
+        val normalized = resolveBaseUrl(baseUrl)
         this.baseUrl = normalized
-        secureStore.setServerUrl(if (isDefaultServerUrl(normalized)) "" else normalized)
+        secureStore.setServerUrl(editableServerUrl(normalized))
     }
 
     fun restoreRefreshToken() {
@@ -551,15 +552,36 @@ class ApiClient(private val secureStore: SecureStore) {
             return digits.chunked(3).joinToString("-")
         }
 
+        private val LEGACY_DEFAULT_SERVER_URLS = setOf(
+            "https://signal.syngnat.top:8443",
+            "https://signal.syngnat.top",
+            "https://signal-direct.syngnat.top:8443",
+            "https://signal-direct.syngnat.top",
+        )
+
+        fun isLegacyDefaultServerUrl(raw: String): Boolean {
+            val trimmed = raw.trim().trimEnd('/').lowercase()
+            return trimmed in LEGACY_DEFAULT_SERVER_URLS
+        }
+
         fun isDefaultServerUrl(raw: String): Boolean {
             val trimmed = raw.trim().trimEnd('/')
             return trimmed.isBlank() ||
-                trimmed.equals(BuildConfig.DEFAULT_SERVER_URL.trimEnd('/'), ignoreCase = true)
+                trimmed.equals(BuildConfig.DEFAULT_SERVER_URL.trimEnd('/'), ignoreCase = true) ||
+                isLegacyDefaultServerUrl(trimmed)
         }
 
         fun editableServerUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
             return if (isDefaultServerUrl(trimmed)) "" else trimmed
+        }
+
+        fun resolveBaseUrl(raw: String): String {
+            return if (isDefaultServerUrl(raw)) {
+                validateAndNormalizeBaseUrl(BuildConfig.DEFAULT_SERVER_URL)
+            } else {
+                validateAndNormalizeBaseUrl(raw)
+            }
         }
 
         fun validateAndNormalizeBaseUrl(raw: String): String {

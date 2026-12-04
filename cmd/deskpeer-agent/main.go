@@ -358,10 +358,7 @@ func writeAgentExitError(err error) {
 }
 
 func run() error {
-	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
-	if baseURL == "" {
-		baseURL = defaultServerURL
-	}
+	baseURL := resolveAgentServerURL(os.Getenv("DESKPEER_URL"))
 	if envFlag("DESKPEER_SHARE_ONLY") {
 		return runShareOnly(baseURL)
 	}

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -399,5 +401,76 @@ func TestSettingsViewMacPermissionsMenuAndNoDuplicateButtons(t *testing.T) {
 				t.Fatalf("unexpected 'macOS permissions' shown on %s", osName)
 			}
 		})
+	}
+}
+
+func TestLegacyDefaultServerURLAutoMigration(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+
+	legacyCases := []string{
+		"https://signal.syngnat.top:8443",
+		"HTTPS://SIGNAL.SYNGNAT.TOP:8443/",
+		"https://signal.syngnat.top",
+		"https://signal-direct.syngnat.top:8443",
+		"https://signal-direct.syngnat.top/",
+	}
+	for _, raw := range legacyCases {
+		if !isDefaultServerURL(raw) {
+			t.Fatalf("isDefaultServerURL(%q) = false, want true", raw)
+		}
+		if got := effectiveServerURL(raw); got != defaultServerURL {
+			t.Fatalf("effectiveServerURL(%q) = %q, want %q", raw, got, defaultServerURL)
+		}
+		if got := editableServerURL(raw); got != "" {
+			t.Fatalf("editableServerURL(%q) = %q, want empty", raw, got)
+		}
+		if got := signalingDisplayHost(raw); got != "Default server" {
+			t.Fatalf("signalingDisplayHost(%q) = %q, want %q", raw, got, "Default server")
+		}
+	}
+	if isDefaultServerURL("https://custom.example:8443") {
+		t.Fatal("custom server URL was treated as default")
+	}
+	if got := effectiveServerURL("https://custom.example:8443/"); got != "https://custom.example:8443" {
+		t.Fatalf("effectiveServerURL(custom) = %q, want %q", got, "https://custom.example:8443")
+	}
+
+	dir := t.TempDir()
+	prefsPath := filepath.Join(dir, "ui-prefs.json")
+	legacyPayload := `{
+  "server_url": "https://signal.syngnat.top:8443",
+  "language": "zh-Hans"
+}`
+	if err := os.WriteFile(prefsPath, []byte(legacyPayload), 0o600); err != nil {
+		t.Fatalf("write legacy prefs: %v", err)
+	}
+	t.Setenv("DESKPEER_UI_PREFS_PATH", prefsPath)
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", filepath.Join(dir, "host-policy.json"))
+
+	a := &app{client: client.New(defaultServerURL)}
+	a.initLocalUIPrefs("")
+	if a.serverURLInput != "" {
+		t.Fatalf("serverURLInput = %q, want empty after migration", a.serverURLInput)
+	}
+	if a.localPrefs.ServerURL != "" {
+		t.Fatalf("localPrefs.ServerURL = %q, want empty after migration", a.localPrefs.ServerURL)
+	}
+	if got := a.apiClient().BaseURL(); got != defaultServerURL {
+		t.Fatalf("BaseURL() = %q, want %q", got, defaultServerURL)
+	}
+
+	rawDisk, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("read migrated prefs: %v", err)
+	}
+	var persisted map[string]any
+	if err := json.Unmarshal(rawDisk, &persisted); err != nil {
+		t.Fatalf("unmarshal migrated prefs: %v", err)
+	}
+	if got, _ := persisted["server_url"].(string); got != "" {
+		t.Fatalf("persisted server_url = %q, want empty", got)
+	}
+	if strings.Contains(string(rawDisk), "signal.syngnat.top") {
+		t.Fatalf("legacy server URL still present on disk: %s", string(rawDisk))
 	}
 }

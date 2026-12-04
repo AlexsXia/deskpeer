@@ -268,6 +268,29 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(ApiClient.editableServerURL("https://43.139.148.5/"), "")
         XCTAssertEqual(ApiClient.editableServerURL("https://custom.example:8443/"), "https://custom.example:8443")
         XCTAssertEqual(try ApiClient.resolveBaseURL(""), ApiClient.defaultServerURL)
+        for legacy in [
+            "https://signal.syngnat.top:8443",
+            "HTTPS://SIGNAL.SYNGNAT.TOP:8443/",
+            "https://signal.syngnat.top",
+            "https://signal-direct.syngnat.top:8443",
+            "https://signal-direct.syngnat.top/",
+        ] {
+            XCTAssertTrue(ApiClient.isLegacyDefaultServerURL(legacy))
+            XCTAssertTrue(ApiClient.isDefaultServerURL(legacy))
+            XCTAssertEqual(ApiClient.editableServerURL(legacy), "")
+            XCTAssertEqual(try ApiClient.resolveBaseURL(legacy), ApiClient.defaultServerURL)
+        }
+        XCTAssertFalse(ApiClient.isLegacyDefaultServerURL("https://custom.example:8443"))
+        XCTAssertEqual(try ApiClient.resolveBaseURL("https://custom.example:8443/"), "https://custom.example:8443")
+    }
+
+    func testApiClientMigratesLegacyDefaultServerURL() async {
+        let store = InMemorySecureStore()
+        store.setServerUrl("https://signal.syngnat.top:8443")
+        let client = ApiClient(secureStore: store)
+        let currentURL = await client.currentBaseUrl()
+        XCTAssertEqual(currentURL, ApiClient.defaultServerURL)
+        XCTAssertEqual(store.serverUrl(defaultURL: ApiClient.defaultServerURL), ApiClient.defaultServerURL)
     }
 
     func testQrSessionIdExtraction() {

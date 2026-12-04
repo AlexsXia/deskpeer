@@ -39,11 +39,7 @@ type instanceLockMeta struct {
 }
 
 func normalizedAgentServerURL() string {
-	raw := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
-	if raw == "" {
-		raw = defaultServerURL
-	}
-	return strings.TrimRight(raw, "/")
+	return resolveAgentServerURL(os.Getenv("DESKPEER_URL"))
 }
 
 func instanceLockPath(identityFilePath string) string {
