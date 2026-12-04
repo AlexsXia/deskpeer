@@ -1,0 +1,156 @@
+package uibridge
+
+type MonitorOption struct {
+	Index  int
+	Label  string
+	Active bool
+}
+
+type FileTransferCardState struct {
+	Visible   bool
+	Active    bool
+	Direction string
+	FileName  string
+	Detail    string
+	SentBytes int64
+	TotalBytes int64
+	Tone      ToastTone
+}
+
+type SessionDiagnosticsState struct {
+	Open         bool
+	RTTMs        float64
+	FPS          float64
+	PacketLoss   float64
+	BitrateMbps  float64
+	CodecLabel   string
+	Resolution   string
+	PathLabel    string
+	DecodeMode   string
+	RTTHistory   []float64
+}
+
+type SessionState struct {
+	Dark            bool
+	HighContrast    bool
+	ReduceMotion    bool
+	DeviceName      string
+	StatusText      string
+	CompactMeta     string
+	Connected       bool
+	HasVideoFrame   bool
+	ViewOnly        bool
+	UIPIWarningText string
+	ForceRelay      bool
+	FitMode         int // 0=fit, 1=original
+	QualityPreset   int // 0=auto, 1=smooth, 2=hd, 3=ultra
+	ActiveCodec     string
+	AudioEnabled    bool
+	MicEnabled      bool
+	MicSupported    bool
+	MicLabel        string
+	ClipboardSync   bool
+	PrivacyCurtain  bool
+	PrivacyAvail    bool
+	Monitors        []MonitorOption
+	OpenPopover     string // "", "display", "audio", "actions"
+	Diagnostics     SessionDiagnosticsState
+	FileTransfer    FileTransferCardState
+	ToastText       string
+	ToastTone       ToastTone
+}
+
+type SessionActions struct {
+	Tr                  func(string) string
+	TogglePopover       func(name string)
+	ClosePopovers       func()
+	SelectMonitor       func(index int)
+	SetFitMode          func(mode int)
+	SetQualityPreset    func(preset int)
+	SetCodec            func(codec string)
+	ToggleAudio         func(bool)
+	ToggleMic           func(bool)
+	ToggleClipboardSync func(bool)
+	TogglePrivacy       func(bool)
+	SendCtrlAltDel      func()
+	SendLockScreen      func()
+	SendFile            func()
+	DismissFileTransfer func()
+	ToggleDiagnostics   func()
+	CopyDiagnostics     func()
+	ToggleFullscreen    func()
+	ReconnectTURN       func()
+	Disconnect          func()
+}
+
+func (a SessionActions) Translate(key string) string {
+	if a.Tr != nil {
+		return a.Tr(key)
+	}
+	return key
+}
+
+func (a SessionActions) Safe() SessionActions {
+	out := a
+	if out.Tr == nil {
+		out.Tr = func(s string) string { return s }
+	}
+	if out.TogglePopover == nil {
+		out.TogglePopover = func(string) {}
+	}
+	if out.ClosePopovers == nil {
+		out.ClosePopovers = func() {}
+	}
+	if out.SelectMonitor == nil {
+		out.SelectMonitor = func(int) {}
+	}
+	if out.SetFitMode == nil {
+		out.SetFitMode = func(int) {}
+	}
+	if out.SetQualityPreset == nil {
+		out.SetQualityPreset = func(int) {}
+	}
+	if out.SetCodec == nil {
+		out.SetCodec = func(string) {}
+	}
+	if out.ToggleAudio == nil {
+		out.ToggleAudio = func(bool) {}
+	}
+	if out.ToggleMic == nil {
+		out.ToggleMic = func(bool) {}
+	}
+	if out.ToggleClipboardSync == nil {
+		out.ToggleClipboardSync = func(bool) {}
+	}
+	if out.TogglePrivacy == nil {
+		out.TogglePrivacy = func(bool) {}
+	}
+	if out.SendCtrlAltDel == nil {
+		out.SendCtrlAltDel = func() {}
+	}
+	if out.SendLockScreen == nil {
+		out.SendLockScreen = func() {}
+	}
+	if out.SendFile == nil {
+		out.SendFile = func() {}
+	}
+	if out.DismissFileTransfer == nil {
+		out.DismissFileTransfer = func() {}
+	}
+	if out.ToggleDiagnostics == nil {
+		out.ToggleDiagnostics = func() {}
+	}
+	if out.CopyDiagnostics == nil {
+		out.CopyDiagnostics = func() {}
+	}
+	if out.ToggleFullscreen == nil {
+		out.ToggleFullscreen = func() {}
+	}
+	if out.ReconnectTURN == nil {
+		out.ReconnectTURN = func() {}
+	}
+	if out.Disconnect == nil {
+		out.Disconnect = func() {}
+	}
+	return out
+}

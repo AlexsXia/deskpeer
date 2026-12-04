@@ -6,7 +6,7 @@
 
 - 一个 PR 只解决一个问题；顺手发现的 bug 单独开 issue/PR。
 - 不混入无关重构、格式化、依赖升级或 UI 改版。
-- 超大核心文件（`cmd/deskpeer/session_controller.go`、`cmd/deskpeer-agent/main.go`、`SessionEngine.kt`、`SessionView.swift`、`WebRTCSessionEngine.swift`、`SessionScreen.kt`、`devices_view.go`）不继续膨胀；新逻辑优先拆到独立文件（新建生产源文件推荐 ≤ 400 行、上限 800 行），旧文件只保留接线。
+- 超大核心文件（`cmd/deskpeer/session_controller.go`、`cmd/deskpeer-agent/main.go`、`SessionEngine.kt`、`SessionView.swift`、`WebRTCSessionEngine.swift`、`SessionScreen.kt`、`devices_view.go`）不继续膨胀；新逻辑优先拆到独立文件（一般生产源文件推荐 ≤ 400 行、上限 800 行；新版 N4 手写 UI 源文件硬上限 `≤ 400` 行且单函数 `≤ 150` 行，旧桌面 UI 5 个文件受 `TestLegacyUIFilesDoNotBloat` 封顶保护），旧文件只保留接线。
 
 ## 2. Bug 修复必须能证伪
 
@@ -32,10 +32,19 @@
 - Android Compose Lint / 真机编解码与 iOS `DeskPeerCore` / Xcode 构建互不替代。
 - 真实 STUN/TURN 穿透、硬件采集、黑屏隐私幕布不能只靠 mock 宣称“真机已验证”；无法真机验证时，PR 必须明确写“未运行/未验证”，不能写“已修复”。
 
-## 5. 协议、UI 与多语言
+## 5. 协议、UI 架构门禁与多语言
 
 - 修改 `internal/protocol/` 或 wire payload 时，必须同步检查并测试 Go、Android（`ProtocolModels.kt`）、iOS（`ProtocolModels.swift`），确保兼容 Go `omitempty` 缺省字段。
-- 桌面端 UI 变更必须先按 `AGENTS.md` 执行 `modern-web-guidance` 检索并适配到 MyGo 原生控件（禁止引入 WebView），并在最终答复中附带 `### Modern Web Guidance` 披露。
+- 桌面端 UI 变更必须先读 [`LESSONS.md`](../LESSONS.md) 中全部 UI 条目（`L-021` / `L-022` / `L-023` 及后续新增）并适配到 MyGo 原生控件（禁止引入 WebView），并在最终答复中附带 `### UI Lessons` 披露所依据的条目。
+- **跨端 UI 规范真源与生成防漂移**（见 [`ui-spec/README.md`](../ui-spec/README.md)、[`ui-spec/motion/README.md`](../ui-spec/motion/README.md) 与 [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](./plans/2026-12-03-ui-standards-and-refactor.md)）：
+  - 跨端视觉与动效令牌唯一真源为 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，**禁止手改** `*_gen.go`、`*Gen.kt`、`*Gen.swift`；改动后必须运行 `go run ./tools/gen-ui-spec`（含移动端时加 `-target all`）并通过 `go run ./tools/gen-ui-spec -check`；
+  - 新旧前端并存可切：旧前端（桌面 `12t` / `classic`、移动端 `legacy`）保留兜底，新版 UI 严格放入独立目录（桌面 `cmd/deskpeer/ui_n4/`、Android `ui/n4/`、iOS `UI/N4/`），且与旧版共享唯一业务与媒体内核（桌面端通过 `cmd/deskpeer/uibridge` 暴露只读状态快照与回调，严禁复制业务或媒体逻辑）。
+- **自动化 UI 架构门禁**（[`internal/repoguard/ui_architecture_test.go`](../internal/repoguard/ui_architecture_test.go)，随 `go test -count=1 ./internal/repoguard`、`tools/verify-local.sh` 与 `CI Gate` 强制执行）：
+  - `TestUISpecGeneratedFilesInSync`：校验 `ui-spec/` JSON 与已生成令牌文件字节级同步；
+  - `TestDesktopUIArchitectureRules`：`internal/ui/desktop/...` 严禁依赖业务包；`internal/ui/desktop/styles` 外禁止裸写 `ui.Hex` / `RGB` / `RGBA` / `Oklch`；`internal/ui/desktop/icons` 外禁止裸写 `ui.MustParseSVG` / `ParseSVG`；`cmd/deskpeer/ui_n4/...` 页面禁止直接调用 `.Shadow` / `.InsetShadow` / `.LinearGradient` / `.BorderLinearGradient` / `.Animate` / `.AnimateTo` / `.Spring` 且禁止跨 feature 子包互引；手写 UI 文件 `≤ 400` 行、单函数 `≤ 150` 行；
+  - `TestLegacyUIFilesDoNotBloat`：锁死 `session_controller.go`、`devices_view.go`、`components.go`、`quick_connect_view.go`、`home_view.go` 五个旧桌面 UI 文件行数上限；
+  - `TestMobileN4DirectoriesCleanWhenPresent`：校验 Android `ui/n4` 与 iOS `UI/N4` 手写文件 `≤ 400` 行且 `styles` 目录外无硬编码十六进制色值。
+- **UI 渲染性能与无障碍红线**：远控高频指标（FPS / RTT / 丢帧）仅叶子节点局部刷新且不得覆盖持久化文件传输卡片（守卫 `L-010`）；无数据变化的心跳不触发列表重排或打断动画；主窗口不可见或隐藏至托盘时暂停纯视觉轮询；动效统一接入 `ReduceMotion` 降级契约。
 - 用户可见文案同步更新桌面端 `cmd/deskpeer/i18n.go` 与 Android `values/strings.xml`、`values-zh/strings.xml`（及对应多语言资源）。
 
 ## 6. 安全、隐私与 Cloudflare 红线

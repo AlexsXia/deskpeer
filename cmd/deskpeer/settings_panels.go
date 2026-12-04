@@ -34,9 +34,7 @@ func (a *app) settingsAppearancePanel(c *ui.Context, p palette) {
 					if selected {
 						return
 					}
-					next := a.accountPrefs
-					next.ThemePreset = opt.ID
-					a.saveAccountPreferencesToServer(next)
+					a.selectThemePreset(opt.ID)
 				})
 				chip.Grow(1)
 			}

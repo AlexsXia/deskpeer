@@ -1,0 +1,255 @@
+package uibridge
+
+// Actions exposes nil-safe intent callbacks from UI views back into the core app.
+type Actions struct {
+	Tr func(string) string
+
+	// Global navigation & theme
+	SelectTab          func(TopTab)
+	SetDevicesViewMode func(DevicesViewMode)
+	SelectThemePreset  func(presetID string)
+	SetAppearanceMode  func(mode int)
+	SetLanguageIdx       func(idx int)
+	SignOut              func()
+	ConfirmCloseBehavior func(minimizeToTray bool)
+	DismissClosePrompt   func()
+
+	// Auth (D06)
+	SetAuthMode            func(AuthTab)
+	SetAuthEmail           func(string)
+	SetAuthPassword        func(string)
+	SetAuthConfirmPassword func(string)
+	SetAuthShowPassword    func(bool)
+	SubmitAuth             func()
+	RefreshQRAuth          func()
+	CopyQRURL              func()
+	OpenMacPermissions     func()
+
+	// Devices (D01 / D02 / D11)
+	SelectDevice         func(deviceID string)
+	ConnectDevice        func(deviceID string)
+	RefreshDevices       func()
+	SetDeviceQuery       func(string)
+	SetStatusFilter      func(int)
+	ToggleSortByName     func()
+	SetUnattendedMode    func(bool)
+	SetUnattendedPIN     func(string)
+	SetShowUnattendedPIN func(bool)
+	WakeDevice           func(deviceID string)
+	ToggleFavoriteDevice func(deviceID string)
+	CopyDeviceCode       func(code string)
+	RequestDeleteDevice  func(deviceID string)
+	CancelDeleteDevice   func()
+	ConfirmDeleteDevice  func(deviceID string)
+	StartEditInspector   func(deviceID string)
+	CancelEditInspector  func()
+	SetInspectorGroup    func(string)
+	SetInspectorMAC      func(string)
+	SetInspectorPolicy   func(string)
+	SetInspectorCodec    func(string)
+	SaveInspector        func(deviceID string)
+
+	// Remote Code (D03)
+	CopyFixedCode        func()
+	CopyTempCode         func()
+	RotateTempCode       func()
+	SetSharePermission   func(key string, on bool)
+	SetDialMode          func(int)
+	SetDialPermission    func(int)
+	SetDialCode          func(string)
+	SetDialPIN           func(string)
+	SetShowDialPIN       func(bool)
+	ConnectRemoteCode    func()
+	OpenSecuritySettings func()
+
+	// Settings / Host / Updater
+	Settings   SettingsActions
+	Host       HostActions
+	Update     UpdateActions
+	MacInstall MacInstallActions
+}
+
+func (a Actions) Translate(key string) string {
+	if a.Tr != nil {
+		return a.Tr(key)
+	}
+	return key
+}
+
+func (a Actions) Safe() Actions {
+	out := a
+	out.fillGlobalDefaults()
+	out.fillAuthDefaults()
+	out.fillDeviceDefaults()
+	out.fillRemoteDefaults()
+	out.Settings = out.Settings.safe()
+	out.Host = out.Host.safe()
+	out.Update = out.Update.safe()
+	out.MacInstall = out.MacInstall.safe()
+	return out
+}
+
+func (a *Actions) fillGlobalDefaults() {
+	if a.Tr == nil {
+		a.Tr = func(s string) string { return s }
+	}
+	if a.SelectTab == nil {
+		a.SelectTab = func(TopTab) {}
+	}
+	if a.SetDevicesViewMode == nil {
+		a.SetDevicesViewMode = func(DevicesViewMode) {}
+	}
+	if a.SelectThemePreset == nil {
+		a.SelectThemePreset = func(string) {}
+	}
+	if a.SetAppearanceMode == nil {
+		a.SetAppearanceMode = func(int) {}
+	}
+	if a.SetLanguageIdx == nil {
+		a.SetLanguageIdx = func(int) {}
+	}
+	if a.SignOut == nil {
+		a.SignOut = func() {}
+	}
+	if a.ConfirmCloseBehavior == nil {
+		a.ConfirmCloseBehavior = func(bool) {}
+	}
+	if a.DismissClosePrompt == nil {
+		a.DismissClosePrompt = func() {}
+	}
+}
+
+func (a *Actions) fillAuthDefaults() {
+	if a.SetAuthMode == nil {
+		a.SetAuthMode = func(AuthTab) {}
+	}
+	if a.SetAuthEmail == nil {
+		a.SetAuthEmail = func(string) {}
+	}
+	if a.SetAuthPassword == nil {
+		a.SetAuthPassword = func(string) {}
+	}
+	if a.SetAuthConfirmPassword == nil {
+		a.SetAuthConfirmPassword = func(string) {}
+	}
+	if a.SetAuthShowPassword == nil {
+		a.SetAuthShowPassword = func(bool) {}
+	}
+	if a.SubmitAuth == nil {
+		a.SubmitAuth = func() {}
+	}
+	if a.RefreshQRAuth == nil {
+		a.RefreshQRAuth = func() {}
+	}
+	if a.CopyQRURL == nil {
+		a.CopyQRURL = func() {}
+	}
+	if a.OpenMacPermissions == nil {
+		a.OpenMacPermissions = func() {}
+	}
+}
+
+func (a *Actions) fillDeviceDefaults() {
+	if a.SelectDevice == nil {
+		a.SelectDevice = func(string) {}
+	}
+	if a.ConnectDevice == nil {
+		a.ConnectDevice = func(string) {}
+	}
+	if a.RefreshDevices == nil {
+		a.RefreshDevices = func() {}
+	}
+	if a.SetDeviceQuery == nil {
+		a.SetDeviceQuery = func(string) {}
+	}
+	if a.SetStatusFilter == nil {
+		a.SetStatusFilter = func(int) {}
+	}
+	if a.ToggleSortByName == nil {
+		a.ToggleSortByName = func() {}
+	}
+	if a.SetUnattendedMode == nil {
+		a.SetUnattendedMode = func(bool) {}
+	}
+	if a.SetUnattendedPIN == nil {
+		a.SetUnattendedPIN = func(string) {}
+	}
+	if a.SetShowUnattendedPIN == nil {
+		a.SetShowUnattendedPIN = func(bool) {}
+	}
+	if a.WakeDevice == nil {
+		a.WakeDevice = func(string) {}
+	}
+	if a.ToggleFavoriteDevice == nil {
+		a.ToggleFavoriteDevice = func(string) {}
+	}
+	if a.CopyDeviceCode == nil {
+		a.CopyDeviceCode = func(string) {}
+	}
+	if a.RequestDeleteDevice == nil {
+		a.RequestDeleteDevice = func(string) {}
+	}
+	if a.CancelDeleteDevice == nil {
+		a.CancelDeleteDevice = func() {}
+	}
+	if a.ConfirmDeleteDevice == nil {
+		a.ConfirmDeleteDevice = func(string) {}
+	}
+	if a.StartEditInspector == nil {
+		a.StartEditInspector = func(string) {}
+	}
+	if a.CancelEditInspector == nil {
+		a.CancelEditInspector = func() {}
+	}
+	if a.SetInspectorGroup == nil {
+		a.SetInspectorGroup = func(string) {}
+	}
+	if a.SetInspectorMAC == nil {
+		a.SetInspectorMAC = func(string) {}
+	}
+	if a.SetInspectorPolicy == nil {
+		a.SetInspectorPolicy = func(string) {}
+	}
+	if a.SetInspectorCodec == nil {
+		a.SetInspectorCodec = func(string) {}
+	}
+	if a.SaveInspector == nil {
+		a.SaveInspector = func(string) {}
+	}
+}
+
+func (a *Actions) fillRemoteDefaults() {
+	if a.CopyFixedCode == nil {
+		a.CopyFixedCode = func() {}
+	}
+	if a.CopyTempCode == nil {
+		a.CopyTempCode = func() {}
+	}
+	if a.RotateTempCode == nil {
+		a.RotateTempCode = func() {}
+	}
+	if a.SetSharePermission == nil {
+		a.SetSharePermission = func(string, bool) {}
+	}
+	if a.SetDialMode == nil {
+		a.SetDialMode = func(int) {}
+	}
+	if a.SetDialPermission == nil {
+		a.SetDialPermission = func(int) {}
+	}
+	if a.SetDialCode == nil {
+		a.SetDialCode = func(string) {}
+	}
+	if a.SetDialPIN == nil {
+		a.SetDialPIN = func(string) {}
+	}
+	if a.SetShowDialPIN == nil {
+		a.SetShowDialPIN = func(bool) {}
+	}
+	if a.ConnectRemoteCode == nil {
+		a.ConnectRemoteCode = func() {}
+	}
+	if a.OpenSecuritySettings == nil {
+		a.OpenSecuritySettings = func() {}
+	}
+}

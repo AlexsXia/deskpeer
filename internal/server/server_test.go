@@ -1011,6 +1011,10 @@ func TestPreferencesSyncDevicePatchAndQRAuth(t *testing.T) {
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{BitrateCapMbps: &autoBitrate}); st != http.StatusOK {
 		t.Fatalf("auto bitrate status = %d, want 200", st)
 	}
+	n4Preset := "n4"
+	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &n4Preset}); st != http.StatusOK {
+		t.Fatalf("n4 preset status = %d, want 200", st)
+	}
 	badPreset := "unknown-preset"
 	if st, _ := env.request(http.MethodPut, "/api/v1/account/preferences", tok, updatePreferencesRequest{ThemePreset: &badPreset}); st != http.StatusBadRequest {
 		t.Fatalf("unknown preset status = %d, want 400", st)

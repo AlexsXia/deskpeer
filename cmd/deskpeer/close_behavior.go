@@ -192,7 +192,12 @@ func closeChoiceCard(c *ui.Context, p palette, titleKey, subtitleKey string, rec
 	}
 }
 
+func (a *app) isUIVisible() bool {
+	return !a.quitting.Load() && !a.mainWinHidden.Load()
+}
+
 func (a *app) hideToTray() {
+	a.mainWinHidden.Store(true)
 	if a.hideToTrayFn != nil {
 		a.hideToTrayFn()
 		return
@@ -276,14 +281,20 @@ func (a *app) trayMenu() *mygo.Menu {
 }
 
 func (a *app) showMainWindow() {
-	if a.quitting.Load() || a.win == nil {
+	if a.quitting.Load() {
 		return
 	}
-	if a.win.IsMinimized() {
-		a.win.Restore()
+	wasHidden := a.mainWinHidden.Swap(false)
+	if a.win != nil {
+		if a.win.IsMinimized() {
+			a.win.Restore()
+		}
+		a.win.Show()
+		a.win.Focus()
 	}
-	a.win.Show()
-	a.win.Focus()
+	if wasHidden && a.client != nil {
+		a.pingSignalingNow()
+	}
 }
 
 func (a *app) beginQuit() {

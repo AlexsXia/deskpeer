@@ -1,0 +1,178 @@
+package uibridge
+
+import "github.com/egoist/mygo/ui"
+
+type TopTab uint8
+
+const (
+	TabPrimary TopTab = iota
+	TabRemoteCode
+	TabSettings
+)
+
+type DevicesViewMode uint8
+
+const (
+	DevicesViewCarousel DevicesViewMode = iota
+	DevicesViewList
+)
+
+type AuthTab uint8
+
+const (
+	AuthTabSignIn AuthTab = iota
+	AuthTabRegister
+	AuthTabQR
+)
+
+type PresetOption struct {
+	ID          string
+	Name        string
+	Description string
+	Active      bool
+}
+
+type SignalTelemetry struct {
+	ServerLabel    string
+	Online         bool
+	RTTMs          int
+	TransportLabel string
+	ForceTURN      bool
+}
+
+type DeviceSummary struct {
+	ID             string
+	Name           string
+	Platform       string
+	DeviceCode     string
+	Fingerprint    string
+	Online         bool
+	Controllable   bool
+	IsLocal        bool
+	Selected       bool
+	Favorite       bool
+	Group          string
+	AuthPolicy     string
+	WakeMAC        string
+	LastIP         string
+	PreferredCodec string
+	LastSeenLabel  string
+	Preview        *ui.Bitmap
+}
+
+type AuthState struct {
+	Mode            AuthTab
+	Email           string
+	Password        string
+	ConfirmPassword string
+	ShowPassword    bool
+	Busy            bool
+	ErrorText       string
+	QRURL           string
+	QRCode          string
+	QRMatrix        [][]bool
+	QRBusy          bool
+	QRError         string
+	QRExpireLabel   string
+	QRScanned       bool
+	ShowMacPermsBtn bool
+}
+
+type LocalShareSummary struct {
+	HostName          string
+	FixedDeviceCode   string
+	TempGuestCode     string
+	TempCodeActive    bool
+	TempRemainingStr  string
+	TempProgress      float64
+	TTLMinutes        int
+	UnattendedEnabled bool
+	AllowExternal     bool
+	Fingerprint       string
+	AllowInput        bool
+	AllowAudio        bool
+	AllowClipboard    bool
+	AllowFiles        bool
+	LockOnJoin        bool
+	FixedCopied       bool
+	TempCopied        bool
+}
+
+type RemoteDialState struct {
+	Mode              int // 0=manual approval, 1=unattended PIN
+	PermissionPreset  int // 0=full, 1=view, 2=files
+	CodeInput         string
+	PINInput          string
+	ShowPIN           bool
+	Busy              bool
+	ErrorText         string
+	RecentTargetLabel string
+}
+
+type DeviceConnectState struct {
+	UnattendedMode   bool
+	UnattendedPIN    string
+	ShowPIN          bool
+	AuthError        string
+	SortByName       bool
+	ConfirmDeleteID  string
+	InspectorEditing bool
+	InspectorSaving  bool
+	InspectorGroup   string
+	InspectorMAC     string
+	InspectorPolicy  string
+	InspectorCodec   string
+}
+
+type ToastTone uint8
+
+const (
+	ToastNeutral ToastTone = iota
+	ToastSuccess
+	ToastWarning
+	ToastDanger
+)
+
+// AppState carries an immutable frame snapshot from the core app to UI renderers.
+type AppState struct {
+	Locale         string
+	Version        string
+	Dark           bool
+	HighContrast   bool
+	ReduceMotion   bool
+	ActivePresetID string
+	Presets        []PresetOption
+	AppearanceMode int
+	LanguageIdx    int
+
+	SignedIn  bool
+	UserID    string
+	UserEmail string
+	Auth      AuthState
+
+	ActiveTab   TopTab
+	DevicesMode DevicesViewMode
+
+	Signal            SignalTelemetry
+	Devices           []DeviceSummary
+	TotalDeviceCount  int
+	OnlineDeviceCount int
+	SelectedDeviceID  string
+	DeviceQuery       string
+	StatusFilter      int // 0=all, 1=online, 2=favorite
+	Connect           DeviceConnectState
+
+	LocalShare LocalShareSummary
+	RemoteDial RemoteDialState
+	Settings        SettingsState
+	Host            HostState
+	Update          UpdateState
+	MacInstall      MacInstallState
+	ClosePromptOpen bool
+
+	Busy       bool
+	StatusText string
+	ErrorText  string
+	ToastText  string
+	ToastTone  ToastTone
+}

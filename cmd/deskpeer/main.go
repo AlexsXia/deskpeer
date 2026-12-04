@@ -22,6 +22,7 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/gallery"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/crashlog"
@@ -81,10 +82,12 @@ type app struct {
 	closeToTray          bool
 	closeBehaviorChosen  bool
 	closePromptOpen      bool
+	mainWinHidden        atomic.Bool
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
 	tray                 *mygo.Tray
 	quitAppFn            func()
+	updateFn             func(func())
 	hideToTrayFn         func()
 	destroyHostOverlayFn func()
 	showHostOverlayFn    func()
@@ -307,6 +310,21 @@ func main() {
 			}
 			os.Exit(0)
 		}
+		if strings.TrimSpace(os.Getenv("DESKPEER_UI_GALLERY")) == "1" {
+			gal := gallery.NewState()
+			app.win = mygo.NewWindow(mygo.WindowOptions{
+				Title:           "DeskPeer — N4 UI Gallery",
+				TitleBarStyle:   mygo.TitleBarHidden,
+				TitleBarHeight:  42,
+				BackgroundColor: "light-dark(#EAECF0, #16181D)",
+				Width:           1280,
+				Height:          800,
+				MinWidth:        980,
+				MinHeight:       640,
+				Content:         ui.View(gal.Render),
+			})
+			return
+		}
 		app.loadAppearancePreference()
 		setLanguageByIndex(app.languageIdx)
 		app.loadClosePreference()
@@ -364,6 +382,10 @@ func (a *app) view(c *ui.Context) {
 			a.selectNav(navFleet)
 		}
 	})
+	if a.isN4Active() {
+		a.renderN4View(c)
+		return
+	}
 	useMica := c.Vibrancy() && !c.Preferences().ReduceTransparency
 	if useMica {
 		c.Root().Background(ui.Transparent)
@@ -872,6 +894,10 @@ func (a *app) shutdown() {
 
 func (a *app) update(fn func()) {
 	if a.quitting.Load() {
+		return
+	}
+	if a.updateFn != nil {
+		a.updateFn(fn)
 		return
 	}
 	if a.win == nil {

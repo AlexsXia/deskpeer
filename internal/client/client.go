@@ -449,7 +449,7 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), body, &resp)
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest &&
-		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap") {
+		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap" || httpErr.Code == "invalid_theme_preset") {
 		legacyCap := prefs.BitrateCapMbps
 		if legacyCap <= 0 {
 			legacyCap = 24
@@ -458,8 +458,12 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 		} else if legacyCap < 4 {
 			legacyCap = 4
 		}
+		legacyPreset := prefs.ThemePreset
+		if httpErr.Code == "invalid_theme_preset" || (legacyPreset != "12t" && legacyPreset != "classic") {
+			legacyPreset = "12t"
+		}
 		legacyBody := legacyUpdatePreferencesBody{
-			ThemePreset:           prefs.ThemePreset,
+			ThemePreset:           legacyPreset,
 			ColorMode:             prefs.ColorMode,
 			DefaultCodec:          prefs.DefaultCodec,
 			BitrateCapMbps:        legacyCap,
@@ -469,6 +473,9 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 			DefaultAllowFiles:     prefs.DefaultAllowFiles,
 		}
 		if retryErr := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), legacyBody, &resp); retryErr == nil {
+			if strings.TrimSpace(prefs.ThemePreset) != "" && legacyPreset != prefs.ThemePreset {
+				resp.Preferences.ThemePreset = prefs.ThemePreset
+			}
 			if strings.TrimSpace(prefs.Language) != "" {
 				resp.Preferences.Language = prefs.Language
 			}

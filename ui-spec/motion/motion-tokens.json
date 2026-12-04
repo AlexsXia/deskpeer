@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "shared": {
+    "durationsMs": {
+      "feedback": 120,
+      "popIn": 160,
+      "popOut": 120,
+      "dialog": 180,
+      "slide": 220,
+      "reducedFade": 90
+    },
+    "springs": {
+      "snappy": {
+        "durationMs": 180,
+        "bounce": 0.0,
+        "stiffness": 520.0,
+        "damping": 38.0
+      },
+      "soft": {
+        "durationMs": 240,
+        "bounce": 0.0,
+        "stiffness": 260.0,
+        "damping": 30.0
+      }
+    },
+    "interaction": {
+      "pressScale": 0.985,
+      "disabledOpacity": 0.42
+    }
+  },
+  "desktop": {
+    "focusedCarousel": {
+      "visibleSlots": 5,
+      "centerScale": 1.0,
+      "wingScale": 0.84,
+      "rearScale": 0.70,
+      "centerWidthPx": 512,
+      "wingWidthPx": 388,
+      "rearWidthPx": 316,
+      "wingOverlapPx": 12,
+      "rearOverlapPx": 18,
+      "springDurationMs": 260,
+      "springBounce": 0.0,
+      "stiffness": 340.0,
+      "damping": 32.0
+    },
+    "toolbarPopover": {
+      "enterMs": 150,
+      "exitMs": 110,
+      "offsetYPx": 6
+    },
+    "sideDrawer": {
+      "diagnosticsWidthPx": 368,
+      "updateWidthPx": 420,
+      "durationMs": 200
+    }
+  },
+  "mobile": {
+    "floatingDock": {
+      "snapStiffness": 420.0,
+      "snapDamping": 32.0,
+      "idleDelayMs": 3000,
+      "idleAlpha": 0.72,
+      "activeAlpha": 1.0,
+      "edgeMarginDp": 6
+    },
+    "virtualMouse": {
+      "clickRippleMs": 220,
+      "clickRippleScale": 1.35,
+      "padDragSnapMs": 160
+    },
+    "sessionHud": {
+      "topHudSlideMs": 180,
+      "sideSheetStiffness": 360.0,
+      "sideSheetDamping": 34.0,
+      "autoHideHintDelayMs": 5000
+    }
+  }
+}

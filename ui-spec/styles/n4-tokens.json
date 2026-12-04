@@ -1,0 +1,274 @@
+{
+  "schemaVersion": 1,
+  "presetId": "n4",
+  "nameZh": "N4 柔光陶瓷",
+  "nameEn": "N4 Ceramic Neumorphism",
+  "colors": {
+    "canvasBg": { "light": "#E8EBF0", "dark": "#121419" },
+    "textPrimary": { "light": "#16181D", "dark": "#F2F4F8", "highContrastLight": "#0B0D10", "highContrastDark": "#FFFFFF" },
+    "textSecondary": { "light": "#4A505C", "dark": "#B6BECE", "highContrastLight": "#2C313A", "highContrastDark": "#DCE2EE" },
+    "textMuted": { "light": "#5B6270", "dark": "#8E97A8", "highContrastLight": "#3F4550", "highContrastDark": "#BAC2D2" },
+    "textOnPrimary": { "light": "#F8FAFC", "dark": "#14161B" },
+    "stageBg": { "light": "#15171C", "dark": "#0E1014" },
+    "stageSurface": { "light": "#1B1F28", "dark": "#171A22" },
+    "stageRaised": { "light": "#232834", "dark": "#202530" },
+    "stageBorder": { "light": "#343C4E", "dark": "#2E3545" },
+    "stageText": { "light": "#F4F6FA", "dark": "#F4F6FA" },
+    "stageMuted": { "light": "#9AA3B3", "dark": "#9AA3B3" },
+    "stageAccent": { "light": "#7CE3B9", "dark": "#7CE3B9" },
+    "success": { "light": "#167954", "dark": "#34D399" },
+    "successIndicator": { "light": "#1F9D6E", "dark": "#34D399" },
+    "successSoft": { "light": "#E3F3EC", "dark": "#182D26" },
+    "warning": { "light": "#945B1A", "dark": "#E7AD5B" },
+    "warningSoft": { "light": "#F7EFE3", "dark": "#2D2419" },
+    "danger": { "light": "#C94038", "dark": "#F2746C" },
+    "dangerSoft": { "light": "#FCEAEA", "dark": "#321C1E" },
+    "focusRingSolid": { "light": "#1D4ED8", "dark": "#60A5FA", "highContrastLight": "#1E3A8A", "highContrastDark": "#93C5FD" },
+    "divider": { "light": "#D5DBE6", "dark": "#2B303C" }
+  },
+  "surfaces": {
+    "heroCard": {
+      "angle": 145,
+      "light": ["#FFFFFF", "#F8FAFC"],
+      "dark": ["#21252E", "#1B1F27"]
+    },
+    "raisedCard": {
+      "angle": 145,
+      "light": ["#FFFFFF", "#F6F8FB"],
+      "dark": ["#1E222A", "#191D24"]
+    },
+    "listRowIdle": {
+      "angle": 145,
+      "light": ["#F9FAFC", "#F3F5F8"],
+      "dark": ["#1B1F27", "#181B22"]
+    },
+    "grooveRecessed": {
+      "angle": 145,
+      "light": ["#E4E7ED", "#E9ECF1"],
+      "dark": ["#101217", "#13161C"]
+    },
+    "keycapLight": {
+      "angle": 145,
+      "light": ["#F5F7FA", "#ECEFF4"],
+      "dark": ["#272C36", "#21252E"]
+    },
+    "activeThumb": {
+      "angle": 145,
+      "light": ["#FFFFFF", "#F7F9FC"],
+      "dark": ["#2E3440", "#272C36"]
+    },
+    "primaryObsidian": {
+      "angle": 145,
+      "light": ["#1F242D", "#12151B"],
+      "dark": ["#F4F6FA", "#E2E6EF"]
+    }
+  },
+  "chamfers": {
+    "windowRim": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#E2E6EE", "at": 0.0 },
+        { "color": "#D4D9E4", "at": 0.5 },
+        { "color": "#C5CBD8", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#383F4D", "at": 0.0 },
+        { "color": "#2A2F3A", "at": 0.5 },
+        { "color": "#1E222B", "at": 1.0 }
+      ]
+    },
+    "heroCard": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#E6EAF2", "at": 0.0 },
+        { "color": "#D0D6E2", "at": 0.5 },
+        { "color": "#BCC3D2", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#454D5E", "at": 0.0 },
+        { "color": "#313745", "at": 0.5 },
+        { "color": "#222630", "at": 1.0 }
+      ]
+    },
+    "raisedCard": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#EAECEF", "at": 0.0 },
+        { "color": "#D8DDE8", "at": 0.5 },
+        { "color": "#C9D0DD", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#383E4D", "at": 0.0 },
+        { "color": "#2C313D", "at": 0.5 },
+        { "color": "#20242E", "at": 1.0 }
+      ]
+    },
+    "hoverCard": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#BCC4D3", "at": 0.0 },
+        { "color": "#A6B0C2", "at": 0.5 },
+        { "color": "#949EB2", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#586277", "at": 0.0 },
+        { "color": "#454D5E", "at": 0.5 },
+        { "color": "#313745", "at": 1.0 }
+      ]
+    },
+    "grooveCut": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#C8CFD9", "at": 0.0 },
+        { "color": "#D4DAE4", "at": 0.5 },
+        { "color": "#E2E6EF", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#1A1E26", "at": 0.0 },
+        { "color": "#252A35", "at": 0.5 },
+        { "color": "#313745", "at": 1.0 }
+      ]
+    },
+    "focusRing": {
+      "width": 2,
+      "angle": 145,
+      "light": [
+        { "color": "#1D4ED8", "at": 0.0 },
+        { "color": "#2563EB", "at": 0.5 },
+        { "color": "#1D4ED8", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#60A5FA", "at": 0.0 },
+        { "color": "#93C5FD", "at": 0.5 },
+        { "color": "#60A5FA", "at": 1.0 }
+      ]
+    },
+    "keycap": {
+      "width": 1,
+      "angle": 155,
+      "light": [
+        { "color": "#DDE2EC", "at": 0.0 },
+        { "color": "#CFD6E2", "at": 0.5 },
+        { "color": "#C1C8D6", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#414857", "at": 0.0 },
+        { "color": "#343946", "at": 0.5 },
+        { "color": "#262A34", "at": 1.0 }
+      ]
+    },
+    "activeThumb": {
+      "width": 1,
+      "angle": 155,
+      "light": [
+        { "color": "#DFE4EE", "at": 0.0 },
+        { "color": "#CDD4E1", "at": 0.55 },
+        { "color": "#C0C8D7", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#4F576A", "at": 0.0 },
+        { "color": "#3D4353", "at": 0.55 },
+        { "color": "#2D323E", "at": 1.0 }
+      ]
+    },
+    "darkMetallic": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#444C5C", "at": 0.0 },
+        { "color": "#2B303B", "at": 0.5 },
+        { "color": "#181B22", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#FFFFFF", "at": 0.0 },
+        { "color": "#D4DBE8", "at": 0.5 },
+        { "color": "#B3BCCF", "at": 1.0 }
+      ]
+    },
+    "stageRim": {
+      "width": 1,
+      "angle": 145,
+      "light": [
+        { "color": "#3C4352", "at": 0.0 },
+        { "color": "#282D38", "at": 0.5 },
+        { "color": "#1A1D24", "at": 1.0 }
+      ],
+      "dark": [
+        { "color": "#3F4656", "at": 0.0 },
+        { "color": "#292E39", "at": 0.5 },
+        { "color": "#171A21", "at": 1.0 }
+      ]
+    }
+  },
+  "shadows": {
+    "heroElevation": [
+      { "inset": true, "x": 0, "y": 1, "blur": 0, "spread": 0, "light": "#FFFFFFEB", "dark": "#FFFFFF14" },
+      { "inset": false, "x": 0, "y": 10, "blur": 24, "spread": 0, "light": "#8E97A836", "dark": "#05070A88" },
+      { "inset": false, "x": 0, "y": 2, "blur": 6, "spread": 0, "light": "#7D879920", "dark": "#05070A4D" }
+    ],
+    "cardElevation": [
+      { "inset": true, "x": 0, "y": 1, "blur": 0, "spread": 0, "light": "#FFFFFFD8", "dark": "#FFFFFF10" },
+      { "inset": false, "x": 0, "y": 4, "blur": 12, "spread": 0, "light": "#8E97A824", "dark": "#05070A66" }
+    ],
+    "grooveInset": [
+      { "inset": true, "x": 0, "y": 1, "blur": 3, "spread": 0, "light": "#8E97A838", "dark": "#05070A80" }
+    ],
+    "thumbElevation": [
+      { "inset": true, "x": 0, "y": 1, "blur": 0, "spread": 0, "light": "#FFFFFFF0", "dark": "#FFFFFF18" },
+      { "inset": false, "x": 0, "y": 1, "blur": 3, "spread": 0, "light": "#8A94A630", "dark": "#05070A66" }
+    ]
+  },
+  "radii": {
+    "xs": 6,
+    "sm": 10,
+    "md": 13,
+    "lg": 18,
+    "xl": 24,
+    "window": 28,
+    "mobileScreen": 34,
+    "pill": 999
+  },
+  "spacing": {
+    "s1": 4,
+    "s2": 8,
+    "s3": 12,
+    "s4": 16,
+    "s5": 20,
+    "s6": 24,
+    "s8": 32
+  },
+  "typography": {
+    "sansFamily": "",
+    "monoFamily": "monospace",
+    "sizes": {
+      "xs": 12,
+      "sm": 13,
+      "base": 14,
+      "md": 16,
+      "lg": 20,
+      "xl": 24,
+      "code": 28
+    }
+  },
+  "brandGinkgo": {
+    "viewBoxSize": 100,
+    "rightLobePath": "M 60.2 26.0 C 71.2 31.8 79.4 39.2 81.4 45.8 C 82.2 48.6 80.4 50.6 77.2 51.6 C 65.2 55.0 54.4 62.2 48.2 73.2 C 47.4 73.6 46.8 72.8 46.9 71.2 C 47.4 52.8 51.8 37.2 60.2 26.0 Z",
+    "leftLobePath": "M 60.6 25.6 C 62.4 23.0 60.2 19.6 55.2 18.8 C 37.6 16.0 21.8 27.6 16.2 44.2 C 15.2 47.2 16.8 49.8 19.8 51.0 C 32.6 56.0 42.4 62.6 46.8 73.2 C 47.2 74.0 47.9 73.6 47.9 72.4 C 48.0 52.2 52.2 36.4 60.6 25.6 Z",
+    "stemX": 47.0,
+    "stemY": 62.0,
+    "stemWidth": 6.0,
+    "stemHeight": 18.0,
+    "stemRadius": 3.0,
+    "lightKeycapRightFill": "#868E9B",
+    "lightKeycapLeftFill": "#F4F6FA",
+    "lightKeycapStemFill": "#9CA3AF",
+    "darkKeycapRightFill": "#5A6270",
+    "darkKeycapLeftFill": "#181A1F",
+    "darkKeycapStemFill": "#4F5560"
+  }
+}
