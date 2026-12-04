@@ -1,6 +1,9 @@
 package capture
 
-import "testing"
+import (
+	"image"
+	"testing"
+)
 
 func TestSelectMonitorByID(t *testing.T) {
 	monitors := []Monitor{
@@ -13,5 +16,28 @@ func TestSelectMonitorByID(t *testing.T) {
 	}
 	if _, err := SelectMonitor(monitors, 9); err == nil {
 		t.Fatal("invalid monitor ID was accepted")
+	}
+}
+
+func TestMonitorCaptureDimensionsPreferPhysicalPixels(t *testing.T) {
+	logicalOnly := Monitor{
+		ID:     0,
+		Bounds: image.Rect(0, 0, 1920, 1080),
+	}
+	if logicalOnly.CaptureWidth() != 1920 || logicalOnly.CaptureHeight() != 1080 {
+		t.Fatalf("fallback capture size = %dx%d, want 1920x1080", logicalOnly.CaptureWidth(), logicalOnly.CaptureHeight())
+	}
+
+	retina := Monitor{
+		ID:          0,
+		Bounds:      image.Rect(0, 0, 1512, 982),
+		PixelWidth:  3024,
+		PixelHeight: 1964,
+	}
+	if retina.CaptureWidth() != 3024 || retina.CaptureHeight() != 1964 {
+		t.Fatalf("retina capture size = %dx%d, want 3024x1964", retina.CaptureWidth(), retina.CaptureHeight())
+	}
+	if retina.Bounds.Dx() != 1512 || retina.Bounds.Dy() != 982 {
+		t.Fatalf("retina logical bounds changed = %v, want 1512x982", retina.Bounds)
 	}
 }

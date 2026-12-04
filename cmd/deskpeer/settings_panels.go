@@ -75,7 +75,7 @@ func (a *app) settingsAppearancePanel(c *ui.Context, p palette) {
 	})
 }
 
-func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.LinkInfo, maxLinkMbps, midLinkMbps int) {
+func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.LinkInfo, maxSliderMbps, autoBitrateMbps int) {
 	// Card A: Video & Bitrate Pipeline
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Video & Bitrate Pipeline").FontSize(13).FontWeight(700).TextColor(p.Text)
@@ -89,9 +89,10 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 			}
 		})
 
+		detectedLinkMbps := netlink.ClampLinkMbps(linkInfo.SpeedMbps)
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 			tText(c, "Bitrate Cap").FontSize(11).FontWeight(650).TextColor(p.TextMuted)
-			linkText := trf("Link %s", netlink.FormatSpeed(maxLinkMbps))
+			linkText := trf("Link %s", netlink.FormatSpeed(detectedLinkMbps))
 			if strings.TrimSpace(linkInfo.Interface) != "" {
 				linkText += " · " + linkInfo.Interface
 			}
@@ -101,31 +102,31 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 			headerIconButton(c, p, refreshSVG, "Re-detect link bandwidth", a.refreshLocalLinkSpeedAsync)
 			ui.Box(c).Grow(1)
 			ui.Text(c, fmt.Sprintf("%d Mbps", a.settingsBitrateMbps)).FontSize(12.5).FontWeight(700).TextColor(p.Accent).SingleLine()
-			if a.settingsBitrateMbps == midLinkMbps {
+			if a.accountPrefs.BitrateCapMbps <= 0 && a.settingsBitrateMbps == autoBitrateMbps {
 				ui.Box(c).Padding(2, 6).Radius(999).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).Children(func() {
-					tText(c, "Midpoint").FontSize(9.5).FontWeight(650).TextColor(p.AccentOnSurface)
+					tText(c, "Auto").FontSize(9.5).FontWeight(650).TextColor(p.AccentOnSurface)
 				})
 			}
 		})
 
 		sliderVal := float64(a.settingsBitrateMbps)
-		sliderEl := ui.SliderBase(c, &sliderVal, float64(netlink.MinLinkMbps), float64(maxLinkMbps)).
+		sliderEl := ui.SliderBase(c, &sliderVal, float64(desktopBitrateMinMbps), float64(maxSliderMbps)).
 			Step(1).WidthPercent(100).Height(28).PaddingX(10).Label(tr("Bitrate Cap"))
 		sliderEl.Draw(func(painter *ui.Painter, rect ui.Rect) {
 			trackX := rect.X + 10
 			trackW := max(rect.W-20, 1)
 			trackY := rect.Y + rect.H*0.5 - 3
-			span := max(float64(maxLinkMbps-netlink.MinLinkMbps), 1)
-			ratio := clampF32(float32((sliderVal-float64(netlink.MinLinkMbps))/span), 0, 1)
-			midRatio := clampF32(float32((float64(midLinkMbps)-float64(netlink.MinLinkMbps))/span), 0, 1)
-			thumbX, midX := trackX+trackW*ratio, trackX+trackW*midRatio
+			span := max(float64(maxSliderMbps-desktopBitrateMinMbps), 1)
+			ratio := clampF32(float32((sliderVal-float64(desktopBitrateMinMbps))/span), 0, 1)
+			autoRatio := clampF32(float32((float64(autoBitrateMbps)-float64(desktopBitrateMinMbps))/span), 0, 1)
+			thumbX, autoX := trackX+trackW*ratio, trackX+trackW*autoRatio
 
 			painter.Fill(ui.Rect{X: trackX, Y: trackY, W: trackW, H: 6}, p.TrackBG, 3)
 			painter.Stroke(ui.Rect{X: trackX, Y: trackY, W: trackW, H: 6}, p.BorderStrong, 3, 1)
 			if fillW := thumbX - trackX; fillW > 0 {
 				painter.Fill(ui.Rect{X: trackX, Y: trackY, W: fillW, H: 6}, p.Accent, 3)
 			}
-			painter.Fill(ui.Rect{X: midX - 1, Y: trackY - 3, W: 2, H: 12}, p.BorderStrong, 1)
+			painter.Fill(ui.Rect{X: autoX - 1, Y: trackY - 3, W: 2, H: 12}, p.BorderStrong, 1)
 			if sliderEl.Focused() {
 				painter.Stroke(ui.Rect{X: thumbX - 11, Y: rect.Y + rect.H*0.5 - 11, W: 22, H: 22}, p.AccentBorder, 11, 2)
 			}
@@ -137,7 +138,7 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 			painter.Stroke(ui.Rect{X: thumbX - 8, Y: rect.Y + rect.H*0.5 - 8, W: 16, H: 16}, p.Accent, 8, 2.5)
 		})
 		if sliderEl.Changed() {
-			a.settingsBitrateMbps = clampInt(int(math.Round(sliderVal)), netlink.MinLinkMbps, maxLinkMbps)
+			a.settingsBitrateMbps = clampInt(int(math.Round(sliderVal)), desktopBitrateMinMbps, maxSliderMbps)
 			a.bitrateSliderDirty = true
 		}
 		if a.bitrateSliderDirty && !sliderEl.Pressed() {
@@ -149,11 +150,11 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 		}
 
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, fmt.Sprintf("%d Mbps", netlink.MinLinkMbps)).FontSize(9.5).TextColor(p.TextMuted)
+			ui.Text(c, fmt.Sprintf("%d Mbps", desktopBitrateMinMbps)).FontSize(9.5).TextColor(p.TextMuted)
 			ui.Box(c).Grow(1)
-			ui.Text(c, trf("Midpoint %d Mbps", midLinkMbps)).FontSize(9.5).FontWeight(600).TextColor(p.AccentOnSurface)
+			ui.Text(c, trf("Auto %d Mbps", autoBitrateMbps)).FontSize(9.5).FontWeight(600).TextColor(p.AccentOnSurface)
 			ui.Box(c).Grow(1)
-			ui.Text(c, trf("Max %s", netlink.FormatSpeed(maxLinkMbps))).FontSize(9.5).TextColor(p.TextMuted)
+			ui.Text(c, trf("Max %s", netlink.FormatSpeed(maxSliderMbps))).FontSize(9.5).TextColor(p.TextMuted)
 		})
 
 		type bitratePreset struct {
@@ -162,10 +163,10 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 			auto  bool
 		}
 		rawPresets := []bitratePreset{
-			{mbps: max(netlink.MinLinkMbps, maxLinkMbps/4), label: netlink.FormatSpeed(max(netlink.MinLinkMbps, maxLinkMbps/4))},
-			{mbps: midLinkMbps, label: netlink.FormatSpeed(midLinkMbps), auto: true},
-			{mbps: max(netlink.MinLinkMbps, maxLinkMbps*3/4), label: netlink.FormatSpeed(max(netlink.MinLinkMbps, maxLinkMbps*3/4))},
-			{mbps: maxLinkMbps, label: netlink.FormatSpeed(maxLinkMbps)},
+			{mbps: min(maxSliderMbps, 8), label: "8 Mbps"},
+			{mbps: autoBitrateMbps, label: trf("Auto %d Mbps", autoBitrateMbps), auto: true},
+			{mbps: min(maxSliderMbps, 50), label: netlink.FormatSpeed(min(maxSliderMbps, 50))},
+			{mbps: maxSliderMbps, label: netlink.FormatSpeed(maxSliderMbps)},
 		}
 		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
 			seen := map[int]bool{}
@@ -175,7 +176,9 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette, linkInfo netlink.Link
 				}
 				seen[item.mbps] = true
 				presetItem := item
-				filterChip(c, p, presetItem.label, a.settingsBitrateMbps == presetItem.mbps, func() {
+				selected := a.settingsBitrateMbps == presetItem.mbps &&
+					(!presetItem.auto || a.accountPrefs.BitrateCapMbps <= 0)
+				filterChip(c, p, presetItem.label, selected, func() {
 					a.bitrateSliderDirty = false
 					a.settingsBitrateMbps = presetItem.mbps
 					a.persistSettingsChange(func(next *client.AccountPreferences) {

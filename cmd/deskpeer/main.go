@@ -247,7 +247,7 @@ func main() {
 			Input:        true,
 		},
 		localLink:           netlink.LinkInfo{SpeedMbps: netlink.DefaultFallbackLinkMbps},
-		settingsBitrateMbps: netlink.DefaultBitrateForLink(netlink.DefaultFallbackLinkMbps),
+		settingsBitrateMbps: desktopBitrateAutoMbps,
 	}
 	app.initLocalUIPrefs(strings.TrimSpace(os.Getenv("DESKPEER_URL")))
 	if strings.Contains(filepath.ToSlash(os.Args[0]), "/DeskPeer Dev.app/") {

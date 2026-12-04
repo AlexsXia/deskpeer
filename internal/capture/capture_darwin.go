@@ -61,6 +61,30 @@ static CGDirectDisplayID deskpeer_display_id(int displayIndex) {
 	return found;
 }
 
+static void deskpeer_display_pixel_size(int displayIndex, int *outW, int *outH) {
+	if (outW != NULL) {
+		*outW = 0;
+	}
+	if (outH != NULL) {
+		*outH = 0;
+	}
+	CGDirectDisplayID targetID = deskpeer_display_id(displayIndex);
+	if (targetID == 0) {
+		return;
+	}
+	CGDisplayModeRef mode = CGDisplayCopyDisplayMode(targetID);
+	if (mode == NULL) {
+		return;
+	}
+	if (outW != NULL) {
+		*outW = (int)CGDisplayModeGetPixelWidth(mode);
+	}
+	if (outH != NULL) {
+		*outH = (int)CGDisplayModeGetPixelHeight(mode);
+	}
+	CGDisplayModeRelease(mode);
+}
+
 static int deskpeer_avfoundation_screen_index(int displayIndex) {
 	CGDirectDisplayID targetID = deskpeer_display_id(displayIndex);
 	if (targetID == 0) {
@@ -330,6 +354,15 @@ func AVFoundationScreenIndex(displayIndex int) int {
 	return idx
 }
 
+func displayPixelSize(displayIndex int) (int, int) {
+	if displayIndex < 0 {
+		return 0, 0
+	}
+	var w, h C.int
+	C.deskpeer_display_pixel_size(C.int(displayIndex), &w, &h)
+	return int(w), int(h)
+}
+
 func capturePlatformDisplay(ctx context.Context, monitor Monitor) (image.Image, bool, error) {
 	timeoutMs := 5000
 	if deadline, ok := ctx.Deadline(); ok {
@@ -352,8 +385,8 @@ func capturePlatformDisplay(ctx context.Context, monitor Monitor) (image.Image, 
 	var errPtr *C.char
 	rc := C.deskpeer_capture_display(
 		C.int(monitor.ID),
-		C.int(monitor.Bounds.Dx()),
-		C.int(monitor.Bounds.Dy()),
+		C.int(monitor.CaptureWidth()),
+		C.int(monitor.CaptureHeight()),
 		C.int(timeoutMs),
 		&rgbaPtr,
 		&width,

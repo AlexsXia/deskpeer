@@ -74,13 +74,37 @@ func (s *liveSession) readVideoRTCP(codec protocol.VideoCodec, sender *webrtc.RT
 }
 
 const (
-	rtcpHighLossReportsRequired   = 3
-	rtcpSevereLossReportsRequired = 2
-	rtcpLowLossReportsRequired    = 12
-	rtcpBitrateDownCooldown       = 12 * time.Second
-	rtcpSevereBitrateDownCooldown = 5 * time.Second
-	rtcpBitrateUpCooldown         = 60 * time.Second
+	rtcpHighLossReportsRequired    = 3
+	rtcpSevereLossReportsRequired  = 2
+	rtcpLowLossReportsRequired     = 12
+	rtcpBitrateDownCooldown        = 12 * time.Second
+	rtcpSevereBitrateDownCooldown  = 5 * time.Second
+	rtcpBitrateUpCooldown          = 60 * time.Second
+	rtcpHighBitrateThresholdBps    = 32_000_000
+	rtcpPLIHighBitrateThresholdBps = 24_000_000
 )
+
+func (s *liveSession) currentEffectiveBitrateBps() int {
+	if s == nil {
+		return 0
+	}
+	settings := s.videoSettings.Load()
+	if settings == nil {
+		return 0
+	}
+	scale := int(s.videoBitrateScale.Load())
+	if scale <= 0 {
+		scale = 100
+	}
+	return effectiveVideoBitrate(
+		settings.Width,
+		settings.Height,
+		s.relayTransport.Load(),
+		s.fileTransferActive(),
+		scale,
+		settings.MaxBitrateKbps,
+	)
+}
 
 func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	if !s.videoFrameSent.Load() {
@@ -91,6 +115,7 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		return
 	}
 	loss := int(fractionLost) * 100 / 256
+	highBitrate := s.currentEffectiveBitrateBps() > rtcpHighBitrateThresholdBps
 
 	s.bitrateMu.Lock()
 	defer s.bitrateMu.Unlock()
@@ -100,6 +125,9 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		current = 100
 	}
 	next := nextVideoBitrateScale(current, fractionLost)
+	if next < current && highBitrate {
+		next = min(next, max(minVideoBitrateScale, current/2))
+	}
 	if next == current {
 		s.highLossStreak = 0
 		s.lowLossStreak = 0
@@ -112,7 +140,7 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 		s.lowLossStreak = 0
 		required := rtcpHighLossReportsRequired
 		cooldown = rtcpBitrateDownCooldown
-		if loss >= 25 {
+		if loss >= 25 || highBitrate {
 			required = rtcpSevereLossReportsRequired
 			cooldown = rtcpSevereBitrateDownCooldown
 		}
@@ -203,6 +231,28 @@ func (s *liveSession) requestKeyframe() {
 	s.pliMu.Unlock()
 
 	if shouldRecover {
+		if s.currentEffectiveBitrateBps() > rtcpPLIHighBitrateThresholdBps {
+			s.bitrateMu.Lock()
+			current := int(s.videoBitrateScale.Load())
+			if current <= 0 {
+				current = 100
+			}
+			next := max(minVideoBitrateScale, current/2)
+			if next < current && s.videoBitrateScale.CompareAndSwap(uint32(current), uint32(next)) {
+				s.lastBitrateChange.Store(now)
+				s.highLossStreak = 0
+				s.lowLossStreak = 0
+				if s.agent != nil {
+					s.agent.log.Warn(
+						"halving high video bitrate scale during sustained PLI storm",
+						"codec", s.currentVideoCodec(),
+						"prev_scale", current,
+						"next_scale", next,
+					)
+				}
+			}
+			s.bitrateMu.Unlock()
+		}
 		if s.agent != nil {
 			s.agent.log.Warn(
 				"sustained PLI storm received; restarting video encoder for immediate keyframe",

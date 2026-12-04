@@ -526,3 +526,56 @@ func TestWarmUpCallerCancellationDoesNotPoisonCache(t *testing.T) {
 		t.Fatalf("subsequent WarmUp returned %+v, want TypeCone (cache must not be poisoned)", second)
 	}
 }
+
+func TestProbeSplitTunnelRecoversViaSameHostAltPort(t *testing.T) {
+	directPub := net.IPv4(198, 51, 100, 10)
+	overseasProxyPub := net.IPv4(203, 0, 113, 99)
+
+	t.Run("split_tunnel_recovers_cone", func(t *testing.T) {
+		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
+		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
+		alt := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 41000 }, false)
+
+		pAddr, _ := net.ResolveUDPAddr("udp4", p.addr)
+		sAddr, _ := net.ResolveUDPAddr("udp4", s.addr)
+		altAddr, _ := net.ResolveUDPAddr("udp4", alt.addr)
+		res := probePair(context.Background(), pAddr, sAddr, altAddr, time.Now())
+		if res.Type != TypeCone || res.PortStep != 0 || res.IsMultiIP() {
+			t.Fatalf("got %+v, want TypeCone via same-host alt port", res)
+		}
+	})
+
+	t.Run("split_tunnel_recovers_sequential_symmetric", func(t *testing.T) {
+		var reqCount atomic.Int32
+		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) {
+			if reqCount.Add(1) == 1 {
+				return directPub, 42000
+			}
+			return directPub, 42004
+		}, false)
+		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 52000 }, false)
+		alt := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 42002 }, false)
+
+		pAddr, _ := net.ResolveUDPAddr("udp4", p.addr)
+		sAddr, _ := net.ResolveUDPAddr("udp4", s.addr)
+		altAddr, _ := net.ResolveUDPAddr("udp4", alt.addr)
+		res := probePair(context.Background(), pAddr, sAddr, altAddr, time.Now())
+		if res.Type != TypeSymmetricSequential || res.PortStep != 2 || res.IsMultiIP() {
+			t.Fatalf("got %+v, want TypeSymmetricSequential step 2", res)
+		}
+	})
+
+	t.Run("genuine_multi_ip_cgnat_remains_symmetric_random", func(t *testing.T) {
+		p := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return directPub, 43000 }, false)
+		s := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return overseasProxyPub, 53000 }, false)
+		alt := startMockSTUNServer(t, func(_ *net.UDPAddr, _ int) (net.IP, int) { return net.IPv4(192, 0, 2, 77), 43001 }, false)
+
+		pAddr, _ := net.ResolveUDPAddr("udp4", p.addr)
+		sAddr, _ := net.ResolveUDPAddr("udp4", s.addr)
+		altAddr, _ := net.ResolveUDPAddr("udp4", alt.addr)
+		res := probePair(context.Background(), pAddr, sAddr, altAddr, time.Now())
+		if res.Type != TypeSymmetricRandom || !res.IsMultiIP() {
+			t.Fatalf("got %+v, want TypeSymmetricRandom with IsMultiIP=true", res)
+		}
+	})
+}

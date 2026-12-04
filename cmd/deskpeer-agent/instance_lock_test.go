@@ -76,8 +76,9 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 		"different_exe":     {PID: 100, Exe: "/other/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: "https://43.139.148.5"},
 		"different_mtime":   {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 999, Size: 5000, ShareOnly: false, ServerURL: "https://43.139.148.5"},
 		"different_size":    {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 4999, ShareOnly: false, ServerURL: "https://43.139.148.5"},
-		"share_only_vs_acc": {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: true, ServerURL: "https://43.139.148.5"},
-		"different_server":  {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: "https://old.example"},
+		"share_only_vs_acc":   {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: true, ServerURL: "https://43.139.148.5"},
+		"different_server":    {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: "https://old.example"},
+		"legacy_empty_server": {PID: 100, Exe: "/app/deskpeer-agent", MTimeNS: 1000, Size: 5000, ShareOnly: false, ServerURL: ""},
 	} {
 		if !shouldReplaceLockHolder(replaceLockModeStale, holder, self) {
 			t.Fatalf("%s: expected stale mode to replace holder %+v", name, holder)
@@ -264,4 +265,23 @@ func TestAcquireInstanceLockReplacesOrphanedSameBinarySubprocess(t *testing.T) {
 		t.Fatalf("stale mode failed to replace orphaned same-binary agent: %v", err)
 	}
 	release()
+}
+
+func TestAcquireInstanceLockCanonicalizesDefaultAgentIdentities(t *testing.T) {
+	dir := t.TempDir()
+	managedID := filepath.Join(dir, "managed-agent-identity.json")
+	standaloneID := filepath.Join(dir, "agent-identity.json")
+
+	release, err := acquireInstanceLock(managedID)
+	if err != nil {
+		t.Fatalf("acquire managed identity lock failed: %v", err)
+	}
+	defer release()
+
+	if _, err := acquireInstanceLock(standaloneID); !errors.Is(err, errAgentAlreadyRunning) {
+		t.Fatalf("standalone agent-identity.json acquire err = %v, want errAgentAlreadyRunning", err)
+	}
+	if got := instanceLockPath(managedID); got != instanceLockPath(standaloneID) {
+		t.Fatalf("canonical lock mismatch: %q vs %q", got, instanceLockPath(standaloneID))
+	}
 }

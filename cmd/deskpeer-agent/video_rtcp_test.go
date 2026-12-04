@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/pion/rtcp"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 func TestNextVideoBitrateScale(t *testing.T) {
@@ -17,10 +18,10 @@ func TestNextVideoBitrateScale(t *testing.T) {
 		{100, 39, 80},
 		{80, 39, 60},
 		{35, 39, 15},
-		{15, 39, 15},
+		{15, 39, 2},
 		{100, 64, 65},
 		{65, 72, 30},
-		{30, 72, 15},
+		{30, 72, 2},
 		{100, 38, 100},
 		{80, 10, 80},
 		{80, 6, 80},
@@ -225,5 +226,84 @@ func TestReceiverReportFractionLostFiltersByActiveSSRC(t *testing.T) {
 	_, noneHasLoss, _ := receiverReportFractionLost(packets, 3333)
 	if noneHasLoss {
 		t.Fatal("expected hasLoss=false when no report matches expectedSSRC")
+	}
+}
+
+func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
+	session := &liveSession{videoChanged: make(chan struct{}, 2)}
+	session.videoBitrateScale.Store(100)
+	session.videoFrameSent.Store(true)
+	session.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
+	session.videoSettings.Store(&protocol.VideoSettings{
+		Width:          1920,
+		Height:         1080,
+		FPS:            60,
+		MaxBitrateKbps: 100_000,
+	})
+
+	// High-bitrate (> 32 Mbps) halves after 2 moderate-loss reports (~17%).
+	session.adjustVideoBitrate(45)
+	if got := int(session.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("high-bitrate scale changed after 1 moderate report: %d", got)
+	}
+	session.adjustVideoBitrate(45)
+	if got := int(session.videoBitrateScale.Load()); got != 50 {
+		t.Fatalf("high-bitrate scale after 2 moderate reports = %d, want 50", got)
+	}
+	select {
+	case <-session.videoChanged:
+	default:
+		t.Fatal("high-bitrate fast backoff did not trigger encoder reconfigure")
+	}
+
+	// Second wave after 5s fast cooldown halves 50 -> 25 (25 Mbps effective).
+	session.lastBitrateChange.Store(time.Now().Add(-6 * time.Second).UnixNano())
+	session.adjustVideoBitrate(45)
+	session.adjustVideoBitrate(45)
+	if got := int(session.videoBitrateScale.Load()); got != 25 {
+		t.Fatalf("high-bitrate second wave scale = %d, want 25", got)
+	}
+	select {
+	case <-session.videoChanged:
+	default:
+		t.Fatal("high-bitrate second backoff did not trigger encoder reconfigure")
+	}
+
+	// Sustained PLI storm at 100 Mbps (> 24 Mbps threshold) halves scale 100 -> 50.
+	session.videoBitrateScale.Store(100)
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		session.requestKeyframe()
+	}
+	if got := int(session.videoBitrateScale.Load()); got != 50 {
+		t.Fatalf("high-bitrate PLI storm scale = %d, want 50", got)
+	}
+	select {
+	case <-session.videoChanged:
+	default:
+		t.Fatal("high-bitrate PLI storm did not trigger reconfigure")
+	}
+
+	// Standard 16 Mbps (<= 24 Mbps threshold) PLI storm restarts without reducing scale.
+	normalSession := &liveSession{videoChanged: make(chan struct{}, 2)}
+	normalSession.videoBitrateScale.Store(100)
+	normalSession.videoFrameSent.Store(true)
+	normalSession.videoSettings.Store(&protocol.VideoSettings{
+		Width:          1920,
+		Height:         1080,
+		FPS:            60,
+		MaxBitrateKbps: 16_000,
+	})
+	for i := 0; i < rtcpPLIStormThreshold; i++ {
+		normalSession.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
+		normalSession.requestKeyframe()
+	}
+	if got := int(normalSession.videoBitrateScale.Load()); got != 100 {
+		t.Fatalf("standard-bitrate PLI storm altered scale = %d, want 100", got)
+	}
+	select {
+	case <-normalSession.videoChanged:
+	default:
+		t.Fatal("standard-bitrate PLI storm did not trigger reconfigure")
 	}
 }

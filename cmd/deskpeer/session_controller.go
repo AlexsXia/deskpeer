@@ -2443,14 +2443,7 @@ func (cs *controllerSession) closeSignalingSync(timeout time.Duration) {
 }
 
 func (cs *controllerSession) eligibleForSilentP2PRetry() bool {
-	if cs == nil || cs.app == nil || !cs.p2pOnly || cs.guestMode || cs.p2pRetryAttempt != 0 || cs.mediaConnected.Load() {
-		return false
-	}
-	uid := cs.userID
-	if uid == "" {
-		uid = cs.app.user.ID
-	}
-	if uid == "" {
+	if cs == nil || cs.app == nil || !cs.p2pOnly || cs.p2pRetryAttempt != 0 || cs.mediaConnected.Load() {
 		return false
 	}
 	cs.mu.Lock()
@@ -2458,6 +2451,16 @@ func (cs *controllerSession) eligibleForSilentP2PRetry() bool {
 	mode := cs.requestMode
 	cs.mu.Unlock()
 	if !hasAnswer {
+		return false
+	}
+	if cs.guestMode {
+		return mode == protocol.SessionModeUnattended
+	}
+	uid := cs.userID
+	if uid == "" {
+		uid = cs.app.user.ID
+	}
+	if uid == "" {
 		return false
 	}
 	return mode == protocol.SessionModeTrusted || mode == protocol.SessionModeUnattended

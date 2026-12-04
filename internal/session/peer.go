@@ -41,7 +41,7 @@ type Options struct {
 const (
 	defaultICEMaxBindingRequests  uint16 = 120
 	defaultICEDisconnectedTimeout        = 12 * time.Second
-	defaultICEFailedTimeout              = 15 * time.Second
+	defaultICEFailedTimeout              = 18 * time.Second
 	defaultICEKeepaliveInterval          = 2 * time.Second
 )
 
@@ -70,10 +70,11 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
-	// Match the 4096-packet NACK window so high-bitrate 1440p60 keyframes
-	// (200-400 packets/frame) retransmitted on the primary SSRC are not
-	// silently rejected by RFC 3711's default 64-packet SRTP replay window.
-	settingEngine.SetSRTPReplayProtectionWindow(4096)
+	// Match the 8192-packet NACK window so up to 100 Mbps 1440p60 keyframes
+	// (~10,500 pkt/s, giving ~780 ms recovery headroom) retransmitted on the
+	// primary SSRC are not silently rejected by RFC 3711's default 64-packet
+	// SRTP replay window.
+	settingEngine.SetSRTPReplayProtectionWindow(8192)
 	maxBindingReqs := defaultICEMaxBindingRequests
 	if options.ICEMaxBindingRequests > 0 {
 		maxBindingReqs = options.ICEMaxBindingRequests
@@ -146,12 +147,12 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		interceptorRegistry,
 		webrtc.WithNackGeneratorOptions(
 			nack.GeneratorInterval(15*time.Millisecond),
-			nack.GeneratorSize(4096),
+			nack.GeneratorSize(8192),
 			nack.GeneratorSkipLastN(2),
 			nack.GeneratorMaxNacksPerPacket(16),
 		),
 		webrtc.WithNackResponderOptions(
-			nack.ResponderSize(4096),
+			nack.ResponderSize(8192),
 		),
 	); err != nil {
 		return nil, fmt.Errorf("register interceptors: %w", err)

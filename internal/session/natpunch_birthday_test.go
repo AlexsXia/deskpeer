@@ -608,3 +608,46 @@ func TestSelectPrimarySocketWithHintIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectPrimarySocketWithCandidatesMultiNIC(t *testing.T) {
+	pn := &punchNet{
+		conns: map[int]*trackedUDPConn{
+			52001: {port: 52001, ip: net.IPv4(198, 18, 0, 2)},   // proxy/virtual adapter reported first
+			51002: {port: 51002, ip: net.IPv4(192, 168, 1, 50)}, // actual default LAN adapter
+			51099: {port: 51099, ip: net.IPv4(192, 168, 1, 50)},
+		},
+	}
+	candidates := map[int]struct{}{
+		52001: {},
+		51002: {},
+	}
+	got := pn.selectPrimarySocketWithCandidates(52001, net.IPv4(192, 168, 1, 50), candidates)
+	if got == nil || got.port != 51002 {
+		t.Fatalf("multi-NIC selectPrimarySocketWithCandidates = %#v, want port 51002 matching both preferredIP and localSrflxPorts", got)
+	}
+}
+
+func TestReserveBirthdaySocketCountCapsSecondaryTargets(t *testing.T) {
+	h := newHardNATPuncher(nil, PunchConfig{}, NATHint{}, nil)
+	hint := NATHint{LocalType: protocol.NATTypeSymmetricRandom, PeerType: protocol.NATTypeCone}
+
+	ok1, _, cnt1 := h.reserveBirthdaySocketCount(hint)
+	if !ok1 || cnt1 != defaultBirthdaySockets {
+		t.Fatalf("1st birthday reservation = (%v, %d), want (true, %d)", ok1, cnt1, defaultBirthdaySockets)
+	}
+	ok2, _, cnt2 := h.reserveBirthdaySocketCount(hint)
+	if !ok2 || cnt2 != 128 {
+		t.Fatalf("2nd birthday reservation = (%v, %d), want (true, 128)", ok2, cnt2)
+	}
+	ok3, _, _ := h.reserveBirthdaySocketCount(hint)
+	if ok3 {
+		t.Fatal("3rd distinct birthday reservation should be skipped")
+	}
+
+	h.RecordLocalSrflx(51002)
+	h.RecordLocalSrflx(52001)
+	ports := h.localSrflxPortsSnapshot()
+	if len(ports) != 2 {
+		t.Fatalf("localSrflxPorts count = %d, want 2", len(ports))
+	}
+}
