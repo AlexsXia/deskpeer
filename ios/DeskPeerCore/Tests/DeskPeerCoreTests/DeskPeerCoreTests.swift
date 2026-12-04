@@ -167,7 +167,7 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(zp.zoomScale, 2.0)
     }
 
-    func testCodecNegotiationAndCandidateFiltering() {
+    func testCodecNegotiationAndCandidateFiltering() throws {
         let all = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9, .av1])
         XCTAssertEqual(all, [.av1, .vp9, .vp8])
         XCTAssertEqual(VideoCodecNegotiation.automaticCodec(negotiated: all), .av1)
