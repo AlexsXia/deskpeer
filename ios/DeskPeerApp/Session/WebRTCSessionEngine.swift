@@ -872,13 +872,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         case Wire.typeSessionReject:
             let payload = try? env.decodePayload(SessionAcceptPayload.self)
-            fail(payload?.reason ?? "对端拒绝连接", canRetryWithTurn: false)
+            let rawReason = payload?.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let msg = rawReason.isEmpty ? "对端拒绝连接" : SignalErrorFormatter.format(rawReason)
+            fail(msg, canRetryWithTurn: false)
 
         case Wire.typeSignalAnswer:
             guard let payload = try env.decodePayload(SignalPayload.self) else { return }
             let pub = target.publicKey ?? ""
             if !guest && (pub.isEmpty || !SecureMessageCrypto.hasEd25519PublicKey(publicBundle: pub)) {
-                fail("目标设备缺少 Ed25519 身份公钥，无法校验会话签名", canRetryWithTurn: false)
+                fail("目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。", canRetryWithTurn: false)
                 return
             }
             if !pub.isEmpty && SecureMessageCrypto.hasEd25519PublicKey(publicBundle: pub) {
@@ -892,7 +894,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     signature: payload.fingerprintSignature ?? ""
                 )
                 if !verified {
-                    fail("DTLS SDP 指纹 Ed25519 验签失败", canRetryWithTurn: false)
+                    fail("会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。", canRetryWithTurn: false)
                     return
                 }
             }

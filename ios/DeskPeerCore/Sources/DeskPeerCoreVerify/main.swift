@@ -414,7 +414,33 @@ struct DeskPeerCoreVerify {
             SignalErrorFormatter.format("target device is offline").contains("未连接到信令服务器"),
             "SignalErrorFormatter translates target device is offline"
         )
+        expect(
+            SignalErrorFormatter.format("identity is incomplete").contains("重启 DeskPeer 即可自动重建"),
+            "SignalErrorFormatter translates identity is incomplete"
+        )
+        expect(
+            SignalErrorFormatter.format("Session security verification failed (DTLS fingerprint mismatch).").contains("请重启本机和目标电脑上的 DeskPeer"),
+            "SignalErrorFormatter translates DTLS fingerprint mismatch"
+        )
+        expect(
+            SignalErrorFormatter.format("Remote device authentication expired. Sign in again on the target PC.").contains("请在目标电脑上重新登录"),
+            "SignalErrorFormatter translates remote auth expired"
+        )
+        expect(
+            SignalErrorFormatter.format("target device has no encryption key").contains("请重启对方电脑上的 DeskPeer"),
+            "SignalErrorFormatter translates missing encryption key"
+        )
         expect(SignalErrorFormatter.format(nil) == "信令服务返回错误", "SignalErrorFormatter handles nil")
+
+        let validVerifyId = SecureMessageCrypto.generateIdentity()
+        let otherVerifyId = SecureMessageCrypto.generateIdentity()
+        expect(SecureMessageCrypto.isValidIdentity(validVerifyId), "isValidIdentity accepts generated identity")
+        expect(!SecureMessageCrypto.isValidIdentity(GeneratedIdentity(ed25519Private: "", ed25519Public: "", x25519Private: "", x25519Public: "", createdAt: 0)), "isValidIdentity rejects zero identity")
+        expect(!SecureMessageCrypto.isValidIdentity(GeneratedIdentity(ed25519Private: validVerifyId.ed25519Private, ed25519Public: otherVerifyId.ed25519Public, x25519Private: validVerifyId.x25519Private, x25519Public: validVerifyId.x25519Public, createdAt: 0)), "isValidIdentity rejects mismatched public key")
+        let brokenVerifyStore = InMemorySecureStore(
+            identity: GeneratedIdentity(ed25519Private: "", ed25519Public: "", x25519Private: "", x25519Public: "", createdAt: 0)
+        )
+        expect(SecureMessageCrypto.isValidIdentity(brokenVerifyStore.loadOrCreateIdentity()), "InMemorySecureStore recovers invalid identity")
 
         // 8. VideoCodecConfigParser, ResolutionPreset, and SessionMediaPolicy
         let vp9Key = Data([0x83, 0x49, 0x83, 0x42, 0x20, 0x77, 0xF0, 0x43, 0x70, 0x00])

@@ -138,3 +138,11 @@
 - **证据**：`2d6274b`（2026-12-03 将默认信令切换至 `https://43.139.148.5`）；2026-12-04 用户实机反馈已升至最新 `v0.0.47` 的 Windows 与 Android 同时在线却互相看不到对方在线，实测 `https://signal.syngnat.top:8443/healthz` 仍在运行 `v0.0.45` 而 `https://43.139.148.5/healthz` 运行 `v0.0.47`，且 Windows 上 `DeskPeer.exe` 已连 `43.139.148.5` 而旧安装目录的 `DeskPeerService` / `deskpeer-agent.exe`（读取旧 `agent.json`）仍在连 `https://signal.syngnat.top:8443`。
 - **Seen**：1×（2026-12-04）
 - **正确做法**：在 `cmd/deskpeer`（`account_sync.go` / `local_prefs.go` / `main.go` / `win_service_windows.go`）、`cmd/deskpeer-agent`（`server_url.go`）、`android/.../ApiClient.kt` 与 `ios/DeskPeerCore/.../ApiClient.swift` 中统一维护历史默认地址迁移清单与启动自动清零回迁；在 `internal/winlock/service_config.go` 与 `win_service_windows.go` 校验 `DeskPeerService` 的 `--agent` 与 `--config` 指向当前安装后再跳过用户态托管，在 `cmd/deskpeer-service/runner.go` 同时监听 `configPath` 与 `agentPath` 变更自动重启，并在全端补充单元测试。
+
+### L-016 `identity.Save` 禁止持久化不完整/损坏密钥，桌面端单测必须隔离用户配置目录且加载与报错需具备自愈与可操作指引
+
+- **规则**：`(*identity.Identity).Save` 必须在落盘前校验 Ed25519 与 X25519 公私钥完整且配对一致；`identity.LoadOrRecover` / Android `IdentityManager` / iOS `SecureStore` 在遇到空文件、畸形 JSON 或残缺/失配密钥时必须隔离备份并自动重建；`cmd/deskpeer` 必须通过 `TestMain` 将所有配置路径环境变量隔离到临时目录，且控制端对身份/签名错误必须给出国际化、可直接按提示操作的恢复指引。
+- **原因**：原 `identity.Save` 对零值 `Identity{}` 不做校验直接原子覆盖写入磁盘；`cmd/deskpeer/main.go:identityPath()` 缺少环境变量覆盖且 `cmd/deskpeer` 无 `TestMain` 隔离，导致测试路径或未初始化的 `&identity.Identity{DeviceID: ...}` 调用 `clearLocalDeviceIdentity()` / `Save()` 时会把空密钥 JSON 写入真实用户目录 `identity.json`；叠加 `LoadOrCreate` 仅在 `os.ErrNotExist` 时重建，一旦写入空密钥便永久锁死并在发起远控时直接抛出未翻译的原始错误 `identity is incomplete`。
+- **证据**：2026-12-04 用户反馈 Mac 控制 Windows 报错 `identity is incomplete`，实机取证 `~/Library/Application Support/DeskPeer/identity.json.bak`（mtime `2026-12-03 11:21:41`，138 字节）内容为全空字段的标准 `Identity{}` JSON（`ed25519_private: ""` 等，且 `created_at` 为 `"0001-01-01T00:00:00Z"`）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：在 `internal/identity/identity.go` 增加 `Validate()`、`ErrIncomplete`、`ErrCorrupted` 与 `LoadOrRecover()`，并在 `Save()` 入口强制校验；在 `cmd/deskpeer` 增加 `DESKPEER_CONTROLLER_IDENTITY_PATH`、`TestMain` 全路径隔离与 `clearLocalDeviceIdentity()` 写入守卫；在 Desktop（`session_auth.go` / `i18n.go`）、Android（`SecureMessageCrypto.isValidIdentity` / `SessionErrorClassifier` / `strings.xml`）与 iOS（`SecureMessageCrypto.isValidIdentity` / `SecureStore` / `SignalErrorFormatter`）统一落地自愈与国际化可操作提示。

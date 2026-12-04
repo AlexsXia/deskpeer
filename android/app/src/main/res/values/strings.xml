@@ -301,7 +301,10 @@
     <string name="session_error_ice_timeout">Media negotiation timed out while exchanging ICE candidates. Check network or firewall settings on both devices.</string>
     <string name="session_error_p2p_ice_timeout">P2P direct connection timed out (NAT or firewall may be blocking UDP). TURN is disabled by default; tap “Retry with TURN relay” below or enable “Use TURN relay” in Settings.</string>
     <string name="session_error_pin_invalid">Unattended PIN must be exactly 6 digits.</string>
-    <string name="session_error_missing_key">This device has no encryption key. Sign in again on the target PC.</string>
+    <string name="session_error_missing_key">The remote device\'s security key is missing or incomplete. Restart DeskPeer on the remote computer, then try connecting again.</string>
+    <string name="session_error_signature_verification_failed">Session security signature verification failed. Restart DeskPeer on both devices and try connecting again.</string>
+    <string name="session_error_local_identity_invalid">Local device identity key is empty or corrupted. Restart DeskPeer to regenerate it automatically; if the issue persists, sign out and sign in again.</string>
+    <string name="session_error_remote_auth_expired">Remote device authentication expired. Sign in again on the remote computer, then reconnect.</string>
     <string name="session_error_start_generic">Could not start the remote session.</string>
     <string name="session_error_screen_permission">Screen Recording access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Screen Recording, allow DeskPeer (or DeskPeer Agent if macOS lists it). Then click Check again in DeskPeer and reconnect.</string>
     <string name="session_error_accessibility_permission">Accessibility access is not available on the Mac. In System Settings &gt; Privacy &amp; Security &gt; Accessibility, allow DeskPeer (or DeskPeer Agent if macOS lists it). Then click Check again in DeskPeer and reconnect.</string>

@@ -44,6 +44,27 @@ object SecureMessageCrypto {
         PublicKeyBundle(identity.ed25519Public, identity.x25519Public),
     )
 
+    fun isValidIdentity(identity: GeneratedIdentity): Boolean = runCatching {
+        if (identity.ed25519Private.isBlank() ||
+            identity.ed25519Public.isBlank() ||
+            identity.x25519Private.isBlank() ||
+            identity.x25519Public.isBlank()
+        ) {
+            return false
+        }
+        val edSeed = decodeRawFlexible(identity.ed25519Private)
+        val edPub = decodeRawFlexible(identity.ed25519Public)
+        val xPrivRaw = decodeRawFlexible(identity.x25519Private)
+        val xPub = decodeRawFlexible(identity.x25519Public)
+        if (edSeed.size != 32 || edPub.size != 32 || xPrivRaw.size != 32 || xPub.size != 32) {
+            return false
+        }
+        val edPriv = Ed25519PrivateKeyParameters(edSeed, 0)
+        val xPriv = X25519PrivateKeyParameters(xPrivRaw, 0)
+        edPriv.generatePublicKey().encoded.contentEquals(edPub) &&
+            xPriv.generatePublicKey().encoded.contentEquals(xPub)
+    }.getOrDefault(false)
+
     fun encrypt(publicBundle: String, plaintext: ByteArray, context: String, random: SecureRandom = SecureRandom()): String {
         val bundle = Wire.json.decodeFromString<PublicKeyBundle>(publicBundle)
         val remote = X25519PublicKeyParameters(decodeRaw(bundle.x25519), 0)

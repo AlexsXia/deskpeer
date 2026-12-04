@@ -60,7 +60,7 @@ class IdentityManager(private val secureStore: SecureStore) {
     @Synchronized
     private fun loadOrCreate(): IdentityMaterial {
         secureStore.loadIdentity()?.let { existing ->
-            if (existing.ed25519Private.isNotBlank() && existing.x25519Private.isNotBlank()) return existing
+            if (SecureMessageCrypto.isValidIdentity(existing.toCryptoIdentity())) return existing
         }
         val generated = SecureMessageCrypto.generateIdentity()
         val identity = IdentityMaterial(

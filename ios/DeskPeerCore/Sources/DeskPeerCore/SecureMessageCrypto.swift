@@ -68,6 +68,23 @@ public enum SecureMessageCrypto {
         return String(decoding: data, as: UTF8.self)
     }
 
+    public static func isValidIdentity(_ identity: GeneratedIdentity) -> Bool {
+        guard !identity.ed25519Private.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !identity.ed25519Public.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !identity.x25519Private.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !identity.x25519Public.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let edSeed = try? decodeRawFlexible(identity.ed25519Private),
+              let edPub = try? decodeRawFlexible(identity.ed25519Public),
+              let xPrivRaw = try? decodeRawFlexible(identity.x25519Private),
+              let xPub = try? decodeRawFlexible(identity.x25519Public),
+              edSeed.count == 32, edPub.count == 32, xPrivRaw.count == 32, xPub.count == 32,
+              let edPriv = try? Curve25519.Signing.PrivateKey(rawRepresentation: edSeed),
+              let xPriv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: xPrivRaw) else {
+            return false
+        }
+        return edPriv.publicKey.rawRepresentation == edPub && xPriv.publicKey.rawRepresentation == xPub
+    }
+
     public static func encrypt(publicBundle: String, plaintext: Data, context: String) throws -> String {
         let bundle = try Wire.decoder.decode(PublicKeyBundle.self, from: Data(publicBundle.utf8))
         let remoteRaw = try decodeRawFlexible(bundle.x25519)

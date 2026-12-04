@@ -95,4 +95,17 @@ class SecureMessageCryptoTest {
         )
         assertTrue(SecureMessageCrypto.verifySdpFingerprint(bundle, "sess-vec", "ctrl-1", "agent-1", "offer", sdp, sig))
     }
+
+    @Test fun validatesIdentityCompletenessAndKeypairConsistency() {
+        val valid = SecureMessageCrypto.generateIdentity()
+        val other = SecureMessageCrypto.generateIdentity()
+        assertTrue(SecureMessageCrypto.isValidIdentity(valid))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(ed25519Private = "")))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(ed25519Public = "")))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(x25519Private = "")))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(x25519Public = "")))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(ed25519Private = "not-base64!")))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(ed25519Public = other.ed25519Public)))
+        assertFalse(SecureMessageCrypto.isValidIdentity(valid.copy(x25519Public = other.x25519Public)))
+    }
 }

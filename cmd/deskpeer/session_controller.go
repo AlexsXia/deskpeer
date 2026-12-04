@@ -1294,7 +1294,9 @@ func (a *app) clearLocalDeviceIdentity() {
 	a.verifiedDeviceUserID = ""
 	if a.identity != nil {
 		a.identity.DeviceID = ""
-		_ = a.identity.Save(identityPath())
+		if a.identity.Validate() == nil {
+			_ = a.identity.Save(identityPath())
+		}
 	}
 }
 
@@ -1322,7 +1324,7 @@ func (a *app) ensureLocalDeviceWith(ctx context.Context, guestMode bool, guestLo
 
 func (a *app) ensureLocalDeviceForUser(ctx context.Context, userID string, devices []client.Device) (string, error) {
 	a.identityMu.Lock()
-	if a.identity == nil {
+	if a.identity == nil || a.identity.Validate() != nil {
 		id, err := loadIdentity()
 		if err != nil {
 			a.identityMu.Unlock()
@@ -2654,7 +2656,7 @@ func (cs *controllerSession) receiveLoop() {
 		case protocol.TypeSignalAnswer:
 			if err := cs.handleSignalAnswer(env); err != nil {
 				log.Printf("session %s set answer failed: %v", cs.id, err)
-				cs.failActiveSession(tr("Could not apply the remote WebRTC answer: ")+err.Error(), "Session failed")
+				cs.failActiveSession(formatSessionAnswerError(err), "Session failed")
 				return
 			}
 		case protocol.TypeSignalICE:
@@ -2715,6 +2717,8 @@ func (cs *controllerSession) receiveLoop() {
 			reason := payload.Reason
 			if reason == "" {
 				reason = tr("The remote device declined the session.")
+			} else {
+				reason = formatSignalingError(reason)
 			}
 			cs.app.update(func() {
 				if cs.app.session == cs {
@@ -2811,14 +2815,17 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 	}
 	signalPayload := protocol.SignalPayload{Type: "offer", SDP: offer.SDP}
 	if !cs.guestMode {
-		if id := cs.app.localIdentity(); id != nil {
-			sig, err := securemsg.SignSDPFingerprint(id, cs.id, cs.localID, cs.targetID, "offer", offer.SDP)
-			if err != nil {
-				cs.failActiveSession(tr("Could not sign the video offer: ")+err.Error(), "Session failed")
-				return
-			}
-			signalPayload.FingerprintSignature = sig
+		id := cs.app.localIdentity()
+		if id == nil {
+			cs.failActiveSession(readableError(identity.ErrIncomplete), "Session failed")
+			return
 		}
+		sig, err := securemsg.SignSDPFingerprint(id, cs.id, cs.localID, cs.targetID, "offer", offer.SDP)
+		if err != nil {
+			cs.failActiveSession(formatSessionSignOfferError(err), "Session failed")
+			return
+		}
+		signalPayload.FingerprintSignature = sig
 	}
 	if err := cs.sendSignal(protocol.TypeSignalOffer, signalPayload); err != nil {
 		cs.failActiveSession(tr("Could not send the video offer: ")+err.Error(), "Session failed")
