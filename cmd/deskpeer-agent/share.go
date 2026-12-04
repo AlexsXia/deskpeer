@@ -62,9 +62,22 @@ func runShareOnly(baseURL string) error {
 		curtain:  privacycurtain.New(),
 		prompter: newApprovalPrompter(), pending: make(map[string]*pendingApproval),
 	}
-	defer a.closePrivacyCurtain()
+	defer func() {
+		a.endSession("")
+		a.closePrivacyCurtain()
+	}()
 	stopSignals := a.installShutdownCleanup()
 	defer stopSignals()
+
+	wsCtx, wsCancel := context.WithCancel(context.Background())
+	defer wsCancel()
+	var yielding atomic.Bool
+	yieldExitErr := func() error {
+		if yielding.Load() {
+			return errAgentAlreadyRunning
+		}
+		return nil
+	}
 
 	var shareMu sync.Mutex
 	guestRefresh := make(chan struct{}, 1)
@@ -74,7 +87,7 @@ func runShareOnly(baseURL string) error {
 		if expectedStaleToken != "" && c.AccessToken() != expectedStaleToken {
 			return client.ShareRegistration{DeviceID: a.localDeviceID()}, nil
 		}
-		registerCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		registerCtx, cancel := context.WithTimeout(wsCtx, 20*time.Second)
 		defer cancel()
 		reg, regErr := c.RegisterShare(registerCtx, deviceName(), runtime.GOOS, publicKey)
 		if regErr != nil {
@@ -87,9 +100,6 @@ func runShareOnly(baseURL string) error {
 		return reg, nil
 	}
 
-	wsCtx, wsCancel := context.WithCancel(context.Background())
-	defer wsCancel()
-	var yielding atomic.Bool
 	go func() {
 		ticker := time.NewTicker(150 * time.Millisecond)
 		defer ticker.Stop()
@@ -101,6 +111,7 @@ func runShareOnly(baseURL string) error {
 				if shouldYieldInstanceLock(lockPath, os.Getpid()) && yielding.CompareAndSwap(false, true) {
 					logger.Info("yielding share agent lock to replacement process", "pid", os.Getpid())
 					wsCancel()
+					a.endSession("")
 					if sc := a.signalConn(); sc != nil {
 						_ = sc.Close()
 					}
@@ -114,15 +125,18 @@ func runShareOnly(baseURL string) error {
 	backoff := time.Second
 	for {
 		if wsCtx.Err() != nil {
-			return nil
+			return yieldExitErr()
 		}
 		registration, err = registerShare("")
 		if err == nil {
 			break
 		}
+		if wsCtx.Err() != nil {
+			return yieldExitErr()
+		}
 		logger.Warn("register share target failed", "err", err)
 		if !sleepAgentContext(wsCtx, backoff) {
-			return nil
+			return yieldExitErr()
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
@@ -147,13 +161,13 @@ func runShareOnly(baseURL string) error {
 	backoff = time.Second
 	for {
 		if wsCtx.Err() != nil {
-			return nil
+			return yieldExitErr()
 		}
 		tokenAtDial := c.AccessToken()
 		ws, err := c.DialSignal(wsCtx)
 		if err != nil {
 			if wsCtx.Err() != nil {
-				return nil
+				return yieldExitErr()
 			}
 			logger.Warn("connect share signal failed", "err", err)
 			if agentAuthInvalid(err) {
@@ -163,7 +177,7 @@ func runShareOnly(baseURL string) error {
 				}
 			}
 			if !sleepAgentContext(wsCtx, backoff) {
-				return nil
+				return yieldExitErr()
 			}
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -182,6 +196,9 @@ func runShareOnly(baseURL string) error {
 			logger.Warn("register share signal failed", "err", err)
 			a.setSignalConn(nil)
 			_ = ws.Close()
+			if wsCtx.Err() != nil {
+				return yieldExitErr()
+			}
 			if agentAuthInvalid(err) {
 				if _, regErr := registerShare(tokenAtDial); regErr == nil {
 					backoff = time.Second
@@ -189,7 +206,7 @@ func runShareOnly(baseURL string) error {
 				}
 			}
 			if !sleepAgentContext(wsCtx, backoff) {
-				return nil
+				return yieldExitErr()
 			}
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -209,7 +226,7 @@ func runShareOnly(baseURL string) error {
 		connCancel()
 		_ = ws.Close()
 		if wsCtx.Err() != nil {
-			return nil
+			return yieldExitErr()
 		}
 		var httpErr *client.HTTPError
 		if agentAuthInvalid(err) || (err != nil && (err.Error() == "unauthorized" || (httpErr != nil && httpErr.Status == http.StatusUnauthorized))) {
@@ -223,7 +240,7 @@ func runShareOnly(baseURL string) error {
 			logger.Warn("share signal disconnected; reconnecting", "backoff", backoff, "err", err)
 		}
 		if !sleepAgentContext(wsCtx, backoff) {
-			return nil
+			return yieldExitErr()
 		}
 	}
 }

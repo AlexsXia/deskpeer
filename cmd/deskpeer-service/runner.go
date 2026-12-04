@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const agentExitCodeAlreadyRunning = 3
+
 type sessionSource interface {
 	ActiveSession() (uint32, bool, error)
 }
@@ -16,6 +18,17 @@ type sessionSource interface {
 type childProcess interface {
 	Done() <-chan struct{}
 	Kill() error
+}
+
+type childExitCoder interface {
+	ExitCode() (uint32, bool)
+}
+
+func childExitCode(c childProcess) (uint32, bool) {
+	if ec, ok := c.(childExitCoder); ok {
+		return ec.ExitCode()
+	}
+	return 0, false
 }
 
 type processLauncher interface {
@@ -28,6 +41,7 @@ type sessionRunner struct {
 	log             *slog.Logger
 	pollInterval    time.Duration
 	restartDelay    time.Duration
+	yieldBackoff    time.Duration
 	configPath      string
 	agentPath       string
 	onActiveSession func(uint32)
@@ -51,6 +65,13 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	if r.restartDelay <= 0 {
 		r.restartDelay = 5 * time.Second
 	}
+	yieldBackoff := r.yieldBackoff
+	if yieldBackoff <= 0 {
+		yieldBackoff = 30 * time.Second
+		if r.restartDelay < time.Second {
+			yieldBackoff = 6 * r.restartDelay
+		}
+	}
 	logger := r.log
 	if logger == nil {
 		logger = slog.Default()
@@ -59,8 +80,6 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	if r.configPath != "" {
 		sessionPath = filepath.Join(filepath.Dir(r.configPath), "service-session.json")
 	}
-	ticker := time.NewTicker(r.pollInterval)
-	defer ticker.Stop()
 	var child childProcess
 	var sessionID uint32
 	var retryAt time.Time
@@ -87,46 +106,19 @@ func (r *sessionRunner) Run(ctx context.Context) {
 	if r.restartDelay >= time.Second && maxBackoff < 60*time.Second {
 		maxBackoff = 60 * time.Second
 	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			var fp string
-			if r.configPath != "" {
-				fp = fileFingerprint(r.configPath)
-				if lastConfigFP != "" && fp != "" && fp != lastConfigFP {
-					logger.Info("service config changed; restarting agent")
-					stopChild()
+
+	tick := func(now time.Time) {
+		if child != nil {
+			select {
+			case <-child.Done():
+				exited := child
+				child = nil
+				if code, hasCode := childExitCode(exited); hasCode && code == agentExitCodeAlreadyRunning {
+					logger.Info("agent exited (yielded or already running); backing off", "exit_code", code, "backoff", yieldBackoff)
 					rapidFailures = 0
-					retryAt = time.Time{}
-				}
-			}
-			var agentFP string
-			if r.agentPath != "" {
-				agentFP = fileFingerprint(r.agentPath)
-				if lastAgentFP != "" && agentFP != "" && agentFP != lastAgentFP {
-					logger.Info("service agent binary changed; restarting agent")
-					stopChild()
-					rapidFailures = 0
-					retryAt = time.Time{}
-				}
-			}
-			var sessionFP string
-			if sessionPath != "" {
-				sessionFP = fileFingerprint(sessionPath)
-				if sessionFP != "" && sessionFP != lastSessionFP && (lastSessionFP != "" || rapidFailures > 0) {
-					logger.Info("service session changed; restarting agent")
-					stopChild()
-					rapidFailures = 0
-					retryAt = time.Time{}
-				}
-			}
-			if child != nil {
-				select {
-				case <-child.Done():
+					retryAt = now.Add(yieldBackoff)
+				} else {
 					logger.Warn("agent exited; restarting")
-					child = nil
 					backoff := r.restartDelay
 					if !launchedAt.IsZero() && now.Sub(launchedAt) < rapidWindow {
 						shift := min(rapidFailures, 4)
@@ -139,51 +131,107 @@ func (r *sessionRunner) Run(ctx context.Context) {
 						rapidFailures = 0
 					}
 					retryAt = now.Add(backoff)
-				default:
+				}
+			default:
+			}
+		}
+
+		if r.configPath != "" {
+			fp := fileFingerprint(r.configPath)
+			if fp != "" && fp != lastConfigFP {
+				if lastConfigFP != "" {
+					logger.Info("service config changed; restarting agent")
+					stopChild()
+					rapidFailures = 0
+					retryAt = time.Time{}
+				}
+				lastConfigFP = fp
+			}
+		}
+		if r.agentPath != "" {
+			agentFP := fileFingerprint(r.agentPath)
+			if agentFP != "" && agentFP != lastAgentFP {
+				if lastAgentFP != "" {
+					logger.Info("service agent binary changed; restarting agent")
+					stopChild()
+					rapidFailures = 0
+					retryAt = time.Time{}
+				}
+				lastAgentFP = agentFP
+			}
+		}
+		if sessionPath != "" {
+			sessionFP := fileFingerprint(sessionPath)
+			if sessionFP == "" {
+				lastSessionFP = ""
+			} else if sessionFP != lastSessionFP {
+				wasSet := lastSessionFP != ""
+				lastSessionFP = sessionFP
+				// Never hard-kill a running healthy agent when service-session.json is
+				// rewritten during routine ~15m token refreshes. Only wake a stopped/
+				// backed-off agent immediately when fresh session credentials arrive.
+				if child == nil && (wasSet || rapidFailures > 0 || !retryAt.IsZero()) {
+					logger.Info("service session changed; retrying agent")
+					rapidFailures = 0
+					retryAt = time.Time{}
 				}
 			}
-			sid, ok, err := r.source.ActiveSession()
-			if err != nil {
-				logger.Warn("active session", "err", err)
-				if child == nil {
-					retryAt = now.Add(r.restartDelay)
-				}
-				continue
-			}
-			if !ok {
-				stopChild()
-				rapidFailures = 0
-				retryAt = time.Time{}
-				continue
-			}
-			if r.onActiveSession != nil {
-				r.onActiveSession(sid)
-			}
-			if child != nil && sid != sessionID {
-				logger.Info("active session changed", "old", sessionID, "new", sid)
-				stopChild()
-				rapidFailures = 0
-				retryAt = time.Time{}
-			}
-			if child != nil {
-				continue
-			}
-			if now.Before(retryAt) {
-				continue
-			}
-			next, err := r.launcher.Launch(sid)
-			if err != nil {
-				logger.Warn("launch agent", "session", sid, "err", err)
+		}
+
+		sid, ok, err := r.source.ActiveSession()
+		if err != nil {
+			logger.Warn("active session", "err", err)
+			if child == nil {
 				retryAt = now.Add(r.restartDelay)
-				continue
 			}
-			child = next
-			launchedAt = now
-			sessionID = sid
-			lastConfigFP = fp
-			lastAgentFP = agentFP
-			lastSessionFP = sessionFP
-			logger.Info("agent launched", "session", sid)
+			return
+		}
+		if !ok {
+			stopChild()
+			rapidFailures = 0
+			retryAt = time.Time{}
+			return
+		}
+		if r.onActiveSession != nil {
+			r.onActiveSession(sid)
+		}
+		if child != nil && sid != sessionID {
+			logger.Info("active session changed", "old", sessionID, "new", sid)
+			stopChild()
+			rapidFailures = 0
+			retryAt = time.Time{}
+		}
+		if child != nil {
+			return
+		}
+		if now.Before(retryAt) {
+			return
+		}
+		next, err := r.launcher.Launch(sid)
+		if err != nil {
+			logger.Warn("launch agent", "session", sid, "err", err)
+			retryAt = now.Add(r.restartDelay)
+			return
+		}
+		child = next
+		launchedAt = now
+		sessionID = sid
+		logger.Info("agent launched", "session", sid)
+	}
+
+	if ctx.Err() != nil {
+		return
+	}
+	tick(time.Now())
+
+	ticker := time.NewTicker(r.pollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			tick(now)
 		}
 	}
 }

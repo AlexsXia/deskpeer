@@ -110,3 +110,13 @@ func IsSystemProfileDir(dir string) bool {
 	return strings.Contains(normalized, "/system32/config/systemprofile") ||
 		strings.Contains(normalized, "/syswow64/config/systemprofile")
 }
+
+// buildLockedFileSDDL constructs a protected file DACL granting full access
+// only to LocalSystem, Administrators, and (when provided) ownerSID.
+func buildLockedFileSDDL(ownerSID string) string {
+	sddl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	if owner := strings.TrimSpace(ownerSID); owner != "" {
+		sddl += "(A;;FA;;;" + owner + ")"
+	}
+	return sddl
+}

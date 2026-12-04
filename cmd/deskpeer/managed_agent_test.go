@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -216,6 +217,149 @@ func TestStartManagedAgentReplacesShareOnlyProcessOnSignIn(t *testing.T) {
 		t.Fatal("startManagedAgentWithReplaceMode did not stop stale shareOnly agent when user signed in")
 	}
 	a.stopManagedAgent()
+}
+
+func TestWaitManagedAgentSkipsRespawnWhenNotCurrent(t *testing.T) {
+	prevDelay := managedAgentRespawnDelay
+	prevRespawn := managedAgentRespawnFn
+	managedAgentRespawnDelay = 15 * time.Millisecond
+	var respawnCalls atomic.Int32
+	managedAgentRespawnFn = func(_ *app, _ string) {
+		respawnCalls.Add(1)
+	}
+	t.Cleanup(func() {
+		managedAgentRespawnDelay = prevDelay
+		managedAgentRespawnFn = prevRespawn
+	})
+
+	a := &app{client: client.New("https://deskpeer.test")}
+	oldCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	oldCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=0")
+	if err := oldCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	replacementCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	replacementCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=1")
+	if err := replacementCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if replacementCmd.Process != nil {
+			_ = replacementCmd.Process.Kill()
+		}
+		_ = replacementCmd.Wait()
+	})
+
+	a.managed.mu.Lock()
+	a.managed.cmd = replacementCmd
+	a.managed.wanted = true
+	a.managed.mu.Unlock()
+
+	oldDone := make(chan struct{})
+	a.waitManagedAgent(oldCmd, nil, oldDone)
+	<-oldDone
+
+	if got := respawnCalls.Load(); got != 0 {
+		t.Fatalf("stale waitManagedAgent triggered %d respawn calls despite !current", got)
+	}
+	a.managed.mu.Lock()
+	defer a.managed.mu.Unlock()
+	if a.managed.cmd != replacementCmd || !a.managed.wanted {
+		t.Fatalf("stale waitManagedAgent corrupted current state: cmd=%p wanted=%v", a.managed.cmd, a.managed.wanted)
+	}
+}
+
+func TestWaitManagedAgentRespawnsCurrentWithStaleMode(t *testing.T) {
+	prevDelay := managedAgentRespawnDelay
+	prevRespawn := managedAgentRespawnFn
+	managedAgentRespawnDelay = 10 * time.Millisecond
+	respawnModeCh := make(chan string, 1)
+	managedAgentRespawnFn = func(_ *app, mode string) {
+		respawnModeCh <- mode
+	}
+	t.Cleanup(func() {
+		managedAgentRespawnDelay = prevDelay
+		managedAgentRespawnFn = prevRespawn
+	})
+
+	a := &app{client: client.New("https://deskpeer.test")}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	a.managed.mu.Lock()
+	a.managed.cmd = cmd
+	a.managed.done = done
+	a.managed.wanted = true
+	a.managed.mu.Unlock()
+
+	a.waitManagedAgent(cmd, nil, done)
+	select {
+	case mode := <-respawnModeCh:
+		if mode != "stale" {
+			t.Fatalf("respawn mode = %q, want stale", mode)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("waitManagedAgent did not respawn current process")
+	}
+}
+
+func TestStartManagedAgentDeferToWindowsServiceStopsRunningUserAgent(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	isWindowsServiceRunningFn = func(_ *app) bool { return true }
+	syncWindowsServiceConfigFn = func(_ *app, _ string, _ bool) error { return nil }
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevRunning
+		syncWindowsServiceConfigFn = prevSync
+	})
+
+	a := &app{client: client.New("https://deskpeer.test")}
+	sleepCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	sleepCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=1")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sleepCmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if sleepCmd.Process != nil {
+			_ = sleepCmd.Process.Kill()
+		}
+		<-done
+	})
+
+	a.managed.mu.Lock()
+	a.managed.cmd = sleepCmd
+	a.managed.done = done
+	a.managed.wanted = true
+	a.managed.gen = 7
+	a.managed.mu.Unlock()
+
+	a.startManagedAgentWithReplaceMode("stale")
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("deferring to Windows service did not stop running user-mode managed agent")
+	}
+
+	a.managed.mu.Lock()
+	defer a.managed.mu.Unlock()
+	if a.managed.cmd != nil {
+		t.Fatal("expected a.managed.cmd to be nil after deferring to Windows service")
+	}
+	if a.managed.gen <= 7 {
+		t.Fatalf("expected managed.gen to bump past 7 to cancel in-flight starts, got %d", a.managed.gen)
+	}
+	if !a.managed.wanted {
+		t.Fatal("expected managed.wanted to remain true after deferring to Windows service")
+	}
 }
 
 func envContains(env []string, want string) bool {

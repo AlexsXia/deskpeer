@@ -244,6 +244,307 @@ func TestWindowsInstallerConfiguresFirewallRules(t *testing.T) {
 	}
 }
 
+func TestWindowsInstallerStopsServiceWithPollingAndConditionallyRestarts(t *testing.T) {
+	nsh := readRepoFile(t, "packaging", "windows", "installer.nsh")
+	if !strings.Contains(nsh, "Var DeskPeerServiceWasRunning") {
+		t.Fatal("installer.nsh must declare Var DeskPeerServiceWasRunning")
+	}
+
+	containsParams, containsBody := extractNSISMacro(t, nsh, "DeskPeerStrContains")
+	stopParams, stopBody := extractNSISMacro(t, nsh, "StopDeskPeerProcesses")
+	customInitBody := extractNSISBlock(t, nsh, `!macro customInit`, `!macroend`)
+	customInstallBody := extractNSISBlock(t, nsh, `!macro customInstall`, `!macroend`)
+	customUnInstallBody := extractNSISBlock(t, nsh, `!macro customUnInstall`, `!macroend`)
+
+	if !strings.Contains(customInitBody, "!insertmacro StopDeskPeerProcesses init") {
+		t.Fatalf("customInit must invoke StopDeskPeerProcesses init:\n%s", customInitBody)
+	}
+	if !strings.Contains(customUnInstallBody, "!insertmacro StopDeskPeerProcesses uninstall") {
+		t.Fatalf("customUnInstall must invoke StopDeskPeerProcesses uninstall:\n%s", customUnInstallBody)
+	}
+
+	expandContains := func(src string) string {
+		var out []string
+		for _, line := range strings.Split(src, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "!insertmacro DeskPeerStrContains ") {
+				toks, err := tokenizeNSISLine(trimmed)
+				if err != nil {
+					t.Fatalf("tokenize %q: %v", trimmed, err)
+				}
+				args := toks[2:]
+				if len(args) != len(containsParams) {
+					t.Fatalf("DeskPeerStrContains arg count = %d, want %d in %q", len(args), len(containsParams), trimmed)
+				}
+				exp := containsBody
+				for i, p := range containsParams {
+					exp = strings.ReplaceAll(exp, "${"+p+"}", args[i])
+				}
+				out = append(out, exp)
+				continue
+			}
+			out = append(out, line)
+		}
+		return strings.Join(out, "\n")
+	}
+
+	runServiceFlow := func(t *testing.T, queryResponses []struct {
+		code string
+		out  string
+	}) (wasRunning string, cmds []string, sleeps int) {
+		t.Helper()
+		stopExpanded := stopBody
+		if len(stopParams) >= 1 {
+			stopExpanded = strings.ReplaceAll(stopExpanded, "${"+stopParams[0]+"}", "init")
+		}
+		stopExpanded = expandContains(stopExpanded)
+		combined := stopExpanded + "\n" + customInstallBody
+
+		var instrs []nsisInstr
+		labels := map[string]int{}
+		for _, rawLine := range strings.Split(combined, "\n") {
+			trimmed := strings.TrimSpace(rawLine)
+			if trimmed == "" || strings.HasPrefix(trimmed, ";") || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if strings.HasSuffix(trimmed, ":") && !strings.ContainsAny(trimmed, " \t") {
+				lbl := strings.TrimSuffix(trimmed, ":")
+				if _, dup := labels[lbl]; dup {
+					t.Fatalf("duplicate NSIS label %q", lbl)
+				}
+				labels[lbl] = len(instrs)
+				continue
+			}
+			toks, err := tokenizeNSISLine(trimmed)
+			if err != nil {
+				t.Fatalf("tokenize %q: %v", trimmed, err)
+			}
+			if len(toks) > 0 {
+				instrs = append(instrs, nsisInstr{raw: trimmed, args: toks})
+			}
+		}
+
+		regs := map[string]string{
+			"$0":                         "s0",
+			"$1":                         "s1",
+			"$2":                         "s2",
+			"$3":                         "s3",
+			"$R0":                        "sR0",
+			"$R1":                        "sR1",
+			"$R2":                        "sR2",
+			"$R3":                        "sR3",
+			"$INSTDIR":                   `C:\DeskPeer`,
+			"$SMPROGRAMS":                `C:\StartMenu`,
+			"$DeskPeerServiceWasRunning": "",
+		}
+		expandVars := func(s string) string {
+			// Replace longer variable names first so $R0 is not matched by $R etc.
+			for _, k := range []string{"$DeskPeerServiceWasRunning", "$SMPROGRAMS", "$INSTDIR", "$R0", "$R1", "$R2", "$R3", "$0", "$1", "$2", "$3"} {
+				s = strings.ReplaceAll(s, k, regs[k])
+			}
+			return s
+		}
+		resolveJump := func(ip int, target string) int {
+			if target == "" || target == "0" {
+				return ip + 1
+			}
+			dst, ok := labels[target]
+			if !ok {
+				t.Fatalf("unknown NSIS label %q", target)
+			}
+			return dst
+		}
+
+		var stack []string
+		queryIdx := 0
+		steps := 0
+		for ip := 0; ip < len(instrs); {
+			steps++
+			if steps > 500000 {
+				t.Fatalf("possible infinite loop in NSIS service macro at %q", instrs[ip].raw)
+			}
+			ins := instrs[ip]
+			switch ins.args[0] {
+			case "Push":
+				stack = append(stack, regs[ins.args[1]])
+				ip++
+			case "Pop":
+				if len(stack) == 0 {
+					t.Fatalf("stack underflow at %q", ins.raw)
+				}
+				regs[ins.args[1]] = stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				ip++
+			case "StrCpy":
+				src := expandVars(ins.args[2])
+				maxlen, start := "", ""
+				if len(ins.args) >= 4 {
+					maxlen = expandVars(ins.args[3])
+				}
+				if len(ins.args) >= 5 {
+					start = expandVars(ins.args[4])
+				}
+				regs[ins.args[1]] = evalNSISStrCpy(src, maxlen, start)
+				ip++
+			case "StrLen":
+				regs[ins.args[1]] = strconv.Itoa(len(expandVars(ins.args[2])))
+				ip++
+			case "StrCmp":
+				a := expandVars(ins.args[1])
+				b := expandVars(ins.args[2])
+				ifEq := ins.args[3]
+				ifNe := "0"
+				if len(ins.args) >= 5 {
+					ifNe = ins.args[4]
+				}
+				if strings.EqualFold(a, b) {
+					ip = resolveJump(ip, ifEq)
+				} else {
+					ip = resolveJump(ip, ifNe)
+				}
+			case "IntCmp":
+				v1, _ := strconv.Atoi(expandVars(ins.args[1]))
+				v2, _ := strconv.Atoi(expandVars(ins.args[2]))
+				ifEq := ins.args[3]
+				ifLt := "0"
+				ifGt := "0"
+				if len(ins.args) >= 5 {
+					ifLt = ins.args[4]
+				}
+				if len(ins.args) >= 6 {
+					ifGt = ins.args[5]
+				}
+				switch {
+				case v1 == v2:
+					ip = resolveJump(ip, ifEq)
+				case v1 < v2:
+					ip = resolveJump(ip, ifLt)
+				default:
+					ip = resolveJump(ip, ifGt)
+				}
+			case "IntOp":
+				v1, _ := strconv.Atoi(expandVars(ins.args[2]))
+				v2, _ := strconv.Atoi(expandVars(ins.args[4]))
+				switch ins.args[3] {
+				case "+":
+					regs[ins.args[1]] = strconv.Itoa(v1 + v2)
+				case "-":
+					regs[ins.args[1]] = strconv.Itoa(v1 - v2)
+				default:
+					t.Fatalf("unsupported IntOp %q", ins.raw)
+				}
+				ip++
+			case "Goto":
+				ip = resolveJump(ip, ins.args[1])
+			case "Sleep":
+				if ins.args[1] != "500" {
+					t.Fatalf("expected 500ms sleep step, got %q", ins.raw)
+				}
+				sleeps++
+				ip++
+			case "nsExec::ExecToStack":
+				cmd := expandVars(ins.args[1])
+				cmds = append(cmds, cmd)
+				code, out := "0", ""
+				if cmd == "sc.exe query DeskPeerService" {
+					if queryIdx < len(queryResponses) {
+						code = queryResponses[queryIdx].code
+						out = queryResponses[queryIdx].out
+						queryIdx++
+					} else if len(queryResponses) > 0 {
+						last := queryResponses[len(queryResponses)-1]
+						code, out = last.code, last.out
+					}
+				}
+				// nsExec::ExecToStack pushes output first, then exit code on top of stack.
+				stack = append(stack, out, code)
+				ip++
+			case "CreateShortCut":
+				ip++
+			default:
+				t.Fatalf("unsupported NSIS instruction %q", ins.raw)
+			}
+		}
+		if len(stack) != 0 {
+			t.Fatalf("unbalanced stack after service flow: %v", stack)
+		}
+		return regs["$DeskPeerServiceWasRunning"], cmds, sleeps
+	}
+
+	containsCmd := func(cmds []string, target string) bool {
+		for _, c := range cmds {
+			if c == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("not_installed_does_not_stop_or_start", func(t *testing.T) {
+		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+			{code: "1060", out: "The specified service does not exist"},
+		})
+		if wasRunning != "0" {
+			t.Fatalf("wasRunning = %q, want 0", wasRunning)
+		}
+		if sleeps != 0 {
+			t.Fatalf("sleeps = %d, want 0", sleeps)
+		}
+		if containsCmd(cmds, "sc.exe stop DeskPeerService") || containsCmd(cmds, "sc.exe start DeskPeerService") {
+			t.Fatalf("unexpected service stop/start when service not installed: %v", cmds)
+		}
+	})
+
+	t.Run("stopped_service_stays_stopped_after_install", func(t *testing.T) {
+		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+			{code: "0", out: "SERVICE_NAME: DeskPeerService\r\n        STATE              : 1  STOPPED\r\n"},
+		})
+		if wasRunning != "0" {
+			t.Fatalf("wasRunning = %q, want 0", wasRunning)
+		}
+		if sleeps != 0 {
+			t.Fatalf("sleeps = %d, want 0", sleeps)
+		}
+		if containsCmd(cmds, "sc.exe stop DeskPeerService") || containsCmd(cmds, "sc.exe start DeskPeerService") {
+			t.Fatalf("stopped service should not be stopped or restarted: %v", cmds)
+		}
+	})
+
+	t.Run("running_service_polls_until_stopped_and_restarts", func(t *testing.T) {
+		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+			{code: "0", out: "STATE : 4  RUNNING\r\n"},
+			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
+			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
+			{code: "0", out: "STATE : 1  STOPPED\r\n"},
+		})
+		if wasRunning != "1" {
+			t.Fatalf("wasRunning = %q, want 1", wasRunning)
+		}
+		if sleeps != 2 {
+			t.Fatalf("sleeps = %d, want 2", sleeps)
+		}
+		if !containsCmd(cmds, "sc.exe stop DeskPeerService") || !containsCmd(cmds, "sc.exe start DeskPeerService") {
+			t.Fatalf("running service must be stopped and restarted: %v", cmds)
+		}
+	})
+
+	t.Run("stuck_service_respects_10s_bounded_poll", func(t *testing.T) {
+		wasRunning, cmds, sleeps := runServiceFlow(t, []struct{ code, out string }{
+			{code: "0", out: "STATE : 4  RUNNING\r\n"},
+			{code: "0", out: "STATE : 3  STOP_PENDING\r\n"},
+		})
+		if wasRunning != "1" {
+			t.Fatalf("wasRunning = %q, want 1", wasRunning)
+		}
+		if sleeps != 20 {
+			t.Fatalf("sleeps = %d, want 20 (10s bound)", sleeps)
+		}
+		if !containsCmd(cmds, "sc.exe start DeskPeerService") {
+			t.Fatalf("expected sc.exe start after install when service was running: %v", cmds)
+		}
+	})
+}
+
 func TestWindowsInstallerNSISCompilesWhenMakensisAvailable(t *testing.T) {
 	tool := findMakensis()
 	if tool == "" {

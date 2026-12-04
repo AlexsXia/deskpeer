@@ -16,7 +16,6 @@ import (
 
 	"syngnat.top/deskpeer/internal/agentcfg"
 	"syngnat.top/deskpeer/internal/hostsession"
-	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
@@ -157,10 +156,7 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		"DESKPEER_PERMISSION_STATUS_PATH":     permission.StatusPath(),
 		"DESKPEER_UNLOCK_CRED_PATH":           winlock.CredentialPath(),
 		"DESKPEER_DEVICE_NAME":                managedTargetDeviceName(),
-		"DESKPEER_REPLACE_LOCK_MODE":          "force",
-	}
-	if ffmpeg, err := mediaexec.FindFFmpeg(); err == nil && ffmpeg != "" {
-		envMap["DESKPEER_FFMPEG_PATH"] = ffmpeg
+		"DESKPEER_REPLACE_LOCK_MODE":          windowsServiceReplaceLockMode(shareOnly),
 	}
 	if shareOnly {
 		envMap["DESKPEER_SHARE_ONLY"] = "1"
@@ -170,9 +166,6 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 			return fmt.Errorf("sync service session: %w", saveErr)
 		}
 	}
-	if appIsDev() {
-		envMap["DESKPEER_DEV_CWD"] = "1"
-	}
 
 	cfg := agentcfg.Config{
 		URL:            baseURL,
@@ -180,34 +173,16 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		DownloadDir:    downloadDir,
 		UnattendedPath: unattendedStatePath(),
 		ForceTurn:      envFlag("DESKPEER_FORCE_TURN"),
-		LogFile:        filepath.Join(winlock.ServiceDataDir(), "service-agent.log"),
 		Env:            envMap,
 	}
 	cfgPath := winlock.ServiceConfigPath()
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
-		return fmt.Errorf("create service config dir: %w", err)
-	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(cfgPath), ".service-agent-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	_ = tmp.Sync()
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, cfgPath); err != nil {
-		return err
+	if err := writeFileIfChanged(cfgPath, data); err != nil {
+		return fmt.Errorf("write service config: %w", err)
 	}
 	return nil
 }
@@ -241,18 +216,12 @@ func (a *app) enableWindowsService() {
 			a.unlockCredConfigured = credOK
 			if err != nil {
 				a.showToast(readableError(err), badgeDanger)
-				if !statusRunning(status) {
-					a.startManagedAgentWithReplaceMode("")
-				}
+				a.startManagedAgent()
 				return
 			}
 			a.showToast(tr("DeskPeer System Service enabled (lock screen & UAC supported)"), badgeSuccess)
 		})
 	}()
-}
-
-func statusRunning(s winlock.ServiceStatus) bool {
-	return s == winlock.ServiceRunning
 }
 
 func (a *app) uninstallWindowsService() {

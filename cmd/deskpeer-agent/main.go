@@ -306,8 +306,14 @@ func main() {
 		configPath = strings.TrimSpace(os.Getenv("DESKPEER_CONFIG"))
 	}
 	if configPath != "" {
-		if err := agentcfg.Apply(configPath); err != nil {
-			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+		var applyErr error
+		if winlock.IsRunningAsSystem() {
+			applyErr = agentcfg.ApplySystemSafe(configPath)
+		} else {
+			applyErr = agentcfg.Apply(configPath)
+		}
+		if applyErr != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", applyErr)
 			os.Exit(1)
 		}
 	}
@@ -385,6 +391,14 @@ func run() error {
 		logger.Warn("install agent crash log", "err", crashErr)
 	}
 	startParentWatch(logger)
+	lockMode := strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_REPLACE_LOCK_MODE")))
+	if err := probeInstanceLock(instanceLockPath(identityPath()), lockMode, currentExecutableMeta()); err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			logger.Warn("agent already running for identity; exiting before auth", "identity_path", identityPath())
+			return errAgentAlreadyRunning
+		}
+		return err
+	}
 	c := client.New(baseURL)
 	persistSession := func() {
 		access, refresh, expiresAt := c.Session()

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
@@ -13,6 +16,44 @@ import (
 // managed agent process.
 func shouldDeferToWindowsService(serviceRunning, configMatches bool, syncErr error) bool {
 	return serviceRunning && configMatches && syncErr == nil
+}
+
+// windowsServiceReplaceLockMode returns the DESKPEER_REPLACE_LOCK_MODE written
+// into service-agent.json. Anonymous share-only mode must NEVER use "force" so
+// it cannot preempt or kill a live signed-in user-mode agent.
+func windowsServiceReplaceLockMode(shareOnly bool) string {
+	if shareOnly {
+		return ""
+	}
+	return "force"
+}
+
+// writeFileIfChanged atomically writes data to path only when the existing file
+// is missing or its bytes differ, avoiding spurious ModTime bumps that would
+// trigger unnecessary DeskPeerService agent restarts.
+func writeFileIfChanged(path string, data []byte) error {
+	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+		return nil
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".service-agent-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_ = tmp.Sync()
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // serviceBinaryConfigMatchesOrFallback returns false when querying the SCM
