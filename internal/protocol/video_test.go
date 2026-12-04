@@ -1,6 +1,10 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestDefaultFPSUsesLowLatencyDefault(t *testing.T) {
 	for _, refresh := range []int{0, 30, 60, 120, 144, 240, 360} {
@@ -47,6 +51,16 @@ func TestNormalizeVideoSettings(t *testing.T) {
 		t.Fatalf("codec = %q, want vp9", got.Codec)
 	}
 
+	got = NormalizeVideoSettings(&VideoSettings{FPS: 90, Width: 1920, Height: 1080, Codec: VideoCodecAV1}, 2560, 1440, 240)
+	if got.FPS != 90 || got.Codec != VideoCodecAV1 {
+		t.Fatalf("90fps normalized = %#v", got)
+	}
+
+	got = NormalizeVideoSettings(&VideoSettings{FPS: 120, Width: 2560, Height: 1440, Codec: VideoCodecVP9}, 2560, 1440, 240)
+	if got.FPS != 120 || got.Codec != VideoCodecVP9 {
+		t.Fatalf("120fps normalized = %#v", got)
+	}
+
 	got = NormalizeVideoSettings(&VideoSettings{FPS: 144, Width: 9999, Height: 9999}, 2560, 1440, 240)
 	if got.FPS != 60 || got.Width != 2560 || got.Height != 1440 {
 		t.Fatalf("clamped = %#v", got)
@@ -63,6 +77,29 @@ func TestNormalizeVideoSettings(t *testing.T) {
 	got = NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, HideRemoteCursor: true}, 2560, 1440, 120)
 	if !got.HideRemoteCursor {
 		t.Fatalf("expected HideRemoteCursor=true to be preserved, got %#v", got)
+	}
+
+	got444 := NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, Codec: VideoCodecVP9, ChromaSubsampling: " 444 "}, 2560, 1440, 120)
+	if got444.ChromaSubsampling != ChromaSubsampling444 {
+		t.Fatalf("ChromaSubsampling = %q, want %q", got444.ChromaSubsampling, ChromaSubsampling444)
+	}
+	raw444, err := json.Marshal(got444)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw444), `"chroma_subsampling":"444"`) {
+		t.Fatalf("444 json missing chroma_subsampling: %s", raw444)
+	}
+	got420 := NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, ChromaSubsampling: "420"}, 2560, 1440, 120)
+	if got420.ChromaSubsampling != "" {
+		t.Fatalf("420 ChromaSubsampling = %q, want omitted empty string", got420.ChromaSubsampling)
+	}
+	raw420, err := json.Marshal(got420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw420), "chroma_subsampling") {
+		t.Fatalf("default 420 json should omit chroma_subsampling: %s", raw420)
 	}
 }
 

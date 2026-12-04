@@ -23,7 +23,7 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 	if requested <= 0 {
 		requested = 60
 	}
-	maxFPS := 60
+	maxFPS := 120
 	if relay || width*height > 2560*1440 {
 		maxFPS = 30
 	}
@@ -74,10 +74,51 @@ func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, max
 }
 
 func videoCapturePixelFormat(encoder string) string {
+	return videoCapturePixelFormatWithChroma(encoder, false)
+}
+
+func videoCapturePixelFormatWithChroma(encoder string, chroma444 bool) string {
+	if chroma444 && encoder == "libvpx-vp9" {
+		return "yuv444p"
+	}
 	if encoder == "av1_qsv" {
 		return "nv12"
 	}
 	return "yuv420p"
+}
+
+func effectiveChroma444(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool) bool {
+	return settings.ChromaSubsampling == protocol.ChromaSubsampling444 &&
+		!relay &&
+		codec == protocol.VideoCodecVP9 &&
+		encoder == "libvpx-vp9"
+}
+
+func vpxQualityParams(_ string, bitrate int) (crf, qmax int) {
+	switch {
+	case bitrate >= 24_000_000:
+		return 12, 32
+	case bitrate >= 12_000_000:
+		return 16, 38
+	default:
+		return 20, 48
+	}
+}
+
+func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt string) string {
+	if srcWidth == width && srcHeight == height {
+		if inputPixelFormat == targetPixFmt {
+			return "format=" + targetPixFmt
+		}
+		if inputPixelFormat == "nv12" {
+			return fmt.Sprintf("scale=flags=accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", targetPixFmt)
+		}
+		return fmt.Sprintf("scale=flags=accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", targetPixFmt)
+	}
+	if inputPixelFormat == "nv12" {
+		return fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
+	}
+	return fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
 }
 
 func videoBitrate(width, height int, relay, fileActive bool) int {
@@ -137,22 +178,33 @@ func videoCaptureFPSArgs(encoder string, fps int) []string {
 	return []string{"-fps_mode", "vfr"}
 }
 
-func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) []string {
-	keyframe := min(max(fps*2, 30), 120)
+func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps int) []string {
+	return videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, false)
+}
+
+func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
+	keyframe := min(max(fps*2, 30), 240)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	vpxCQ := false
 	switch encoder {
 	case "libvpx-vp9":
 		vpxCQ = true
+		crf, qmax := vpxQualityParams(encoder, bitrate)
+		profile := "0"
+		pixFmt := "yuv420p"
+		if chroma444 {
+			profile = "1"
+			pixFmt = "yuv444p"
+		}
 		args = append(args,
-			"-profile:v", "0",
-			"-pix_fmt", "yuv420p",
+			"-profile:v", profile,
+			"-pix_fmt", pixFmt,
 			"-deadline", "realtime",
 			"-cpu-used", "8",
 			"-qmin", "4",
-			"-qmax", "52",
-			"-crf", "24",
+			"-qmax", strconv.Itoa(qmax),
+			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
 			"-tile-columns", "2",
 			"-threads", threads,
@@ -163,14 +215,15 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		)
 	case "libvpx":
 		vpxCQ = true
+		crf, qmax := vpxQualityParams(encoder, bitrate)
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-deadline", "realtime",
 			"-cpu-used", "10",
 			"-slices", "4",
 			"-qmin", "4",
-			"-qmax", "52",
-			"-crf", "22",
+			"-qmax", strconv.Itoa(qmax),
+			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
 			"-screen-content-mode", "1",
 			"-threads", threads,
@@ -183,7 +236,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", fmt.Sprintf("rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=%d:fps-denom=1", max(fps, 1)),
+			"-svtav1-params", fmt.Sprintf("rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=%d:fps-denom=1", max(fps, 1)),
 		)
 	case "libaom-av1":
 		args = append(args,
@@ -196,7 +249,7 @@ func videoEncoderArgs(_ protocol.VideoCodec, encoder string, bitrate, fps int) [
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-scenario", "display_remoting",
-			"-quality", "80",
+			"-quality", "90",
 		)
 	case "av1_nvenc":
 		args = append(args,

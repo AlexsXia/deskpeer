@@ -35,7 +35,7 @@
 ## 5. 协议、UI 架构门禁与多语言
 
 - 修改 `internal/protocol/` 或 wire payload 时，必须同步检查并测试 Go、Android（`ProtocolModels.kt`）、iOS（`ProtocolModels.swift`），确保兼容 Go `omitempty` 缺省字段。
-- 桌面端 UI 变更必须先读 [`LESSONS.md`](../LESSONS.md) 中全部 UI 条目（`L-021` / `L-022` / `L-023` 及后续新增）并适配到 MyGo 原生控件（禁止引入 WebView），并在最终答复中附带 `### UI Lessons` 披露所依据的条目。
+- 桌面端 UI 变更必须先读 [`LESSONS.md`](../LESSONS.md) 中全部 UI 条目（`L-024` / `L-025` / `L-026` 及后续新增）并适配到 MyGo 原生控件（禁止引入 WebView），并在最终答复中附带 `### UI Lessons` 披露所依据的条目。
 - **跨端 UI 规范真源与生成防漂移**（见 [`ui-spec/README.md`](../ui-spec/README.md)、[`ui-spec/motion/README.md`](../ui-spec/motion/README.md) 与 [`docs/plans/2026-12-03-ui-standards-and-refactor.md`](./plans/2026-12-03-ui-standards-and-refactor.md)）：
   - 跨端视觉与动效令牌唯一真源为 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，**禁止手改** `*_gen.go`、`*Gen.kt`、`*Gen.swift`；改动后必须运行 `go run ./tools/gen-ui-spec`（含移动端时加 `-target all`）并通过 `go run ./tools/gen-ui-spec -check`；
   - 新旧前端并存可切：旧前端（桌面 `12t` / `classic`、移动端 `legacy`）保留兜底，新版 UI 严格放入独立目录（桌面 `cmd/deskpeer/ui_n4/`、Android `ui/n4/`、iOS `UI/N4/`），且与旧版共享唯一业务与媒体内核（桌面端通过 `cmd/deskpeer/uibridge` 暴露只读状态快照与回调，严禁复制业务或媒体逻辑）。

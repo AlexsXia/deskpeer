@@ -602,3 +602,185 @@ func TestStopManagedAgentAndWaitClearsGuestCodeWithoutActiveCmd(t *testing.T) {
 		t.Fatalf("expected %s to be removed after stopManagedAgentAndWait even without prevDone, stat err=%v", guestCodePath, err)
 	}
 }
+
+type fakeTray struct {
+	nativeAlive bool
+	menu        *mygo.Menu
+	nativeMenu  *mygo.Menu
+	onClick     []func()
+	onRight     []func()
+	popupCount  int
+	destroyed   bool
+	nextChoice  string
+}
+
+func newFakeTray(nextChoice string) *fakeTray {
+	return &fakeTray{
+		nativeAlive: true,
+		nextChoice:  nextChoice,
+	}
+}
+
+func (f *fakeTray) SetMenu(m *mygo.Menu) {
+	f.menu = m
+	// Mirrors mygo.Tray.do: once Destroy() clears t.native, SetMenu(nil) does not reach the native backend.
+	if f.nativeAlive {
+		f.nativeMenu = m
+	}
+}
+
+func (f *fakeTray) PopUpMenu() {
+	if !f.nativeAlive || f.menu == nil {
+		return
+	}
+	f.popUpMenu(f.menu)
+}
+
+func (f *fakeTray) popUpMenu(m *mygo.Menu) {
+	f.popupCount++
+	choice := f.nextChoice
+	f.nextChoice = ""
+	if choice == "" || m == nil {
+		return
+	}
+	for _, item := range m.Items() {
+		if item.Label == choice && item.Click != nil {
+			item.Click(item, nil)
+			return
+		}
+	}
+}
+
+func (f *fakeTray) OnClick(fn func()) func() {
+	f.onClick = append(f.onClick, fn)
+	return func() {}
+}
+
+func (f *fakeTray) OnRightClick(fn func()) func() {
+	f.onRight = append(f.onRight, fn)
+	return func() {}
+}
+
+func (f *fakeTray) Destroy() {
+	f.destroyed = true
+	f.nativeAlive = false
+}
+
+func (f *fakeTray) simulateWindowsRightClick() {
+	for _, fn := range f.onRight {
+		fn()
+	}
+	// Mirrors mygo@v0.10.0/internal/windows/tray.go:405-411:
+	// wmRButtonUp calls RightClicked(), then calls t.PopUpMenu(t.menu) if t.menu != nil.
+	if f.nativeMenu != nil {
+		f.popUpMenu(f.nativeMenu)
+	}
+}
+
+func (f *fakeTray) simulateDarwinRightClick() {
+	for _, fn := range f.onRight {
+		fn()
+	}
+}
+
+func (f *fakeTray) simulateLeftClick() {
+	for _, fn := range f.onClick {
+		fn()
+	}
+}
+
+func TestWindowsTrayRightClickQuitPopsUpOnceAndQuitsImmediately(t *testing.T) {
+	stubTestLocale(t, "zh")
+	quitCalls := 0
+	destroyOverlayCalls := 0
+	tray := newFakeTray(tr("Quit DeskPeer"))
+	a := &app{
+		closeBehaviorChosen:  true,
+		closeToTray:          true,
+		tray:                 tray,
+		quitAppFn:            func() { quitCalls++ },
+		destroyHostOverlayFn: func() { destroyOverlayCalls++ },
+	}
+	a.configureTray(tray, "windows")
+
+	tray.simulateWindowsRightClick()
+
+	if tray.popupCount != 1 {
+		t.Fatalf("Windows tray popupCount = %d, want 1 (must not reopen a second menu on Quit)", tray.popupCount)
+	}
+	if quitCalls != 1 {
+		t.Fatalf("quitAppFn calls = %d, want 1", quitCalls)
+	}
+	if !a.quitting.Load() {
+		t.Fatal("expected quitting to be true after clicking Quit DeskPeer in Windows tray menu")
+	}
+	if !tray.destroyed || a.tray != nil {
+		t.Fatalf("expected tray destroyed and cleared, destroyed=%v a.tray=%v", tray.destroyed, a.tray)
+	}
+	if tray.nativeMenu != nil {
+		t.Fatal("expected nativeMenu cleared before Destroy() so Windows wmRButtonUp cannot reopen menu")
+	}
+	if destroyOverlayCalls != 1 {
+		t.Fatalf("destroyHostOverlayFn calls = %d, want 1", destroyOverlayCalls)
+	}
+}
+
+func TestWindowsTrayRightClickOpenAndLeftClick(t *testing.T) {
+	stubTestLocale(t, "zh")
+	tray := newFakeTray("")
+	a := &app{
+		tray: tray,
+	}
+	a.configureTray(tray, "windows")
+
+	tray.simulateLeftClick()
+	if tray.popupCount != 0 {
+		t.Fatalf("left click popupCount = %d, want 0", tray.popupCount)
+	}
+
+	tray.simulateWindowsRightClick()
+	if tray.popupCount != 1 {
+		t.Fatalf("right click popupCount = %d, want 1", tray.popupCount)
+	}
+	if tray.nativeMenu == nil || len(tray.nativeMenu.Items()) == 0 {
+		t.Fatal("expected Windows right-click to attach dynamic tray menu")
+	}
+}
+
+func TestDarwinTrayRightClickQuitPopsUpOnceAndClearsMenu(t *testing.T) {
+	stubTestLocale(t, "zh")
+	quitCalls := 0
+	tray := newFakeTray(tr("Quit DeskPeer"))
+	a := &app{
+		tray:      tray,
+		quitAppFn: func() { quitCalls++ },
+	}
+	a.configureTray(tray, "darwin")
+
+	tray.simulateDarwinRightClick()
+	if tray.popupCount != 1 || quitCalls != 1 || !tray.destroyed || tray.nativeMenu != nil {
+		t.Fatalf("unexpected darwin quit state: popup=%d quit=%d destroyed=%v nativeMenu=%v", tray.popupCount, quitCalls, tray.destroyed, tray.nativeMenu)
+	}
+
+	// Dismissing without clicking an item should also clear menu after PopUpMenu returns.
+	tray2 := newFakeTray("")
+	a2 := &app{tray: tray2}
+	a2.configureTray(tray2, "darwin")
+	tray2.simulateDarwinRightClick()
+	if tray2.popupCount != 1 || tray2.nativeMenu != nil {
+		t.Fatalf("unexpected darwin dismiss state: popup=%d nativeMenu=%v", tray2.popupCount, tray2.nativeMenu)
+	}
+}
+
+func TestLinuxTraySetsMenuUpFront(t *testing.T) {
+	stubTestLocale(t, "zh")
+	tray := newFakeTray("")
+	a := &app{tray: tray}
+	a.configureTray(tray, "linux")
+	if tray.nativeMenu == nil || len(tray.nativeMenu.Items()) == 0 {
+		t.Fatal("expected Linux tray to attach menu up front")
+	}
+	if len(tray.onClick) != 0 || len(tray.onRight) != 0 {
+		t.Fatalf("expected Linux tray not to register OnClick/OnRightClick, got click=%d right=%d", len(tray.onClick), len(tray.onRight))
+	}
+}

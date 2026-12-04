@@ -53,6 +53,7 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 	pthread_mutex_t _mu;
 	pthread_cond_t _cond;
 	BOOL _closed;
+	BOOL _bgra;
 	uint64_t _seq;
 	int _width;
 	int _height;
@@ -106,6 +107,43 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 	}
 	CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
 	if (imageBuffer == NULL) {
+		return;
+	}
+	if (_bgra) {
+		if (CVPixelBufferLockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+			return;
+		}
+		size_t srcW = CVPixelBufferGetWidth(imageBuffer);
+		size_t srcH = CVPixelBufferGetHeight(imageBuffer);
+		size_t rowBytes = CVPixelBufferGetBytesPerRow(imageBuffer);
+		const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(imageBuffer);
+		size_t targetRowBytes = (size_t)_width * 4;
+		size_t totalBytes = targetRowBytes * (size_t)_height;
+
+		if (base != NULL &&
+			srcW >= (size_t)_width && srcH >= (size_t)_height &&
+			rowBytes >= targetRowBytes) {
+			pthread_mutex_lock(&_mu);
+			if (!_closed && _errorMessage == nil) {
+				if (_bufCap < totalBytes) {
+					unsigned char *nextBuf = (unsigned char *)realloc(_buf, totalBytes);
+					if (nextBuf != NULL) {
+						_buf = nextBuf;
+						_bufCap = totalBytes;
+					}
+				}
+				if (_buf != NULL && _bufCap >= totalBytes) {
+					for (int row = 0; row < _height; row++) {
+						memcpy(_buf + (size_t)row * targetRowBytes, base + (size_t)row * rowBytes, targetRowBytes);
+					}
+					_frameLen = totalBytes;
+					_seq++;
+					pthread_cond_signal(&_cond);
+				}
+			}
+			pthread_mutex_unlock(&_mu);
+		}
+		CVPixelBufferUnlockBaseAddress(imageBuffer, kCVPixelBufferLock_ReadOnly);
 		return;
 	}
 	if (CVPixelBufferGetPlaneCount(imageBuffer) < 2) {
@@ -163,7 +201,109 @@ static CGDirectDisplayID deskpeer_sc_display_id(int displayIndex) {
 }
 @end
 
-static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, int fps, int showCursor, int *rcOut, char **errOut) {
+static inline uint8_t deskpeer_clamp_u8(int v) {
+	if (v < 0) return 0;
+	if (v > 255) return 255;
+	return (uint8_t)v;
+}
+
+static void deskpeer_sc_seed_from_cgimage(DeskPeerSCStreamRunner *runner, CGImageRef img) {
+	if (runner == nil || img == NULL) {
+		return;
+	}
+	pthread_mutex_lock(&runner->_mu);
+	BOOL skipEarly = runner->_closed || runner->_errorMessage != nil || runner->_seq != 0;
+	int w = runner->_width;
+	int h = runner->_height;
+	BOOL bgra = runner->_bgra;
+	pthread_mutex_unlock(&runner->_mu);
+	if (skipEarly || w <= 1 || h <= 1) {
+		return;
+	}
+
+	size_t bgraStride = (size_t)w * 4;
+	uint8_t *bgraBuf = (uint8_t *)calloc((size_t)h, bgraStride);
+	if (bgraBuf == NULL) {
+		return;
+	}
+	CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+	if (cs == NULL) {
+		free(bgraBuf);
+		return;
+	}
+	CGContextRef ctx = CGBitmapContextCreate(
+		bgraBuf,
+		(size_t)w,
+		(size_t)h,
+		8,
+		bgraStride,
+		cs,
+		(CGBitmapInfo)kCGImageAlphaNoneSkipFirst | (CGBitmapInfo)kCGBitmapByteOrder32Little
+	);
+	CGColorSpaceRelease(cs);
+	if (ctx == NULL) {
+		free(bgraBuf);
+		return;
+	}
+	CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+	CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), img);
+	CGContextRelease(ctx);
+
+	size_t targetYBytes = (size_t)w * (size_t)h;
+	size_t totalBytes = bgra ? ((size_t)h * bgraStride) : (targetYBytes + (size_t)w * ((size_t)h / 2));
+
+	pthread_mutex_lock(&runner->_mu);
+	if (!runner->_closed && runner->_errorMessage == nil && runner->_seq == 0) {
+		if (runner->_bufCap < totalBytes) {
+			unsigned char *nextBuf = (unsigned char *)realloc(runner->_buf, totalBytes);
+			if (nextBuf != NULL) {
+				runner->_buf = nextBuf;
+				runner->_bufCap = totalBytes;
+			}
+		}
+		if (runner->_buf != NULL && runner->_bufCap >= totalBytes) {
+			if (bgra) {
+				memcpy(runner->_buf, bgraBuf, totalBytes);
+			} else {
+				uint8_t *yDst = runner->_buf;
+				uint8_t *uvDst = runner->_buf + targetYBytes;
+				for (int y = 0; y < h; y++) {
+					const uint8_t *row = bgraBuf + (size_t)y * bgraStride;
+					uint8_t *yRow = yDst + (size_t)y * (size_t)w;
+					for (int x = 0; x < w; x++) {
+						int b = row[x * 4 + 0];
+						int g = row[x * 4 + 1];
+						int r = row[x * 4 + 2];
+						yRow[x] = deskpeer_clamp_u8(((47 * r + 157 * g + 16 * b + 128) >> 8) + 16);
+					}
+				}
+				int halfH = h / 2;
+				int halfW = w / 2;
+				for (int y = 0; y < halfH; y++) {
+					const uint8_t *row0 = bgraBuf + (size_t)(y * 2) * bgraStride;
+					const uint8_t *row1 = bgraBuf + (size_t)(y * 2 + 1) * bgraStride;
+					uint8_t *uvRow = uvDst + (size_t)y * (size_t)w;
+					for (int x = 0; x < halfW; x++) {
+						int i0 = x * 8;
+						int i1 = x * 8 + 4;
+						int b = (row0[i0 + 0] + row0[i1 + 0] + row1[i0 + 0] + row1[i1 + 0] + 2) >> 2;
+						int g = (row0[i0 + 1] + row0[i1 + 1] + row1[i0 + 1] + row1[i1 + 1] + 2) >> 2;
+						int r = (row0[i0 + 2] + row0[i1 + 2] + row1[i0 + 2] + row1[i1 + 2] + 2) >> 2;
+						uvRow[x * 2 + 0] = deskpeer_clamp_u8(((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128);
+						uvRow[x * 2 + 1] = deskpeer_clamp_u8(((112 * r - 102 * g - 10 * b + 128) >> 8) + 128);
+					}
+				}
+			}
+			runner->_frameLen = totalBytes;
+			runner->_seq = 1;
+			pthread_cond_signal(&runner->_cond);
+		}
+	}
+	pthread_mutex_unlock(&runner->_mu);
+	free(bgraBuf);
+}
+
+static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, int fps, int showCursor, int bgra, int *rcOut, char **errOut) {
 	if (rcOut != NULL) {
 		*rcOut = -1;
 	}
@@ -182,6 +322,7 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 			DeskPeerSCStreamRunner *runner = [[DeskPeerSCStreamRunner alloc] init];
 			runner->_width = width;
 			runner->_height = height;
+			runner->_bgra = bgra != 0;
 			runner->_queue = dispatch_queue_create("top.syngnat.deskpeer.sck", DISPATCH_QUEUE_SERIAL);
 
 			dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -218,7 +359,7 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 					SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
 					config.width = (size_t)width;
 					config.height = (size_t)height;
-					config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+					config.pixelFormat = bgra != 0 ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 					config.minimumFrameInterval = CMTimeMake(1, fps > 0 ? fps : 60);
 					config.showsCursor = showCursor != 0;
 					config.queueDepth = 3;
@@ -259,6 +400,18 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 							}
 							if (startErr != nil) {
 								initErr = [NSString stringWithFormat:@"ScreenCaptureKit stream: %@", [startErr localizedDescription]];
+							} else if (!timedOutBeforeStart) {
+								if (@available(macOS 14.0, *)) {
+									[SCScreenshotManager captureImageWithFilter:filter
+									                              configuration:config
+									                          completionHandler:^(CGImageRef img, NSError *imgErr) {
+										@autoreleasepool {
+											if (imgErr == nil && img != NULL) {
+												deskpeer_sc_seed_from_cgimage(runner, img);
+											}
+										}
+									}];
+								}
 							}
 							dispatch_semaphore_signal(sem);
 						}
@@ -266,7 +419,7 @@ static void *deskpeer_sc_start_stream(int displayIndex, int width, int height, i
 				}
 			}];
 
-			dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)5000 * NSEC_PER_MSEC);
+			dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)10000 * NSEC_PER_MSEC);
 			if (dispatch_semaphore_wait(sem, deadline) != 0) {
 				pthread_mutex_lock(&runner->_mu);
 				runner->_closed = YES;
@@ -437,7 +590,13 @@ type DisplayStream struct {
 
 // StartDisplayStream opens a ScreenCaptureKit SCStream delivering even-aligned
 // NV12 frames sized to width x height.
-func StartDisplayStream(_ context.Context, displayIndex, width, height, fps int, hideCursor bool) (*DisplayStream, error) {
+func StartDisplayStream(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*DisplayStream, error) {
+	return StartDisplayStreamWithFormat(ctx, displayIndex, width, height, fps, hideCursor, false)
+}
+
+// StartDisplayStreamWithFormat opens a ScreenCaptureKit SCStream delivering
+// either NV12 (bgra=false) or 32-bit BGRA (bgra=true) frames sized to width x height.
+func StartDisplayStreamWithFormat(_ context.Context, displayIndex, width, height, fps int, hideCursor, bgra bool) (*DisplayStream, error) {
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
 	if fps <= 0 {
@@ -447,6 +606,12 @@ func StartDisplayStream(_ context.Context, displayIndex, width, height, fps int,
 	if hideCursor {
 		showCursor = 0
 	}
+	bgraFlag := C.int(0)
+	frameSize := w * h * 3 / 2
+	if bgra {
+		bgraFlag = 1
+		frameSize = w * h * 4
+	}
 	var rc C.int
 	var errPtr *C.char
 	handle := C.deskpeer_sc_start_stream(
@@ -455,6 +620,7 @@ func StartDisplayStream(_ context.Context, displayIndex, width, height, fps int,
 		C.int(h),
 		C.int(fps),
 		showCursor,
+		bgraFlag,
 		&rc,
 		&errPtr,
 	)
@@ -475,7 +641,7 @@ func StartDisplayStream(_ context.Context, displayIndex, width, height, fps int,
 		Height:     h,
 		handle:     handle,
 		wakeHandle: handle,
-		frameSize:  w * h * 3 / 2,
+		frameSize:  frameSize,
 	}
 	return stream, nil
 }

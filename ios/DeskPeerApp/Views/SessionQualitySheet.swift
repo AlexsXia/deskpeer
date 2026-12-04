@@ -32,7 +32,7 @@ struct SessionQualitySheet: View {
         (.vp8, "VP8 兼容性优先")
     ]
 
-    private let fpsOptions: [Int] = [30, 60]
+    private let fpsOptions: [Int] = VideoCodecNegotiation.supportedFpsOptions
 
     var body: some View {
         NavigationStack {
@@ -206,6 +206,8 @@ struct SessionQualitySheet: View {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .foregroundColor(selected ? p.stageAccent : p.stageText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)

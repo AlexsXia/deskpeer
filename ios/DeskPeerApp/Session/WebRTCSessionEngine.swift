@@ -637,7 +637,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func selectFps(_ fps: Int) {
-        let clamped = (fps == 30) ? 30 : 60
+        let clamped = VideoCodecNegotiation.normalizeFps(fps)
         DispatchQueue.main.async {
             guard !self.isClosed(), self.requestedFps != clamped else { return }
             self.requestedFps = clamped
@@ -1025,7 +1025,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     return (copy, self.peerConnection, false)
                 }
                 guard !isClosed, let activePc else { return }
-                for cand in buffered {
+                let ordered = buffered.sorted { IceIpv6Policy.isGlobalIpv6Candidate($0.sdp) && !IceIpv6Policy.isGlobalIpv6Candidate($1.sdp) }
+                for cand in ordered {
                     activePc.add(cand) { _ in }
                     self.maybeSchedulePeerSequentialPunch(candidate: cand)
                 }
@@ -1040,9 +1041,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                   VideoCodecNegotiation.isIceCandidateAllowed(trimmedCandidate, forceTurn: forceTurn) else {
                 return
             }
-            let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(trimmedCandidate)
+            let prioritizedSdp = IceIpv6Policy.prioritizeIceCandidateSdp(trimmedCandidate)
+            let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(prioritizedSdp)
             let candidate = RTCIceCandidate(
-                sdp: trimmedCandidate,
+                sdp: prioritizedSdp,
                 sdpMLineIndex: payload.sdpMLineIndex,
                 sdpMid: payload.sdpMid
             )
@@ -1207,7 +1209,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let copy = pendingLocalIceCandidates
             pendingLocalIceCandidates.removeAll()
             return copy
-        }
+        }.sorted { IceIpv6Policy.isGlobalIpv6Candidate($0.sdp) && !IceIpv6Policy.isGlobalIpv6Candidate($1.sdp) }
         for candidate in queuedLocalIce {
             await sendLocalIce(candidate, myDeviceId: myDeviceId, socket: socket)
         }
@@ -1362,7 +1364,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func scheduleVideoWatchdogOnMain(codec: VideoCodec, generation: UInt64) {
         guard canArmVideoWatchdogOnMain(), codec == activeVideoCodec else { return }
-        let delaySec: TimeInterval = (codec == .av1) ? 10.0 : 8.0
+        let delaySec = VideoCodecNegotiation.firstFrameWatchdogSeconds(for: codec)
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isClosed(),
                   self.activeVideoCodec == codec,
@@ -2035,19 +2037,23 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         guard VideoCodecNegotiation.isIceCandidateAllowed(candidate.sdp, forceTurn: forceTurn) else { return }
-        let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(candidate.sdp)
+        let prioritizedSdp = IceIpv6Policy.prioritizeIceCandidateSdp(candidate.sdp)
+        let prioritized = (prioritizedSdp == candidate.sdp)
+            ? candidate
+            : RTCIceCandidate(sdp: prioritizedSdp, sdpMLineIndex: candidate.sdpMLineIndex, sdpMid: candidate.sdpMid)
+        let isSrflx = PeerNatPunchPlanner.isSrflxCandidate(prioritized.sdp)
         let (shouldSend, socket, devId) = withStateLock { () -> (Bool, SignalSocket?, String) in
             if closed { return (false, nil, "") }
             if isSrflx { localSrflxCount += 1 }
             if !offerSent {
-                pendingLocalIceCandidates.append(candidate)
+                pendingLocalIceCandidates.append(prioritized)
                 return (false, nil, "")
             }
             return (true, signalSocket, localDeviceId)
         }
         guard shouldSend, let socket, !devId.isEmpty else { return }
         Task {
-            await sendLocalIce(candidate, myDeviceId: devId, socket: socket)
+            await sendLocalIce(prioritized, myDeviceId: devId, socket: socket)
         }
     }
 

@@ -35,6 +35,9 @@ func compactSessionMeta(cs *controllerSession) string {
 			parts = append(parts, fmt.Sprintf("%dfps", settings.FPS))
 		}
 	}
+	if cs.videoChroma444Active.Load() {
+		parts = append(parts, "4:4:4")
+	}
 	if cs.forceRelay || cs.videoRelayActive.Load() {
 		parts = append(parts, "TURN")
 	} else {
@@ -238,7 +241,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 }
 
 func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palette) {
-	ui.Column(c).Width(316).Padding(14, 14).Gap(12).Children(func() {
+	ui.Column(c).Width(332).Padding(14, 14).Gap(12).Children(func() {
 		tText(c, "Display settings").FontSize(12.5).FontWeight(700).TextColor(p.Text)
 		if len(cs.monitors) > 0 {
 			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
@@ -288,9 +291,9 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
 				tText(c, "Frame rate").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
 				ui.Box(c).Grow(1)
-				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60").
+				fps := ui.Segmented(c, &cs.videoFPSIndex, "30", "60", "90", "120").
 					Label(tr("Frame rate")).
-					Tooltip(tr("VP9 / VP8 RTP supports up to 60 fps. High resolution or TURN relay is capped at 30 fps to keep latency stable."))
+					Tooltip(tr("Supports up to 120 fps on P2P (60 fps default). TURN relay is capped at 30 fps to keep latency stable."))
 				if fps.Changed() {
 					cs.status = fmt.Sprintf(tr("Frame rate: %d fps"), protocol.VideoFPSOptions[cs.videoFPSIndex])
 					cs.sendVideoSettings()
@@ -346,6 +349,17 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					}
 				})
 			}
+			relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
+			sharpSub := "Full-chroma VP9 for crisp text on P2P."
+			if relaySharp {
+				sharpSub = "Disabled on TURN relay"
+			}
+			sessionPopoverToggleRow(
+				c, p, "Sharp Text (4:4:4)", sharpSub,
+				"",
+				cs.sharpText444 && !relaySharp, relaySharp,
+				cs.toggleSharpText444,
+			)
 		}
 
 		if len(cs.monitors) == 0 && len(cs.resolutionPresets) == 0 {

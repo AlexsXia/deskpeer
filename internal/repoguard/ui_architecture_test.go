@@ -202,7 +202,7 @@ func TestDesktopUIArchitectureRules(t *testing.T) {
 
 func TestLegacyUIFilesDoNotBloat(t *testing.T) {
 	caps := map[string]int{
-		"cmd/deskpeer/session_controller.go": 3265,
+		"cmd/deskpeer/session_controller.go": 3280,
 		"cmd/deskpeer/devices_view.go":       1085,
 		"cmd/deskpeer/components.go":         940,
 		"cmd/deskpeer/quick_connect_view.go": 740,

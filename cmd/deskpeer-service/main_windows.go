@@ -71,7 +71,7 @@ func checkService(args []string) error {
 }
 
 func installService(args []string) error {
-	cfg, err := parseServiceArgs(args)
+	cfg, err := parseServiceArgsAllowMissingConfig(args)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,20 @@ func installService(args []string) error {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
 	enableSoftwareSASGeneration()
-	ensureSharedServiceDataDir(cfg.OwnerSID)
+	healSharedServiceDataDir(cfg.OwnerSID)
+	if _, statErr := os.Stat(cfg.ConfigPath); errors.Is(statErr, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(filepath.Dir(cfg.ConfigPath), 0o700); mkErr != nil {
+			return fmt.Errorf("create config dir: %w", mkErr)
+		}
+		if wrErr := os.WriteFile(cfg.ConfigPath, []byte("{}\n"), 0o600); wrErr != nil {
+			return fmt.Errorf("create placeholder config: %w", wrErr)
+		}
+		healSharedServiceDataDir(cfg.OwnerSID)
+	}
+	cfg, err = parseServiceArgs(args)
+	if err != nil {
+		return err
+	}
 
 	manager, err := mgr.Connect()
 	if err != nil {
@@ -114,11 +127,15 @@ func installService(args []string) error {
 		}
 	}
 
+	runArgs := []string{"run", "--agent", cfg.AgentPath, "--config", cfg.ConfigPath}
+	if strings.TrimSpace(cfg.OwnerSID) != "" {
+		runArgs = append(runArgs, "--owner-sid", strings.TrimSpace(cfg.OwnerSID))
+	}
 	service, err := manager.CreateService(serviceName, executable, mgr.Config{
 		DisplayName: "DeskPeer Agent Service",
 		Description: "Launches the DeskPeer Agent in the active user session with lock screen and UAC support.",
 		StartType:   mgr.StartAutomatic,
-	}, "run", "--agent", cfg.AgentPath, "--config", cfg.ConfigPath)
+	}, runArgs...)
 	if err != nil {
 		return fmt.Errorf("create service: %w", err)
 	}
@@ -140,15 +157,7 @@ func enableSoftwareSASGeneration() {
 }
 
 func ensureSharedServiceDataDir(ownerSID string) {
-	programData := strings.TrimSpace(os.Getenv("ProgramData"))
-	if programData == "" {
-		return
-	}
-	dir := filepath.Join(programData, "DeskPeer")
-	if err := os.MkdirAll(dir, 0o700); err != nil || isReparsePoint(dir) {
-		return
-	}
-	_ = applyServiceDACLWithOwner(dir, ownerSID)
+	healSharedServiceDataDir(ownerSID)
 }
 
 func uninstallService() error {
@@ -202,6 +211,7 @@ func runService(args []string) error {
 	if err != nil {
 		return err
 	}
+	healSharedServiceDataDir(cfg.OwnerSID)
 	return svc.Run(serviceName, &serviceHandler{config: cfg, log: newServiceLogger()})
 }
 
@@ -215,12 +225,23 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
 	go func() {
+		var healedSessionID uint32
+		var healedUserSID string
 		runner := &sessionRunner{
 			source:     windowsSessionSource{},
 			launcher:   windowsLauncher{config: h.config},
 			log:        h.log,
 			configPath: h.config.ConfigPath,
 			agentPath:  h.config.AgentPath,
+			onActiveSession: func(sid uint32) {
+				userSID := activeConsoleUserSID(sid)
+				if sid == healedSessionID && userSID == healedUserSID {
+					return
+				}
+				healedSessionID = sid
+				healedUserSID = userSID
+				healSharedServiceDataDir(h.config.OwnerSID, userSID)
+			},
 		}
 		runner.Run(ctx)
 		close(finished)
@@ -248,33 +269,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 }
 
 func applyServiceDACL(path string) error {
-	return applyServiceDACLWithOwner(path, "")
-}
-
-func applyServiceDACLWithOwner(path, ownerSID string) error {
-	sddl := "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-	if ownerSID = strings.TrimSpace(ownerSID); ownerSID != "" {
-		if sid, err := windows.StringToSid(ownerSID); err == nil && sid != nil {
-			sddl += fmt.Sprintf("(A;OICI;FA;;;%s)", sid.String())
-		}
-	}
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	return windows.SetNamedSecurityInfo(
-		path,
-		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
-		nil,
-		dacl,
-		nil,
-	)
+	return applySDDLToPath(path, buildPrivateServiceLogSDDL())
 }
 
 func isReparsePoint(path string) bool {
@@ -302,7 +297,6 @@ func newServiceLogger() *slog.Logger {
 	if isReparsePoint(dir) {
 		return fallback
 	}
-	_ = applyServiceDACL(dir)
 	logPath := filepath.Join(dir, "service.log")
 	if info, err := os.Lstat(logPath); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(logPath) {

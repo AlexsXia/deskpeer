@@ -48,12 +48,18 @@ func TestFilterICEURLs(t *testing.T) {
 }
 
 func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
-	for _, raw := range []string{"198.18.0.1", "198.19.255.254", "169.254.1.2", "fe80::1", "0.0.0.0", "224.0.0.1"} {
+	for _, raw := range []string{
+		"198.18.0.1", "198.19.255.254", "169.254.1.2", "fe80::1", "0.0.0.0", "224.0.0.1",
+		"fc00::1", "fd12:3456:789a::1", "fdfe:dcba:9876::1", "2001:0::1", "2002:c000:0201::1", "ff02::fb", "::",
+	} {
 		if allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = true, want false", raw)
 		}
 	}
-	for _, raw := range []string{"192.168.1.142", "14.216.58.66", "198.20.0.1", "10.0.0.5", "127.0.0.1"} {
+	for _, raw := range []string{
+		"192.168.1.142", "14.216.58.66", "198.20.0.1", "10.0.0.5", "127.0.0.1",
+		"240e:3b0:1234::1", "2409:8a00:1::5", "2001:db8::1", "::1",
+	} {
 		if !allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = false, want true", raw)
 		}

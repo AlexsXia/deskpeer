@@ -251,6 +251,7 @@ type punchNet struct {
 	pendingMappings int
 	onPacket        func([]byte, net.Addr) bool
 	conns           map[int]*trackedUDPConn
+	conns6          map[string]*trackedUDPConn
 	mappings        []*natmap.Mapping
 	mapped          map[int]bool
 }
@@ -263,6 +264,7 @@ func newPunchNet(base transport.Net, mapper *natmap.Mapper, relayOnly bool, logg
 		log:       logger,
 		onMapped:  onMapped,
 		conns:     make(map[int]*trackedUDPConn),
+		conns6:    make(map[string]*trackedUDPConn),
 		mapped:    make(map[int]bool),
 	}
 }
@@ -365,8 +367,30 @@ func (n *punchNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UD
 	}
 	configureUDPConnBuffers(c)
 	ua, ok := c.LocalAddr().(*net.UDPAddr)
-	if !ok || ua.Port <= 0 || ua.IP.To4() == nil {
+	if !ok || ua.Port <= 0 {
 		return c, nil
+	}
+	if ua.IP.To4() == nil {
+		if !isGlobalUnicastIPv6(ua.IP) {
+			return c, nil
+		}
+		ip16 := append(net.IP(nil), ua.IP.To16()...)
+		tc := &trackedUDPConn{
+			UDPConn:        c,
+			net:            n,
+			port:           ua.Port,
+			ip:             ip16,
+			onClose:        n.untrackConn,
+			closedCh:       make(chan struct{}),
+			deadlineNotify: make(chan struct{}, 1),
+		}
+		n.mu.Lock()
+		if n.conns6 == nil {
+			n.conns6 = make(map[string]*trackedUDPConn)
+		}
+		n.conns6[net.JoinHostPort(ip16.String(), strconv.Itoa(ua.Port))] = tc
+		n.mu.Unlock()
+		return tc, nil
 	}
 	ip4 := ua.IP.To4()
 	if ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsMulticast() || ip4.Equal(net.IPv4bcast) || isFakeIPv4(ip4) {
@@ -456,7 +480,12 @@ func (n *punchNet) tryMapPort(tc *trackedUDPConn) {
 
 func (n *punchNet) untrackConn(tc *trackedUDPConn) {
 	n.mu.Lock()
-	if existing, ok := n.conns[tc.port]; ok && existing == tc {
+	if tc.ip != nil && tc.ip.To4() == nil {
+		key := net.JoinHostPort(tc.ip.String(), strconv.Itoa(tc.port))
+		if existing, ok := n.conns6[key]; ok && existing == tc {
+			delete(n.conns6, key)
+		}
+	} else if existing, ok := n.conns[tc.port]; ok && existing == tc {
 		delete(n.conns, tc.port)
 	}
 	n.mu.Unlock()
@@ -636,6 +665,7 @@ type hardNATPuncher struct {
 	credsReady              chan struct{}
 	credsReadyOnce          sync.Once
 	seenTargets             map[string]struct{}
+	seenIPv6Targets         map[string]struct{}
 	activeRandomScanIPs     map[string]bool
 	birthdayTargetsLaunched int
 	pendingTx               map[[12]byte]struct{}
@@ -1130,12 +1160,16 @@ func extractICECredentialsFromSDP(sdp string) (ufrag, pwd string) {
 }
 
 func buildSTUNPunchPacket(localUfrag, remoteUfrag, remotePwd string, controlling bool) ([]byte, [12]byte, bool) {
+	return buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd, controlling, punchPrflxPriority)
+}
+
+func buildSTUNPunchPacketWithPriority(localUfrag, remoteUfrag, remotePwd string, controlling bool, priority uint32) ([]byte, [12]byte, bool) {
 	var empty [12]byte
 	if localUfrag == "" || remoteUfrag == "" || remotePwd == "" {
 		return nil, empty, false
 	}
 	var priorityBuf [4]byte
-	binary.BigEndian.PutUint32(priorityBuf[:], punchPrflxPriority)
+	binary.BigEndian.PutUint32(priorityBuf[:], priority)
 	var tieBreakerBuf [8]byte
 	binary.BigEndian.PutUint64(tieBreakerBuf[:], rand.Uint64()|1)
 	roleAttr := stun.AttrICEControlled

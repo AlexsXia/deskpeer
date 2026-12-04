@@ -51,15 +51,20 @@ func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 	if c := a.apiClient(); c != nil {
 		baseURL = c.BaseURL()
 	}
-	if a.user.ID != "" && windowsServiceConfigNeedsAccountSync(baseURL) {
-		if err := a.syncWindowsServiceConfig(baseURL, false); err != nil {
-			log.Printf("sync windows service config: %v", err)
-			fallbackNeeded = true
+	a.update(func() {
+		if a.user.ID == "" {
+			return
 		}
-	}
-	if fallbackNeeded {
-		a.startManagedAgentWithReplaceMode("stale")
-	}
+		if windowsServiceConfigNeedsAccountSync(baseURL) {
+			if err := a.syncWindowsServiceConfig(baseURL, false); err != nil {
+				log.Printf("sync windows service config: %v", err)
+				fallbackNeeded = true
+			}
+		}
+		if fallbackNeeded {
+			a.startManagedAgentWithReplaceMode("stale")
+		}
+	})
 }
 
 func (a *app) windowsServiceMatchesCurrentInstall() bool {
@@ -221,11 +226,12 @@ func (a *app) enableWindowsService() {
 			agentExe, err = managedAgentExecutable()
 		}
 		if err == nil {
-			err = a.syncWindowsServiceConfig(baseURL, shareOnly)
-		}
-		if err == nil {
 			a.stopManagedAgentAndWait()
+			preSyncErr := a.syncWindowsServiceConfig(baseURL, shareOnly)
 			err = winlock.InstallServiceElevated(serviceExe, agentExe, winlock.ServiceConfigPath(), winlock.CurrentUserSIDString())
+			if err == nil && preSyncErr != nil {
+				err = a.syncWindowsServiceConfig(baseURL, shareOnly)
+			}
 		}
 		status := winlock.QueryServiceStatus()
 		credOK := winlock.HasCredential(winlock.CredentialPath())

@@ -97,7 +97,7 @@ func ApplyPressScale(el ui.Element, pressed, reduceMotion bool) ui.Element {
 	return ApplyTactilePose(el, false, pressed, reduceMotion)
 }
 
-// ApplyTactilePose applies an integer press dip without hover zoom or subpixel shift (LESSONS L-023).
+// ApplyTactilePose applies an integer press dip without hover zoom or subpixel shift (LESSONS L-026).
 func ApplyTactilePose(el ui.Element, hovered, pressed, reduceMotion bool) ui.Element {
 	_ = hovered
 	if reduceMotion {

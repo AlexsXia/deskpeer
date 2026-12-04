@@ -3,9 +3,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"image"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -32,8 +36,8 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-deadline realtime",
 		"-cpu-used 8",
 		"-qmin 4",
-		"-qmax 52",
-		"-crf 24",
+		"-qmax 38",
+		"-crf 16",
 		"-undershoot-pct 95",
 		"-tile-columns 2",
 		"-row-mt 1",
@@ -44,7 +48,7 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-maxrate 12000000",
 		"-threads",
 		"-g 120",
-		"scale=1920:1080:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
+		"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
 		"pipe:1",
@@ -76,7 +80,7 @@ func TestVP8CaptureArgsUseLibvpx(t *testing.T) {
 	if strings.Contains(joined, "-thread_queue_size") {
 		t.Fatalf("VP8 args must not pass -thread_queue_size as input option: %s", joined)
 	}
-	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=bilinear:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
+	if !strings.Contains(joined, "-i Capture screen 0:none") || !strings.Contains(joined, "-c:v libvpx") || !strings.Contains(joined, "-cpu-used 10") || !strings.Contains(joined, "-slices 4") || !strings.Contains(joined, "-screen-content-mode 1") || !strings.Contains(joined, "-auto-alt-ref 0") || !strings.Contains(joined, "scale=1280:720:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709") || !strings.Contains(joined, "-fps_mode vfr") || !strings.Contains(joined, "-f ivf") {
 		t.Fatalf("VP8 args = %s", joined)
 	}
 }
@@ -120,7 +124,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -132,5 +136,52 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		if strings.Contains(joined, unwanted) {
 			t.Fatalf("AV1 args must not contain %q: %s", unwanted, joined)
 		}
+	}
+}
+
+func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testing.T) {
+	t.Setenv("DESKPEER_CAPTURE_BACKEND", "")
+	prevStream := startDarwinDisplayStream
+	prevDelay := darwinSCKRetryDelay
+	prevIndex := avfoundationScreenIndex
+	darwinSCKRetryDelay = time.Millisecond
+	avfoundationScreenIndex = func(displayIndex int) int { return displayIndex }
+	defer func() {
+		startDarwinDisplayStream = prevStream
+		darwinSCKRetryDelay = prevDelay
+		avfoundationScreenIndex = prevIndex
+	}()
+
+	attempts := 0
+	startDarwinDisplayStream = func(ctx context.Context, displayIndex, width, height, fps int, hideCursor bool) (*capture.DisplayStream, error) {
+		attempts++
+		return nil, errors.New("transient SCK error")
+	}
+
+	monitor := capture.Monitor{ID: 0, Bounds: image.Rect(0, 0, 1280, 720), RefreshRate: 60}
+	_, _, err := startVideoCapture(
+		context.Background(),
+		nil,
+		"/nonexistent/deskpeer-missing-ffmpeg",
+		protocol.VideoCodecAV1,
+		"libsvtav1",
+		monitor,
+		1280,
+		720,
+		60,
+		false,
+		false,
+		100,
+		0,
+		false,
+		false,
+		true,
+		io.Discard,
+	)
+	if err == nil {
+		t.Fatal("expected error from missing ffmpeg after SCK fallback")
+	}
+	if attempts != 2 {
+		t.Fatalf("SCK startup attempts = %d, want 2", attempts)
 	}
 }

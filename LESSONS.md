@@ -179,7 +179,31 @@
 - **Seen**：1×（2026-12-04）
 - **正确做法**：分治落地并各自配套单测：`internal/capture` 物理/逻辑双尺寸、`cmd/deskpeer-agent/instance_lock.go` 规范锁与 `ensureDevice` 公钥复用/fail-closed、`cmd/deskpeer/managed_agent_service_policy.go` 服务回退判定，以及 `internal/natprobe` 同主机备选端口复核与 `internal/session` 墙钟波次/多网卡 candidate-port 协同打洞。
 
-### L-021 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
+### L-021 Windows 托盘 `OnRightClick` 禁止手动再调 `PopUpMenu()`，`destroyTray` 必须在 `Destroy()` 前先清空 `SetMenu(nil)`
+
+- **规则**：使用 MyGo 托盘菜单时，`cmd/deskpeer/close_behavior.go` 的 `configureTray` 必须按平台分流：Windows 仅在 `OnRightClick` 中调用 `tray.SetMenu(a.trayMenu())`（不得调用 `tray.PopUpMenu()` 或 `defer tray.SetMenu(nil)`），macOS 仍由 `OnRightClick` 调 `PopUpMenu()` 并 `defer SetMenu(nil)`，Linux 直接 `SetMenu`；同时 `destroyTray()` 必须在调用 `a.tray.Destroy()` 之前先执行 `a.tray.SetMenu(nil)`。
+- **原因**：`mygo@v0.10.0/internal/windows/tray.go:405-411` 处理 `WM_RBUTTONUP` 时会先回调 `t.h.RightClicked()`，紧接着只要 `t.menu != nil` 就会自动再调用 `t.PopUpMenu(t.menu)`。此前 Windows 与 macOS 共用回调，在 `OnRightClick` 中手动调用 `tray.PopUpMenu()`；当用户在首个弹窗中点击“退出 DeskPeer”时，`quitFromTray()` → `destroyTray()` 先把 `mygo.Tray.native` 置 `nil`，导致后续 `defer tray.SetMenu(nil)` 被 `Tray.do` 空跳过、底层 Windows `t.menu` 仍为非空，回到 `tray.go:409` 后立即再弹出一轮模态菜单，必须点两次“退出 DeskPeer”才能结束事件循环。
+- **证据**：2026-12-04 用户 Windows 实机录屏复现最小化到托盘后右键点“退出 DeskPeer”需点击两次才退出；核查 `github.com/egoist/mygo@v0.10.0/internal/windows/tray.go:405-411` 与 `modules.go:965-971,1020-1025` 证实该二次弹窗链路。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：通过 `trayController` 接口与 `configureTray(tray, runtime.GOOS)` 隔离 Windows / Darwin / Linux 托盘菜单生命周期，在 `destroyTray()` 中先 `SetMenu(nil)` 再 `Destroy()`，并在 `cmd/deskpeer/close_behavior_test.go` 用模拟 MyGo `Destroy()` 与 `wmRButtonUp` 行为的 `fakeTray` 覆盖回归测试。
+
+### L-022 Windows 共享服务目录禁止被覆盖为仅 `SY+BA` DACL，`deskpeer-agent` 必须先认证再抢锁且支持跨权限 `shareOnly` 协作让锁
+
+- **规则**：`C:\ProgramData\DeskPeer` 共享配置目录及 `service-agent.json`/`service-session.json` 必须通过 `buildSharedServiceSDDL` 同时授予 `SY`、`BA` 与登录用户 SID 完全控制权限（`service.go` 日志与 `unlock-cred.bin` 仅保护文件自身），`DeskPeerService` 启动与活动控制台会话切换时需自动自愈该 DACL；`deskpeer-agent` 账号模式必须先完成 HTTP/Refresh 鉴权再调用 `acquireInstanceLockWithLogger`，禁止在未认证或 401 时强杀运行中的托管实例；`shareOnly` Agent 必须监听 `.yield` 协作让锁标记以便非提权用户态账户 Agent 接管，桌面端 `managedAgentState` 在已登录切回时若当前托管子进程处于 `shareOnly=true` 必须停止替换。
+- **原因**：`newServiceLogger()` 与 `SaveCredential()` 对目录调用 `applyServiceDACL(dir)`/`applyLockedFileDACL(dir)` 把目录 DACL 覆盖为 `SY+BA`（而 SCM `run` 参数未传递 `--owner-sid`），导致 UAC 下非提权桌面端写 `service-session.json` 持续 `ACCESS_DENIED`；叠加旧版 `LocalSystem` 服务以 `DESKPEER_REPLACE_LOCK_MODE=force` 启动并在认证前即抢占并 `TerminateProcess` 健康用户态 `deskpeer-agent`，约每 9 秒打断会话（`peer disconnected`）并高频刷新访客码；此外若桌面端在 `finishAuth` / `restoreSession` 早于 `a.user` 赋值写入后台兜底先拉起了 `shareOnly` 子进程，后续 `a.managed.cmd != nil` 会直接早退而锁死在匿名模式或被 `LocalSystem` 持有锁拒绝退避，造成账号设备“离线（`target device is offline`）”。
+- **证据**：2026-12-04 `v0.0.51` 发布后 Windows 用户实机反馈 `dracula_zz@qq.com`（`DESKTOP-HME4T6D`）临时远控码每 ~10 秒刷新一次、连入画面 `<2s` 报 `peer disconnected`，且多用户移动端看到 Windows 在线却报错“目标设备当前未连接到信令服务器”。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：通过 `cmd/deskpeer-service/dacl_policy.go`、`dacl_windows.go` 与 `sessionRunner` 活动会话自愈修补 DACL，在 `packaging/windows/installer.nsh` 升级后拉起服务完成零干预自愈；在 `cmd/deskpeer-agent/main.go` 将 `acquireInstanceLockWithLogger` 移至认证成功之后，在 `instance_lock_yield.go`/`share.go` 实现 `.yield` 协作让锁；在 `cmd/deskpeer/managed_agent.go` 记录 `shareOnly` 并在 `syncWindowsServiceSession` UI 队列安全检查后强制替换模式。
+
+### L-023 `natprobe` 禁止用同 IP 相同端口覆盖多出口结果且 STUN 回退需优先国内节点，双栈默认优先全局 IPv6 直连并主动穿通 SPI
+
+- **规则**：`internal/natprobe` 在 `ip1 != ip2` 时，必须先查询独立 IP 的国内备用 STUN 节点（`stun.chat.bilibili.com:3478`）区分跨海分流与多公网 IP CGNAT，仅当同主机备选端口（`port+1`）确实返回 `portAlt != port1` 时才用于判定 Port-Dependent 对称 NAT，严禁因 `portAlt == port1` 而把多出口对称 NAT / ADM NAT 误判为 `cone`；Go / Android / iOS 三端对全局单播 IPv6 UDP 候选（`2000::/3`，排除 `fc00::/7` 代理 Fake-IPv6、`fe80::`、Teredo `2001:0::/32` 与 6to4 `2002::/16`）自动提升 ICE 优先级高于 IPv4，Pion 侧通过 `SrflxAcceptanceMinWait(250ms)` 与 `ObserveRemoteIPv6` 主动发包穿通有状态 IPv6 SPI 防火墙。
+- **原因**：`23.132.252.108:3478`（越南 STUN）与中国直连超时后，`1200ms` 二次 STUN 预算耗尽或跨海代理分流回落到 `stun.cloudflare.com:3478`；而 `natprobe` 将同主机 `43.139.148.5:3479` 返回的同端口结果无条件覆盖为 `TypeCone`，把依赖目的 IP 哈希的多出口对称 NAT / ADM NAT 误标为 `cone` 并关闭端口扫描/丢弃非同端口生日包；同时双栈设备上 IPv4 与全局单播 IPv6 并存时默认未给予 IPv6 绝对优先级与家用路由 SPI 洞口主动打洞。
+- **证据**：2026-12-04 实测 `23.132.252.108:3478` 超时、`stun.cloudflare.com:3478` 超时而 `stun.chat.bilibili.com:3478` 稳定 `~58ms` 响应；线上出现 `[NAT: local=symmetric-random, remote=cone; srflx: local=2, remote=2]` 误判；新增 `TestProbeSplitTunnelRecoversViaSameHostAltPort/adm_same_host_alt_same_port_stays_multi_ip_symmetric` 与 `TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall` 验证误判修复及双栈/SPI 下 IPv6 优先建连。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：缩减 `secondarySTUNBudget` 至 `380ms` 并将 `stun.chat.bilibili.com:3478` 置为三端首选回退，全端移动端 P2P 宽限期对齐 Go 的 `18s`；在 Go（`internal/session/ipv6_priority.go`）、Android（`IceIpv6Policy.kt`）与 iOS（`IceIpv6Policy.swift`）统一落地全局 IPv6 校验、优先级塑形与队列前置排序。
+
+### L-024 前端改版禁止在旧视图堆叠缝合或页面裸写样式/SVG/动效，必须遵守 `ui-spec` 真源、四层隔离与 AST 门禁
 
 - **规则**：桌面端与移动端新版前端必须在独立目录（`cmd/deskpeer/ui_n4/`、`android/.../ui/n4/`、`ios/.../UI/N4/`）实现并与旧版（`12t` / `classic` / `legacy`）共用唯一业务与媒体内核；视觉与动效令牌只允许修改 `ui-spec/` 并由 `tools/gen-ui-spec` 生成，禁止手改 `*_gen.go` / `*Gen.kt` / `*Gen.swift`、禁止 `internal/ui/desktop/` 导入任何业务包、禁止在 `styles` / `icons` / `motion` 外裸写色值、SVG、阴影、渐变或动画参数、禁止 `ui_n4` 跨 feature 子包互引，且手写新 UI 文件严格 `≤ 400` 行、单函数 `≤ 150` 行。
 - **原因**：旧版桌面 UI 长期将色值字面量、阴影渐变、内联 SVG、状态桥接与业务渲染混写在超大 `*_view.go` 文件中，导致前端改版容易退化成“半新半旧缝合怪”、三端令牌漂移，且容易出现高频 FPS/RTT 或心跳刷新触发整树重建、窗口隐藏至托盘仍持续后台轮询等问题。
@@ -187,8 +211,7 @@
 - **Seen**：1×（2026-12-04，N4 前端架构规范与 AST 门禁收口；后续按真实违规/回归日期累加）
 - **正确做法**：修改样式/动效令牌只编辑 `ui-spec/styles/n4-tokens.json` 与 `ui-spec/motion/motion-tokens.json`，运行 `go run ./tools/gen-ui-spec`（三端用 `-target all`）并用 `-check` 校验同步；桌面新页面仅消费 `internal/ui/desktop/{styles,icons,motion,kit}` 与 `cmd/deskpeer/uibridge` 只读快照/回调；高频指标仅局部更新叶子节点、窗口不可见时停纯视觉轮询并遵循 `ReduceMotion` 降级；提交前必跑 `go test -count=1 ./internal/repoguard`（已纳入 `tools/verify-local.sh` 与 `CI Gate`）。
 
-
-### L-022 状态切换时布局必须稳定：共享元素不随模式重建，容器高度与兄弟位置要平滑跟随，禁止整块跳动
+### L-025 状态切换时布局必须稳定：共享元素不随模式重建，容器高度与兄弟位置要平滑跟随，禁止整块跳动
 
 - **规则**：同一页面内的模式/子标签切换（登录 ↔ 注册 ↔ 扫码、分段控件、条件行显隐）不得让未变化的元素位移、闪烁或重建：
   1. 禁止用模式值作为**整块内容**的 `Key`/`ApplyPageTransition` 键；两种模式共享的输入框、按钮必须保持同一身份，只对“真正不同的内容种类”换键，且换键时只做原位淡入淡出（`motion.ApplyContentSwap`，先出后进、无 Y 位移），禁止新旧内容反向位移叠加；
@@ -201,7 +224,7 @@
 - **Seen**：1×（2026-12-04）
 - **正确做法**：按上述 5 条修改 `auth/page.go` 并在 `internal/ui/desktop/motion/layout.go` 提供 `ApplyHeightFollow` / `ApplyLayoutFollow` / `ApplyContentSwap` / `ApplyTextSwap`；用 `ui.NewTester` + `Advance` 逐帧采样写回归测试，断言模式切换全过程中分段控件与邮箱框的 Y 坐标不变（守卫测试见 `cmd/deskpeer/ui_n4/auth/page_test.go`）。新增页面凡有模式切换，提交前同样补一条“切换前后锚点元素坐标不变”的 Tester 断言。
 
-### L-023 N4 视觉质感：克制立体层级、整数像素、最小字号与悬停不缩放，声明的字体必须真实加载
+### L-026 N4 视觉质感：克制立体层级、整数像素、最小字号与悬停不缩放，声明的字体必须真实加载
 
 - **规则**：
   1. 新拟态凸起/凹陷只留给页面主卡片等 1–2 个焦点元素；输入框、分段槽、次级按钮用平面浅填充 + 1px 细线，避免“卡片 → 凹槽 → 滑块 → 凹槽 → 凸按钮”四层以上嵌套浮雕；

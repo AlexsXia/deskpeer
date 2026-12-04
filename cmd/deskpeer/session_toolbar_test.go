@@ -44,6 +44,13 @@ func TestCompactSessionMetaFormatting(t *testing.T) {
 	if got := compactSessionMeta(cs); got != "1080p · 0fps · TURN" {
 		t.Fatalf("compactSessionMeta(frozen 0fps) = %q, want %q", got, "1080p · 0fps · TURN")
 	}
+
+	cs.videoRelayActive.Store(false)
+	cs.videoChroma444Active.Store(true)
+	cs.renderedFPS.Store(60)
+	if got := compactSessionMeta(cs); got != "1080p · 60fps · 4:4:4 · P2P" {
+		t.Fatalf("compactSessionMeta(4:4:4 P2P) = %q, want %q", got, "1080p · 60fps · 4:4:4 · P2P")
+	}
 }
 
 func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
@@ -119,6 +126,18 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 	if cs.videoResolutionIndex != 1 {
 		t.Fatalf("videoResolutionIndex = %d, want 1", cs.videoResolutionIndex)
 	}
+	if err := tt.Click("90"); err != nil {
+		t.Fatalf("click 90 fps inside Display popover: %v", err)
+	}
+	if cs.videoFPSIndex != protocol.FPSIndex(90) {
+		t.Fatalf("videoFPSIndex after 90 = %d, want %d", cs.videoFPSIndex, protocol.FPSIndex(90))
+	}
+	if err := tt.Click("120"); err != nil {
+		t.Fatalf("click 120 fps inside Display popover: %v", err)
+	}
+	if cs.videoFPSIndex != protocol.FPSIndex(120) {
+		t.Fatalf("videoFPSIndex after 120 = %d, want %d", cs.videoFPSIndex, protocol.FPSIndex(120))
+	}
 
 	// 3. Clicking Audio settings closes Display popover and opens Sound popover.
 	if err := tt.Click("Audio settings"); err != nil {
@@ -154,12 +173,22 @@ func TestSessionToolbarPopoversAndCompactLayout(t *testing.T) {
 		t.Fatal("expected actionsPopoverOpen=false after clicking Send Ctrl+Alt+Del")
 	}
 
-	// 5. Opening Display popover and pressing Escape dismisses it cleanly.
+	// 5. Opening Display popover and toggling Sharp Text (4:4:4), then Escape dismisses it cleanly.
 	if err := tt.Click("Display settings"); err != nil {
 		t.Fatalf("reopen Display settings: %v", err)
 	}
 	if !cs.displayPopoverOpen {
 		t.Fatal("expected displayPopoverOpen=true before Escape")
+	}
+	t.Setenv("DESKPEER_UI_PREFS_PATH", filepath.Join(t.TempDir(), "prefs.json"))
+	if err := tt.Click("Sharp Text (4:4:4)"); err != nil {
+		t.Fatalf("click Sharp Text (4:4:4): %v", err)
+	}
+	if !cs.sharpText444 {
+		t.Fatal("expected sharpText444=true after toggle")
+	}
+	if s, ok := cs.currentVideoSettings(); !ok || s.ChromaSubsampling != protocol.ChromaSubsampling444 {
+		t.Fatalf("currentVideoSettings() after 4:4:4 toggle = %+v (ok=%v), want chroma_subsampling=444", s, ok)
 	}
 	tt.Key(0, ui.KeyEscape)
 	if cs.displayPopoverOpen {

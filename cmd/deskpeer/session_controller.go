@@ -92,6 +92,7 @@ type controllerSession struct {
 	videoTransport         string
 	videoRelay             bool
 	videoRelayActive       atomic.Bool
+	videoChroma444Active   atomic.Bool
 	measuredRTTMicros      atomic.Int64
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
@@ -119,12 +120,15 @@ type controllerSession struct {
 	localICEReady          bool
 	localNATType           string
 	localNATStep           int
+	localNATMultiIP        bool
 	peerNATType            string
 	peerNATStep            int
 	localHostCands         int
 	localSrflxCands        int
+	localIPv6Cands         int
 	remoteHostCands        int
 	remoteSrflxCands       int
+	remoteIPv6Cands        int
 	lastICEState           string
 	mediaConnected         atomic.Bool
 	firstFrameReady        atomic.Bool
@@ -134,6 +138,7 @@ type controllerSession struct {
 	renderedFPS            atomic.Int32
 	hasMeasuredFPS         atomic.Bool
 	showLocalCursor    bool
+	sharpText444       bool
 	remoteCursorHidden bool
 	remoteCursorShape  string
 	swapCmdCtrl        bool
@@ -424,7 +429,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		if !forceRelay {
 			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
 		}
-		log.Printf("session %s local NAT probe: type=%s step=%d", sessionID, localNAT.Type, localNAT.PortStep)
+		log.Printf("session %s local NAT probe: type=%s step=%d multi_ip=%v", sessionID, localNAT.Type, localNAT.PortStep, localNAT.IsMultiIP())
 		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
 		if err != nil {
 			_ = ws.Close()
@@ -454,8 +459,8 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
-			localNATType: localNAT.Type, localNATStep: localNAT.PortStep,
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -502,7 +507,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
 				if p2pOnly {
 					cs.mu.Lock()
-					diag := formatP2PNetDiag(cs.localNATType, cs.peerNATType, cs.localSrflxCands, cs.remoteSrflxCands)
+					diag := formatP2PNetDiagDetailed(cs.localNATType, cs.peerNATType, cs.localSrflxCands, cs.remoteSrflxCands, cs.localNATMultiIP, cs.localIPv6Cands, cs.remoteIPv6Cands)
 					cs.mu.Unlock()
 					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.") + diag
 				} else if forceRelay {
@@ -1167,6 +1172,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.videoTransport = message.Transport
 		cs.videoRelay = message.Relay
 		cs.videoRelayActive.Store(message.Relay)
+		cs.videoChroma444Active.Store(message.Video != nil && message.Video.ChromaSubsampling == protocol.ChromaSubsampling444)
 		cs.activeVideoCodec = message.Codec
 		if cs.activeVideoCodec == protocol.VideoCodecAuto {
 			if message.Video != nil {
@@ -1492,13 +1498,18 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 	if cs.app != nil && cs.app.accountPrefs.BitrateCapMbps > 0 {
 		maxBitrateKbps = cs.app.accountPrefs.BitrateCapMbps * 1000
 	}
+	chroma := ""
+	if cs.sharpText444 && !cs.videoRelayActive.Load() {
+		chroma = protocol.ChromaSubsampling444
+	}
 	return protocol.VideoSettings{
-		FPS:              protocol.VideoFPSOptions[cs.videoFPSIndex],
-		Width:            preset.Width,
-		Height:           preset.Height,
-		Codec:            cs.currentVideoCodecPreference(),
-		MaxBitrateKbps:   maxBitrateKbps,
-		HideRemoteCursor: !cs.showLocalCursor,
+		FPS:               protocol.VideoFPSOptions[cs.videoFPSIndex],
+		Width:             preset.Width,
+		Height:            preset.Height,
+		Codec:             cs.currentVideoCodecPreference(),
+		MaxBitrateKbps:    maxBitrateKbps,
+		ChromaSubsampling: chroma,
+		HideRemoteCursor:  !cs.showLocalCursor,
 	}, true
 }
 
@@ -1712,6 +1723,24 @@ func (cs *controllerSession) toggleLocalCursor() {
 		return
 	}
 	cs.showLocalCursor = !cs.showLocalCursor
+	cs.sendVideoSettings()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleSharpText444() {
+	if cs == nil {
+		return
+	}
+	cs.sharpText444 = !cs.sharpText444
+	if cs.app != nil {
+		cs.app.localPrefs.SharpText444 = cs.sharpText444
+		_ = saveLocalPrefs(cs.app.localPrefs)
+	}
+	if cs.sharpText444 {
+		cs.status = tr("Sharp Text (4:4:4): On")
+	} else {
+		cs.status = tr("Sharp Text (4:4:4): Off")
+	}
 	cs.sendVideoSettings()
 	cs.updateSessionUI(func() {})
 }
@@ -2378,7 +2407,11 @@ func (cs *controllerSession) stopNegotiationTimeout() {
 }
 
 func formatP2PNetDiag(localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
-	if localNAT == "" && peerNAT == "" && localSrflx == 0 && remoteSrflx == 0 {
+	return formatP2PNetDiagDetailed(localNAT, peerNAT, localSrflx, remoteSrflx, false, 0, 0)
+}
+
+func formatP2PNetDiagDetailed(localNAT, peerNAT string, localSrflx, remoteSrflx int, localMultiIP bool, localIPv6, remoteIPv6 int) string {
+	if localNAT == "" && peerNAT == "" && localSrflx == 0 && remoteSrflx == 0 && !localMultiIP && localIPv6 == 0 && remoteIPv6 == 0 {
 		return ""
 	}
 	if localNAT == "" {
@@ -2387,7 +2420,14 @@ func formatP2PNetDiag(localNAT, peerNAT string, localSrflx, remoteSrflx int) str
 	if peerNAT == "" {
 		peerNAT = natprobe.TypeUnknown
 	}
-	return fmt.Sprintf(" [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", localNAT, peerNAT, localSrflx, remoteSrflx)
+	extra := ""
+	if localMultiIP {
+		extra += ", multi-ip"
+	}
+	if localIPv6 > 0 || remoteIPv6 > 0 {
+		extra += fmt.Sprintf("; v6: %d/%d", localIPv6, remoteIPv6)
+	}
+	return fmt.Sprintf(" [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d%s]", localNAT, peerNAT, localSrflx, remoteSrflx, extra)
 }
 
 func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
@@ -2407,18 +2447,24 @@ func (cs *controllerSession) handleNegotiationTimeout() {
 	hasAnswer := cs.remoteDescriptionReady
 	localNAT := cs.localNATType
 	localStep := cs.localNATStep
+	localMultiIP := cs.localNATMultiIP
 	peerNAT := cs.peerNATType
 	peerStep := cs.peerNATStep
 	localHosts := cs.localHostCands
 	localSrflx := cs.localSrflxCands
+	localIPv6 := cs.localIPv6Cands
 	remoteHosts := cs.remoteHostCands
 	remoteSrflx := cs.remoteSrflxCands
+	remoteIPv6 := cs.remoteIPv6Cands
 	iceState := cs.lastICEState
 	cs.mu.Unlock()
 
-	reason := formatNegotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay, localNAT, peerNAT, localSrflx, remoteSrflx)
-	log.Printf("session %s negotiation timed out (has_answer=%t ice_state=%s local_nat=%s/%d peer_nat=%s/%d local_cands=host:%d,srflx:%d remote_cands=host:%d,srflx:%d): %s",
-		cs.id, hasAnswer, iceState, localNAT, localStep, peerNAT, peerStep, localHosts, localSrflx, remoteHosts, remoteSrflx, reason)
+	reason := negotiationTimeoutReason(hasAnswer, cs.p2pOnly, cs.forceRelay)
+	if hasAnswer && cs.p2pOnly {
+		reason += formatP2PNetDiagDetailed(localNAT, peerNAT, localSrflx, remoteSrflx, localMultiIP, localIPv6, remoteIPv6)
+	}
+	log.Printf("session %s negotiation timed out (has_answer=%t ice_state=%s local_nat=%s/%d multi_ip=%v peer_nat=%s/%d local_cands=host:%d,srflx:%d,v6:%d remote_cands=host:%d,srflx:%d,v6:%d): %s",
+		cs.id, hasAnswer, iceState, localNAT, localStep, localMultiIP, peerNAT, peerStep, localHosts, localSrflx, localIPv6, remoteHosts, remoteSrflx, remoteIPv6, reason)
 	if cs.trySilentP2PRetry("negotiation timed out") {
 		return
 	}
@@ -2564,6 +2610,7 @@ func (cs *controllerSession) handleSignalAnswer(env protocol.Envelope) error {
 	pending := cs.pendingRemoteICE
 	cs.pendingRemoteICE = nil
 	cs.mu.Unlock()
+	session.SortICECandidatesIPv6First(pending)
 	for _, candidate := range pending {
 		_ = cs.peer.AddICECandidate(candidate)
 	}
@@ -2620,7 +2667,7 @@ func (cs *controllerSession) receiveLoop() {
 			log.Printf("session %s remote ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
 			mid := payload.SDPMid
 			index := payload.SDPMLineIndex
-			init := webrtc.ICECandidateInit{Candidate: payload.Candidate}
+			init := session.PrioritizeICECandidateInit(webrtc.ICECandidateInit{Candidate: payload.Candidate})
 			if mid != "" {
 				init.SDPMid = &mid
 			}
@@ -2633,6 +2680,9 @@ func (cs *controllerSession) receiveLoop() {
 				cs.remoteHostCands++
 			case "srflx":
 				cs.remoteSrflxCands++
+			}
+			if session.IsGlobalIPv6CandidateSDP(init.Candidate) {
+				cs.remoteIPv6Cands++
 			}
 			if !cs.remoteDescriptionReady {
 				cs.pendingRemoteICE = append(cs.pendingRemoteICE, init)
@@ -3159,6 +3209,7 @@ func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate)
 	if candidate == nil {
 		return
 	}
+	init := session.PrioritizeICECandidateInit(candidate.ToJSON())
 	cs.mu.Lock()
 	switch candidate.Typ {
 	case webrtc.ICECandidateTypeHost:
@@ -3166,12 +3217,16 @@ func (cs *controllerSession) onLocalICECandidate(candidate *webrtc.ICECandidate)
 	case webrtc.ICECandidateTypeSrflx:
 		cs.localSrflxCands++
 	}
+	if session.IsGlobalIPv6CandidateSDP(init.Candidate) {
+		cs.localIPv6Cands++
+	}
 	cs.mu.Unlock()
 	log.Printf("session %s local ICE candidate: type=%s protocol=%s addr=%s:%d", cs.id, candidate.Typ, candidate.Protocol, candidate.Address, candidate.Port)
-	cs.enqueueLocalICE(candidate.ToJSON())
+	cs.enqueueLocalICE(init)
 }
 
 func (cs *controllerSession) onExtraICECandidate(init webrtc.ICECandidateInit) {
+	init = session.PrioritizeICECandidateInit(init)
 	typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
 	if typ == "srflx" {
 		cs.mu.Lock()
@@ -3203,6 +3258,7 @@ func (cs *controllerSession) markLocalICEReady() {
 	pending := append([]webrtc.ICECandidateInit(nil), cs.pendingLocalICE...)
 	cs.pendingLocalICE = nil
 	cs.mu.Unlock()
+	session.SortICECandidatesIPv6First(pending)
 	for _, candidate := range pending {
 		cs.sendICECandidate(candidate)
 	}

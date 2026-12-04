@@ -95,15 +95,15 @@ func TestN4TokensObeyVisualQualityRules(t *testing.T) {
 	}
 	for _, s := range sizes {
 		if !isWholeFloat(s.val) {
-			t.Errorf("%s = %v must be an integer pixel size (L-023)", s.name, s.val)
+			t.Errorf("%s = %v must be an integer pixel size (L-026)", s.name, s.val)
 		}
 		if s.val < 12 {
-			t.Errorf("%s = %v must be >= 12px (L-023)", s.name, s.val)
+			t.Errorf("%s = %v must be >= 12px (L-026)", s.name, s.val)
 		}
 	}
 
 	if FontSans != "" {
-		t.Errorf("FontSans = %q, want empty system fallback matching Theme.Font (L-023)", FontSans)
+		t.Errorf("FontSans = %q, want empty system fallback matching Theme.Font (L-026)", FontSans)
 	}
 
 	for _, dark := range []bool{false, true} {
@@ -115,11 +115,11 @@ func TestN4TokensObeyVisualQualityRules(t *testing.T) {
 		}
 		for i, ch := range chamfers {
 			if !isWholeFloat(ch.Width) {
-				t.Errorf("dark=%v chamfer[%d] width=%v must be integer (L-023)", dark, i, ch.Width)
+				t.Errorf("dark=%v chamfer[%d] width=%v must be integer (L-026)", dark, i, ch.Width)
 			}
 		}
 		if tok.ChamferFocusRing.Width < 2 {
-			t.Errorf("dark=%v ChamferFocusRing width=%v, want >= 2px (L-023)", dark, tok.ChamferFocusRing.Width)
+			t.Errorf("dark=%v ChamferFocusRing width=%v, want >= 2px (L-026)", dark, tok.ChamferFocusRing.Width)
 		}
 		for name, layers := range map[string][]ShadowToken{
 			"hero":   tok.ShadowHeroElevation,
@@ -129,16 +129,16 @@ func TestN4TokensObeyVisualQualityRules(t *testing.T) {
 		} {
 			for i, sh := range layers {
 				if !isWholeFloat(sh.X) || !isWholeFloat(sh.Y) || !isWholeFloat(sh.Blur) || !isWholeFloat(sh.Spread) {
-					t.Errorf("dark=%v shadow %s[%d] (%v,%v,%v,%v) must use integer offsets and blur (L-023)",
+					t.Errorf("dark=%v shadow %s[%d] (%v,%v,%v,%v) must use integer offsets and blur (L-026)",
 						dark, name, i, sh.X, sh.Y, sh.Blur, sh.Spread)
 				}
 			}
 		}
 		if focusContrast := contrastRatio(tok.ColorFocusRingSolid, tok.SurfaceHeroCard.From); focusContrast < 3.0 {
-			t.Errorf("dark=%v ColorFocusRingSolid contrast against HeroCard = %.2f, want >= 3.0 (L-023)", dark, focusContrast)
+			t.Errorf("dark=%v ColorFocusRingSolid contrast against HeroCard = %.2f, want >= 3.0 (L-026)", dark, focusContrast)
 		}
 		if sep := contrastRatio(tok.ColorCanvasBG, tok.SurfaceHeroCard.From); sep < 1.08 {
-			t.Errorf("dark=%v CanvasBG vs HeroCard luminance separation = %.2f, want >= 1.08 (L-023)", dark, sep)
+			t.Errorf("dark=%v CanvasBG vs HeroCard luminance separation = %.2f, want >= 1.08 (L-026)", dark, sep)
 		}
 	}
 }

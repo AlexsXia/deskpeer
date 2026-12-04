@@ -85,7 +85,7 @@ type app struct {
 	mainWinHidden        atomic.Bool
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
-	tray                 *mygo.Tray
+	tray                 trayController
 	quitAppFn            func()
 	updateFn             func(func())
 	hideToTrayFn         func()
@@ -355,8 +355,8 @@ func main() {
 		app.startHealthMonitor()
 		app.refreshLocalLinkSpeedAsync()
 		go natmap.Default().WarmUp(context.Background())
-		if stunURL := natprobe.DefaultSTUNURLFromServer(app.apiClient().BaseURL()); stunURL != "" {
-			go natprobe.Default().WarmUp(context.Background(), []string{stunURL})
+		if stunURLs := natprobe.DefaultWarmUpSTUNURLs(app.apiClient().BaseURL()); len(stunURLs) > 0 {
+			go natprobe.Default().WarmUp(context.Background(), stunURLs)
 		}
 		go app.watchGuestShare()
 		go app.watchHostSession()

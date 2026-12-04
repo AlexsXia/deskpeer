@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"syngnat.top/deskpeer/internal/sessionstore"
 )
 
 func TestAcquireInstanceLockPreventsDuplicateSameIdentity(t *testing.T) {
@@ -283,5 +288,143 @@ func TestAcquireInstanceLockCanonicalizesDefaultAgentIdentities(t *testing.T) {
 	}
 	if got := instanceLockPath(managedID); got != instanceLockPath(standaloneID) {
 		t.Fatalf("canonical lock mismatch: %q vs %q", got, instanceLockPath(standaloneID))
+	}
+}
+
+func TestHelperCooperativeYieldLockHolderProcess(t *testing.T) {
+	idPath := os.Getenv("DESKPEER_TEST_COOP_YIELD_IDENTITY")
+	if idPath == "" {
+		return
+	}
+	release, err := acquireInstanceLock(idPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "helper coop lock:", err)
+		os.Exit(2)
+	}
+	defer release()
+	lockPath := instanceLockPath(idPath)
+	fmt.Printf("READY %d\n", os.Getpid())
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if shouldYieldInstanceLock(lockPath, os.Getpid()) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestAcquireInstanceLockCooperativeYieldWhenTerminateDenied(t *testing.T) {
+	idPath := filepath.Join(t.TempDir(), "managed-agent-identity.json")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCooperativeYieldLockHolderProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_COOP_YIELD_IDENTITY="+idPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	helperPID := cmd.Process.Pid
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait helper ready: %v", err)
+	}
+	if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+		t.Fatalf("unexpected helper output %q", line)
+	}
+
+	prevVerify := verifyAgentProcessFn
+	prevTerminate := terminateAgentProcessFn
+	verifyAgentProcessFn = func(pid int) bool { return pid == helperPID }
+	terminateAgentProcessFn = func(pid int, force bool) error { return errors.New("access is denied") }
+	t.Cleanup(func() {
+		verifyAgentProcessFn = prevVerify
+		terminateAgentProcessFn = prevTerminate
+	})
+
+	release, err := acquireInstanceLockWithMode(idPath, replaceLockModeForce, nil)
+	if err != nil {
+		t.Fatalf("expected cooperative yield to allow lock acquisition despite TerminateProcess denial: %v", err)
+	}
+	release()
+}
+
+func TestRunAuthenticatesBeforeReplacingExistingInstanceLock(t *testing.T) {
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "managed-agent-identity.json")
+	sessPath := filepath.Join(dir, "service-session.json")
+	logPath := filepath.Join(dir, "agent.log")
+	crashPath := filepath.Join(dir, "agent-crash.log")
+
+	if err := sessionstore.SaveSession(sessPath, sessionstore.Session{RefreshToken: "expired-refresh-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"invalid refresh token"}`, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperLockHolderProcess$")
+	cmd.Env = append(os.Environ(), "DESKPEER_TEST_LOCK_IDENTITY="+idPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	helperPID := cmd.Process.Pid
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait helper ready: %v", err)
+	}
+	if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+		t.Fatalf("unexpected helper output %q", line)
+	}
+
+	var terminateCalls atomic.Int32
+	prevVerify := verifyAgentProcessFn
+	prevTerminate := terminateAgentProcessFn
+	verifyAgentProcessFn = func(pid int) bool { return pid == helperPID }
+	terminateAgentProcessFn = func(pid int, force bool) error {
+		terminateCalls.Add(1)
+		return nil
+	}
+	t.Cleanup(func() {
+		verifyAgentProcessFn = prevVerify
+		terminateAgentProcessFn = prevTerminate
+	})
+
+	t.Setenv("DESKPEER_SHARE_ONLY", "")
+	t.Setenv("DESKPEER_URL", srv.URL)
+	t.Setenv("DESKPEER_SESSION_PATH", sessPath)
+	t.Setenv("DESKPEER_IDENTITY_PATH", idPath)
+	t.Setenv("DESKPEER_LOG_FILE", logPath)
+	t.Setenv("DESKPEER_AGENT_CRASH_LOG_PATH", crashPath)
+	t.Setenv("DESKPEER_REPLACE_LOCK_MODE", replaceLockModeForce)
+	t.Setenv("DESKPEER_PARENT_PID", "")
+
+	if err := run(); err == nil {
+		t.Fatal("expected run() to fail with 401 restore error")
+	}
+	if terminateCalls.Load() != 0 {
+		t.Fatalf("401 auth failure displaced existing agent lock holder (%d terminate calls)", terminateCalls.Load())
+	}
+	if _, err := acquireInstanceLock(idPath); !errors.Is(err, errAgentAlreadyRunning) {
+		t.Fatalf("expected helper process to still hold lock, got err=%v", err)
 	}
 }

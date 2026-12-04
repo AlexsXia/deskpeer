@@ -1,3 +1,4 @@
+import CryptoKit
 import DeskPeerCore
 import Foundation
 
@@ -10,7 +11,7 @@ func expect(_ condition: Bool, _ message: String) {
 
 @main
 struct DeskPeerCoreVerify {
-    static func main() throws {
+    static func main() async throws {
         // 1. X25519 + HKDF + AES-GCM round trip
         let targetId = SecureMessageCrypto.generateIdentity()
         let bundle = try SecureMessageCrypto.publicBundle(for: targetId)
@@ -182,6 +183,22 @@ struct DeskPeerCoreVerify {
         expect(VideoCodecNegotiation.nextFallback(active: .av1, negotiated: allOrder) == .vp9, "AV1 -> VP9 fallback")
         expect(VideoCodecNegotiation.nextFallback(active: .vp9, negotiated: allOrder) == .vp8, "VP9 -> VP8 fallback")
         expect(VideoCodecNegotiation.nextFallback(active: .vp8, negotiated: allOrder) == nil, "VP8 fallback terminates")
+        expect(
+            VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .av1) == 17.0 &&
+            VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp9) == 12.0 &&
+            VideoCodecNegotiation.firstFrameWatchdogSeconds(for: .vp8) == 12.0,
+            "firstFrameWatchdogSeconds stays above agent first-frame timeouts"
+        )
+        expect(
+            VideoCodecNegotiation.supportedFpsOptions == [30, 60, 90, 120] &&
+            VideoCodecNegotiation.normalizeFps(30) == 30 &&
+            VideoCodecNegotiation.normalizeFps(60) == 60 &&
+            VideoCodecNegotiation.normalizeFps(90) == 90 &&
+            VideoCodecNegotiation.normalizeFps(120) == 120 &&
+            VideoCodecNegotiation.normalizeFps(144) == 60 &&
+            VideoCodecNegotiation.normalizeFps(0) == 60,
+            "supportedFpsOptions and normalizeFps support 30/60/90/120"
+        )
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         expect(order == [.vp9, .vp8] && VideoCodecNegotiation.automaticCodec(negotiated: order) == .vp9, "VP9/VP8 fallback order")
@@ -450,10 +467,156 @@ struct DeskPeerCoreVerify {
             version: "0.0.44",
             ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
             sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
-            size: 5
+            size: 5,
+            ipaUrl: "https://example.com/44.ipa"
         )
         let bgMetaData = try BackgroundIpaDownloader.encodePendingMeta(bgMeta)
         expect(try BackgroundIpaDownloader.decodePendingMeta(bgMetaData) == bgMeta, "PendingDownloadMeta round-trips cleanly")
+        let legacyMetaData = Data(#"{"version":"0.0.44","ipaName":"deskpeer-ios-0.0.44-unsigned.ipa","sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","size":5}"#.utf8)
+        let decodedLegacyMeta = try BackgroundIpaDownloader.decodePendingMeta(legacyMetaData)
+        let rel44 = AppReleaseInfo(
+            version: "0.0.44",
+            tag: "v0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            ipaUrl: URL(string: "https://example.com/44.ipa")!,
+            size: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+        expect(bgMeta.matches(rel44) && decodedLegacyMeta.matches(rel44), "PendingDownloadMeta matches equivalent release")
+        let rel44WrongUrl = AppReleaseInfo(
+            version: "0.0.44",
+            tag: "v0.0.44",
+            ipaName: "deskpeer-ios-0.0.44-unsigned.ipa",
+            ipaUrl: URL(string: "https://example.com/44-alt.ipa")!,
+            size: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+        expect(!bgMeta.matches(rel44WrongUrl), "PendingDownloadMeta rejects different ipaUrl")
+
+        let bgDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-bg-verify-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: bgDir) }
+        let bgDownloader = BackgroundIpaDownloader(sessionIdentifier: "top.syngnat.deskpeer.verify.\(UUID().uuidString)", updatesDirectoryURL: bgDir)
+        try bgDownloader.saveResumeDataForTesting(Data("resume-plist-bytes".utf8), release: rel44)
+        expect(bgDownloader.hasResumeData(for: rel44), "BackgroundIpaDownloader keeps matching resume data")
+        expect(!bgDownloader.hasResumeData(for: rel44WrongUrl), "BackgroundIpaDownloader rejects mismatched release resume data")
+        bgDownloader.cancelDownload()
+        expect(!bgDownloader.hasResumeData(for: rel44), "cancelDownload clears persisted resume data")
+
+        let resumableDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-resumable-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: resumableDir) }
+        let sampleBytes = Data((0..<4096).map { UInt8(($0 * 17 + 5) & 0xff) })
+        let sampleSha = SHA256.hash(data: sampleBytes).map { String(format: "%02x", $0) }.joined()
+        let resumeSplit = (sampleBytes.count * 9) / 10
+        final class ResumableStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var fullData = Data()
+            nonisolated(unsafe) static var splitOffset = 0
+            nonisolated(unsafe) static var callCount = 0
+            nonisolated(unsafe) static var sawRangeHeader = ""
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.callCount += 1
+                let url = request.url!
+                if Self.splitOffset == 0 {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["ETag": "\"ios-v1\"", "Content-Length": "\(Self.fullData.count)"]
+                    )!
+                    client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Self.fullData)
+                    client?.urlProtocolDidFinishLoading(self)
+                    return
+                }
+                if Self.callCount == 1 {
+                    let resp = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["ETag": "\"ios-v1\"", "Content-Length": "\(Self.fullData.count)"]
+                    )!
+                    client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Self.fullData.prefix(Self.splitOffset))
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                        guard let self else { return }
+                        self.client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                    }
+                    return
+                }
+                Self.sawRangeHeader = request.value(forHTTPHeaderField: "Range") ?? ""
+                let rest = Self.fullData.dropFirst(Self.splitOffset)
+                let resp = HTTPURLResponse(
+                    url: url,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "ETag": "\"ios-v1\"",
+                        "Content-Range": "bytes \(Self.splitOffset)-\(Self.fullData.count - 1)/\(Self.fullData.count)",
+                        "Content-Length": "\(rest.count)"
+                    ]
+                )!
+                client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(rest))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        ResumableStubURLProtocol.fullData = sampleBytes
+        ResumableStubURLProtocol.splitOffset = resumeSplit
+        ResumableStubURLProtocol.callCount = 0
+        ResumableStubURLProtocol.sawRangeHeader = ""
+
+        let stubConfig = URLSessionConfiguration.ephemeral
+        stubConfig.protocolClasses = [ResumableStubURLProtocol.self]
+        let stubChecker = AppUpdateChecker(urlSession: URLSession(configuration: stubConfig))
+        let resumeRelease = AppReleaseInfo(
+            version: "0.0.51",
+            tag: "v0.0.51",
+            ipaName: "deskpeer-ios-0.0.51-unsigned.ipa",
+            ipaUrl: URL(string: "https://example.com/51.ipa")!,
+            size: Int64(sampleBytes.count),
+            sha256: sampleSha
+        )
+        var firstFailed = false
+        do {
+            _ = try await stubChecker.downloadIpa(resumeRelease, updatesDirectory: resumableDir, maxAutoRetries: 0) { _ in }
+        } catch {
+            firstFailed = true
+        }
+        expect(firstFailed, "downloadIpa surfaces error on truncated first attempt when retries=0")
+        let partFile = resumableDir.appendingPathComponent("deskpeer-ios-0.0.51-unsigned.ipa.part")
+        let preservedSize = ((try? FileManager.default.attributesOfItem(atPath: partFile.path)[.size] as? NSNumber)?.intValue) ?? 0
+        expect(preservedSize == resumeSplit, "downloadIpa preserves 90% partial file after network drop")
+
+        let resumedFileURL = try await stubChecker.downloadIpa(resumeRelease, updatesDirectory: resumableDir, maxAutoRetries: 0) { _ in }
+        expect(ResumableStubURLProtocol.sawRangeHeader == "bytes=\(resumeSplit)-", "downloadIpa sends exact Range header on retry")
+        expect(try Data(contentsOf: resumedFileURL) == sampleBytes, "downloadIpa produces exact SHA-256 verified IPA after 90% resume")
+
+        // Checksum mismatch removes corrupted .part/.meta files rather than preserving poisoned cache.
+        ResumableStubURLProtocol.callCount = 99
+        ResumableStubURLProtocol.splitOffset = 0
+        let wrongShaRelease = AppReleaseInfo(
+            version: "0.0.51",
+            tag: "v0.0.51",
+            ipaName: "deskpeer-ios-0.0.51-bad.ipa",
+            ipaUrl: URL(string: "https://example.com/51-bad.ipa")!,
+            size: Int64(sampleBytes.count),
+            sha256: String(repeating: "0", count: 64)
+        )
+        var mismatchCaught = false
+        do {
+            _ = try await stubChecker.downloadIpa(wrongShaRelease, updatesDirectory: resumableDir, maxAutoRetries: 0) { _ in }
+        } catch AppUpdateError.checksumMismatch {
+            mismatchCaught = true
+        }
+        expect(mismatchCaught, "downloadIpa throws checksumMismatch when SHA-256 differs")
+        expect(!FileManager.default.fileExists(atPath: resumableDir.appendingPathComponent("deskpeer-ios-0.0.51-bad.ipa.part").path), "downloadIpa cleans .part after checksumMismatch")
+
+        let parsedRange = AppUpdateChecker.parseContentRange("bytes 900-999/1000")
+        expect(parsedRange?.start == 900 && parsedRange?.end == 999 && parsedRange?.total == 1000, "parseContentRange handles valid 206 Content-Range")
+
         let shaFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: shaFile) }
         try Data("hello".utf8).write(to: shaFile)
@@ -587,6 +750,15 @@ struct DeskPeerCoreVerify {
         expect(videoCfgJson.contains("\"max_bitrate_kbps\":24000"), "VideoSettings encodes max_bitrate_kbps")
         let videoCfgDecoded = try Wire.decoder.decode(ControlMessage.self, from: videoCfgData)
         expect(videoCfgDecoded.video?.maxBitrateKbps == 24_000, "VideoSettings decodes max_bitrate_kbps")
+
+        let globalV6Host = "candidate:10 1 udp 2122194687 240e:3b0:1234::1 50000 typ host"
+        let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
+        expect(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false), "allow global unicast IPv6 host")
+        expect(!VideoCodecNegotiation.isIceCandidateAllowed("candidate:20 1 udp 2122 2001:0::1 50000 typ host", forceTurn: false), "reject Teredo IPv6")
+        expect(!VideoCodecNegotiation.isIceCandidateAllowed("candidate:21 1 udp 2122 fdfe:dcba::1 50000 typ host", forceTurn: false), "reject ULA Fake-IPv6")
+        let shapedV6 = IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host).split(whereSeparator: { $0.isWhitespace })
+        let shapedV4 = IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host).split(whereSeparator: { $0.isWhitespace })
+        expect((UInt32(shapedV6[3]) ?? 0) > (UInt32(shapedV4[3]) ?? 0), "prioritize global IPv6 host over IPv4 host")
 
         print("DeskPeerCoreVerify: all checks passed")
     }

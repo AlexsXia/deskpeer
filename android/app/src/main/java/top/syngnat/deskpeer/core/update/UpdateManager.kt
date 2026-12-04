@@ -201,6 +201,7 @@ class UpdateManager(context: Context) {
     fun cancelDownload() {
         val jobToCancel: Job?
         val callToCancel: Call?
+        val available = stateFlow.value.available
         synchronized(downloadControlLock) {
             cancelRequested = true
             jobToCancel = activeDownloadJob
@@ -210,6 +211,13 @@ class UpdateManager(context: Context) {
         }
         callToCancel?.cancel()
         jobToCancel?.cancel()
+        if (jobToCancel == null && available != null) {
+            appScope.launch(Dispatchers.IO) {
+                val dir = File(appContext.cacheDir, "updates")
+                val part = File(dir, "${available.apkName}.part")
+                ResumableFileDownloader.clearPartFiles(part, ResumableFileDownloader.metaFileFor(part))
+            }
+        }
         UpdateDownloadService.stopProgress(appContext)
         stateFlow.update {
             it.copy(
@@ -252,11 +260,21 @@ class UpdateManager(context: Context) {
             return true
         }
         cancelRequested = false
-        UpdateDownloadService.start(appContext, update.version, 0)
+        val updatesDir = File(appContext.cacheDir, "updates")
+        val partFile = File(updatesDir, "${update.apkName}.part")
+        val initialProgress = ResumableFileDownloader.readResumableProgress(
+            partFile = partFile,
+            metaFile = ResumableFileDownloader.metaFileFor(partFile),
+            url = update.apkUrl,
+            sha256 = update.sha256,
+            expectedSize = update.size,
+        ) ?: 0f
+        val initialPercent = (initialProgress * 100f).toInt().coerceIn(0, 100)
+        UpdateDownloadService.start(appContext, update.version, initialPercent)
         stateFlow.update {
             it.copy(
                 downloading = true,
-                downloadProgress = 0f,
+                downloadProgress = initialProgress,
                 downloaded = false,
                 installing = false,
                 needsInstallPermission = false,
@@ -398,65 +416,84 @@ class UpdateManager(context: Context) {
         val dir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, update.apkName)
         val temp = File(dir, "${update.apkName}.part")
-        if (temp.exists()) temp.delete()
-        if (target.exists()) target.delete()
-        val request = Request.Builder()
-            .url(update.apkUrl)
-            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
-            .build()
-        val call = client.newCall(request)
-        synchronized(downloadControlLock) {
-            if (cancelRequested) {
-                throw CancellationException("Download cancelled")
+        val metaFile = ResumableFileDownloader.metaFileFor(temp)
+
+        dir.listFiles()?.forEach { child ->
+            if (child.name != target.name && child.name != temp.name && child.name != metaFile.name) {
+                child.delete()
             }
-            activeDownloadCall = call
         }
+
+        if (target.exists()) {
+            val validExisting = runCatching {
+                verifyApk(target, update)
+                target
+            }.getOrNull()
+            if (validExisting != null) {
+                ResumableFileDownloader.clearPartFiles(temp, metaFile)
+                stateFlow.update { it.copy(downloadProgress = 1f) }
+                return validExisting
+            }
+            target.delete()
+        }
+
+        if (cancelRequested) {
+            throw CancellationException("Download cancelled")
+        }
+
+        var lastProgress = -1
         try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("APK request failed: ${response.code}")
-                val body = response.body ?: throw IOException("empty APK response")
-                val total = body.contentLength().takeIf { it > 0 } ?: update.size
-                var received = 0L
-                var lastProgress = -1
-                temp.outputStream().use { output ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            if (cancelRequested) {
-                                throw CancellationException("Download cancelled")
-                            }
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            received += read
-                            if (total > 0) {
-                                val progress = (received.toFloat() / total).coerceIn(0f, 1f)
-                                val bucket = (progress * 100).toInt()
-                                if (bucket != lastProgress) {
-                                    lastProgress = bucket
-                                    stateFlow.update { it.copy(downloadProgress = progress) }
-                                    UpdateDownloadService.updateProgress(appContext, update.version, bucket)
-                                }
-                            }
+            ResumableFileDownloader.download(
+                client = client,
+                url = update.apkUrl,
+                sha256 = update.sha256,
+                expectedSize = update.size,
+                userAgent = "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}",
+                partFile = temp,
+                metaFile = metaFile,
+                isCancelled = { cancelRequested },
+                onCallStarted = { call ->
+                    synchronized(downloadControlLock) {
+                        if (call != null && cancelRequested) {
+                            call.cancel()
+                        }
+                        activeDownloadCall = call
+                    }
+                },
+                onProgress = { received, total ->
+                    if (total > 0L) {
+                        val progress = (received.toFloat() / total).coerceIn(0f, 1f)
+                        val bucket = (progress * 100).toInt()
+                        if (bucket != lastProgress) {
+                            lastProgress = bucket
+                            stateFlow.update { it.copy(downloadProgress = progress) }
+                            UpdateDownloadService.updateProgress(appContext, update.version, bucket)
                         }
                     }
-                }
-            }
+                },
+            )
             verifyApk(temp, update)
             if (!temp.renameTo(target)) {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()
             }
+            metaFile.delete()
             return target
+        } catch (c: CancellationException) {
+            ResumableFileDownloader.clearPartFiles(temp, metaFile)
+            target.delete()
+            throw c
+        } catch (u: UpdateException) {
+            ResumableFileDownloader.clearPartFiles(temp, metaFile)
+            target.delete()
+            throw u
         } catch (t: Throwable) {
-            temp.delete()
+            // Preserve .part and .part.meta on network errors so retrying resumes from disk.
             target.delete()
             throw t
         } finally {
             synchronized(downloadControlLock) {
-                if (activeDownloadCall === call) {
-                    activeDownloadCall = null
-                }
+                activeDownloadCall = null
             }
         }
     }

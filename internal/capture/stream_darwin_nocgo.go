@@ -18,6 +18,11 @@ func StartDisplayStream(_ context.Context, _, _, _, _ int, _ bool) (*DisplayStre
 	return nil, errors.New("ScreenCaptureKit stream requires CGO")
 }
 
+// StartDisplayStreamWithFormat reports that ScreenCaptureKit streaming requires CGO on macOS.
+func StartDisplayStreamWithFormat(_ context.Context, _, _, _, _ int, _, _ bool) (*DisplayStream, error) {
+	return nil, errors.New("ScreenCaptureKit stream requires CGO")
+}
+
 // ReadFrame always returns an error when CGO is disabled.
 func (s *DisplayStream) ReadFrame(_ []byte, _ int) (bool, error) {
 	return false, errors.New("ScreenCaptureKit stream requires CGO")
