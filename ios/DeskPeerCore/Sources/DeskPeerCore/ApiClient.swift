@@ -62,7 +62,10 @@ public actor ApiClient {
             self.session = URLSession(configuration: cfg)
         }
         let stored = secureStore.serverUrl(defaultURL: defaultServerURL)
-        self.baseURL = (try? Self.validateAndNormalizeBaseURL(stored)) ?? defaultServerURL
+        if Self.isLegacyDefaultServerURL(stored) {
+            secureStore.setServerUrl("")
+        }
+        self.baseURL = (try? Self.resolveBaseURL(stored, defaultServerURL: defaultServerURL)) ?? defaultServerURL
     }
 
     public func currentBaseUrl() -> String { baseURL }
@@ -362,10 +365,24 @@ public actor ApiClient {
         return s
     }
 
+    private static let legacyDefaultServerURLs: [String] = [
+        "https://signal.syngnat.top:8443",
+        "https://signal.syngnat.top",
+        "https://signal-direct.syngnat.top:8443",
+        "https://signal-direct.syngnat.top",
+    ]
+
+    public static func isLegacyDefaultServerURL(_ raw: String) -> Bool {
+        let trimmed = trimServerURL(raw)
+        return legacyDefaultServerURLs.contains { trimmed.caseInsensitiveCompare($0) == .orderedSame }
+    }
+
     public static func isDefaultServerURL(_ raw: String, defaultServerURL: String = ApiClient.defaultServerURL) -> Bool {
         let trimmed = trimServerURL(raw)
         let def = trimServerURL(defaultServerURL)
-        return trimmed.isEmpty || trimmed.caseInsensitiveCompare(def) == .orderedSame
+        return trimmed.isEmpty ||
+            trimmed.caseInsensitiveCompare(def) == .orderedSame ||
+            isLegacyDefaultServerURL(trimmed)
     }
 
     public static func editableServerURL(_ raw: String, defaultServerURL: String = ApiClient.defaultServerURL) -> String {

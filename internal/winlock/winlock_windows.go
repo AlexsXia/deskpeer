@@ -408,6 +408,28 @@ func IsServiceRunning() bool {
 	return QueryServiceStatus() == ServiceRunning
 }
 
+func QueryServiceBinaryConfig() (ServiceBinaryConfig, error) {
+	handle, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return ServiceBinaryConfig{}, err
+	}
+	m := &mgr.Mgr{Handle: handle}
+	defer m.Disconnect()
+
+	sHandle, err := windows.OpenService(m.Handle, windows.StringToUTF16Ptr(ServiceName), windows.SERVICE_QUERY_CONFIG)
+	if err != nil {
+		return ServiceBinaryConfig{}, err
+	}
+	service := &mgr.Service{Name: ServiceName, Handle: sHandle}
+	defer service.Close()
+
+	cfg, err := service.Config()
+	if err != nil {
+		return ServiceBinaryConfig{}, err
+	}
+	return ParseServiceBinaryPath(cfg.BinaryPathName), nil
+}
+
 func InstallServiceElevated(serviceExe, agentExe, configPath, ownerSID string) error {
 	params := fmt.Sprintf(`install --agent "%s" --config "%s"`, agentExe, configPath)
 	if strings.TrimSpace(ownerSID) != "" {

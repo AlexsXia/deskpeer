@@ -82,7 +82,12 @@ func loadLocalPrefsFromPath(path string) LocalUIPrefs {
 	if err := json.Unmarshal(data, &loaded); err != nil {
 		return def
 	}
-	return normalizeLocalPrefs(loaded)
+	migrated := isLegacyDefaultServerURL(loaded.ServerURL)
+	normalized := normalizeLocalPrefs(loaded)
+	if migrated {
+		_ = saveLocalPrefsToPath(path, normalized)
+	}
+	return normalized
 }
 
 func saveLocalPrefs(prefs LocalUIPrefs) error {

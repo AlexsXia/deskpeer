@@ -52,6 +52,10 @@ func IsServiceRunning() bool {
 	return false
 }
 
+func QueryServiceBinaryConfig() (ServiceBinaryConfig, error) {
+	return ServiceBinaryConfig{}, ErrUnsupported
+}
+
 func InstallServiceElevated(serviceExe, agentExe, configPath, ownerSID string) error {
 	return ErrUnsupported
 }

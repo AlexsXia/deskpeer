@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -142,4 +144,56 @@ func TestSessionRunnerLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("runner did not stop")
 	}
+}
+
+func TestSessionRunnerRestartsOnConfigOrAgentChange(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	agentPath := filepath.Join(dir, "deskpeer-agent.exe")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agentPath, []byte("binary-v1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 20 * time.Millisecond,
+		configPath:   cfgPath,
+		agentPath:    agentPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+
+	// Modifying configPath restarts the running child.
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5","device_name":"PC"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitKilled(t, first)
+	waitLaunch(t, launcher.launches, 1)
+	second := launcher.last()
+
+	// Modifying agentPath also restarts the running child.
+	if err := os.WriteFile(agentPath, []byte("binary-v2-longer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	waitKilled(t, second)
+	waitLaunch(t, launcher.launches, 1)
 }

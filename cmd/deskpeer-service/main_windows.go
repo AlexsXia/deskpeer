@@ -220,6 +220,7 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			launcher:   windowsLauncher{config: h.config},
 			log:        h.log,
 			configPath: h.config.ConfigPath,
+			agentPath:  h.config.AgentPath,
 		}
 		runner.Run(ctx)
 		close(finished)

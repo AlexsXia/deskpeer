@@ -220,10 +220,7 @@ func main() {
 	captureCheck := len(os.Args) > 1 && os.Args[1] == "capture-check"
 	mygo.App.SetLanguages("en", "zh-Hans")
 
-	baseURL := strings.TrimSpace(os.Getenv("DESKPEER_URL"))
-	if baseURL == "" {
-		baseURL = defaultServerURL
-	}
+	baseURL := effectiveServerURL(os.Getenv("DESKPEER_URL"))
 
 	app := &app{
 		client: client.New(baseURL),

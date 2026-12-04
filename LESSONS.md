@@ -130,3 +130,11 @@
 - **证据**：2026-12-03 用户实机反馈 iOS（5G）控制跟前 Mac 报 `target device is offline` 且 Mac 端信令测速 5000+ ms / 显示离线；核查 `cmd/deskpeer-agent/main.go:534-552`、`cmd/deskpeer/account_sync.go:314-344`、`internal/server/server.go:264-285` 与 `internal/client/client.go:714-740` 确认上述三处放大链条。
 - **Seen**：1×（2026-12-03）
 - **正确做法**：在 `cmd/deskpeer-agent/reconnect.go` 通过 `runSignalKeepalive` 使用 `20s` 间隔、`10s` 超时与连续 2 次失败断连，并同步放宽桌面端 `pingSignalingNow()` 超时至 `10s` 且给账号同步 WS 加 `25s` 保活；在 `internal/server/proxy_ip.go` 按 `DESKPEER_TRUST_CF_PROXY=1` 校验 Cloudflare CIDR 后提取 `CF-Connecting-IP`；在 `internal/client/client.go` 仅查 `stun.`/`turn.` 并过滤 Cloudflare CIDR；在三端客户端将 `target device is offline` 本地化为可排查提示。
+
+### L-015 切换默认信令服务器时必须在全端自动迁移本地持久化的旧默认地址
+
+- **规则**：更换客户端默认信令服务器地址（如 `defaultServerURL` / `DEFAULT_SERVER_URL`）时，Desktop、Agent、Android、iOS 必须同步把历代旧默认地址纳入 `isDefaultServerURL` / 入口解析并在启动读取本地配置时自动迁移回当前默认地址（清空自定义覆盖值），禁止仅修改编译期默认常量。
+- **原因**：`v0.0.45` 及更早版本会把当时生效的默认地址（`https://signal.syngnat.top:8443`）作为明文持久化写入本地 `ui-prefs.json` 或客户端存储；同时 Windows 客户端在决定是否托管被控端时仅检查 `DeskPeerService` 是否 `Running`，未校验 SCM 中的 `--agent` / `--config` 是否指向当前安装目录的 `deskpeer-agent.exe` 与 `C:\ProgramData\DeskPeer\service-agent.json`。切换默认节点为 `https://43.139.148.5` 后，旧服务若仍指向历史目录（如 `2026/11/28`）与旧 `agent.json`，就会让桌面端连新服而托管 Agent 连旧服，各自在线却处于两个独立内存 `hub`，互相看不到对方在线（脑裂）。
+- **证据**：`2d6274b`（2026-12-03 将默认信令切换至 `https://43.139.148.5`）；2026-12-04 用户实机反馈已升至最新 `v0.0.47` 的 Windows 与 Android 同时在线却互相看不到对方在线，实测 `https://signal.syngnat.top:8443/healthz` 仍在运行 `v0.0.45` 而 `https://43.139.148.5/healthz` 运行 `v0.0.47`，且 Windows 上 `DeskPeer.exe` 已连 `43.139.148.5` 而旧安装目录的 `DeskPeerService` / `deskpeer-agent.exe`（读取旧 `agent.json`）仍在连 `https://signal.syngnat.top:8443`。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：在 `cmd/deskpeer`（`account_sync.go` / `local_prefs.go` / `main.go` / `win_service_windows.go`）、`cmd/deskpeer-agent`（`server_url.go`）、`android/.../ApiClient.kt` 与 `ios/DeskPeerCore/.../ApiClient.swift` 中统一维护历史默认地址迁移清单与启动自动清零回迁；在 `internal/winlock/service_config.go` 与 `win_service_windows.go` 校验 `DeskPeerService` 的 `--agent` 与 `--config` 指向当前安装后再跳过用户态托管，在 `cmd/deskpeer-service/runner.go` 同时监听 `configPath` 与 `agentPath` 变更自动重启，并在全端补充单元测试。
