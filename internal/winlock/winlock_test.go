@@ -65,3 +65,12 @@ func TestIsSystemProfileDir(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildLockedFileSDDL(t *testing.T) {
+	if got := buildLockedFileSDDL(""); got != "D:P(A;;FA;;;SY)(A;;FA;;;BA)" {
+		t.Fatalf("buildLockedFileSDDL(\"\") = %q", got)
+	}
+	if got := buildLockedFileSDDL(" S-1-5-21-1-2-3-1001 "); got != "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;S-1-5-21-1-2-3-1001)" {
+		t.Fatalf("buildLockedFileSDDL(owner) = %q", got)
+	}
+}

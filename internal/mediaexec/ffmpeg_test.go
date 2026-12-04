@@ -174,3 +174,76 @@ func TestFindFFmpegCandidatesPreservesPriorityOrder(t *testing.T) {
 		t.Fatalf("unexpected candidate priority order: override=%d bundled=%d path=%d in %v", iOverride, iBundled, iPath, candidates)
 	}
 }
+
+func TestFindFFmpegSystemModeOnlyResolvesRelativeToExecutable(t *testing.T) {
+	root := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+
+	name := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		name = "ffmpeg.exe"
+	}
+
+	exeDir := filepath.Join(root, "install", "bin")
+	trustedDir := filepath.Join(exeDir, "ffmpeg")
+	parentEscapeDir := filepath.Join(root, "install", "Resources", "ffmpeg")
+	overrideDir := filepath.Join(root, "attacker-override")
+	pathDir := filepath.Join(root, "attacker-path")
+	cwdDir := filepath.Join(root, "attacker-cwd")
+	for _, dir := range []string{trustedDir, parentEscapeDir, overrideDir, pathDir, cwdDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	trustedBin := filepath.Join(trustedDir, name)
+	parentBin := filepath.Join(parentEscapeDir, name)
+	overrideBin := filepath.Join(overrideDir, name)
+	pathBin := filepath.Join(pathDir, name)
+	cwdBin := filepath.Join(cwdDir, name)
+	for _, p := range []string{trustedBin, parentBin, overrideBin, pathBin, cwdBin} {
+		if err := os.WriteFile(p, []byte("bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chdir(cwdDir); err != nil {
+		t.Fatal(err)
+	}
+
+	prevSys := isRunningAsSystemFn
+	prevExe := osExecutableFn
+	isRunningAsSystemFn = func() bool { return true }
+	osExecutableFn = func() (string, error) { return filepath.Join(exeDir, "deskpeer-agent.exe"), nil }
+	t.Cleanup(func() {
+		isRunningAsSystemFn = prevSys
+		osExecutableFn = prevExe
+	})
+
+	t.Setenv("DESKPEER_FFMPEG_PATH", overrideBin)
+	t.Setenv("DESKPEER_DEV_CWD", "1")
+	t.Setenv("PATH", pathDir)
+
+	candidates := FindFFmpegCandidates()
+	if len(candidates) != 1 {
+		t.Fatalf("system mode candidates = %v, want only [%s]", candidates, trustedBin)
+	}
+	got, err := FindFFmpeg()
+	if err != nil {
+		t.Fatalf("FindFFmpeg in system mode: %v", err)
+	}
+	if filepath.Clean(got) != filepath.Clean(trustedBin) {
+		t.Fatalf("FindFFmpeg in system mode = %q, want %q", got, trustedBin)
+	}
+
+	// Remove trusted binary -> must NOT fall back to env/PATH/CWD/parent.
+	if err := os.Remove(trustedBin); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := FindFFmpeg(); err == nil {
+		t.Fatalf("system mode fell back to untrusted ffmpeg %q", got)
+	}
+}

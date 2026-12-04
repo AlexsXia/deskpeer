@@ -358,7 +358,40 @@ func measurePacketFPS(frames, firstAt, lastAt int64) float64 {
 	return float64(frames-1) / time.Duration(lastAt-firstAt).Seconds()
 }
 
+type remoteICEBuffer struct {
+	ready   bool
+	pending []webrtc.ICECandidateInit
+}
+
+func (b *remoteICEBuffer) add(payload protocol.ICEPayload, apply func(webrtc.ICECandidateInit) error) error {
+	mid := payload.SDPMid
+	index := payload.SDPMLineIndex
+	init := session.PrioritizeICECandidateInit(webrtc.ICECandidateInit{Candidate: payload.Candidate})
+	if mid != "" {
+		init.SDPMid = &mid
+	}
+	if index != 0 || mid != "" {
+		init.SDPMLineIndex = &index
+	}
+	if !b.ready {
+		b.pending = append(b.pending, init)
+		return nil
+	}
+	return apply(init)
+}
+
+func (b *remoteICEBuffer) markReady(apply func(webrtc.ICECandidateInit) error) {
+	b.ready = true
+	pending := b.pending
+	b.pending = nil
+	session.SortICECandidatesIPv6First(pending)
+	for _, candidate := range pending {
+		_ = apply(candidate)
+	}
+}
+
 func receiveSignals(ws *client.SignalConn, peer *session.Peer, accepted chan<- struct{}, failures chan<- error, mediaReady *atomic.Bool) {
+	var remoteICE remoteICEBuffer
 	for {
 		env, err := ws.Receive(context.Background())
 		if err != nil {
@@ -384,21 +417,13 @@ func receiveSignals(ws *client.SignalConn, peer *session.Peer, accepted chan<- s
 				pushFailure(failures, err)
 				return
 			}
+			remoteICE.markReady(peer.AddICECandidate)
 		case protocol.TypeSignalICE:
 			var payload protocol.ICEPayload
 			if err := env.DecodePayload(&payload); err != nil {
 				continue
 			}
-			mid := payload.SDPMid
-			index := payload.SDPMLineIndex
-			init := webrtc.ICECandidateInit{Candidate: payload.Candidate}
-			if mid != "" {
-				init.SDPMid = &mid
-			}
-			if index != 0 || mid != "" {
-				init.SDPMLineIndex = &index
-			}
-			if err := peer.AddICECandidate(init); err != nil {
+			if err := remoteICE.add(payload, peer.AddICECandidate); err != nil {
 				continue
 			}
 		case protocol.TypeSessionReject:

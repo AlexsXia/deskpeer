@@ -67,6 +67,16 @@ const videoMidStreamHealthyReset = 30 * time.Second
 var videoMidStreamStallTimeout = 6 * time.Second
 
 func videoFirstFrameTimeout(codec protocol.VideoCodec) time.Duration {
+	return videoFirstFrameTimeoutForBackend(codec, "")
+}
+
+func videoFirstFrameTimeoutForBackend(codec protocol.VideoCodec, captureBackend string) time.Duration {
+	if isNativeCaptureBackend(captureBackend) {
+		if codec == protocol.VideoCodecAV1 {
+			return 6 * time.Second
+		}
+		return 5 * time.Second
+	}
 	if codec == protocol.VideoCodecAV1 {
 		return 15 * time.Second
 	}
@@ -151,7 +161,8 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		var lastFrameAt atomic.Int64
 		var midStreamStalled atomic.Bool
 		runStartedAt := time.Now()
-		firstFrameTimer := time.AfterFunc(videoFirstFrameTimeout(codec), func() {
+		firstFrameTimeout := videoFirstFrameTimeoutForBackend(codec, captureBackend)
+		firstFrameTimer := time.AfterFunc(firstFrameTimeout, func() {
 			if !firstFrameSeen.Load() {
 				firstFrameTimedOut.Store(true)
 				cancel()
@@ -281,7 +292,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
 				if isTransient {
-					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, videoFirstFrameTimeout(codec), stderrText)
+					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)
 				}
 				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
 					if logger := s.agent.loggerOrNil(); logger != nil {
@@ -296,7 +307,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					}
 					return errVideoReconfigure
 				}
-				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, videoFirstFrameTimeout(codec), stderrText)
+				return fmt.Errorf("%s encoder produced no frames within %s; %s", codec, firstFrameTimeout, stderrText)
 			}
 			if firstFrameSeen.Load() && (!wasCancelled || isTransient) {
 				return fmt.Errorf("%w: %s capture interrupted: %w; %s", errVideoCaptureTransient, codec, err, stderrText)

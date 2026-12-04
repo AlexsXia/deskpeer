@@ -96,10 +96,13 @@ func (s *liveSession) currentEffectiveBitrateBps() int {
 	if scale <= 0 {
 		scale = 100
 	}
-	return effectiveVideoBitrate(
+	relay := s.relayTransport.Load()
+	fps := effectiveVideoFPS(s.currentVideoCodec(), settings.FPS, settings.Width, settings.Height, relay)
+	return effectiveVideoBitrateForFPS(
 		settings.Width,
 		settings.Height,
-		s.relayTransport.Load(),
+		fps,
+		relay,
 		s.fileTransferActive(),
 		scale,
 		settings.MaxBitrateKbps,

@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const serviceName = "DeskPeerService"
@@ -52,8 +53,14 @@ func checkService(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := agentcfg.Apply(cfg.ConfigPath); err != nil {
-		return err
+	var applyErr error
+	if winlock.IsRunningAsSystem() {
+		applyErr = agentcfg.ApplySystemSafe(cfg.ConfigPath)
+	} else {
+		applyErr = agentcfg.Apply(cfg.ConfigPath)
+	}
+	if applyErr != nil {
+		return applyErr
 	}
 	command, err := buildAgentCommand(cfg)
 	if err != nil {
@@ -80,15 +87,28 @@ func installService(args []string) error {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
 	enableSoftwareSASGeneration()
-	healSharedServiceDataDir(cfg.OwnerSID)
-	if _, statErr := os.Stat(cfg.ConfigPath); errors.Is(statErr, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(filepath.Dir(cfg.ConfigPath), 0o700); mkErr != nil {
-			return fmt.Errorf("create config dir: %w", mkErr)
+	healSharedServiceDataDir(nil, cfg.OwnerSID)
+	cfgDir := filepath.Dir(cfg.ConfigPath)
+	if isReparsePoint(cfgDir) {
+		return fmt.Errorf("refusing to use reparse point config directory: %s", cfgDir)
+	}
+	if mkErr := os.MkdirAll(cfgDir, 0o700); mkErr != nil {
+		return fmt.Errorf("create config dir: %w", mkErr)
+	}
+	if isReparsePoint(cfgDir) {
+		return fmt.Errorf("refusing to use reparse point config directory: %s", cfgDir)
+	}
+	if info, lstatErr := os.Lstat(cfg.ConfigPath); lstatErr == nil {
+		if info.IsDir() || info.Mode()&os.ModeSymlink != 0 || isReparsePoint(cfg.ConfigPath) {
+			return fmt.Errorf("refusing to use unsafe config path: %s", cfg.ConfigPath)
 		}
+	} else if errors.Is(lstatErr, os.ErrNotExist) {
 		if wrErr := os.WriteFile(cfg.ConfigPath, []byte("{}\n"), 0o600); wrErr != nil {
 			return fmt.Errorf("create placeholder config: %w", wrErr)
 		}
-		healSharedServiceDataDir(cfg.OwnerSID)
+		healSharedServiceDataDir(nil, cfg.OwnerSID)
+	} else {
+		return fmt.Errorf("stat config path: %w", lstatErr)
 	}
 	cfg, err = parseServiceArgs(args)
 	if err != nil {
@@ -157,7 +177,7 @@ func enableSoftwareSASGeneration() {
 }
 
 func ensureSharedServiceDataDir(ownerSID string) {
-	healSharedServiceDataDir(ownerSID)
+	healSharedServiceDataDir(nil, ownerSID)
 }
 
 func uninstallService() error {
@@ -211,8 +231,13 @@ func runService(args []string) error {
 	if err != nil {
 		return err
 	}
-	healSharedServiceDataDir(cfg.OwnerSID)
-	return svc.Run(serviceName, &serviceHandler{config: cfg, log: newServiceLogger()})
+	logger := newServiceLogger()
+	ownerSID := strings.TrimSpace(cfg.OwnerSID)
+	if ownerSID == "" {
+		ownerSID = activeConsoleUserSID(windows.WTSGetActiveConsoleSessionId())
+	}
+	healSharedServiceDataDir(logger, resolveServiceDataOwnerSID(cfg.OwnerSID, ownerSID))
+	return svc.Run(serviceName, &serviceHandler{config: cfg, log: logger})
 }
 
 type serviceHandler struct {
@@ -234,13 +259,17 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 			configPath: h.config.ConfigPath,
 			agentPath:  h.config.AgentPath,
 			onActiveSession: func(sid uint32) {
-				userSID := activeConsoleUserSID(sid)
-				if sid == healedSessionID && userSID == healedUserSID {
+				targetSID := strings.TrimSpace(h.config.OwnerSID)
+				if targetSID == "" {
+					targetSID = activeConsoleUserSID(sid)
+				}
+				targetSID = resolveServiceDataOwnerSID(h.config.OwnerSID, targetSID)
+				if sid == healedSessionID && targetSID == healedUserSID {
 					return
 				}
 				healedSessionID = sid
-				healedUserSID = userSID
-				healSharedServiceDataDir(h.config.OwnerSID, userSID)
+				healedUserSID = targetSID
+				healSharedServiceDataDir(h.log, targetSID)
 			},
 		}
 		runner.Run(ctx)

@@ -42,7 +42,7 @@ func videoRawStdinArgsWithChroma(
 	if srcHeight <= 0 {
 		srcHeight = height
 	}
-	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	vf := videoScaleFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt)
 
@@ -84,7 +84,7 @@ func videoY4MStdinArgsWithChroma(
 	scale, maxBitrateKbps int,
 	chroma444 bool,
 ) []string {
-	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
 	args := []string{

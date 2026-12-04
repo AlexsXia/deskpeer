@@ -51,6 +51,8 @@ func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
 	for _, raw := range []string{
 		"198.18.0.1", "198.19.255.254", "169.254.1.2", "fe80::1", "0.0.0.0", "224.0.0.1",
 		"fc00::1", "fd12:3456:789a::1", "fdfe:dcba:9876::1", "2001:0::1", "2002:c000:0201::1", "ff02::fb", "::",
+		"2001:2::1", "2001:10::1", "2001:1f:ffff::1", "2001:20::1", "2001:2f:ffff::1",
+		"2001:db8::1", "3fff::1", "3fff:fff::1",
 	} {
 		if allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = true, want false", raw)
@@ -58,7 +60,7 @@ func TestAllowICEIPRejectsFakeIPAndLinkLocalRanges(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"192.168.1.142", "14.216.58.66", "198.20.0.1", "10.0.0.5", "127.0.0.1",
-		"240e:3b0:1234::1", "2409:8a00:1::5", "2001:db8::1", "::1",
+		"240e:3b0:1234::1", "2409:8a00:1::5", "240e:3b0::1", "2001:2:1::1", "2001:30::1", "3fff:1000::1", "::1",
 	} {
 		if !allowICEIP(net.ParseIP(raw)) {
 			t.Fatalf("allowICEIP(%s) = false, want true", raw)
@@ -120,11 +122,33 @@ func TestCandidateAllowedRejectsLoopbackUnspecifiedAndFakeIP(t *testing.T) {
 		"candidate:4 1 udp 2122260223 :: 60097 typ host",
 		"candidate:5 1 udp 2122260223 198.18.0.1 60098 typ host",
 		"candidate:6 1 udp 41885439 198.19.255.254 50002 typ relay",
+		"candidate:7 1 udp 2122260223 fe80::1%en0 50003 typ host",
+		"candidate:8 1 udp 2122260223 fd00::1%utun0 50004 typ host",
+		"candidate:9 1 udp 2122260223 ::1%lo0 50005 typ host",
+		"candidate:10 1 udp 2122260223 ::ffff:192.168.1.10 50006 typ host",
+		"candidate:11 1 udp 2122260223 ::ffff:c0a8:010a 50007 typ host",
+		"candidate:12 1 udp 2122260223 2001:db8::1 50008 typ host",
+		"candidate:13 1 udp 2122260223 2001:2::1 50009 typ host",
+		"candidate:14 1 udp 2122260223 2001:10::1 50010 typ host",
+		"candidate:15 1 udp 2122260223 2001:20::1 50011 typ host",
+		"candidate:16 1 udp 2122260223 3fff::1 50012 typ host",
 	}
 	for _, raw := range bad {
 		if candidateAllowed(raw, true, false) || candidateAllowed(raw, false, true) || candidateAllowed(raw, false, false) {
 			t.Fatalf("candidateAllowed unexpectedly accepted invalid candidate %q", raw)
 		}
+	}
+
+	zonedGlobal := "candidate:17 1 udp 2122194687 240e:3b0::1%en0 50013 typ host"
+	if !candidateAllowed(zonedGlobal, true, false) {
+		t.Fatalf("candidateAllowed rejected valid zoned global IPv6 %q", zonedGlobal)
+	}
+	typ, proto, ip, port, ok := parseCandidateEndpoint(zonedGlobal)
+	if !ok || typ != "host" || proto != "udp" || port != 50013 || !isGlobalUnicastIPv6(ip) {
+		t.Fatalf("parseCandidateEndpoint(%q) = (%q, %q, %v, %d, %v)", zonedGlobal, typ, proto, ip, port, ok)
+	}
+	if _, _, _, _, ok := parseCandidateEndpoint("candidate:10 1 udp 2122260223 ::ffff:192.168.1.10 50006 typ host"); ok {
+		t.Fatal("parseCandidateEndpoint unexpectedly accepted IPv4-mapped IPv6")
 	}
 }
 

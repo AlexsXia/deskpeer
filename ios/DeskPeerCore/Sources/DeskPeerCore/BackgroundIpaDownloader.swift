@@ -34,39 +34,84 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         }
 
         public func matches(_ release: AppReleaseInfo) -> Bool {
-            version == release.version &&
+            guard let selfSha = AppUpdateChecker.normalizedValidSha256(sha256),
+                  let relSha = AppUpdateChecker.normalizedValidSha256(release.sha256) else {
+                return false
+            }
+            return version == release.version &&
                 ipaName == release.ipaName &&
-                sha256 == release.sha256 &&
+                selfSha == relSha &&
                 (ipaUrl == nil || ipaUrl == release.ipaUrl.absoluteString)
         }
     }
 
     private let sessionIdentifier: String
     private let customUpdatesDirectory: URL?
+    private let customSessionConfiguration: URLSessionConfiguration?
+    private let workQueue: DispatchQueue
     private let lock = NSLock()
+    private var _session: URLSession?
     private var eventHandler: (@Sendable (Event) -> Void)?
     private var backgroundCompletionHandler: (() -> Void)?
     private var activeTask: URLSessionDownloadTask?
+    private var activeTaskID: Int?
+    private var activeMeta: PendingDownloadMeta?
     private var activeTaskUsedResumeData = false
     private var activeTaskReceivedBytes = false
-    private var explicitCancelRequested = false
     private var lastProgressBucket = -1
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
-        config.sessionSendsLaunchEvents = true
-        config.isDiscretionary = false
-        config.allowsCellularAccess = true
-        config.timeoutIntervalForResource = 600
-        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    }()
+    private var startGeneration: UInt64 = 0
+    private var cancelledTaskIDs: Set<Int> = []
+    private var supersededTaskIDs: Set<Int> = []
 
     public init(
         sessionIdentifier: String = BackgroundIpaDownloader.defaultSessionIdentifier,
-        updatesDirectoryURL: URL? = nil
+        updatesDirectoryURL: URL? = nil,
+        sessionConfiguration: URLSessionConfiguration? = nil
     ) {
         self.sessionIdentifier = sessionIdentifier
         self.customUpdatesDirectory = updatesDirectoryURL
+        self.customSessionConfiguration = sessionConfiguration
+        self.workQueue = DispatchQueue(label: "top.syngnat.deskpeer.bg-ipa.\(sessionIdentifier)")
         super.init()
+    }
+
+    private func getSession() -> URLSession {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = _session {
+            return existing
+        }
+        let config: URLSessionConfiguration
+        if let customSessionConfiguration {
+            config = customSessionConfiguration
+        } else {
+            let bg = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
+            bg.sessionSendsLaunchEvents = true
+            bg.isDiscretionary = false
+            bg.allowsCellularAccess = true
+            bg.timeoutIntervalForResource = 600
+            config = bg
+        }
+        let created = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        _session = created
+        return created
+    }
+
+    public func invalidate() {
+        lock.lock()
+        startGeneration &+= 1
+        let oldSession = _session
+        _session = nil
+        activeTask = nil
+        activeTaskID = nil
+        activeMeta = nil
+        activeTaskUsedResumeData = false
+        activeTaskReceivedBytes = false
+        lastProgressBucket = -1
+        cancelledTaskIDs.removeAll()
+        supersededTaskIDs.removeAll()
+        lock.unlock()
+        oldSession?.invalidateAndCancel()
     }
 
     public func setEventHandler(_ handler: @escaping @Sendable (Event) -> Void) {
@@ -76,114 +121,161 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
     }
 
     public func hasResumeData(for release: AppReleaseInfo) -> Bool {
-        guard let meta = loadPendingMeta(),
-              meta.matches(release),
-              let data = loadResumeData(),
-              !data.isEmpty else {
-            return false
+        workQueue.sync {
+            guard let meta = loadPendingMetaOnQueue(),
+                  meta.matches(release),
+                  let data = loadResumeDataOnQueue(),
+                  !data.isEmpty else {
+                return false
+            }
+            return true
         }
-        return true
     }
 
     public func saveResumeDataForTesting(_ data: Data, release: AppReleaseInfo) throws {
-        _ = try updatesDirectory()
-        let meta = PendingDownloadMeta(
-            version: release.version,
-            ipaName: release.ipaName,
-            sha256: release.sha256,
-            size: release.size,
-            ipaUrl: release.ipaUrl.absoluteString
-        )
-        try savePendingMeta(meta)
-        try saveResumeData(data)
+        try workQueue.sync {
+            _ = try updatesDirectoryOnQueue()
+            let meta = PendingDownloadMeta(
+                version: release.version,
+                ipaName: release.ipaName,
+                sha256: release.sha256,
+                size: release.size,
+                ipaUrl: release.ipaUrl.absoluteString
+            )
+            try savePendingMetaOnQueue(meta)
+            try saveResumeDataOnQueue(data)
+        }
     }
 
     public func startDownload(release: AppReleaseInfo) {
-        let meta = PendingDownloadMeta(
-            version: release.version,
-            ipaName: release.ipaName,
-            sha256: release.sha256,
-            size: release.size,
-            ipaUrl: release.ipaUrl.absoluteString
-        )
-
         lock.lock()
+        startGeneration &+= 1
+        let gen = startGeneration
         let oldTask = activeTask
+        if let oldTask {
+            supersededTaskIDs.insert(oldTask.taskIdentifier)
+        }
         activeTask = nil
+        activeTaskID = nil
+        activeMeta = nil
         activeTaskUsedResumeData = false
         activeTaskReceivedBytes = false
-        explicitCancelRequested = false
         lastProgressBucket = -1
         lock.unlock()
         oldTask?.cancel()
 
-        let resumeDataToUse: Data?
-        do {
-            let dir = try updatesDirectory()
-            let targetURL = dir.appendingPathComponent(release.ipaName)
-            if FileManager.default.fileExists(atPath: targetURL.path) {
-                if let expected = release.sha256,
-                   (try? Self.verifyFileSha256(at: targetURL, expected: expected)) == true {
-                    clearPendingMeta()
-                    clearResumeData()
-                    emit(.completed(fileURL: targetURL, version: release.version))
-                    return
-                }
-                try? FileManager.default.removeItem(at: targetURL)
-            }
-            pruneStaleIpas(in: dir, keeping: release.ipaName)
-
-            let existingMeta = loadPendingMeta()
-            let savedResumeData = loadResumeData()
-            if let existingMeta,
-               existingMeta.matches(release),
-               let savedResumeData,
-               !savedResumeData.isEmpty {
-                resumeDataToUse = savedResumeData
-            } else {
-                clearResumeData()
-                resumeDataToUse = nil
-            }
-            try savePendingMeta(meta)
-        } catch {
-            emit(.failed("准备下载目录失败：\(error.localizedDescription)"))
+        guard let validSha256 = AppUpdateChecker.normalizedValidSha256(release.sha256) else {
+            emit(.failed(AppUpdateError.checksumMismatch.localizedDescription))
+            return
+        }
+        guard AppUpdateChecker.isSafeUpdateFileName(release.ipaName) else {
+            emit(.failed("安装包文件名无效。"))
             return
         }
 
-        let task: URLSessionDownloadTask
-        let usedResume: Bool
-        if let resumeDataToUse {
-            task = session.downloadTask(withResumeData: resumeDataToUse)
-            usedResume = true
-        } else {
-            var request = URLRequest(url: release.ipaUrl)
-            request.timeoutInterval = 120
-            request.setValue("DeskPeer-iOS/\(release.version)", forHTTPHeaderField: "User-Agent")
-            task = session.downloadTask(with: request)
-            usedResume = false
-        }
+        let meta = PendingDownloadMeta(
+            version: release.version,
+            ipaName: release.ipaName,
+            sha256: validSha256,
+            size: release.size,
+            ipaUrl: release.ipaUrl.absoluteString
+        )
 
-        lock.lock()
-        activeTask = task
-        activeTaskUsedResumeData = usedResume
-        activeTaskReceivedBytes = false
-        explicitCancelRequested = false
-        lock.unlock()
-        task.resume()
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.isCurrentGeneration(gen) else { return }
+
+            let resumeDataToUse: Data?
+            do {
+                let dir = try self.updatesDirectoryOnQueue()
+                guard let targetURL = AppUpdateChecker.resolveSafeUpdateFileURL(in: dir, fileName: release.ipaName) else {
+                    self.emit(.failed("安装包文件名无效。"))
+                    return
+                }
+                if FileManager.default.fileExists(atPath: targetURL.path) {
+                    if (try? Self.verifyFileSha256(at: targetURL, expected: validSha256)) == true {
+                        guard self.isCurrentGeneration(gen) else { return }
+                        self.clearPendingMetaOnQueue()
+                        self.clearResumeDataOnQueue()
+                        self.emit(.completed(fileURL: targetURL, version: release.version))
+                        return
+                    }
+                    try? FileManager.default.removeItem(at: targetURL)
+                }
+                self.pruneStaleIpasOnQueue(in: dir, keeping: release.ipaName)
+
+                let existingMeta = self.loadPendingMetaOnQueue()
+                let savedResumeData = self.loadResumeDataOnQueue()
+                if let existingMeta,
+                   existingMeta.matches(release),
+                   let savedResumeData,
+                   !savedResumeData.isEmpty {
+                    resumeDataToUse = savedResumeData
+                } else {
+                    self.clearResumeDataOnQueue()
+                    resumeDataToUse = nil
+                }
+                guard self.isCurrentGeneration(gen) else { return }
+                try self.savePendingMetaOnQueue(meta)
+            } catch {
+                if self.isCurrentGeneration(gen) {
+                    self.emit(.failed("准备下载目录失败：\(error.localizedDescription)"))
+                }
+                return
+            }
+
+            let session = self.getSession()
+            let task: URLSessionDownloadTask
+            let usedResume: Bool
+            if let resumeDataToUse {
+                task = session.downloadTask(withResumeData: resumeDataToUse)
+                usedResume = true
+            } else {
+                task = session.downloadTask(with: Self.makeDownloadRequest(url: release.ipaUrl, version: release.version))
+                usedResume = false
+            }
+
+            self.lock.lock()
+            if self.startGeneration != gen {
+                self.cancelledTaskIDs.insert(task.taskIdentifier)
+                self.lock.unlock()
+                task.cancel()
+                return
+            }
+            self.activeTask = task
+            self.activeTaskID = task.taskIdentifier
+            self.activeMeta = meta
+            self.activeTaskUsedResumeData = usedResume
+            self.activeTaskReceivedBytes = false
+            self.lastProgressBucket = -1
+            self.lock.unlock()
+            task.resume()
+        }
     }
 
     public func cancelDownload() {
         lock.lock()
+        startGeneration &+= 1
+        let gen = startGeneration
         let task = activeTask
+        if let task {
+            cancelledTaskIDs.insert(task.taskIdentifier)
+        }
         activeTask = nil
+        activeTaskID = nil
+        activeMeta = nil
         activeTaskUsedResumeData = false
         activeTaskReceivedBytes = false
-        explicitCancelRequested = task != nil
         lastProgressBucket = -1
         lock.unlock()
+
         task?.cancel()
-        clearPendingMeta()
-        clearResumeData()
+        workQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.isCurrentGeneration(gen) else { return }
+            self.clearPendingMetaOnQueue()
+            self.clearResumeDataOnQueue()
+        }
         emit(.cancelled)
     }
 
@@ -192,11 +284,14 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         lock.lock()
         backgroundCompletionHandler = completionHandler
         lock.unlock()
-        _ = session
+        _ = getSession()
         return true
     }
 
     public static func verifyFileSha256(at url: URL, expected: String) throws -> Bool {
+        guard let normalized = AppUpdateChecker.normalizedValidSha256(expected) else {
+            return false
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
@@ -206,7 +301,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             hasher.update(data: chunk)
         }
         let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        return actual == expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return actual == normalized
     }
 
     public static func encodePendingMeta(_ meta: PendingDownloadMeta) throws -> Data {
@@ -217,6 +312,21 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         try JSONDecoder().decode(PendingDownloadMeta.self, from: data)
     }
 
+    private static func makeDownloadRequest(url: URL, version: String) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
+        request.setValue("DeskPeer-iOS/\(version)", forHTTPHeaderField: "User-Agent")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return request
+    }
+
+    private func isCurrentGeneration(_ gen: UInt64) -> Bool {
+        lock.lock()
+        let current = startGeneration == gen
+        lock.unlock()
+        return current
+    }
+
     private func emit(_ event: Event) {
         lock.lock()
         let handler = eventHandler
@@ -224,20 +334,19 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         handler?(event)
     }
 
-    private func updatesDirectory() throws -> URL {
-        let dir: URL
+    private func updatesDirectoryOnQueue() throws -> URL {
         if let customUpdatesDirectory {
-            dir = customUpdatesDirectory
-        } else {
-            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            dir = base.appendingPathComponent("deskpeer-updates", isDirectory: true)
+            var dir = customUpdatesDirectory
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? dir.setResourceValues(values)
+            return dir
         }
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        return try AppUpdateChecker.defaultUpdatesDirectory()
     }
 
-    private func pruneStaleIpas(in dir: URL, keeping ipaName: String) {
+    private func pruneStaleIpasOnQueue(in dir: URL, keeping ipaName: String) {
         guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
             return
         }
@@ -246,39 +355,39 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         }
     }
 
-    private func pendingMetaURL() throws -> URL {
-        try updatesDirectory().appendingPathComponent("pending-download.json")
+    private func pendingMetaURLOnQueue() throws -> URL {
+        try updatesDirectoryOnQueue().appendingPathComponent("pending-download.json")
     }
 
-    private func resumeDataURL() throws -> URL {
-        try updatesDirectory().appendingPathComponent("resume-data.bin")
+    private func resumeDataURLOnQueue() throws -> URL {
+        try updatesDirectoryOnQueue().appendingPathComponent("resume-data.bin")
     }
 
-    private func savePendingMeta(_ meta: PendingDownloadMeta) throws {
+    private func savePendingMetaOnQueue(_ meta: PendingDownloadMeta) throws {
         let data = try Self.encodePendingMeta(meta)
-        try data.write(to: pendingMetaURL(), options: .atomic)
+        try data.write(to: pendingMetaURLOnQueue(), options: .atomic)
     }
 
-    private func loadPendingMeta() -> PendingDownloadMeta? {
-        guard let url = try? pendingMetaURL(),
+    private func loadPendingMetaOnQueue() -> PendingDownloadMeta? {
+        guard let url = try? pendingMetaURLOnQueue(),
               let data = try? Data(contentsOf: url) else {
             return nil
         }
         return try? Self.decodePendingMeta(data)
     }
 
-    private func clearPendingMeta() {
-        if let url = try? pendingMetaURL() {
+    private func clearPendingMetaOnQueue() {
+        if let url = try? pendingMetaURLOnQueue() {
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    private func saveResumeData(_ data: Data) throws {
-        try data.write(to: resumeDataURL(), options: .atomic)
+    private func saveResumeDataOnQueue(_ data: Data) throws {
+        try data.write(to: resumeDataURLOnQueue(), options: .atomic)
     }
 
-    private func loadResumeData() -> Data? {
-        guard let url = try? resumeDataURL(),
+    private func loadResumeDataOnQueue() -> Data? {
+        guard let url = try? resumeDataURLOnQueue(),
               let data = try? Data(contentsOf: url),
               !data.isEmpty else {
             return nil
@@ -286,21 +395,82 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         return data
     }
 
-    private func clearResumeData() {
-        if let url = try? resumeDataURL() {
+    private func clearResumeDataOnQueue() {
+        if let url = try? resumeDataURLOnQueue() {
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    private func reportProgress(task: URLSessionTask, written: Int64, expectedTotal: Int64, markReceived: Bool) {
-        let expected = expectedTotal > 0 ? expectedTotal : (loadPendingMeta()?.size ?? 0)
+    private func retryFreshFromExpiredResumeOnQueue(
+        oldTaskID: Int,
+        generation: UInt64,
+        meta: PendingDownloadMeta,
+        freshURL: URL
+    ) -> Bool {
+        clearResumeDataOnQueue()
+        let session = getSession()
+        let freshTask = session.downloadTask(with: Self.makeDownloadRequest(url: freshURL, version: meta.version))
+
         lock.lock()
-        let currentActive = activeTask
-        let isCurrent = currentActive == nil || currentActive === task
-        if isCurrent && markReceived {
+        if startGeneration != generation {
+            cancelledTaskIDs.insert(freshTask.taskIdentifier)
+            lock.unlock()
+            freshTask.cancel()
+            return false
+        }
+        supersededTaskIDs.insert(oldTaskID)
+        activeTask = freshTask
+        activeTaskID = freshTask.taskIdentifier
+        activeMeta = meta
+        activeTaskUsedResumeData = false
+        activeTaskReceivedBytes = false
+        lastProgressBucket = -1
+        lock.unlock()
+
+        freshTask.resume()
+        return true
+    }
+
+    private func reportProgress(task: URLSessionTask, written: Int64, expectedTotal: Int64, markReceived: Bool) {
+        if let http = task.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return
+        }
+        let taskID = task.taskIdentifier
+
+        lock.lock()
+        if cancelledTaskIDs.contains(taskID) || supersededTaskIDs.contains(taskID) {
+            lock.unlock()
+            return
+        }
+        let isCurrent = activeTaskID == nil || activeTaskID == taskID
+        if !isCurrent {
+            lock.unlock()
+            return
+        }
+        if markReceived {
             activeTaskReceivedBytes = true
         }
-        guard isCurrent, expected > 0 else {
+        var expected = expectedTotal
+        let needColdMeta = expected <= 0 && activeMeta == nil
+        if expected <= 0, let cached = activeMeta {
+            expected = cached.size
+        }
+        lock.unlock()
+
+        if needColdMeta {
+            let loaded = workQueue.sync { self.loadPendingMetaOnQueue() }
+            lock.lock()
+            if activeMeta == nil, let loaded {
+                activeMeta = loaded
+                expected = loaded.size
+            }
+            lock.unlock()
+        }
+
+        guard expected > 0 else { return }
+
+        lock.lock()
+        if cancelledTaskIDs.contains(taskID) || supersededTaskIDs.contains(taskID) || (activeTaskID != nil && activeTaskID != taskID) {
             lock.unlock()
             return
         }
@@ -348,55 +518,96 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        let taskID = downloadTask.taskIdentifier
         lock.lock()
-        let currentActive = activeTask
-        let isCurrent = currentActive == nil || currentActive === downloadTask
+        let ignored = cancelledTaskIDs.contains(taskID) || supersededTaskIDs.contains(taskID)
+        let isCurrent = !ignored && (activeTaskID == nil || activeTaskID == taskID)
+        let usedResume = (activeTaskID == taskID) ? activeTaskUsedResumeData : false
+        let receivedBytes = (activeTaskID == taskID) ? activeTaskReceivedBytes : false
+        let cachedMeta = isCurrent ? activeMeta : nil
+        let gen = startGeneration
         lock.unlock()
         guard isCurrent else { return }
 
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            clearPendingMeta()
-            clearResumeData()
-            emit(.failed("下载安装包失败（HTTP \(http.statusCode)）。"))
-            return
-        }
+        workQueue.sync {
+            let meta = cachedMeta ?? self.loadPendingMetaOnQueue()
 
-        let meta = loadPendingMeta()
-        let ipaName = meta?.ipaName ?? downloadTask.response?.suggestedFilename ?? "deskpeer-ios-update.ipa"
-        let version = meta?.version ?? ""
+            if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                try? FileManager.default.removeItem(at: location)
+                if (http.statusCode == 403 || http.statusCode == 416),
+                   usedResume,
+                   !receivedBytes,
+                   let meta,
+                   let urlStr = meta.ipaUrl,
+                   let freshURL = URL(string: urlStr) {
+                    if self.retryFreshFromExpiredResumeOnQueue(
+                        oldTaskID: taskID,
+                        generation: gen,
+                        meta: meta,
+                        freshURL: freshURL
+                    ) {
+                        return
+                    }
+                }
+                self.clearPendingMetaOnQueue()
+                self.clearResumeDataOnQueue()
+                self.clearActiveTaskIfMatching(taskID: taskID)
+                self.emit(.failed("下载安装包失败（HTTP \(http.statusCode)）。"))
+                return
+            }
 
-        do {
-            let dir = try updatesDirectory()
-            let targetURL = dir.appendingPathComponent(ipaName)
-            try? FileManager.default.removeItem(at: targetURL)
-            try FileManager.default.moveItem(at: location, to: targetURL)
+            // Fail closed: require valid pending metadata and 64-hex SHA-256 checksum.
+            guard let meta,
+                  let expectedHash = AppUpdateChecker.normalizedValidSha256(meta.sha256) else {
+                try? FileManager.default.removeItem(at: location)
+                self.clearPendingMetaOnQueue()
+                self.clearResumeDataOnQueue()
+                self.clearActiveTaskIfMatching(taskID: taskID)
+                self.emit(.failed(AppUpdateError.checksumMismatch.localizedDescription))
+                return
+            }
 
-            if let expectedHash = meta?.sha256 {
-                let valid = try Self.verifyFileSha256(at: targetURL, expected: expectedHash)
-                if !valid {
-                    try? FileManager.default.removeItem(at: targetURL)
-                    clearPendingMeta()
-                    clearResumeData()
-                    emit(.failed(AppUpdateError.checksumMismatch.localizedDescription))
+            do {
+                let dir = try self.updatesDirectoryOnQueue()
+                guard let targetURL = AppUpdateChecker.resolveSafeUpdateFileURL(in: dir, fileName: meta.ipaName) else {
+                    try? FileManager.default.removeItem(at: location)
+                    self.clearPendingMetaOnQueue()
+                    self.clearResumeDataOnQueue()
+                    self.clearActiveTaskIfMatching(taskID: taskID)
+                    self.emit(.failed("安装包文件名无效。"))
                     return
                 }
-            }
+                let stagedURL = dir.appendingPathComponent(".staged-\(UUID().uuidString).ipa")
+                try FileManager.default.moveItem(at: location, to: stagedURL)
 
-            clearPendingMeta()
-            clearResumeData()
-            lock.lock()
-            if activeTask === downloadTask {
-                activeTask = nil
-                activeTaskUsedResumeData = false
-                activeTaskReceivedBytes = false
-                explicitCancelRequested = false
+                let valid = try Self.verifyFileSha256(at: stagedURL, expected: expectedHash)
+                if !valid {
+                    try? FileManager.default.removeItem(at: stagedURL)
+                    self.clearPendingMetaOnQueue()
+                    self.clearResumeDataOnQueue()
+                    self.clearActiveTaskIfMatching(taskID: taskID)
+                    self.emit(.failed(AppUpdateError.checksumMismatch.localizedDescription))
+                    return
+                }
+
+                guard self.isCurrentGeneration(gen) else {
+                    try? FileManager.default.removeItem(at: stagedURL)
+                    return
+                }
+
+                try? FileManager.default.removeItem(at: targetURL)
+                try FileManager.default.moveItem(at: stagedURL, to: targetURL)
+                self.clearPendingMetaOnQueue()
+                self.clearResumeDataOnQueue()
+                self.clearActiveTaskIfMatching(taskID: taskID)
+                self.emit(.completed(fileURL: targetURL, version: meta.version))
+            } catch {
+                try? FileManager.default.removeItem(at: location)
+                self.clearPendingMetaOnQueue()
+                self.clearResumeDataOnQueue()
+                self.clearActiveTaskIfMatching(taskID: taskID)
+                self.emit(.failed("保存或校验安装包失败：\(error.localizedDescription)"))
             }
-            lock.unlock()
-            emit(.completed(fileURL: targetURL, version: version))
-        } catch {
-            clearPendingMeta()
-            clearResumeData()
-            emit(.failed("保存或校验安装包失败：\(error.localizedDescription)"))
         }
     }
 
@@ -405,46 +616,80 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
+        let taskID = task.taskIdentifier
         lock.lock()
-        let currentActive = activeTask
-        let isCurrent = currentActive == nil || currentActive === task
-        let wasExplicitCancel = isCurrent ? explicitCancelRequested : false
+        let wasCancelled = cancelledTaskIDs.remove(taskID) != nil
+        let wasSuperseded = supersededTaskIDs.remove(taskID) != nil
+        let isCurrent = !wasCancelled && !wasSuperseded && (activeTaskID == nil || activeTaskID == taskID)
         let usedResumeData = isCurrent ? activeTaskUsedResumeData : false
         let receivedBytes = isCurrent ? activeTaskReceivedBytes : false
-        if currentActive === task {
+        let cachedMeta = isCurrent ? activeMeta : nil
+        let gen = startGeneration
+        if activeTaskID == taskID {
             activeTask = nil
+            activeTaskID = nil
             activeTaskUsedResumeData = false
             activeTaskReceivedBytes = false
-            explicitCancelRequested = false
         }
         lock.unlock()
 
-        guard isCurrent, let error else { return }
-        let nsError = error as NSError
-        let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
-
-        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-            if wasExplicitCancel {
-                clearPendingMeta()
-                clearResumeData()
-                emit(.cancelled)
-            } else if let resumeData, !resumeData.isEmpty {
-                try? saveResumeData(resumeData)
-                emit(.failed("下载已中断，点击可断点续传。"))
-            } else {
-                emit(.cancelled)
-            }
+        if wasCancelled || wasSuperseded {
             return
         }
+        guard isCurrent, let error else { return }
 
-        if let resumeData, !resumeData.isEmpty {
-            // Preserve pending-download.json and persist resume data for next retry.
-            try? saveResumeData(resumeData)
-        } else if usedResumeData && !receivedBytes {
-            // Saved resumeData failed before transferring any bytes and produced no new resume data.
-            clearResumeData()
+        workQueue.sync {
+            guard self.isCurrentGeneration(gen) else { return }
+
+            let nsError = error as NSError
+            let resumeData = nsError.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                if let resumeData, !resumeData.isEmpty {
+                    try? self.saveResumeDataOnQueue(resumeData)
+                    self.emit(.failed("下载已中断，点击可断点续传。"))
+                } else {
+                    self.emit(.cancelled)
+                }
+                return
+            }
+
+            if let http = task.response as? HTTPURLResponse,
+               (http.statusCode == 403 || http.statusCode == 416),
+               usedResumeData,
+               !receivedBytes,
+               let meta = cachedMeta ?? self.loadPendingMetaOnQueue(),
+               let urlStr = meta.ipaUrl,
+               let freshURL = URL(string: urlStr) {
+                if self.retryFreshFromExpiredResumeOnQueue(
+                    oldTaskID: taskID,
+                    generation: gen,
+                    meta: meta,
+                    freshURL: freshURL
+                ) {
+                    return
+                }
+            }
+
+            if let resumeData, !resumeData.isEmpty {
+                try? self.saveResumeDataOnQueue(resumeData)
+            } else if usedResumeData && !receivedBytes {
+                self.clearResumeDataOnQueue()
+            }
+            self.emit(.failed("下载安装包失败：\(error.localizedDescription)"))
         }
-        emit(.failed("下载安装包失败：\(error.localizedDescription)"))
+    }
+
+    private func clearActiveTaskIfMatching(taskID: Int) {
+        lock.lock()
+        if activeTaskID == taskID {
+            activeTask = nil
+            activeTaskID = nil
+            activeMeta = nil
+            activeTaskUsedResumeData = false
+            activeTaskReceivedBytes = false
+        }
+        lock.unlock()
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

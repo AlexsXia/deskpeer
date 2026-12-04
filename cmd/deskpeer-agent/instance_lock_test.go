@@ -92,8 +92,19 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 
 	shareSelf := self
 	shareSelf.ShareOnly = true
-	if !shouldReplaceLockHolder(replaceLockModeStale, sameOtherPID, shareSelf) {
-		t.Fatal("stale mode must replace account agent when transitioning to share-only")
+	if shouldReplaceLockHolder(replaceLockModeStale, sameOtherPID, shareSelf) {
+		t.Fatal("stale mode must NOT allow anonymous share-only agent to replace live signed-in account agent")
+	}
+	mismatchedLiveAccount := instanceLockMeta{
+		PID:       100,
+		Exe:       "/other/deskpeer-agent",
+		MTimeNS:   999,
+		Size:      1234,
+		ShareOnly: false,
+		ServerURL: "https://other.example",
+	}
+	if shouldReplaceLockHolder(replaceLockModeStale, mismatchedLiveAccount, shareSelf) {
+		t.Fatal("stale mode must NOT allow anonymous share-only agent to replace live signed-in account agent even when metadata differs")
 	}
 
 	prevAlive := parentProcessAliveFn
@@ -112,6 +123,9 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 	if shouldReplaceLockHolder(replaceLockModeStale, liveParentHolder, self) {
 		t.Fatal("stale mode must not replace matching binary whose parent DeskPeer is still alive")
 	}
+	if shouldReplaceLockHolder(replaceLockModeStale, liveParentHolder, shareSelf) {
+		t.Fatal("stale mode must not allow share-only to replace account agent whose parent DeskPeer is still alive")
+	}
 
 	deadParentHolder := instanceLockMeta{
 		PID:       100,
@@ -124,6 +138,9 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 	}
 	if !shouldReplaceLockHolder(replaceLockModeStale, deadParentHolder, self) {
 		t.Fatal("stale mode must replace matching binary whose parent DeskPeer is dead")
+	}
+	if !shouldReplaceLockHolder(replaceLockModeStale, deadParentHolder, shareSelf) {
+		t.Fatal("stale mode should allow share-only to replace orphaned account agent whose parent DeskPeer is dead")
 	}
 }
 
@@ -303,10 +320,19 @@ func TestHelperCooperativeYieldLockHolderProcess(t *testing.T) {
 	}
 	defer release()
 	lockPath := instanceLockPath(idPath)
+	var yieldDelay time.Duration
+	if raw := os.Getenv("DESKPEER_TEST_COOP_YIELD_DELAY_MS"); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+			yieldDelay = time.Duration(ms) * time.Millisecond
+		}
+	}
 	fmt.Printf("READY %d\n", os.Getpid())
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if shouldYieldInstanceLock(lockPath, os.Getpid()) {
+			if yieldDelay > 0 {
+				time.Sleep(yieldDelay)
+			}
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -426,5 +452,200 @@ func TestRunAuthenticatesBeforeReplacingExistingInstanceLock(t *testing.T) {
 	}
 	if _, err := acquireInstanceLock(idPath); !errors.Is(err, errAgentAlreadyRunning) {
 		t.Fatalf("expected helper process to still hold lock, got err=%v", err)
+	}
+}
+
+func TestAcquireInstanceLockCooperativeYieldWhenVerifyDenied(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		delayMS string
+	}{
+		{name: "immediate_yield_before_verify", delayMS: "0"},
+		{name: "delayed_yield_after_verify_denied", delayMS: "550"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			idPath := filepath.Join(t.TempDir(), "managed-agent-identity.json")
+			cmd := exec.Command(os.Args[0], "-test.run=^TestHelperCooperativeYieldLockHolderProcess$")
+			cmd.Env = append(os.Environ(),
+				"DESKPEER_TEST_COOP_YIELD_IDENTITY="+idPath,
+				"DESKPEER_TEST_COOP_YIELD_DELAY_MS="+tc.delayMS,
+			)
+			stdout, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			helperPID := cmd.Process.Pid
+			t.Cleanup(func() {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+				_ = cmd.Wait()
+			})
+
+			line, err := bufio.NewReader(stdout).ReadString('\n')
+			if err != nil {
+				t.Fatalf("wait helper ready: %v", err)
+			}
+			if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+				t.Fatalf("unexpected helper output %q", line)
+			}
+
+			var verifyCalls atomic.Int32
+			var terminateCalls atomic.Int32
+			prevVerify := verifyAgentProcessFn
+			prevTerminate := terminateAgentProcessFn
+			// Simulate Windows ERROR_ACCESS_DENIED on OpenProcess across non-elevated -> LocalSystem.
+			verifyAgentProcessFn = func(pid int) bool {
+				verifyCalls.Add(1)
+				return false
+			}
+			terminateAgentProcessFn = func(pid int, force bool) error {
+				terminateCalls.Add(1)
+				return errors.New("terminate should not be called when verify returns false")
+			}
+			t.Cleanup(func() {
+				verifyAgentProcessFn = prevVerify
+				terminateAgentProcessFn = prevTerminate
+			})
+
+			release, err := acquireInstanceLockWithMode(idPath, replaceLockModeForce, nil)
+			if err != nil {
+				t.Fatalf("expected cooperative .yield handoff to succeed even when verifyAgentProcessFn returns false: %v", err)
+			}
+			defer release()
+			if terminateCalls.Load() != 0 {
+				t.Fatalf("terminateAgentProcessFn was called %d times despite verifyAgentProcessFn returning false", terminateCalls.Load())
+			}
+			if tc.delayMS == "550" && verifyCalls.Load() == 0 {
+				t.Fatal("expected verifyAgentProcessFn to be checked after cooperative grace window")
+			}
+		})
+	}
+}
+
+func TestRunProbesInstanceLockBeforeRefreshingToken(t *testing.T) {
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "managed-agent-identity.json")
+	sessPath := filepath.Join(dir, "service-session.json")
+	logPath := filepath.Join(dir, "agent.log")
+	crashPath := filepath.Join(dir, "agent-crash.log")
+
+	if err := sessionstore.SaveSession(sessPath, sessionstore.Session{RefreshToken: "single-use-rotating-token"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var httpCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCalls.Add(1)
+		http.Error(w, `{"error":"should not be called"}`, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperLockHolderProcess$")
+	cmd.Env = append(os.Environ(),
+		"DESKPEER_TEST_LOCK_IDENTITY="+idPath,
+		"DESKPEER_URL="+srv.URL,
+	)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	helperPID := cmd.Process.Pid
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("wait helper ready: %v", err)
+	}
+	if line != fmt.Sprintf("READY %s\n", strconv.Itoa(helperPID)) {
+		t.Fatalf("unexpected helper output %q", line)
+	}
+
+	for _, mode := range []string{replaceLockModeNone, replaceLockModeStale} {
+		t.Run("mode_"+mode, func(t *testing.T) {
+			httpCalls.Store(0)
+			t.Setenv("DESKPEER_SHARE_ONLY", "")
+			t.Setenv("DESKPEER_URL", srv.URL)
+			t.Setenv("DESKPEER_SESSION_PATH", sessPath)
+			t.Setenv("DESKPEER_IDENTITY_PATH", idPath)
+			t.Setenv("DESKPEER_LOG_FILE", logPath)
+			t.Setenv("DESKPEER_AGENT_CRASH_LOG_PATH", crashPath)
+			t.Setenv("DESKPEER_REPLACE_LOCK_MODE", mode)
+			t.Setenv("DESKPEER_PARENT_PID", "")
+
+			err := run()
+			if !errors.Is(err, errAgentAlreadyRunning) {
+				t.Fatalf("run() err = %v, want errAgentAlreadyRunning", err)
+			}
+			if got := httpCalls.Load(); got != 0 {
+				t.Fatalf("run() made %d HTTP auth/refresh requests before lock probe rejected duplicate instance", got)
+			}
+		})
+	}
+}
+
+func TestRunShareOnlyYieldCancelsRegisterAndReturnsAlreadyRunning(t *testing.T) {
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "managed-agent-identity.json")
+	logPath := filepath.Join(dir, "share-agent.log")
+
+	started := make(chan struct{}, 1)
+	releaseReq := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-releaseReq:
+		}
+	}))
+	defer func() {
+		close(releaseReq)
+		srv.Close()
+	}()
+
+	t.Setenv("DESKPEER_IDENTITY_PATH", idPath)
+	t.Setenv("DESKPEER_LOG_FILE", logPath)
+	t.Setenv("DESKPEER_SHARE_ONLY", "1")
+	t.Setenv("DESKPEER_PARENT_PID", "")
+	t.Setenv("DESKPEER_HOST_SESSION_PATH", filepath.Join(dir, "host-session.json"))
+	t.Setenv("DESKPEER_HOST_SESSION_COMMAND_PATH", filepath.Join(dir, "host-cmd.json"))
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", filepath.Join(dir, "host-policy.json"))
+	t.Setenv("DESKPEER_PERMISSION_STATUS_PATH", filepath.Join(dir, "perm-status.json"))
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- runShareOnly(srv.URL)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for share registration request")
+	}
+
+	lockPath := instanceLockPath(idPath)
+	writeInstanceLockYield(lockPath, os.Getpid())
+	defer clearInstanceLockYield(lockPath)
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, errAgentAlreadyRunning) {
+			t.Fatalf("runShareOnly yield err = %v, want errAgentAlreadyRunning", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runShareOnly did not cancel registerShare and exit promptly on .yield")
 	}
 }

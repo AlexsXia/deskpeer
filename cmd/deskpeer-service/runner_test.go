@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -32,9 +33,12 @@ func (s *fakeSessionSource) set(id uint32, ok bool) {
 }
 
 type fakeChild struct {
-	done   chan struct{}
-	once   sync.Once
-	killed atomic.Bool
+	done        chan struct{}
+	once        sync.Once
+	killed      atomic.Bool
+	mu          sync.Mutex
+	exitCode    uint32
+	hasExitCode bool
 }
 
 func newFakeChild() *fakeChild {
@@ -42,6 +46,12 @@ func newFakeChild() *fakeChild {
 }
 
 func (c *fakeChild) Done() <-chan struct{} { return c.done }
+
+func (c *fakeChild) ExitCode() (uint32, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.exitCode, c.hasExitCode
+}
 
 func (c *fakeChild) Kill() error {
 	c.once.Do(func() {
@@ -55,19 +65,44 @@ func (c *fakeChild) exit() {
 	c.once.Do(func() { close(c.done) })
 }
 
+func (c *fakeChild) exitWithCode(code uint32) {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.exitCode = code
+		c.hasExitCode = true
+		c.mu.Unlock()
+		close(c.done)
+	})
+}
+
 type fakeLauncher struct {
 	launches chan uint32
 	mu       sync.Mutex
 	children []*fakeChild
+	failErr  error
+	attempts atomic.Int32
 }
 
 func (l *fakeLauncher) Launch(sessionID uint32) (childProcess, error) {
+	l.attempts.Add(1)
+	l.mu.Lock()
+	err := l.failErr
+	l.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	child := newFakeChild()
 	l.mu.Lock()
 	l.children = append(l.children, child)
 	l.mu.Unlock()
 	l.launches <- sessionID
 	return child, nil
+}
+
+func (l *fakeLauncher) setFail(err error) {
+	l.mu.Lock()
+	l.failErr = err
+	l.mu.Unlock()
 }
 
 func (l *fakeLauncher) last() *fakeChild {
@@ -254,4 +289,212 @@ func TestSessionRunnerBacksOffOnRapidExitAndResetsOnSessionUpdate(t *testing.T) 
 		t.Fatal(err)
 	}
 	waitLaunch(t, launcher.launches, 1)
+}
+
+func TestSessionRunnerDoesNotKillRunningChildOnSessionRefresh(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"token-v1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 25 * time.Millisecond,
+		configPath:   cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	running := launcher.last()
+
+	// Routine ~15m token refreshes rewrite service-session.json; healthy child must NOT be killed.
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"token-v2-refreshed-longer"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("running child was unexpectedly restarted (session=%d) on routine session refresh", sid)
+	case <-time.After(60 * time.Millisecond):
+	}
+	if running.killed.Load() {
+		t.Fatal("running healthy child was killed when service-session.json refreshed")
+	}
+}
+
+func writeTestFileAtomic(t *testing.T, path string, data []byte) {
+	t.Helper()
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		t.Fatal(err)
+	}
+}
+
+func TestSessionRunnerYieldBackoffOnExitCode3AndResetsOnUpdate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	sessionPath := filepath.Join(dir, "service-session.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"initial"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 15 * time.Millisecond,
+		yieldBackoff: 300 * time.Millisecond,
+		configPath:   cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	launcher.last().exitWithCode(agentExitCodeAlreadyRunning)
+
+	// Must NOT respawn at normal restartDelay (15ms) while in 300ms yield backoff.
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected relaunch (session=%d) during exit-code-3 yield backoff", sid)
+	case <-time.After(75 * time.Millisecond):
+	}
+
+	// Updating service-session.json resets yield backoff immediately.
+	writeTestFileAtomic(t, sessionPath, []byte(`{"refresh_token":"updated-session-token"}`))
+	waitLaunch(t, launcher.launches, 1)
+
+	// Yield again and confirm config update also resets yield backoff immediately.
+	launcher.last().exitWithCode(agentExitCodeAlreadyRunning)
+	select {
+	case sid := <-launcher.launches:
+		t.Fatalf("unexpected second relaunch (session=%d) during yield backoff", sid)
+	case <-time.After(75 * time.Millisecond):
+	}
+	writeTestFileAtomic(t, cfgPath, []byte(`{"url":"https://43.139.148.5","device_name":"Updated"}`))
+	waitLaunch(t, launcher.launches, 1)
+}
+
+func TestSessionRunnerUpdatesFingerprintsWhenLaunchFails(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 120 * time.Millisecond,
+		configPath:   cfgPath,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+
+	// Make subsequent Launch fail, then modify config.
+	launcher.setFail(errors.New("transient createprocess error"))
+	before := launcher.attempts.Load()
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5","device_name":"Changed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitKilled(t, first)
+
+	// Wait 60ms (< 120ms restartDelay): if lastConfigFP was NOT updated on failure,
+	// every 5ms poll would re-detect the config change and hammer Launch (~12 times).
+	time.Sleep(60 * time.Millisecond)
+	attemptsDuringBackoff := launcher.attempts.Load() - before
+	if attemptsDuringBackoff > 2 {
+		t.Fatalf("Launch hammered %d times during restartDelay backoff after config change", attemptsDuringBackoff)
+	}
+}
+
+func TestSessionRunnerRunsInitialTickImmediately(t *testing.T) {
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 10 * time.Second,
+		restartDelay: 5 * time.Second,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	select {
+	case sid := <-launcher.launches:
+		if sid != 1 {
+			t.Fatalf("session = %d, want 1", sid)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("runner waited for pollInterval instead of running initial tick immediately")
+	}
 }

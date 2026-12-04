@@ -77,6 +77,9 @@ func parseServiceArgsRaw(args []string) (serviceConfig, error) {
 	if cfg.AgentPath == "" || cfg.ConfigPath == "" {
 		return serviceConfig{}, errors.New("--agent and --config are required")
 	}
+	if cfg.OwnerSID != "" && !isValidSIDString(cfg.OwnerSID) {
+		return serviceConfig{}, fmt.Errorf("invalid --owner-sid %q", cfg.OwnerSID)
+	}
 	var err error
 	if cfg.AgentPath, err = filepath.Abs(cfg.AgentPath); err != nil {
 		return serviceConfig{}, err

@@ -125,21 +125,17 @@ func ActiveConsoleUserHomeDir() (string, error) {
 	return home, nil
 }
 
-func applyLockedFileDACL(path string) {
-	ownerSID := CurrentUserSIDString()
-	sddl := "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-	if ownerSID != "" {
-		sddl += fmt.Sprintf("(A;OICI;FA;;;%s)", ownerSID)
-	}
+func applyLockedFileDACL(path string) error {
+	sddl := buildLockedFileSDDL(CurrentUserSIDString())
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
-		return
+		return fmt.Errorf("parse locked file SDDL: %w", err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return
+		return fmt.Errorf("extract locked file DACL: %w", err)
 	}
-	_ = windows.SetNamedSecurityInfo(
+	if err := windows.SetNamedSecurityInfo(
 		path,
 		windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
@@ -147,7 +143,10 @@ func applyLockedFileDACL(path string) {
 		nil,
 		dacl,
 		nil,
-	)
+	); err != nil {
+		return fmt.Errorf("apply locked file DACL: %w", err)
+	}
+	return nil
 }
 
 func SaveCredential(path, secret string) error {
@@ -183,6 +182,10 @@ func SaveCredential(path, secret string) error {
 	}
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
+	if err := applyLockedFileDACL(tmpName); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("protect temp credential file: %w", err)
+	}
 	if _, err := tmp.Write(cipher); err != nil {
 		_ = tmp.Close()
 		return err
@@ -194,11 +197,12 @@ func SaveCredential(path, secret string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	applyLockedFileDACL(tmpName)
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("save unlock credential: %w", err)
 	}
-	applyLockedFileDACL(path)
+	if err := applyLockedFileDACL(path); err != nil {
+		return fmt.Errorf("protect unlock credential file: %w", err)
+	}
 	return nil
 }
 

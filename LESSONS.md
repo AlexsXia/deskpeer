@@ -202,3 +202,27 @@
 - **证据**：2026-12-04 实测 `23.132.252.108:3478` 超时、`stun.cloudflare.com:3478` 超时而 `stun.chat.bilibili.com:3478` 稳定 `~58ms` 响应；线上出现 `[NAT: local=symmetric-random, remote=cone; srflx: local=2, remote=2]` 误判；新增 `TestProbeSplitTunnelRecoversViaSameHostAltPort/adm_same_host_alt_same_port_stays_multi_ip_symmetric` 与 `TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall` 验证误判修复及双栈/SPI 下 IPv6 优先建连。
 - **Seen**：1×（2026-12-04）
 - **正确做法**：缩减 `secondarySTUNBudget` 至 `380ms` 并将 `stun.chat.bilibili.com:3478` 置为三端首选回退，全端移动端 P2P 宽限期对齐 Go 的 `18s`；在 Go（`internal/session/ipv6_priority.go`）、Android（`IceIpv6Policy.kt`）与 iOS（`IceIpv6Policy.swift`）统一落地全局 IPv6 校验、优先级塑形与队列前置排序。
+
+### L-024 `LocalSystem` 进程绝不能无过滤加载用户可写环境变量，且 `sessionRunner` 与锁探测必须避免误杀在线实例与烧毁单次 Refresh Token
+
+- **规则**：运行于 `NT AUTHORITY\SYSTEM` 的 `deskpeer-agent` 必须通过严格白名单（`agentcfg.ApplySystemSafe`）过滤来自用户可写目录的 `service-agent.json`，且 `ffmpeg.exe` 只能相对于 `os.Executable()` 解析；`C:\ProgramData\DeskPeer` 的用户 ACE 禁止包含 `FILE_DELETE_CHILD`，显式配置 `OwnerSID` 时禁止将其他控制台用户并入 `service-session.json` 权限；`sessionRunner` 在子进程存活期间收到 `service-session.json` 刷新不得杀进程；跨权限 `.yield` 必须先于 `OpenProcess` 校验写入；账户态 Agent 必须在调用 `ensureAuth`/`Refresh` 之前先无损探测实例锁是否允许接管。
+- **原因**：给普通用户授予 `C:\ProgramData\DeskPeer` 与 `service-agent.json` `FA` 权限后，无过滤导入 `DESKPEER_FFMPEG_PATH` 会直接构成 `Standard User -> LocalSystem` 本地提权且 `FILE_DELETE_CHILD` 可删 `service.log`/`unlock-cred.bin`；`sessionRunner` 对存活子进程监听 `service-session.json` 变化会在每 ~15 分钟令牌刷新时直接 `TerminateProcess` 正在远控的 Agent；非提权用户对 `LocalSystem` 调用 `OpenProcess` 必返 `ERROR_ACCESS_DENIED` 令 `.yield` 永不可达；先刷令牌再抢锁会烧毁存活服务 Agent 的单次旋转 Refresh Token。
+- **证据**：2026-12-04 对 `v0.0.52`（`1a9261f..a5873dc`）全量对抗性 CR 核实上述 8 项阻断级缺陷（commit `b438433`，覆盖 `internal/agentcfg/sanitize_test.go`、`cmd/deskpeer-service/runner_test.go`、`cmd/deskpeer-agent/instance_lock_test.go`、`cmd/deskpeer/managed_agent_test.go`）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：坚持最小权限目录/文件分离与 `LocalSystem` 环境变量白名单，运行期令牌刷新仅同步指纹而不强杀健康子进程，跨权限让锁与锁可接管性探测与 OS 强杀解耦。
+
+### L-025 Offer/Answer 内嵌 SDP 候选与断点续传校验必须与 Trickle/完整下载同权防护，显式切编码与 iOS 120FPS 需同步重置渲染与流状态
+
+- **规则**：ICE 候选过滤、RFC 8445 优先级重塑（确保 IPv4 `host` 上限 `112` 高于标准 `prflx=110`）与打洞观测必须同时覆盖 Offer/Answer 内嵌 `a=candidate:` 行与 Trickle 候选，防止 Pion/libwebrtc 因按地址去重而永久锁定原始高优先 IPv4 候选；三端断点续传更新器必须坚持 SHA-256 强制 fail-closed（元数据落 `Application Support`）、将停滞超时（`ErrDownloadStalled`）与用户主动取消（`ctx.Err() != nil`）解耦、在重定向链强制 HTTPS 校验并只对强 ETag 发送 `If-Range`；显式切换编码器必须同步清零 `videoFrameSent`/`videoFrameAt`/PLI 计数，iOS 开放 `90/120 FPS` 必须声明 `CADisableMinimumFrameDurationOnPhone` 并提升 `MTKView.preferredFramesPerSecond`。
+- **原因**：`LocalDescription()` 与 `SetRemoteDescription()` 携带的原始 `a=candidate:` 会绕过 trickle 优先级塑形并在 `candidateBase.Equal` 去重下永久锁死；`ipv4HostTypePrefCap=108 < 110` 与 `PrflxAcceptanceMinWait=250ms` 会导致 IPv4 `prflx` 反而压过 LAN IPv4 `host` 与 IPv6 SPI 打洞；`stallReader` 包装 `context.Canceled` 会让上层误判为用户取消并清空 90% `.part` 缓存；iOS 缺 `CADisableMinimumFrameDurationOnPhone` 与 `MTKView` 帧率设置会让 90/120 FPS 静默锁死 60Hz。
+- **证据**：2026-12-04 对 `v0.0.52` 全量 CR 核实并修复于 commits `fe3d165`（NAT/IPv6/SDP）、`424b57d`（全端断点续传加固）与 `d65e73c`（SCK/PLI/ProMotion/90-120FPS）。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：在 Go/Android/iOS 三端提供统一 `SanitizeAndPrioritizeSDP` / `prioritizeAndFilterSdp` 并在发包与收包双侧调用；所有更新下载器统一强校验、强 ETag 与取消隔离；视频编码器切换统一调用 `resetVideoCodecStreamState()`。
+
+### L-026 多线 Multi-WAN / 随机对称 NAT 必须保障多出口 `srflx` 发现、按 IP 公平预留打洞槽位且移动端参与生日端口碰撞
+
+- **规则**：信令侧 `DESKPEER_STUN_URLS` 必须包含多个低延迟国内独立 STUN 端点（如自建 `:3478`/`:3479` 与 `stun.chat.bilibili.com:3478`），确保多线 ECMP/Multi-WAN 宿主机（如同一办公网同时从两个 `/16` 公网 IP 出口）通过 ICE 发现并广播全部公网出口 IP；Go `hardNATPuncher` 必须按本地公网 IP 去重本地 `srflx` 套接字、按对端公网 IP 限额分配 `ObserveRemoteSrflx` 与生日打洞槽位避免第一个 WAN IP 的多端口候选饿死第二 WAN IP；Android / iOS `PeerNatPunchPlanner` 不可只支持 `symmetric-sequential`，必须对 `symmetric-random`（与 `1.5s` 延后的 `unknown`）在最多 2 个对端公网 IP 上分波注入去重随机 `srflx` 候选并收紧弱连通期 `iceCheckMinInterval`/`iceCheckIntervalWeakConnectivity`，才能与被控端生日套接字形成双向生日碰撞。
+- **原因**：线上排查 `jimboo7339@foxmail.com`（办公网双 WAN 出口 `222.133.26.227` 与 `222.174.58.11`，且 `default_turn=0`）时发现三处叠加盲区：（1）生产 `DESKPEER_STUN_URLS` 仅含单个国内 STUN 与 `446ms` 越南节点，导致 Multi-WAN 宿主机只广播一个公网 IP，发往对端的 UDP 落到另一条 WAN 时被对端受限锥型 NAT 100% 丢弃；（2）Go 侧 `maxPunchTargets=4` 与 `birthdayTargetsLaunched=2` 未按对端 IP 隔离，单 IP 多端口候选可直接饿死第二 WAN IP；（3）Android/iOS `PeerNatPunchPlanner` 遇到 `symmetric-random`（或旧端 `unknown`）直接返回空列表，导致即使 Windows 侧开启 384/512 个生日套接字，手机端也只打 1 个端口（碰撞概率 `< 0.6%`）。
+- **证据**：2026-12-04 广州信令服 `access.log` 与 `audit_events` 实证 `jimboo7339@foxmail.com` 设备 `YW020100010100` 在同一分钟内交替以 `222.133.26.227` 和 `222.174.58.11` 访问 `43.139.148.5`，手机端 `0.0.52` 多次 P2P 在 `18s` ICE 超时断开；新增 Go `TestRecordLocalSrflxWithIPDeduplicatesSingleWANAndPreservesDualWAN`、`TestObserveRemoteSrflxReservesSlotsAcrossDistinctWANIPs`、`TestReserveBirthdaySocketCountForIPNeverStarvesSecondWANIP`，Android `planPeerPunchWavesGeneratesRandomBirthdaySprayForSymmetricRandomAndMultiIp` 与 iOS `testPeerNatPunchPlannerRandomAndMultiIpWaves`。
+- **Seen**：1×（2026-12-04）
+- **正确做法**：多线/对称 NAT 排查同时核对服务端 STUN 多样性、Go 按 IP 去重与公平配额、移动端随机端口喷射与弱连通 ICE 节奏四环缺一不可。

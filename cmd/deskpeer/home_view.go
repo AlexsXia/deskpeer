@@ -428,7 +428,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 				})
 
 				ui.Box(c).Width(1).Height(20).Background(p.Border).Margin(0, 2)
-				pillBadge(c, p, codecBadge+" 60fps", badgeNeutral)
+				pillBadge(c, p, codecBadge+" 120fps", badgeNeutral)
 				if live && sessionRTTMs > 0 {
 					pillBadge(c, p, fmt.Sprintf("%d ms", sessionRTTMs), badgeAccent)
 				}

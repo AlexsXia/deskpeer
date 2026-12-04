@@ -82,6 +82,20 @@ public enum VideoCodecNegotiation {
         codec == .av1 ? 17.0 : 12.0
     }
 
+    public static func shouldIgnoreStalePendingCodecStatus(
+        reported: VideoCodec,
+        pending: VideoCodec?,
+        previous: VideoCodec?,
+        statusCodecs: [VideoCodec],
+        elapsedSeconds: TimeInterval,
+        windowSeconds: TimeInterval = 1.5
+    ) -> Bool {
+        guard let pending, let previous else { return false }
+        guard reported == previous else { return false }
+        guard elapsedSeconds >= 0 && elapsedSeconds <= windowSeconds else { return false }
+        return statusCodecs.isEmpty || statusCodecs.contains(pending)
+    }
+
     public static func nextFallback(active: VideoCodec, negotiated: [VideoCodec]) -> VideoCodec? {
         switch active {
         case .av1:
@@ -392,9 +406,12 @@ public enum VideoCodecNegotiation {
     public static func isLoopbackOrUnspecifiedIceCandidate(_ candidate: String) -> Bool {
         let tokens = candidate.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
         guard tokens.count > 4 else { return false }
-        let host = String(tokens[4])
+        var host = String(tokens[4])
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             .lowercased()
+        if let zoneIdx = host.firstIndex(of: "%") {
+            host = String(host[..<zoneIdx])
+        }
         if ["::1", "::", "0:0:0:0:0:0:0:1", "0:0:0:0:0:0:0:0"].contains(host) {
             return true
         }

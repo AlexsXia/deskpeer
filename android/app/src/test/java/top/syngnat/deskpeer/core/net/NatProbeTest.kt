@@ -3,12 +3,15 @@ package top.syngnat.deskpeer.core.net
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -248,6 +251,128 @@ class NatProbeTest {
             t1.join(300)
             t2.join(300)
         }
+    }
+
+    @Test fun invalidatePreventsStaleInflightProbeFromOverwritingCache() {
+        NatProbe.clearCacheForTest()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val callNum = AtomicInteger(0)
+        NatProbe.probeEndpointsOverrideForTest = { _, _, _ ->
+            if (callNum.incrementAndGet() == 1) {
+                started.countDown()
+                release.await(2, TimeUnit.SECONDS)
+                NatProbeResult(type = NatProbeResult.TYPE_SYMMETRIC_RANDOM, publicIp = "198.51.100.10")
+            } else {
+                NatProbeResult(type = NatProbeResult.TYPE_CONE, publicIp = "198.51.100.20")
+            }
+        }
+        try {
+            val urls = listOf("stun:127.0.0.1:3478")
+            val staleThread = thread {
+                NatProbe.probeCached(urls, timeoutMs = 1500L)
+            }
+            assertTrue(started.await(1, TimeUnit.SECONDS))
+            NatProbe.onNetworkChanged()
+            assertEquals(NatProbeResult.TYPE_UNKNOWN, NatProbe.cachedType())
+
+            val fresh = NatProbe.probeCached(urls, timeoutMs = 1500L)
+            assertEquals(NatProbeResult.TYPE_CONE, fresh.type)
+            assertEquals(NatProbeResult.TYPE_CONE, NatProbe.cachedType())
+
+            release.countDown()
+            staleThread.join(1500)
+
+            assertEquals(NatProbeResult.TYPE_CONE, NatProbe.cachedType())
+            val afterStale = NatProbe.probeCached(urls, timeoutMs = 1500L)
+            assertEquals("198.51.100.20", afterStale.publicIp)
+        } finally {
+            NatProbe.clearCacheForTest()
+        }
+    }
+
+    @Test fun primaryAltPortFallbackUpdatesPrimaryAddrForSymmetricNat() {
+        NatProbe.clearCacheForTest()
+        val (silentPrimary, altSock) = allocateConsecutiveLoopbackSockets()
+        val fallbackSock = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val pubIp = byteArrayOf(198.toByte(), 51, 100, 81)
+        val firstSrcPort = AtomicInteger(0)
+
+        val altThread = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!altSock.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { altSock.receive(pkt) }.onFailure { break }
+                val txId = pkt.data.copyOfRange(8, 20)
+                firstSrcPort.compareAndSet(0, pkt.port)
+                val mappedPort = if (pkt.port == firstSrcPort.get()) 45000 else 45004
+                val resp = buildMockStunResponse(txId, pubIp, mappedPort, xor = true)
+                altSock.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        val fbThread = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!fallbackSock.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { fallbackSock.receive(pkt) }.onFailure { break }
+                val txId = pkt.data.copyOfRange(8, 20)
+                val resp = buildMockStunResponse(txId, pubIp, 45002, xor = true)
+                fallbackSock.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        try {
+            NatProbe.primaryFallbackPort = silentPrimary.localPort
+            NatProbe.fallbackEndpointsForTest = listOf(StunEndpoint("127.0.0.1", fallbackSock.localPort))
+            val res = NatProbe.probeEndpoints(
+                StunEndpoint("127.0.0.1", silentPrimary.localPort),
+                StunEndpoint("127.0.0.1", altSock.localPort),
+                timeoutMs = 2200L,
+            )
+            assertEquals(NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL, res.type)
+            assertEquals(2, res.portStep)
+        } finally {
+            NatProbe.clearCacheForTest()
+            silentPrimary.close()
+            altSock.close()
+            fallbackSock.close()
+            altThread.join(500)
+            fbThread.join(500)
+        }
+    }
+
+    @Test fun dnsResolutionIsBoundedByProbeDeadline() {
+        NatProbe.clearCacheForTest()
+        NatProbe.dnsLookupOverrideForTest = {
+            Thread.sleep(2000L)
+            arrayOf(InetAddress.getByName("127.0.0.1"))
+        }
+        try {
+            val start = System.currentTimeMillis()
+            val res = NatProbe.probeEndpoints(
+                StunEndpoint("slow-dns.invalid", 3478),
+                StunEndpoint("slow-dns.invalid", 3479),
+                timeoutMs = 200L,
+            )
+            val elapsed = System.currentTimeMillis() - start
+            assertEquals(NatProbeResult.TYPE_UNKNOWN, res.type)
+            assertTrue("DNS timeout exceeded budget: ${elapsed}ms", elapsed < 900L)
+        } finally {
+            NatProbe.clearCacheForTest()
+        }
+    }
+
+    private fun allocateConsecutiveLoopbackSockets(): Pair<DatagramSocket, DatagramSocket> {
+        val lo = InetAddress.getByName("127.0.0.1")
+        repeat(64) {
+            val s1 = DatagramSocket(0, lo)
+            val p1 = s1.localPort
+            if (p1 < 65535) {
+                val s2 = runCatching { DatagramSocket(p1 + 1, lo) }.getOrNull()
+                if (s2 != null) return s1 to s2
+            }
+            s1.close()
+        }
+        error("could not allocate consecutive loopback UDP ports")
     }
 
     private fun buildMockStunResponse(txId: ByteArray, ip4: ByteArray, port: Int, xor: Boolean): ByteArray {

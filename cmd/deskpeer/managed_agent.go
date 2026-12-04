@@ -232,8 +232,43 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 	return cmd, nil
 }
 
+var (
+	isWindowsServiceRunningFn  = func(a *app) bool { return a.isWindowsServiceRunning() }
+	syncWindowsServiceConfigFn = func(a *app, baseURL string, shareOnly bool) error { return a.syncWindowsServiceConfig(baseURL, shareOnly) }
+	managedAgentRespawnDelay   = 2 * time.Second
+	managedAgentRespawnFn      func(a *app, mode string)
+)
+
 func (a *app) startManagedAgent() {
 	a.startManagedAgentWithReplaceMode("stale")
+}
+
+func (a *app) stopUserManagedAgentForServiceDefer() {
+	a.managed.mu.Lock()
+	a.managed.gen++
+	cmd := a.managed.cmd
+	guard := a.managed.guard
+	done := a.managed.done
+	a.managed.cmd = nil
+	a.managed.guard = nil
+	a.managed.done = nil
+	a.managed.shareOnly = false
+	if done != nil {
+		a.managed.prevDone = done
+	}
+	a.managed.wanted = true
+	a.managed.err = ""
+	a.managed.mu.Unlock()
+
+	if guard != nil {
+		guard.Terminate(cmd, done)
+		return
+	}
+	if cmd != nil && cmd.Process != nil {
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			log.Printf("stop managed agent for windows service: %v", err)
+		}
+	}
 }
 
 func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
@@ -242,13 +277,10 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	}
 	shareOnly := a.user.ID == ""
 	baseURL := a.client.BaseURL()
-	if a.isWindowsServiceRunning() {
-		syncErr := a.syncWindowsServiceConfig(baseURL, shareOnly)
+	if isWindowsServiceRunningFn(a) {
+		syncErr := syncWindowsServiceConfigFn(a, baseURL, shareOnly)
 		if shouldDeferToWindowsService(true, true, syncErr) {
-			a.managed.mu.Lock()
-			a.managed.wanted = true
-			a.managed.err = ""
-			a.managed.mu.Unlock()
+			a.stopUserManagedAgentForServiceDefer()
 			if !shareOnly {
 				go a.watchManagedAgentIdentity()
 			}
@@ -409,7 +441,7 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 	if a.managed.prevDone == done {
 		a.managed.prevDone = nil
 	}
-	if !respawn {
+	if current && !respawn {
 		a.managed.wanted = false
 	}
 	wanted := a.managed.wanted
@@ -429,12 +461,16 @@ func (a *app) waitManagedAgent(cmd *exec.Cmd, guard *managedProcessGuard, done c
 			a.clearHostSessionUI()
 		})
 	}
-	if !wanted || a.quitting.Load() {
+	if !current || !wanted || a.quitting.Load() {
 		return
 	}
-	time.Sleep(2 * time.Second)
+	time.Sleep(managedAgentRespawnDelay)
 	a.update(func() {
-		a.startManagedAgentWithReplaceMode("")
+		if managedAgentRespawnFn != nil {
+			managedAgentRespawnFn(a, "stale")
+			return
+		}
+		a.startManagedAgentWithReplaceMode("stale")
 	})
 }
 

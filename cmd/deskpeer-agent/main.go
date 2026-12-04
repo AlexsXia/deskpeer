@@ -210,6 +210,9 @@ type liveSession struct {
 	iceMu            sync.Mutex
 	remoteOfferReady bool
 	pendingRemoteICE []webrtc.ICECandidateInit
+	localICEReady    bool
+	pendingLocalICE  []webrtc.ICECandidateInit
+	addRemoteICEFn   func(webrtc.ICECandidateInit) error
 
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -306,8 +309,14 @@ func main() {
 		configPath = strings.TrimSpace(os.Getenv("DESKPEER_CONFIG"))
 	}
 	if configPath != "" {
-		if err := agentcfg.Apply(configPath); err != nil {
-			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+		var applyErr error
+		if winlock.IsRunningAsSystem() {
+			applyErr = agentcfg.ApplySystemSafe(configPath)
+		} else {
+			applyErr = agentcfg.Apply(configPath)
+		}
+		if applyErr != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", applyErr)
 			os.Exit(1)
 		}
 	}
@@ -385,6 +394,14 @@ func run() error {
 		logger.Warn("install agent crash log", "err", crashErr)
 	}
 	startParentWatch(logger)
+	lockMode := strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_REPLACE_LOCK_MODE")))
+	if err := probeInstanceLock(instanceLockPath(identityPath()), lockMode, currentExecutableMeta()); err != nil {
+		if errors.Is(err, errAgentAlreadyRunning) {
+			logger.Warn("agent already running for identity; exiting before auth", "identity_path", identityPath())
+			return errAgentAlreadyRunning
+		}
+		return err
+	}
 	c := client.New(baseURL)
 	persistSession := func() {
 		access, refresh, expiresAt := c.Session()
@@ -1222,12 +1239,12 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 			return
 		}
 		a.log.Info("ice candidate", "type", candidate.Typ.String(), "protocol", candidate.Protocol.String(), "addr", candidate.Address, "port", candidate.Port)
-		sendICEInit(candidate.ToJSON())
+		ls.enqueueLocalICE(candidate.ToJSON(), sendICEInit)
 	})
 	peer.OnExtraICECandidate(func(init webrtc.ICECandidateInit) {
 		typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
 		a.log.Info("extra ice candidate", "type", typ, "protocol", proto, "addr", addr)
-		sendICEInit(init)
+		ls.enqueueLocalICE(init, sendICEInit)
 	})
 	peer.OnDataChannel(ls.attachDataChannel)
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
@@ -1305,63 +1322,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err := a.sendSignal(reply); err != nil {
 		return failOffer(ls, err)
 	}
+	ls.markLocalICEReady(sendICEInit)
 	a.log.Info("session accepted", "session_id", env.SessionID)
 	return nil
-}
-
-func decodeICECandidate(payload protocol.ICEPayload) webrtc.ICECandidateInit {
-	mid := payload.SDPMid
-	index := payload.SDPMLineIndex
-	init := session.PrioritizeICECandidateInit(webrtc.ICECandidateInit{Candidate: payload.Candidate})
-	if mid != "" {
-		init.SDPMid = &mid
-	}
-	if index != 0 || mid != "" {
-		init.SDPMLineIndex = &index
-	}
-	return init
-}
-
-func (s *liveSession) addRemoteICE(init webrtc.ICECandidateInit) error {
-	typ, proto, addr := session.SummarizeICECandidate(init.Candidate)
-	if s.agent != nil && s.agent.log != nil {
-		s.agent.log.Info("remote ice candidate", "type", typ, "protocol", proto, "addr", addr)
-	}
-	s.iceMu.Lock()
-	if !s.remoteOfferReady {
-		s.pendingRemoteICE = append(s.pendingRemoteICE, init)
-		s.iceMu.Unlock()
-		return nil
-	}
-	s.iceMu.Unlock()
-	return s.peer.AddICECandidate(init)
-}
-
-func (s *liveSession) markRemoteOfferReady(queued []protocol.Envelope) {
-	for _, env := range queued {
-		var payload protocol.ICEPayload
-		if err := env.DecodePayload(&payload); err != nil {
-			continue
-		}
-		typ, proto, addr := session.SummarizeICECandidate(payload.Candidate)
-		if s.agent != nil && s.agent.log != nil {
-			s.agent.log.Info("remote ice candidate", "type", typ, "protocol", proto, "addr", addr)
-		}
-		if err := s.peer.AddICECandidate(decodeICECandidate(payload)); err != nil {
-			s.agent.log.Debug("replay pending ICE", "session_id", env.SessionID, "err", err)
-		}
-	}
-	s.iceMu.Lock()
-	s.remoteOfferReady = true
-	pending := append([]webrtc.ICECandidateInit(nil), s.pendingRemoteICE...)
-	s.pendingRemoteICE = nil
-	s.iceMu.Unlock()
-	session.SortICECandidatesIPv6First(pending)
-	for _, candidate := range pending {
-		if err := s.peer.AddICECandidate(candidate); err != nil {
-			s.agent.log.Debug("replay buffered ICE", "session_id", s.id, "err", err)
-		}
-	}
 }
 
 func (a *agent) handleICE(env protocol.Envelope) error {
@@ -2244,7 +2207,7 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 		if active != prevCodec {
 			s.setVideoCodec(active)
 			s.disableNativeCapture.Store(false)
-			s.videoMidStreamStalls.Store(0)
+			s.resetVideoCodecStreamState()
 		}
 		normalized.Codec = active
 	}

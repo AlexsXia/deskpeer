@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -58,5 +60,51 @@ func TestServiceConfigDataNeedsAccountSync(t *testing.T) {
 	}
 	if serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5/"}`), nil, "https://43.139.148.5") {
 		t.Fatal("matching normalized URL without share-only should not need sync")
+	}
+}
+
+func TestWindowsServiceReplaceLockModeNeverForcesShareOnly(t *testing.T) {
+	if got := windowsServiceReplaceLockMode(true); got != "" {
+		t.Fatalf("windowsServiceReplaceLockMode(true) = %q, want empty", got)
+	}
+	if got := windowsServiceReplaceLockMode(false); got != "force" {
+		t.Fatalf("windowsServiceReplaceLockMode(false) = %q, want force", got)
+	}
+}
+
+func TestWriteFileIfChangedSkipsIdenticalBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service-agent.json")
+	payload := []byte("{\"url\":\"https://43.139.148.5\"}\n")
+	if err := writeFileIfChanged(path, payload); err != nil {
+		t.Fatalf("initial writeFileIfChanged: %v", err)
+	}
+	oldTime := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rewriting identical bytes must NOT replace file or touch ModTime.
+	if err := writeFileIfChanged(path, payload); err != nil {
+		t.Fatalf("identical writeFileIfChanged: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(oldTime) {
+		t.Fatalf("ModTime changed on identical rewrite: got %v, want %v", info.ModTime(), oldTime)
+	}
+
+	// Changing bytes must atomically update the file and ModTime.
+	updated := []byte("{\"url\":\"https://43.139.148.5\",\"device_name\":\"PC\"}\n")
+	if err := writeFileIfChanged(path, updated); err != nil {
+		t.Fatalf("changed writeFileIfChanged: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(updated) {
+		t.Fatalf("content = %q, want %q", got, updated)
 	}
 }

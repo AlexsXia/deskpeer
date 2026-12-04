@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1191,10 +1192,18 @@ func (cs *controllerSession) handleControl(data []byte) {
 		if !nextRemoteCursorHidden {
 			cs.remoteCursorShape = ""
 		}
+		codecsChanged := false
 		if len(message.Codecs) > 0 {
 			negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), message.Codecs)
 			if len(negotiated) > 0 {
-				cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+				nextChoices := append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+				if !slices.Equal(cs.videoCodecChoices, nextChoices) {
+					cs.videoCodecChoices = nextChoices
+					codecsChanged = true
+					if cs.videoCodecIndex < 0 || cs.videoCodecIndex >= len(cs.videoCodecChoices) {
+						cs.videoCodecIndex = 0
+					}
+				}
 			}
 		}
 		newWidth, newHeight := cs.videoSettings.Width, cs.videoSettings.Height
@@ -1212,20 +1221,20 @@ func (cs *controllerSession) handleControl(data []byte) {
 			go cs.stopVideoDecoder()
 			cs.setVideoStatus(tr("Remote RTP video is unavailable."))
 		}
-		if message.Video != nil {
+		if message.Video != nil || codecsChanged || prevRemoteCursorHidden != nextRemoteCursorHidden {
 			cs.updateSessionUI(func() {
 				if oldCodec != "" && oldCodec != protocol.VideoCodecAuto && oldCodec != activeCodec {
 					cs.adoptActiveVideoCodec(activeCodec)
+				} else if codecsChanged {
+					cs.reconcileVideoCodecIndex(activeCodec)
 				}
-				if activeCodec != protocol.VideoCodecAuto {
+				if message.Video != nil && activeCodec != protocol.VideoCodecAuto {
 					cs.status = fmt.Sprintf("%s stream: %d fps · %dx%d", strings.ToUpper(string(activeCodec)), message.Video.FPS, message.Video.Width, message.Video.Height)
 					if message.Relay && message.Video.Width <= 1280 && message.Video.Height <= 720 {
 						cs.status += " · " + tr("TURN relay cap 720p")
 					}
 				}
 			})
-		} else if prevRemoteCursorHidden != nextRemoteCursorHidden {
-			cs.updateSessionUI(func() {})
 		}
 	case protocol.ControlCursor:
 		cs.mu.Lock()
@@ -1477,9 +1486,11 @@ func (cs *controllerSession) selectedMonitorInfo() (protocol.MonitorInfo, bool) 
 }
 
 func (cs *controllerSession) applyMonitorDefaults(monitor protocol.MonitorInfo) {
-	cs.videoFPSIndex = protocol.FPSIndex(protocol.DefaultFPS(monitor.RefreshRate))
-	if cs.videoFPSIndex < 0 {
-		cs.videoFPSIndex = protocol.FPSIndex(60)
+	if cs.videoFPSIndex < 0 || cs.videoFPSIndex >= len(protocol.VideoFPSOptions) {
+		cs.videoFPSIndex = protocol.FPSIndex(protocol.DefaultFPS(monitor.RefreshRate))
+		if cs.videoFPSIndex < 0 {
+			cs.videoFPSIndex = protocol.FPSIndex(60)
+		}
 	}
 	cs.resolutionPresets = protocol.ResolutionPresets(monitor.Width, monitor.Height)
 	cs.videoResolutionIndex = 0
@@ -1527,18 +1538,19 @@ func (cs *controllerSession) currentVideoCodecPreference() protocol.VideoCodec {
 func (cs *controllerSession) adoptActiveVideoCodec(codec protocol.VideoCodec) {
 	if codec == protocol.VideoCodecAuto {
 		cs.preferredVideoCodec = protocol.VideoCodecAuto
-		cs.videoCodecIndex = 0
+		cs.setVideoCodecIndex(0)
 		return
 	}
 	choices := cs.videoCodecChoicesSnapshot()
 	for index, choice := range choices {
 		if choice == codec {
 			cs.preferredVideoCodec = codec
-			cs.videoCodecIndex = index
+			cs.setVideoCodecIndex(index)
 			return
 		}
 	}
 	cs.preferredVideoCodec = codec
+	cs.setVideoCodecIndex(0)
 }
 
 func (cs *controllerSession) sendVideoSettings() {
@@ -2659,34 +2671,7 @@ func (cs *controllerSession) receiveLoop() {
 			if err := env.DecodePayload(&payload); err != nil {
 				continue
 			}
-			typ, proto, addr := session.SummarizeICECandidate(payload.Candidate)
-			log.Printf("session %s remote ICE candidate: type=%s protocol=%s addr=%s", cs.id, typ, proto, addr)
-			mid := payload.SDPMid
-			index := payload.SDPMLineIndex
-			init := session.PrioritizeICECandidateInit(webrtc.ICECandidateInit{Candidate: payload.Candidate})
-			if mid != "" {
-				init.SDPMid = &mid
-			}
-			if index != 0 || mid != "" {
-				init.SDPMLineIndex = &index
-			}
-			cs.mu.Lock()
-			switch typ {
-			case "host":
-				cs.remoteHostCands++
-			case "srflx":
-				cs.remoteSrflxCands++
-			}
-			if session.IsGlobalIPv6CandidateSDP(init.Candidate) {
-				cs.remoteIPv6Cands++
-			}
-			if !cs.remoteDescriptionReady {
-				cs.pendingRemoteICE = append(cs.pendingRemoteICE, init)
-				cs.mu.Unlock()
-				continue
-			}
-			cs.mu.Unlock()
-			_ = cs.peer.AddICECandidate(init)
+			cs.handleRemoteICECandidate(payload)
 		case protocol.TypeSessionAccept:
 			var payload protocol.SessionAcceptPayload
 			_ = env.DecodePayload(&payload)
@@ -2802,9 +2787,10 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 	} else {
 		cs.mu.Lock()
 		cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
+		cs.videoCodecIndex = 0
 		cs.mu.Unlock()
 		cs.updateSessionUI(func() {
-			cs.videoCodecIndex = 0
+			cs.setVideoCodecIndex(0)
 		})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

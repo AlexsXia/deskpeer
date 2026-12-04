@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/transport/v5"
 	"github.com/pion/webrtc/v4"
 	"syngnat.top/deskpeer/internal/client"
@@ -24,11 +26,14 @@ func TestPrioritizeICECandidateSDPPromotesGlobalIPv6OverIPv4(t *testing.T) {
 	ipv6Srflx := "candidate:4 1 udp 1685987071 2409:8a00:1::2 50003 typ srflx raddr :: rport 0"
 	relay := "candidate:5 1 udp 41885439 23.132.252.108 50004 typ relay"
 	tcpHost := "candidate:6 1 tcp 2128609279 240e:3b0:1234::1 50005 typ host tcptype active"
+	ipv4TCPHost := "candidate:7 1 tcp 2128609279 192.168.1.10 50006 typ host tcptype active"
+	mdnsHost := "candidate:8 1 udp 2122260223 abcdef01-2345-6789-abcd-ef0123456789.local 50007 typ host"
 
 	p4Host := PrioritizeICECandidateSDP(ipv4Host)
 	p6Host := PrioritizeICECandidateSDP(ipv6Host)
 	p4Srflx := PrioritizeICECandidateSDP(ipv4Srflx)
 	p6Srflx := PrioritizeICECandidateSDP(ipv6Srflx)
+	p4TCPHost := PrioritizeICECandidateSDP(ipv4TCPHost)
 
 	prioOf := func(cand string) uint32 {
 		t.Helper()
@@ -40,17 +45,33 @@ func TestPrioritizeICECandidateSDPPromotesGlobalIPv6OverIPv4(t *testing.T) {
 		return uint32(v)
 	}
 
-	if prioOf(p6Host) <= prioOf(p4Host) {
-		t.Fatalf("expected IPv6 host priority (%d) > IPv4 host priority (%d)", prioOf(p6Host), prioOf(p4Host))
+	rfcPrflx := iceCandidatePriority(110, 65535, 1)
+	if prioOf(p6Host) <= ipv6PunchPrflxPriority {
+		t.Fatalf("expected IPv6 host priority (%d) > IPv6 punch prflx (%d)", prioOf(p6Host), ipv6PunchPrflxPriority)
 	}
-	if prioOf(p6Srflx) <= prioOf(p4Srflx) {
-		t.Fatalf("expected IPv6 srflx priority (%d) > IPv4 srflx priority (%d)", prioOf(p6Srflx), prioOf(p4Srflx))
+	if ipv6PunchPrflxPriority <= prioOf(p6Srflx) {
+		t.Fatalf("expected IPv6 punch prflx (%d) > IPv6 srflx (%d)", ipv6PunchPrflxPriority, prioOf(p6Srflx))
+	}
+	if prioOf(p6Srflx) <= prioOf(p4Host) {
+		t.Fatalf("expected IPv6 srflx priority (%d) > IPv4 host priority (%d)", prioOf(p6Srflx), prioOf(p4Host))
+	}
+	if prioOf(p4Host) <= rfcPrflx {
+		t.Fatalf("expected IPv4 host priority (%d) > RFC 8445 prflx (%d)", prioOf(p4Host), rfcPrflx)
+	}
+	if prioOf(p4Host) <= prioOf(p4Srflx) {
+		t.Fatalf("expected IPv4 host priority (%d) > IPv4 srflx priority (%d)", prioOf(p4Host), prioOf(p4Srflx))
+	}
+	if prioOf(p4TCPHost) >= prioOf(p4Srflx) {
+		t.Fatalf("expected TCP IPv4 host priority (%d) < UDP IPv4 srflx priority (%d)", prioOf(p4TCPHost), prioOf(p4Srflx))
 	}
 	if got := PrioritizeICECandidateSDP(relay); got != relay {
 		t.Fatalf("relay candidate modified: %q", got)
 	}
 	if got := PrioritizeICECandidateSDP(tcpHost); got != tcpHost {
 		t.Fatalf("TCP candidate modified: %q", got)
+	}
+	if got := PrioritizeICECandidateSDP(mdnsHost); got != mdnsHost {
+		t.Fatalf("mDNS .local candidate modified: %q", got)
 	}
 	if !IsGlobalIPv6CandidateSDP(p6Host) || IsGlobalIPv6CandidateSDP(p4Host) {
 		t.Fatal("IsGlobalIPv6CandidateSDP mismatch")
@@ -524,4 +545,260 @@ func TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall(t *testing.T) {
 			t.Fatalf("expected IPv6 pair through SPI firewall, got %s <-> %s", localAddr, remoteAddr)
 		}
 	})
+}
+
+func TestSanitizeAndPrioritizeSDPPreservesLineEndingsAndFiltersCandidates(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		eol  string
+	}{
+		{name: "crlf", eol: "\r\n"},
+		{name: "lf", eol: "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{
+				"v=0",
+				"a=fingerprint:sha-256 AA:BB:CC",
+				"a=candidate:1 1 udp 2122260223 192.168.1.10 50000 typ host",
+				"a=candidate:2 1 udp 2122194687 240e:3b0:1234::1 50001 typ host",
+				"a=candidate:3 1 udp 2122260223 fe80::1%en0 50002 typ host",
+				"a=candidate:4 1 udp 2122260223 fd00::1 50003 typ host",
+				"a=candidate:5 1 udp 2122260223 ::ffff:192.168.1.10 50004 typ host",
+				"a=candidate:6 1 udp 2122260223 2001:db8::1 50005 typ host",
+				"a=candidate:7 1 udp 41885439 23.132.252.108 50006 typ relay",
+				"a=candidate:8 1 tcp 2128609279 192.168.1.10 50007 typ host tcptype active",
+				"a=end-of-candidates",
+			}
+			raw := strings.Join(lines, tc.eol) + tc.eol
+			sanitized, kept := SanitizeAndPrioritizeSDP(raw, true, false)
+
+			if tc.eol == "\n" && strings.Contains(sanitized, "\r\n") {
+				t.Fatalf("LF input unexpectedly gained CRLF: %q", sanitized)
+			}
+			if tc.eol == "\r\n" && strings.Contains(strings.ReplaceAll(sanitized, "\r\n", ""), "\n") {
+				t.Fatalf("CRLF input unexpectedly gained bare LF: %q", sanitized)
+			}
+			if !strings.Contains(sanitized, "a=fingerprint:sha-256 AA:BB:CC"+tc.eol) {
+				t.Fatalf("fingerprint line altered: %q", sanitized)
+			}
+			for _, forbidden := range []string{"fe80::1%en0", "fd00::1", "::ffff:192.168.1.10", "2001:db8::1", "typ relay"} {
+				if strings.Contains(sanitized, forbidden) {
+					t.Fatalf("sanitized SDP kept disallowed candidate %q:\n%s", forbidden, sanitized)
+				}
+			}
+			if len(kept) != 3 {
+				t.Fatalf("kept candidates len = %d (%v), want 3", len(kept), kept)
+			}
+			v4Prio, _ := strconv.ParseUint(strings.Fields(kept[0])[3], 10, 32)
+			v6Prio, _ := strconv.ParseUint(strings.Fields(kept[1])[3], 10, 32)
+			tcp4Prio, _ := strconv.ParseUint(strings.Fields(kept[2])[3], 10, 32)
+			if v6Prio <= v4Prio || tcp4Prio >= v4Prio {
+				t.Fatalf("unexpected shaped priorities v6=%d v4=%d tcp4=%d", v6Prio, v4Prio, tcp4Prio)
+			}
+
+			relaySanitized, relayKept := SanitizeAndPrioritizeSDP(raw, false, true)
+			if len(relayKept) != 1 || !strings.Contains(relayKept[0], "typ relay") {
+				t.Fatalf("relayOnly kept = %v, want only relay", relayKept)
+			}
+			if strings.Contains(relaySanitized, "192.168.1.10") || strings.Contains(relaySanitized, "240e:3b0:1234::1") {
+				t.Fatalf("relayOnly SDP retained direct candidates:\n%s", relaySanitized)
+			}
+		})
+	}
+}
+
+func TestPeerEmbeddedSDPCandidatesTriggerPunchAndFilterDisallowed(t *testing.T) {
+	sw := newSimDualStackSwitch(false, false)
+	peerA, err := NewWithOptions(client.ICECredentials{}, Options{
+		P2POnly:       true,
+		Net:           &simDualNet{sw: sw, peerA: true},
+		DisableNATMap: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerA.Close()
+
+	peerB, err := NewWithOptions(client.ICECredentials{}, Options{
+		P2POnly:       true,
+		Net:           &simDualNet{sw: sw, peerA: false},
+		DisableNATMap: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peerB.Close()
+
+	if _, err := peerA.OpenChannels(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	offer, err := peerA.CreateOffer(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inject embedded candidates (global IPv6 host + public IPv4 srflx + disallowed ULA & relay).
+	embedded := strings.Join([]string{
+		"a=candidate:emb1 1 udp 2122194687 240e:3b0:100::1 31001 typ host",
+		"a=candidate:emb2 1 udp 1686052607 198.51.100.10 31002 typ srflx raddr 192.168.1.10 rport 31002",
+		"a=candidate:emb3 1 udp 2122260223 fd12:3456::1 31003 typ host",
+		"a=candidate:emb4 1 udp 41885439 23.132.252.108 31004 typ relay",
+	}, "\r\n") + "\r\n"
+	offer.SDP += embedded
+
+	if err := peerB.SetRemoteOffer(offer); err != nil {
+		t.Fatal(err)
+	}
+	peerB.puncher.mu.Lock()
+	_, sawV6 := peerB.puncher.seenIPv6Targets["[240e:3b0:100::1]:31001"]
+	_, sawV4 := peerB.puncher.seenTargets["198.51.100.10:31002"]
+	peerB.puncher.mu.Unlock()
+	if !sawV6 {
+		t.Fatal("SetRemoteOffer did not feed embedded global IPv6 candidate into puncher.ObserveRemoteIPv6")
+	}
+	if !sawV4 {
+		t.Fatal("SetRemoteOffer did not feed embedded IPv4 srflx candidate into puncher.ObserveRemoteSrflx")
+	}
+}
+
+func TestRecordLocalICECandidateForPunchIgnoresIPv6Srflx(t *testing.T) {
+	pn := newPunchNet(nil, nil, false, nil, nil)
+	puncher := newHardNATPuncher(pn, PunchConfig{}, NATHint{}, nil)
+	defer puncher.Stop()
+
+	p := &Peer{puncher: puncher}
+	p.recordLocalICECandidateForPunch(&webrtc.ICECandidate{
+		Typ:         webrtc.ICECandidateTypeSrflx,
+		Address:     "2409:8a00:1::5",
+		Port:        50001,
+		RelatedPort: 51001,
+	})
+	p.recordLocalICECandidateForPunch(&webrtc.ICECandidate{
+		Typ:         webrtc.ICECandidateTypeSrflx,
+		Address:     "::ffff:14.216.58.66",
+		Port:        50002,
+		RelatedPort: 51002,
+	})
+	puncher.mu.Lock()
+	gotAfterV6 := puncher.localSrflxPort
+	portsAfterV6 := len(puncher.localSrflxPorts)
+	puncher.mu.Unlock()
+	if gotAfterV6 != 0 || portsAfterV6 != 0 {
+		t.Fatalf("IPv6/mapped srflx poisoned localSrflxPort=%d ports=%d", gotAfterV6, portsAfterV6)
+	}
+
+	p.recordLocalICECandidateForPunch(&webrtc.ICECandidate{
+		Typ:         webrtc.ICECandidateTypeSrflx,
+		Address:     "14.216.58.66",
+		Port:        50003,
+		RelatedPort: 52000,
+	})
+	puncher.mu.Lock()
+	gotAfterV4 := puncher.localSrflxPort
+	_, hasV4Port := puncher.localSrflxPorts[52000]
+	puncher.mu.Unlock()
+	if gotAfterV4 != 52000 || !hasV4Port {
+		t.Fatalf("IPv4 srflx not recorded: port=%d has=%v", gotAfterV4, hasV4Port)
+	}
+}
+
+func TestReorderInterfacesIPv6FirstAndPunchNetNilGuards(t *testing.T) {
+	ifcV4Only := transport.NewInterface(net.Interface{Index: 1, Name: "eth0", Flags: net.FlagUp})
+	ifcV4Only.AddAddress(&net.IPNet{IP: net.IPv4(192, 168, 1, 10), Mask: net.CIDRMask(24, 32)})
+
+	ifcDual := transport.NewInterface(net.Interface{Index: 2, Name: "wlan0", Flags: net.FlagUp})
+	ifcDual.AddAddress(&net.IPNet{IP: net.IPv4(192, 168, 1, 11), Mask: net.CIDRMask(24, 32)})
+	ifcDual.AddAddress(&net.IPNet{IP: net.ParseIP("240e:3b0:1234::2"), Mask: net.CIDRMask(64, 128)})
+
+	ifcULAOnly := transport.NewInterface(net.Interface{Index: 3, Name: "eth1", Flags: net.FlagUp})
+	ifcULAOnly.AddAddress(&net.IPNet{IP: net.ParseIP("fd00::1"), Mask: net.CIDRMask(64, 128)})
+
+	ordered := reorderInterfacesIPv6First([]*transport.Interface{ifcV4Only, ifcULAOnly, ifcDual})
+	if len(ordered) != 3 || ordered[0].Name != "wlan0" || ordered[1].Name != "eth0" || ordered[2].Name != "eth1" {
+		t.Fatalf("unexpected interface order: %v %v %v", ordered[0].Name, ordered[1].Name, ordered[2].Name)
+	}
+	addrs, err := ordered[0].Addrs()
+	if err != nil || len(addrs) != 2 || !isGlobalUnicastIPv6(addrIP(addrs[0])) {
+		t.Fatalf("expected global IPv6 address first inside wlan0, got %v (err=%v)", addrs, err)
+	}
+
+	var nilNet *punchNet
+	if _, err := nilNet.Interfaces(); err == nil {
+		t.Fatal("nil punchNet.Interfaces() expected error")
+	}
+	emptyNet := &punchNet{}
+	if _, err := emptyNet.Interfaces(); err == nil {
+		t.Fatal("empty punchNet.Interfaces() expected error")
+	}
+	if _, err := emptyNet.InterfaceByIndex(1); err == nil {
+		t.Fatal("empty punchNet.InterfaceByIndex() expected error")
+	}
+	if _, err := emptyNet.InterfaceByName("eth0"); err == nil {
+		t.Fatal("empty punchNet.InterfaceByName() expected error")
+	}
+}
+
+func TestHardNATPuncherStableTieBreakerSwallows487AndEarlyExitIPv6(t *testing.T) {
+	pn := newPunchNet(nil, nil, false, nil, nil)
+	h := newHardNATPuncher(pn, PunchConfig{}, NATHint{}, nil)
+	defer h.Stop()
+
+	if h.tieBreaker == 0 {
+		t.Fatal("expected non-zero puncher tieBreaker")
+	}
+	pkt1, _, ok1 := buildSTUNPunchPacketWithOptions("loc", "rem", "secret1234567890", true, ipv6PunchPrflxPriority, h.tieBreaker)
+	pkt2, _, ok2 := buildSTUNPunchPacketWithOptions("loc", "rem", "secret1234567890", true, ipv6PunchPrflxPriority, h.tieBreaker)
+	if !ok1 || !ok2 {
+		t.Fatal("buildSTUNPunchPacketWithOptions failed")
+	}
+	extractTieBreaker := func(raw []byte) uint64 {
+		t.Helper()
+		var msg stun.Message
+		msg.Raw = raw
+		if err := msg.Decode(); err != nil {
+			t.Fatal(err)
+		}
+		v, err := msg.Get(stun.AttrICEControlling)
+		if err != nil || len(v) != 8 {
+			t.Fatalf("missing ICE-CONTROLLING: %v", err)
+		}
+		return binary.BigEndian.Uint64(v)
+	}
+	if tb1, tb2 := extractTieBreaker(pkt1), extractTieBreaker(pkt2); tb1 != h.tieBreaker || tb2 != h.tieBreaker {
+		t.Fatalf("tieBreaker not stable: pkt1=%d pkt2=%d want=%d", tb1, tb2, h.tieBreaker)
+	}
+
+	// Verify 0x0111 (487 Role Conflict) matching pendingTx is swallowed without calling onDiscover,
+	// while unmatched 0x0111 passes through.
+	var discovered atomic.Int32
+	h.SetOnDiscover(func(net.IP, int) { discovered.Add(1) })
+	var knownTx [12]byte
+	copy(knownTx[:], []byte("123456789012"))
+	h.recordTxID(knownTx)
+
+	errPkt := make([]byte, 20)
+	binary.BigEndian.PutUint16(errPkt[0:2], stunBindingError)
+	binary.BigEndian.PutUint32(errPkt[4:8], stunMagicCookie)
+	copy(errPkt[8:20], knownTx[:])
+	src := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 10), Port: 50000}
+	if !h.handleInboundPacket(errPkt, src) {
+		t.Fatal("expected matching 0x0111 error response to be swallowed")
+	}
+	if h.handleInboundPacket(errPkt, src) {
+		t.Fatal("expected already-consumed/unmatched 0x0111 error response to pass through")
+	}
+	if discovered.Load() != 0 {
+		t.Fatalf("0x0111 error response unexpectedly triggered onDiscover %d times", discovered.Load())
+	}
+
+	// Verify runIPv6Target exits early when there are no local IPv6 sockets.
+	h.SetLocalICECredentials("loc", "locpwd")
+	h.SetRemoteICECredentials("rem", "rempwd")
+	start := time.Now()
+	h.ObserveRemoteIPv6(net.ParseIP("240e:3b0:1234::9"), 55555)
+	h.wg.Wait()
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("runIPv6Target with no IPv6 sockets took %s, expected early exit after ~120ms", elapsed)
+	}
 }

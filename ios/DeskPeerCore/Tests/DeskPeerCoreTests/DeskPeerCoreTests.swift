@@ -1,3 +1,6 @@
+import CryptoKit
+import Darwin
+import Foundation
 import XCTest
 @testable import DeskPeerCore
 
@@ -182,6 +185,21 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(120), 120)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(144), 60)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(0), 60)
+        XCTAssertTrue(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+        ))
+        XCTAssertTrue(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [], elapsedSeconds: 0.3
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.vp9, .vp8], elapsedSeconds: 0.3
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9], elapsedSeconds: 1.6
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp8, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+        ))
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         XCTAssertEqual(order, [.vp9, .vp8])
@@ -598,6 +616,420 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertFalse(try BackgroundIpaDownloader.verifyFileSha256(at: tempFile, expected: "0000000000000000000000000000000000000000000000000000000000000000"))
     }
 
+    func testResumableUpdateAndBackgroundDownloaderHardening() async throws {
+        // Parse Content-Range bounds & strong ETag & safe path validation
+        let validRange = AppUpdateChecker.parseContentRange("bytes 900-999/1000")
+        XCTAssertEqual(validRange?.start, 900)
+        XCTAssertEqual(validRange?.end, 999)
+        XCTAssertEqual(validRange?.total, 1000)
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-10/10"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-0/0"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 10-5/20"))
+        XCTAssertNil(AppUpdateChecker.parseContentRange("bytes 0-\(Int64.max)/*"))
+
+        XCTAssertFalse(AppUpdateChecker.isStrongETag("W/\"weak\""))
+        XCTAssertFalse(AppUpdateChecker.isStrongETag("w/\"weak\""))
+        XCTAssertFalse(AppUpdateChecker.isStrongETag(""))
+        XCTAssertTrue(AppUpdateChecker.isStrongETag("\"strong\""))
+
+        let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-xctest-upd-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+        for unsafeName in ["", " ", ".", "..", "../evil.ipa", "sub/evil.ipa", "sub\\evil.ipa", "a..b.ipa", "bad\0.ipa"] {
+            XCTAssertFalse(AppUpdateChecker.isSafeUpdateFileName(unsafeName))
+            XCTAssertNil(AppUpdateChecker.resolveSafeUpdateFileURL(in: workDir, fileName: unsafeName))
+        }
+        XCTAssertNotNil(AppUpdateChecker.resolveSafeUpdateFileURL(in: workDir, fileName: "deskpeer-ios-0.0.53-unsigned.ipa"))
+
+        let defaultDir = try AppUpdateChecker.defaultUpdatesDirectory()
+        XCTAssertTrue(defaultDir.path.contains("Application Support"))
+        XCTAssertEqual(defaultDir.lastPathComponent, "deskpeer-updates")
+        let excluded = (try? defaultDir.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) ?? false
+        XCTAssertTrue(excluded)
+
+        let sampleBytes = Data((0..<4096).map { UInt8(($0 * 17 + 5) & 0xff) })
+        let sampleSha = SHA256.hash(data: sampleBytes).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(
+            AppUpdateChecker.parseSha256Sums("\(sampleSha)  deskpeer-ios-0.0.53-unsigned.ipa\n", assetName: "deskpeer-ios-0.0.53-unsigned.ipa"),
+            sampleSha
+        )
+
+        let nilMeta = BackgroundIpaDownloader.PendingDownloadMeta(version: "0.0.53", ipaName: "a.ipa", sha256: nil, size: 10, ipaUrl: "https://example.com/a.ipa")
+        let nilRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "a.ipa", ipaUrl: URL(string: "https://example.com/a.ipa")!, size: 10, sha256: nil)
+        XCTAssertFalse(nilMeta.matches(nilRel))
+
+        final class TestStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest, TestStubURLProtocol, URLProtocolClient) -> Void)?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let client, let h = Self.handler else { return }
+                h(request, self, client)
+            }
+            override func stopLoading() {}
+        }
+
+        final class CounterBox: @unchecked Sendable {
+            let lock = NSLock()
+            var count = 0
+            var ifRanges: [String] = []
+            var encodings: [String] = []
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [TestStubURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let checker = AppUpdateChecker(repo: "Syngnat/deskpeer", urlSession: session)
+
+        // 1. checkForUpdate fails closed when digest and SHA256SUMS are absent
+        TestStubURLProtocol.handler = { req, proto, client in
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[{"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100}]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.checkForUpdate(currentVersion: "0.0.50")
+            XCTFail("Expected checksumMismatch when no checksum source exists")
+        } catch AppUpdateError.checksumMismatch {
+        }
+
+        // 2. checkForUpdate does NOT swallow SHA256SUMS HTTP 500
+        TestStubURLProtocol.handler = { req, proto, client in
+            if req.url!.absoluteString.contains("SHA256SUMS") {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 500, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[
+              {"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100},
+              {"name":"SHA256SUMS","browser_download_url":"https://example.com/SHA256SUMS","size":100}
+            ]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.checkForUpdate(currentVersion: "0.0.50")
+            XCTFail("Expected network error when SHA256SUMS returns 500")
+        } catch AppUpdateError.network {
+        }
+
+        // 3. checkForUpdate resolves SHA256SUMS cleanly
+        TestStubURLProtocol.handler = { req, proto, client in
+            if req.url!.absoluteString.contains("SHA256SUMS") {
+                let body = Data("\(sampleSha)  deskpeer-ios-0.0.99-unsigned.ipa\n".utf8)
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: body)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let body = Data("""
+            [{"tag_name":"v0.0.99","draft":false,"prerelease":false,"assets":[
+              {"name":"deskpeer-ios-0.0.99-unsigned.ipa","browser_download_url":"https://example.com/99.ipa","size":100},
+              {"name":"SHA256SUMS","browser_download_url":"https://example.com/SHA256SUMS","size":100}
+            ]}]
+            """.utf8)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: body)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let resolved = try await checker.checkForUpdate(currentVersion: "0.0.50")
+        XCTAssertEqual(resolved?.sha256, sampleSha)
+
+        // 4. downloadIpa fails closed on nil sha256 and unsafe ipaName
+        do {
+            _ = try await checker.downloadIpa(nilRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+            XCTFail("Expected checksumMismatch on nil sha256")
+        } catch AppUpdateError.checksumMismatch {
+        }
+
+        let badNameRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "../evil.ipa", ipaUrl: URL(string: "https://example.com/evil.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        do {
+            _ = try await checker.downloadIpa(badNameRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+            XCTFail("Expected downloadFailed on unsafe ipaName")
+        } catch AppUpdateError.downloadFailed {
+        }
+
+        // 5. Weak ETag + empty ETag fallback to Last-Modified, Accept-Encoding: identity, bounded sub-range 206
+        let lastMod = "Wed, 02 Dec 2026 10:00:00 GMT"
+        let chunkRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "chunk.ipa", ipaUrl: URL(string: "https://example.com/chunk.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(1024).write(to: workDir.appendingPathComponent("chunk.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(
+            url: chunkRel.ipaUrl.absoluteString,
+            sha256: sampleSha,
+            totalSize: Int64(sampleBytes.count),
+            etag: "W/\"weak\"",
+            lastModified: lastMod
+        )).write(to: workDir.appendingPathComponent("chunk.ipa.part.meta"))
+        let box = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            box.lock.withLock {
+                box.count += 1
+                box.ifRanges.append(req.value(forHTTPHeaderField: "If-Range") ?? "")
+                box.encodings.append(req.value(forHTTPHeaderField: "Accept-Encoding") ?? "")
+            }
+            let rng = req.value(forHTTPHeaderField: "Range") ?? "bytes=0-"
+            let start = Int(rng.replacingOccurrences(of: "bytes=", with: "").replacingOccurrences(of: "-", with: "")) ?? 0
+            let end = min(start + 1023, sampleBytes.count - 1)
+            let slice = sampleBytes[start...end]
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 206,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "ETag": "W/\"weak\"",
+                    "Last-Modified": lastMod,
+                    "Content-Range": "bytes \(start)-\(end)/\(sampleBytes.count)",
+                    "Content-Length": "\(slice.count)"
+                ]
+            )!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: Data(slice))
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let chunked = try await checker.downloadIpa(chunkRel, updatesDirectory: workDir, maxAutoRetries: 0, retryBackoffMs: []) { _ in }
+        XCTAssertEqual(try Data(contentsOf: chunked), sampleBytes)
+        XCTAssertEqual(box.count, 3)
+        XCTAssertEqual(box.ifRanges.first, lastMod)
+        XCTAssertTrue(box.encodings.allSatisfy { $0 == "identity" })
+
+        // 6. Corrupt 100%-sized .part auto-recovers once
+        let corruptRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "corrupt.ipa", ipaUrl: URL(string: "https://example.com/corrupt.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try Data(repeating: 0xCD, count: sampleBytes.count).write(to: workDir.appendingPathComponent("corrupt.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: corruptRel.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count))).write(to: workDir.appendingPathComponent("corrupt.ipa.part.meta"))
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let recovered = try await checker.downloadIpa(corruptRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(try Data(contentsOf: recovered), sampleBytes)
+
+        // 7. 206 strong ETag mismatch & 416 expectedSize mismatch recover cleanly
+        let etagRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "etag.ipa", ipaUrl: URL(string: "https://example.com/etag.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(1024).write(to: workDir.appendingPathComponent("etag.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: etagRel.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count), etag: "\"old\"")).write(to: workDir.appendingPathComponent("etag.ipa.part.meta"))
+        let etagCounter = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = etagCounter.lock.withLock { etagCounter.count += 1; return etagCounter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 206, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"new\"", "Content-Range": "bytes 1024-\(sampleBytes.count - 1)/\(sampleBytes.count)"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data(sampleBytes.dropFirst(1024)))
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["ETag": "\"new\"", "Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let etagFile = try await checker.downloadIpa(etagRel, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(etagCounter.count, 2)
+        XCTAssertEqual(try Data(contentsOf: etagFile), sampleBytes)
+
+        let rel416 = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "m416.ipa", ipaUrl: URL(string: "https://example.com/m416.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        try sampleBytes.prefix(2048).write(to: workDir.appendingPathComponent("m416.ipa.part"))
+        try JSONEncoder().encode(AppUpdateChecker.PartMeta(url: rel416.ipaUrl.absoluteString, sha256: sampleSha, totalSize: Int64(sampleBytes.count))).write(to: workDir.appendingPathComponent("m416.ipa.part.meta"))
+        let c416 = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = c416.lock.withLock { c416.count += 1; return c416.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 416, httpVersion: "HTTP/1.1", headerFields: ["Content-Range": "bytes */2048"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let f416 = try await checker.downloadIpa(rel416, updatesDirectory: workDir, maxAutoRetries: 0) { _ in }
+        XCTAssertEqual(c416.count, 2)
+        XCTAssertEqual(try Data(contentsOf: f416), sampleBytes)
+
+        // 8. Max bytes cap & Task cancellation cleanup
+        let cappedRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "cap.ipa", ipaUrl: URL(string: "https://example.com/cap.ipa")!, size: 0, sha256: sampleSha)
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        do {
+            _ = try await checker.downloadIpa(cappedRel, updatesDirectory: workDir, maxAutoRetries: 0, maxBytes: 1024) { _ in }
+            XCTFail("Expected downloadFailed when exceeding maxBytes")
+        } catch AppUpdateError.downloadFailed {
+        }
+
+        let cancelRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "cancel.ipa", ipaUrl: URL(string: "https://example.com/cancel.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        TestStubURLProtocol.handler = { req, proto, client in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes.prefix(512))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
+                client.urlProtocol(proto, didFailWithError: URLError(.cancelled))
+            }
+        }
+        let cancelTask = Task {
+            try await checker.downloadIpa(cancelRel, updatesDirectory: workDir, maxAutoRetries: 2, retryBackoffMs: []) { _ in }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        cancelTask.cancel()
+        do {
+            _ = try await cancelTask.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: workDir.appendingPathComponent("cancel.ipa.part").path))
+
+        // 9. BackgroundIpaDownloader fail-closed missing meta, cancel+restart, and 403 resume retry
+        final class TestEventCollector: @unchecked Sendable {
+            let lock = NSLock()
+            var events: [BackgroundIpaDownloader.Event] = []
+            func push(_ e: BackgroundIpaDownloader.Event) {
+                lock.withLock { events.append(e) }
+            }
+            func reset() {
+                lock.withLock { events.removeAll() }
+            }
+            func waitUntil(timeout: TimeInterval = 5.0, predicate: ([BackgroundIpaDownloader.Event]) -> Bool) async -> [BackgroundIpaDownloader.Event] {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    let snapshot = lock.withLock { events }
+                    if predicate(snapshot) { return snapshot }
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                return lock.withLock { events }
+            }
+        }
+
+        let bgDir = workDir.appendingPathComponent("bg", isDirectory: true)
+        let bgCfg = URLSessionConfiguration.ephemeral
+        bgCfg.protocolClasses = [TestStubURLProtocol.self]
+        let bg = BackgroundIpaDownloader(
+            sessionIdentifier: "top.syngnat.deskpeer.xctest.\(UUID().uuidString)",
+            updatesDirectoryURL: bgDir,
+            sessionConfiguration: bgCfg
+        )
+        defer { bg.invalidate() }
+        let collector = TestEventCollector()
+        bg.setEventHandler { collector.push($0) }
+
+        bg.startDownload(release: nilRel)
+        let nilEvs = await collector.waitUntil { $0.contains { if case .failed = $0 { return true }; return false } }
+        XCTAssertTrue(nilEvs.contains { if case .failed = $0 { return true }; return false })
+
+        collector.reset()
+        try FileManager.default.createDirectory(at: bgDir, withIntermediateDirectories: true)
+        let orphanFile = bgDir.appendingPathComponent("orphan.tmp")
+        try sampleBytes.write(to: orphanFile)
+        let dummySession = URLSession(configuration: .ephemeral)
+        let dummyTask = dummySession.downloadTask(with: URL(string: "https://example.com/orphan.ipa")!)
+        bg.urlSession(dummySession, downloadTask: dummyTask, didFinishDownloadingTo: orphanFile)
+        let orphanEvs = await collector.waitUntil { $0.contains { if case .failed = $0 { return true }; return false } }
+        XCTAssertTrue(orphanEvs.contains { if case .failed = $0 { return true }; return false })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphanFile.path))
+        dummySession.invalidateAndCancel()
+
+        // Cancel + immediate restart
+        collector.reset()
+        let bgRel = AppReleaseInfo(version: "0.0.53", tag: "v0.0.53", ipaName: "bg53.ipa", ipaUrl: URL(string: "https://example.com/bg53.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        let bgCounter = CounterBox()
+        let bgStarted = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = bgCounter.lock.withLock { bgCounter.count += 1; return bgCounter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: sampleBytes.prefix(256))
+                bgStarted.lock.withLock { bgStarted.count = 1 }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) {
+                    client.urlProtocol(proto, didFailWithError: URLError(.cancelled))
+                }
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        bg.startDownload(release: bgRel)
+        for _ in 0..<60 {
+            if bgStarted.lock.withLock({ bgStarted.count > 0 }) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        bg.cancelDownload()
+        bg.startDownload(release: bgRel)
+        let restartEvs = await collector.waitUntil { $0.contains { if case .completed = $0 { return true }; return false } }
+        let completedURL: URL? = restartEvs.compactMap { if case .completed(let u, _) = $0 { return u }; return nil }.first
+        XCTAssertNotNil(completedURL)
+        XCTAssertEqual(try Data(contentsOf: completedURL!), sampleBytes)
+        XCTAssertFalse(restartEvs.contains { if case .failed = $0 { return true }; return false })
+
+        // Expired resumeData 403 -> auto fresh retry -> completed
+        let bg403Dir = workDir.appendingPathComponent("bg403", isDirectory: true)
+        let bg403Cfg = URLSessionConfiguration.ephemeral
+        bg403Cfg.protocolClasses = [TestStubURLProtocol.self]
+        let bg403 = BackgroundIpaDownloader(
+            sessionIdentifier: "top.syngnat.deskpeer.xctest403.\(UUID().uuidString)",
+            updatesDirectoryURL: bg403Dir,
+            sessionConfiguration: bg403Cfg
+        )
+        defer { bg403.invalidate() }
+        collector.reset()
+        bg403.setEventHandler { collector.push($0) }
+
+        let rel403 = AppReleaseInfo(version: "0.0.54", tag: "v0.0.54", ipaName: "bg54.ipa", ipaUrl: URL(string: "https://example.com/bg54.ipa")!, size: Int64(sampleBytes.count), sha256: sampleSha)
+        let s403Counter = CounterBox()
+        TestStubURLProtocol.handler = { req, proto, client in
+            let n = s403Counter.lock.withLock { s403Counter.count += 1; return s403Counter.count }
+            if n == 1 {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 403, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/xml"])!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: Data("<Error><Code>AccessDenied</Code></Error>".utf8))
+                client.urlProtocolDidFinishLoading(proto)
+                return
+            }
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "\(sampleBytes.count)"])!
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: sampleBytes)
+            client.urlProtocolDidFinishLoading(proto)
+        }
+        let fakeTmp = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-xctest-resume-\(UUID().uuidString).tmp")
+        try sampleBytes.prefix(512).write(to: fakeTmp)
+        defer { try? FileManager.default.removeItem(at: fakeTmp) }
+        let plistDict: [String: Any] = [
+            "NSURLSessionResumeInfoVersion": 2,
+            "NSURLSessionDownloadURL": rel403.ipaUrl.absoluteString,
+            "NSURLSessionResumeBytesReceived": 512,
+            "NSURLSessionResumeInfoTempFileName": fakeTmp.lastPathComponent,
+            "NSURLSessionResumeEntityTag": "\"s3-v1\""
+        ]
+        let syntheticResume = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .binary, options: 0)
+        try bg403.saveResumeDataForTesting(syntheticResume, release: rel403)
+        bg403.startDownload(release: rel403)
+        let evs403 = await collector.waitUntil { $0.contains { if case .completed = $0 { return true }; return false } }
+        let url403: URL? = evs403.compactMap { if case .completed(let u, _) = $0 { return u }; return nil }.first
+        XCTAssertNotNil(url403)
+        XCTAssertEqual(try Data(contentsOf: url403!), sampleBytes)
+        XCTAssertEqual(s403Counter.count, 2)
+    }
+
     func testSignalErrorFormatter() {
         XCTAssertEqual(
             SignalErrorFormatter.format(" target device is offline "),
@@ -801,6 +1233,87 @@ final class DeskPeerCoreTests: XCTestCase {
         )
     }
 
+    private struct SplitMix64TestRNG: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9e3779b97f4a7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+            z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+            return z ^ (z >> 31)
+        }
+    }
+
+    func testPeerNatPunchPlannerRandomAndMultiIpWaves() {
+        let wan1Cand = "candidate:2 1 udp 1686052607 203.0.113.10 40000 typ srflx raddr 192.168.1.5 rport 51000"
+        let wan2Cand = "candidate:3 1 udp 1686052607 198.51.100.20 50000 typ srflx raddr 192.168.1.5 rport 51001"
+        XCTAssertEqual(PeerNatPunchPlanner.extractPublicIPv4FromSrflx(wan1Cand), "203.0.113.10")
+        XCTAssertEqual(PeerNatPunchPlanner.extractPublicIPv4FromSrflx(wan2Cand), "198.51.100.20")
+
+        var rng1 = SplitMix64TestRNG(state: 42)
+        let wan1Waves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeSymmetricRandom,
+            peerNatPortStep: 0,
+            candidateSdp: wan1Cand,
+            targetIpIndex: 0,
+            using: &rng1
+        )
+        XCTAssertEqual(wan1Waves.count, 5)
+        let wan1Ports = wan1Waves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(wan1Ports.count, 320)
+        XCTAssertEqual(Set(wan1Ports).count, 320)
+        XCTAssertFalse(wan1Ports.contains(40000))
+
+        var rng2 = SplitMix64TestRNG(state: 99)
+        let wan2Waves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeSymmetricRandom,
+            peerNatPortStep: 0,
+            candidateSdp: wan2Cand,
+            targetIpIndex: 1,
+            using: &rng2
+        )
+        XCTAssertEqual(wan2Waves.count, 5)
+        let wan2Ports = wan2Waves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(wan2Ports.count, 160)
+        XCTAssertEqual(Set(wan2Ports).count, 160)
+        XCTAssertFalse(wan2Ports.contains(50000))
+
+        var rng3 = SplitMix64TestRNG(state: 7)
+        XCTAssertTrue(
+            PeerNatPunchPlanner.planPeerPunchWaves(
+                localNatType: NatProbeResult.typeSymmetricRandom,
+                peerNatType: NatProbeResult.typeSymmetricRandom,
+                peerNatPortStep: 0,
+                candidateSdp: wan1Cand,
+                using: &rng3
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            PeerNatPunchPlanner.planPeerPunchWaves(
+                localNatType: NatProbeResult.typeCone,
+                peerNatType: NatProbeResult.typeCone,
+                peerNatPortStep: 0,
+                candidateSdp: wan1Cand,
+                using: &rng3
+            ).isEmpty
+        )
+
+        var rng4 = SplitMix64TestRNG(state: 13)
+        let unknownWaves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeUnknown,
+            peerNatPortStep: 0,
+            candidateSdp: wan1Cand,
+            using: &rng4
+        )
+        XCTAssertEqual(unknownWaves.count, 3)
+        XCTAssertGreaterThanOrEqual(unknownWaves.first?.delaySeconds ?? 0, 1.5)
+        let unknownPorts = unknownWaves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(unknownPorts.count, Set(unknownPorts).count)
+    }
+
     func testVideoSettingsEncodesAndDecodesMaxBitrateKbps() throws {
         let msg = ControlMessage(
             type: "video.settings",
@@ -818,30 +1331,249 @@ final class DeskPeerCoreTests: XCTestCase {
         let ipv4Host = "candidate:12 1 udp 2122260223 192.168.1.142 50002 typ host"
         let globalV6Srflx = "candidate:13 1 udp 1685987071 2409:8a00:1::5 50003 typ srflx raddr :: rport 0"
         let ipv4Srflx = "candidate:14 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50002"
+        let ipv4TcpHost = "candidate:15 1 tcp 2128609279 192.168.1.142 50004 typ host tcptype active"
+        let ipv6TcpHost = "candidate:16 1 tcp 2128609279 240e:3b0:1234::1 50005 typ host tcptype active"
+        let mdnsHost = "candidate:17 1 udp 2122260223 abcdef01-2345.local 50006 typ host"
+        let zonedGlobalV6 = "candidate:18 1 udp 2122194687 240e:3b0::1%en0 50007 typ host"
 
         XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(globalV6Host, forceTurn: false))
+        XCTAssertTrue(VideoCodecNegotiation.isIceCandidateAllowed(zonedGlobalV6, forceTurn: false))
         XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(globalV6Host))
+        XCTAssertTrue(IceIpv6Policy.isGlobalIpv6Candidate(zonedGlobalV6))
         XCTAssertFalse(IceIpv6Policy.isGlobalIpv6Candidate(ipv4Host))
+        XCTAssertFalse(IceIpv6Policy.isIpv4Literal("abcdef01-2345.local"))
+        XCTAssertTrue(IceIpv6Policy.isIpv4Literal("192.168.1.142"))
         for bad in [
             "candidate:20 1 udp 2122260223 fdfe:dcba:9876::1 50000 typ host",
             "candidate:21 1 udp 2122260223 fc00::1 50000 typ host",
             "candidate:22 1 udp 2122260223 fe80::1 50000 typ host",
+            "candidate:22a 1 udp 2122260223 fe80::1%en0 50000 typ host",
+            "candidate:22b 1 udp 2122260223 fd00::1%utun0 50000 typ host",
+            "candidate:22c 1 udp 2122260223 ::1%lo0 50000 typ host",
             "candidate:23 1 udp 2122260223 2001:0:4136:e378::1 50000 typ host",
             "candidate:24 1 udp 2122260223 2002:c000:204::1 50000 typ host",
+            "candidate:25 1 udp 2122260223 2001:2::1 50000 typ host",
+            "candidate:26 1 udp 2122260223 2001:10::1 50000 typ host",
+            "candidate:27 1 udp 2122260223 2001:20::1 50000 typ host",
+            "candidate:28 1 udp 2122260223 2001:db8::1 50000 typ host",
+            "candidate:29 1 udp 2122260223 3fff::1 50000 typ host",
+            "candidate:30 1 udp 2122260223 ::ffff:192.168.1.10 50000 typ host",
+            "candidate:31 1 udp 2122260223 ::ffff:c0a8:010a 50000 typ host",
         ] {
-            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad))
-            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false))
+            XCTAssertTrue(IceIpv6Policy.isDisallowedIpv6Candidate(bad), "expected disallowed: \(bad)")
+            XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(bad, forceTurn: false), "expected blocked: \(bad)")
         }
+        XCTAssertEqual(IceIpv6Policy.prioritizeIceCandidateSdp(ipv6TcpHost), ipv6TcpHost)
+        XCTAssertEqual(IceIpv6Policy.prioritizeIceCandidateSdp(mdnsHost), mdnsHost)
+
         func prio(_ sdp: String) -> UInt32 {
             UInt32(sdp.split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
         }
-        XCTAssertGreaterThan(
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host)),
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        let shapedV6Host = prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Host))
+        let shapedV6Srflx = prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx))
+        let shapedV4Host = prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4Host))
+        let shapedV4TcpHost = prio(IceIpv6Policy.prioritizeIceCandidateSdp(ipv4TcpHost))
+        let rfcPrflx: UInt32 = (110 << 24) | (65535 << 8) | 255
+        XCTAssertGreaterThan(shapedV6Host, shapedV6Srflx)
+        XCTAssertGreaterThan(shapedV6Srflx, shapedV4Host)
+        XCTAssertGreaterThan(shapedV4Host, rfcPrflx)
+        XCTAssertGreaterThan(shapedV4Host, prio(ipv4Srflx))
+        XCTAssertLessThan(shapedV4TcpHost, prio(ipv4Srflx))
+    }
+
+    func testPrioritizeAndFilterSdpPreservesLineEndingsAndFiltersCandidates() {
+        for eol in ["\r\n", "\n"] {
+            let lines = [
+                "v=0",
+                "a=fingerprint:sha-256 AA:BB:CC",
+                "a=candidate:1 1 udp 2122260223 192.168.1.10 50000 typ host",
+                "a=candidate:2 1 udp 2122194687 240e:3b0:1234::1 50001 typ host",
+                "a=candidate:3 1 udp 2122260223 fe80::1%en0 50002 typ host",
+                "a=candidate:4 1 udp 2122260223 2001:db8::1 50003 typ host",
+                "a=candidate:5 1 udp 2122260223 ::ffff:192.168.1.10 50004 typ host",
+                "a=candidate:6 1 udp 41885439 23.132.252.108 50005 typ relay",
+                "a=candidate:7 1 tcp 2128609279 192.168.1.10 50006 typ host tcptype active",
+                "a=end-of-candidates",
+            ]
+            let raw = lines.joined(separator: eol) + eol
+            let p2pSdp = IceIpv6Policy.prioritizeAndFilterSdp(sdp: raw, forceRelay: false, p2pOnly: true)
+            if eol == "\n" {
+                XCTAssertFalse(p2pSdp.contains("\r\n"))
+            } else {
+                XCTAssertFalse(p2pSdp.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+            }
+            XCTAssertTrue(p2pSdp.contains("a=fingerprint:sha-256 AA:BB:CC\(eol)"))
+            XCTAssertFalse(p2pSdp.contains("fe80::1%en0"))
+            XCTAssertFalse(p2pSdp.contains("2001:db8::1"))
+            XCTAssertFalse(p2pSdp.contains("::ffff:192.168.1.10"))
+            XCTAssertFalse(p2pSdp.contains("typ relay"))
+
+            let kept = p2pSdp.components(separatedBy: eol).filter { $0.hasPrefix("a=candidate:") }
+            XCTAssertEqual(kept.count, 3)
+            let v4Prio = UInt32(kept[0].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            let v6Prio = UInt32(kept[1].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            let tcp4Prio = UInt32(kept[2].split(whereSeparator: { $0.isWhitespace })[3]) ?? 0
+            XCTAssertGreaterThan(v6Prio, v4Prio)
+            XCTAssertLessThan(tcp4Prio, v4Prio)
+
+            let relaySdp = IceIpv6Policy.prioritizeAndFilterSdp(sdp: raw, forceRelay: true, p2pOnly: false)
+            let relayKept = relaySdp.components(separatedBy: eol).filter { $0.hasPrefix("a=candidate:") }
+            XCTAssertEqual(relayKept.count, 1)
+            XCTAssertTrue(relayKept[0].contains("typ relay"))
+        }
+    }
+
+    func testNatProbeMultiIpSameHostNotErasedAndGenerationSafety() async {
+        let makeXorStunResponse: @Sendable ([UInt8], [UInt8], Int) -> [UInt8] = { txId, ip4, port in
+            let cookie: UInt32 = 0x2112_A442
+            var pkt = [UInt8](repeating: 0, count: 32)
+            pkt[0] = 0x01; pkt[1] = 0x01
+            pkt[2] = 0x00; pkt[3] = 0x0c
+            pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xa4; pkt[7] = 0x42
+            for i in 0..<12 { pkt[8 + i] = txId[i] }
+            pkt[20] = 0x00; pkt[21] = 0x20
+            pkt[22] = 0x00; pkt[23] = 0x08
+            pkt[24] = 0x00; pkt[25] = 0x01
+            let xPort = UInt16(port) ^ UInt16((cookie >> 16) & 0xffff)
+            pkt[26] = UInt8((xPort >> 8) & 0xff)
+            pkt[27] = UInt8(xPort & 0xff)
+            pkt[28] = ip4[0] ^ 0x21
+            pkt[29] = ip4[1] ^ 0x12
+            pkt[30] = ip4[2] ^ 0xa4
+            pkt[31] = ip4[3] ^ 0x42
+            return pkt
+        }
+
+        let startMockStun: @Sendable (Int, @escaping @Sendable (UInt16) -> ([UInt8], Int)) -> (fd: Int32, port: Int) = { port, handler in
+            let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+            sa.sin_port = UInt16(port).bigEndian
+            _ = withUnsafePointer(to: &sa) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &sa) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.getsockname(fd, $0, &len)
+                }
+            }
+            let boundPort = Int(UInt16(bigEndian: sa.sin_port))
+            DispatchQueue.global(qos: .userInitiated).async {
+                var buf = [UInt8](repeating: 0, count: 512)
+                var src = sockaddr_in()
+                var srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                while true {
+                    srcLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                    let n = buf.withUnsafeMutableBytes { raw in
+                        withUnsafeMutablePointer(to: &src) { srcPtr in
+                            srcPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                                Darwin.recvfrom(fd, raw.baseAddress, raw.count, 0, saPtr, &srcLen)
+                            }
+                        }
+                    }
+                    if n <= 0 { break }
+                    guard n >= 20 else { continue }
+                    let txId = Array(buf[8..<20])
+                    let (ip4, mappedPort) = handler(UInt16(bigEndian: src.sin_port))
+                    let resp = makeXorStunResponse(txId, ip4, mappedPort)
+                    _ = resp.withUnsafeBytes { raw in
+                        withUnsafePointer(to: &src) { srcPtr in
+                            srcPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                                Darwin.sendto(fd, raw.baseAddress, resp.count, 0, saPtr, srcLen)
+                            }
+                        }
+                    }
+                }
+            }
+            return (fd, boundPort)
+        }
+
+        // 1. Multi-IP CGNAT on same-IP primary/secondary must NOT be erased by fallback.
+        let s1 = startMockStun(0) { _ in ([198, 51, 100, 10], 41000) }
+        let s2 = startMockStun(0) { _ in ([203, 0, 113, 99], 52000) }
+        let fb = startMockStun(0) { _ in ([198, 51, 100, 10], 41000) }
+        defer {
+            Darwin.close(s1.fd)
+            Darwin.close(s2.fd)
+            Darwin.close(fb.fd)
+        }
+        let multiIpRes = NatProbe.probeEndpoints(
+            primary: StunEndpoint(host: "127.0.0.1", port: s1.port),
+            secondary: StunEndpoint(host: "127.0.0.1", port: s2.port),
+            timeoutMs: 1200,
+            fallbackEndpoints: [StunEndpoint(host: "127.0.0.1", port: fb.port)]
         )
-        XCTAssertGreaterThan(
-            prio(IceIpv6Policy.prioritizeIceCandidateSdp(globalV6Srflx)),
-            prio(ipv4Srflx)
-        )
+        XCTAssertEqual(multiIpRes.type, NatProbeResult.typeSymmetricRandom)
+        XCTAssertTrue(multiIpRes.isMultiIp)
+
+        // 2. Generation counter + inflight deduplication in NatProbe.probeCached.
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func next() -> Int { lock.withLock { n += 1; return n } }
+            func total() -> Int { lock.withLock { n } }
+        }
+        final class AsyncGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var fired = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+            func open() {
+                let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    guard !fired else { return [] }
+                    fired = true
+                    let copy = waiters
+                    waiters.removeAll()
+                    return copy
+                }
+                for w in pending { w.resume() }
+            }
+            func wait() async {
+                await withCheckedContinuation { cont in
+                    let already: Bool = lock.withLock {
+                        if fired { return true }
+                        waiters.append(cont)
+                        return false
+                    }
+                    if already { cont.resume() }
+                }
+            }
+        }
+        let gateStarted = AsyncGate()
+        let gateRelease = DispatchSemaphore(value: 0)
+        let counter = CounterBox()
+        let prober = NatProbe { _, _, _ in
+            if counter.next() == 1 {
+                gateStarted.open()
+                _ = gateRelease.wait(timeout: .now() + .seconds(2))
+                return NatProbeResult(type: NatProbeResult.typeSymmetricRandom, publicIp: "198.51.100.10")
+            }
+            return NatProbeResult(type: NatProbeResult.typeCone, publicIp: "198.51.100.20")
+        }
+        let urls = ["stun:127.0.0.1:3478"]
+        let staleTask = Task.detached { await prober.probeCached(iceUrls: urls, timeoutMs: 1500) }
+        await gateStarted.wait()
+        let joinTask = Task.detached { await prober.probeCached(iceUrls: urls, timeoutMs: 1500) }
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(counter.total(), 1)
+        prober.invalidate()
+
+        let fresh = await prober.probeCached(iceUrls: urls, timeoutMs: 1500)
+        XCTAssertEqual(fresh.type, NatProbeResult.typeCone)
+        XCTAssertEqual(fresh.publicIp, "198.51.100.20")
+
+        gateRelease.signal()
+        _ = await staleTask.value
+        _ = await joinTask.value
+
+        let afterStale = await prober.probeCached(iceUrls: urls, timeoutMs: 1500)
+        XCTAssertEqual(afterStale.type, NatProbeResult.typeCone)
+        XCTAssertEqual(afterStale.publicIp, "198.51.100.20")
+        XCTAssertEqual(counter.total(), 2)
+        XCTAssertFalse(NatProbe.localIPFingerprint().contains(":"))
     }
 }
