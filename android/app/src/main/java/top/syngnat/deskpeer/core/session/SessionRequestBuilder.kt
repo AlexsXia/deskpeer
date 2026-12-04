@@ -19,13 +19,23 @@ internal sealed interface GuestJoinInputValidation {
 }
 
 internal object GuestJoinValidator {
-    fun validateInputs(rawCode: String, rawPin: String): GuestJoinInputValidation {
+    fun validateInputs(
+        rawCode: String,
+        rawPin: String,
+        requireUnattended: Boolean = false,
+    ): GuestJoinInputValidation {
         val code = ApiClient.normalizeRemoteCode(rawCode)
         if (code.length != 9) {
-            return GuestJoinInputValidation.Invalid(R.string.error_remote_code_length)
+            return GuestJoinInputValidation.Invalid(
+                if (requireUnattended) R.string.error_device_code_length else R.string.error_remote_code_length,
+            )
         }
         val pin = rawPin.filter(Char::isDigit)
-        if (pin.isNotEmpty() && pin.length != 6) {
+        if (requireUnattended) {
+            if (pin.length != 6) {
+                return GuestJoinInputValidation.Invalid(R.string.session_error_pin_invalid)
+            }
+        } else if (pin.isNotEmpty() && pin.length != 6) {
             return GuestJoinInputValidation.Invalid(R.string.session_error_pin_invalid)
         }
         return GuestJoinInputValidation.Valid(code = code, pin = pin.ifEmpty { null })

@@ -154,5 +154,16 @@ class GuestUnattendedSessionTest {
 
         val fixedJoin = temporaryJoin.copy(allowUnattended = true)
         assertNull(GuestJoinValidator.validateJoinResponse("654321", fixedJoin))
+
+        val unattendedShortCode = GuestJoinValidator.validateInputs("12345", "654321", requireUnattended = true)
+        assertEquals(GuestJoinInputValidation.Invalid(R.string.error_device_code_length), unattendedShortCode)
+
+        val unattendedMissingPin = GuestJoinValidator.validateInputs("123-456-789", "", requireUnattended = true)
+        assertEquals(GuestJoinInputValidation.Invalid(R.string.session_error_pin_invalid), unattendedMissingPin)
+
+        val unattendedValid = GuestJoinValidator.validateInputs("123-456-789", "654321", requireUnattended = true)
+        assertTrue(unattendedValid is GuestJoinInputValidation.Valid)
+        assertEquals("123456789", (unattendedValid as GuestJoinInputValidation.Valid).code)
+        assertEquals("654321", unattendedValid.pin)
     }
 }

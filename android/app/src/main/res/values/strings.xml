@@ -25,13 +25,15 @@
     <string name="error_disposable_email">Use a permanent email address instead of a disposable one.</string>
     <string name="error_email_taken">That email is already registered.</string>
     <string name="error_weak_password">Password must be at least 6 characters with no spaces.</string>
-    <string name="error_remote_code_length">Enter all 9 digits of the remote code.</string>
+    <string name="error_remote_code_length">Enter all 9 digits of the remote or device code.</string>
+    <string name="error_device_code_length">Enter all 9 digits of the permanent device code.</string>
     <string name="error_invalid_guest_code">That remote code is invalid or expired.</string>
     <string name="error_registration_disabled">Registration is disabled on this server.</string>
     <string name="error_rate_limited">Too many attempts. Wait a moment and try again.</string>
     <string name="error_guest_session_missing">Join a remote code before starting the session.</string>
     <string name="error_guest_code_no_unattended">That is a temporary guest code and does not support PIN. Use their permanent device code, or switch to Manual approval.</string>
     <string name="error_https_required">The server address must use HTTPS.</string>
+    <string name="server_saved">Server saved.</string>
     <string name="server_saved_relogin">Server saved. Sign in again.</string>
 
     <string name="welcome_eyebrow">SELF-HOSTED · P2P ENCRYPTED</string>
@@ -75,12 +77,13 @@
     <string name="quick_code_body">Use the 9-digit one-time code shown on your PC.</string>
     <string name="quick_code_action">Open</string>
     <string name="bottom_devices">Devices</string>
+    <string name="bottom_sign_in">Sign in</string>
     <string name="bottom_code">Remote code</string>
     <string name="bottom_settings">Settings</string>
     <string name="refresh_devices">Refresh devices</string>
     <string name="connection_sheet_eyebrow">Connection</string>
     <string name="connection_sheet_title">Start “%1$s”</string>
-    <string name="device_code_label">Device code: %1$s</string>
+    <string name="device_code_label">Permanent device code: %1$s</string>
     <string name="unattended_option_title">Unattended PIN</string>
     <string name="unattended_option_body">Connect directly when the PC has enabled a 6-digit unattended PIN.</string>
     <string name="label_unattended_pin">Unattended PIN</string>
@@ -89,26 +92,30 @@
     <string name="connect_unattended">Connect with PIN</string>
 
     <string name="guest_eyebrow">REMOTE CODE</string>
+    <string name="guest_eyebrow_unattended">PERMANENT CODE</string>
     <string name="guest_title">Connect to another PC</string>
-    <string name="guest_subtitle">Pick Manual approval for quick help, or Unattended with a permanent code and 6-digit PIN.</string>
+    <string name="guest_subtitle">Pick Manual approval for quick help, or Unattended with a permanent device code and 6-digit PIN.</string>
     <string name="guest_mode_manual">Manual approval</string>
     <string name="guest_mode_unattended">Unattended</string>
     <string name="guest_mode_manual_hint">Enter their temporary guest code or permanent device code. They must click Approve first.</string>
-    <string name="guest_mode_unattended_hint">Enter their permanent device code (not a 10-min guest code) and 6-digit PIN.</string>
-    <string name="label_remote_code">9-digit code</string>
+    <string name="guest_mode_unattended_hint">Enter their permanent device code (not a 10-min temporary code) and 6-digit PIN to connect directly.</string>
+    <string name="label_remote_code">Target 9-digit remote code</string>
+    <string name="label_permanent_device_code">Target 9-digit permanent device code</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">Digits only. Spaces and dashes are ignored.</string>
     <string name="guest_pin_label">Target 6-digit unattended PIN</string>
     <string name="guest_pin_hint">Set in the target PC\'s Security settings. Connects directly without a popup.</string>
     <string name="button_connect_manual">Request connection</string>
     <string name="button_connect_unattended">Connect without approval</string>
-    <string name="guest_privacy">Temporary guest codes expire in 10 minutes and hide the PC\'s permanent code. No account access is shared.</string>
+    <string name="guest_privacy">Temporary guest codes expire in 10 minutes and hide the PC\'s permanent device code. No account access is shared.</string>
+    <string name="guest_privacy_unattended">The 6-digit PIN is end-to-end encrypted to the target PC\'s key and never readable by the server. No account access is shared.</string>
 
     <string name="settings_title">Settings</string>
     <string name="settings_subtitle">Connection, account, and app details.</string>
     <string name="settings_account">Account</string>
     <string name="settings_not_signed_in">Guest session</string>
     <string name="settings_signed_in">Signed in</string>
+    <string name="settings_sign_in_cta">Sign in / Create account</string>
     <string name="settings_server">Server</string>
     <string name="default_server_label">Default server</string>
     <string name="settings_server_hint">Leave blank to use the default server, or enter a custom HTTPS address. Changing it signs you out.</string>
@@ -236,7 +243,6 @@
     <string name="quality_hint">Higher frame rates and resolutions use hardware video decoding when available.</string>
 
     <string name="accessibility_back">Go back</string>
-    <string name="accessibility_backspace">Backspace</string>
     <string name="accessibility_show_pin">Show PIN</string>
     <string name="accessibility_hide_pin">Hide PIN</string>
     <string name="accessibility_toggle_favorite">Toggle favorite</string>

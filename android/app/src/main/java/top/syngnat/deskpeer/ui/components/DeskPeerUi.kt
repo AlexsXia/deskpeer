@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -61,15 +62,21 @@ import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 @Composable
 fun PaperBackground(
     modifier: Modifier = Modifier,
+    applyBottomInsets: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
     Box(modifier.fillMaxSize().background(p.bg)) {
+        val baseModifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+        val columnModifier = if (applyBottomInsets) {
+            baseModifier.windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+        } else {
+            baseModifier
+        }
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)),
+            modifier = columnModifier,
             content = content,
         )
     }
@@ -254,6 +261,7 @@ fun DeskPeerTextField(
     enabled: Boolean = true,
     isError: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     minLines: Int = 1,
     maxLines: Int = 1,
@@ -271,6 +279,7 @@ fun DeskPeerTextField(
         minLines = minLines,
         maxLines = maxLines,
         keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         visualTransformation = visualTransformation,
         trailingIcon = trailingIcon,
         textStyle = LocalTextStyle.current.copy(color = p.textPrimary),
@@ -309,7 +318,7 @@ fun FieldError(text: String?) {
 @Composable
 fun TopBackBar(
     title: String,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -320,8 +329,10 @@ fun TopBackBar(
             .height(52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.accessibility_back), tint = p.textPrimary)
+        if (onBack != null) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.accessibility_back), tint = p.textPrimary)
+            }
         }
         Text(
             title,

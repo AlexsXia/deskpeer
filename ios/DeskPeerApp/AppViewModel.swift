@@ -261,6 +261,7 @@ final class AppViewModel: ObservableObject {
         do {
             let normalized = try ApiClient.resolveBaseURL(raw)
             let changed = normalized != serverURL
+            let wasLoggedIn = (user != nil)
             if changed {
                 stopAutoRefresh()
                 stopAccountSyncLoop()
@@ -276,7 +277,7 @@ final class AppViewModel: ObservableObject {
             signalEdgePop = nil
             lastSignalPingUptime = 0
             await pingServer(manual: true)
-            showToast(changed ? "信令地址已切换，请重新登录" : "信令地址已更新")
+            showToast((changed && wasLoggedIn) ? "信令地址已切换，请重新登录" : "信令地址已更新")
         } catch {
             errorMessage = friendlyError(error)
         }
@@ -458,15 +459,19 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, forceTurn: Bool, permissions: Permissions) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
-            errorMessage = "请输入 9 位远控码"
+            errorMessage = requireUnattended ? "请输入完整的 9 位固定设备码" : "请输入完整的 9 位远控码或固定设备码"
             return
         }
         let cleanPin = pin.map { String($0.filter { $0 >= "0" && $0 <= "9" }.prefix(6)) } ?? ""
+        if requireUnattended && cleanPin.count != 6 {
+            errorMessage = "无人值守 PIN 必须为 6 位数字"
+            return
+        }
         if !cleanPin.isEmpty && cleanPin.count != 6 {
-            errorMessage = "无人值守 PIN 码必须为 6 位数字"
+            errorMessage = "无人值守 PIN 必须为 6 位数字"
             return
         }
         let effectivePin: String? = cleanPin.isEmpty ? nil : cleanPin
@@ -478,7 +483,7 @@ final class AppViewModel: ObservableObject {
             let join = try await api.joinGuest(code: normalized)
             if effectivePin != nil && !join.allowUnattended {
                 await api.clearGuest()
-                errorMessage = "你填的是 10 分钟临时访客码，不支持 PIN 直连。请改填对方的永久设备码，或切回“人工确认”。"
+                errorMessage = "你填的是 10 分钟临时远控码，不支持 PIN 直连。请改填对方电脑的固定设备码，或切回“人工确认”。"
                 return
             }
             store.pushRecentCode(normalized)

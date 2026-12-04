@@ -25,13 +25,15 @@
     <string name="error_disposable_email">请使用长期邮箱，不要使用一次性邮箱。</string>
     <string name="error_email_taken">这个邮箱已经注册。</string>
     <string name="error_weak_password">密码至少需要 6 个字符，且不能包含空格。</string>
-    <string name="error_remote_code_length">请输入完整的 9 位远控码。</string>
+    <string name="error_remote_code_length">请输入完整的 9 位远控码或固定设备码。</string>
+    <string name="error_device_code_length">请输入完整的 9 位固定设备码。</string>
     <string name="error_invalid_guest_code">远控码无效或已过期。</string>
     <string name="error_registration_disabled">当前服务器已关闭注册。</string>
     <string name="error_rate_limited">尝试次数过多，请稍后再试。</string>
     <string name="error_guest_session_missing">请先加入远控码再开始会话。</string>
     <string name="error_guest_code_no_unattended">你填的是 10 分钟临时访客码，不支持 PIN 直连。请改填对方的永久设备码，或切回“人工确认”。</string>
     <string name="error_https_required">服务器地址必须使用 HTTPS。</string>
+    <string name="server_saved">服务器已保存。</string>
     <string name="server_saved_relogin">服务器已保存，请重新登录。</string>
 
     <string name="welcome_eyebrow">自托管 · P2P 加密</string>
@@ -75,12 +77,13 @@
     <string name="quick_code_body">使用电脑上显示的 9 位一次性代码。</string>
     <string name="quick_code_action">打开</string>
     <string name="bottom_devices">设备</string>
+    <string name="bottom_sign_in">登录</string>
     <string name="bottom_code">远控码</string>
     <string name="bottom_settings">设置</string>
     <string name="refresh_devices">刷新设备</string>
     <string name="connection_sheet_eyebrow">连接方式</string>
     <string name="connection_sheet_title">连接“%1$s”</string>
-    <string name="device_code_label">设备识别码：%1$s</string>
+    <string name="device_code_label">固定设备码：%1$s</string>
     <string name="unattended_option_title">无人值守 PIN</string>
     <string name="unattended_option_body">电脑已开启 6 位无人值守 PIN 时，可直接连接。</string>
     <string name="label_unattended_pin">无人值守 PIN</string>
@@ -89,26 +92,30 @@
     <string name="connect_unattended">使用 PIN 连接</string>
 
     <string name="guest_eyebrow">远控码连接</string>
+    <string name="guest_eyebrow_unattended">固定设备码</string>
     <string name="guest_title">连接其他电脑</string>
-    <string name="guest_subtitle">选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用永久设备码 + 6 位 PIN 直接连。</string>
+    <string name="guest_subtitle">选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用固定设备码 + 6 位 PIN 直接连。</string>
     <string name="guest_mode_manual">人工确认</string>
     <string name="guest_mode_unattended">无人值守</string>
-    <string name="guest_mode_manual_hint">填对方的临时访客码或永久设备码，发起后需对方在电脑上点同意。</string>
-    <string name="guest_mode_unattended_hint">填对方的永久设备码（不能填 10 分钟临时码）和 6 位 PIN，免确认直连。</string>
+    <string name="guest_mode_manual_hint">填对方的临时远控码或固定设备码，发起后需对方在电脑上点同意。</string>
+    <string name="guest_mode_unattended_hint">填对方电脑的固定设备码（不可填 10 分钟临时远控码）和 6 位 PIN，免确认直连。</string>
     <string name="label_remote_code">对方 9 位远控码</string>
+    <string name="label_permanent_device_code">对方 9 位固定设备码</string>
     <string name="remote_code_placeholder">000-000-000</string>
     <string name="helper_remote_code">只输入数字，空格和横线会被自动忽略。</string>
     <string name="guest_pin_label">对方 6 位无人值守 PIN</string>
     <string name="guest_pin_hint">在对方电脑“设置 → 安全与托管”里设置，输入后免确认直接连入。</string>
     <string name="button_connect_manual">发起连接（需对方同意）</string>
     <string name="button_connect_unattended">免确认直接连接</string>
-    <string name="guest_privacy">临时访客码每 10 分钟失效且不暴露永久设备码；此次连接不会获得对方账号权限。</string>
+    <string name="guest_privacy">临时远控码每 10 分钟失效且不暴露固定设备码；此次连接不会获得对方账号权限。</string>
+    <string name="guest_privacy_unattended">6 位无人值守 PIN 使用目标电脑公钥端到端加密传输，服务端不可解密；此次连接不会获得对方账号权限。</string>
 
     <string name="settings_title">设置</string>
     <string name="settings_subtitle">连接、账号与应用信息。</string>
     <string name="settings_account">账号</string>
     <string name="settings_not_signed_in">访客会话</string>
     <string name="settings_signed_in">已登录</string>
+    <string name="settings_sign_in_cta">登录 / 创建账号</string>
     <string name="settings_server">服务器</string>
     <string name="default_server_label">默认服务器</string>
     <string name="settings_server_hint">留空使用默认服务器，或填写自定义 HTTPS 地址。修改后会退出当前账号。</string>
@@ -236,7 +243,6 @@
     <string name="quality_hint">较高帧率和分辨率会使用可用的硬件视频解码能力。</string>
 
     <string name="accessibility_back">返回</string>
-    <string name="accessibility_backspace">退格</string>
     <string name="accessibility_show_pin">显示 PIN</string>
     <string name="accessibility_hide_pin">隐藏 PIN</string>
     <string name="accessibility_toggle_favorite">收藏或取消收藏</string>

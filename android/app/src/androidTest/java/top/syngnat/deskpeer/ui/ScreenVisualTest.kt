@@ -165,7 +165,7 @@ class ScreenVisualTest {
                 GuestCodeScreen(
                     uiState = AppUiState(booting = false, serverUrl = "https://signal.syngnat.top:8443"),
                     onBack = {},
-                    onConnect = { _, _, _ -> },
+                    onConnect = { _, _, _, _ -> },
                 )
             }
         }

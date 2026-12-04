@@ -1,15 +1,20 @@
 import DeskPeerCore
 import SwiftUI
-import UIKit
 
 struct GuestCodeView: View {
+    private enum Field: Hashable {
+        case code
+        case pin
+    }
+
     @Environment(\.deskPeerPalette) private var p
     @EnvironmentObject private var vm: AppViewModel
 
     var onBack: (() -> Void)? = nil
 
+    @FocusState private var focusedField: Field?
     @State private var digits = ""
-    @State private var connectMode = 0 // 0=人工确认, 1=无人值守
+    @State private var connectMode = 0 // 0=人工确认, 1=无人值守（固定设备码 + PIN）
     @State private var unattendedPin = ""
     @State private var showPin = false
     @State private var permMode = 0 // 0=full, 1=view, 2=files
@@ -23,20 +28,6 @@ struct GuestCodeView: View {
             return Permissions(screen: true, mouse: false, keyboard: false, clipboard: true, files: true)
         default:
             return Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, clipboardFiles: true, files: true, audioSystem: true)
-        }
-    }
-
-    private func pressKey(_ key: String) {
-        if vm.hapticFeedback {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
-        switch key {
-        case "CLEAR":
-            digits = ""
-        case "DEL":
-            if !digits.isEmpty { digits.removeLast() }
-        default:
-            if digits.count < 9 { digits.append(key) }
         }
     }
 
@@ -54,28 +45,30 @@ struct GuestCodeView: View {
                         .buttonStyle(.plain)
                     }
                     Spacer()
-                    StatusPill(text: "临时访问", color: p.accent)
+                    StatusPill(text: connectMode == 0 ? "远控码连接" : "固定设备码", color: p.accent)
                 }
-                .padding(.top, 4)
+                .padding(.top, onBack == nil ? 12 : 4)
 
-                Text("输入远控码")
+                Text("连接其他电脑")
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(p.textPrimary)
                 Spacer().frame(height: 4)
-                Text("选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用永久设备码 + 6 位 PIN 直接连。")
+                Text("选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用固定设备码 + 6 位 PIN 直接连。")
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
 
                 Spacer().frame(height: 16)
 
-                // 3x3 Segmented 9-slot Optical Display + 3x4 Keypad matching Android A03
+                // Mode Switch + 3x3 Segmented 9-slot Optical Display + Native Numeric Inputs
                 PaperPanel(highlighted: true, padding: 16) {
                     HStack(spacing: 8) {
                         OptionPillChip(label: "人工确认", selected: connectMode == 0, filledAccent: true) {
                             connectMode = 0
+                            vm.errorMessage = nil
                         }
                         OptionPillChip(label: "无人值守", selected: connectMode == 1, filledAccent: true) {
                             connectMode = 1
+                            vm.errorMessage = nil
                         }
                     }
 
@@ -83,8 +76,8 @@ struct GuestCodeView: View {
 
                     Text(
                         connectMode == 0
-                            ? "填对方的临时访客码或永久设备码，发起后需对方在电脑上点同意。"
-                            : "填对方的永久设备码（不能填 10 分钟临时码）和 6 位 PIN，免确认直连。"
+                            ? "填对方的临时远控码或固定设备码，发起后需对方在电脑上点同意。"
+                            : "填对方电脑的固定设备码（不可填 10 分钟临时远控码）和 6 位 PIN，免确认直连。"
                     )
                     .font(.caption)
                     .foregroundStyle(p.textMuted)
@@ -123,60 +116,42 @@ struct GuestCodeView: View {
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 1))
                         }
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !vm.isBusy {
+                            focusedField = .code
+                        }
+                    }
 
                     Spacer().frame(height: 10)
 
-                    DeskPeerFieldBox(label: "远控码（可直接粘贴）") {
-                        TextField("000-000-000", text: $digits)
+                    DeskPeerFieldBox(label: connectMode == 0 ? "对方 9 位远控码（可直接粘贴）" : "对方 9 位固定设备码（可直接粘贴）") {
+                        TextField("123 456 789", text: $digits)
                             .keyboardType(.numberPad)
+                            .focused($focusedField, equals: .code)
+                            .disabled(vm.isBusy)
                             .onChange(of: digits) { newVal in
                                 let norm = RemoteCodeFormatter.normalize(newVal)
                                 if norm != newVal {
                                     digits = norm
                                 }
                             }
-                    }
-
-                    Spacer().frame(height: 12)
-
-                    let rows = [
-                        ["1", "2", "3"],
-                        ["4", "5", "6"],
-                        ["7", "8", "9"],
-                        ["CLEAR", "0", "DEL"],
-                    ]
-                    VStack(spacing: 8) {
-                        ForEach(rows, id: \.self) { row in
-                            HStack(spacing: 8) {
-                                ForEach(row, id: \.self) { key in
-                                    let isAction = (key == "CLEAR" || key == "DEL")
-                                    let label: String = {
-                                        switch key {
-                                        case "CLEAR": return "清空"
-                                        case "DEL": return "⌫"
-                                        default: return key
-                                        }
-                                    }()
-                                    Button {
-                                        pressKey(key)
-                                    } label: {
-                                        Text(label)
-                                            .font(.system(size: isAction ? 13.5 : 19, weight: isAction ? .medium : .semibold))
-                                            .foregroundStyle(isAction ? p.textSecondary : p.textPrimary)
-                                            .frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48)
-                                            .background(isAction ? p.surface : p.surfaceAlt)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border, lineWidth: 1))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(vm.isBusy)
-                                }
+                        if !digits.isEmpty {
+                            Button {
+                                digits = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(p.textMuted)
+                                    .frame(width: 32, height: 32)
                             }
+                            .buttonStyle(.plain)
+                            .disabled(vm.isBusy)
+                            .accessibilityLabel("清空")
                         }
                     }
 
                     if connectMode == 1 {
-                        Spacer().frame(height: 14)
+                        Spacer().frame(height: 12)
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("在对方电脑“设置 → 安全与托管”里设置，输入后免确认直接连入。")
@@ -191,6 +166,8 @@ struct GuestCodeView: View {
                                     }
                                 }
                                 .keyboardType(.numberPad)
+                                .focused($focusedField, equals: .pin)
+                                .disabled(vm.isBusy)
                                 .onChange(of: unattendedPin) { newVal in
                                     let filtered = String(newVal.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
                                     if filtered != newVal {
@@ -258,10 +235,12 @@ struct GuestCodeView: View {
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
                     ) {
+                        focusedField = nil
                         Task {
                             await vm.connectGuestCode(
                                 digits,
                                 pin: connectMode == 1 ? unattendedPin : "",
+                                requireUnattended: connectMode == 1,
                                 forceTurn: forceTurn,
                                 permissions: selectedPermissions
                             )
@@ -300,9 +279,13 @@ struct GuestCodeView: View {
                     Image(systemName: "lock")
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
-                    Text("临时访客码每 10 分钟失效且不暴露永久设备码；此次连接不会获得对方账号权限。")
-                        .font(.caption)
-                        .foregroundStyle(p.textMuted)
+                    Text(
+                        connectMode == 0
+                            ? "临时远控码每 10 分钟失效且不暴露固定设备码；此次连接不会获得对方账号权限。"
+                            : "6 位无人值守 PIN 使用目标电脑公钥端到端加密传输，服务端不可解密；此次连接不会获得对方账号权限。"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(p.textMuted)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14)
@@ -316,6 +299,19 @@ struct GuestCodeView: View {
             .padding(.horizontal, 20)
         }
         .background(p.bg.ignoresSafeArea())
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if focusedField == .code && connectMode == 1 {
+                    Button("下一项") {
+                        focusedField = .pin
+                    }
+                }
+                Spacer()
+                Button("完成") {
+                    focusedField = nil
+                }
+            }
+        }
         .onAppear {
             forceTurn = vm.defaultTurn
         }

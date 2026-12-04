@@ -58,26 +58,31 @@ private struct RootContentView: View {
             if let engine = vm.activeSessionEngine {
                 SessionView(engine: engine)
                     .id(ObjectIdentifier(engine))
-            } else if vm.user == nil {
-                WelcomeView()
             } else {
                 VStack(spacing: 0) {
                     Group {
                         switch selectedTab {
                         case .devices:
-                            HomeView(
-                                onOpenGuest: { selectedTab = .guestCode },
-                                onOpenSettings: { selectedTab = .settings }
-                            )
+                            if vm.user == nil {
+                                WelcomeView(onOpenGuest: { selectedTab = .guestCode })
+                            } else {
+                                HomeView(
+                                    onOpenGuest: { selectedTab = .guestCode },
+                                    onOpenSettings: { selectedTab = .settings }
+                                )
+                            }
                         case .guestCode:
-                            GuestCodeView(onBack: { selectedTab = .devices })
+                            GuestCodeView()
                         case .settings:
-                            SettingsView(onBack: { selectedTab = .devices })
+                            SettingsView(
+                                onOpenSignIn: { selectedTab = .devices },
+                                onSignedOut: { selectedTab = .devices }
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    DeskPeerBottomBar(selectedTab: $selectedTab)
+                    DeskPeerBottomBar(selectedTab: $selectedTab, isLoggedIn: vm.user != nil)
                 }
                 .background(p.bg.ignoresSafeArea())
             }
@@ -93,7 +98,7 @@ private struct RootContentView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.accentBorder, lineWidth: 1))
                     .padding(.horizontal, 16)
-                    .padding(.bottom, (vm.user != nil && vm.activeSessionEngine == nil) ? 74 : 24)
+                    .padding(.bottom, vm.activeSessionEngine == nil ? 74 : 24)
                     .allowsHitTesting(false)
             }
         }
@@ -112,6 +117,7 @@ private struct RootContentView: View {
 private struct DeskPeerBottomBar: View {
     @Environment(\.deskPeerPalette) private var p
     @Binding var selectedTab: AppTab
+    let isLoggedIn: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -119,7 +125,11 @@ private struct DeskPeerBottomBar: View {
                 .fill(p.border)
                 .frame(height: 1)
             HStack(spacing: 4) {
-                bottomItem(title: "设备", icon: "desktopcomputer", tab: .devices)
+                bottomItem(
+                    title: isLoggedIn ? "设备" : "登录",
+                    icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle",
+                    tab: .devices
+                )
                 bottomItem(title: "远控码", icon: "qrcode.viewfinder", tab: .guestCode)
                 bottomItem(title: "设置", icon: "gearshape", tab: .settings)
             }
@@ -150,5 +160,6 @@ private struct DeskPeerBottomBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
