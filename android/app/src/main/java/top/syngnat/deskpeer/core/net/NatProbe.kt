@@ -9,6 +9,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 data class NatProbeResult(
@@ -40,7 +43,6 @@ object NatProbe {
     private const val NEGATIVE_TTL_MS = 60 * 1000L
     private val FALLBACK_STUN_ENDPOINTS = listOf(
         StunEndpoint("stun.cloudflare.com", DEFAULT_STUN_PORT),
-        StunEndpoint("stun.miwifi.com", DEFAULT_STUN_PORT),
     )
 
     private val random = SecureRandom()
@@ -109,7 +111,7 @@ object NatProbe {
         invalidate()
     }
 
-    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 900L, forceRefresh: Boolean = false): NatProbeResult {
+    fun probeCached(iceUrls: List<String>, timeoutMs: Long = 2200L, forceRefresh: Boolean = false): NatProbeResult {
         val pair = resolveStunPair(iceUrls) ?: return NatProbeResult()
         val key = "${pair.first.host}:${pair.first.port}->${pair.second.host}:${pair.second.port}|net=${networkGeneration.get()}"
         val now = System.currentTimeMillis()
@@ -157,7 +159,7 @@ object NatProbe {
     internal fun probeEndpoints(
         primary: StunEndpoint,
         secondary: StunEndpoint,
-        timeoutMs: Long = 450L,
+        timeoutMs: Long = 2200L,
     ): NatProbeResult {
         val pAddr = resolveUdp4(primary) ?: return NatProbeResult()
         val sAddr = if (secondary.host.equals(primary.host, ignoreCase = true)) {
@@ -168,10 +170,10 @@ object NatProbe {
         val deadlineMs = System.currentTimeMillis() + timeoutMs.coerceAtLeast(150L)
 
         DatagramSocket(0).use { sock1 ->
-            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 260)) ?: return NatProbeResult()
+            val r1 = queryStun(sock1, pAddr, remainingSlice(deadlineMs, 650)) ?: return NatProbeResult()
             var r2: Pair<String, Int>? = null
             if (sAddr != null && !(sAddr.address == pAddr.address && sAddr.port == pAddr.port)) {
-                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 320))
+                r2 = queryStun(sock1, sAddr, remainingSlice(deadlineMs, 700))
             }
             if (r2 == null) {
                 var mismatch: Pair<String, Int>? = null
@@ -183,7 +185,7 @@ object NatProbe {
                     if (candAddr.address == pAddr.address && candAddr.port == pAddr.port) continue
                     if (pAddr.address.isLoopbackAddress && !candAddr.address.isLoopbackAddress) continue
                     if (sAddr != null && candAddr.address == sAddr.address && candAddr.port == sAddr.port) continue
-                    val hit = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 260))
+                    val hit = queryStun(sock1, candAddr, remainingSlice(deadlineMs, 500))
                     if (hit != null) {
                         if (hit.first == r1.first) {
                             r2 = hit
@@ -221,10 +223,10 @@ object NatProbe {
                 )
             }
 
-            val r3 = if (deadlineMs - System.currentTimeMillis() >= 90L) {
+            val r3 = if (deadlineMs - System.currentTimeMillis() >= 150L) {
                 runCatching {
                     DatagramSocket(0).use { sock2 ->
-                        queryStun(sock2, pAddr, remainingSlice(deadlineMs, 150))
+                        queryStun(sock2, pAddr, remainingSlice(deadlineMs, 550))
                     }
                 }.getOrNull()
             } else {
@@ -339,11 +341,11 @@ object NatProbe {
         val recv = DatagramPacket(buf, buf.size)
         return runCatching {
             val totalUntil = System.currentTimeMillis() + sliceMs
-            val firstSlice = minOf(100, (sliceMs / 2).coerceAtLeast(60))
+            val firstSlice = minOf(360, (sliceMs / 2).coerceAtLeast(120))
             for (attempt in 0..1) {
                 val now = System.currentTimeMillis()
                 if (now >= totalUntil) break
-                val attemptUntil = if (attempt == 0 && sliceMs > 120) minOf(totalUntil, now + firstSlice) else totalUntil
+                val attemptUntil = if (attempt == 0 && sliceMs > 180) minOf(totalUntil, now + firstSlice) else totalUntil
                 socket.send(DatagramPacket(req, req.size, dst))
                 while (System.currentTimeMillis() < attemptUntil) {
                     val left = (attemptUntil - System.currentTimeMillis()).toInt().coerceAtLeast(1)
@@ -395,6 +397,171 @@ object NatProbe {
         if (host.isEmpty() || port == null || port !in 1..65535) return null
         return StunEndpoint(host, port)
     }
+
+    fun warmUpAsync(iceUrls: List<String>, scope: CoroutineScope) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { probeCached(iceUrls) }
+        }
+    }
+
+    fun repairFakeIceUrls(urls: List<String>): List<String> {
+        return repairFakeIceUrls(urls) { host ->
+            runCatching {
+                InetAddress.getAllByName(host)
+                    .filterIsInstance<Inet4Address>()
+                    .mapNotNull { it.hostAddress }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    internal fun repairFakeIceUrls(
+        urls: List<String>,
+        lookup: (String) -> List<String>,
+    ): List<String> {
+        val replacements = HashMap<String, String>()
+        val checked = HashSet<String>()
+        for (raw in urls) {
+            val parsed = parsePlainIceUrl(raw) ?: continue
+            val host = parsed.host
+            if (isIpv4Literal(host) || host.contains(':') || !checked.add(host)) {
+                continue
+            }
+            val addresses = runCatching { lookup(host) }.getOrDefault(emptyList())
+            if (addresses.none(::isFakeIpv4)) {
+                continue
+            }
+            val resolved = resolveSiblingRealIpv4(host, lookup)
+            if (resolved != null) {
+                replacements[host] = resolved
+            }
+        }
+        if (replacements.isEmpty()) {
+            return urls
+        }
+        return urls.map { raw ->
+            val parsed = parsePlainIceUrl(raw) ?: return@map raw
+            val replacement = replacements[parsed.host] ?: return@map raw
+            "${parsed.scheme}$replacement:${parsed.port}${parsed.query}"
+        }
+    }
+
+    private data class PlainIceUrl(
+        val scheme: String,
+        val host: String,
+        val port: String,
+        val query: String,
+    )
+
+    private fun parsePlainIceUrl(raw: String): PlainIceUrl? {
+        val trimmed = raw.trim()
+        val lower = trimmed.lowercase()
+        val scheme: String
+        val rest: String
+        when {
+            lower.startsWith("turn:") && !lower.startsWith("turns:") -> {
+                scheme = "turn:"
+                rest = trimmed.substring("turn:".length)
+            }
+            lower.startsWith("stun:") && !lower.startsWith("stuns:") -> {
+                scheme = "stun:"
+                rest = trimmed.substring("stun:".length)
+            }
+            else -> return null
+        }
+        val qIdx = rest.indexOf('?')
+        val hostPort = (if (qIdx >= 0) rest.substring(0, qIdx) else rest).trim()
+        val query = if (qIdx >= 0) rest.substring(qIdx) else ""
+        if (hostPort.isEmpty() || hostPort.startsWith("[")) {
+            return null
+        }
+        val colonIdx = hostPort.indexOf(':')
+        val host: String
+        val port: String
+        if (colonIdx < 0) {
+            if (hostPort.contains('/')) return null
+            host = hostPort
+            port = DEFAULT_STUN_PORT.toString()
+        } else {
+            if (hostPort.indexOf(':', colonIdx + 1) >= 0) return null
+            host = hostPort.substring(0, colonIdx).trim()
+            port = hostPort.substring(colonIdx + 1).trim()
+        }
+        if (host.isEmpty() || port.isEmpty()) return null
+        return PlainIceUrl(scheme, host, port, query)
+    }
+
+    private fun resolveSiblingRealIpv4(host: String, lookup: (String) -> List<String>): String? {
+        var domain = host.trim().lowercase()
+        for (prefix in listOf("turn.", "stun.", "signal.")) {
+            if (domain.startsWith(prefix)) {
+                domain = domain.removePrefix(prefix)
+                break
+            }
+        }
+        if (domain.isEmpty()) return null
+        for (sibling in listOf("stun.$domain", "turn.$domain")) {
+            if (sibling.equals(host, ignoreCase = true)) continue
+            val candidates = runCatching { lookup(sibling) }.getOrDefault(emptyList())
+            val real = candidates.firstOrNull { ip ->
+                isIpv4Literal(ip) && !isFakeIpv4(ip) && !isCloudflareProxyIpv4(ip)
+            }
+            if (real != null) return real
+        }
+        return null
+    }
+
+    private fun isIpv4Literal(host: String): Boolean = parseIpv4Int(host) != null
+
+    private fun isFakeIpv4(ip: String): Boolean {
+        val v = parseIpv4Int(ip) ?: return false
+        val b0 = (v ushr 24) and 0xff
+        val b1 = (v ushr 16) and 0xff
+        return b0 == 198 && (b1 == 18 || b1 == 19)
+    }
+
+    private fun isCloudflareProxyIpv4(ip: String): Boolean {
+        val v = parseIpv4Int(ip) ?: return false
+        for ((net, mask) in CLOUDFLARE_IPV4_CIDRS) {
+            if ((v and mask) == net) return true
+        }
+        return false
+    }
+
+    private fun parseIpv4Int(ip: String): Int? {
+        val parts = ip.trim().split('.')
+        if (parts.size != 4) return null
+        var acc = 0
+        for (part in parts) {
+            if (part.isEmpty() || part.any { !it.isDigit() }) return null
+            val octet = part.toIntOrNull() ?: return null
+            if (octet !in 0..255) return null
+            acc = (acc shl 8) or octet
+        }
+        return acc
+    }
+
+    private fun cidr(a: Int, b: Int, c: Int, d: Int, prefixLen: Int): Pair<Int, Int> {
+        val net = ((a and 0xff) shl 24) or ((b and 0xff) shl 16) or ((c and 0xff) shl 8) or (d and 0xff)
+        val mask = if (prefixLen == 0) 0 else (-1 shl (32 - prefixLen))
+        return (net and mask) to mask
+    }
+
+    private val CLOUDFLARE_IPV4_CIDRS = listOf(
+        cidr(104, 16, 0, 0, 12),
+        cidr(172, 64, 0, 0, 13),
+        cidr(162, 158, 0, 0, 15),
+        cidr(108, 162, 192, 0, 18),
+        cidr(188, 114, 96, 0, 20),
+        cidr(190, 93, 240, 0, 20),
+        cidr(197, 234, 240, 0, 22),
+        cidr(198, 41, 128, 0, 17),
+        cidr(141, 101, 64, 0, 18),
+        cidr(173, 245, 48, 0, 20),
+        cidr(103, 21, 244, 0, 22),
+        cidr(103, 22, 200, 0, 22),
+        cidr(103, 31, 4, 0, 22),
+        cidr(131, 0, 72, 0, 22),
+    )
 
     private fun deriveStunHost(host: String): String {
         val isIp = host.all { it.isDigit() || it == '.' } || host.contains(':')

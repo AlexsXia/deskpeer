@@ -22,9 +22,9 @@ const (
 	TypeSymmetricRandom     = "symmetric-random"
 
 	defaultSTUNPort      = 3478
-	defaultProbeTimeout  = 2200 * time.Millisecond
-	singleQueryTimeout   = 350 * time.Millisecond
-	secondarySTUNBudget  = 360 * time.Millisecond
+	defaultProbeTimeout  = 3000 * time.Millisecond
+	singleQueryTimeout   = 650 * time.Millisecond
+	secondarySTUNBudget  = 700 * time.Millisecond
 	positiveCacheTTL     = 10 * time.Minute
 	staleCacheTTL        = 60 * time.Minute
 	negativeCacheTTL     = 2 * time.Minute
@@ -76,7 +76,6 @@ var (
 
 	defaultFallbackSTUNAddrs = []string{
 		"stun.cloudflare.com:3478",
-		"stun.miwifi.com:3478",
 	}
 )
 

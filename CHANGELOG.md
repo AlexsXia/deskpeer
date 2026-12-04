@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.49
+
+### 中文
+
+- 修复远控视频 `0fps` 冻帧与流中段卡死自愈：桌面端（`cmd/deskpeer`）在 `midBatchGap` 与截断帧进入关键帧等待时立即补发 PLI，并在停滞或等待关键帧期间按 `1200ms` 周期重发 PLI 以跨过被控端 3-PLI 恢复门限；直接解析 AV1 RTP 分片首包支持首帧后的 `OBU_FRAME` 关键帧恢复，并新增持续写入帧却无渲染输出的解码停滞重启与回退；被控端（`cmd/deskpeer-agent`）新增 6s 流中段无帧自愈（连续两次停滞依次回退采集后端或备选编码器），将 `libsvtav1` 下 DXGI 静帧保活调优为 `100ms` 并缩短 PLI 恢复冷却至 `8s`。
+- 修复 Android 与 Go 跨区高延迟及复杂 NAT P2P 穿透失败：Android 端 `NatProbe` 放宽跨区 STUN 探测预算（2200ms 总预算、`r1` 650ms / `r2` 700ms / `r3` 550ms），移除失效的 `stun.miwifi.com:3478` 并增加 `WarmUp` 后台预热及与 Go 对齐的 Fake-IP（`198.18.0.0/15`）DNS 修复；Android 会话在 P2P 模式附加 `stun.cloudflare.com:3478` 冗余，并在 `setRemoteDescription` 后提供 `11s` P2P 打洞宽限期以免提前中断 `hardNATPuncher`；Go 端同步放宽 `natprobe` 单次探测超时至 `650ms`/`700ms` 并允许 `SymmetricSequential` 在对端 `NATType` 为 `unknown` 时触发多套接字生日打洞。
+- 统一移动端更新弹窗日志本地化显示：Android 与 iOS 同步支持只截取当前界面语言对应的发布说明分段并过滤下载链接清单，与桌面端更新弹窗保持一致。
+- 全端身份密钥损坏自愈与可操作报错提示：延续合并自 `main` 的身份密钥完整度/配对校验与自动重建、桌面端单测配置目录隔离，以及多语言 DTLS/身份恢复提示。
+
+### English
+
+- Fix `0fps` mid-stream video freezes and add bidirectional stall recovery: Desktop (`cmd/deskpeer`) now emits immediate PLIs on `midBatchGap`/truncated-frame transitions, sends periodic PLIs every `1200ms` while waiting on keyframes or stalled output to clear the agent's 3-PLI threshold, inspects fragmented AV1 RTP headers to recover on subsequent `OBU_FRAME` keyframes, and restarts/falls back stalled decoders after `6s` without rendered output; Agent (`cmd/deskpeer-agent`) adds a `6s` mid-stream stall watchdog escalating from capture fallback (`dxgi` -> `gdigrab`) to alternate encoders, lowers DXGI keepalive to `100ms` for `libsvtav1` CFR stability, and halves PLI storm recovery backoff to `8s`.
+- Fix Android and Go P2P traversal under cross-region STUN latency and hard NAT: raise Android `NatProbe` budgets (`2200ms` overall, `650ms`/`700ms`/`550ms` slices), remove dead `stun.miwifi.com:3478`, add background NAT probe warm-up plus Fake-IP (`198.18.0.0/15`) DNS repair parity, add `stun.cloudflare.com:3478` fallback in P2P mode, and grant an `11s` post-answer P2P grace window before failing on early `IceConnectionState.FAILED`; update Go `natprobe` timeouts (`650ms`/`700ms`) and enable birthday punching for `SymmetricSequential` peers against `unknown` NAT peers.
+- Unify localized mobile update release notes: parse the active UI language section and strip `## Downloads` lists on both Android and iOS to match Desktop update dialogs.
+- Identity key self-healing and actionable localized auth hints: includes merged `main` improvements for Ed25519/X25519 key validation and recovery, Desktop test config directory isolation, and localized DTLS/identity guidance.
+
 ## 0.0.48
 
 ### 中文

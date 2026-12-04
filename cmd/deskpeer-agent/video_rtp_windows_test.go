@@ -6,10 +6,20 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func TestDXGIKeepaliveIntervalCapsCFRBursts(t *testing.T) {
+	if got := dxgiKeepaliveInterval("libsvtav1"); got != 100*time.Millisecond {
+		t.Fatalf("dxgiKeepaliveInterval(libsvtav1) = %s, want 100ms", got)
+	}
+	if got := dxgiKeepaliveInterval("libvpx-vp9"); got != 500*time.Millisecond {
+		t.Fatalf("dxgiKeepaliveInterval(libvpx-vp9) = %s, want 500ms", got)
+	}
+}
 
 func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 	monitor := capture.Monitor{Bounds: image.Rect(100, 200, 2020, 1280), RefreshRate: 60}

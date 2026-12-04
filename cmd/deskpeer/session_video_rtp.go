@@ -19,6 +19,7 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
+	"github.com/pion/rtp/codecs/av1/obu"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media/ivfwriter"
 
@@ -31,6 +32,11 @@ const (
 	maxY4MWidth  = 8192
 	maxY4MHeight = 8192
 	maxY4MPixels = 16_777_216
+
+	videoPeriodicPLIInterval     = 1200 * time.Millisecond
+	videoRenderStallPLIThreshold = 2500 * time.Millisecond
+	videoDecoderStallTimeout     = 6 * time.Second
+	videoDecoderStallMinFrames   = 3
 )
 
 func (cs *controllerSession) attachVideoTrack(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
@@ -313,6 +319,12 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 	assembler := newRTPFrameAssembler(codec)
 	cs.requestVideoKeyframe(track)
 	var lastGapLog time.Time
+	framesWritten := 0
+	lastRenderedCount := cs.renderedFrameCount.Load()
+	lastRenderProgressAt := time.Now()
+	framesWrittenAtLastRender := 0
+	stallTicker := time.NewTicker(videoPeriodicPLIInterval)
+	defer stallTicker.Stop()
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	var timerDeadline time.Time
@@ -369,17 +381,20 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 				return err
 			}
 		}
+		framesWritten++
 		return nil
 	}
 	writePackets := func(batch []*rtp.Packet, gap bool) bool {
-		if gap {
+		wasWaiting := assembler.waitingForKeyframe()
+		ok := assembler.pushBatch(batch, gap, writeFrame)
+		if gap || (!wasWaiting && assembler.waitingForKeyframe()) {
 			cs.requestVideoKeyframe(track)
 			if now := time.Now(); now.Sub(lastGapLog) >= 5*time.Second {
 				lastGapLog = now
 				log.Printf("session %s RTP packet gap detected; waiting for next keyframe", cs.id)
 			}
 		}
-		return assembler.pushBatch(batch, gap, writeFrame)
+		return ok
 	}
 	for {
 		select {
@@ -414,8 +429,31 @@ func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.Tra
 				return errors.New("video IVF write failed")
 			}
 			syncTimer()
+		case <-stallTicker.C:
+			curRendered := cs.renderedFrameCount.Load()
+			if curRendered != lastRenderedCount {
+				lastRenderedCount = curRendered
+				lastRenderProgressAt = time.Now()
+				framesWrittenAtLastRender = framesWritten
+			}
+			sinceRender := time.Since(lastRenderProgressAt)
+			if shouldRequestPeriodicPLI(assembler.waitingForKeyframe(), cs.firstFrameReady.Load(), sinceRender) {
+				cs.requestVideoKeyframe(track)
+			}
+			if isDecoderOutputStalled(cs.firstFrameReady.Load(), framesWritten-framesWrittenAtLastRender, sinceRender) {
+				stopTimer()
+				return errors.New("video decoder stalled without output")
+			}
 		}
 	}
+}
+
+func shouldRequestPeriodicPLI(waitingForKeyframe, firstFrameReady bool, sinceLastRender time.Duration) bool {
+	return waitingForKeyframe || (firstFrameReady && sinceLastRender >= videoRenderStallPLIThreshold)
+}
+
+func isDecoderOutputStalled(firstFrameReady bool, framesWrittenSinceRender int, sinceLastRender time.Duration) bool {
+	return firstFrameReady && framesWrittenSinceRender >= videoDecoderStallMinFrames && sinceLastRender >= videoDecoderStallTimeout
 }
 
 func absDuration(d time.Duration) time.Duration {
@@ -470,10 +508,11 @@ func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []str
 }
 
 type rtpFrameAssembler struct {
-	codec             protocol.VideoCodec
-	dropUntilMarker   bool
-	dropUntilKeyframe bool
-	framePackets      []*rtp.Packet
+	codec               protocol.VideoCodec
+	dropUntilMarker     bool
+	dropUntilKeyframe   bool
+	seenInitialKeyframe bool
+	framePackets        []*rtp.Packet
 }
 
 func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
@@ -482,6 +521,10 @@ func newRTPFrameAssembler(codec protocol.VideoCodec) *rtpFrameAssembler {
 		dropUntilMarker:   true,
 		dropUntilKeyframe: true,
 	}
+}
+
+func (a *rtpFrameAssembler) waitingForKeyframe() bool {
+	return a.dropUntilKeyframe
 }
 
 func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame func([]*rtp.Packet) error) bool {
@@ -535,11 +578,12 @@ func (a *rtpFrameAssembler) pushBatch(batch []*rtp.Packet, gap bool, writeFrame 
 			continue
 		}
 		if a.dropUntilKeyframe {
-			if !isKeyframeFrame(a.codec, a.framePackets) {
+			if !isKeyframeFrameWithSeq(a.codec, a.framePackets, a.seenInitialKeyframe) {
 				a.framePackets = a.framePackets[:0]
 				continue
 			}
 			a.dropUntilKeyframe = false
+			a.seenInitialKeyframe = true
 		}
 		if err := writeFrame(a.framePackets); err != nil {
 			return false
@@ -572,6 +616,10 @@ func isFrameStart(codec protocol.VideoCodec, pkt *rtp.Packet) bool {
 }
 
 func isKeyframeFrame(codec protocol.VideoCodec, packets []*rtp.Packet) bool {
+	return isKeyframeFrameWithSeq(codec, packets, false)
+}
+
+func isKeyframeFrameWithSeq(codec protocol.VideoCodec, packets []*rtp.Packet, allowAV1FrameHeader bool) bool {
 	if len(packets) == 0 || len(packets[0].Payload) == 0 {
 		return false
 	}
@@ -585,18 +633,74 @@ func isKeyframeFrame(codec protocol.VideoCodec, packets []*rtp.Packet) bool {
 		_, err := packet.Unmarshal(packets[0].Payload)
 		return err == nil && packet.B && !packet.P
 	case protocol.VideoCodecAV1:
-		packet := &codecs.AV1Depacketizer{}
-		payload, err := packet.Unmarshal(packets[0].Payload)
-		if err != nil {
-			return false
-		}
-		if packet.N {
-			return true
-		}
-		return !packet.Z && len(payload) > 0 && ((payload[0]>>3)&0x0f) == 1
+		return isAV1KeyframeStart(packets[0].Payload, allowAV1FrameHeader)
 	default:
 		return false
 	}
+}
+
+func isAV1KeyframeStart(rtpPayload []byte, allowFrameHeader bool) bool {
+	if len(rtpPayload) <= 1 {
+		return false
+	}
+	hdr := rtpPayload[0]
+	if hdr&0x80 != 0 {
+		return false
+	}
+	if hdr&0x08 != 0 {
+		return true
+	}
+	w := (hdr >> 4) & 0x03
+	offset := 1
+	for elemIdx := 0; offset < len(rtpPayload); elemIdx++ {
+		if w != 0 && elemIdx >= int(w) {
+			break
+		}
+		isLast := w != 0 && elemIdx == int(w)-1
+		elemEnd := len(rtpPayload)
+		if w == 0 || !isLast {
+			obuLen, n, err := obu.ReadLeb128(rtpPayload[offset:])
+			if err != nil {
+				return false
+			}
+			offset += int(n)
+			if obuLen > uint(len(rtpPayload)-offset) {
+				return false
+			}
+			elemEnd = offset + int(obuLen)
+		}
+		elem := rtpPayload[offset:elemEnd]
+		offset = elemEnd
+		if len(elem) == 0 {
+			continue
+		}
+		obuHdr, err := obu.ParseOBUHeader(elem)
+		if err != nil {
+			return false
+		}
+		if obuHdr.Type == obu.OBUTemporalDelimiter || obuHdr.Type == obu.OBUPadding {
+			continue
+		}
+		if obuHdr.Type == obu.OBUSequenceHeader {
+			return true
+		}
+		if allowFrameHeader && (obuHdr.Type == obu.OBUFrame || obuHdr.Type == obu.OBUFrameHeader) {
+			pOff := obuHdr.Size()
+			if obuHdr.HasSizeField {
+				if pOff >= len(elem) {
+					return false
+				}
+				_, n, err := obu.ReadLeb128(elem[pOff:])
+				if err != nil {
+					return false
+				}
+				pOff += int(n)
+			}
+			return pOff < len(elem) && (elem[pOff]&0xE0) == 0
+		}
+		return false
+	}
+	return false
 }
 
 func (cs *controllerSession) requestVideoKeyframe(track *webrtc.TrackRemote) {

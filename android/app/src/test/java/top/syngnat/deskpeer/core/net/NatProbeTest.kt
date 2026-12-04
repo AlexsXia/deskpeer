@@ -13,6 +13,85 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class NatProbeTest {
+    @Test fun probeEndpointsSucceedsUnderHighCrossBorderLatency() {
+        NatProbe.clearCacheForTest()
+        val calls1 = AtomicInteger(0)
+        val sock1 = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val sock2 = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val pubIp = byteArrayOf(198.toByte(), 51, 100, 88)
+
+        val t1 = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!sock1.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { sock1.receive(pkt) }.onFailure { break }
+                Thread.sleep(300)
+                val txId = pkt.data.copyOfRange(8, 20)
+                val port = if (calls1.incrementAndGet() == 1) 41000 else 41004
+                val resp = buildMockStunResponse(txId, pubIp, port, xor = true)
+                sock1.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        val t2 = thread(isDaemon = true) {
+            val buf = ByteArray(512)
+            while (!sock2.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                runCatching { sock2.receive(pkt) }.onFailure { break }
+                Thread.sleep(300)
+                val txId = pkt.data.copyOfRange(8, 20)
+                val resp = buildMockStunResponse(txId, pubIp, 41002, xor = true)
+                sock2.send(DatagramPacket(resp, resp.size, pkt.address, pkt.port))
+            }
+        }
+        try {
+            val res = NatProbe.probeEndpoints(
+                StunEndpoint("127.0.0.1", sock1.localPort),
+                StunEndpoint("127.0.0.1", sock2.localPort),
+                timeoutMs = 2200L,
+            )
+            assertEquals(NatProbeResult.TYPE_SYMMETRIC_SEQUENTIAL, res.type)
+            assertEquals(2, res.portStep)
+            assertEquals("198.51.100.88", res.publicIp)
+        } finally {
+            sock1.close()
+            sock2.close()
+            t1.join(500)
+            t2.join(500)
+        }
+    }
+
+    @Test fun repairFakeIceUrlsRewritesFakeIpWithSiblingRealIp() {
+        val urls = listOf(
+            "stun:stun.syngnat.top:3478",
+            "turn:turn.syngnat.top:3478?transport=udp",
+            "turns:turn.syngnat.top:5349?transport=tcp",
+        )
+        val lookup: (String) -> List<String> = { host ->
+            when (host.lowercase()) {
+                "turn.syngnat.top" -> listOf("198.18.0.5")
+                "stun.syngnat.top" -> listOf("104.21.93.193", "23.132.252.108")
+                else -> emptyList()
+            }
+        }
+        val repaired = NatProbe.repairFakeIceUrls(urls, lookup)
+        assertEquals(
+            listOf(
+                "stun:stun.syngnat.top:3478",
+                "turn:23.132.252.108:3478?transport=udp",
+                "turns:turn.syngnat.top:5349?transport=tcp",
+            ),
+            repaired,
+        )
+
+        val bothFake = NatProbe.repairFakeIceUrls(listOf("stun:stun.syngnat.top:3478")) { host ->
+            when (host.lowercase()) {
+                "stun.syngnat.top" -> listOf("198.19.1.2")
+                "turn.syngnat.top" -> listOf("172.67.214.46", "23.132.252.108")
+                else -> emptyList()
+            }
+        }
+        assertEquals(listOf("stun:23.132.252.108:3478"), bothFake)
+    }
     @Test fun resolveStunPairPrefersStunAndDerivesTurnFallback() {
         val pair = NatProbe.resolveStunPair(
             listOf("stun:stun.syngnat.top:3478?transport=udp", "turn:turn.syngnat.top:3478"),
