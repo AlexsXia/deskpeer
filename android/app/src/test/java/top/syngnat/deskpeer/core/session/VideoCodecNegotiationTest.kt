@@ -197,4 +197,36 @@ class VideoCodecNegotiationTest {
         assertFalse(isLoopbackOrUnspecifiedIceCandidate(realSrflx))
         assertFalse(isLoopbackOrUnspecifiedIceCandidate(relay))
     }
+
+    @Test fun p2pIceServerUrlsAddsCloudflareFallbackOnlyForNonLoopbackP2P() {
+        val urls = listOf(
+            "stun:stun.syngnat.top:3478",
+            "turn:turn.syngnat.top:3478?transport=udp",
+            "turns:turn.syngnat.top:5349?transport=tcp",
+        )
+        assertEquals(
+            listOf("stun:stun.syngnat.top:3478", "stun:stun.cloudflare.com:3478"),
+            p2pIceServerUrls(urls, forceTurn = false),
+        )
+        val alreadyPresent = listOf("stun:stun.syngnat.top:3478", "STUN:stun.cloudflare.com:3478")
+        assertEquals(alreadyPresent, p2pIceServerUrls(alreadyPresent, forceTurn = false))
+
+        assertEquals(
+            listOf(
+                "turn:turn.syngnat.top:3478?transport=udp",
+                "turns:turn.syngnat.top:5349?transport=tcp",
+            ),
+            p2pIceServerUrls(urls, forceTurn = true),
+        )
+        val loopbackOnly = listOf("stun:127.0.0.1:3478")
+        assertEquals(loopbackOnly, p2pIceServerUrls(loopbackOnly, forceTurn = false))
+    }
+
+    @Test fun remainingP2PPunchGraceMsProtectsActivePunchWindow() {
+        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = true, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 2_000L))
+        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = true, remoteAnswerAtMs = 1_000L, nowMs = 2_000L))
+        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 0L, nowMs = 2_000L))
+        assertEquals(7_500L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 4_500L))
+        assertEquals(0L, remainingP2PPunchGraceMs(forceTurn = false, everConnected = false, remoteAnswerAtMs = 1_000L, nowMs = 13_000L))
+    }
 }

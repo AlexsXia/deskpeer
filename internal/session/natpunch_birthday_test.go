@@ -346,6 +346,14 @@ func TestBirthdayDefaultCountAndShouldRunRules(t *testing.T) {
 	if run, _, cnt := h.shouldRunBirthdayPunch(NATHint{LocalType: protocol.NATTypeSymmetricRandom, PeerType: protocol.NATTypeCone}); !run || cnt != defaultBirthdaySockets {
 		t.Fatalf("SymmetricRandom->Cone got run=%v cnt=%d, want true/%d", run, cnt, defaultBirthdaySockets)
 	}
+	for _, peerType := range []string{protocol.NATTypeCone, protocol.NATTypeUnknown, ""} {
+		if run, _, cnt := h.shouldRunBirthdayPunch(NATHint{LocalType: protocol.NATTypeSymmetricSequential, PeerType: peerType}); !run || cnt != 128 {
+			t.Fatalf("SymmetricSequential->%q got run=%v cnt=%d, want true/128", peerType, run, cnt)
+		}
+	}
+	if run, _, _ := h.shouldRunBirthdayPunch(NATHint{LocalType: protocol.NATTypeSymmetricSequential, PeerType: protocol.NATTypeSymmetricRandom}); run {
+		t.Fatal("SymmetricSequential->SymmetricRandom should not open birthday sockets")
+	}
 	if run, _, _ := h.shouldRunBirthdayPunch(NATHint{LocalType: protocol.NATTypeCone, PeerType: protocol.NATTypeSymmetricRandom}); run {
 		t.Fatal("Cone->SymmetricRandom should not open birthday sockets")
 	}

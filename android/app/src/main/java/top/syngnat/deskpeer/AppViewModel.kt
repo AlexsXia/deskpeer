@@ -31,6 +31,7 @@ import top.syngnat.deskpeer.core.model.payloadOf
 import top.syngnat.deskpeer.core.model.protocolEnvelope
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.ApiException
+import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
@@ -47,6 +48,7 @@ import top.syngnat.deskpeer.service.SessionServiceBus
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppUiState(
     val booting: Boolean = true,
@@ -154,6 +156,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var registeredControllerId: String? = null
     @Volatile
     private var lastSignalPingSuccessMs: Long = 0L
+    private val natWarmupInFlight = AtomicBoolean(false)
 
     init {
         viewModelScope.launch {
@@ -286,6 +289,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             updateUi { it.copy(busy = true, error = null) }
             try {
                 updateUi { it.copy(devices = loadTargetDevices()) }
+                warmUpNatProbeAsync()
             } catch (error: Throwable) {
                 updateUi { it.copy(error = humanError(error)) }
             } finally {
@@ -672,8 +676,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         pingSignaling()
+        warmUpNatProbeAsync()
         startDeviceRefreshLoop()
         startAccountSyncLoop()
+    }
+
+    private fun warmUpNatProbeAsync() {
+        val state = _uiState.value
+        if (!state.loggedIn || state.forceTurn) return
+        if (!natWarmupInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                runCatching {
+                    val creds = api.ice()
+                    val repaired = NatProbe.repairFakeIceUrls(creds.urls)
+                    NatProbe.probeCached(repaired)
+                }
+            } finally {
+                natWarmupInFlight.set(false)
+            }
+        }
     }
 
     private fun startAccountSyncLoop() {

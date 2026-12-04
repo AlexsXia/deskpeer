@@ -156,6 +156,43 @@ fun selectIceUrls(urls: List<String>, forceTurn: Boolean): List<String> {
     return selected
 }
 
+private const val FALLBACK_PUBLIC_STUN_URL = "stun:stun.cloudflare.com:3478"
+private const val DEFAULT_P2P_PUNCH_GRACE_MS = 11_000L
+
+fun p2pIceServerUrls(urls: List<String>, forceTurn: Boolean): List<String> {
+    val selected = selectIceUrls(urls, forceTurn).toMutableList()
+    if (!forceTurn) {
+        val hasCloudflareFallback = selected.any { it.trim().equals(FALLBACK_PUBLIC_STUN_URL, ignoreCase = true) }
+        if (!hasCloudflareFallback && !isLoopbackOnlyIceUrls(selected)) {
+            selected += FALLBACK_PUBLIC_STUN_URL
+        }
+    }
+    return selected
+}
+
+fun remainingP2PPunchGraceMs(
+    forceTurn: Boolean,
+    everConnected: Boolean,
+    remoteAnswerAtMs: Long,
+    nowMs: Long,
+    graceMs: Long = DEFAULT_P2P_PUNCH_GRACE_MS,
+): Long {
+    if (forceTurn || everConnected || remoteAnswerAtMs <= 0L) return 0L
+    return (graceMs - (nowMs - remoteAnswerAtMs)).coerceAtLeast(0L)
+}
+
+private fun isLoopbackOnlyIceUrls(urls: List<String>): Boolean {
+    if (urls.isEmpty()) return false
+    return urls.all { raw ->
+        val trimmed = raw.trim()
+        val schemeIdx = trimmed.indexOf(':')
+        if (schemeIdx < 0) return@all false
+        val rest = trimmed.substring(schemeIdx + 1).substringBefore('?')
+        val host = extractIceHost(rest)?.removePrefix("[")?.removeSuffix("]")?.lowercase() ?: return@all false
+        host == "localhost" || host == "::1" || host.startsWith("127.")
+    }
+}
+
 private fun stunUrlFromTurn(urls: List<String>): String? {
     for (raw in urls) {
         val value = raw.trim()

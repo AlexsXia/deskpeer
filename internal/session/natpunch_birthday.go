@@ -244,7 +244,7 @@ func (h *hardNATPuncher) shouldRunBirthdayPunch(hint NATHint) (bool, time.Durati
 			return true, h.cfg.InitialDelay, count
 		}
 	case protocol.NATTypeSymmetricSequential:
-		if hint.PeerType == protocol.NATTypeCone {
+		if hint.PeerType == protocol.NATTypeCone || hint.PeerType == "" || hint.PeerType == protocol.NATTypeUnknown {
 			return true, h.cfg.Wave2Delay, min(count, 128)
 		}
 	}

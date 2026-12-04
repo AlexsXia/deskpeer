@@ -238,6 +238,8 @@ class SessionEngine(
     private var stickyWarningMessage: String? = null
     @Volatile
     private var latestPeerState: PeerConnection.PeerConnectionState = PeerConnection.PeerConnectionState.NEW
+    @Volatile
+    private var latestIceState: PeerConnection.IceConnectionState = PeerConnection.IceConnectionState.NEW
     private val activeVideoGeneration = AtomicLong(0L)
     private var videoWatchdog: Runnable? = null
     private var videoWatchdogCodec = VideoCodec.AUTO
@@ -250,6 +252,9 @@ class SessionEngine(
     private var requestTimeoutJob: Job? = null
     private var negotiationTimeoutJob: Job? = null
     private var disconnectGraceJob: Job? = null
+    private var p2pIceGraceJob: Job? = null
+    @Volatile
+    private var remoteDescriptionReadyAtMs: Long = 0L
     private val channels = mutableMapOf<String, DataChannel>()
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
@@ -304,67 +309,62 @@ class SessionEngine(
             stateFlow.update { it.copy(phase = SessionPhase.CONNECTING, statusDetail = initialDetail) }
             localDeviceId = api.signalDeviceId()
             if (closed.get()) return
-            val creds = api.ice()
+            val rawCreds = api.ice()
+            val creds = rawCreds.copy(urls = NatProbe.repairFakeIceUrls(rawCreds.urls))
             if (closed.get()) return
-            val natDeferred = scope.async {
+            val natDeferred = natWarmupScope.async {
                 if (forceTurn) NatProbeResult() else NatProbe.probeCached(creds.urls, forceRefresh = forceNatRefresh)
             }
-            try {
-                val token = api.signalToken()
-                if (closed.get()) return
+            val token = api.signalToken()
+            if (closed.get()) return
 
-                val socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
-                val accepted = synchronized(lock) {
-                    if (closed.get()) {
-                        false
-                    } else {
-                        signal = socket
-                        true
-                    }
-                }
-                if (!accepted) {
-                    runCatching { socket.close() }
-                    return
-                }
-                socket.send(
-                    protocolEnvelope(
-                        Wire.TYPE_CLIENT_HELLO,
-                        deviceId = localDeviceId,
-                        payload = payloadOf(
-                            ClientHelloPayload(
-                                platform = "android",
-                                deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
-                                capabilities = InputMappings.keyboardCapabilities,
-                            ),
-                        ),
-                    ),
-                )
-                if (closed.get()) return
-
-                runWebRtc {
-                    createPeer(creds, useSoftwareDecode = forceSoftwareDecode)
-                    probeVideoCapabilities()
-                    if (localVideoCodecs.isEmpty() && !forceSoftwareDecode) {
-                        Log.w(
-                            "DeskPeerSession",
-                            "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
-                        )
-                        recreatePeerOnWebRtcThread(creds, useSoftwareDecode = true)
-                        probeVideoCapabilities()
-                    }
-                }
-                if (closed.get()) return
-                scope.launch { receiveSignals(socket) }
-                scope.launch { collectStats() }
-                if (closed.get()) return
-                val natResult = withTimeoutOrNull(450L) { natDeferred.await() } ?: NatProbeResult()
-                Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep}")
-                sendSessionRequest(buildRequestPayload(natResult))
-            } finally {
-                if (!natDeferred.isCompleted) {
-                    natDeferred.cancel()
+            val socket = SignalSocket.connect(api.signalUrl(), token, api.websocketClient())
+            val accepted = synchronized(lock) {
+                if (closed.get()) {
+                    false
+                } else {
+                    signal = socket
+                    true
                 }
             }
+            if (!accepted) {
+                runCatching { socket.close() }
+                return
+            }
+            socket.send(
+                protocolEnvelope(
+                    Wire.TYPE_CLIENT_HELLO,
+                    deviceId = localDeviceId,
+                    payload = payloadOf(
+                        ClientHelloPayload(
+                            platform = "android",
+                            deviceName = if (guest) "DeskPeer Android Guest" else controllerName,
+                            capabilities = InputMappings.keyboardCapabilities,
+                        ),
+                    ),
+                ),
+            )
+            if (closed.get()) return
+
+            runWebRtc {
+                createPeer(creds, useSoftwareDecode = forceSoftwareDecode)
+                probeVideoCapabilities()
+                if (localVideoCodecs.isEmpty() && !forceSoftwareDecode) {
+                    Log.w(
+                        "DeskPeerSession",
+                        "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
+                    )
+                    recreatePeerOnWebRtcThread(creds, useSoftwareDecode = true)
+                    probeVideoCapabilities()
+                }
+            }
+            if (closed.get()) return
+            scope.launch { receiveSignals(socket) }
+            scope.launch { collectStats() }
+            if (closed.get()) return
+            val natResult = withTimeoutOrNull(900L) { natDeferred.await() } ?: NatProbeResult()
+            Log.i("DeskPeerSession", "local NAT probe: type=${natResult.type} step=${natResult.portStep}")
+            sendSessionRequest(buildRequestPayload(natResult))
         } catch (error: CancellationException) {
             if (closed.get()) return
             throw error
@@ -633,6 +633,8 @@ class SessionEngine(
             negotiationTimeoutJob = null
             disconnectGraceJob?.cancel()
             disconnectGraceJob = null
+            p2pIceGraceJob?.cancel()
+            p2pIceGraceJob = null
             val currentSignal = signal
             signal = null
             currentSignal
@@ -781,6 +783,7 @@ class SessionEngine(
                         simpleSdpObserver(
                             onSetSuccess = {
                                 if (closed.get()) return@simpleSdpObserver
+                                remoteDescriptionReadyAtMs = SystemClock.uptimeMillis()
                                 val pending = synchronized(lock) {
                                     remoteDescriptionReady = true
                                     val copy = remoteIceQueue.toList()
@@ -964,7 +967,7 @@ class SessionEngine(
             .createPeerConnectionFactory()
         factory = connectionFactory
 
-        val urls = selectIceUrls(creds.urls, forceTurn)
+        val urls = p2pIceServerUrls(creds.urls, forceTurn)
         if (forceTurn && urls.isEmpty()) {
             throw SessionSetupException(appContext.getString(R.string.session_error_turn_unavailable))
         }
@@ -2063,13 +2066,21 @@ class SessionEngine(
 
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
             Log.i("DeskPeerSession", "ICE connection state=$state")
-            if (state == PeerConnection.IceConnectionState.FAILED) {
-                failMessage(
-                    appContext.getString(
-                        if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
-                    ),
-                    canRetryWithTurn = !forceTurn,
+            latestIceState = state
+            if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
+                synchronized(lock) {
+                    p2pIceGraceJob?.cancel()
+                    p2pIceGraceJob = null
+                }
+            } else if (state == PeerConnection.IceConnectionState.FAILED) {
+                val msg = appContext.getString(
+                    if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
                 )
+                if (!forceTurn && !everConnected.get()) {
+                    handleP2PIceFailure(msg)
+                } else {
+                    failMessage(msg, canRetryWithTurn = !forceTurn)
+                }
             }
         }
 
@@ -2109,6 +2120,8 @@ class SessionEngine(
                         negotiationTimeoutJob = null
                         disconnectGraceJob?.cancel()
                         disconnectGraceJob = null
+                        p2pIceGraceJob?.cancel()
+                        p2pIceGraceJob = null
                     }
                     stateFlow.update {
                         it.copy(
@@ -2139,12 +2152,16 @@ class SessionEngine(
                         }
                     }
                 }
-                PeerConnection.PeerConnectionState.FAILED -> failMessage(
-                    appContext.getString(
+                PeerConnection.PeerConnectionState.FAILED -> {
+                    val msg = appContext.getString(
                         if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
-                    ),
-                    canRetryWithTurn = !forceTurn,
-                )
+                    )
+                    if (!forceTurn && !everConnected.get()) {
+                        handleP2PIceFailure(msg)
+                    } else {
+                        failMessage(msg, canRetryWithTurn = !forceTurn)
+                    }
+                }
                 PeerConnection.PeerConnectionState.CLOSED -> {
                     if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
                         stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_closed)) }
@@ -2182,6 +2199,38 @@ class SessionEngine(
             SessionErrorKind.TARGET_KEY_MISSING -> appContext.getString(R.string.session_error_missing_key)
             SessionErrorKind.REMOTE_AUTH_EXPIRED -> appContext.getString(R.string.session_error_remote_auth_expired)
             SessionErrorKind.OTHER -> trimmed.ifEmpty { appContext.getString(fallbackRes) }
+        }
+    }
+
+    private fun handleP2PIceFailure(reasonMessage: String) {
+        if (closed.get() || fatalHandled.get()) return
+        val remaining = remainingP2PPunchGraceMs(
+            forceTurn = forceTurn,
+            everConnected = everConnected.get(),
+            remoteAnswerAtMs = remoteDescriptionReadyAtMs,
+            nowMs = SystemClock.uptimeMillis(),
+        )
+        if (remaining <= 0L) {
+            failMessage(reasonMessage, canRetryWithTurn = !forceTurn)
+            return
+        }
+        Log.i(
+            "DeskPeerSession",
+            "ICE reported failure during P2P punch grace (${remaining}ms remaining); waiting for hole-punch completion",
+        )
+        synchronized(lock) {
+            if (closed.get() || p2pIceGraceJob != null) return
+            p2pIceGraceJob = scope.launch {
+                delay(remaining)
+                val shouldFail = !closed.get() &&
+                    !everConnected.get() &&
+                    latestPeerState != PeerConnection.PeerConnectionState.CONNECTED &&
+                    latestIceState != PeerConnection.IceConnectionState.CONNECTED &&
+                    latestIceState != PeerConnection.IceConnectionState.COMPLETED
+                if (shouldFail) {
+                    failMessage(reasonMessage, canRetryWithTurn = !forceTurn)
+                }
+            }
         }
     }
 
@@ -2240,6 +2289,7 @@ class SessionEngine(
     }
 
     private companion object {
+        val natWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val POINTER_MOVE_INTERVAL_MS = 8L
         const val POINTER_BACKPRESSURE_BYTES = 16L * 1024L
         val FATAL_REMOTE_ERROR_CODES = setOf(
