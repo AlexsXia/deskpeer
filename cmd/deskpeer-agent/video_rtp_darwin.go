@@ -25,7 +25,7 @@ func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, moni
 }
 
 func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, chroma444, hideCursor bool) []string {
-	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 	screenIdx := avfoundationScreenIndex(monitor.ID)
 	captureCursor := "1"
 	if hideCursor {

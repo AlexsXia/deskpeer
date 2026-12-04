@@ -199,6 +199,24 @@ struct DeskPeerCoreVerify {
             VideoCodecNegotiation.normalizeFps(0) == 60,
             "supportedFpsOptions and normalizeFps support 30/60/90/120"
         )
+        expect(
+            VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+            ) &&
+            VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [], elapsedSeconds: 0.3
+            ) &&
+            !VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.vp9, .vp8], elapsedSeconds: 0.3
+            ) &&
+            !VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9], elapsedSeconds: 1.6
+            ) &&
+            !VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                reported: .vp8, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+            ),
+            "shouldIgnoreStalePendingCodecStatus allows fast host fallback when pending codec is removed"
+        )
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         expect(order == [.vp9, .vp8] && VideoCodecNegotiation.automaticCodec(negotiated: order) == .vp9, "VP9/VP8 fallback order")

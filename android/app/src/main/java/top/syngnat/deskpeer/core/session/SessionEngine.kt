@@ -1767,8 +1767,13 @@ class SessionEngine(
                 lastReportedVideoCodec = reported
                 val pending = pendingCodecSwitch
                 val ignoringStaleStatus = pending == autoCodec &&
-                    reported == pendingCodecSwitchPrevious &&
-                    (SystemClock.uptimeMillis() - pendingCodecSwitchAtMs) in 0L..1_500L
+                    shouldIgnoreStalePendingCodecStatus(
+                        reported = reported,
+                        pending = pending,
+                        previous = pendingCodecSwitchPrevious,
+                        statusCodecs = statusCodecs,
+                        elapsedMs = SystemClock.uptimeMillis() - pendingCodecSwitchAtMs,
+                    )
                 when {
                     reported == autoCodec -> {
                         autoCodecPromoted = true
@@ -1806,8 +1811,13 @@ class SessionEngine(
                         pendingCodecSwitch = null
                         pendingCodecSwitchPrevious = null
                     } else if (
-                        reported == pendingCodecSwitchPrevious &&
-                        (SystemClock.uptimeMillis() - pendingCodecSwitchAtMs) in 0L..1_500L
+                        shouldIgnoreStalePendingCodecStatus(
+                            reported = reported,
+                            pending = pending,
+                            previous = pendingCodecSwitchPrevious,
+                            statusCodecs = statusCodecs,
+                            elapsedMs = SystemClock.uptimeMillis() - pendingCodecSwitchAtMs,
+                        )
                     ) {
                         return
                     } else {

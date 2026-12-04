@@ -33,6 +33,9 @@ struct SessionQualitySheet: View {
     ]
 
     private let fpsOptions: [Int] = VideoCodecNegotiation.supportedFpsOptions
+    private let fpsColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 132), spacing: 8)
+    ]
 
     var body: some View {
         NavigationStack {
@@ -43,7 +46,7 @@ struct SessionQualitySheet: View {
                         diagnosticsCard
 
                         sectionHeading("帧率偏好")
-                        HStack(spacing: 8) {
+                        LazyVGrid(columns: fpsColumns, spacing: 8) {
                             ForEach(fpsOptions, id: \.self) { option in
                                 choiceChip(
                                     title: "\(option) FPS",
@@ -203,20 +206,29 @@ struct SessionQualitySheet: View {
 
     private func choiceChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(selected ? .semibold : .regular))
-                .foregroundColor(selected ? p.stageAccent : p.stageText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? p.stageAccent.opacity(0.14) : p.stageSurface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(selected ? p.stageAccent : p.stageBorder, lineWidth: 1)
-                        )
-                )
+            HStack(spacing: 5) {
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(p.stageAccent)
+                }
+                Text(title)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .foregroundColor(selected ? p.stageAccent : p.stageText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(selected ? p.stageAccent.opacity(0.14) : p.stageSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(selected ? p.stageAccent : p.stageBorder, lineWidth: selected ? 1.5 : 1)
+                    )
+            )
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -32,7 +32,7 @@ func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monit
 		display = ":0.0"
 	}
 	input := fmt.Sprintf("%s+%d,%d", display, monitor.Bounds.Min.X, monitor.Bounds.Min.Y)
-	bitrate := effectiveVideoBitrate(width, height, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	drawMouse := "1"
 	if hideCursor {

@@ -82,6 +82,20 @@ public enum VideoCodecNegotiation {
         codec == .av1 ? 17.0 : 12.0
     }
 
+    public static func shouldIgnoreStalePendingCodecStatus(
+        reported: VideoCodec,
+        pending: VideoCodec?,
+        previous: VideoCodec?,
+        statusCodecs: [VideoCodec],
+        elapsedSeconds: TimeInterval,
+        windowSeconds: TimeInterval = 1.5
+    ) -> Bool {
+        guard let pending, let previous else { return false }
+        guard reported == previous else { return false }
+        guard elapsedSeconds >= 0 && elapsedSeconds <= windowSeconds else { return false }
+        return statusCodecs.isEmpty || statusCodecs.contains(pending)
+    }
+
     public static func nextFallback(active: VideoCodec, negotiated: [VideoCodec]) -> VideoCodec? {
         switch active {
         case .av1:

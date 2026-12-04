@@ -531,7 +531,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 						if codecLabel == "" {
 							codecLabel = "AUTO"
 						}
-						inspectorMeta(c, p, "Codec", codecLabel+" / 60fps")
+						inspectorMeta(c, p, "Codec", codecLabel+" / 120fps")
 						inspectorMeta(c, p, "Transport", tr("DTLS-SRTP · E2EE"))
 						inspectorMeta(c, p, "Device ID", shortID(device.ID))
 						inspectorMeta(c, p, "Last seen", formatTimestamp(device.LastSeenAt))
@@ -868,7 +868,7 @@ func devicePreviewPanel(c *ui.Context, a *app, p palette, device client.Device) 
 					ui.Text(c, "DTLS-SRTP · E2EE").FontSize(8.5).TextColor(ui.RGBA(246, 239, 250, 0.65))
 				}
 				ui.Box(c).Grow(1)
-				tText(c, "Up to 60 fps").FontSize(8.5).TextColor(p.OverlayText)
+				tText(c, "Up to 120 fps").FontSize(8.5).TextColor(p.OverlayText)
 			})
 		})
 	panel.Tooltip(tr("Last remote screen captured on this controller."))

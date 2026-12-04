@@ -1456,8 +1456,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let previousReported = lastReportedVideoCodec
             lastReportedVideoCodec = reported
             let ignoringStaleStatus = pendingCodecSwitch == autoCodec &&
-                reported == pendingCodecSwitchPrevious &&
-                (ProcessInfo.processInfo.systemUptime - pendingCodecSwitchAt) <= 1.5
+                VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                    reported: reported,
+                    pending: pendingCodecSwitch,
+                    previous: pendingCodecSwitchPrevious,
+                    statusCodecs: uniqueStatusCodecs,
+                    elapsedSeconds: ProcessInfo.processInfo.systemUptime - pendingCodecSwitchAt
+                )
             if reported == autoCodec {
                 autoCodecPromoted = true
                 pendingCodecSwitch = nil
@@ -1484,8 +1489,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if reported == pending {
                     pendingCodecSwitch = nil
                     pendingCodecSwitchPrevious = nil
-                } else if reported == pendingCodecSwitchPrevious &&
-                    (ProcessInfo.processInfo.systemUptime - pendingCodecSwitchAt) <= 1.5 {
+                } else if VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+                    reported: reported,
+                    pending: pending,
+                    previous: pendingCodecSwitchPrevious,
+                    statusCodecs: uniqueStatusCodecs,
+                    elapsedSeconds: ProcessInfo.processInfo.systemUptime - pendingCodecSwitchAt
+                ) {
                     return
                 } else {
                     pendingCodecSwitch = nil

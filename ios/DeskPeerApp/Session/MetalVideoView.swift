@@ -1,4 +1,5 @@
 import DeskPeerCore
+import MetalKit
 import SwiftUI
 import UIKit
 import WebRTC
@@ -49,6 +50,7 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.rendererView = renderer
         container.coordinator = context.coordinator
         engine.attachRenderer(renderer)
+        Self.configureHighRefreshRate(in: renderer)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
         let twoFingerTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleRightClick(_:)))
@@ -93,10 +95,31 @@ struct MetalVideoView: UIViewRepresentable {
         context.coordinator.onReleaseDragLock = onReleaseDragLock
         context.coordinator.onThreeFingerDown = onThreeFingerDown
         context.coordinator.onThreeFingerUp = onThreeFingerUp
+        Self.configureHighRefreshRate(in: context.coordinator.rendererView ?? uiView)
+    }
+
+    static func configureHighRefreshRate(in rootView: UIView?) {
+        guard let rootView else { return }
+        let maxFps = max(60, rootView.window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond)
+        applyPreferredFramesPerSecond(maxFps, in: rootView)
+    }
+
+    private static func applyPreferredFramesPerSecond(_ fps: Int, in view: UIView) {
+        if let mtkView = view as? MTKView, mtkView.preferredFramesPerSecond != fps {
+            mtkView.preferredFramesPerSecond = fps
+        }
+        for subview in view.subviews {
+            applyPreferredFramesPerSecond(fps, in: subview)
+        }
     }
 
     final class TouchContainerView: UIView {
         var coordinator: Coordinator?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            MetalVideoView.configureHighRefreshRate(in: self)
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -106,6 +129,7 @@ struct MetalVideoView: UIViewRepresentable {
                 subview.bounds = bounds
                 subview.center = centerPt
             }
+            MetalVideoView.configureHighRefreshRate(in: self)
             coordinator?.reapplyZoomTransform(in: self)
         }
     }
@@ -197,10 +221,11 @@ struct MetalVideoView: UIViewRepresentable {
         }
 
         func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-            if size.width > 0 && size.height > 0 {
-                DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                if size.width > 0 && size.height > 0 {
                     self.remoteVideoSize = size
                 }
+                MetalVideoView.configureHighRefreshRate(in: self.rendererView)
             }
             engine.notifyVideoFrameRendered(size: size)
         }

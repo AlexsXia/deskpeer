@@ -354,4 +354,56 @@ class VideoCodecNegotiationTest {
         assertEquals(60, normalizeVideoFps(144))
         assertEquals(60, normalizeVideoFps(0))
     }
+
+    @Test fun stalePendingCodecStatusAllowsFastHostFallbackWhenPendingRemoved() {
+        // In-flight stale status while host still advertises pending codec: ignore within window.
+        assertTrue(
+            shouldIgnoreStalePendingCodecStatus(
+                reported = VideoCodec.VP9,
+                pending = VideoCodec.AV1,
+                previous = VideoCodec.VP9,
+                statusCodecs = listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8),
+                elapsedMs = 300L,
+            ),
+        )
+        // Legacy host omitting codecs list: ignore within window.
+        assertTrue(
+            shouldIgnoreStalePendingCodecStatus(
+                reported = VideoCodec.VP9,
+                pending = VideoCodec.AV1,
+                previous = VideoCodec.VP9,
+                statusCodecs = emptyList(),
+                elapsedMs = 300L,
+            ),
+        )
+        // Fast host fallback removed AV1 from statusCodecs: must NOT be ignored!
+        assertFalse(
+            shouldIgnoreStalePendingCodecStatus(
+                reported = VideoCodec.VP9,
+                pending = VideoCodec.AV1,
+                previous = VideoCodec.VP9,
+                statusCodecs = listOf(VideoCodec.VP9, VideoCodec.VP8),
+                elapsedMs = 300L,
+            ),
+        )
+        // Window expired or different codec reported: must NOT be ignored.
+        assertFalse(
+            shouldIgnoreStalePendingCodecStatus(
+                reported = VideoCodec.VP9,
+                pending = VideoCodec.AV1,
+                previous = VideoCodec.VP9,
+                statusCodecs = listOf(VideoCodec.AV1, VideoCodec.VP9),
+                elapsedMs = 1_600L,
+            ),
+        )
+        assertFalse(
+            shouldIgnoreStalePendingCodecStatus(
+                reported = VideoCodec.VP8,
+                pending = VideoCodec.AV1,
+                previous = VideoCodec.VP9,
+                statusCodecs = listOf(VideoCodec.AV1, VideoCodec.VP9, VideoCodec.VP8),
+                elapsedMs = 300L,
+            ),
+        )
+    }
 }

@@ -185,6 +185,21 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(120), 120)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(144), 60)
         XCTAssertEqual(VideoCodecNegotiation.normalizeFps(0), 60)
+        XCTAssertTrue(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+        ))
+        XCTAssertTrue(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [], elapsedSeconds: 0.3
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.vp9, .vp8], elapsedSeconds: 0.3
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp9, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9], elapsedSeconds: 1.6
+        ))
+        XCTAssertFalse(VideoCodecNegotiation.shouldIgnoreStalePendingCodecStatus(
+            reported: .vp8, pending: .av1, previous: .vp9, statusCodecs: [.av1, .vp9, .vp8], elapsedSeconds: 0.3
+        ))
 
         let order = VideoCodecNegotiation.negotiationOrder(local: [.vp8, .vp9, .av1], remote: [.vp8, .vp9])
         XCTAssertEqual(order, [.vp9, .vp8])
