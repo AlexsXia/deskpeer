@@ -28,10 +28,12 @@ const (
 	stunBindingSuccess   = uint16(0x0101)
 	stunBindingError     = uint16(0x0111)
 	stunMagicCookie      = uint32(0x2112A442)
-	maxPunchPendingTx    = 4096
-	maxPunchDiscovered   = 4
-	maxPunchTargets      = 4
-	maxNATMappingsPerNet = 4
+	maxPunchPendingTx      = 4096
+	maxPunchDiscovered     = 4
+	maxPunchTargets        = 6
+	maxPunchTargetsPerIP   = 2
+	maxLocalSrflxPublicIPs = 4
+	maxNATMappingsPerNet   = 4
 )
 
 // PunchConfig controls timing for multi-wave hard-NAT UDP hole punching.
@@ -658,6 +660,7 @@ type hardNATPuncher struct {
 	hint                    NATHint
 	localSrflxPort          int
 	localSrflxPorts         map[int]struct{}
+	localSrflxByIP          map[string]int
 	localSrflxReady         chan struct{}
 	localReadyOnce          sync.Once
 	localUfrag              string
@@ -667,9 +670,11 @@ type hardNATPuncher struct {
 	credsReady              chan struct{}
 	credsReadyOnce          sync.Once
 	seenTargets             map[string]struct{}
+	seenTargetIPCounts      map[string]int
 	seenIPv6Targets         map[string]struct{}
 	activeRandomScanIPs     map[string]bool
 	birthdayTargetsLaunched int
+	birthdayTargetIPs       map[string]int
 	pendingTx               map[[12]byte]struct{}
 	pendingTxOrder          [][12]byte
 	discoveredRemotes       map[string]struct{}
@@ -687,10 +692,13 @@ func newHardNATPuncher(pn *punchNet, cfg PunchConfig, hint NATHint, logger *slog
 		cancel:              cancel,
 		tieBreaker:          rand.Uint64() | 1,
 		localSrflxPorts:     make(map[int]struct{}),
+		localSrflxByIP:      make(map[string]int),
 		localSrflxReady:     make(chan struct{}),
 		credsReady:          make(chan struct{}),
 		seenTargets:         make(map[string]struct{}),
+		seenTargetIPCounts:  make(map[string]int),
 		activeRandomScanIPs: make(map[string]bool),
+		birthdayTargetIPs:   make(map[string]int),
 		pendingTx:           make(map[[12]byte]struct{}),
 		discoveredRemotes:   make(map[string]struct{}),
 	}
@@ -829,9 +837,14 @@ func (h *hardNATPuncher) SetPeerNAT(natType string, portStep int) {
 }
 
 func (h *hardNATPuncher) RecordLocalSrflx(relatedPort int) {
+	h.RecordLocalSrflxWithIP(nil, relatedPort)
+}
+
+func (h *hardNATPuncher) RecordLocalSrflxWithIP(publicIP net.IP, relatedPort int) {
 	if h == nil || relatedPort <= 0 {
 		return
 	}
+	ip4 := publicIP.To4()
 	h.mu.Lock()
 	if h.localSrflxPort == 0 {
 		h.localSrflxPort = relatedPort
@@ -840,15 +853,29 @@ func (h *hardNATPuncher) RecordLocalSrflx(relatedPort int) {
 		h.localSrflxPorts = make(map[int]struct{})
 	}
 	h.localSrflxPorts[relatedPort] = struct{}{}
+	if ip4 != nil && isPublicUnicastIPv4(ip4) {
+		if h.localSrflxByIP == nil {
+			h.localSrflxByIP = make(map[string]int)
+		}
+		ipKey := ip4.String()
+		if _, exists := h.localSrflxByIP[ipKey]; !exists && len(h.localSrflxByIP) < maxLocalSrflxPublicIPs {
+			h.localSrflxByIP[ipKey] = relatedPort
+		}
+	}
 	h.mu.Unlock()
 	h.localReadyOnce.Do(func() {
 		close(h.localSrflxReady)
 	})
 }
 
-func (h *hardNATPuncher) localSrflxPortsSnapshot() map[int]struct{} {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *hardNATPuncher) localSrflxPortsSnapshotLocked() map[int]struct{} {
+	if len(h.localSrflxByIP) > 0 {
+		out := make(map[int]struct{}, len(h.localSrflxByIP))
+		for _, p := range h.localSrflxByIP {
+			out[p] = struct{}{}
+		}
+		return out
+	}
 	if len(h.localSrflxPorts) == 0 {
 		return nil
 	}
@@ -859,25 +886,37 @@ func (h *hardNATPuncher) localSrflxPortsSnapshot() map[int]struct{} {
 	return out
 }
 
+func (h *hardNATPuncher) localSrflxPortsSnapshot() map[int]struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.localSrflxPortsSnapshotLocked()
+}
+
 func (h *hardNATPuncher) ObserveRemoteSrflx(ip net.IP, port int) {
 	if h == nil || h.net == nil || !isPublicUnicastIPv4(ip) || port <= 0 || port > 65535 {
 		return
 	}
-	key := net.JoinHostPort(ip.String(), strconv.Itoa(port))
+	ip4 := ip.To4()
+	ipStr := ip4.String()
+	key := net.JoinHostPort(ipStr, strconv.Itoa(port))
 	h.mu.Lock()
 	if h.stopped || h.ctx.Err() != nil {
 		h.mu.Unlock()
 		return
 	}
-	if _, exists := h.seenTargets[key]; exists || len(h.seenTargets) >= maxPunchTargets {
+	if h.seenTargetIPCounts == nil {
+		h.seenTargetIPCounts = make(map[string]int)
+	}
+	if _, exists := h.seenTargets[key]; exists || h.seenTargetIPCounts[ipStr] >= maxPunchTargetsPerIP || len(h.seenTargets) >= maxPunchTargets {
 		h.mu.Unlock()
 		return
 	}
 	h.seenTargets[key] = struct{}{}
+	h.seenTargetIPCounts[ipStr]++
 	h.wg.Add(1)
 	h.mu.Unlock()
 
-	go h.runTarget(append(net.IP(nil), ip.To4()...), port)
+	go h.runTarget(append(net.IP(nil), ip4...), port)
 }
 
 func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
@@ -898,7 +937,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	h.mu.Unlock()
 
 	birthdayStarted := false
-	if runBD, bdDelay, bdCount := h.reserveBirthdaySocketCount(hint); runBD {
+	if runBD, bdDelay, bdCount := h.reserveBirthdaySocketCountForIP(hint, remoteKey); runBD {
 		birthdayStarted = true
 		h.wg.Add(1)
 		go h.runBirthdayPunch(append(net.IP(nil), remoteIP...), basePort, bdDelay, bdCount)
@@ -920,7 +959,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 	hint = h.hint
 	h.mu.Unlock()
 	if !birthdayStarted {
-		if runBD, bdDelay, bdCount := h.reserveBirthdaySocketCount(hint); runBD {
+		if runBD, bdDelay, bdCount := h.reserveBirthdaySocketCountForIP(hint, remoteKey); runBD {
 			birthdayStarted = true
 			remDelay := maxDuration(0, bdDelay-initialDelay)
 			h.wg.Add(1)
@@ -970,10 +1009,7 @@ func (h *hardNATPuncher) runTarget(remoteIP net.IP, basePort int) {
 		}
 		h.mu.Lock()
 		preferred = h.localSrflxPort
-		preferredPorts := make(map[int]struct{}, len(h.localSrflxPorts))
-		for p := range h.localSrflxPorts {
-			preferredPorts[p] = struct{}{}
-		}
+		preferredPorts := h.localSrflxPortsSnapshotLocked()
 		hint = h.hint
 		if hint.PeerType == protocol.NATTypeSymmetricRandom && !claimedRandomScanner && !h.activeRandomScanIPs[remoteKey] {
 			if h.activeRandomScanIPs == nil {

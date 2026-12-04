@@ -254,8 +254,8 @@ class SessionEngine(
     private var negotiationTimeoutJob: Job? = null
     private var disconnectGraceJob: Job? = null
     private var p2pIceGraceJob: Job? = null
-    private var peerPunchJob: Job? = null
-    private var peerPunchScheduled = false
+    private val peerPunchJobs = mutableListOf<Job>()
+    private val punchedPeerIps = LinkedHashSet<String>()
     @Volatile
     private var localNatResult: NatProbeResult = NatProbeResult()
     @Volatile
@@ -650,8 +650,9 @@ class SessionEngine(
             disconnectGraceJob = null
             p2pIceGraceJob?.cancel()
             p2pIceGraceJob = null
-            peerPunchJob?.cancel()
-            peerPunchJob = null
+            peerPunchJobs.forEach { it.cancel() }
+            peerPunchJobs.clear()
+            punchedPeerIps.clear()
             val currentSignal = signal
             signal = null
             currentSignal
@@ -1018,6 +1019,10 @@ class SessionEngine(
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             disableIPv6OnWifi = false
             maxIPv6Networks = 8
+            if (!forceTurn) {
+                iceCheckMinInterval = 15
+                iceCheckIntervalWeakConnectivityMs = 20
+            }
             iceTransportsType = if (forceTurn) {
                 PeerConnection.IceTransportsType.RELAY
             } else {
@@ -2185,8 +2190,8 @@ class SessionEngine(
                     backgroundPolicy.markConnected()
                     p2pIceGraceJob?.cancel()
                     p2pIceGraceJob = null
-                    peerPunchJob?.cancel()
-                    peerPunchJob = null
+                    peerPunchJobs.forEach { it.cancel() }
+                    peerPunchJobs.clear()
                 }
             } else if (state == PeerConnection.IceConnectionState.FAILED) {
                 val decision = synchronized(lock) {
@@ -2257,8 +2262,8 @@ class SessionEngine(
                         disconnectGraceJob = null
                         p2pIceGraceJob?.cancel()
                         p2pIceGraceJob = null
-                        peerPunchJob?.cancel()
-                        peerPunchJob = null
+                        peerPunchJobs.forEach { it.cancel() }
+                        peerPunchJobs.clear()
                     }
                     stateFlow.update {
                         it.copy(
@@ -2362,43 +2367,54 @@ class SessionEngine(
 
     private fun maybeSchedulePeerSequentialPunch(sdpMid: String?, sdpMLineIndex: Int, candidateSdp: String) {
         if (forceTurn || closed.get() || everConnected.get()) return
+        val remoteIp = PeerNatPunchPlanner.extractPublicIpv4FromSrflx(candidateSdp) ?: return
         val scheduled = synchronized(lock) {
-            if (peerPunchScheduled) {
-                false
+            if (closed.get() || everConnected.get() || remoteIp in punchedPeerIps || punchedPeerIps.size >= PeerNatPunchPlanner.MAX_PUNCH_PEER_IPS) {
+                null
             } else {
-                val waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+                val targetIdx = punchedPeerIps.size
+                val waves = PeerNatPunchPlanner.planPeerPunchWaves(
+                    localNatType = localNatResult.type,
                     peerNatType = peerNatType,
                     peerNatPortStep = peerNatPortStep,
                     candidateSdp = candidateSdp,
                     sdpMid = sdpMid,
                     sdpMLineIndex = sdpMLineIndex,
+                    targetIpIndex = targetIdx,
                 )
                 if (waves.isEmpty()) {
-                    false
+                    null
                 } else {
-                    peerPunchScheduled = true
-                    peerPunchJob?.cancel()
-                    peerPunchJob = scope.launch {
-                        val delays = listOf(300L, 1200L)
+                    punchedPeerIps.add(remoteIp)
+                    val job = scope.launch {
+                        val startedAt = SystemClock.uptimeMillis()
                         for ((idx, wave) in waves.withIndex()) {
-                            delay(delays.getOrElse(idx) { 1200L })
+                            val waitMs = wave.delayMs - (SystemClock.uptimeMillis() - startedAt)
+                            if (waitMs > 0L) delay(waitMs)
                             if (closed.get() || everConnected.get()) return@launch
                             postWebRtc {
                                 val activePeer = peer ?: return@postWebRtc
                                 if (closed.get() || everConnected.get()) return@postWebRtc
-                                Log.i("DeskPeerSession", "injecting ${wave.size} sequential-NAT srflx candidates (wave ${idx + 1})")
-                                wave.forEach { syn ->
+                                Log.i(
+                                    "DeskPeerSession",
+                                    "injecting ${wave.candidates.size} peer-punch srflx candidates (ip=$remoteIp wave=${idx + 1})",
+                                )
+                                wave.candidates.forEach { syn ->
                                     activePeer.addIceCandidate(IceCandidate(syn.sdpMid, syn.sdpMLineIndex, syn.candidateSdp))
                                 }
                             }
                         }
                     }
-                    true
+                    peerPunchJobs += job
+                    waves.size to waves.sumOf { it.candidates.size }
                 }
             }
         }
-        if (scheduled) {
-            Log.i("DeskPeerSession", "scheduled sequential peer punch (peerNat=$peerNatType step=$peerNatPortStep)")
+        if (scheduled != null) {
+            Log.i(
+                "DeskPeerSession",
+                "scheduled peer punch for $remoteIp (localNat=${localNatResult.type} peerNat=$peerNatType step=$peerNatPortStep waves=${scheduled.first} total=${scheduled.second})",
+            )
         }
     }
 

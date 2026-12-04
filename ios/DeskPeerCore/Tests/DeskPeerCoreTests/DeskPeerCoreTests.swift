@@ -1233,6 +1233,87 @@ final class DeskPeerCoreTests: XCTestCase {
         )
     }
 
+    private struct SplitMix64TestRNG: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9e3779b97f4a7c15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+            z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+            return z ^ (z >> 31)
+        }
+    }
+
+    func testPeerNatPunchPlannerRandomAndMultiIpWaves() {
+        let wan1Cand = "candidate:2 1 udp 1686052607 203.0.113.10 40000 typ srflx raddr 192.168.1.5 rport 51000"
+        let wan2Cand = "candidate:3 1 udp 1686052607 198.51.100.20 50000 typ srflx raddr 192.168.1.5 rport 51001"
+        XCTAssertEqual(PeerNatPunchPlanner.extractPublicIPv4FromSrflx(wan1Cand), "203.0.113.10")
+        XCTAssertEqual(PeerNatPunchPlanner.extractPublicIPv4FromSrflx(wan2Cand), "198.51.100.20")
+
+        var rng1 = SplitMix64TestRNG(state: 42)
+        let wan1Waves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeSymmetricRandom,
+            peerNatPortStep: 0,
+            candidateSdp: wan1Cand,
+            targetIpIndex: 0,
+            using: &rng1
+        )
+        XCTAssertEqual(wan1Waves.count, 5)
+        let wan1Ports = wan1Waves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(wan1Ports.count, 320)
+        XCTAssertEqual(Set(wan1Ports).count, 320)
+        XCTAssertFalse(wan1Ports.contains(40000))
+
+        var rng2 = SplitMix64TestRNG(state: 99)
+        let wan2Waves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeSymmetricRandom,
+            peerNatPortStep: 0,
+            candidateSdp: wan2Cand,
+            targetIpIndex: 1,
+            using: &rng2
+        )
+        XCTAssertEqual(wan2Waves.count, 5)
+        let wan2Ports = wan2Waves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(wan2Ports.count, 160)
+        XCTAssertEqual(Set(wan2Ports).count, 160)
+        XCTAssertFalse(wan2Ports.contains(50000))
+
+        var rng3 = SplitMix64TestRNG(state: 7)
+        XCTAssertTrue(
+            PeerNatPunchPlanner.planPeerPunchWaves(
+                localNatType: NatProbeResult.typeSymmetricRandom,
+                peerNatType: NatProbeResult.typeSymmetricRandom,
+                peerNatPortStep: 0,
+                candidateSdp: wan1Cand,
+                using: &rng3
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            PeerNatPunchPlanner.planPeerPunchWaves(
+                localNatType: NatProbeResult.typeCone,
+                peerNatType: NatProbeResult.typeCone,
+                peerNatPortStep: 0,
+                candidateSdp: wan1Cand,
+                using: &rng3
+            ).isEmpty
+        )
+
+        var rng4 = SplitMix64TestRNG(state: 13)
+        let unknownWaves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: NatProbeResult.typeCone,
+            peerNatType: NatProbeResult.typeUnknown,
+            peerNatPortStep: 0,
+            candidateSdp: wan1Cand,
+            using: &rng4
+        )
+        XCTAssertEqual(unknownWaves.count, 3)
+        XCTAssertGreaterThanOrEqual(unknownWaves.first?.delaySeconds ?? 0, 1.5)
+        let unknownPorts = unknownWaves.flatMap { w in w.candidates.compactMap { Int($0.candidateSdp.split(separator: " ")[5]) } }
+        XCTAssertEqual(unknownPorts.count, Set(unknownPorts).count)
+    }
+
     func testVideoSettingsEncodesAndDecodesMaxBitrateKbps() throws {
         let msg = ControlMessage(
             type: "video.settings",

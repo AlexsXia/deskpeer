@@ -447,7 +447,7 @@ func (p *Peer) recordLocalICECandidateForPunch(c *webrtc.ICECandidate) {
 		return
 	}
 	if addr, ok := parseCandidateAddr(c.Address); ok && addr.Is4() {
-		p.puncher.RecordLocalSrflx(int(c.RelatedPort))
+		p.puncher.RecordLocalSrflxWithIP(net.IP(addr.AsSlice()), int(c.RelatedPort))
 	}
 }
 

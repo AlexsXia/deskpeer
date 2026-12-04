@@ -115,7 +115,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var disconnectGraceWorkItem: DispatchWorkItem?
     private var p2pIceGraceWorkItem: DispatchWorkItem?
     private var peerPunchWorkItems: [DispatchWorkItem] = []
-    private var peerPunchScheduled = false
+    private var punchedPeerIps: Set<String> = []
     private var pointerFlushWorkItem: DispatchWorkItem?
     private var negotiationStarted = false
     private var requestMode: String = ""
@@ -360,6 +360,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             p2pIceGraceWorkItem = nil
             peerPunchWorkItems.forEach { $0.cancel() }
             peerPunchWorkItems.removeAll()
+            punchedPeerIps.removeAll()
             pointerFlushWorkItem?.cancel()
             pointerFlushWorkItem = nil
             statsRunning = false
@@ -911,6 +912,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         config.rtcpMuxPolicy = .require
         config.continualGatheringPolicy = .gatherContinually
         config.iceTransportPolicy = forceTurn ? .relay : .all
+        if !forceTurn {
+            config.iceCheckMinInterval = NSNumber(value: 15)
+            config.iceCheckIntervalWeakConnectivity = NSNumber(value: 20)
+        }
         if !urls.isEmpty {
             let server = forceTurn
                 ? RTCIceServer(urlStrings: urls, username: ice.username, credential: ice.credential)
@@ -1535,22 +1540,30 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func maybeSchedulePeerSequentialPunch(candidate: RTCIceCandidate) {
-        let shouldSkip = withStateLock { forceTurn || closed || everConnected || peerPunchScheduled }
-        if shouldSkip { return }
-        let (peerNat, peerStep) = withStateLock { (peerNatType, peerNatPortStep) }
-        let waves = PeerNatPunchPlanner.planSequentialSrflxCandidates(
+        guard let remoteIp = PeerNatPunchPlanner.extractPublicIPv4FromSrflx(candidate.sdp) else { return }
+        let planInput = withStateLock { () -> (String, String, Int, Int)? in
+            if forceTurn || closed || everConnected || punchedPeerIps.contains(remoteIp) || punchedPeerIps.count >= PeerNatPunchPlanner.maxPunchPeerIps {
+                return nil
+            }
+            return (localNatResult.type, peerNatType, peerNatPortStep, punchedPeerIps.count)
+        }
+        guard let (localNat, peerNat, peerStep, targetIdx) = planInput else { return }
+        let waves = PeerNatPunchPlanner.planPeerPunchWaves(
+            localNatType: localNat,
             peerNatType: peerNat,
             peerNatPortStep: peerStep,
             candidateSdp: candidate.sdp,
             sdpMid: candidate.sdpMid,
-            sdpMLineIndex: candidate.sdpMLineIndex
+            sdpMLineIndex: candidate.sdpMLineIndex,
+            targetIpIndex: targetIdx
         )
         guard !waves.isEmpty else { return }
         withStateLock {
-            if forceTurn || closed || everConnected || peerPunchScheduled { return }
-            peerPunchScheduled = true
-            let delays: [TimeInterval] = [0.3, 1.5]
-            for (idx, wave) in waves.enumerated() {
+            if forceTurn || closed || everConnected || punchedPeerIps.contains(remoteIp) || punchedPeerIps.count >= PeerNatPunchPlanner.maxPunchPeerIps {
+                return
+            }
+            punchedPeerIps.insert(remoteIp)
+            for wave in waves {
                 let item = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     let activePc = self.withStateLock { () -> RTCPeerConnection? in
@@ -1558,13 +1571,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         return self.peerConnection
                     }
                     guard let activePc else { return }
-                    for syn in wave {
+                    for syn in wave.candidates {
                         activePc.add(RTCIceCandidate(sdp: syn.candidateSdp, sdpMLineIndex: syn.sdpMLineIndex, sdpMid: syn.sdpMid)) { _ in }
                     }
                 }
                 peerPunchWorkItems.append(item)
-                let delaySec = idx < delays.count ? delays[idx] : 1.5
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delaySec, execute: item)
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wave.delaySeconds, execute: item)
             }
         }
     }
@@ -1645,6 +1657,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             p2pIceGraceWorkItem = nil
             peerPunchWorkItems.forEach { $0.cancel() }
             peerPunchWorkItems.removeAll()
+            punchedPeerIps.removeAll()
             pointerFlushWorkItem?.cancel()
             pointerFlushWorkItem = nil
             return (true, requestMode, everConnected, remoteDescriptionSet)
