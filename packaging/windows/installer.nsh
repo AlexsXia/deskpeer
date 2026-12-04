@@ -96,6 +96,9 @@ FunctionEnd
   nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer Agent" dir=in action=allow program="$INSTDIR\deskpeer-agent.exe" enable=yes profile=any'
   Pop $0
   Pop $0
+  nsExec::ExecToStack 'sc.exe start DeskPeerService'
+  Pop $0
+  Pop $0
 !macroend
 
 !macro customUnInstall
