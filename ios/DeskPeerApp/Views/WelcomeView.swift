@@ -5,6 +5,8 @@ struct WelcomeView: View {
     @Environment(\.deskPeerPalette) private var p
     @EnvironmentObject private var vm: AppViewModel
 
+    var onOpenGuest: (() -> Void)? = nil
+
     @State private var isRegister = false
     @State private var email = ""
     @State private var password = ""
@@ -172,7 +174,11 @@ struct WelcomeView: View {
 
                 // Guest CTA card
                 Button {
-                    showGuestSheet = true
+                    if let onOpenGuest {
+                        onOpenGuest()
+                    } else {
+                        showGuestSheet = true
+                    }
                 } label: {
                     PaperPanel(padding: 0) {
                         HStack(spacing: 12) {

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.50
+
+### 中文
+
+- P0 P2P 穿透与多端口国内 STUN 改造：服务端新增 `DESKPEER_STUN_LISTEN` 支持多端口 UDP STUN 监听（国内节点部署 `:3478,:3479` 并将 STUN 探测延时由跨区 ~350ms 降至 ~11ms，TURN 继续保留在既有中继节点）；`natprobe` 支持双不同公网 IP 的 RFC 5780 探测以精准区分真锥型 EIM、地址相关对称 NAT（ADM）与多 IP CGNAT 出口池，移除回退越南硬编码并统一三端探测等待与 45 分钟定期保活；Go 打洞引擎扩展 Windows 虚拟网卡子串过滤、按出网路由确定性选择生日打洞主网卡、降速防洪、修复 `unknown` 对端重复扫描端口、`maxPunchTargets=4` 并补全 RFC 8445 `ICE-CONTROLLING`/`ICE-CONTROLLED`；Android 与 iOS 同步升级双 IP STUN、单飞去重、移除无条件 Cloudflare STUN 抢占、支持 `symmetric-sequential` 对端定向候选注入及 iOS Fake-IP 修复与 11s 建连宽限期，并在三端 P2P 报错附带 `[NAT: ...; srflx: ...]` 诊断摘要。
+- Windows 稳定性、崩溃可观测性与防火墙加固：修复 WinMM 音频释放等待 `WAVERR_STILLPLAYING` 防原生 UAF 崩溃、绕开上游 `go-wca` `IMMDevice::Activate` `&ctx` ABI 参数错误并加空指针防护；新增 `internal/crashlog` 捕获 `DeskPeer` 与 `deskpeer-agent` 运行时致命崩溃日志并落盘托管 Agent stderr；消除 `TypeSessionEnd`/`PeerConnectionStateClosed` 静默关窗“伪闪退”；Windows 安装包与卸载脚本自动维护 `DeskPeer.exe` 与 `deskpeer-agent.exe` 入站防火墙规则。
+- 桌面端交互、输入法与 1440p60 视频链路优化：新增首次点击关闭按钮的「最小化到托盘 / 直接退出」偏好弹窗与持久化；新增被控端可拖拽/可收起侧边悬浮球；macOS 中文输入法新增 `interpretKeyEvents:` 后延迟按键去重以消除拼音首字母多余输入；WebRTC 会话启用 4096 包 SRTP 重放窗口与 1440p60 NACK 调优，精简 FFmpeg 构建脚本与 CI 烟测修正 SVT-AV1 `-fps_mode passthrough` 参数。
+- 移动端未登录常驻导航体验升级：Android 与 iOS 统一改为未登录状态也可通过底部三标签栏直接访问「远控码」与「设置 / 检查更新」。
+
+### English
+
+- P0 P2P traversal and multi-port CN STUN upgrade: `deskpeer-server` adds `DESKPEER_STUN_LISTEN` multi-port UDP STUN support so domestic signaling nodes can serve `:3478,:3479` locally (~11ms RTT vs ~350ms cross-region, keeping TURN on existing relay nodes); `natprobe` pairs distinct-IP STUN endpoints for true RFC 5780 EIM vs ADM symmetric NAT and multi-IP pool classification, removes the hardcoded cross-region STUN override, and aligns wait budgets plus periodic Agent probe warm-up; Go hard-NAT punching expands virtual NIC substring filtering, deterministically picks the default-route socket for birthday punching, paces packet bursts to avoid router/CGNAT flood drops, deduplicates `unknown`-peer port waves, raises `maxPunchTargets=4`, and includes RFC 8445 `ICE-CONTROLLING`/`ICE-CONTROLLED`; Android and iOS align with dual-host STUN resolution, single-flight deduplication, removing unconditional Cloudflare STUN preemption, focused `symmetric-sequential` synthetic candidate injection, iOS Fake-IP URL repair + 11s P2P grace window, and `[NAT: ...; srflx: ...]` diagnostics.
+- Windows stability, crash observability, and installer firewall rules: fix WinMM `waveOutUnprepareHeader` / `WAVERR_STILLPLAYING` native UAF hazard and bypass `go-wca` `IMMDevice::Activate(&ctx)` ABI mismatch with nil format guard; add `internal/crashlog` crash dump capture and persist managed agent stderr logs; surface actionable disconnect notices instead of silently closing on unexpected `TypeSessionEnd` / `PeerConnectionStateClosed`; add idempotent Windows Defender firewall allow/cleanup rules in `installer.nsh`.
+- Desktop UX, macOS IME, and high-bitrate 1440p60 video polish: add first-close Minimize-to-Tray vs Exit prompt with persistence, draggable collapsible host floating dock, deferred printable-key deduplication for macOS Chinese IMEs (`L-017`), 4096-packet SRTP replay protection window and NACK tuning for 1440p60 keyframes, and SVT-AV1 `-fps_mode passthrough` smoke-test alignment (`L-018`).
+- Mobile persistent unauthenticated navigation: Android and iOS now expose the 3-tab bottom bar even before sign-in so users can access Remote Code and Settings/Updates directly.
+
 ## 0.0.49
 
 ### 中文

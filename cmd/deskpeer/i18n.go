@@ -301,6 +301,10 @@ var zhHansMessages = map[string]string{
 	"When closing DeskPeer":                                "关闭 DeskPeer 时",
 	"Minimize to tray":                                     "最小化到托盘",
 	"Exit directly":                                        "直接退出",
+	"Choose what happens when you click the close button. Your choice will be saved and can be changed anytime in Settings.": "请选择点击关闭按钮时的默认行为。选择后将自动保存，后续可随时在「设置」中修改。",
+	"Keep DeskPeer running in the system tray to stay reachable.": "隐藏到系统托盘并在后台保持在线，随时可接收远程连接。",
+	"Close DeskPeer and stop the background remote agent.": "完全关闭 DeskPeer 并停止后台被控服务。",
+	"Not set yet — DeskPeer will ask the first time you close the window.": "尚未设置：首次点击关闭按钮时将弹窗询问并记住你的选择。",
 	"DeskPeer keeps running in the background and can be reopened from the notification area.": "DeskPeer 会继续在后台运行，可从系统托盘重新打开。",
 	"Closing DeskPeer quits it completely.":                                                    "关闭 DeskPeer 将完全退出应用。",
 	"Open DeskPeer":                                                                            "打开 DeskPeer",
@@ -647,6 +651,12 @@ var zhHansMessages = map[string]string{
 	"Kill Switch":                                  "立即断开控制",
 	"Expand Shield":                                "展开护盾",
 	"Collapse Shield":                              "收起护盾",
+	"Show floating dock":                           "显示侧边悬浮球",
+	"Hide floating dock":                           "隐藏侧边悬浮球",
+	"Open remote session controls":                 "展开远程控制浮窗",
+	"Collapse to side edge":                        "收起到屏幕侧边",
+	"Drag to move":                                 "拖动调整位置",
+	"Side dock hidden. Restore it anytime from the tray menu.": "侧边悬浮球已隐藏，可随时从系统托盘重新显示",
 	"Account Sign In":                              "账号登录",
 	"Mobile QR Login":                              "手机扫码授权",
 	"Scan on DeskPeer Mobile":                      "使用 DeskPeer 手机端「设置 → 扫码授权」批准",
@@ -1044,6 +1054,9 @@ var zhHansMessages = map[string]string{
 	"The remote device's security key is missing or incomplete. Restart DeskPeer on the remote computer, then try connecting again.":                     "目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。",
 	"Session security signature verification failed. Restart DeskPeer on both devices and try connecting again.":                                        "会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。",
 	"Remote device authentication expired. Sign in again on the remote computer, then reconnect.":                                                       "目标设备登录凭证已过期，请在目标电脑上重新登录 DeskPeer 后再连接。",
+	"Remote connection closed unexpectedly.": "远端连接意外断开，请检查被控端运行状态与网络后重试。",
+	"Remote session ended: %s":               "远端会话已结束：%s",
+	"The remote device ended the session.":   "对端已结束当前远程会话。",
 }
 
 var (

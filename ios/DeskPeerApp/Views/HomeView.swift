@@ -378,6 +378,12 @@ private struct ConnectionSheetView: View {
                 Text("连接“\(device.name)”")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(p.textPrimary)
+                let formattedDeviceCode = RemoteCodeFormatter.format(device.deviceCode)
+                if !formattedDeviceCode.isEmpty {
+                    Text("固定设备码：\(formattedDeviceCode)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(p.textSecondary)
+                }
 
                 // TURN switch card
                 HStack(spacing: 12) {

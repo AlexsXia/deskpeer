@@ -107,6 +107,13 @@ class NatProbeTest {
         assertEquals(StunEndpoint("stun.syngnat.top", 3478), derived!!.first)
         assertEquals(StunEndpoint("stun.syngnat.top", 3479), derived.second)
 
+        val dualHost = NatProbe.resolveStunPair(
+            listOf("stun:43.139.148.5:3478", "stun:43.139.148.5:3479", "stun:23.132.252.108:3478"),
+        )
+        assertNotNull(dualHost)
+        assertEquals(StunEndpoint("43.139.148.5", 3478), dualHost!!.first)
+        assertEquals(StunEndpoint("23.132.252.108", 3478), dualHost.second)
+
         assertNull(NatProbe.resolveStunPair(emptyList()))
     }
 
@@ -223,6 +230,18 @@ class NatProbeTest {
             val refreshed = NatProbe.probeCached(urls, timeoutMs = 800L)
             assertEquals("198.51.100.12", refreshed.publicIp)
             assertEquals(2, hits.get())
+
+            // Concurrent probeCached calls for the same key share one inflight STUN probe.
+            NatProbe.clearCacheForTest()
+            hits.set(0)
+            val r1 = arrayOfNulls<NatProbeResult>(1)
+            val r2 = arrayOfNulls<NatProbeResult>(1)
+            val c1 = thread { r1[0] = NatProbe.probeCached(urls, timeoutMs = 1500L) }
+            val c2 = thread { r2[0] = NatProbe.probeCached(urls, timeoutMs = 1500L) }
+            c1.join(1500)
+            c2.join(1500)
+            assertEquals(1, hits.get())
+            assertEquals(r1[0]?.publicIp, r2[0]?.publicIp)
         } finally {
             sock1.close()
             sock2.close()

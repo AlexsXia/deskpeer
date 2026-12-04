@@ -273,7 +273,7 @@ trap 'rm -f "$smoke_ivf" "$smoke_y4m"' EXIT
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 "$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 8 -b:v 1000000 -minrate 1000000 -maxrate 1000000 -bufsize 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
-"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode cfr -r 30 -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0 -b:v 1000000 -f ivf "$smoke_ivf"
+"$dest/ffmpeg" -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i /dev/zero -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1 -b:v 1000000 -f ivf "$smoke_ivf"
 dd if="$smoke_ivf" bs=4 count=1 2>/dev/null | grep -Fq DKIF
 "$dest/ffmpeg" -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i "$smoke_ivf" -f yuv4mpegpipe -pix_fmt yuv420p "$smoke_y4m"
 head -c 9 "$smoke_y4m" | grep -Fq YUV4MPEG2

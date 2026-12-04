@@ -20,19 +20,26 @@ public struct NatProbeResult: Equatable, Sendable {
     public let type: String
     public let portStep: Int
     public let publicIp: String
+    public let secondaryPublicIp: String
     public let primaryPort: Int
     public let secondaryPort: Int
+
+    public var isMultiIp: Bool {
+        !publicIp.isEmpty && !secondaryPublicIp.isEmpty && publicIp != secondaryPublicIp
+    }
 
     public init(
         type: String = NatProbeResult.typeUnknown,
         portStep: Int = 0,
         publicIp: String = "",
+        secondaryPublicIp: String = "",
         primaryPort: Int = 0,
         secondaryPort: Int = 0
     ) {
         self.type = type
         self.portStep = portStep
         self.publicIp = publicIp
+        self.secondaryPublicIp = secondaryPublicIp
         self.primaryPort = primaryPort
         self.secondaryPort = secondaryPort
     }
@@ -52,7 +59,6 @@ public final class NatProbe: @unchecked Sendable {
     private static let negativeTTL: TimeInterval = 60
     private static let fallbackEndpoints: [StunEndpoint] = [
         StunEndpoint(host: "stun.cloudflare.com", port: defaultStunPort),
-        StunEndpoint(host: "stun.miwifi.com", port: defaultStunPort),
     ]
 
     private let lock = NSLock()
@@ -81,7 +87,8 @@ public final class NatProbe: @unchecked Sendable {
     }
 
     public static func resolveStunPair(iceUrls: [String]) -> (primary: StunEndpoint, secondary: StunEndpoint)? {
-        var primary: StunEndpoint?
+        var stunCands: [StunEndpoint] = []
+        var stunsCands: [StunEndpoint] = []
         var fallbackHost: String?
 
         for raw in iceUrls {
@@ -89,13 +96,12 @@ public final class NatProbe: @unchecked Sendable {
             let lower = trimmed.lowercased()
             if lower.hasPrefix("stun:") {
                 if let ep = parseIceEndpoint(String(trimmed.dropFirst(5)), fallbackPort: defaultStunPort) {
-                    primary = ep
-                    break
+                    stunCands.append(ep)
                 }
             } else if lower.hasPrefix("stuns:") {
-                if primary == nil, let ep = parseIceEndpoint(String(trimmed.dropFirst(6)), fallbackPort: defaultStunPort) {
+                if let ep = parseIceEndpoint(String(trimmed.dropFirst(6)), fallbackPort: defaultStunPort) {
                     let udpPort = ep.port == 5349 ? defaultStunPort : ep.port
-                    primary = StunEndpoint(host: ep.host, port: udpPort)
+                    stunsCands.append(StunEndpoint(host: ep.host, port: udpPort))
                 }
             } else if lower.hasPrefix("turn:") || lower.hasPrefix("turns:") {
                 if fallbackHost == nil, let colonIdx = trimmed.firstIndex(of: ":") {
@@ -107,8 +113,12 @@ public final class NatProbe: @unchecked Sendable {
             }
         }
 
-        guard let first = primary ?? fallbackHost.map({ StunEndpoint(host: $0, port: defaultStunPort) }) else {
+        let allCands = stunCands + stunsCands
+        guard let first = allCands.first ?? fallbackHost.map({ StunEndpoint(host: $0, port: defaultStunPort) }) else {
             return nil
+        }
+        if let diffHost = allCands.dropFirst().first(where: { $0.host.lowercased() != first.host.lowercased() }) {
+            return (first, diffHost)
         }
         guard first.port > 0, first.port < 65535 else {
             return nil
@@ -116,7 +126,7 @@ public final class NatProbe: @unchecked Sendable {
         return (first, StunEndpoint(host: first.host, port: first.port + 1))
     }
 
-    public func probeCached(iceUrls: [String], timeoutMs: Int = 900, forceRefresh: Bool = false) async -> NatProbeResult {
+    public func probeCached(iceUrls: [String], timeoutMs: Int = 2200, forceRefresh: Bool = false) async -> NatProbeResult {
         guard let pair = Self.resolveStunPair(iceUrls: iceUrls) else {
             return NatProbeResult()
         }
@@ -392,7 +402,7 @@ public final class NatProbe: @unchecked Sendable {
         return (NatProbeResult.typeSymmetricRandom, 0)
     }
 
-    public static func probeEndpoints(primary: StunEndpoint, secondary: StunEndpoint, timeoutMs: Int = 900) -> NatProbeResult {
+    public static func probeEndpoints(primary: StunEndpoint, secondary: StunEndpoint, timeoutMs: Int = 2200) -> NatProbeResult {
         guard let pAddr = resolveUdp(primary) else {
             return NatProbeResult()
         }
@@ -408,13 +418,13 @@ public final class NatProbe: @unchecked Sendable {
         guard sock1 >= 0 else { return NatProbeResult() }
         defer { Darwin.close(sock1) }
 
-        guard let r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 260)) else {
+        guard let r1 = queryStun(socketFd: sock1, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 650)) else {
             return NatProbeResult()
         }
 
         var r2: (host: String, port: Int)?
         if let sAddr, !sAddr.equals(pAddr) {
-            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 320))
+            r2 = queryStun(socketFd: sock1, dst: sAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 700))
         }
         if r2 == nil {
             var mismatch: (host: String, port: Int)?
@@ -434,7 +444,7 @@ public final class NatProbe: @unchecked Sendable {
                 if let sAddr, candAddr.equals(sAddr) {
                     continue
                 }
-                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 260)) {
+                if let hit = queryStun(socketFd: sock1, dst: candAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 500)) {
                     if hit.host == r1.host {
                         r2 = hit
                         break
@@ -457,6 +467,7 @@ public final class NatProbe: @unchecked Sendable {
                 type: NatProbeResult.typeCone,
                 portStep: 0,
                 publicIp: r1.host,
+                secondaryPublicIp: r2.host,
                 primaryPort: r1.port,
                 secondaryPort: r2.port
             )
@@ -466,6 +477,7 @@ public final class NatProbe: @unchecked Sendable {
                 type: NatProbeResult.typeSymmetricRandom,
                 portStep: 0,
                 publicIp: r1.host,
+                secondaryPublicIp: r2.host,
                 primaryPort: r1.port,
                 secondaryPort: r2.port
             )
@@ -473,10 +485,10 @@ public final class NatProbe: @unchecked Sendable {
 
         var r3: (host: String, port: Int)?
         let leftMs = Int((deadline - Date().timeIntervalSinceReferenceDate) * 1000.0)
-        if leftMs >= 90 {
+        if leftMs >= 150 {
             let sock2 = Darwin.socket(Int32(pAddr.family), SOCK_DGRAM, IPPROTO_UDP)
             if sock2 >= 0 {
-                r3 = queryStun(socketFd: sock2, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 150))
+                r3 = queryStun(socketFd: sock2, dst: pAddr, sliceMs: remainingSliceMs(deadline: deadline, maxSliceMs: 800))
                 Darwin.close(sock2)
             }
         }
@@ -492,6 +504,7 @@ public final class NatProbe: @unchecked Sendable {
             type: classified.type,
             portStep: classified.portStep,
             publicIp: r1.host,
+            secondaryPublicIp: r2.host,
             primaryPort: r1.port,
             secondaryPort: r2.port
         )
@@ -514,12 +527,12 @@ public final class NatProbe: @unchecked Sendable {
         guard sliceMs > 0 else { return nil }
         let (req, txId) = buildBindingRequest()
         let totalDeadline = Date().timeIntervalSinceReferenceDate + Double(sliceMs) / 1000.0
-        let firstAttemptSec = Double(min(100, max(60, sliceMs / 2))) / 1000.0
+        let firstAttemptSec = Double(min(420, max(150, sliceMs / 2))) / 1000.0
         var buf = [UInt8](repeating: 0, count: 512)
         for attempt in 0...1 {
             let now = Date().timeIntervalSinceReferenceDate
             if now >= totalDeadline { break }
-            let attemptDeadline = (attempt == 0 && sliceMs > 120) ? min(totalDeadline, now + firstAttemptSec) : totalDeadline
+            let attemptDeadline = (attempt == 0 && sliceMs > 180) ? min(totalDeadline, now + firstAttemptSec) : totalDeadline
             var target = dst.storage
             let sent: ssize_t = req.withUnsafeBytes { rawBuf in
                 withUnsafePointer(to: &target) { ptr in
@@ -652,4 +665,175 @@ public final class NatProbe: @unchecked Sendable {
         }
         return false
     }
+
+    public static func repairFakeIceUrls(_ urls: [String]) -> [String] {
+        return repairFakeIceUrls(urls, lookup: resolveIPv4Strings)
+    }
+
+    public static func repairFakeIceUrls(_ urls: [String], lookup: (String) -> [String]) -> [String] {
+        var replacements: [String: String] = [:]
+        var checked: Set<String> = []
+        for raw in urls {
+            guard let parsed = parsePlainIceUrl(raw) else { continue }
+            let host = parsed.host
+            if parseIPv4Int(host) != nil || host.contains(":") || !checked.insert(host).inserted {
+                continue
+            }
+            let addresses = lookup(host)
+            if !addresses.contains(where: isFakeIPv4) {
+                continue
+            }
+            if let real = resolveSiblingRealIPv4(host: host, lookup: lookup) {
+                replacements[host] = real
+            }
+        }
+        guard !replacements.isEmpty else { return urls }
+        return urls.map { raw in
+            guard let parsed = parsePlainIceUrl(raw), let replacement = replacements[parsed.host] else {
+                return raw
+            }
+            return "\(parsed.scheme)\(replacement):\(parsed.port)\(parsed.query)"
+        }
+    }
+
+    private struct PlainIceUrl {
+        let scheme: String
+        let host: String
+        let port: String
+        let query: String
+    }
+
+    private static func parsePlainIceUrl(_ raw: String) -> PlainIceUrl? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let scheme: String
+        let rest: String
+        if lower.hasPrefix("turn:") && !lower.hasPrefix("turns:") {
+            scheme = "turn:"
+            rest = String(trimmed.dropFirst(5))
+        } else if lower.hasPrefix("stun:") && !lower.hasPrefix("stuns:") {
+            scheme = "stun:"
+            rest = String(trimmed.dropFirst(5))
+        } else {
+            return nil
+        }
+        let hostPort: String
+        let query: String
+        if let qIdx = rest.firstIndex(of: "?") {
+            hostPort = String(rest[..<qIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            query = String(rest[qIdx...])
+        } else {
+            hostPort = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            query = ""
+        }
+        guard !hostPort.isEmpty, !hostPort.hasPrefix("[") else { return nil }
+        let host: String
+        let port: String
+        if let colonIdx = hostPort.firstIndex(of: ":") {
+            let after = hostPort.index(after: colonIdx)
+            if hostPort[after...].contains(":") { return nil }
+            host = String(hostPort[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            port = String(hostPort[after...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            if hostPort.contains("/") { return nil }
+            host = hostPort
+            port = String(defaultStunPort)
+        }
+        guard !host.isEmpty, !port.isEmpty else { return nil }
+        return PlainIceUrl(scheme: scheme, host: host, port: port, query: query)
+    }
+
+    private static func resolveSiblingRealIPv4(host: String, lookup: (String) -> [String]) -> String? {
+        var domain = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for prefix in ["turn.", "stun.", "signal."] where domain.hasPrefix(prefix) {
+            domain = String(domain.dropFirst(prefix.count))
+            break
+        }
+        guard !domain.isEmpty else { return nil }
+        for sibling in ["stun.\(domain)", "turn.\(domain)"] where sibling.lowercased() != host.lowercased() {
+            let cands = lookup(sibling)
+            if let real = cands.first(where: { parseIPv4Int($0) != nil && !isFakeIPv4($0) && !isCloudflareProxyIPv4($0) }) {
+                return real
+            }
+        }
+        return nil
+    }
+
+    private static func resolveIPv4Strings(_ host: String) -> [String] {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_DGRAM
+        var resPtr: UnsafeMutablePointer<addrinfo>?
+        guard host.withCString({ Darwin.getaddrinfo($0, nil, &hints, &resPtr) }) == 0, let first = resPtr else {
+            return []
+        }
+        defer { Darwin.freeaddrinfo(first) }
+        var out: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let current = cursor {
+            if let addr = current.pointee.ai_addr,
+               current.pointee.ai_family == AF_INET,
+               current.pointee.ai_addrlen >= socklen_t(MemoryLayout<sockaddr_in>.size) {
+                var sin = sockaddr_in()
+                memcpy(&sin, addr, MemoryLayout<sockaddr_in>.size)
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if Darwin.inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    out.append(String(cString: buf))
+                }
+            }
+            cursor = current.pointee.ai_next
+        }
+        return out
+    }
+
+    private static func isFakeIPv4(_ ip: String) -> Bool {
+        guard let v = parseIPv4Int(ip) else { return false }
+        let b0 = (v >> 24) & 0xff
+        let b1 = (v >> 16) & 0xff
+        return b0 == 198 && (b1 == 18 || b1 == 19)
+    }
+
+    private static func isCloudflareProxyIPv4(_ ip: String) -> Bool {
+        guard let v = parseIPv4Int(ip) else { return false }
+        for (net, mask) in cloudflareIPv4Cidrs {
+            if (v & mask) == net { return true }
+        }
+        return false
+    }
+
+    private static func parseIPv4Int(_ ip: String) -> UInt32? {
+        let parts = ip.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var acc: UInt32 = 0
+        for part in parts {
+            guard !part.isEmpty, part.allSatisfy({ $0 >= "0" && $0 <= "9" }), let octet = UInt32(part), octet <= 255 else {
+                return nil
+            }
+            acc = (acc << 8) | octet
+        }
+        return acc
+    }
+
+    private static func cidr(_ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32, _ prefixLen: Int) -> (UInt32, UInt32) {
+        let net = (a << 24) | (b << 16) | (c << 8) | d
+        let mask: UInt32 = prefixLen == 0 ? 0 : (UInt32.max << UInt32(32 - prefixLen))
+        return (net & mask, mask)
+    }
+
+    private static let cloudflareIPv4Cidrs: [(UInt32, UInt32)] = [
+        cidr(104, 16, 0, 0, 12),
+        cidr(172, 64, 0, 0, 13),
+        cidr(162, 158, 0, 0, 15),
+        cidr(108, 162, 192, 0, 18),
+        cidr(188, 114, 96, 0, 20),
+        cidr(190, 93, 240, 0, 20),
+        cidr(197, 234, 240, 0, 22),
+        cidr(198, 41, 128, 0, 17),
+        cidr(141, 101, 64, 0, 18),
+        cidr(173, 245, 48, 0, 20),
+        cidr(103, 21, 244, 0, 22),
+        cidr(103, 22, 200, 0, 22),
+        cidr(103, 31, 4, 0, 22),
+        cidr(131, 0, 72, 0, 22),
+    ]
 }

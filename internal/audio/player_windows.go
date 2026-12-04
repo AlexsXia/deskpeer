@@ -4,6 +4,7 @@ package audio
 
 import (
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -12,9 +13,10 @@ import (
 )
 
 const (
-	waveMapper = 0xFFFFFFFF
-	whdrDone   = 0x00000001
-	gptrAlloc  = 0x0040
+	waveMapper         = 0xFFFFFFFF
+	whdrDone           = 0x00000001
+	gptrAlloc          = 0x0040
+	waverrStillPlaying = 33
 )
 
 type waveFormatEx struct {
@@ -145,6 +147,8 @@ func (p *pcmPlayer) Close() error {
 }
 
 func (p *pcmPlayer) run() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	defer close(p.stopped)
 	var ticker *time.Ticker
 	var tickC <-chan time.Time
@@ -188,14 +192,34 @@ func (p *pcmPlayer) prepareDevice(pcm PCM) {
 	p.enqueueLocked(pcm)
 }
 
+func unprepareAndFreeLocked(handle uintptr, buffer *waveBuffer) {
+	if buffer == nil {
+		return
+	}
+	if buffer.hdr != nil && handle != 0 {
+		var ret uintptr
+		for attempt := 0; attempt < 25; attempt++ {
+			ret, _, _ = procWaveOutUnprepare.Call(handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
+			if ret != waverrStillPlaying {
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if ret != 0 {
+			// Driver still owns the header; do not GlobalFree memory under its feet.
+			buffer.hdr = nil
+			buffer.mem = 0
+			return
+		}
+	}
+	freeWaveBuffer(buffer)
+}
+
 func (p *pcmPlayer) resetDeviceLocked() {
 	if p.handle != 0 {
 		_, _, _ = procWaveOutReset.Call(p.handle)
 		for _, buffer := range p.outstanding {
-			if buffer.hdr != nil {
-				_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
-			}
-			freeWaveBuffer(buffer)
+			unprepareAndFreeLocked(p.handle, buffer)
 		}
 		_, _, _ = procWaveOutClose.Call(p.handle)
 		p.handle = 0
@@ -298,9 +322,8 @@ func (p *pcmPlayer) reap() {
 	}
 	kept := p.outstanding[:0]
 	for _, buffer := range p.outstanding {
-		if buffer.hdr != nil && buffer.hdr.Flags&whdrDone != 0 {
-			_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
-			freeWaveBuffer(buffer)
+		if buffer.hdr != nil && atomic.LoadUint32(&buffer.hdr.Flags)&whdrDone != 0 {
+			unprepareAndFreeLocked(p.handle, buffer)
 			continue
 		}
 		kept = append(kept, buffer)
@@ -314,10 +337,7 @@ func (p *pcmPlayer) shutdown() {
 	if p.handle != 0 {
 		_, _, _ = procWaveOutReset.Call(p.handle)
 		for _, buffer := range p.outstanding {
-			if buffer.hdr != nil {
-				_, _, _ = procWaveOutUnprepare.Call(p.handle, buffer.mem, unsafe.Sizeof(waveHdr{}))
-			}
-			freeWaveBuffer(buffer)
+			unprepareAndFreeLocked(p.handle, buffer)
 		}
 		_, _, _ = procWaveOutClose.Call(p.handle)
 		p.handle = 0

@@ -20,10 +20,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -36,17 +38,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -69,34 +71,27 @@ import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
-// GuestCodeScreen implements A03 (Controller-only 12T 3x3 segmented dialer + 3x4 keypad + ONIE TURN + Recent Dial History).
+// GuestCodeScreen implements A03 (Controller-only 12T 3x3 optical code display + native numeric inputs + ONIE TURN + Recent Dial History).
 @Composable
 fun GuestCodeScreen(
     uiState: AppUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     onSetForceTurn: (Boolean) -> Unit = {},
-    onConnect: (String, Int, String) -> Unit,
+    onClearError: () -> Unit = {},
+    onConnect: (String, Int, String, Boolean) -> Unit,
+    applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
-    val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val codeFocusRequester = remember { FocusRequester() }
+    val pinFocusRequester = remember { FocusRequester() }
     var digits by rememberSaveable { mutableStateOf("") }
-    var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended
+    var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended (permanent device code + PIN)
     var unattendedPin by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
 
-    fun pressKey(key: String) {
-        if (uiState.hapticFeedback) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-        when (key) {
-            "CLEAR" -> digits = ""
-            "DEL" -> if (digits.isNotEmpty()) digits = digits.dropLast(1)
-            else -> if (digits.length < 9) digits += key
-        }
-    }
-
-    PaperBackground {
+    PaperBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -107,21 +102,30 @@ fun GuestCodeScreen(
         ) {
             Spacer(Modifier.height(6.dp))
             TopBackBar(title = "", onBack = onBack, trailing = {
-                StatusPill(text = stringResource(R.string.guest_eyebrow), color = p.accent)
+                StatusPill(
+                    text = stringResource(if (connectMode == 0) R.string.guest_eyebrow else R.string.guest_eyebrow_unattended),
+                    color = p.accent,
+                )
             })
             Text(stringResource(R.string.guest_title), color = p.textPrimary, style = MaterialTheme.typography.displayMedium)
             Spacer(Modifier.height(4.dp))
             Text(stringResource(R.string.guest_subtitle), color = p.textSecondary, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(16.dp))
 
-            // 3x3 Segmented 9-digit Optical Display
+            // Mode Switch + 3x3 Segmented 9-digit Optical Display + Native Numeric Inputs
             PaperPanel(padding = 16.dp, highlighted = true) {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ModeChip(stringResource(R.string.guest_mode_manual), connectMode == 0, Modifier.weight(1f).fillMaxHeight()) { connectMode = 0 }
-                    ModeChip(stringResource(R.string.guest_mode_unattended), connectMode == 1, Modifier.weight(1f).fillMaxHeight()) { connectMode = 1 }
+                    ModeChip(stringResource(R.string.guest_mode_manual), connectMode == 0, Modifier.weight(1f).fillMaxHeight()) {
+                        connectMode = 0
+                        onClearError()
+                    }
+                    ModeChip(stringResource(R.string.guest_mode_unattended), connectMode == 1, Modifier.weight(1f).fillMaxHeight()) {
+                        connectMode = 1
+                        onClearError()
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -131,7 +135,9 @@ fun GuestCodeScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !uiState.busy) { codeFocusRequester.requestFocus() },
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     repeat(3) { group ->
@@ -173,54 +179,70 @@ fun GuestCodeScreen(
                 DeskPeerTextField(
                     value = digits,
                     onValueChange = { raw -> digits = RemoteCodeFormatter.normalize(raw) },
-                    label = stringResource(R.string.label_remote_code),
+                    label = stringResource(if (connectMode == 0) R.string.label_remote_code else R.string.label_permanent_device_code),
                     enabled = !uiState.busy,
-                    modifier = Modifier.testTag("remote_code_field"),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                )
-                Spacer(Modifier.height(12.dp))
-
-                // Tactile 3x4 Numeric Keypad
-                val rows = listOf(
-                    listOf("1", "2", "3"),
-                    listOf("4", "5", "6"),
-                    listOf("7", "8", "9"),
-                    listOf("CLEAR", "0", "DEL"),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { key ->
-                                val label = when (key) {
-                                    "CLEAR" -> stringResource(R.string.keypad_clear)
-                                    "DEL" -> "⌫"
-                                    else -> key
-                                }
-                                val isAction = key == "CLEAR" || key == "DEL"
-                                val backspaceDesc = stringResource(R.string.accessibility_backspace)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isAction) p.surface else p.surfaceAlt)
-                                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
-                                        .clickable(enabled = !uiState.busy) { pressKey(key) }
-                                        .semantics {
-                                            if (key == "DEL") contentDescription = backspaceDesc
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (isAction) p.textSecondary else p.textPrimary,
-                                        fontWeight = if (isAction) FontWeight.Medium else FontWeight.SemiBold,
-                                        fontSize = if (isAction) 13.5.sp else 19.sp,
-                                    )
-                                }
+                    modifier = Modifier
+                        .testTag("remote_code_field")
+                        .focusRequester(codeFocusRequester),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = if (connectMode == 1) ImeAction.Next else ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { pinFocusRequester.requestFocus() },
+                        onDone = { keyboardController?.hide() },
+                    ),
+                    trailingIcon = if (digits.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { digits = "" }, enabled = !uiState.busy) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.keypad_clear),
+                                    tint = p.textMuted,
+                                )
                             }
                         }
-                    }
+                    } else {
+                        null
+                    },
+                )
+
+                if (connectMode == 1) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        stringResource(R.string.guest_pin_hint),
+                        color = p.textMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    DeskPeerTextField(
+                        value = unattendedPin,
+                        onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
+                        label = stringResource(R.string.guest_pin_label),
+                        enabled = !uiState.busy,
+                        modifier = Modifier
+                            .testTag("guest_pin_field")
+                            .focusRequester(pinFocusRequester),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { keyboardController?.hide() },
+                        ),
+                        visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPin = !showPin }) {
+                                Icon(
+                                    if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = stringResource(
+                                        if (showPin) R.string.accessibility_hide_pin else R.string.accessibility_show_pin,
+                                    ),
+                                    tint = p.textMuted,
+                                )
+                            }
+                        },
+                    )
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -252,44 +274,14 @@ fun GuestCodeScreen(
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
 
-                if (connectMode == 1) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        stringResource(R.string.guest_pin_hint),
-                        color = p.textMuted,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    DeskPeerTextField(
-                        value = unattendedPin,
-                        onValueChange = { raw -> unattendedPin = raw.filter(Char::isDigit).take(6) },
-                        label = stringResource(R.string.guest_pin_label),
-                        enabled = !uiState.busy,
-                        modifier = Modifier.testTag("guest_pin_field"),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.NumberPassword,
-                            imeAction = ImeAction.Done,
-                        ),
-                        visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPin = !showPin }) {
-                                Icon(
-                                    if (showPin) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = stringResource(
-                                        if (showPin) R.string.accessibility_hide_pin else R.string.accessibility_show_pin,
-                                    ),
-                                    tint = p.textMuted,
-                                )
-                            }
-                        },
-                    )
-                }
-
                 Spacer(Modifier.height(14.dp))
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
                     text = stringResource(if (connectMode == 0) R.string.button_connect_manual else R.string.button_connect_unattended),
-                    onClick = { onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "") },
+                    onClick = {
+                        keyboardController?.hide()
+                        onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1)
+                    },
                     enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
                     loading = uiState.busy,
                     icon = Icons.AutoMirrored.Outlined.ArrowForward,
@@ -335,7 +327,12 @@ fun GuestCodeScreen(
             ) {
                 Icon(Icons.Outlined.Lock, contentDescription = null, tint = p.textMuted, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.size(7.dp))
-                Text(stringResource(R.string.guest_privacy), color = p.textMuted, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                Text(
+                    stringResource(if (connectMode == 0) R.string.guest_privacy else R.string.guest_privacy_unattended),
+                    color = p.textMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
             }
             Spacer(Modifier.height(30.dp))
         }

@@ -80,7 +80,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     uiState: AppUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
     onSetForceSoftwareDecode: (Boolean) -> Unit,
@@ -88,6 +88,7 @@ fun SettingsScreen(
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onPingServer: () -> Unit = {},
+    onSignIn: () -> Unit = {},
     onSignOut: () -> Unit,
     updateState: UpdateUiState = UpdateUiState(currentVersion = BuildConfig.ANDROID_VERSION_NAME),
     onCheckUpdate: () -> Unit = {},
@@ -98,6 +99,7 @@ fun SettingsScreen(
     onDismissUpdateDialog: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
     onOpenUpdateInstallSettings: () -> Unit = {},
+    applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
     var server by rememberSaveable(uiState.serverUrl) { mutableStateOf(ApiClient.editableServerUrl(uiState.serverUrl)) }
@@ -129,7 +131,7 @@ fun SettingsScreen(
         )
     }
 
-    PaperBackground {
+    PaperBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).imePadding(),
         ) {
@@ -164,6 +166,14 @@ fun SettingsScreen(
                     StatusPill(
                         text = if (uiState.loggedIn) stringResource(R.string.settings_signed_in) else stringResource(R.string.settings_not_signed_in),
                         color = if (uiState.loggedIn) p.success else p.textMuted,
+                    )
+                }
+                if (!uiState.loggedIn) {
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryActionButton(
+                        text = stringResource(R.string.settings_sign_in_cta),
+                        onClick = onSignIn,
+                        icon = Icons.Outlined.Person,
                     )
                 }
             }

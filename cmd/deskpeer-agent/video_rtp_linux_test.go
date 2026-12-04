@@ -21,16 +21,20 @@ func TestLinuxX11GrabArgsSupportAV1VP9VP8AndDisplayEnv(t *testing.T) {
 		"-framerate 60",
 		"-video_size 1920x1080",
 		"-i :1+100,200",
-		"-fps_mode cfr",
-		"-r 60",
+		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0",
+		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=60:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
 		if !strings.Contains(av1Args, want) {
 			t.Errorf("Linux AV1 args missing %q: %s", want, av1Args)
+		}
+	}
+	for _, unwanted := range []string{"-fps_mode cfr", "-r 60"} {
+		if strings.Contains(av1Args, unwanted) {
+			t.Fatalf("Linux AV1 args must not contain %q: %s", unwanted, av1Args)
 		}
 	}
 

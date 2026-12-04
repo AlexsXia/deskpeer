@@ -179,7 +179,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'VP8 smoke encode failed' }
     & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode vfr -c:v libvpx-vp9 -profile:v 0 -pix_fmt yuv420p -deadline realtime -cpu-used 7 -b:v 1000000 -f ivf $smokeIvf
     if ($LASTEXITCODE -ne 0) { throw 'VP9 smoke encode failed' }
-    & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode cfr -r 30 -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0 -b:v 1000000 -f ivf $smokeIvf
+    & $ffmpeg -y -hide_banner -loglevel error -f rawvideo -pixel_format yuv420p -video_size 320x180 -framerate 30 -i $smokeRaw -frames:v 2 -an -vf "scale=320:180:flags=bilinear:out_color_matrix=bt709,format=yuv420p" -fps_mode passthrough -c:v libsvtav1 -pix_fmt yuv420p -preset 9 -svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:fps-num=30:fps-denom=1 -b:v 1000000 -f ivf $smokeIvf
     if ($LASTEXITCODE -ne 0) { throw 'SVT-AV1 smoke encode failed' }
     & $ffmpeg -y -hide_banner -loglevel error -c:v libdav1d -f ivf -i $smokeIvf -f yuv4mpegpipe -pix_fmt yuv420p $smokeY4m
     if ($LASTEXITCODE -ne 0) { throw 'libdav1d smoke decode failed' }

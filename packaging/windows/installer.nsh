@@ -84,10 +84,28 @@ FunctionEnd
 
 !macro customInstall
   CreateShortCut "$SMPROGRAMS\Uninstall DeskPeer.lnk" "$INSTDIR\Uninstall.exe"
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer" dir=in action=allow program="$INSTDIR\DeskPeer.exe" enable=yes profile=any'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="DeskPeer Agent" dir=in action=allow program="$INSTDIR\deskpeer-agent.exe" enable=yes profile=any'
+  Pop $0
+  Pop $0
 !macroend
 
 !macro customUnInstall
   !insertmacro StopDeskPeerProcesses
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="DeskPeer Agent"'
+  Pop $0
+  Pop $0
   nsExec::ExecToStack 'sc.exe delete DeskPeerService'
   Pop $0
   Pop $0

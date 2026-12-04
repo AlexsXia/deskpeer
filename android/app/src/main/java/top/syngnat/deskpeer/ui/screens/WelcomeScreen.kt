@@ -90,6 +90,7 @@ fun WelcomeScreen(
     onGuest: () -> Unit,
     onSaveServer: (String) -> Unit = {},
     onPingServer: () -> Unit = {},
+    applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
     var mode by rememberSaveable { mutableStateOf(AuthMode.LOGIN) }
@@ -122,7 +123,7 @@ fun WelcomeScreen(
         if (mode == AuthMode.LOGIN) onLogin(email.trim(), password) else onRegister(email.trim(), password)
     }
 
-    PaperBackground {
+    PaperBackground(applyBottomInsets = applyBottomInsets) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

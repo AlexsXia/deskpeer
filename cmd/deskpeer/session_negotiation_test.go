@@ -192,3 +192,31 @@ func TestEligibleForSilentP2PRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestEndActiveSessionWithNoticePreventsSilentDisappear(t *testing.T) {
+	originalLocale := appLocale
+	appLocale = func() string { return "en" }
+	t.Cleanup(func() { appLocale = originalLocale })
+
+	a := &app{}
+	cs := &controllerSession{app: a, id: "sess-unexpected-close", done: make(chan struct{})}
+	a.session = cs
+
+	cs.endActiveSessionWithNotice("Remote connection closed unexpectedly.", "Connection lost", "Connection lost")
+	if a.session != nil {
+		t.Fatal("expected session to be closed")
+	}
+	if a.err != "Remote connection closed unexpectedly." {
+		t.Fatalf("app.err = %q, want non-empty disconnect notice", a.err)
+	}
+	if a.status != "Connection lost" {
+		t.Fatalf("app.status = %q, want Connection lost", a.status)
+	}
+
+	if got := formatP2PNetDiag("symmetric-random", "cone", 1, 2); got != " [NAT: local=symmetric-random, remote=cone; srflx: local=1, remote=2]" {
+		t.Fatalf("formatP2PNetDiag = %q", got)
+	}
+	if got := formatP2PNetDiag("", "", 0, 0); got != "" {
+		t.Fatalf("empty formatP2PNetDiag = %q, want empty", got)
+	}
+}

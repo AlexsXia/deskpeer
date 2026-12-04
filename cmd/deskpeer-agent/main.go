@@ -26,6 +26,7 @@ import (
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/consent"
+	"syngnat.top/deskpeer/internal/crashlog"
 	"syngnat.top/deskpeer/internal/filetransfer"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
@@ -378,6 +379,11 @@ func run() error {
 		return fmt.Errorf("open agent log: %w", err)
 	}
 	defer closeLog()
+	if cleanupCrashLog, crashErr := crashlog.Install(crashlog.DefaultPath("DESKPEER_AGENT_CRASH_LOG_PATH", "agent-crash.log")); crashErr == nil {
+		defer cleanupCrashLog()
+	} else {
+		logger.Warn("install agent crash log", "err", crashErr)
+	}
 	startParentWatch(logger)
 	releaseLock, err := acquireInstanceLockWithLogger(identityPath(), logger)
 	if err != nil {
@@ -552,6 +558,8 @@ func run() error {
 		default:
 		}
 		connCtx, connCancel := context.WithCancel(wsCtx)
+		a.warmUpNATProbeAsync()
+		go a.keepNATProbeWarm(connCtx)
 		go a.keepSignalAlive(connCtx, connCancel, ws)
 		err = a.listen(connCtx, ws)
 		a.setSignalConn(nil)
@@ -762,6 +770,22 @@ func (a *agent) warmUpNATProbeAsync() {
 			}
 		}
 	}()
+}
+
+func (a *agent) keepNATProbeWarm(ctx context.Context) {
+	if a == nil || a.forceRelay || a.client == nil {
+		return
+	}
+	ticker := time.NewTicker(45 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.warmUpNATProbeAsync()
+		}
+	}
 }
 
 func (a *agent) handleRequest(env protocol.Envelope) error {
@@ -1109,7 +1133,9 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 	if !forceRelay {
-		localNAT = natprobe.Default().WaitOrCached(context.Background(), creds.URLs, 300*time.Millisecond)
+		natCtx, natCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		localNAT = natprobe.Default().WaitOrCached(natCtx, creds.URLs, 1000*time.Millisecond)
+		natCancel()
 	}
 	peerNATType, peerNATStep := a.takeSessionPeerNAT(env.SessionID)
 	a.log.Info("session nat hints", "session_id", env.SessionID, "local_nat", localNAT.Type, "local_step", localNAT.PortStep, "peer_nat", peerNATType, "peer_step", peerNATStep)

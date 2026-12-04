@@ -24,6 +24,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/crashlog"
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
@@ -78,12 +79,15 @@ type app struct {
 	transportMode    int
 	closeBehavior        int
 	closeToTray          bool
+	closeBehaviorChosen  bool
+	closePromptOpen      bool
 	quitting             atomic.Bool
 	shutdownOnce         sync.Once
 	tray                 *mygo.Tray
 	quitAppFn            func()
 	hideToTrayFn         func()
 	destroyHostOverlayFn func()
+	showHostOverlayFn    func()
 
 	email           string
 	password        string
@@ -119,6 +123,12 @@ type app struct {
 	hostSessionOverlayHiddenID string
 	hostSessionWin             *mygo.Window
 	hostSessionNote            *mygo.Notification
+	hostOverlayExpanded        bool
+	hostOverlayVisible         bool
+	hostOverlayResizing        bool
+	hostFilePickerOpen         bool
+	hostDockAnchor             hostOverlayAnchor
+	hostDockAnchorSet          bool
 	lastNotifiedHostFileID     string
 	hostApproval             hostsession.ApprovalState
 	hostApprovalOpen         bool
@@ -218,6 +228,11 @@ type app struct {
 
 func main() {
 	captureCheck := len(os.Args) > 1 && os.Args[1] == "capture-check"
+	if cleanupCrashLog, err := crashlog.Install(crashlog.DefaultPath("DESKPEER_CRASH_LOG_PATH", "deskpeer-crash.log")); err == nil {
+		defer cleanupCrashLog()
+	} else {
+		log.Printf("install crash log: %v", err)
+	}
 	mygo.App.SetLanguages("en", "zh-Hans")
 
 	baseURL := effectiveServerURL(os.Getenv("DESKPEER_URL"))
@@ -365,6 +380,7 @@ func (a *app) view(c *ui.Context) {
 			a.devicesView(c, p)
 		}
 		a.hostApprovalModal(c, p)
+		a.closeBehaviorPromptModal(c, p)
 		a.macInstallPromptModal(c, p)
 		a.updateDrawerView(c, p)
 		a.toastOverlay(c, p)

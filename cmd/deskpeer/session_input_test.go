@@ -312,6 +312,11 @@ func TestHandleKeyAndIMESafetyAndDragClamping(t *testing.T) {
 	if !cs.handleKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeySpace, Code: ui.CodeSpace}) {
 		t.Fatal("handleKey(KeySpace down) = false")
 	}
+	if cs.shouldDeferTextKeys() {
+		if !cs.handleInput(viewCtx, ui.InputEvent{Kind: ui.InputText, Text: " "}) {
+			t.Fatal("handleInput(InputText space) = false")
+		}
+	}
 	if _, held := cs.heldKeys[heldKey{Code: uint32(ui.CodeSpace)}]; !held {
 		t.Fatal("expected Spacebar recorded in heldKeys instead of swallowed")
 	}

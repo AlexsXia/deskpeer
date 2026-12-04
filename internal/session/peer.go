@@ -70,6 +70,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 	settingEngine.SetSCTPMaxMessageSize(16 << 20)
 	settingEngine.SetSCTPRTOMax(400 * time.Millisecond)
 	settingEngine.SetRelayAcceptanceMinWait(relayAcceptanceMinWait())
+	// Match the 4096-packet NACK window so high-bitrate 1440p60 keyframes
+	// (200-400 packets/frame) retransmitted on the primary SSRC are not
+	// silently rejected by RFC 3711's default 64-packet SRTP replay window.
+	settingEngine.SetSRTPReplayProtectionWindow(4096)
 	maxBindingReqs := defaultICEMaxBindingRequests
 	if options.ICEMaxBindingRequests > 0 {
 		maxBindingReqs = options.ICEMaxBindingRequests
@@ -141,8 +145,10 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 		mediaEngine,
 		interceptorRegistry,
 		webrtc.WithNackGeneratorOptions(
-			nack.GeneratorInterval(10*time.Millisecond),
+			nack.GeneratorInterval(15*time.Millisecond),
 			nack.GeneratorSize(4096),
+			nack.GeneratorSkipLastN(2),
+			nack.GeneratorMaxNacksPerPacket(16),
 		),
 		webrtc.WithNackResponderOptions(
 			nack.ResponderSize(4096),
@@ -343,6 +349,25 @@ var ignoredICEInterfacePrefixes = []string{
 	"bridge",
 }
 
+var ignoredICEInterfaceSubstrings = []string{
+	"vmware",
+	"virtualbox",
+	"zerotier",
+	"radmin",
+	"openvpn",
+	"wireguard",
+	"wintun",
+	"tap-windows",
+	"nordlynx",
+	"hamachi",
+	"clash",
+	"mihomo",
+	"sing-box",
+	"tailscale",
+	"vethernet",
+	"hyper-v",
+}
+
 func allowICEInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if lower == "" {
@@ -354,6 +379,11 @@ func allowICEInterface(name string) bool {
 	}
 	for _, prefix := range ignoredICEInterfacePrefixes {
 		if strings.HasPrefix(lower, prefix) {
+			return false
+		}
+	}
+	for _, sub := range ignoredICEInterfaceSubstrings {
+		if strings.Contains(lower, sub) {
 			return false
 		}
 	}
@@ -516,7 +546,7 @@ func SummarizeICECandidate(raw string) (typ, proto, addr string) {
 }
 
 func (p *Peer) AddVideoReceiver(codec protocol.VideoCodec) error {
-	parameters, err := VideoCodecParameters(codec)
+	parameters, err := VideoReceiverCodecParameters(codec)
 	if err != nil {
 		return err
 	}
@@ -592,6 +622,7 @@ func (p *Peer) CreateAnswer(ctx context.Context) (webrtc.SessionDescription, err
 		return webrtc.SessionDescription{}, fmt.Errorf("local answer is missing")
 	}
 	if p.puncher != nil {
+		p.puncher.SetControlling(false)
 		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}
@@ -614,6 +645,7 @@ func (p *Peer) CreateOffer(ctx context.Context) (webrtc.SessionDescription, erro
 		return webrtc.SessionDescription{}, fmt.Errorf("local offer is missing")
 	}
 	if p.puncher != nil {
+		p.puncher.SetControlling(true)
 		ufrag, pwd := extractICECredentialsFromSDP(local.SDP)
 		p.puncher.SetLocalICECredentials(ufrag, pwd)
 	}

@@ -6,6 +6,8 @@ struct SettingsView: View {
     @EnvironmentObject private var vm: AppViewModel
 
     var onBack: (() -> Void)? = nil
+    var onOpenSignIn: (() -> Void)? = nil
+    var onSignedOut: (() -> Void)? = nil
 
     @State private var serverInput = ""
     @State private var qrInput = ""
@@ -34,7 +36,7 @@ struct SettingsView: View {
                         .foregroundStyle(p.textPrimary)
                     Spacer()
                 }
-                .padding(.top, 4)
+                .padding(.top, onBack == nil ? 12 : 4)
 
                 Text("连接、账号与应用信息。")
                     .font(.subheadline)
@@ -80,6 +82,14 @@ struct SettingsView: View {
                         StatusPill(
                             text: vm.user != nil ? "已登录" : "未登录",
                             color: vm.user != nil ? p.success : p.textMuted
+                        )
+                    }
+                    if vm.user == nil, let onOpenSignIn {
+                        Spacer().frame(height: 12)
+                        PrimaryActionButton(
+                            title: "登录 / 创建账号",
+                            icon: "person.crop.circle",
+                            action: onOpenSignIn
                         )
                     }
                 }
@@ -395,7 +405,10 @@ struct SettingsView: View {
                 if vm.user != nil {
                     Spacer().frame(height: 18)
                     SecondaryActionButton(title: "退出登录", icon: "rectangle.portrait.and.arrow.right") {
-                        Task { await vm.signOut() }
+                        Task {
+                            await vm.signOut()
+                            onSignedOut?()
+                        }
                     }
                 }
 

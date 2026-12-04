@@ -92,6 +92,7 @@ type controllerSession struct {
 	videoTransport         string
 	videoRelay             bool
 	videoRelayActive       atomic.Bool
+	measuredRTTMicros      atomic.Int64
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
 	videoDecoderCodec      protocol.VideoCodec
@@ -143,9 +144,14 @@ type controllerSession struct {
 	heldKeys               map[heldKey]bool
 	suppressedShortcutKeys map[uint32]bool
 	heldButtons            map[string]bool
-	imeComposing     bool
-	lastComposeEnded time.Time
-	lastPhysicalKey  time.Time
+	imeComposing      bool
+	lastComposeEnded  time.Time
+	lastPhysicalKey   time.Time
+	lastPhysicalUIKey ui.Key
+	pendingTextKey    *pendingTextKey
+	deferTextKeys     *bool
+	nowFn             func() time.Time
+	inputSender       func(input.Event)
 	lastPointerX     float64
 	lastPointerY     float64
 	scrollRemX       float64
@@ -416,7 +422,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 
 		localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
 		if !forceRelay {
-			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 650*time.Millisecond)
+			localNAT = natprobe.Default().WaitOrCached(ctx, creds.URLs, 1200*time.Millisecond)
 		}
 		log.Printf("session %s local NAT probe: type=%s step=%d", sessionID, localNAT.Type, localNAT.PortStep)
 		peer, err := session.NewWithOptions(creds, session.Options{ForceRelay: forceRelay, P2POnly: p2pOnly, Logger: slog.Default(), LocalNATType: localNAT.Type})
@@ -495,18 +501,16 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				}
 				message := tr("WebRTC media connection failed. Check network or firewall settings on both devices.")
 				if p2pOnly {
-					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.")
+					cs.mu.Lock()
+					diag := formatP2PNetDiag(cs.localNATType, cs.peerNATType, cs.localSrflxCands, cs.remoteSrflxCands)
+					cs.mu.Unlock()
+					message = tr("P2P connection failed. TURN is disabled; select TURN relay manually to retry.") + diag
 				} else if forceRelay {
 					message = tr("TURN relay connection failed. Check the relay or switch to P2P.")
 				}
 				cs.failActiveSession(message, "Session failed")
 			case webrtc.PeerConnectionStateClosed:
-				cs.app.update(func() {
-					if cs.app.session == cs {
-						cs.status = "Connection lost"
-						a.closeSession()
-					}
-				})
+				cs.endActiveSessionWithNotice(tr("Remote connection closed unexpectedly."), "Connection lost", "Connection lost")
 			}
 		})
 		peer.OnICEConnectionStateChange(func(state webrtc.ICEConnectionState) {
@@ -1726,6 +1730,7 @@ func (cs *controllerSession) hasHeldButton() bool {
 func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 	if ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp {
 		if cs.tryHandleShortcutKeyEvent(ev) {
+			cs.clearPendingTextKey()
 			return true
 		}
 	}
@@ -1839,38 +1844,9 @@ func (cs *controllerSession) handleInput(c *ui.Context, ev ui.InputEvent) bool {
 		cs.flushScroll()
 		return cs.handleKey(ev)
 	case ui.InputCompose:
-		composing := ev.Text != ""
-		cs.inputMu.Lock()
-		wasComposing := cs.imeComposing
-		cs.imeComposing = composing
-		if wasComposing && !composing {
-			cs.lastComposeEnded = time.Now()
-		}
-		cs.inputMu.Unlock()
-		return true
+		return cs.handleComposeInput(ev.Text)
 	case ui.InputText:
-		if ev.Text == "" {
-			return false
-		}
-		cs.inputMu.Lock()
-		composing := cs.imeComposing
-		composeEnded := cs.lastComposeEnded
-		physicalAt := cs.lastPhysicalKey
-		cs.imeComposing = false
-		if composing {
-			cs.lastComposeEnded = time.Now()
-			composeEnded = cs.lastComposeEnded
-		}
-		cs.inputMu.Unlock()
-		now := time.Now()
-		recentCompose := !composeEnded.IsZero() && now.Sub(composeEnded) <= 250*time.Millisecond
-		recentPhysical := !physicalAt.IsZero() && now.Sub(physicalAt) <= 80*time.Millisecond
-		if !hasNonASCII(ev.Text) && !recentCompose && recentPhysical {
-			// Printable ASCII keydown already emitted the physical keystroke.
-			return true
-		}
-		cs.sendInput(input.Event{Type: "text", Text: ev.Text})
-		return true
+		return cs.handleTextInput(ev.Text)
 	case ui.InputCommand:
 		return cs.handleEditCommand(ev.Text)
 	}
@@ -2055,68 +2031,6 @@ func (a *app) executePreSessionShortcut(actionID string) {
 	}
 }
 
-func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
-	if cs.tryHandleShortcutKeyEvent(ev) {
-		return true
-	}
-	code := resolveInputKeyCode(ev)
-	action := "down"
-	if ev.Kind == ui.InputKeyUp {
-		action = "up"
-	}
-
-	keyLabel := keyName(ev.Key)
-	if cs.swapCmdCtrl {
-		switch code {
-		case uint32(ui.CodeSuperLeft):
-			code = uint32(ui.CodeControlLeft)
-			keyLabel = "ctrl"
-		case uint32(ui.CodeSuperRight):
-			code = uint32(ui.CodeControlRight)
-			keyLabel = "ctrl"
-		}
-	}
-	event := input.Event{Type: "key", Action: action}
-	if code != 0 {
-		event.Code = code
-	} else if keyLabel != "" {
-		event.Key = keyLabel
-	} else {
-		return false
-	}
-	key := heldKey{Code: event.Code, Key: event.Key}
-
-	cs.inputMu.Lock()
-	if cs.textKeys == nil {
-		cs.textKeys = make(map[uint32]bool)
-	}
-	if cs.heldKeys == nil {
-		cs.heldKeys = make(map[heldKey]bool)
-	}
-	if cs.imeComposing {
-		if action == "down" {
-			cs.inputMu.Unlock()
-			return true
-		}
-		// Still release keys that were pressed down before IME composition started.
-		if !cs.heldKeys[key] {
-			cs.inputMu.Unlock()
-			return true
-		}
-	}
-	if action == "down" {
-		cs.heldKeys[key] = true
-		if isTextKey(ev.Key) && !hasCommandMods(ev.Mods) {
-			cs.lastPhysicalKey = time.Now()
-		}
-	} else {
-		delete(cs.heldKeys, key)
-	}
-	cs.inputMu.Unlock()
-	cs.sendInput(event)
-	return true
-}
-
 func (cs *controllerSession) releaseHeldKeys() {
 	if cs == nil {
 		return
@@ -2128,6 +2042,7 @@ func (cs *controllerSession) releaseHeldKeys() {
 	}
 	cs.heldKeys = make(map[heldKey]bool)
 	cs.textKeys = make(map[uint32]bool)
+	cs.pendingTextKey = nil
 	cs.inputMu.Unlock()
 	for _, k := range keys {
 		cs.sendInput(input.Event{Type: "key", Action: "up", Code: k.Code, Key: k.Key})
@@ -2236,6 +2151,10 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 
 func (cs *controllerSession) sendInput(event input.Event) {
 	if !cs.inputAllowed(event.Type) {
+		return
+	}
+	if cs.inputSender != nil {
+		cs.inputSender(event)
 		return
 	}
 	target := cs.channels.Input
@@ -2454,13 +2373,9 @@ func (cs *controllerSession) stopNegotiationTimeout() {
 	}
 }
 
-func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
-	base := negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay)
-	if !hasAnswer || !p2pOnly {
-		return base
-	}
+func formatP2PNetDiag(localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
 	if localNAT == "" && peerNAT == "" && localSrflx == 0 && remoteSrflx == 0 {
-		return base
+		return ""
 	}
 	if localNAT == "" {
 		localNAT = natprobe.TypeUnknown
@@ -2468,7 +2383,15 @@ func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNA
 	if peerNAT == "" {
 		peerNAT = natprobe.TypeUnknown
 	}
-	return fmt.Sprintf("%s [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", base, localNAT, peerNAT, localSrflx, remoteSrflx)
+	return fmt.Sprintf(" [NAT: local=%s, remote=%s; srflx: local=%d, remote=%d]", localNAT, peerNAT, localSrflx, remoteSrflx)
+}
+
+func formatNegotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay bool, localNAT, peerNAT string, localSrflx, remoteSrflx int) string {
+	base := negotiationTimeoutReason(hasAnswer, p2pOnly, forceRelay)
+	if !hasAnswer || !p2pOnly {
+		return base
+	}
+	return base + formatP2PNetDiag(localNAT, peerNAT, localSrflx, remoteSrflx)
 }
 
 func (cs *controllerSession) handleNegotiationTimeout() {
@@ -2551,7 +2474,9 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 	retryPIN := cs.getUnattendedPIN()
 	retryUnattended := retryPIN != ""
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
-	natprobe.Default().Invalidate()
+	if natprobe.Default().Cached().Type == natprobe.TypeUnknown {
+		natprobe.Default().Invalidate()
+	}
 	cs.closeSignalingSync(400 * time.Millisecond)
 	cs.app.update(func() {
 		if cs.app.session != cs {
@@ -2566,6 +2491,26 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended)
 	})
 	return true
+}
+
+func (cs *controllerSession) endActiveSessionWithNotice(errMsg, appStatus, csStatus string) {
+	if cs == nil || cs.app == nil || cs.closed.Load() {
+		return
+	}
+	cs.app.update(func() {
+		if cs.app.session == cs && !cs.closed.Load() {
+			if csStatus != "" {
+				cs.status = csStatus
+			}
+			cs.app.closeSession()
+			if appStatus != "" {
+				cs.app.status = appStatus
+			}
+			if errMsg != "" {
+				cs.app.err = errMsg
+			}
+		}
+	})
 }
 
 func (cs *controllerSession) failActiveSession(reason, appStatus string) {
@@ -2730,12 +2675,15 @@ func (cs *controllerSession) receiveLoop() {
 			})
 			return
 		case protocol.TypeSessionEnd:
-			cs.app.update(func() {
-				if cs.app.session == cs {
-					cs.status = "Closed by peer"
-					cs.app.closeSession()
-				}
-			})
+			var payload protocol.SessionEndPayload
+			_ = env.DecodePayload(&payload)
+			reason := strings.TrimSpace(payload.Reason)
+			notice := tr("The remote device ended the session.")
+			if reason != "" {
+				notice = trf("Remote session ended: %s", formatSignalingError(reason))
+			}
+			log.Printf("session %s ended by peer: reason=%q", cs.id, reason)
+			cs.endActiveSessionWithNotice(notice, "Closed by peer", "Closed by peer")
 			return
 		case protocol.TypeError:
 			var payload protocol.ErrorPayload
@@ -2891,6 +2839,7 @@ func (cs *controllerSession) releaseAll() {
 	}
 	cs.heldButtons = make(map[string]bool)
 	cs.textKeys = make(map[uint32]bool)
+	cs.pendingTextKey = nil
 	cs.imeComposing = false
 	x, y := cs.lastPointerX, cs.lastPointerY
 	if x == 0 && y == 0 {

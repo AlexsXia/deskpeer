@@ -89,13 +89,13 @@ func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if cfg.STUNAltListen != "" {
-		stunAlt, stunErr := natprobe.StartSTUNServer(ctx, cfg.STUNAltListen, logger)
+	for _, stunAddr := range cfg.EffectiveSTUNListenAddrs() {
+		stunSrv, stunErr := natprobe.StartSTUNServer(ctx, stunAddr, logger)
 		if stunErr != nil {
-			logger.Warn("alt stun responder failed to start; dual-port NAT probing disabled", "addr", cfg.STUNAltListen, "err", stunErr)
+			logger.Warn("stun responder failed to start", "addr", stunAddr, "err", stunErr)
 		} else {
-			defer stunAlt.Close()
-			logger.Info("alt stun responder listening", "addr", stunAlt.Addr().String())
+			defer stunSrv.Close()
+			logger.Info("stun responder listening", "addr", stunSrv.Addr().String())
 		}
 	}
 

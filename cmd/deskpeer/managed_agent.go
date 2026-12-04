@@ -77,6 +77,25 @@ func managedAgentLogPath() string {
 	return filepath.Join(dir, "DeskPeer", "managed-agent.log")
 }
 
+func managedAgentStderrLogPath() string {
+	return strings.TrimSuffix(managedAgentLogPath(), ".log") + "-stderr.log"
+}
+
+func openManagedAgentStderrFile() *os.File {
+	path := managedAgentStderrLogPath()
+	if path == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
 func managedTargetDeviceName() string {
 	if name := strings.TrimSpace(os.Getenv("DESKPEER_DEVICE_NAME")); name != "" {
 		return name
@@ -303,10 +322,17 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 		fail(err)
 		return
 	}
+	stderrFile := openManagedAgentStderrFile()
+	if stderrFile != nil {
+		cmd.Stderr = stderrFile
+	}
 
 	a.managed.mu.Lock()
 	if !a.managed.wanted || a.managed.gen != gen || a.managed.cmd != nil || a.quitting.Load() {
 		a.managed.mu.Unlock()
+		if stderrFile != nil {
+			_ = stderrFile.Close()
+		}
 		cleanupStagedAgentCommand(cmd)
 		return
 	}
@@ -316,9 +342,15 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 			a.managed.err = err.Error()
 		}
 		a.managed.mu.Unlock()
+		if stderrFile != nil {
+			_ = stderrFile.Close()
+		}
 		cleanupStagedAgentCommand(cmd)
 		log.Printf("start managed agent process: %v", err)
 		return
+	}
+	if stderrFile != nil {
+		_ = stderrFile.Close()
 	}
 	guard := attachManagedAgentProcess(cmd)
 	done := make(chan struct{})

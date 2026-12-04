@@ -298,9 +298,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun joinGuest(rawCode: String, rawPin: String = "", onSuccess: () -> Unit) {
+    fun joinGuest(rawCode: String, rawPin: String = "", requireUnattended: Boolean = false, onSuccess: () -> Unit) {
         if (_uiState.value.busy) return
-        val validation = GuestJoinValidator.validateInputs(rawCode, rawPin)
+        val validation = GuestJoinValidator.validateInputs(rawCode, rawPin, requireUnattended)
         if (validation is GuestJoinInputValidation.Invalid) {
             updateUi { it.copy(error = app.getString(validation.messageRes)) }
             return
@@ -481,6 +481,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionJob?.cancel()
         sessionJob = null
         SessionForegroundService.stop(app)
+        val wasLoggedIn = _uiState.value.loggedIn
         updateUi { it.copy(busy = true, error = null, notice = null, signalRttMs = null, signalEdgePop = null) }
         lastSignalPingSuccessMs = 0L
         viewModelScope.launch {
@@ -496,7 +497,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     user = null,
                     devices = emptyList(),
                     error = null,
-                    notice = app.getString(R.string.server_saved_relogin),
+                    notice = app.getString(if (wasLoggedIn) R.string.server_saved_relogin else R.string.server_saved),
                     busy = false,
                     signalRttMs = null,
                     signalEdgePop = null,
@@ -927,7 +928,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             requestedPermissions = requestedPermissions,
             preferredCodec = preferredCodec,
             initialStatusDetail = initialStatusDetail,
-            forceNatRefresh = !resetRetry,
+            forceNatRefresh = !resetRetry && !NatProbe.hasKnownCachedResult(),
         )
         sessionEngine = engine
         sessionJob?.cancel()

@@ -26,8 +26,10 @@ func TestMain(m *testing.M) {
 		"DESKPEER_HOST_APPROVAL_COMMAND_PATH":  filepath.Join(tmpRoot, "host-approval-command.json"),
 		"DESKPEER_MANAGED_AGENT_IDENTITY_PATH": filepath.Join(tmpRoot, "managed-agent-identity.json"),
 		"DESKPEER_MANAGED_AGENT_GUEST_CODE_PATH": filepath.Join(tmpRoot, "managed-guest-code.json"),
-		"DESKPEER_MANAGED_AGENT_LOG_PATH":      filepath.Join(tmpRoot, "managed-agent.log"),
-		"DESKPEER_PERMISSION_STATUS_PATH":      filepath.Join(tmpRoot, "permission-status.json"),
+		"DESKPEER_MANAGED_AGENT_LOG_PATH":        filepath.Join(tmpRoot, "managed-agent.log"),
+		"DESKPEER_CRASH_LOG_PATH":                filepath.Join(tmpRoot, "deskpeer-crash.log"),
+		"DESKPEER_AGENT_CRASH_LOG_PATH":          filepath.Join(tmpRoot, "agent-crash.log"),
+		"DESKPEER_PERMISSION_STATUS_PATH":        filepath.Join(tmpRoot, "permission-status.json"),
 		"DESKPEER_UNLOCK_CRED_PATH":            filepath.Join(tmpRoot, "unlock-cred.json"),
 	}
 	for k, v := range envDefaults {

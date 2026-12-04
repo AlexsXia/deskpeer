@@ -23,11 +23,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -68,7 +66,9 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
+import top.syngnat.deskpeer.ui.MobileTab
 import top.syngnat.deskpeer.ui.components.BrandLockup
+import top.syngnat.deskpeer.ui.components.DeskPeerBottomBar
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.FieldError
 import top.syngnat.deskpeer.ui.components.PaperBackground
@@ -91,6 +91,8 @@ fun HomeScreen(
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShowNotice: (String) -> Unit = {},
     onConnect: (Device, String?) -> Unit,
+    showBottomBar: Boolean = true,
+    applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
     val unsupportedMobileNotice = stringResource(R.string.mobile_remote_control_unsupported)
@@ -128,7 +130,7 @@ fun HomeScreen(
         }.sortedWith(compareByDescending<Device> { it.favorite }.thenByDescending { it.online }.thenBy { it.name.lowercase() })
     }
 
-    PaperBackground {
+    PaperBackground(applyBottomInsets = applyBottomInsets) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -288,7 +290,20 @@ fun HomeScreen(
             }
             item { Spacer(Modifier.height(20.dp)) }
         }
-        HomeBottomBar(onOpenGuest = onOpenGuest, onOpenSettings = onOpenSettings)
+        if (showBottomBar) {
+            DeskPeerBottomBar(
+                selected = MobileTab.PRIMARY,
+                loggedIn = uiState.loggedIn,
+                applyBottomInsets = false,
+                onSelect = { tab ->
+                    when (tab) {
+                        MobileTab.GUEST -> onOpenGuest()
+                        MobileTab.SETTINGS -> onOpenSettings()
+                        MobileTab.PRIMARY -> Unit
+                    }
+                },
+            )
+        }
     }
 
     selectedDevice?.let { device ->
@@ -473,55 +488,7 @@ private fun DeviceRow(device: Device, onToggleFavorite: () -> Unit, onClick: () 
     }
 }
 
-@Composable
-private fun HomeBottomBar(onOpenGuest: () -> Unit, onOpenSettings: () -> Unit) {
-    val p = LocalDeskPeerPalette.current
-    Column(Modifier.fillMaxWidth().background(p.surface)) {
-        HorizontalDivider(color = p.border, thickness = 1.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            BottomItem(stringResource(R.string.bottom_devices), Icons.Outlined.Devices, true, Modifier.weight(1f)) {}
-            BottomItem(stringResource(R.string.bottom_code), Icons.Outlined.QrCodeScanner, false, Modifier.weight(1f), onOpenGuest)
-            BottomItem(stringResource(R.string.bottom_settings), Icons.Outlined.Settings, false, Modifier.weight(1f), onOpenSettings)
-        }
-    }
-}
 
-@Composable
-private fun BottomItem(text: String, icon: ImageVector, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val p = LocalDeskPeerPalette.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Box(
-            Modifier
-                .size(width = 20.dp, height = 3.dp)
-                .clip(CircleShape)
-                .background(if (selected) p.accent else Color.Transparent),
-        )
-        Icon(
-            icon,
-            contentDescription = text,
-            tint = if (selected) p.accent else p.textMuted,
-            modifier = Modifier.size(20.dp),
-        )
-        Text(
-            text,
-            color = if (selected) p.accent else p.textMuted,
-            style = MaterialTheme.typography.labelMedium,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
