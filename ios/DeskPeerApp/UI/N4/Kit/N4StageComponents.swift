@@ -102,10 +102,10 @@ struct N4PortraitSplitDeck: View {
                     padShape.fill(n4.stageRaised)
                     padShape.stroke(n4.stageBorder, lineWidth: 1)
                     VStack(spacing: 4) {
-                        Text("单手触控舱")
+                        Text(L10n.t("单手触控舱"))
                             .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                             .foregroundStyle(n4.stageText)
-                        Text("单指移动 · 轻点左键 · 右侧按钮滚轮与拖拽锁")
+                        Text(L10n.t("单指移动 · 轻点左键 · 右侧按钮滚轮与拖拽锁"))
                             .font(.system(size: N4TokensGen.textXs))
                             .foregroundStyle(n4.stageMuted)
                     }
@@ -136,21 +136,21 @@ struct N4PortraitSplitDeck: View {
             .frame(height: 146)
 
             HStack(spacing: N4TokensGen.spaceS2) {
-                deckButton(title: "左键", active: false, shape: btnShape) {
+                deckButton(title: L10n.t("左键"), active: false, shape: btnShape) {
                     if hapticEnabled { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                     onLeftClick()
                 }
-                deckButton(title: dragLocked ? "已锁拖拽" : "拖拽锁", active: dragLocked, shape: btnShape) {
+                deckButton(title: dragLocked ? L10n.t("已锁拖拽") : L10n.t("拖拽锁"), active: dragLocked, shape: btnShape) {
                     if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
                     onToggleDragLock()
                 }
-                deckButton(title: "滚↑", active: false, shape: btnShape) {
+                deckButton(title: L10n.t("滚↑"), active: false, shape: btnShape) {
                     onScroll(120)
                 }
-                deckButton(title: "滚↓", active: false, shape: btnShape) {
+                deckButton(title: L10n.t("滚↓"), active: false, shape: btnShape) {
                     onScroll(-120)
                 }
-                deckButton(title: "右键", active: false, shape: btnShape) {
+                deckButton(title: L10n.t("右键"), active: false, shape: btnShape) {
                     if hapticEnabled { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
                     onRightClick()
                 }

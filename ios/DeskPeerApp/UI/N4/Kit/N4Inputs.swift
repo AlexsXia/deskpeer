@@ -79,7 +79,7 @@ struct N4ToggleSwitch: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .accessibilityAddTraits(.isButton)
-        .accessibilityValue(isOn ? "开" : "关")
+        .accessibilityValue(isOn ? L10n.t("开") : L10n.t("关"))
     }
 }
 

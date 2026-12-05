@@ -2447,4 +2447,24 @@ final class DeskPeerCoreTests: XCTestCase {
         let resetResp = try await client.deleteCustomIce()
         XCTAssertEqual(resetResp, CustomIceResponse(mode: "off"))
     }
+
+    func testAppLanguageNormalizeAndSystemResolution() {
+        XCTAssertEqual(AppLanguage.normalize("zh-Hans"), .zhHans)
+        XCTAssertEqual(AppLanguage.normalize(" ZH-CN "), .zhHans)
+        XCTAssertEqual(AppLanguage.normalize("zh"), .zhHans)
+        XCTAssertEqual(AppLanguage.normalize("en"), .english)
+        XCTAssertEqual(AppLanguage.normalize("EN-us"), .english)
+        XCTAssertEqual(AppLanguage.normalize("system"), .system)
+        XCTAssertEqual(AppLanguage.normalize(""), .system)
+        XCTAssertEqual(AppLanguage.normalize(nil), .system)
+        XCTAssertEqual(AppLanguage.normalize("fr"), .system)
+
+        XCTAssertTrue(AppLanguage.zhHans.usesChinese(systemPreferred: ["en-US"]))
+        XCTAssertFalse(AppLanguage.english.usesChinese(systemPreferred: ["zh-Hans-CN"]))
+        XCTAssertTrue(AppLanguage.system.usesChinese(systemPreferred: ["zh-Hans-CN", "en-US"]))
+        XCTAssertFalse(AppLanguage.system.usesChinese(systemPreferred: ["en-US", "zh-Hans-CN"]))
+        XCTAssertFalse(AppLanguage.system.usesChinese(systemPreferred: []))
+        XCTAssertEqual(AppLanguage.allCases.map { $0.rawValue }, ["system", "zh-Hans", "en"])
+    }
+
 }

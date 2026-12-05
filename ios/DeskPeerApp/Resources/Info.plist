@@ -8,6 +8,11 @@
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
 	<string>DeskPeer</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

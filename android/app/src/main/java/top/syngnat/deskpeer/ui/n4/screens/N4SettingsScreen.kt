@@ -194,6 +194,11 @@ fun N4SettingsScreen(
                 )
             }
 
+            N4LanguageSection(
+                language = prefs.language,
+                onSelect = { tag -> onUpdatePreferences(prefs.copy(language = tag)) },
+            )
+
             // 3. Pointer, Video Codec & Connection Card
             N4RaisedCard(padding = N4TokensGen.SpaceS4) {
                 N4SectionLabel(stringResource(R.string.settings_touch_title))

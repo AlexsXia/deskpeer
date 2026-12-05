@@ -21,25 +21,25 @@ struct N4QualityDrawerContent: View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
             let cardShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
             VStack(alignment: .leading, spacing: 6) {
-                Text("实时媒体诊断")
+                Text(L10n.t("实时媒体诊断"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.stageAccent)
                 let stream = (chrome.frameWidth != nil && chrome.frameHeight != nil && telemetry.fps != nil)
                     ? "\(chrome.frameWidth!)×\(chrome.frameHeight!) · \(telemetry.fps!) fps"
-                    : "协商中…"
-                statRow("分辨率与帧率", stream)
-                statRow("解码器实现", telemetry.decoderImplementation ?? chrome.videoCodec.rawValue.uppercased())
+                    : L10n.t("协商中…")
+                statRow(L10n.t("分辨率与帧率"), stream)
+                statRow(L10n.t("解码器实现"), telemetry.decoderImplementation ?? chrome.videoCodec.rawValue.uppercased())
                 if let dec = telemetry.framesDecoded, let rec = telemetry.framesReceived {
-                    statRow("解码 / 丢帧", "\(dec) / \(rec)（丢 \(telemetry.framesDropped ?? 0)）")
+                    statRow(L10n.t("解码 / 丢帧"), L10n.f("%lld / %lld（丢 %lld）", dec, rec, telemetry.framesDropped ?? 0))
                 }
                 let rtt = telemetry.rttMs.map { " · \($0) ms" } ?? ""
-                statRow("传输路径", "\(pathSummary)\(rtt)")
+                statRow(L10n.t("传输路径"), "\(pathSummary)\(rtt)")
             }
             .padding(N4TokensGen.spaceS3)
             .background(n4.stageRaised, in: cardShape)
             .overlay(cardShape.stroke(n4.stageBorder, lineWidth: 1))
 
-            Text("目标帧率")
+            Text(L10n.t("目标帧率"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
             HStack(spacing: N4TokensGen.spaceS2) {
@@ -48,16 +48,16 @@ struct N4QualityDrawerContent: View {
                 }
             }
 
-            Text("目标分辨率")
+            Text(L10n.t("目标分辨率"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
             HStack(spacing: N4TokensGen.spaceS2) {
                 N4StageChip(label: "720p", selected: chrome.resolutionPreset == .p720) { onResolution(.p720) }
                 N4StageChip(label: "1080p", selected: chrome.resolutionPreset == .p1080) { onResolution(.p1080) }
-                N4StageChip(label: "原生", selected: chrome.resolutionPreset == .native) { onResolution(.native) }
+                N4StageChip(label: L10n.t("原生"), selected: chrome.resolutionPreset == .native) { onResolution(.native) }
             }
 
-            Text("视频编码格式")
+            Text(L10n.t("视频编码格式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
             let codecs = Array(Set([VideoCodec.auto] + chrome.negotiatedVideoCodecs)).sorted { $0.rawValue < $1.rawValue }
@@ -98,7 +98,7 @@ struct N4QualityDrawerContent: View {
             Button(action: onRetryWithTurn) {
                 HStack(spacing: N4TokensGen.spaceS2) {
                     Image(systemName: "arrow.triangle.2.circlepath")
-                    Text("切换 TURN 中继重连")
+                    Text(L10n.t("切换 TURN 中继重连"))
                         .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                 }
                 .foregroundStyle(n4.stageAccent)
@@ -130,12 +130,12 @@ struct N4QualityDrawerContent: View {
     private var encoderSpeedSection: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack {
-                Text("编码速度")
+                Text(L10n.t("编码速度"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.stageMuted)
                 Spacer()
                 if chrome.encoderSpeed == .auto, let active = chrome.activeEncoderSpeed {
-                    Text("自动 · \(active.label)")
+                    Text(L10n.f("自动 · %@", active.label))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.stageAccent)
                 }
@@ -147,7 +147,7 @@ struct N4QualityDrawerContent: View {
                     }
                 }
             }
-            Text("自动按被控端 CPU 性能选择，编码跟不上时自动降档。")
+            Text(L10n.t("自动按被控端 CPU 性能选择，编码跟不上时自动降档。"))
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.stageMuted)
         }
@@ -172,7 +172,7 @@ struct N4QualityDrawerContent: View {
         let isAuto = selectedMbps <= 0
         let rounded = min(max(Int(bitrateSlider.rounded()), range.minMbps), range.maxMbps)
         let display = (isAuto && rounded == range.autoMbps)
-            ? "自动（\(range.autoMbps) Mbps）"
+            ? L10n.f("自动（%ld Mbps）", range.autoMbps)
             : "\(rounded) Mbps"
         let clampedBinding = Binding<Double>(
             get: { min(max(bitrateSlider, Double(range.minMbps)), Double(range.maxMbps)) },
@@ -180,7 +180,7 @@ struct N4QualityDrawerContent: View {
         )
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack(spacing: N4TokensGen.spaceS2) {
-                Text("码率上限")
+                Text(L10n.t("码率上限"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.stageMuted)
                 if let capLabel = range.capLabel {
@@ -214,7 +214,7 @@ struct N4QualityDrawerContent: View {
                 )
             }
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4StageChip(label: "自动", selected: isAuto) { onBitrateMbps(0) }
+                N4StageChip(label: L10n.t("自动"), selected: isAuto) { onBitrateMbps(0) }
                 ForEach(range.presets, id: \.self) { mbps in
                     N4StageChip(label: "\(mbps)M", selected: !isAuto && selectedMbps == mbps) { onBitrateMbps(mbps) }
                 }

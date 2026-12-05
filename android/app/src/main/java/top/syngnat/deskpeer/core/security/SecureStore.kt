@@ -8,6 +8,7 @@ import androidx.core.content.edit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
@@ -35,7 +36,7 @@ data class StoredSession(
 class SecureStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("deskpeer_secure_v1", Context.MODE_PRIVATE)
-    private val plainPrefs = appContext.getSharedPreferences("deskpeer_preferences_v1", Context.MODE_PRIVATE)
+    private val plainPrefs = appContext.getSharedPreferences(PLAIN_PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -212,6 +213,7 @@ class SecureStore(context: Context) {
     }
 
     companion object {
+        private const val PLAIN_PREFS_NAME = "deskpeer_preferences_v1"
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "deskpeer_android_session_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -229,5 +231,11 @@ class SecureStore(context: Context) {
         private const val KEY_DEFAULT_POINTER_MODE = "default_pointer_mode"
         private const val KEY_PREFERRED_TURN_NODE = "preferred_turn_node"
         private const val KEY_RECENT_GUEST_CODES = "recent_guest_codes_v1"
+
+        /** Reads the saved UI language without constructing a store, usable from `attachBaseContext`. */
+        fun savedLanguageTag(context: Context): String {
+            val raw = context.getSharedPreferences(PLAIN_PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_ACCOUNT_PREFS, null)
+            return AppLanguage.parseAccountLanguage(raw)
+        }
     }
 }

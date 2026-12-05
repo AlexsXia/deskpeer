@@ -34,7 +34,7 @@ struct UpdatePromptSheet: View {
                 .frame(width: 44, height: 44)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("发现新版本 v\(release.version)")
+                    Text(L10n.f("发现新版本 v%@", release.version))
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(p.textPrimary)
                     Text(versionSubtitle)
@@ -45,11 +45,11 @@ struct UpdatePromptSheet: View {
             }
 
             Spacer().frame(height: 16)
-            SectionLabel(text: "更新内容")
+            SectionLabel(text: L10n.t("更新内容"))
             Spacer().frame(height: 8)
 
             ScrollView {
-                Text(release.releaseNotes.isEmpty ? "此版本暂无更新说明。" : release.releaseNotes)
+                Text(release.releaseNotes.isEmpty ? L10n.t("此版本暂无更新说明。") : release.releaseNotes)
                     .font(.subheadline)
                     .foregroundStyle(release.releaseNotes.isEmpty ? p.textMuted : p.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +61,7 @@ struct UpdatePromptSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
             Spacer().frame(height: 10)
-            Text("下载完成后将自动打开系统分享/安装菜单，可选择 TrollStore、AltStore、SideStore 或“存储到文件”安装。")
+            Text(L10n.t("下载完成后将自动打开系统分享/安装菜单，可选择 TrollStore、AltStore、SideStore 或“存储到文件”安装。"))
                 .font(.caption)
                 .foregroundStyle(p.textMuted)
 
@@ -69,7 +69,7 @@ struct UpdatePromptSheet: View {
                 Spacer().frame(height: 12)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("正在下载安装包…")
+                        Text(L10n.t("正在下载安装包…"))
                             .font(.caption)
                             .foregroundStyle(p.textSecondary)
                         Spacer()
@@ -96,13 +96,13 @@ struct UpdatePromptSheet: View {
             Spacer().frame(height: 18)
             if vm.updateState.downloading {
                 HStack(spacing: 10) {
-                    SecondaryActionButton(title: "取消下载") {
+                    SecondaryActionButton(title: L10n.t("取消下载")) {
                         vm.cancelUpdateDownload()
                     }
                     .frame(maxWidth: 132)
 
                     PrimaryActionButton(
-                        title: "后台下载",
+                        title: L10n.t("后台下载"),
                         icon: "arrow.down.circle"
                     ) {
                         vm.skipUpdate()
@@ -110,13 +110,13 @@ struct UpdatePromptSheet: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    SecondaryActionButton(title: "跳过") {
+                    SecondaryActionButton(title: L10n.t("跳过")) {
                         vm.skipUpdate()
                     }
                     .frame(maxWidth: 132)
 
                     PrimaryActionButton(
-                        title: vm.updateState.downloadedFileURL != nil ? "打开安装包" : "下载并安装",
+                        title: vm.updateState.downloadedFileURL != nil ? L10n.t("打开安装包") : L10n.t("下载并安装"),
                         icon: "arrow.down.circle"
                     ) {
                         Task { await vm.downloadAndInstallUpdate() }
@@ -129,7 +129,7 @@ struct UpdatePromptSheet: View {
                 Button {
                     openURL(releaseUrl)
                 } label: {
-                    Text("在浏览器打开下载页")
+                    Text(L10n.t("在浏览器打开下载页"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(p.accent)
                         .frame(maxWidth: .infinity, minHeight: 32)

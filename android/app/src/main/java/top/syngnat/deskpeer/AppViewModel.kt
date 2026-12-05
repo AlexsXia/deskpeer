@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.decodeFromJsonElement
+import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.CustomIceRequest
@@ -899,6 +900,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val normalized = prefs.copy(
             themePreset = normalizedPreset,
+            language = AppLanguage.normalize(prefs.language),
             colorMode = prefs.colorMode.trim().lowercase().let { if (it == "light" || it == "dark" || it == "system") it else "dark" },
             defaultCodec = prefs.defaultCodec.trim().lowercase().ifBlank { "auto" },
             bitrateCapMbps = if (prefs.bitrateCapMbps <= 0) 0 else prefs.bitrateCapMbps.coerceIn(4, 10_000),

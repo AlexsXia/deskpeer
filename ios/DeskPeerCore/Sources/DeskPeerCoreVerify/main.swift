@@ -2780,6 +2780,11 @@ struct DeskPeerCoreVerify {
             expect(deletedIce == CustomIceResponse(mode: "off"), "ApiClient.deleteCustomIce resets to mode=off")
         }
 
+        // AppLanguage wire values stay aligned with desktop `normalizeLangTag`.
+        expect(AppLanguage.normalize("zh-CN") == .zhHans && AppLanguage.normalize("en-US") == .english, "AppLanguage normalizes zh/en aliases")
+        expect(AppLanguage.normalize("fr") == .system && AppLanguage.normalize(nil) == .system, "AppLanguage unknown values follow system")
+        expect(AppLanguage.system.usesChinese(systemPreferred: ["zh-Hans-CN"]) && !AppLanguage.system.usesChinese(systemPreferred: ["en-US"]), "AppLanguage system follows first preferred language")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

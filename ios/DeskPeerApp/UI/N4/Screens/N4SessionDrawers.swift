@@ -10,9 +10,9 @@ enum N4SessionDrawer: Equatable {
     var title: String {
         switch self {
         case .none: return ""
-        case .monitors: return "选择显示器"
-        case .quality: return "画质与实时诊断"
-        case .gestures: return "控制模式与手势指南"
+        case .monitors: return L10n.t("选择显示器")
+        case .quality: return L10n.t("画质与实时诊断")
+        case .gestures: return L10n.t("控制模式与手势指南")
         }
     }
 }
@@ -123,12 +123,12 @@ struct N4MonitorDrawerContent: View {
                         Image(systemName: "display")
                             .foregroundStyle(active ? n4.stageAccent : n4.stageMuted)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(mon.name.isEmpty ? "显示器 \(idx + 1)" : mon.name)
+                            Text(mon.name.isEmpty ? L10n.f("显示器 %ld", idx + 1) : mon.name)
                                 .font(.system(size: N4TokensGen.textBase, weight: .semibold))
                                 .foregroundStyle(n4.stageText)
                                 .lineLimit(1)
                             let hz = (mon.refreshRate ?? 0) > 0 ? " · \(mon.refreshRate ?? 0)Hz" : ""
-                            let prim = (mon.primary ?? false) ? " · 主屏" : ""
+                            let prim = (mon.primary ?? false) ? L10n.t(" · 主屏") : ""
                             Text("\(mon.width)×\(mon.height)\(hz)\(prim)")
                                 .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                                 .foregroundStyle(n4.stageMuted)
@@ -162,21 +162,21 @@ struct N4GesturesDrawerContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-            Text("指针控制模式")
+            Text(L10n.t("指针控制模式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.stageMuted)
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4StageChip(label: "虚拟鼠标指针", selected: pointerMode.isVirtualMouse) { pointerMode = .virtualMouse }
-                N4StageChip(label: "屏幕直接触控", selected: !pointerMode.isVirtualMouse) { pointerMode = .directTouch }
+                N4StageChip(label: L10n.t("虚拟鼠标指针"), selected: pointerMode.isVirtualMouse) { pointerMode = .virtualMouse }
+                N4StageChip(label: L10n.t("屏幕直接触控"), selected: !pointerMode.isVirtualMouse) { pointerMode = .directTouch }
             }
 
-            stageToggleRow("显示悬浮虚拟鼠标按键", isOn: $showMouseButtons)
-            stageToggleRow("竖屏单手分屏触控舱", isOn: $portraitSplitDeck)
-            stageToggleRow("触感振动反馈", isOn: $hapticEnabled)
+            stageToggleRow(L10n.t("显示悬浮虚拟鼠标按键"), isOn: $showMouseButtons)
+            stageToggleRow(L10n.t("竖屏单手分屏触控舱"), isOn: $portraitSplitDeck)
+            stageToggleRow(L10n.t("触感振动反馈"), isOn: $hapticEnabled)
                 .onChange(of: hapticEnabled) { onHapticsChange($0) }
 
             HStack {
-                Text("指针灵敏度")
+                Text(L10n.t("指针灵敏度"))
                     .font(.system(size: N4TokensGen.textSm, weight: .medium))
                     .foregroundStyle(n4.stageText)
                 Spacer()
@@ -188,9 +188,9 @@ struct N4GesturesDrawerContent: View {
                 .onChange(of: sensitivity) { onSensitivityChange($0) }
 
             Rectangle().fill(n4.stageBorder).frame(height: 1)
-            guideCard("点击与右键", "单指轻点左键；长按或双指轻点触发右键菜单。")
-            guideCard("滚动与缩放", "双指滑动滚轮；双指捏合最高 4x 缩放，或使用右下角步进器。")
-            guideCard("三指手势", "三指下滑显隐控制舱；三指上滑快速唤起系统输入法。")
+            guideCard(L10n.t("点击与右键"), L10n.t("单指轻点左键；长按或双指轻点触发右键菜单。"))
+            guideCard(L10n.t("滚动与缩放"), L10n.t("双指滑动滚轮；双指捏合最高 4x 缩放，或使用右下角步进器。"))
+            guideCard(L10n.t("三指手势"), L10n.t("三指下滑显隐控制舱；三指上滑快速唤起系统输入法。"))
         }
     }
 

@@ -33,15 +33,15 @@ struct N4CustomIceSection: View {
 
     var body: some View {
         N4RaisedCard(padding: N4TokensGen.spaceS4) {
-            N4SectionLabel(text: "自建 STUN / TURN 中继（账号同步）")
+            N4SectionLabel(text: L10n.t("自建 STUN / TURN 中继（账号同步）"))
 
-            Text("按账号加密保存自建中继节点，支持仅用自建或与官方节点合并测速。")
+            Text(L10n.t("按账号加密保存自建中继节点，支持仅用自建或与官方节点合并测速。"))
                 .font(.system(size: N4TokensGen.textXs))
                 .foregroundStyle(n4.textMuted)
 
             Spacer().frame(height: N4TokensGen.spaceS2)
             N4SegmentedRow(
-                items: ["默认", "仅用自建", "合并自建与官方"],
+                items: [L10n.t("默认"), L10n.t("仅用自建"), L10n.t("合并自建与官方")],
                 selectedIndex: modes.firstIndex(of: mode) ?? 0
             ) { idx in
                 mode = modes[idx]
@@ -60,7 +60,7 @@ struct N4CustomIceSection: View {
             if showConfigFields {
                 if !draftNodes.isEmpty {
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    Text("已配置自建节点（\(draftNodes.count)）")
+                    Text(L10n.f("已配置自建节点（%ld）", draftNodes.count))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: N4TokensGen.spaceS2)
@@ -75,7 +75,7 @@ struct N4CustomIceSection: View {
                 nodeEditorBox
 
                 Spacer().frame(height: N4TokensGen.spaceS3)
-                N4FieldBox(label: "自建 STUN 地址（可选，逗号分隔，留空自动推导）", focused: focusedField == .stun) {
+                N4FieldBox(label: L10n.t("自建 STUN 地址（可选，逗号分隔，留空自动推导）"), focused: focusedField == .stun) {
                     TextField("stun:203.0.113.50:3478", text: $stunInput)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
@@ -84,14 +84,14 @@ struct N4CustomIceSection: View {
                 }
             } else {
                 Spacer().frame(height: N4TokensGen.spaceS2)
-                Text("当前使用默认官方 STUN / TURN 节点；切换上方模式即可配置自建中继。")
+                Text(L10n.t("当前使用默认官方 STUN / TURN 节点；切换上方模式即可配置自建中继。"))
                     .font(.system(size: N4TokensGen.textXs))
                     .foregroundStyle(n4.textMuted)
             }
 
             Spacer().frame(height: N4TokensGen.spaceS3)
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4SecondaryButton(title: "恢复默认", disabled: vm.customIceSaving) {
+                N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.customIceSaving) {
                     localError = nil
                     focusedField = nil
                     Task {
@@ -99,7 +99,7 @@ struct N4CustomIceSection: View {
                     }
                 }
                 N4PrimaryButton(
-                    title: vm.customIceSaving ? "保存并测速…" : "保存并测速",
+                    title: vm.customIceSaving ? L10n.t("保存并测速…") : L10n.t("保存并测速"),
                     loading: vm.customIceSaving,
                     disabled: vm.customIceSaving
                 ) {
@@ -140,7 +140,7 @@ struct N4CustomIceSection: View {
                         .foregroundStyle(n4.textPrimary)
                         .lineLimit(1)
                     if isEditing {
-                        Text("编辑中")
+                        Text(L10n.t("编辑中"))
                             .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                             .foregroundStyle(n4.focusRing)
                             .padding(.horizontal, N4TokensGen.spaceS2)
@@ -154,12 +154,12 @@ struct N4CustomIceSection: View {
                     .lineLimit(2)
             }
             Spacer(minLength: N4TokensGen.spaceS1)
-            compactAction("编辑", fg: n4.focusRing, bg: n4.raisedStart) {
+            compactAction(L10n.t("编辑"), fg: n4.focusRing, bg: n4.raisedStart) {
                 editor.load(from: node)
                 localError = nil
                 vm.clearCustomIceFeedback()
             }
-            compactAction("移除", fg: n4.danger, bg: n4.dangerSoft) {
+            compactAction(L10n.t("移除"), fg: n4.danger, bg: n4.dangerSoft) {
                 draftNodes.removeAll { $0.id == node.id }
                 if editor.editingNodeId == node.id { editor.reset() }
                 localError = nil
@@ -189,19 +189,19 @@ struct N4CustomIceSection: View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack {
-                Text(editor.isEditing ? "编辑自建 TURN 节点" : "添加自建 TURN 节点")
+                Text(editor.isEditing ? L10n.t("编辑自建 TURN 节点") : L10n.t("添加自建 TURN 节点"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.textSecondary)
                 Spacer()
                 if editor.isEditing {
-                    Button("取消编辑") { editor.reset() }
+                    Button(L10n.t("取消编辑")) { editor.reset() }
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.textMuted)
                         .buttonStyle(.plain)
                 }
             }
 
-            N4FieldBox(label: "TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）", focused: focusedField == .address) {
+            N4FieldBox(label: L10n.t("TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）"), focused: focusedField == .address) {
                 TextField("203.0.113.50:3478", text: $editor.address)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
@@ -209,17 +209,17 @@ struct N4CustomIceSection: View {
                     .focused($focusedField, equals: .address)
             }
 
-            N4FieldBox(label: "节点标签（可选）", focused: focusedField == .label) {
-                TextField("如：香港自建 200M", text: $editor.label)
+            N4FieldBox(label: L10n.t("节点标签（可选）"), focused: focusedField == .label) {
+                TextField(L10n.t("如：香港自建 200M"), text: $editor.label)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .label)
             }
 
-            Text("认证方式")
+            Text(L10n.t("认证方式"))
                 .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                 .foregroundStyle(n4.textSecondary)
             N4SegmentedRow(
-                items: ["Shared Secret", "用户名/密码"],
+                items: ["Shared Secret", L10n.t("用户名/密码")],
                 selectedIndex: editor.authType == CustomIceRequest.authTypeStatic ? 1 : 0
             ) { idx in
                 editor.authType = idx == 1 ? CustomIceRequest.authTypeStatic : CustomIceRequest.authTypeSecret
@@ -227,36 +227,36 @@ struct N4CustomIceSection: View {
             }
 
             if editor.authType == CustomIceRequest.authTypeStatic {
-                N4FieldBox(label: "用户名", focused: focusedField == .username) {
-                    TextField("coturn 静态用户名", text: $editor.username)
+                N4FieldBox(label: L10n.t("用户名"), focused: focusedField == .username) {
+                    TextField(L10n.t("coturn 静态用户名"), text: $editor.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .username)
                 }
-                N4FieldBox(label: "密码", focused: focusedField == .password) {
-                    SecureField(editor.canPreservePassword ? "已保存，留空保持不变" : "请输入密码", text: $editor.password)
+                N4FieldBox(label: L10n.t("密码"), focused: focusedField == .password) {
+                    SecureField(editor.canPreservePassword ? L10n.t("已保存，留空保持不变") : L10n.t("请输入密码"), text: $editor.password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .password)
                 }
             } else {
                 N4FieldBox(label: "Shared Secret（static-auth-secret）", focused: focusedField == .secret) {
-                    SecureField(editor.canPreserveSecret ? "已保存，留空保持不变" : "至少 8 位密钥", text: $editor.secret)
+                    SecureField(editor.canPreserveSecret ? L10n.t("已保存，留空保持不变") : L10n.t("至少 8 位密钥"), text: $editor.secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .secret)
                 }
             }
 
-            N4FieldBox(label: "单会话带宽上限 Mbps（可选，留空默认）", focused: focusedField == .maxMbps) {
-                TextField("如：20、200", text: $editor.maxMbps)
+            N4FieldBox(label: L10n.t("单会话带宽上限 Mbps（可选，留空默认）"), focused: focusedField == .maxMbps) {
+                TextField(L10n.t("如：20、200"), text: $editor.maxMbps)
                     .keyboardType(.decimalPad)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .maxMbps)
             }
 
             N4SecondaryButton(
-                title: editor.isEditing ? "更新该节点" : "添加到节点列表",
+                title: editor.isEditing ? L10n.t("更新该节点") : L10n.t("添加到节点列表"),
                 icon: editor.isEditing ? "checkmark.circle" : "plus.circle",
                 disabled: vm.customIceSaving || !editor.hasAddressInput
             ) {

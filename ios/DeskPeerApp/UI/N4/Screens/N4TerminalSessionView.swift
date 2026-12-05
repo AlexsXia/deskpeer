@@ -44,7 +44,7 @@ struct N4TerminalSessionView: View {
         if !t.isEmpty && !s.isEmpty && t != s { return "\(t) · \(s)" }
         if !t.isEmpty { return t }
         if !s.isEmpty { return s }
-        return terminalStore.ready ? "远程命令行已就绪" : "正在启动远程终端…"
+        return terminalStore.ready ? L10n.t("远程命令行已就绪") : L10n.t("正在启动远程终端…")
     }
 
     private var renderedOutput: String { terminalStore.lines.joined(separator: "\n") }
@@ -102,7 +102,7 @@ struct N4TerminalSessionView: View {
 
                 Spacer(minLength: 4)
 
-                headerAction(icon: "power", label: "断开", tint: n4.stageDanger, danger: true) {
+                headerAction(icon: "power", label: L10n.t("断开"), tint: n4.stageDanger, danger: true) {
                     onDisconnect()
                 }
             }
@@ -115,10 +115,10 @@ struct N4TerminalSessionView: View {
 
                 Spacer(minLength: 4)
 
-                headerAction(icon: copiedFeedback ? "checkmark" : "doc.on.doc", label: copiedFeedback ? "已复制" : "复制", tint: copiedFeedback ? n4.stageAccent : n4.stageText) { copyOutput() }
-                headerAction(icon: "trash", label: "清空", tint: n4.stageText) { engine.clearTerminal() }
+                headerAction(icon: copiedFeedback ? "checkmark" : "doc.on.doc", label: copiedFeedback ? L10n.t("已复制") : L10n.t("复制"), tint: copiedFeedback ? n4.stageAccent : n4.stageText) { copyOutput() }
+                headerAction(icon: "trash", label: L10n.t("清空"), tint: n4.stageText) { engine.clearTerminal() }
                 if terminalStore.exited {
-                    headerAction(icon: "arrow.clockwise", label: "重启", tint: n4.stageAccent) { engine.restartTerminal() }
+                    headerAction(icon: "arrow.clockwise", label: L10n.t("重启"), tint: n4.stageAccent) { engine.restartTerminal() }
                 }
             }
         }
@@ -133,9 +133,9 @@ struct N4TerminalSessionView: View {
     @ViewBuilder
     private func statusBanner(warning: String?) -> some View {
         if let err = terminalStore.error, !err.isEmpty {
-            bannerBar(icon: "exclamationmark.triangle.fill", text: err, tint: n4.stageDanger, actionTitle: "重试", action: { engine.restartTerminal() })
+            bannerBar(icon: "exclamationmark.triangle.fill", text: err, tint: n4.stageDanger, actionTitle: L10n.t("重试"), action: { engine.restartTerminal() })
         } else if terminalStore.exited {
-            bannerBar(icon: "terminal", text: "终端进程已退出（退出码 \(terminalStore.exitCode ?? 0)）", tint: n4.warning, actionTitle: "重启终端", action: { engine.restartTerminal() })
+            bannerBar(icon: "terminal", text: L10n.f("终端进程已退出（退出码 %ld）", terminalStore.exitCode ?? 0), tint: n4.warning, actionTitle: L10n.t("重启终端"), action: { engine.restartTerminal() })
         } else if let warning, !warning.isEmpty {
             bannerBar(icon: "exclamationmark.circle", text: warning, tint: n4.warning, actionTitle: nil, action: nil)
         }
@@ -146,7 +146,7 @@ struct N4TerminalSessionView: View {
             ScrollView([.vertical, .horizontal], showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
                     if renderedOutput.isEmpty {
-                        Text(terminalStore.ready ? "终端已连接，输入命令开始操作。" : "正在等待远程主机终端输出…")
+                        Text(terminalStore.ready ? L10n.t("终端已连接，输入命令开始操作。") : L10n.t("正在等待远程主机终端输出…"))
                             .font(.system(size: N4TokensGen.textSm, design: .monospaced))
                             .foregroundStyle(n4.stageMuted)
                             .padding(.vertical, N4TokensGen.spaceS1)
@@ -220,7 +220,7 @@ struct N4TerminalSessionView: View {
                 .font(.system(size: N4TokensGen.textBase, weight: .bold, design: .monospaced))
                 .foregroundStyle(n4.stageAccent)
 
-            TextField("输入命令后回车发送…", text: $commandText)
+            TextField(L10n.t("输入命令后回车发送…"), text: $commandText)
                 .font(.system(size: N4TokensGen.textBase, design: .monospaced))
                 .foregroundStyle(n4.stageText)
                 .autocorrectionDisabled(true)
@@ -239,7 +239,7 @@ struct N4TerminalSessionView: View {
             Button {
                 submitCommand()
             } label: {
-                Text("发送")
+                Text(L10n.t("发送"))
                     .font(.system(size: N4TokensGen.textSm, weight: .bold))
                     .foregroundStyle(n4.stageBg)
                     .padding(.horizontal, N4TokensGen.spaceS4)

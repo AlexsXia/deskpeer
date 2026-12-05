@@ -151,6 +151,7 @@ private struct RootContentView: View {
                     }
                 }
                 .background((useN4 ? n4.canvasBg : p.bg).ignoresSafeArea())
+                .id(vm.appLanguage)
             }
 
             if let toast = vm.toastMessage, !toast.isEmpty {
@@ -170,6 +171,7 @@ private struct RootContentView: View {
         }
         .environment(\.deskPeerPalette, p)
         .environment(\.n4Palette, n4)
+        .environment(\.locale, L10n.locale)
         .onChange(of: scenePhase) { phase in
             if phase == .active {
                 vm.presentPendingInstallIfNeeded()
@@ -193,12 +195,12 @@ private struct DeskPeerBottomBar: View {
                 .frame(height: 1)
             HStack(spacing: 4) {
                 bottomItem(
-                    title: isLoggedIn ? "设备" : "登录",
+                    title: isLoggedIn ? L10n.t("设备") : L10n.t("登录"),
                     icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle",
                     tab: .devices
                 )
-                bottomItem(title: "远控码", icon: "qrcode.viewfinder", tab: .guestCode)
-                bottomItem(title: "设置", icon: "gearshape", tab: .settings)
+                bottomItem(title: L10n.t("远控码"), icon: "qrcode.viewfinder", tab: .guestCode)
+                bottomItem(title: L10n.t("设置"), icon: "gearshape", tab: .settings)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)

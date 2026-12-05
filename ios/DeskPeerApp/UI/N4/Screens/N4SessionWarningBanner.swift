@@ -34,7 +34,7 @@ struct N4SessionWarningBanner: View {
                 .padding(.horizontal, 16)
                 .padding(.top, controlsVisible ? 56 : 14)
             } else if showHint && !controlsVisible && !keyboardOpen {
-                Text("点击右侧悬浮球展开控制舱，或三指下滑切换工具栏")
+                Text(L10n.t("点击右侧悬浮球展开控制舱，或三指下滑切换工具栏"))
                     .font(.system(size: N4TokensGen.textXs, weight: .medium))
                     .foregroundStyle(n4.stageText)
                     .padding(.horizontal, 14)

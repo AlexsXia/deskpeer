@@ -23,8 +23,8 @@ struct QrScannerSheet: View {
 
                 if cameraUnavailable {
                     fallbackCard(
-                        title: "相机预览不可用",
-                        bodyText: "当前设备或模拟器无法打开后置摄像头，可直接粘贴桌面端授权链接或 ID。",
+                        title: L10n.t("相机预览不可用"),
+                        bodyText: L10n.t("当前设备或模拟器无法打开后置摄像头，可直接粘贴桌面端授权链接或 ID。"),
                         showSettingsButton: false
                     )
                 } else {
@@ -32,7 +32,7 @@ struct QrScannerSheet: View {
                     case .authorized:
                         cameraScannerContent
                     case .notDetermined:
-                        ProgressView("正在请求相机权限…")
+                        ProgressView(L10n.t("正在请求相机权限…"))
                             .tint(p.accent)
                             .foregroundStyle(.white)
                             .task {
@@ -41,19 +41,19 @@ struct QrScannerSheet: View {
                             }
                     default:
                         fallbackCard(
-                            title: "需要相机权限",
-                            bodyText: "请在系统设置中允许 DeskPeer 访问相机以扫描桌面端登录二维码，或直接粘贴授权链接。",
+                            title: L10n.t("需要相机权限"),
+                            bodyText: L10n.t("请在系统设置中允许 DeskPeer 访问相机以扫描桌面端登录二维码，或直接粘贴授权链接。"),
                             showSettingsButton: true
                         )
                     }
                 }
             }
-            .navigationTitle("桌面端扫码授权")
+            .navigationTitle(L10n.t("桌面端扫码授权"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button(L10n.t("关闭")) { dismiss() }
                 }
                 if authStatus == .authorized && !cameraUnavailable {
                     ToolbarItem(placement: .primaryAction) {
@@ -69,7 +69,7 @@ struct QrScannerSheet: View {
             .sheet(isPresented: $showManualInput) {
                 NavigationStack {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("输入或粘贴桌面端登录页展示的授权二维码链接或 ID（deskpeer://qr-approve?id=...）。")
+                        Text(L10n.t("输入或粘贴桌面端登录页展示的授权二维码链接或 ID（deskpeer://qr-approve?id=...）。"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextField("deskpeer://qr-approve?id=...", text: $manualInput)
@@ -85,7 +85,7 @@ struct QrScannerSheet: View {
                             dismiss()
                             onApprovedPayload(code)
                         } label: {
-                            Text("确认授权桌面端登录")
+                            Text(L10n.t("确认授权桌面端登录"))
                                 .fontWeight(.bold)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -97,10 +97,10 @@ struct QrScannerSheet: View {
                         Spacer()
                     }
                     .padding(20)
-                    .navigationTitle("手动输入授权码")
+                    .navigationTitle(L10n.t("手动输入授权码"))
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("取消") { showManualInput = false }
+                            Button(L10n.t("取消")) { showManualInput = false }
                         }
                     }
                 }
@@ -118,7 +118,7 @@ struct QrScannerSheet: View {
                         dismiss()
                         onApprovedPayload(raw)
                     } else {
-                        inlineHint = "未识别为 DeskPeer 登录授权二维码"
+                        inlineHint = L10n.t("未识别为 DeskPeer 登录授权二维码")
                     }
                 },
                 onUnavailable: {
@@ -145,7 +145,7 @@ struct QrScannerSheet: View {
                         .clipShape(Capsule())
                 }
 
-                Text("将桌面端登录页的授权二维码放入框内")
+                Text(L10n.t("将桌面端登录页的授权二维码放入框内"))
                     .font(.subheadline)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
@@ -156,7 +156,7 @@ struct QrScannerSheet: View {
                 Button {
                     showManualInput = true
                 } label: {
-                    Label("改用手动输入授权码", systemImage: "keyboard")
+                    Label(L10n.t("改用手动输入授权码"), systemImage: "keyboard")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -189,7 +189,7 @@ struct QrScannerSheet: View {
                         UIApplication.shared.open(url)
                     }
                 } label: {
-                    Text("前往系统设置")
+                    Text(L10n.t("前往系统设置"))
                         .fontWeight(.bold)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -201,7 +201,7 @@ struct QrScannerSheet: View {
             Button {
                 showManualInput = true
             } label: {
-                Text("手动输入授权链接 / ID")
+                Text(L10n.t("手动输入授权链接 / ID"))
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)

@@ -189,6 +189,7 @@ final class AppViewModel: ObservableObject {
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
     @Published var defaultPointerMode: String
+    @Published var appLanguage: AppLanguage = L10n.current
     @Published var activeSessionEngine: WebRTCSessionEngine?
     @Published var activeSessionState: SessionUiState?
     @Published var updateState = UpdateUiState()
@@ -296,7 +297,7 @@ final class AppViewModel: ObservableObject {
             if release != nil {
                 showUpdatePrompt = true
             } else {
-                showToast("当前已是最新版本")
+                showToast(L10n.t("当前已是最新版本"))
             }
         } catch {
             updateState.checking = false
@@ -388,8 +389,8 @@ final class AppViewModel: ObservableObject {
     private func scheduleUpdateReadyNotification(version: String) {
         let content = UNMutableNotificationContent()
         let label = version.isEmpty ? "" : " v\(version)"
-        content.title = "DeskPeer\(label) 下载完成"
-        content.body = "点击返回应用并打开安装包。"
+        content.title = L10n.f("DeskPeer%@ 下载完成", label)
+        content.body = L10n.t("点击返回应用并打开安装包。")
         content.sound = .default
         let request = UNNotificationRequest(
             identifier: "deskpeer.ios.update.ready",
@@ -430,13 +431,13 @@ final class AppViewModel: ObservableObject {
             signalEdgePop = res.edgePop
             lastSignalPingUptime = ProcessInfo.processInfo.systemUptime
             if manual {
-                showToast("信令可达 · \(ApiClient.formatRttBadge(rttMs: res.rttMs, edgePop: res.edgePop))")
+                showToast(L10n.f("信令可达 · %@", ApiClient.formatRttBadge(rttMs: res.rttMs, edgePop: res.edgePop)))
             }
         } catch {
             signalRTTMs = nil
             signalEdgePop = nil
             if manual {
-                showToast("无法连接信令服务器")
+                showToast(L10n.t("无法连接信令服务器"))
             }
         }
     }
@@ -464,7 +465,7 @@ final class AppViewModel: ObservableObject {
             signalEdgePop = nil
             lastSignalPingUptime = 0
             await pingServer(manual: true)
-            showToast((changed && wasLoggedIn) ? "信令地址已切换，请重新登录" : "信令地址已更新")
+            showToast((changed && wasLoggedIn) ? L10n.t("信令地址已切换，请重新登录") : L10n.t("信令地址已更新"))
         } catch {
             errorMessage = friendlyError(error)
         }
@@ -493,9 +494,9 @@ final class AppViewModel: ObservableObject {
             startAccountSyncLoop()
         } catch let apiError as ApiException where apiError.code == "weak_password" {
             if apiError.message.localizedCaseInsensitiveContains("space") {
-                errorMessage = "密码不能包含空格。"
+                errorMessage = L10n.t("密码不能包含空格。")
             } else {
-                errorMessage = "密码至少需要 6 个字符，且不能包含空格。"
+                errorMessage = L10n.t("密码至少需要 6 个字符，且不能包含空格。")
             }
         } catch {
             errorMessage = friendlyError(error)
@@ -513,7 +514,7 @@ final class AppViewModel: ObservableObject {
         lastAccountPrefs = AccountPreferences()
         resetTurnNodeCache()
         resetCustomIceState()
-        showToast("已退出账号")
+        showToast(L10n.t("已退出账号"))
     }
 
     private func filterVisibleDevices(_ list: [Device], controllerId: String?) -> [Device] {
@@ -666,7 +667,7 @@ final class AppViewModel: ObservableObject {
     func turnNodeDisplayName(_ host: String) -> String {
         let norm = TurnNodeSelector.normalizeHost(host)
         if norm.isEmpty {
-            return "自动选择（最低延迟）"
+            return L10n.t("自动选择（最低延迟）")
         }
         if let match = turnNodes.first(where: { $0.host == norm }) {
             return match.displayName
@@ -743,8 +744,8 @@ final class AppViewModel: ObservableObject {
             p2pAutoRetryCount = 0
             let nodeLabel = turnNodeDisplayName(normalized)
             let statusMsg = normalized.isEmpty
-                ? "正在切换为自动选择 TURN 中继重连…"
-                : "正在切换至 \(nodeLabel) TURN 中继重连…"
+                ? L10n.t("正在切换为自动选择 TURN 中继重连…")
+                : L10n.f("正在切换至 %@ TURN 中继重连…", nodeLabel)
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 switch target {
@@ -770,7 +771,7 @@ final class AppViewModel: ObservableObject {
             }
             return
         }
-        showToast("TURN 中继节点：\(turnNodeDisplayName(normalized))")
+        showToast(L10n.f("TURN 中继节点：%@", turnNodeDisplayName(normalized)))
     }
 
     private func recordTurnProbeResults(nodes: [TurnNodeInfo], results: [TurnNodeProbeResult]) {
@@ -842,7 +843,7 @@ final class AppViewModel: ObservableObject {
     @discardableResult
     func saveCustomIce(_ req: CustomIceRequest) async -> Bool {
         guard user != nil else {
-            customIceError = "请先登录账号后再配置自建 STUN / TURN。"
+            customIceError = L10n.t("请先登录账号后再配置自建 STUN / TURN。")
             return false
         }
         guard !customIceSaving else { return false }
@@ -855,11 +856,11 @@ final class AppViewModel: ObservableObject {
             customIce = saved
             NatProbe.shared.invalidate()
             await refreshTurnNodes(force: true)
-            customIceNotice = "已保存并完成中继节点测速"
-            showToast("自建 STUN / TURN 已保存")
+            customIceNotice = L10n.t("已保存并完成中继节点测速")
+            showToast(L10n.t("自建 STUN / TURN 已保存"))
             return true
         } catch let apiError as ApiException where apiError.status == 404 {
-            customIceError = "当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。"
+            customIceError = L10n.t("当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。")
             return false
         } catch {
             customIceError = friendlyError(error)
@@ -870,7 +871,7 @@ final class AppViewModel: ObservableObject {
     @discardableResult
     func resetCustomIce() async -> Bool {
         guard user != nil else {
-            customIceError = "请先登录账号。"
+            customIceError = L10n.t("请先登录账号。")
             return false
         }
         guard !customIceSaving else { return false }
@@ -883,11 +884,11 @@ final class AppViewModel: ObservableObject {
             customIce = reset
             NatProbe.shared.invalidate()
             await refreshTurnNodes(force: true)
-            customIceNotice = "已恢复默认官方节点并重新测速"
-            showToast("已恢复默认 STUN / TURN 配置")
+            customIceNotice = L10n.t("已恢复默认官方节点并重新测速")
+            showToast(L10n.t("已恢复默认 STUN / TURN 配置"))
             return true
         } catch let apiError as ApiException where apiError.status == 404 {
-            customIceError = "当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。"
+            customIceError = L10n.t("当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。")
             return false
         } catch {
             customIceError = friendlyError(error)
@@ -918,7 +919,7 @@ final class AppViewModel: ObservableObject {
         defer { isBusy = false }
         do {
             _ = try await api.approveQrAuth(qrIdOrUri: codeOrUri)
-            showToast("已授权桌面端登录")
+            showToast(L10n.t("已授权桌面端登录"))
         } catch {
             errorMessage = friendlyError(error)
         }
@@ -926,7 +927,7 @@ final class AppViewModel: ObservableObject {
 
     func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         guard target.isRemoteControllable else {
-            showToast("手机/平板暂不支持被远程控制")
+            showToast(L10n.t("手机/平板暂不支持被远程控制"))
             return
         }
         if !isAutoRetry {
@@ -961,7 +962,7 @@ final class AppViewModel: ObservableObject {
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 forceNatRefresh: isAutoRetry,
-                initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil),
+                initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? L10n.t("P2P 直连受阻，正在自动重试一次…") : nil),
                 preferredTurnNode: preferredTurnNode,
                 cachedTurnProbes: probeState.probes,
                 turnProbesFresh: probeState.fresh
@@ -983,16 +984,16 @@ final class AppViewModel: ObservableObject {
     func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
-            errorMessage = requireUnattended ? "请输入完整的 9 位固定设备码" : "请输入完整的 9 位远控码或固定设备码"
+            errorMessage = requireUnattended ? L10n.t("请输入完整的 9 位固定设备码") : L10n.t("请输入完整的 9 位远控码或固定设备码")
             return
         }
         let cleanPin = pin.map { String($0.filter { $0 >= "0" && $0 <= "9" }.prefix(6)) } ?? ""
         if requireUnattended && cleanPin.count != 6 {
-            errorMessage = "无人值守 PIN 必须为 6 位数字"
+            errorMessage = L10n.t("无人值守 PIN 必须为 6 位数字")
             return
         }
         if !cleanPin.isEmpty && cleanPin.count != 6 {
-            errorMessage = "无人值守 PIN 必须为 6 位数字"
+            errorMessage = L10n.t("无人值守 PIN 必须为 6 位数字")
             return
         }
         let effectivePin: String? = cleanPin.isEmpty ? nil : cleanPin
@@ -1004,7 +1005,7 @@ final class AppViewModel: ObservableObject {
             let join = try await api.joinGuest(code: normalized)
             if effectivePin != nil && !join.allowUnattended {
                 await api.clearGuest()
-                errorMessage = "你填的是 10 分钟临时远控码，不支持 PIN 直连。请改填对方电脑的固定设备码，或切回“人工确认”。"
+                errorMessage = L10n.t("你填的是 10 分钟临时远控码，不支持 PIN 直连。请改填对方电脑的固定设备码，或切回“人工确认”。")
                 return
             }
             store.pushRecentCode(normalized)
@@ -1124,7 +1125,7 @@ final class AppViewModel: ObservableObject {
                     retryBanner.error = nil
                     retryBanner.canRetryWithTurn = false
                     retryBanner.canAutoRetryP2P = false
-                    retryBanner.statusDetail = "P2P 直连受阻，正在自动重试一次…"
+                    retryBanner.statusDetail = L10n.t("P2P 直连受阻，正在自动重试一次…")
                     self.activeSessionState = retryBanner
                     self.sessionChromeStore.publish(retryBanner)
                     self.sessionTelemetry.publish(retryBanner)
@@ -1160,7 +1161,7 @@ final class AppViewModel: ObservableObject {
                 engine.notifyForegroundReconnectUnavailable()
                 return
             }
-            let statusMsg = "从后台返回，正在自动恢复连接…"
+            let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
                 banner.warning = nil
@@ -1182,7 +1183,7 @@ final class AppViewModel: ObservableObject {
                 engine.notifyForegroundReconnectUnavailable()
                 return
             }
-            let statusMsg = "从后台返回，正在自动恢复连接…"
+            let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
                 banner.warning = nil
@@ -1229,6 +1230,8 @@ final class AppViewModel: ObservableObject {
         registeredControllerId = device.id
     }
 
+    private var languageChosenAsGuest = false
+
     private func syncPreferences() async {
         guard user != nil else { return }
         var req = lastAccountPrefs
@@ -1237,11 +1240,12 @@ final class AppViewModel: ObservableObject {
         req.defaultCodec = preferredCodec
         req.bitrateCapMbps = bitrateCapMbps
         req.defaultTurn = defaultTurn
+        req.language = appLanguage.rawValue
         req.updatedAt = ""
         do {
             let res = try await api.updatePreferences(req)
             applyAccountPreferences(res.preferences)
-            showToast("主题与布局偏好已与账号实时同步")
+            showToast(L10n.t("主题与布局偏好已与账号实时同步"))
         } catch {
             errorMessage = friendlyError(error)
         }
@@ -1265,6 +1269,25 @@ final class AppViewModel: ObservableObject {
         defaultTurn = prefs.defaultTurn
         store.setDefaultTurn(prefs.defaultTurn)
         bitrateCapMbps = prefs.bitrateCapMbps
+        if languageChosenAsGuest, user != nil {
+            // A choice made before sign-in wins once; push it up so the account follows this device.
+            languageChosenAsGuest = false
+            Task { await syncPreferences() }
+        } else {
+            applyAppLanguage(AppLanguage.normalize(prefs.language))
+        }
+    }
+
+    func setAppLanguage(_ language: AppLanguage) async {
+        languageChosenAsGuest = user == nil
+        applyAppLanguage(language)
+        await syncPreferences()
+    }
+
+    private func applyAppLanguage(_ language: AppLanguage) {
+        guard appLanguage != language || L10n.current != language else { return }
+        L10n.setLanguage(language)
+        appLanguage = language
     }
 
     private func startAutoRefresh() {
@@ -1403,27 +1426,27 @@ final class AppViewModel: ObservableObject {
         if let apiError = error as? ApiException {
             switch apiError.code {
             case "invalid_credentials":
-                return "邮箱或密码错误。"
+                return L10n.t("邮箱或密码错误。")
             case "disposable_email":
-                return "请使用常用邮箱，不支持临时一次性邮箱。"
+                return L10n.t("请使用常用邮箱，不支持临时一次性邮箱。")
             case "email_taken":
-                return "该邮箱已被注册。"
+                return L10n.t("该邮箱已被注册。")
             case "weak_password":
                 return apiError.message.localizedCaseInsensitiveContains("space")
-                    ? "密码不能包含空格。"
-                    : "密码至少需要 6 个字符，且不能包含空格。"
+                    ? L10n.t("密码不能包含空格。")
+                    : L10n.t("密码至少需要 6 个字符，且不能包含空格。")
             case "invalid_guest_code":
-                return "远控码无效或已过期。"
+                return L10n.t("远控码无效或已过期。")
             case "device_not_available":
-                return "目标设备当前不可共享，请检查其在线与准备状态。"
+                return L10n.t("目标设备当前不可共享，请检查其在线与准备状态。")
             case "unauthorized", "invalid_refresh_token":
-                return "登录状态已过期，请重新登录。"
+                return L10n.t("登录状态已过期，请重新登录。")
             case "registration_disabled":
-                return "当前已关闭账号注册。"
+                return L10n.t("当前已关闭账号注册。")
             case "rate_limited":
-                return "操作过于频繁，请稍后再试。"
+                return L10n.t("操作过于频繁，请稍后再试。")
             case "qr_expired", "qr_not_found":
-                return "登录二维码已过期或无效，请刷新后重试。"
+                return L10n.t("登录二维码已过期或无效，请刷新后重试。")
             default:
                 break
             }
@@ -1431,25 +1454,25 @@ final class AppViewModel: ObservableObject {
         if let urlError = error as? URLError {
             switch urlError.code {
             case .timedOut:
-                return "请求超时，请检查网络后重试。"
+                return L10n.t("请求超时，请检查网络后重试。")
             case .cancelled:
-                return "请求已取消。"
+                return L10n.t("请求已取消。")
             case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
                  .networkConnectionLost, .dnsLookupFailed, .secureConnectionFailed,
                  .serverCertificateUntrusted, .serverCertificateHasBadDate,
                  .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid:
-                return "无法连接到信令服务器，请检查网络后重试。"
+                return L10n.t("无法连接到信令服务器，请检查网络后重试。")
             default:
-                return "网络请求失败，请检查网络后重试。"
+                return L10n.t("网络请求失败，请检查网络后重试。")
             }
         }
         var text = error.localizedDescription
         if let regex = try? NSRegularExpression(pattern: "(?:https?|wss?)://[^\\s\"']+", options: .caseInsensitive) {
             let range = NSRange(text.startIndex..<text.endIndex, in: text)
-            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "信令服务器")
+            text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: L10n.t("信令服务器"))
         }
         for sensitiveHost in ["43.139.148.5", "signal-direct.syngnat.top", "signal.syngnat.top"] {
-            text = text.replacingOccurrences(of: sensitiveHost, with: "信令服务器", options: .caseInsensitive)
+            text = text.replacingOccurrences(of: sensitiveHost, with: L10n.t("信令服务器"), options: .caseInsensitive)
         }
         return text
     }

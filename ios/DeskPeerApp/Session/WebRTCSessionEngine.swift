@@ -16,7 +16,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var targetName: String
     public var targetPlatform: String = "unknown"
     public var phase: SessionPhase = .connecting
-    public var statusDetail: String = "正在连接信令…"
+    public var statusDetail: String = L10n.t("正在连接信令…")
     public var error: String?
     public var warning: String?
     public var canRetryWithTurn: Bool = false
@@ -216,7 +216,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.state = SessionUiState(
             targetName: target.name,
             targetPlatform: target.platform,
-            statusDetail: initialStatusDetail ?? "正在连接信令…",
+            statusDetail: initialStatusDetail ?? L10n.t("正在连接信令…"),
             permissions: defaultPerms,
             selectedCodecPreference: preferredCodec,
             videoCodec: preferredCodec,
@@ -286,7 +286,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if let reconnect = withStateLock({ onForegroundReconnectNeeded }) {
                     reconnect()
                 } else {
-                    fail("已从后台返回，连接已断开，请点击重连", canRetryWithTurn: !forceTurn)
+                    fail(L10n.t("已从后台返回，连接已断开，请点击重连"), canRetryWithTurn: !forceTurn)
                 }
                 return
             case .none, .resumeInPlace:
@@ -298,7 +298,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     sendVideoSettings()
                 }
                 maybeArmVideoWatchdogOnMain()
-                if state.warning == "后台保持中，返回后将自动恢复…" {
+                if L10n.matches(state.warning, "后台保持中，返回后将自动恢复…") {
                     var next = state
                     next.warning = nil
                     state = next
@@ -326,7 +326,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     public func notifyForegroundReconnectUnavailable() {
-        fail("已从后台返回，连接已断开，请点击重连", canRetryWithTurn: !forceTurn)
+        fail(L10n.t("已从后台返回，连接已断开，请点击重连"), canRetryWithTurn: !forceTurn)
     }
 
     private func onFirstFrameObservedOnMain(codec: VideoCodec, generation: UInt64, size: CGSize) {
@@ -707,7 +707,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             DispatchQueue.main.async {
                 guard !self.isClosed() else { return }
                 var next = self.state
-                next.terminalError = (errText?.isEmpty == false) ? errText : "远程终端发生错误"
+                next.terminalError = (errText?.isEmpty == false) ? errText : L10n.t("远程终端发生错误")
                 self.state = next
             }
         default:
@@ -938,7 +938,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             let target = codec == .auto ? VideoCodecNegotiation.automaticCodec(negotiated: negotiated) : codec
             guard let target else {
-                self.fail("没有可用的 RTP 视频编码（AV1/VP9/VP8）。", canRetryWithTurn: false)
+                self.fail(L10n.t("没有可用的 RTP 视频编码（AV1/VP9/VP8）。"), canRetryWithTurn: false)
                 return
             }
             self.pendingCodecSwitch = target
@@ -1099,7 +1099,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         do {
             updateState {
                 $0.phase = .connecting
-                $0.statusDetail = self.initialStatusDetail ?? "获取 ICE 凭证与信令连接…"
+                $0.statusDetail = self.initialStatusDetail ?? L10n.t("获取 ICE 凭证与信令连接…")
             }
             async let iceReq = api.ice()
             async let tokenReq = api.signalToken()
@@ -1116,7 +1116,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 var probes = cachedTurnProbes
                 if !prefMatched && discoveredTurnNodes.count > 1 && (!turnProbesFresh || probes.count < discoveredTurnNodes.count) {
                     updateState {
-                        $0.statusDetail = self.initialStatusDetail ?? "正在探测最优 TURN 中继节点…"
+                        $0.statusDetail = self.initialStatusDetail ?? L10n.t("正在探测最优 TURN 中继节点…")
                     }
                     let measured = await TurnNodeProber.probeNodes(
                         discoveredTurnNodes,
@@ -1195,10 +1195,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let cleanDigits = pin.map { String($0.filter { $0 >= "0" && $0 <= "9" }.prefix(6)) } ?? ""
             if !cleanDigits.isEmpty {
                 guard cleanDigits.count == 6 else {
-                    throw ApiException(status: 400, code: "invalid_pin", message: "无人值守 PIN 码必须为 6 位数字")
+                    throw ApiException(status: 400, code: "invalid_pin", message: L10n.t("无人值守 PIN 码必须为 6 位数字"))
                 }
                 guard let pub = target.publicKey, !pub.isEmpty else {
-                    throw ApiException(status: 400, code: "missing_target_key", message: "目标设备缺少 X25519 公钥，无法使用无人值守 PIN")
+                    throw ApiException(status: 400, code: "missing_target_key", message: L10n.t("目标设备缺少 X25519 公钥，无法使用无人值守 PIN"))
                 }
                 mode = Wire.modeUnattended
                 let ctx = SecureMessageCrypto.sessionContext(sessionId: sessionId, controllerId: myDeviceId, targetId: target.id)
@@ -1247,7 +1247,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             startRequestTimeout(seconds: requestTimeoutSec)
             updateState {
                 $0.phase = .waitingApproval
-                $0.statusDetail = mode == Wire.modeAttended ? "等待对端确认接入…" : "正在验证会话请求…"
+                $0.statusDetail = mode == Wire.modeAttended ? L10n.t("等待对端确认接入…") : L10n.t("正在验证会话请求…")
             }
 
             for await event in socket.events {
@@ -1259,17 +1259,17 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     let phase = withStateLock { latestPhase }
                     if phase == .connected {
                         updateState {
-                            $0.warning = "信令连接已断开，当前远控通道保持运行"
+                            $0.warning = L10n.t("信令连接已断开，当前远控通道保持运行")
                         }
                     } else if phase != .ended && phase != .error && !isClosed() {
-                        fail(reason.isEmpty ? "信令连接已关闭" : reason)
+                        fail(reason.isEmpty ? L10n.t("信令连接已关闭") : reason)
                     }
                     return
                 case .failed(let msg):
                     let phase = withStateLock { latestPhase }
                     if phase == .connected {
                         updateState {
-                            $0.warning = "信令连接中断（\(msg)），当前远控通道保持运行"
+                            $0.warning = L10n.f("信令连接中断（%@），当前远控通道保持运行", msg)
                         }
                     } else if phase != .ended && phase != .error && !isClosed() {
                         fail(msg)
@@ -1294,13 +1294,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
         switch decodingError {
         case .keyNotFound(let key, let ctx):
-            return "信令或控制消息缺少字段 \(key.stringValue)（\(pathString(ctx.codingPath))）"
+            return L10n.f("信令或控制消息缺少字段 %@（%@）", key.stringValue, pathString(ctx.codingPath))
         case .valueNotFound(_, let ctx):
-            return "信令或控制消息字段为空（\(pathString(ctx.codingPath))）"
+            return L10n.f("信令或控制消息字段为空（%@）", pathString(ctx.codingPath))
         case .typeMismatch(let expected, let ctx):
-            return "信令或控制消息类型不匹配 \(expected)（\(pathString(ctx.codingPath))）"
+            return L10n.f("信令或控制消息类型不匹配 %@（%@）", String(describing: expected), pathString(ctx.codingPath))
         case .dataCorrupted(let ctx):
-            return "信令或控制消息格式损坏（\(pathString(ctx.codingPath))）"
+            return L10n.f("信令或控制消息格式损坏（%@）", pathString(ctx.codingPath))
         @unknown default:
             return error.localizedDescription
         }
@@ -1312,7 +1312,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
         let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
         if ordered.isEmpty && decoderMode == .hardware {
-            fail("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。", canRetryWithTurn: false)
+            fail(L10n.t("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。"), canRetryWithTurn: false)
             return
         }
         self.localVideoCodecs = ordered.isEmpty ? [.vp9, .vp8] : ordered
@@ -1322,7 +1322,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         let iceSpecs = TurnNodeSelector.buildIceServerSpecs(creds: ice, forceTurn: forceTurn)
         if forceTurn && iceSpecs.isEmpty {
-            fail("已开启 TURN 中继，但未配置可用的 TURN 服务器。", canRetryWithTurn: false)
+            fail(L10n.t("已开启 TURN 中继，但未配置可用的 TURN 服务器。"), canRetryWithTurn: false)
             return
         }
         let config = RTCConfiguration()
@@ -1346,7 +1346,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self) else {
-            fail("初始化 WebRTC PeerConnection 失败", canRetryWithTurn: false)
+            fail(L10n.t("初始化 WebRTC PeerConnection 失败"), canRetryWithTurn: false)
             return
         }
 
@@ -1386,7 +1386,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         case Wire.typeSessionAccept:
             let payload = try env.decodePayload(SessionAcceptPayload.self)
             guard payload?.accepted == true else {
-                fail(payload?.reason ?? "对端拒绝了连接", canRetryWithTurn: false)
+                fail(payload?.reason ?? L10n.t("对端拒绝了连接"), canRetryWithTurn: false)
                 return
             }
             let isHeadless = payload?.headless ?? false
@@ -1411,7 +1411,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if isHeadless {
                     $0.headlessMode = true
                 }
-                $0.statusDetail = isHeadless ? "对端已同意，正在建立命令行通道…" : "对端已同意，正在生成媒体协商…"
+                $0.statusDetail = isHeadless ? L10n.t("对端已同意，正在建立命令行通道…") : L10n.t("对端已同意，正在生成媒体协商…")
             }
             startNegotiationTimeout(seconds: 20)
             let agentCodecs = (payload?.videoCodecs ?? []).compactMap { VideoCodec.fromWire($0) }
@@ -1420,14 +1420,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         case Wire.typeSessionReject:
             let payload = try? env.decodePayload(SessionAcceptPayload.self)
             let rawReason = payload?.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let msg = rawReason.isEmpty ? "对端拒绝连接" : SignalErrorFormatter.format(rawReason)
+            let msg = rawReason.isEmpty ? L10n.t("对端拒绝连接") : SignalErrorFormatter.format(rawReason)
             fail(msg, canRetryWithTurn: false)
 
         case Wire.typeSignalAnswer:
             guard let payload = try env.decodePayload(SignalPayload.self) else { return }
             let pub = target.publicKey ?? ""
             if !guest && (pub.isEmpty || !SecureMessageCrypto.hasEd25519PublicKey(publicBundle: pub)) {
-                fail("目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。", canRetryWithTurn: false)
+                fail(L10n.t("目标设备的安全密钥为空或不完整，请重启对方电脑上的 DeskPeer 后重试连接。"), canRetryWithTurn: false)
                 return
             }
             if !pub.isEmpty && SecureMessageCrypto.hasEd25519PublicKey(publicBundle: pub) {
@@ -1441,7 +1441,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     signature: payload.fingerprintSignature ?? ""
                 )
                 if !verified {
-                    fail("会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。", canRetryWithTurn: false)
+                    fail(L10n.t("会话安全签名校验失败，请重启本机和目标电脑上的 DeskPeer 后重新连接。"), canRetryWithTurn: false)
                     return
                 }
             }
@@ -1507,7 +1507,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         case Wire.typeSessionEnd:
             let payload = try? env.decodePayload(SessionEndPayload.self)
-            let reason = payload?.reason ?? "会话已结束"
+            let reason = payload?.reason ?? L10n.t("会话已结束")
             DispatchQueue.main.async {
                 var next = self.state
                 if next.phase != .ended && next.phase != .error {
@@ -1565,7 +1565,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 var next = self.state
                 next.phase = .negotiating
                 next.headlessMode = true
-                next.statusDetail = self.forceTurn ? "正在建立 TURN 命令行安全通道…" : "正在建立 WebRTC P2P 命令行通道…"
+                next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 命令行安全通道…") : L10n.t("正在建立 WebRTC P2P 命令行通道…")
                 next.negotiatedVideoCodecs = []
                 next.videoCodec = .auto
                 self.state = next
@@ -1574,7 +1574,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let remotePool = agentCodecs.isEmpty ? [.vp9, .vp8] : agentCodecs
             let negotiated = VideoCodecNegotiation.negotiationOrder(local: localVideoCodecs, remote: remotePool)
             guard !negotiated.isEmpty else {
-                fail("没有可用的 RTP 视频编码（AV1/VP9/VP8）。", canRetryWithTurn: false)
+                fail(L10n.t("没有可用的 RTP 视频编码（AV1/VP9/VP8）。"), canRetryWithTurn: false)
                 return
             }
 
@@ -1590,7 +1590,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
             }
             guard !addedCodecs.isEmpty else {
-                fail("初始化视频接收通道失败", canRetryWithTurn: false)
+                fail(L10n.t("初始化视频接收通道失败"), canRetryWithTurn: false)
                 return
             }
             withStateLock {
@@ -1654,7 +1654,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 self.activeVideoCodec = resolvedInitial
                 var next = self.state
                 next.phase = .negotiating
-                next.statusDetail = "正在建立 WebRTC P2P 加密通道…"
+                next.statusDetail = L10n.t("正在建立 WebRTC P2P 加密通道…")
                 next.negotiatedVideoCodecs = chosenCodecs
                 next.videoCodec = resolvedInitial
                 self.state = next
@@ -1718,7 +1718,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             guard let self else { return }
             let pending = self.withStateLock { !self.closed && !self.negotiationStarted }
             guard pending else { return }
-            self.fail("等待对端响应超时，请确认被控端在线并允许连接", canRetryWithTurn: false)
+            self.fail(L10n.t("等待对端响应超时，请确认被控端在线并允许连接"), canRetryWithTurn: false)
         }
         withStateLock {
             requestTimeoutWorkItem?.cancel()
@@ -1741,11 +1741,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             guard !isClosed, phase == .negotiating else { return }
             let message: String
             if !hasAnswer {
-                message = "对端未返回媒体应答 (SDP Answer 超时)"
+                message = L10n.t("对端未返回媒体应答 (SDP Answer 超时)")
             } else if self.forceTurn {
-                message = "TURN 中继建连超时，请检查信令与中继服务状态"
+                message = L10n.t("TURN 中继建连超时，请检查信令与中继服务状态")
             } else {
-                message = "P2P 直连超时，可尝试手动启用 TURN" + self.p2pDiagSuffix()
+                message = L10n.t("P2P 直连超时，可尝试手动启用 TURN") + self.p2pDiagSuffix()
             }
             self.fail(message, canRetryWithTurn: hasAnswer && !self.forceTurn)
         }
@@ -1876,7 +1876,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     self.scheduleVideoWatchdogOnMain(codec: codec, generation: generation)
                     return
                 }
-                self.fail("\(codec.hudLabel) 未收到视频帧，已停止拉流。", canRetryWithTurn: false)
+                self.fail(L10n.f("%@ 未收到视频帧，已停止拉流。", codec.hudLabel), canRetryWithTurn: false)
                 return
             }
             self.fallbackRequestedGeneration = generation
@@ -1893,7 +1893,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             )
             self.updateState {
                 $0.selectedCodecPreference = target
-                $0.warning = "\(codec.hudLabel) 未出帧，已自动切换为 \(target.hudLabel)"
+                $0.warning = L10n.f("%@ 未出帧，已自动切换为 %@", codec.hudLabel, target.hudLabel)
             }
             self.activateVideoCodecOnMain(target, forceNewGeneration: true)
         }
@@ -1936,7 +1936,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
         if autoCodecRequested {
             guard let autoCodec = VideoCodecNegotiation.automaticCodec(negotiated: state.negotiatedVideoCodecs) else {
-                fail("没有可用的 RTP 视频编码（AV1/VP9/VP8）。", canRetryWithTurn: false)
+                fail(L10n.t("没有可用的 RTP 视频编码（AV1/VP9/VP8）。"), canRetryWithTurn: false)
                 return
             }
             let previousReported = lastReportedVideoCodec
@@ -2000,7 +2000,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         var next = state
         next.selectedCodecPreference = reported
         if previous.isRtp {
-            next.warning = "\(previous.hudLabel) 不可用，已回退到 \(reported.hudLabel)"
+            next.warning = L10n.f("%@ 不可用，已回退到 %@", previous.hudLabel, reported.hudLabel)
         }
         state = next
     }
@@ -2438,12 +2438,12 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
         }
         if deferBg {
             updateState {
-                $0.warning = "后台保持中，返回后将自动恢复…"
+                $0.warning = L10n.t("后台保持中，返回后将自动恢复…")
             }
             return
         }
         if newState == .failed {
-            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 TURN" + p2pDiagSuffix())
+            let msg = forceTurn ? L10n.t("TURN 中继建连失败") : (L10n.t("P2P 直连失败，可尝试手动启用 TURN") + p2pDiagSuffix())
             let shouldGrace = withStateLock { !forceTurn && !everConnected }
             if shouldGrace {
                 handleP2PIceFailure(msg)
@@ -2473,8 +2473,8 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             updateState {
                 $0.phase = .connected
-                $0.statusDetail = self.forceTurn ? "TURN 中继已连接" : "WebRTC P2P 已直连"
-                if $0.warning == "网络连接暂时中断，正在等待自动恢复…" || $0.warning == "后台保持中，返回后将自动恢复…" {
+                $0.statusDetail = self.forceTurn ? L10n.t("TURN 中继已连接") : L10n.t("WebRTC P2P 已直连")
+                if L10n.matches($0.warning, "网络连接暂时中断，正在等待自动恢复…") || L10n.matches($0.warning, "后台保持中，返回后将自动恢复…") {
                     $0.warning = nil
                 }
             }
@@ -2493,12 +2493,12 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             if shouldDefer {
                 updateState {
-                    $0.warning = "后台保持中，返回后将自动恢复…"
+                    $0.warning = L10n.t("后台保持中，返回后将自动恢复…")
                 }
                 return
             }
             updateState {
-                $0.warning = "网络连接暂时中断，正在等待自动恢复…"
+                $0.warning = L10n.t("网络连接暂时中断，正在等待自动恢复…")
             }
             let graceItem = DispatchWorkItem { [weak self] in
                 guard let self else { return }
@@ -2507,8 +2507,8 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 }
                 if stillNotConnected {
                     let msg = self.forceTurn
-                        ? "TURN 中继连接中断"
-                        : ("P2P 直连已中断，可尝试重新连接或启用 TURN" + self.p2pDiagSuffix())
+                        ? L10n.t("TURN 中继连接中断")
+                        : (L10n.t("P2P 直连已中断，可尝试重新连接或启用 TURN") + self.p2pDiagSuffix())
                     self.fail(msg, canRetryWithTurn: !self.forceTurn)
                 }
             }
@@ -2533,11 +2533,11 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             if shouldDefer {
                 updateState {
-                    $0.warning = "后台保持中，返回后将自动恢复…"
+                    $0.warning = L10n.t("后台保持中，返回后将自动恢复…")
                 }
                 return
             }
-            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 TURN" + p2pDiagSuffix())
+            let msg = forceTurn ? L10n.t("TURN 中继建连失败") : (L10n.t("P2P 直连失败，可尝试手动启用 TURN") + p2pDiagSuffix())
             let shouldGrace = withStateLock { !forceTurn && !everConnected }
             if shouldGrace {
                 handleP2PIceFailure(msg)
@@ -2555,7 +2555,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             if shouldDefer {
                 updateState {
-                    $0.warning = "后台保持中，返回后将自动恢复…"
+                    $0.warning = L10n.t("后台保持中，返回后将自动恢复…")
                 }
                 return
             }
@@ -2563,7 +2563,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             if shouldEnd {
                 updateState {
                     $0.phase = .ended
-                    $0.statusDetail = "WebRTC 连接已关闭"
+                    $0.statusDetail = L10n.t("WebRTC 连接已关闭")
                 }
             }
         default:

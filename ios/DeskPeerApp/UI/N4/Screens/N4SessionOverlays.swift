@@ -100,27 +100,27 @@ struct N4SessionToolRail: View {
             HStack(spacing: N4TokensGen.spaceS1) {
                 if chrome.permissions.mouse {
                     railBtn(
-                        title: pointerMode.isVirtualMouse ? "指针" : "触控",
+                        title: pointerMode.isVirtualMouse ? L10n.t("指针") : L10n.t("触控"),
                         icon: pointerMode.isVirtualMouse ? "cursorarrow" : "hand.point.up.left",
                         active: pointerMode.isVirtualMouse,
                         action: onTogglePointerMode
                     )
                 }
                 if !isLandscape && chrome.permissions.mouse {
-                    railBtn(title: "分屏舱", icon: "rectangle.split.1x2", active: portraitSplitDeck, action: onToggleSplitDeck)
+                    railBtn(title: L10n.t("分屏舱"), icon: "rectangle.split.1x2", active: portraitSplitDeck, action: onToggleSplitDeck)
                 }
                 if chrome.permissions.keyboard {
-                    railBtn(title: "展开所有窗口", icon: "rectangle.3.group", active: false, action: onShowAllWindows)
-                    railBtn(title: "显示桌面", icon: "menubar.dock.rectangle", active: false, action: onShowDesktop)
-                    railBtn(title: "键盘", icon: "keyboard", active: false, action: onKeyboard)
+                    railBtn(title: L10n.t("展开所有窗口"), icon: "rectangle.3.group", active: false, action: onShowAllWindows)
+                    railBtn(title: L10n.t("显示桌面"), icon: "menubar.dock.rectangle", active: false, action: onShowDesktop)
+                    railBtn(title: L10n.t("键盘"), icon: "keyboard", active: false, action: onKeyboard)
                 }
-                railBtn(title: "旋屏", icon: "rotate.right", active: false, action: onToggleOrientation)
+                railBtn(title: L10n.t("旋屏"), icon: "rotate.right", active: false, action: onToggleOrientation)
                 if !chrome.monitors.isEmpty {
-                    railBtn(title: "屏幕", icon: "display", active: false, action: onMonitor)
+                    railBtn(title: L10n.t("屏幕"), icon: "display", active: false, action: onMonitor)
                 }
-                railBtn(title: "画质", icon: "slider.horizontal.3", active: false, action: onQuality)
-                railBtn(title: "手势", icon: "questionmark.circle", active: false, action: onGestures)
-                railBtn(title: "断开", icon: "power", active: false, danger: true, action: onDisconnect)
+                railBtn(title: L10n.t("画质"), icon: "slider.horizontal.3", active: false, action: onQuality)
+                railBtn(title: L10n.t("手势"), icon: "questionmark.circle", active: false, action: onGestures)
+                railBtn(title: L10n.t("断开"), icon: "power", active: false, danger: true, action: onDisconnect)
             }
             .padding(.horizontal, N4TokensGen.spaceS2)
             .padding(.vertical, 6)
@@ -312,7 +312,7 @@ struct N4SessionLifecycleOverlay: View {
                     Image(systemName: isErr ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 32))
                         .foregroundStyle(isErr ? n4.stageDanger : n4.stageAccent)
-                    Text(isErr ? "连接中断或未建立" : "远程会话已结束")
+                    Text(isErr ? L10n.t("连接中断或未建立") : L10n.t("远程会话已结束"))
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.stageText)
                     Text(chrome.error ?? chrome.statusDetail)
@@ -325,7 +325,7 @@ struct N4SessionLifecycleOverlay: View {
                         Button(action: onRetryWithTurn) {
                             HStack(spacing: 8) {
                                 Image(systemName: "arrow.triangle.2.circlepath")
-                                Text("切换 TURN 中继重试")
+                                Text(L10n.t("切换 TURN 中继重试"))
                                     .font(.system(size: N4TokensGen.textBase, weight: .bold))
                             }
                             .foregroundStyle(n4.stageBg)
@@ -337,7 +337,7 @@ struct N4SessionLifecycleOverlay: View {
 
                     let backShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
                     Button(action: onExit) {
-                        Text("返回设备列表")
+                        Text(L10n.t("返回设备列表"))
                             .font(.system(size: N4TokensGen.textBase, weight: .semibold))
                             .foregroundStyle(n4.stageText)
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -357,9 +357,9 @@ struct N4SessionLifecycleOverlay: View {
 
     private var phaseTitle: String {
         switch chrome.phase {
-        case .waitingApproval: return "等待对方电脑确认"
-        case .negotiating: return "正在建立安全媒体通道"
-        default: return "正在恢复安全会话…"
+        case .waitingApproval: return L10n.t("等待对方电脑确认")
+        case .negotiating: return L10n.t("正在建立安全媒体通道")
+        default: return L10n.t("正在恢复安全会话…")
         }
     }
 }

@@ -434,3 +434,11 @@
 - **证据**：2026-12-05 用户指出“软解硬解 是这些编码格式真的支持硬解才能加 不是加个假的开关在那里”；`ui_bridge_session.go` 原硬编码 `Hardware / Adaptive`，已改为 `Software (FFmpeg)`；Android/iOS 路径分别由 `MediaCodec` 硬件枚举与 `VTIsHardwareDecodeSupported` 门控。
 - **Seen**：1×（2026-12-05）
 - **正确做法**：新增硬解开关前先枚举并实测可用硬件解码器（含 profile/分辨率/色彩格式），无真实实现时只显示实际软件后端或隐藏开关；把 `inbound-rtp.decoderImplementation`、FFmpeg `-decoders` 或平台 VT/MediaCodec 查询作为唯一证据。
+
+### L-048 移动端 N4 用户可见文案必须走本地化通道，禁止在 UI 里硬编码单一语言
+
+- **规则**：Android N4 的文案只能来自 `values/strings.xml` 与 `values-zh/strings.xml`（键必须一一对应）；iOS N4 及其共享渲染文件（`AppViewModel.swift`、`DeskPeerApp.swift`、`Session/WebRTCSessionEngine.swift`、`Views/QrScannerSheet.swift`、`Views/UpdatePromptSheet.swift`）的中文文案只能写成 `L10n.t("中文")` / `L10n.f("含 %@ 的中文", 参数)`，中文即键，英文放在 `ios/DeskPeerApp/Resources/en.lproj/Localizable.strings`，格式占位符必须与键一致；禁止字符串插值进入本地化键，判断状态文案时用 `L10n.matches`，不得比较显示文本。
+- **原因**：Android 早期按资源做了中英双语，iOS 却完全没有本地化，约 688 处中文字面量散落在视图里，英文系统用户看到的是纯中文；两端也没有应用内语言切换，无法与桌面端账号偏好 `language` 保持一致。
+- **证据**：2026-12-06 “双端 N4 国际化是否优化” 审计：Android `values` / `values-zh` 各 497 键且 N4 全部使用 `stringResource`；iOS 没有任何 `.strings` / `NSLocalizedString`。修复后新增 `internal/repoguard/mobile_i18n_test.go`（`TestIOSN4UserTextIsLocalized`、`TestAndroidStringsLocaleParity`、`TestAndroidN4HasNoHardcodedChinese`）。
+- **Seen**：1×（2026-12-06）
+- **正确做法**：新增文案时先加 Android 两份 strings、iOS `Localizable.strings`，再写 UI；语言偏好统一用账号字段 `language`（`system` / `zh-Hans` / `en`）；遗留的 iOS `Views/*` 与 `DeskPeerCore` 文案暂未本地化，迁移到 N4 时一并纳入守卫范围。

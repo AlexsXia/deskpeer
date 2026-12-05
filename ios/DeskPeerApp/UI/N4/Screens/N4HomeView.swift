@@ -38,14 +38,14 @@ struct N4HomeView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(n4.textMuted)
-                        TextField("搜索设备名、分组或 9 位设备码…", text: $searchQuery)
+                        TextField(L10n.t("搜索设备名、分组或 9 位设备码…"), text: $searchQuery)
                             .focused($searchFocused)
                     }
                 }
                 let onlineCount = vm.devices.filter(\.online).count
                 let favCount = vm.devices.filter(\.favorite).count
                 N4SegmentedRow(
-                    items: ["全部 (\(vm.devices.count))", "在线 (\(onlineCount))", "常用 (\(favCount))"],
+                    items: [L10n.f("全部 (%ld)", vm.devices.count), L10n.f("在线 (%ld)", onlineCount), L10n.f("常用 (%ld)", favCount)],
                     selectedIndex: filterTab
                 ) { filterTab = $0 }
 
@@ -85,11 +85,11 @@ struct N4HomeView: View {
     private var headerRow: some View {
         HStack(spacing: N4TokensGen.spaceS2) {
             N4BrandMark(size: 34)
-            Text("我的设备")
+            Text(L10n.t("我的设备"))
                 .font(.system(size: N4TokensGen.textLg, weight: .bold))
                 .foregroundStyle(n4.textPrimary)
             Spacer()
-            let rtt = vm.signalRTTMs.map { ApiClient.formatRttBadge(rttMs: $0, edgePop: vm.signalEdgePop) } ?? "未连接"
+            let rtt = vm.signalRTTMs.map { ApiClient.formatRttBadge(rttMs: $0, edgePop: vm.signalEdgePop) } ?? L10n.t("未连接")
             N4StatusPill(
                 text: rtt,
                 fg: vm.signalRTTMs != nil ? n4.success : n4.textMuted,
@@ -121,19 +121,19 @@ struct N4HomeView: View {
                 Image(systemName: "desktopcomputer")
                     .font(.system(size: 32))
                     .foregroundStyle(n4.textMuted)
-                Text("暂无可用电脑")
+                Text(L10n.t("暂无可用电脑"))
                     .font(.system(size: N4TokensGen.textMd, weight: .semibold))
                     .foregroundStyle(n4.textPrimary)
-                Text("在电脑端安装并登录同一个 DeskPeer 账号后，设备会自动出现在此处。")
+                Text(L10n.t("在电脑端安装并登录同一个 DeskPeer 账号后，设备会自动出现在此处。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textSecondary)
                     .multilineTextAlignment(.center)
                 Spacer().frame(height: N4TokensGen.spaceS2)
                 HStack(spacing: N4TokensGen.spaceS2) {
-                    N4SecondaryButton(title: "刷新列表") {
+                    N4SecondaryButton(title: L10n.t("刷新列表")) {
                         Task { await vm.refreshDevicesAndPreferences() }
                     }
-                    N4PrimaryButton(title: "输入远控码", action: onOpenGuest)
+                    N4PrimaryButton(title: L10n.t("输入远控码"), action: onOpenGuest)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -162,7 +162,8 @@ struct N4HomeView: View {
                             .lineLimit(1)
                     }
                     let formatted = RemoteCodeFormatter.format(device.deviceCode)
-                    Text("\(device.platform.uppercased()) · \(formatted.isEmpty ? "已绑定" : formatted)")
+                    let codeLabel = formatted.isEmpty ? L10n.t("已绑定") : formatted
+                    Text("\(device.platform.uppercased()) · \(codeLabel)")
                         .font(.system(size: N4TokensGen.textXs, design: .monospaced))
                         .foregroundStyle(n4.textMuted)
                         .lineLimit(1)
@@ -178,7 +179,7 @@ struct N4HomeView: View {
                 .buttonStyle(.plain)
 
                 N4StatusPill(
-                    text: device.online ? "连接" : "离线",
+                    text: device.online ? L10n.t("连接") : L10n.t("离线"),
                     fg: device.online ? n4.textOnPrimary : n4.textMuted,
                     bg: device.online ? n4.primaryStart : n4.grooveStart
                 )
@@ -186,7 +187,7 @@ struct N4HomeView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 if !device.isRemoteControllable {
-                    vm.showToast("暂不支持远程控制手机/平板端")
+                    vm.showToast(L10n.t("暂不支持远程控制手机/平板端"))
                 } else {
                     selectedDevice = device
                 }
@@ -208,17 +209,17 @@ private struct N4ConnectionPrepSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-            Text("连接 “\(device.name)”")
+            Text(L10n.f("连接 “%@”", device.name))
                 .font(.system(size: N4TokensGen.textLg, weight: .bold))
                 .foregroundStyle(n4.textPrimary)
             if !device.deviceCode.isEmpty {
-                Text("固定设备码：\(RemoteCodeFormatter.format(device.deviceCode))")
+                Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
                     .font(.system(size: N4TokensGen.textSm, design: .monospaced))
                     .foregroundStyle(n4.textSecondary)
             }
 
-            N4FieldBox(label: "无人值守 PIN（可选 6 位数字）", focused: pinFocused, isError: pinError) {
-                SecureField("留空直接免确认连接同账号设备", text: $pin)
+            N4FieldBox(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
+                SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
                     .keyboardType(.numberPad)
                     .focused($pinFocused)
                     .onChange(of: pin) { val in
@@ -227,27 +228,27 @@ private struct N4ConnectionPrepSheet: View {
                     }
             }
             if pinError {
-                Text("无人值守 PIN 必须为 6 位数字。")
+                Text(L10n.t("无人值守 PIN 必须为 6 位数字。"))
                     .font(.system(size: N4TokensGen.textXs))
                     .foregroundStyle(n4.danger)
             }
 
-            N4SectionLabel(text: "默认指针模式")
+            N4SectionLabel(text: L10n.t("默认指针模式"))
             N4SegmentedRow(
-                items: ["虚拟鼠标指针", "屏幕直接触控"],
+                items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
                 selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
             ) { idx in
                 vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
             }
 
             N4ToggleRow(
-                title: "强制使用 TURN 中继",
-                subtitle: "默认 P2P 直连，复杂网络下可开启手动中继。",
+                title: L10n.t("强制使用 TURN 中继"),
+                subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
                 isOn: $forceTurn
             )
 
             N4PrimaryButton(
-                title: pin.isEmpty ? "立即连接" : "使用 PIN 直连",
+                title: pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连"),
                 icon: "arrow.right",
                 disabled: !device.online
             ) {

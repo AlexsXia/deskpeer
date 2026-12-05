@@ -1,9 +1,11 @@
 package top.syngnat.deskpeer
 
 import android.app.Application
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.security.IdentityManager
@@ -24,6 +26,10 @@ class DeskPeerApp : Application() {
     private val networkLock = Any()
     private var lastNetworkHandle: Long? = null
     private var lastTransportMask: Int = -1
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(AppLanguage.wrapSaved(base, SecureStore.savedLanguageTag(base)))
+    }
 
     override fun onCreate() {
         super.onCreate()

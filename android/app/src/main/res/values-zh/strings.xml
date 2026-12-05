@@ -414,6 +414,11 @@
     <string name="settings_color_dark">深色</string>
     <string name="settings_color_light">浅色</string>
     <string name="settings_color_system">跟随系统</string>
+    <string name="settings_language_title">界面语言（账号同步）</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_language_zh">简体中文</string>
+    <string name="settings_language_en">English</string>
+    <string name="settings_language_hint">修改后立即生效，并与同账号的桌面端、iOS 端保持一致。</string>
     <string name="settings_rtt_ms">%1$d ms</string>
     <string name="settings_rtt_ms_pop">%1$d ms · %2$s</string>
     <string name="notice_signal_rtt">信令可达 · %1$s</string>
