@@ -9,9 +9,31 @@ import (
 	"os"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+var (
+	modWinMM            = windows.NewLazySystemDLL("winmm.dll")
+	procTimeBeginPeriod = modWinMM.NewProc("timeBeginPeriod")
+	procTimeEndPeriod   = modWinMM.NewProc("timeEndPeriod")
+)
+
+func beginWindowsHighResTimer() func() {
+	if procTimeBeginPeriod.Find() != nil || procTimeEndPeriod.Find() != nil {
+		return func() {}
+	}
+	// TIMERR_NOERROR == 0
+	ret, _, _ := procTimeBeginPeriod.Call(1)
+	if ret != 0 {
+		return func() {}
+	}
+	return func() {
+		_, _, _ = procTimeEndPeriod.Call(1)
+	}
+}
 
 func shouldUseDXGICapture() bool {
 	// DXGIDisplayStream attaches its dedicated capture thread to the active
@@ -86,17 +108,40 @@ func startVideoCaptureWithRelayCap(
 }
 
 func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps int, keepaliveInterval time.Duration, stdin io.WriteCloser) error {
-	buf := make([]byte, stream.FrameSize())
-	timeoutMs := uint32(max(8, min(33, 1000/max(fps, 1))))
-	hasFrame := false
-	lastWrite := time.Time{}
-	frameInterval := time.Second / time.Duration(max(fps, 1))
-	if keepaliveInterval <= 0 {
-		keepaliveInterval = 500 * time.Millisecond
-	}
+	// Request 1 ms Windows multimedia timer resolution while streaming so
+	// AcquireNextFrame timeouts and Go timers do not quantize to 15.625 ms
+	// (which previously collapsed 60 fps DXGI streams to ~31.7 fps).
+	endTimer := beginWindowsHighResTimer()
+	defer endTimer()
 
+	frameInterval := time.Second / time.Duration(max(fps, 1))
+	if keepaliveInterval <= 0 || keepaliveInterval > frameInterval {
+		keepaliveInterval = frameInterval
+	}
+	pacer := newRawFramePacer(keepaliveInterval)
+	maxTimeoutMs := max(8, min(33, int(frameInterval/time.Millisecond)))
+	observer := rawFrameObserverFromContext(ctx)
+
+	writer := newAsyncRawPipeWriter(ctx, stream.FrameSize(), stdin)
+	defer func() { _ = writer.close() }()
+
+	pendingSlot := -1
 	for ctx.Err() == nil {
-		loopStart := time.Now()
+		slot := pendingSlot
+		var buf []byte
+		if slot >= 0 {
+			buf = writer.slots[slot]
+		} else {
+			var werr error
+			slot, buf, werr = writer.captureBuffer()
+			if werr != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return werr
+			}
+		}
+		timeoutMs := uint32(pacer.readTimeoutMs(time.Now(), maxTimeoutMs))
 		got, err := stream.ReadFrame(buf, timeoutMs)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -105,31 +150,38 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 			return err
 		}
 		if got {
-			hasFrame = true
-			if _, werr := stdin.Write(buf); werr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return werr
-			}
-			lastWrite = time.Now()
-		} else if hasFrame && keepaliveDue(lastWrite, keepaliveInterval, time.Now()) {
-			if _, werr := stdin.Write(buf); werr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return werr
-			}
-			lastWrite = time.Now()
+			pendingSlot = slot
 		}
-		if elapsed := time.Since(loopStart); elapsed < frameInterval {
-			timer := time.NewTimer(frameInterval - elapsed)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil
-			case <-timer.C:
+		emitNow := time.Now()
+		if !pacer.shouldEmit(emitNow, pendingSlot >= 0) {
+			continue
+		}
+		if pendingSlot >= 0 {
+			if observer != nil {
+				observer(writer.slots[pendingSlot], stream.Width, stream.Height, stream.ProtectedContentMaskedOut())
 			}
+			if err := writer.submitFresh(pendingSlot); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
+			}
+			pendingSlot = -1
+			pacer.markEmitted(emitNow)
+			continue
+		}
+		lastBuf, err := writer.repeatLatest()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if lastBuf != nil {
+			if observer != nil {
+				observer(lastBuf, stream.Width, stream.Height, stream.ProtectedContentMaskedOut())
+			}
+			pacer.markEmitted(emitNow)
 		}
 	}
 	return nil

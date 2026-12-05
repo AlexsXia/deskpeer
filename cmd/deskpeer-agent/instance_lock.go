@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const agentExitAlreadyRunning = 3
@@ -35,6 +37,7 @@ type instanceLockMeta struct {
 	MTimeNS   int64  `json:"mtime_ns,omitempty"`
 	Size      int64  `json:"size,omitempty"`
 	ShareOnly bool   `json:"share_only,omitempty"`
+	IsSystem  bool   `json:"is_system,omitempty"`
 	ServerURL string `json:"server_url,omitempty"`
 }
 
@@ -62,6 +65,7 @@ func currentExecutableMeta() instanceLockMeta {
 	meta := instanceLockMeta{
 		PID:       os.Getpid(),
 		ShareOnly: envFlag("DESKPEER_SHARE_ONLY"),
+		IsSystem:  winlock.IsRunningAsSystem(),
 		ServerURL: normalizedAgentServerURL(),
 	}
 	if rawParent := strings.TrimSpace(os.Getenv("DESKPEER_PARENT_PID")); rawParent != "" {
@@ -114,6 +118,15 @@ func shouldReplaceLockHolder(mode string, holder, self instanceLockMeta) bool {
 			// Never let an anonymous share-only agent preempt a live signed-in
 			// account agent. Only take over if its parent DeskPeer process is dead.
 			return holder.ParentPID > 0 && holder.ParentPID != self.ParentPID && !parentProcessAliveFn(holder.ParentPID)
+		}
+		if self.IsSystem && !self.ShareOnly && !holder.IsSystem {
+			// A signed-in LocalSystem service agent must always reclaim the lock
+			// from a non-system user-mode fallback agent so lock-screen/UAC/SAS work.
+			return true
+		}
+		if !self.IsSystem && holder.IsSystem && !holder.ShareOnly {
+			// Never let a user-mode agent preempt a live signed-in LocalSystem service agent.
+			return false
 		}
 		if holder.ShareOnly && !self.ShareOnly {
 			return true

@@ -62,11 +62,6 @@ func videoRawStdinArgsWithRelayCap(
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats",
 		"-fflags", "nobuffer",
-	}
-	if encoder != "libsvtav1" {
-		args = append(args, "-use_wallclock_as_timestamps", "1")
-	}
-	args = append(args,
 		"-f", "rawvideo",
 		"-pixel_format", inputPixelFormat,
 		"-video_size", fmt.Sprintf("%dx%d", srcWidth, srcHeight),
@@ -74,8 +69,8 @@ func videoRawStdinArgsWithRelayCap(
 		"-i", "pipe:0",
 		"-an",
 		"-vf", vf,
-	)
-	args = append(args, videoCaptureFPSArgs(encoder, fps)...)
+		"-fps_mode", "passthrough",
+	}
 	return append(args, videoEncoderArgsWithChroma(codec, encoder, bitrate, fps, chroma444)...)
 }
 

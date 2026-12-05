@@ -285,9 +285,11 @@ type liveSession struct {
 	videoTracks         map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
 	videoSenders        map[protocol.VideoCodec]*webrtc.RTPSender
 	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
-	videoCodec           atomic.Value
-	videoCodecs          []protocol.VideoCodec
+	videoCodec             atomic.Value
+	videoCodecs            []protocol.VideoCodec
 	videoPolicyMu          sync.Mutex
+	activeCaptureBackend   atomic.Value
+	curtainGuard           curtainBlackFrameGuard
 	disableNativeCapture   atomic.Bool
 	videoMidStreamStalls   atomic.Int32
 	encoderSpeedDowngrades atomic.Int32
@@ -380,7 +382,7 @@ func main() {
 
 func writeAgentExitError(err error) {
 	fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
-	path := strings.TrimSpace(os.Getenv("DESKPEER_LOG_FILE"))
+	path := resolvedAgentLogPath()
 	if path == "" {
 		return
 	}
@@ -389,6 +391,7 @@ func writeAgentExitError(err error) {
 		return
 	}
 	defer file.Close()
+	finalizeServiceAgentLogFile(path)
 	fmt.Fprintf(file, "time=%s level=ERROR msg=\"agent exited\" err=%q\n", time.Now().Format(time.RFC3339), err)
 }
 
@@ -489,7 +492,7 @@ func run() error {
 		return err
 	}
 	defer releaseLock()
-	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "")
+	logger.Info("starting agent", "url", baseURL, "session", savedSession.RefreshToken != "", "is_system", winlock.IsRunningAsSystem(), "host_policy", hostsession.PolicyPath(), "unlock_cred", winlock.CredentialPath())
 	go natmap.Default().WarmUp(context.Background())
 	go warmVideoCodecSupport(logger)
 	writeStartupPermissionReport(logger)
@@ -2467,8 +2470,15 @@ func (s *liveSession) close() {
 	})
 }
 
+func resolvedAgentLogPath() string {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_LOG_FILE")); path != "" {
+		return path
+	}
+	return defaultServiceAgentLogPath()
+}
+
 func newAgentLogger() (*slog.Logger, func(), error) {
-	path := strings.TrimSpace(os.Getenv("DESKPEER_LOG_FILE"))
+	path := resolvedAgentLogPath()
 	if path == "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})), func() {}, nil
 	}
@@ -2479,6 +2489,7 @@ func newAgentLogger() (*slog.Logger, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	finalizeServiceAgentLogFile(path)
 	return slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo})), func() { _ = file.Close() }, nil
 }
 

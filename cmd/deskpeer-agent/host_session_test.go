@@ -409,3 +409,130 @@ func TestAutoLockOnDisconnectLocksAfterCurtainDisable(t *testing.T) {
 		t.Fatalf("disabled policy triggered lockCalls = %d, want 1", lockCalls)
 	}
 }
+
+func TestCaptureBackendSupportsPrivacyCurtain(t *testing.T) {
+	if !captureBackendSupportsPrivacyCurtain("windows", "dxgi") {
+		t.Fatal("windows dxgi must support privacy curtain")
+	}
+	if !captureBackendSupportsPrivacyCurtain("windows", "") {
+		t.Fatal("windows unset backend before video start must allow initial policy")
+	}
+	if captureBackendSupportsPrivacyCurtain("windows", "gdigrab") {
+		t.Fatal("windows gdigrab must refuse privacy curtain to prevent remote blackout")
+	}
+	if !captureBackendSupportsPrivacyCurtain("darwin", "avfoundation") {
+		t.Fatal("non-windows platforms use gamma LUT and must remain allowed")
+	}
+	if !captureBackendSupportsPrivacyCurtain("linux", "x11grab") {
+		t.Fatal("linux x11grab must remain allowed")
+	}
+}
+
+func TestCurtainBlackFrameGuardTripsAndIgnoresNormalDesktop(t *testing.T) {
+	var g curtainBlackFrameGuard
+	t0 := time.Unix(1700000000, 0)
+
+	// Normal desktop frame before curtain marks seenNonBlack and does not trip.
+	if abort, _ := g.observe(t0, false, false, false); abort {
+		t.Fatal("normal desktop frame before curtain must not trip")
+	}
+	if !g.seenNonBlack.Load() {
+		t.Fatal("expected seenNonBlack=true after non-black frame")
+	}
+	if g.shouldSample(false) {
+		t.Fatal("steady-state off-curtain frames should skip sampling once non-black seen")
+	}
+
+	// DRM masked-out flag on a VISIBLE desktop (isBlack=false) must NOT trip.
+	if abort, _ := g.observe(t0.Add(time.Second), true, false, true); abort {
+		t.Fatal("visible desktop with DRM region must not trip curtain guard")
+	}
+
+	// Brief black flash (<800ms) followed by normal frame must reset without tripping.
+	g.resetForEnable()
+	if abort, _ := g.observe(t0, true, true, false); abort {
+		t.Fatal("first black frame should not trip")
+	}
+	if abort, _ := g.observe(t0.Add(300*time.Millisecond), true, true, false); abort {
+		t.Fatal("short black flash should not trip")
+	}
+	if abort, _ := g.observe(t0.Add(500*time.Millisecond), true, false, false); abort {
+		t.Fatal("normal frame should reset streak")
+	}
+
+	// Sustained black frames after curtain on previously visible desktop trips at >=800ms.
+	if abort, _ := g.observe(t0.Add(1000*time.Millisecond), true, true, false); abort {
+		t.Fatal("frame 1 should not trip")
+	}
+	if abort, _ := g.observe(t0.Add(1400*time.Millisecond), true, true, false); abort {
+		t.Fatal("frame 2 should not trip")
+	}
+	abort, reason := g.observe(t0.Add(1850*time.Millisecond), true, true, false)
+	if !abort || reason != "dxgi_black_frames_after_curtain" {
+		t.Fatalf("observe sustained black = (%v, %q), want (true, dxgi_black_frames_after_curtain)", abort, reason)
+	}
+	// Already tripped: subsequent frames must not double-trip.
+	if abort2, _ := g.observe(t0.Add(2200*time.Millisecond), true, true, false); abort2 {
+		t.Fatal("guard must trip at most once until resetForEnable")
+	}
+
+	// ProtectedContentMaskedOut + solid black trips rapidly (>=300ms, 2 frames).
+	var gMasked curtainBlackFrameGuard
+	if abort, _ := gMasked.observe(t0, true, true, true); abort {
+		t.Fatal("first masked black frame should not trip immediately")
+	}
+	abort, reason = gMasked.observe(t0.Add(350*time.Millisecond), true, true, true)
+	if !abort || reason != "dxgi_protected_content_masked_out" {
+		t.Fatalf("observe masked black = (%v, %q), want (true, dxgi_protected_content_masked_out)", abort, reason)
+	}
+
+	// Curtain auto-enabled before first frame (seenNonBlack=false) still trips at >=2s.
+	var gStartup curtainBlackFrameGuard
+	for i := 0; i < 4; i++ {
+		if abort, _ := gStartup.observe(t0.Add(time.Duration(i)*400*time.Millisecond), true, true, false); abort {
+			t.Fatalf("startup frame %d tripped too early", i)
+		}
+	}
+	abort, reason = gStartup.observe(t0.Add(2100*time.Millisecond), true, true, false)
+	if !abort || reason != "dxgi_sustained_black_frames_with_curtain" {
+		t.Fatalf("observe startup sustained black = (%v, %q), want (true, dxgi_sustained_black_frames_with_curtain)", abort, reason)
+	}
+}
+
+func TestAbortPrivacyCurtainDisablesCurtainAndAudits(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	curtain := &fakeCurtain{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath: statePath,
+		curtain:       curtain,
+		log:           logger,
+	}
+	s := &liveSession{
+		id:           "sess-abort",
+		controllerID: "ctrl-1",
+		agent:        a,
+		done:         make(chan struct{}),
+	}
+	a.current = s
+	a.applyPrivacyCurtain(s, true, false)
+	if !curtain.Active() || !s.privacyCurtain.Load() {
+		t.Fatal("expected curtain active before abort")
+	}
+
+	a.abortPrivacyCurtain(s, "dxgi_black_frames_after_curtain", "auto disabled", "remote warning")
+	if curtain.Active() || s.privacyCurtain.Load() {
+		t.Fatal("expected abortPrivacyCurtain to disable curtain and clear session state")
+	}
+	state, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.PrivacyCurtain {
+		t.Fatalf("expected published PrivacyCurtain=false after abort, got %#v", state)
+	}
+	if len(state.AuditEvents) == 0 {
+		t.Fatal("expected abort audit event")
+	}
+}

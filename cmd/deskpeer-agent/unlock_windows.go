@@ -26,6 +26,10 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 			return
 		}
 		if !winlock.IsSessionLocked() {
+			if s.agent != nil && s.agent.log != nil {
+				desk, _ := winlock.ActiveInputDesktopName()
+				s.agent.log.Info("auto-unlock skipped: Windows session is not locked", "session_id", s.id, "desktop", desk)
+			}
 			return
 		}
 		if !winlock.IsRunningAsSystem() {
@@ -49,7 +53,13 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 			s.agent.log.Info("attempting trusted auto-unlock on Windows lock screen", "session_id", s.id, "controller_device_id", s.controllerID, "cred_path", credPath)
 		}
 		s.addHostAudit("unlock", "检测到锁屏，正在为可信设备执行自动解锁")
-		if err := winlock.UnlockLockScreen(secret); err != nil {
+		var logStep func(msg string, args ...any)
+		if s.agent != nil && s.agent.log != nil {
+			logStep = func(msg string, args ...any) {
+				s.agent.log.Info(msg, append([]any{"session_id", s.id}, args...)...)
+			}
+		}
+		if err := winlock.UnlockLockScreenWithLog(secret, logStep); err != nil {
 			if s.agent != nil && s.agent.log != nil {
 				s.agent.log.Warn("trusted auto-unlock failed", "session_id", s.id, "err", err)
 			}

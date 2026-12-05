@@ -250,6 +250,11 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	changes <- svc.Status{State: svc.StartPending}
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
+	pipeFinished := make(chan struct{})
+	go func() {
+		defer close(pipeFinished)
+		runServiceControlPipeServer(ctx, h.config, h.log)
+	}()
 	go func() {
 		var healedSessionID uint32
 		var healedUserSID string
@@ -301,6 +306,10 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				if h.log != nil {
 					h.log.Warn("session runner did not stop before service deadline")
 				}
+			}
+			select {
+			case <-pipeFinished:
+			case <-time.After(1 * time.Second):
 			}
 			return false, 0
 		}
