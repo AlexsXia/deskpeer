@@ -351,6 +351,57 @@ func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
 	}
 }
 
+func TestN4SettingsBridgeExposesAutoUnlockAndLegacyServerPreservesAutoLock(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+	prefsPath := filepath.Join(dir, "ui-prefs.json")
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+	t.Setenv("DESKPEER_UI_PREFS_PATH", prefsPath)
+
+	a := newSettingsTestApp(appearanceDark)
+	if a.buildN4SettingsState().HostAutoUnlock {
+		t.Fatal("expected HostAutoUnlock=false initially")
+	}
+	a.buildN4SettingsActions().SetHostAutoUnlock(true)
+	if !a.buildN4SettingsState().HostAutoUnlock {
+		t.Fatal("expected SetHostAutoUnlock(true) to update N4 SettingsState")
+	}
+	pol, err := hostsession.LoadPolicy(policyPath)
+	if err != nil || !pol.AutoUnlock {
+		t.Fatalf("persisted policy after N4 toggle = (%#v, %v), want AutoUnlock=true", pol, err)
+	}
+
+	// Legacy server response omitting auto_lock_on_disconnect must NOT clobber local AutoLockOnDisconnect=true.
+	local := defaultLocalUIPrefs()
+	local.AccountPrefs.AutoLockOnDisconnect = true
+	local.AutoLockOnDisconnect = true
+	var legacyIncoming client.AccountPreferences
+	if err := json.Unmarshal([]byte(`{"theme_preset":"n4","color_mode":"dark"}`), &legacyIncoming); err != nil {
+		t.Fatal(err)
+	}
+	if legacyIncoming.AutoLockKnown {
+		t.Fatal("expected AutoLockKnown=false when field omitted by legacy server")
+	}
+	preserved := preserveLegacyPreferences(legacyIncoming, local, nil)
+	if !preserved.AutoLockOnDisconnect {
+		t.Fatal("legacy server omitting auto_lock_on_disconnect must preserve local AutoLockOnDisconnect=true")
+	}
+
+	// Upgraded server explicitly returning auto_lock_on_disconnect=false MUST take effect.
+	var modernIncoming client.AccountPreferences
+	if err := json.Unmarshal([]byte(`{"theme_preset":"n4","color_mode":"dark","auto_lock_on_disconnect":false}`), &modernIncoming); err != nil {
+		t.Fatal(err)
+	}
+	if !modernIncoming.AutoLockKnown {
+		t.Fatal("expected AutoLockKnown=true when server returns auto_lock_on_disconnect")
+	}
+	updated := preserveLegacyPreferences(modernIncoming, local, nil)
+	if updated.AutoLockOnDisconnect {
+		t.Fatal("explicit auto_lock_on_disconnect=false from upgraded server must disable auto-lock")
+	}
+}
+
 func TestSettingsViewMacPermissionsMenuAndNoDuplicateButtons(t *testing.T) {
 	setupSettingsTestLocale(t, "en")
 	origOS := currentSettingsOS

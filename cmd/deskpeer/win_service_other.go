@@ -21,6 +21,8 @@ func (a *app) refreshWindowsServiceStatus() winlock.ServiceStatus {
 
 func (a *app) syncWindowsServiceConfig(_ string, _ bool) error { return nil }
 
+func (a *app) syncWindowsServiceConfigIfRunning() {}
+
 func (a *app) enableWindowsService() {}
 
 func (a *app) uninstallWindowsService() {}

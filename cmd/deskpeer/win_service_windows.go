@@ -137,6 +137,22 @@ func windowsServiceExecutable() (string, error) {
 	return "", errors.New("deskpeer-service.exe is missing from the DeskPeer package")
 }
 
+func (a *app) syncWindowsServiceConfigIfRunning() {
+	if !a.isWindowsServiceRunning() {
+		return
+	}
+	baseURL := ""
+	if c := a.apiClient(); c != nil {
+		baseURL = c.BaseURL()
+	}
+	shareOnly := a.user.ID == ""
+	go func() {
+		if err := a.syncWindowsServiceConfig(baseURL, shareOnly); err != nil {
+			log.Printf("sync windows service config: %v", err)
+		}
+	}()
+}
+
 func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 	baseURL = effectiveServerURL(baseURL)
 	downloadDir := sessionDownloadDir()
@@ -202,9 +218,13 @@ func (a *app) enableWindowsService() {
 		}
 		if err == nil {
 			a.stopManagedAgentAndWait()
-			preSyncErr := a.syncWindowsServiceConfig(baseURL, shareOnly)
+			_ = a.syncWindowsServiceConfig(baseURL, shareOnly)
 			err = winlock.InstallServiceElevated(serviceExe, agentExe, winlock.ServiceConfigPath(), winlock.CurrentUserSIDString())
-			if err == nil && preSyncErr != nil {
+			if err == nil {
+				// Always re-sync after InstallServiceElevated because healing
+				// ProgramData\DeskPeer DACLs can switch winlock.CredentialPath()
+				// from %AppData% to ProgramData; writeFileIfChanged is a no-op
+				// when nothing changed.
 				err = a.syncWindowsServiceConfig(baseURL, shareOnly)
 			}
 		}

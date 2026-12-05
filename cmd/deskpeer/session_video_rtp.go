@@ -1027,6 +1027,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 				}
 				cs.renderedFrameCount.Add(1)
 				cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
+				cs.clearTransientDesktopWarningIfActive()
 				decodedFrames++
 				cs.firstFrameOnce.Do(func() {
 					cs.firstFrameReady.Store(true)

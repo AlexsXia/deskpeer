@@ -75,6 +75,7 @@ type SettingsState struct {
 	WinServiceInstalled     bool
 	WinServiceRunning       bool
 	WinServiceBusy          bool
+	HostAutoUnlock          bool
 	UnlockCredConfigured    bool
 	UnlockPasswordInput     string
 	ShowUnlockPassword      bool
@@ -120,6 +121,7 @@ type SettingsActions struct {
 	ToggleAutostart           func(bool)
 	InstallWinService         func()
 	UninstallWinService       func()
+	SetHostAutoUnlock         func(bool)
 	SetUnlockPasswordInput    func(string)
 	SetShowUnlockPassword     func(bool)
 	SaveUnlockCredential      func()
@@ -220,6 +222,9 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.UninstallWinService == nil {
 		out.UninstallWinService = func() {}
+	}
+	if out.SetHostAutoUnlock == nil {
+		out.SetHostAutoUnlock = func(bool) {}
 	}
 	if out.SetUnlockPasswordInput == nil {
 		out.SetUnlockPasswordInput = func(string) {}

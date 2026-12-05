@@ -149,6 +149,7 @@ type controllerSession struct {
 	swapCmdCtrl        bool
 	sessionWinFocused  atomic.Bool
 	winKeyHook         *winKeyHook
+	term               *sessionTerminalState
 	requestTimer     *time.Timer
 	negotiationTimer *time.Timer
 	inputMu                sync.Mutex
@@ -334,6 +335,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 	if !requestedChannels.Input {
 		requestedPerms.Mouse = false
 		requestedPerms.Keyboard = false
+		requestedPerms.Terminal = false
 	}
 	if !requestedChannels.Clipboard {
 		requestedPerms.Clipboard = false
@@ -505,8 +507,14 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 					}
 				}()
 				cs.updateSessionUI(func() {
-					if cs.app.session == cs && !strings.Contains(cs.status, "fps") {
-						cs.status = "Connected; waiting for screen…"
+					if cs.app.session == cs {
+						if cs.isHeadlessMode() {
+							if !cs.isHeadlessReady() {
+								cs.status = "Connected; starting remote shell…"
+							}
+						} else if !strings.Contains(cs.status, "fps") {
+							cs.status = "Connected; waiting for screen…"
+						}
 					}
 				})
 			case webrtc.PeerConnectionStateFailed:
@@ -715,6 +723,7 @@ func (cs *controllerSession) bindChannels() {
 	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleFile(msg.Data)
 	})
+	cs.bindTerminalChannel()
 }
 
 func (cs *controllerSession) audioLabel(source audio.Source) string {
@@ -1164,15 +1173,10 @@ func (cs *controllerSession) handleControl(data []byte) {
 	case protocol.ControlMonitors:
 		cs.updateSessionUI(func() {
 			cs.monitors = message.Monitors
-			found := false
-			for _, monitor := range cs.monitors {
-				if monitor.ID == cs.selectedMonitor {
-					found = true
-					break
-				}
-			}
-			if !found && len(cs.monitors) > 0 {
-				cs.selectedMonitor = cs.monitors[0].ID
+			selected, requestSelect := resolveSessionMonitor(cs.monitors, cs.selectedMonitor, message.MonitorID)
+			cs.selectedMonitor = selected
+			if requestSelect {
+				_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlSelectMonitor, MonitorID: selected})
 			}
 			if monitor, ok := cs.selectedMonitorInfo(); ok {
 				cs.applyMonitorDefaults(monitor)
@@ -1261,23 +1265,32 @@ func (cs *controllerSession) handleControl(data []byte) {
 			cs.updateSessionUI(func() {})
 		}
 	case protocol.ControlError:
-		if message.Code == protocol.ErrorCodeVideo || message.Code == protocol.ErrorCodeScreenCapture || message.Code == protocol.ErrorCodeScreenPermission {
+		warnCode := message.Code
+		if isTransientDesktopUnavailableError(message.Code, message.Message) {
+			warnCode = protocol.ErrorCodeDesktopUnavailable
+		} else if isFatalRemoteVideoError(message.Code, message.Message) {
 			cs.videoFallbackPending.Store(true)
 			go cs.stopVideoDecoder()
 		}
-		localized := localizeRemoteError(message.Code, message.Message)
+		localized := localizeRemoteError(warnCode, message.Message)
 		if localized == "" {
 			localized = tr("The remote device reported an error.")
 		}
-		if message.Code == protocol.ErrorCodeFileTransfer {
+		if warnCode == protocol.ErrorCodeFileTransfer {
 			cs.failActiveFileTransfer(localized)
 		}
-		cs.setRemoteWarning(message.Code, localized, 15*time.Second)
+		ttl := 15 * time.Second
+		if warnCode == protocol.ErrorCodeDesktopUnavailable {
+			ttl = 0
+		}
+		cs.setRemoteWarning(warnCode, localized, ttl)
 		cs.updateSessionUI(func() {
-			if !cs.firstFrameReady.Load() {
+			if !cs.firstFrameReady.Load() && warnCode != protocol.ErrorCodeDesktopUnavailable {
 				cs.status = tr("Remote error: ") + localized
 			}
 		})
+	case protocol.ControlTerminalMode:
+		cs.handleTerminalModeControl(message)
 	case protocol.ControlFileProgress:
 		if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
 			cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
@@ -1439,7 +1452,9 @@ func (a *app) sessionView(c *ui.Context) {
 			}
 			ui.Row(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				ui.Box(c).Grow(1).HeightPercent(100).MinWidth(0).Children(func() {
-					if cs != nil && cs.bitmap != nil {
+					if cs != nil && cs.isHeadlessMode() {
+						cs.renderLegacyTerminalStage(c, p)
+					} else if cs != nil && cs.bitmap != nil {
 						imageView := ui.Image(c, cs.bitmap).
 							Fill().
 							Fit(ui.Contain).
@@ -1670,7 +1685,7 @@ func localizeRemoteError(code protocol.ErrorCode, message string) string {
 			return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
 		}
 		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
-	case protocol.ErrorCodeFileTransfer, protocol.ErrorCodeInputSASService:
+	case protocol.ErrorCodeFileTransfer, protocol.ErrorCodeInputSASService, protocol.ErrorCodeDesktopUnavailable:
 		return tr(strings.TrimSpace(message))
 	default:
 		return strings.TrimSpace(message)
@@ -2699,7 +2714,10 @@ func (cs *controllerSession) receiveLoop() {
 				cs.mu.Unlock()
 				cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
 			}
-			log.Printf("session %s accepted after %s", cs.id, time.Since(cs.startedAt))
+			log.Printf("session %s accepted after %s (headless=%v)", cs.id, time.Since(cs.startedAt), payload.Headless)
+			if payload.Headless {
+				cs.enableHeadlessMode("")
+			}
 			cs.stopRequestTimeout()
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)
 			cs.beginOffer(payload.VideoCodecs)
@@ -2784,30 +2802,8 @@ func (cs *controllerSession) beginOffer(agentCodecs []protocol.VideoCodec) {
 	}
 	cs.offerSent = true
 	cs.mu.Unlock()
-	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
-	negotiated := protocol.VideoCodecNegotiationOrder(desktopVideoCodecs(), agentCodecs)
-	if len(negotiated) > 0 {
-		added := make([]protocol.VideoCodec, 0, len(negotiated))
-		for _, codec := range negotiated {
-			if err := cs.peer.AddVideoReceiver(codec); err != nil {
-				log.Printf("session %s add %s video receiver: %v", cs.id, codec, err)
-				continue
-			}
-			added = append(added, codec)
-		}
-		negotiated = added
-	}
-	if len(negotiated) == 0 {
-		cs.failActiveSession(tr("No common RTP video codec. Update DeskPeer on both devices."), "Session failed")
+	if !cs.setupOfferVideoCodecs(agentCodecs) {
 		return
-	} else {
-		cs.mu.Lock()
-		cs.videoCodecChoices = append([]protocol.VideoCodec{protocol.VideoCodecAuto}, negotiated...)
-		cs.videoCodecIndex = 0
-		cs.mu.Unlock()
-		cs.updateSessionUI(func() {
-			cs.setVideoCodecIndex(0)
-		})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
