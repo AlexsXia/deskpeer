@@ -219,9 +219,10 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 - `POST /sessions`
 - `POST /sessions/{id}/end`
 - `GET /ice`
+- `GET /ice/custom` / `PUT /ice/custom` / `DELETE /ice/custom`
 - `GET /healthz`
 
-`GET /ice`（及 `/guest/ice`、`/share/ice`）返回 STUN/TURN URL、可选的 `turn_nodes` 分组节点列表（按 host 分组，支持通过 `DESKPEER_TURN_LABELS=host=label,...` 附带展示名，以及 `DESKPEER_TURN_MAX_KBPS=host=kbps,...` 按节点下发 `max_kbps`，支持 `1000–1000000` kbps 即 1 Mbps–1 Gbps）和默认 12 小时的临时凭证。该有效期必须覆盖整个远程会话；10 分钟会导致 Pion 在第 10 分钟刷新 allocation 时收到 401。TURN 用户名格式为 `<expiry>:<user_id>:<nonce>`，其中 nonce 每次请求随机生成，避免 coturn 的 `user-quota` 在同一用户名的多个 allocation 间触发 `486 Allocation Quota Reached`。密码为服务端用共享密钥对完整用户名计算的 HMAC-SHA1；部署多个 TURN 节点时各节点共用同一 `static-auth-secret`（与 `DESKPEER_TURN_SECRET` 一致），无需按节点分别签发密码。控制端在未返回 `turn_nodes` 的旧版服务端上会自动按 host 对 `turn:`/`turns:` URL 分组，支持并发 UDP STUN Binding Request（TCP 握手回退）测速：自动模式下选择最低延迟可用节点，手动模式锁定用户指定节点，并通过 `session.request.payload.turn_host` 告知 Agent 优先该节点（保留其余节点作为跨中继兜底）；双方均按当前选中节点的 `max_kbps` 动态调整中继码率、帧率、发包整形和 UI 滑块范围。
+`GET /ice`（及 `/guest/ice`、`/share/ice`）返回 STUN/TURN URL、可选的 `turn_nodes` 分组节点列表（按 host 分组，支持通过 `DESKPEER_TURN_LABELS=host=label,...` 附带展示名、`DESKPEER_TURN_MAX_KBPS=host=kbps,...` 按节点下发 `max_kbps`，以及可选的节点级独立 `username`/`credential` 与 `custom` 标记）和默认 12 小时的临时凭证。账号可通过 `GET/PUT/DELETE /api/v1/ice/custom` 配置私有 STUN/TURN 中继（支持 `off` / `custom_only` / `merge` 三模式以及 `coturn` 共享密钥 HMAC 签发或静态账密）；服务端使用 AES-256-GCM（密钥由 `DESKPEER_DATA_KEY` 派生，未配置时回落 `DESKPEER_TURN_SECRET`，AAD 绑定 `user_id`）加密存储于 `user_custom_ice` 表且接口永不回传明文密钥。该配置同时适用于官方信令与自建信令，对该账号下的全部控制端、被控端（含无头 Linux）及访客连入会话自动生效；`merge` 模式下三端 WebRTC 构造 `ICEServer` 时按 `turn_nodes[i]` 携带的独立凭证拆分服务器条目，使自建与官方节点可并行测速与切换。TURN 临时凭证默认 12 小时必须覆盖整个远程会话；用户名格式为 `<expiry>:<user_id>:<nonce>` 避免 `user-quota` 触发 `486 Allocation Quota Reached`。控制端在未返回 `turn_nodes` 的旧版服务端上会自动按 host 对 `turn:`/`turns:` URL 分组，支持并发 UDP STUN Binding Request（TCP 握手回退）测速：自动模式下选择最低延迟可用节点，手动模式锁定用户指定节点，并通过 `session.request.payload.turn_host` 告知 Agent 优先该节点（保留其余节点作为跨中继兜底）；双方均按当前选中节点的 `max_kbps` 动态调整中继码率、帧率、发包整形和 UI 滑块范围。
 
 ### 6.2 WebSocket
 

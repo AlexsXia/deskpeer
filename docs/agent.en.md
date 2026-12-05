@@ -51,6 +51,7 @@ deskpeer-agent
 How to connect:
 - **Same-account trusted access**: Sign in on Desktop, Android, or iOS and click the host under **My devices** to open an interactive PTY terminal and transfer files over P2P or TURN.
 - **Cross-account / guest access**: Enter the host's permanent **9-digit Device Code + 6-digit unattended PIN** from any controller.
+- **Automatic Custom STUN/TURN inheritance**: If your account has configured a self-hosted relay under **Settings → Custom STUN / TURN Relay** on any client, headless Agents inherit it automatically via `/api/v1/ice` with no local Agent config needed (see [`docs/self-hosting.en.md`](self-hosting.en.md)).
 
 You can also run with environment variables or a credentials file:
 

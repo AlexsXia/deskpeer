@@ -1,0 +1,16 @@
+# Standalone coturn relay stack for use with either:
+#   - Official DeskPeer signaling server (configure in Settings -> Custom STUN / TURN Relay), OR
+#   - An additional remote TURN node attached to your self-hosted deskpeer-server.
+#
+# Required firewall / cloud security group ports:
+#   - 3478/udp, 3478/tcp (STUN + TURN)
+#   - 49000-49500/udp    (TURN media relay range)
+services:
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: deskpeer-coturn
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]

@@ -365,7 +365,7 @@
 - **Seen**：1×（2026-12-05）
 - **正确做法**：凡跨海大文件拉取统一启用多连接 HTTP/1.1 Range + 短停滞探测 + 进度重置重试 + 缓存代理探测；凡 `LocalSystem` 与普通用户共享的原子替换文件，既要在写入前复制保留源 DACL，也要在服务侧监听变更复愈，并区分“显式注销”与“启动期恢复未完成”。
 
-### L-040 账号级自定义 STUN/TURN 必须加密落库、接口掩码不回传密钥，并在合并模式下按节点独立签发与拆分 WebRTC `ICEServer`
+### L-041 账号级自定义 STUN/TURN 必须加密落库、接口掩码不回传密钥，并在合并模式下按节点独立签发与拆分 WebRTC `ICEServer`
 
 - **规则**：
   1. 支持“官方 Signal + 用户自建 STUN/TURN”与“自建 Signal + 账号级自建 STUN/TURN”的 `GET/PUT/DELETE /api/v1/ice/custom` 必须把用户 `auth_secret` / `password` 使用 AES-256-GCM（密钥由 `DESKPEER_DATA_KEY` 派生、未设时回退 `DESKPEER_TURN_SECRET`，AAD 绑定 `user_id` 防跨账号替换）加密存储于 `user_custom_ice`；`GET`/`PUT` 响应永不回传明文密钥（仅返回 `has_secret` / `has_password`），编辑已有 `host` 且留空密钥时自动保留既有加密值；
@@ -375,3 +375,28 @@
 - **证据**：2026-12-05 实现与回归单测：`internal/store/custom_ice_test.go`（校验 SQLite 密文不含明文密钥、错密钥解密失败、跨账号 AAD 篡改拒绝）、`internal/server/custom_ice_test.go`（掩码校验、`custom_only` 自动推 STUN、`merge` 混合 HMAC + 静态账密 + 官方节点独立验签、留空保留原密钥）、`internal/session/peer_ice_test.go`（`TestBuildICEServersSupportsPerNodeCredentials`）、`cmd/deskpeer/custom_ice_test.go`、Android `ProtocolModelsTest.kt` / `TurnNodeSelectorTest.kt`（173/173 单测通过）与 iOS `DeskPeerCoreVerify/main.swift` / `DeskPeerCoreTests.swift`。
 - **Seen**：1×（2026-12-05）
 - **正确做法**：凡跨端新增账号托管密钥能力，统一采用“AES-256-GCM + 行级 AAD + 接口掩码 + 留空保原值 + 节点级独立 WebRTC 凭证”模式，并把用户文档按“方案速选 → 最简路径优先”组织避免路线交错。
+
+### L-042 Windows `SendSAS` 与跨会话锁屏必须经由 Session 0 系统服务进程执行，自动解锁须适配 `DisableCAD=0`/Win11 键程与 `WTSSessionInfoEx`，隐私黑屏须防 `gdigrab` 与全黑帧熔断
+
+- **规则**：
+  1. `LocalSystem` 托管 `deskpeer-agent.exe` 在 `DESKPEER_LOG_FILE` 被安全清理为空时必须自动写入固定、校验无重解析点、受保护 DACL（`D:P(A;;FA;;;SY)(A;;FA;;;BA)`）的 `C:\ProgramData\DeskPeer\service-agent.log`（5 MiB 轮转），严禁因 `CREATE_NO_WINDOW` 丢失 stderr 陷入排障盲区；实例锁（`instance_lock.go`）在 `stale` 模式下必须赋予已登录 `LocalSystem` Agent 绝对优先权（可随时接管非系统用户态 Agent，反向禁止抢占）；
+  2. `sas.dll!SendSAS(FALSE)` 与跨会话断开锁屏必须由运行在 **Session 0** 的 SCM 宿主进程 `deskpeer-service.exe` 通过仅限 `LocalSystem` 访问的命名管道（`\\.\pipe\DeskPeerServiceControl`，`D:P(A;;GA;;;SY)`）代理执行，而非只在 Session 1 子进程 `deskpeer-agent.exe` 中直接调用；断开锁屏在 `deskpeer-agent lock-screen` 与 `rundll32.exe` 之后必须保留 `WTSDisconnectSession(0, sessionID, FALSE)` 作为加固企业版/LTSC 兜底，并结合 `WTSSessionInfoEx`（`SessionFlags == 0` 表示已锁，Win7 反相）与 `OpenInputDesktop=="Winlogon"` 双重校验锁屏态；
+  3. Windows 自动解锁（`internal/winlock`）必须读取 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\DisableCAD`：`DisableCAD == 0` 时首轮（及常规重试轮）必须通过 Session 0 发送 `SendSAS` 越过“按 Ctrl+Alt+Del 解锁”屏；唤醒显示用非零相对位移鼠标事件（`+4/-4`）而非 `Dx=0,Dy=0`；每次 `SendInput` 虚拟键按下与抬起间隔 `≥ 25ms` 并等待 `LockApp → LogonUI` 焦点就绪（`1300ms`），ASCII 字母数字直接映射标准 VK 并补偿 Caps Lock 状态（规避 `LocalSystem` 默认键盘布局/IME 偏差），失败重试前清理错误弹窗；日志严禁打印凭据明文；
+  4. 隐私黑屏除在底层校验 Windows 10 2004（Build 19041）外，桌面端 Legacy 与 N4 设置页均须在 `!privacycurtain.Supported()` 时拒绝开启/持久化并给出明确版本提示；Windows Agent 侧禁止在 `gdigrab` 后端启用隐私黑屏（回退即自动关闭），并在 DXGI 采集流中持续检测 `ProtectedContentMaskedOut` 与采样全黑帧（`IsBGRAFrameMostlyBlack`），一旦确认黑屏泄漏即自动熔断关闭隐私黑屏并通过非致命错误码 `privacy_curtain_unsupported` 通知控制端恢复画面。
+- **原因**：用户实测 `v0.0.56` 在一台 **Windows 10 Enterprise LTSC 2019（1809，Build 17763，`disablecad=0`）** 主机及 Windows 11 主机上反馈：（1）重装系统服务前 `service.log` 每 30 秒报 `exit_code=3`，重装后 `Ctrl+Alt+Del` 虽不再提示缺权限却毫无效果（`SendSAS(FALSE)` 从 Session 1 子进程调用被 Win10 静默丢弃）；（2）Win10 与 Win11 自动解锁均失败（Win10 `disablecad=0` 无法用空格呼出输入框，Win11 0ms 瞬发按键、`Dx=0` 未唤醒显示、焦点未就绪及 Caps Lock/布局偏差导致输入被吞）；（3）Win10 自动锁屏失败；（4）Build 17763 低于 19041 且旧版 Legacy 设置页仍允许写入 `privacy_curtain: true` 并弹绿色成功提示，同时 `gdigrab` 或显卡/MPO 异常黑帧缺乏自动熔断保护。
+- **证据**：2026-12-05 用户现场 PowerShell 诊断输出（`Windows 10 Enterprise LTSC 2019 / 1809 / Build 17763`、`SoftwareSASGeneration=3`、`disablecad=0`、`service.log` `16:22:48–16:26:09` 连续 `exit_code=3`、`host-policy.json` 全 `true`）及 Win11 自动解锁复现反馈。新增跨平台回归单测：`internal/winlock/service_ipc_test.go`、`internal/winlock/unlock_policy_test.go`、`cmd/deskpeer-agent/instance_lock_test.go`（`LocalSystem` 锁优先级）、`internal/capture/select_test.go`（`TestIsBGRAFrameMostlyBlack`）、`cmd/deskpeer-agent/host_session_test.go`（`TestCaptureBackendSupportsPrivacyCurtain`、`TestCurtainBlackFrameGuardTripsAndIgnoresNormalDesktop`、`TestAbortPrivacyCurtainDisablesCurtainAndAudits`）、`cmd/deskpeer/settings_view_test.go`（`TestSetPersistentHostPrivacyCurtainRejectsUnsupportedHost`），并通过 `GOOS=windows GOARCH=amd64 go vet` / `go test -c` 与全量 `verify-local.sh` 校验。
+- **Seen**：1×（2026-12-05）
+- **正确做法**：所有依赖 Windows SCM Session 0 特权的系统调用（`SendSAS`、跨会话控制台锁屏）一律放在 `deskpeer-service.exe` 内 via LocalSystem-only Named Pipe；凡可能影响远控可见性的主机遮罩能力必须带捕获帧自检熔断；服务托管进程一律配备安全固定路径诊断日志。
+
+### L-043 稳帧必须同步根治五处瓶颈：全编码器稳态补帧与无漂移节拍、Windows DXGI 高精度时钟与三缓冲管道、SVT-AV1 `rtc=1`、VP9/VP8 关键帧控峰与异步 RTP 发包解耦
+
+- **规则**：
+  1. 原始采集管道（macOS `ScreenCaptureKit` 与 Windows `DXGI`）对 **所有** 编码器（`libsvtav1`、`av1_*`、`libvpx-vp9`、`libvpx`）统一按标称帧间隔补帧（`rawPipeKeepaliveInterval = 1/fps`，禁止再把 `libvpx-vp9`/`libvpx` 留在 `500ms` 导致空闲掉到 2 fps、动态 5–55 fps 剧烈跳动），并统一由单调截止时间节拍器 `rawFramePacer` 调度（避免 `lastWrite = time.Now()` 累计漂移及 `ReadFrame` + `time.NewTimer` 双重等待），同时 `videoRawStdinArgsWithRelayCap` 移除 `-use_wallclock_as_timestamps 1` 统一走 `-fps_mode passthrough`；
+  2. Windows `pumpDXGIFrames` 必须在推流期间申请 `winmm.dll!timeBeginPeriod(1)`（结束 `timeEndPeriod(1)`），并将 `8.3+ MB` BGRA `stdin.Write` 放入三缓冲 `asyncRawPipeWriter` 独立写协程，避免默认 15.625 ms 系统时钟粒度和同步写管道把 60 fps 直接砍半到 ~31.7 fps；
+  3. `libsvtav1` 必须开启 **`rtc=1`**（`-svtav1-params rtc=1:rc=2:...`），防止 preset ≥ 9 在非 RTC 模式下禁用屏幕内容工具导致关键帧暴涨至 349–753 KB（4M TURN 冻结 >430 ms）；
+  4. `libvpx-vp9` / `libvpx` 严禁将 `-qmax` 压死在 `32`/`38` 或将 `-bufsize` 设成整整 1 秒：必须放宽 `-qmax`（50–60）、加 `-overshoot-pct 15`、`-max-intra-rate`（150/180）、`-static-thresh 1` 与 250 ms `-bufsize`，并将 GOP 设为 3s（`min(max(fps*3, 60), 240)`），把 1–2 MB 巨型关键帧压降 3.5×–5× 且保持 60 fps 静态屏仅 ~32 kbps；
+  5. Agent 侧必须将 `writePacedRTP` 从 `IVFFrameReader` 读流协程解耦到有界异步发送队列（`cap=4`），防止大帧整形等待反向阻塞 FFmpeg `stdout`/`stdin`；桌面控制端 `videoDisplayLoop` 将每秒一次的 `cs.status` 文案更新合并进当帧已有的 `sessionWin.Update` 回调，减少主线程重复整树重排。
+- **原因**：用户实测 `v0.0.56` 仍反馈“帧率真的稳定不住，还很低”。结合本机 `ui-prefs.json`（默认 `vp9` + `sharp_text_444: true` + `100M` 上限）与 `managed-agent.log` 及打包 FFmpeg（SVT-AV1 v4.3.0 / libvpx-vp9）实测基准定位：（1）Windows `pumpDXGIFrames` 在 15.6 ms 时钟粒度 + 未夹紧 `timeoutMs` 下 60 fps 实测掉至 `31.7 fps`；（2）`libvpx-vp9` `500ms` 保活在 30Hz 滚动+静态下测出 `[30, 30, 2, 2] fps` 剧烈抖动；（3）SVT-AV1 缺 `rtc=1` 时 preset 9/10 关键帧高达 `349–753 KB`（4M TURN 触发 432 ms 卡顿与 17 Mbps 突发）；（4）VP9 `-qmax 32/38` + 1s `-bufsize` 导致 1080p 关键帧高达 `989–2,068 KB` 且超发码率 47–150%，在家宽上行或 TURN 触发丢包等待下一个关键帧。
+- **证据**：2026-12-05 打包 FFmpeg 实测数据对比：SVT-AV1 加 `rtc=1` 后 TURN 2.8M 关键帧 `349–753 KB → 35 KB`（缩 10–21×）、P2P 12M preset 9 `655 KB → 82 KB`（缩 8×）且提速 ~18%；VP9 放宽 `qmax` + `max-intra-rate` + 250ms `bufsize` + `static-thresh 1` 后 12M 关键帧 `1,229 KB → 292 KB`（缩 4.2×）、TURN 2.8M `989 KB → 196 KB`（缩 5.0×）、稳态 60 fps 静态码率仅 `32.3 kbps`（`67 B/f`）；DXGI 模拟 `31.7 fps → 60.3 fps`。新增回归单测：`TestRawPipeKeepaliveMatchesNominalRateEncoders`、`TestRawFramePacerSustains60FPSWithoutDriftOrOverfeed`、`TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors`（`-race` 通过），并同步更新编码参数合约测试。
+- **Seen**：1×（2026-12-05）
+- **正确做法**：任何视频帧率/码控改动必须先用打包 FFmpeg 跑出真实滚动桌面 + 静态桌面的关键帧大小（KB）、动态码率（Mbps）、静态码率（kbps）与分秒 FPS 曲线，确认无巨型关键帧突发、无静帧带宽泄漏、无定时器量化漂移后再落代码。
