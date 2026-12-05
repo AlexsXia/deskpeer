@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -82,6 +83,8 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MicEnabled = cs.audioMicOn.Load()
 	st.MicSupported = access.AudioMic
 	st.ClipboardSync = access.Clipboard
+	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
+	st.SwapCmdCtrl = cs.swapCmdCtrl
 
 	for _, m := range cs.monitors {
 		lbl := fmt.Sprintf("%s %d (%dx%d)", tr("Display"), m.ID+1, m.Width, m.Height)
@@ -120,6 +123,12 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		st.SelectedCodecIdx = cs.clampedVideoCodecIndex(len(choices))
 		st.ActiveCodec = st.CodecOptions[st.SelectedCodecIdx]
 	}
+	st.EncoderSpeedOptions = desktopEncoderSpeedOptionLabels()
+	st.SelectedEncoderSpeedIdx = desktopEncoderSpeedIndex(cs.encoderSpeed)
+	if cs.encoderSpeed == "" {
+		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
+	}
+	st.PreferredTURNNode, st.TURNNodes, st.ActiveTURNLabel, st.TURNProbeBusy = a.buildBridgeTURNNodes()
 
 	curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
 	st.BitrateMbps = curMbps
@@ -128,7 +137,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.MaxBitrateMbps = maxMbps
 	st.MidBitrateMbps = midMbps
 	st.LinkSpeedLabel = linkLbl
-	relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
+	relaySharp := cs.sharpTextDisabledForRelay()
 	st.SharpText444 = cs.sharpText444 && !relaySharp
 	st.SharpTextDisabled = relaySharp
 
@@ -196,6 +205,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				switch name {
 				case "display":
 					cs.displayPopoverOpen = true
+					a.refreshTURNNodesAsync(false)
 				case "audio":
 					cs.audioPopoverOpen = true
 				case "actions":
@@ -247,8 +257,26 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				cs.applyVideoCodecChoice(idx)
 			}
 		},
+		SetEncoderSpeedIdx: func(idx int) {
+			if cs != nil {
+				cs.applyEncoderSpeedChoice(idx)
+			}
+		},
+		SelectTURNNode: func(host string) {
+			if cs != nil {
+				cs.closeAllSessionPopovers()
+			}
+			a.setPreferredTURNNode(host, true)
+		},
+		RefreshTURNNodes: func() {
+			a.refreshTURNNodesAsync(true)
+		},
 		ChangeBitrate: func(v int) {
-			a.settingsBitrateMbps = clampInt(v, desktopBitrateMinMbps, a.effectiveMaxBitrateMbps())
+			minMbps, maxMbps := desktopBitrateMinMbps, a.effectiveMaxBitrateMbps()
+			if cs != nil {
+				_, minMbps, maxMbps, _, _, _ = cs.bitrateDisplaySnapshot()
+			}
+			a.settingsBitrateMbps = clampInt(v, minMbps, maxMbps)
 			a.bitrateSliderDirty = true
 		},
 		CommitBitrate: func(v int) {
@@ -275,6 +303,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleMic: func(_ bool) {
 			if cs != nil {
 				cs.toggleAudio(audio.SourceMicrophone)
+			}
+		},
+		ToggleSwapCmdCtrl: func(on bool) {
+			if cs != nil && cs.swapCmdCtrl != on {
+				cs.toggleSwapCmdCtrl()
 			}
 		},
 		SendShowAllWindows: func() {

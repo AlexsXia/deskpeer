@@ -33,7 +33,7 @@ func TestEffectiveVideoFPSCapsSoftwareCodecs(t *testing.T) {
 		{protocol.VideoCodecAV1, 60, 1920, 1080, false, 60},
 	}
 	for _, tc := range cases {
-		if got := effectiveVideoFPS(tc.codec, tc.requested, tc.width, tc.height, tc.relay); got != tc.want {
+		if got := effectiveVideoFPS(tc.codec, tc.requested, tc.width, tc.height, tc.relay, 0); got != tc.want {
 			t.Errorf("effectiveVideoFPS(%s,%d,%dx%d,relay=%v)=%d, want %d", tc.codec, tc.requested, tc.width, tc.height, tc.relay, got, tc.want)
 		}
 	}
@@ -70,8 +70,8 @@ func TestVideoBitrateYieldsToFiles(t *testing.T) {
 	if got := videoBitrate(1920, 1080, false, true); got != 4_000_000 {
 		t.Fatalf("file transfer P2P bitrate = %d, want 4 Mbps", got)
 	}
-	if got := videoBitrate(1920, 1080, true, true); got != 3_000_000 {
-		t.Fatalf("file transfer TURN bitrate = %d, want 3 Mbps", got)
+	if got := videoBitrate(1920, 1080, true, true); got != 1_800_000 {
+		t.Fatalf("file transfer TURN bitrate = %d, want 1.8 Mbps", got)
 	}
 }
 
@@ -200,22 +200,24 @@ func TestEffectiveVideoBitrateHonorsMaxCapAndRelayBounds(t *testing.T) {
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 5_000); got != 5_000_000 {
 		t.Fatalf("P2P capped bitrate = %d, want 5000000", got)
 	}
-	// Explicit P2P user target above resolution default scales up, clamped to 100 Mbps.
+	// Explicit P2P user cap above resolution default raises the target up to
+	// the quality ceiling (~0.3 bpp: 1080p60 = 37.3 Mbps), never to the raw cap.
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 24_000); got != 24_000_000 {
 		t.Fatalf("P2P raised bitrate = %d, want 24000000", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 50_000); got != 50_000_000 {
-		t.Fatalf("P2P 50 Mbps bitrate = %d, want 50000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 50_000); got != 37_324_800 {
+		t.Fatalf("P2P 50 Mbps cap = %d, want 1080p60 ceiling 37324800", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 100_000); got != 100_000_000 {
-		t.Fatalf("P2P 100 Mbps bitrate = %d, want 100000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 100_000); got != 37_324_800 {
+		t.Fatalf("P2P 100 Mbps cap = %d, want 1080p60 ceiling 37324800", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 100_000_000 {
-		t.Fatalf("P2P high-cap bitrate = %d, want 100000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 250_000); got != 37_324_800 {
+		t.Fatalf("P2P high-cap bitrate = %d, want 37324800", got)
 	}
-	// TURN allows scaling up to 8 Mbps ceiling and down to 1 Mbps floor.
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 8_000_000 {
-		t.Fatalf("TURN high-cap bitrate = %d, want 8000000", got)
+	// TURN defaults fit inside a 4 Mbps relay server (capped at 3.2 Mbps
+	// even if the user's P2P cap is 20–100 Mbps) and scale down to 1 Mbps floor.
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 20_000); got != 3_200_000 {
+		t.Fatalf("TURN high-cap bitrate = %d, want 3200000", got)
 	}
 	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 2_000); got != 2_000_000 {
 		t.Fatalf("TURN lower-cap bitrate = %d, want 2000000", got)
@@ -237,31 +239,6 @@ func TestVideoCaptureFPSArgsUsePassthroughForSVTAV1(t *testing.T) {
 	}
 	if got := strings.Join(videoCaptureFPSArgs("libvpx", 30), " "); got != "-fps_mode vfr" {
 		t.Fatalf("libvpx capture fps args = %q, want %q", got, "-fps_mode vfr")
-	}
-}
-
-func TestRTPPacingPlanBoundsWindowsSleeps(t *testing.T) {
-	if chunk, maxPacing := rtpPacingPlan(16, 60); chunk != 0 || maxPacing != 0 {
-		t.Fatalf("small frame plan = (%d, %s), want (0, 0)", chunk, maxPacing)
-	}
-	for _, tc := range []struct {
-		packets int
-		fps     int
-	}{
-		{packets: 80, fps: 30},
-		{packets: 160, fps: 60},
-		{packets: 240, fps: 30},
-	} {
-		chunk, maxPacing := rtpPacingPlan(tc.packets, tc.fps)
-		if chunk < 12 {
-			t.Fatalf("chunk(%d, %d) = %d, want >= 12", tc.packets, tc.fps, chunk)
-		}
-		if chunks := (tc.packets + chunk - 1) / chunk; chunks > 8 {
-			t.Fatalf("chunks(%d, %d) = %d, want <= 8", tc.packets, tc.fps, chunks)
-		}
-		if maxPacing <= 0 || maxPacing > 10*time.Millisecond {
-			t.Fatalf("maxPacing(%d, %d) = %s, want (0, 10ms]", tc.packets, tc.fps, maxPacing)
-		}
 	}
 }
 
@@ -306,11 +283,12 @@ func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 0); got != 12_000_000 {
 		t.Fatalf("auto 1080p P2P = %d, want 12000000", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 0); got != 4_000_000 {
-		t.Fatalf("auto TURN = %d, want 4000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 0); got != 2_800_000 {
+		t.Fatalf("auto TURN = %d, want 2800000", got)
 	}
 
-	// Lowering OR raising explicit P2P bitrate target takes effect up to 100 Mbps.
+	// Lowering OR raising explicit P2P bitrate target takes effect up to the
+	// resolution quality ceiling (1440p60 = 66.4 Mbps).
 	if got := effectiveVideoBitrate(1920, 1080, false, false, 100, 8_000); got != 8_000_000 {
 		t.Fatalf("explicit 8M P2P = %d, want 8000000", got)
 	}
@@ -320,25 +298,78 @@ func TestEffectiveVideoBitrateRespectsUserTargetAndBounds(t *testing.T) {
 	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 50_000); got != 50_000_000 {
 		t.Fatalf("explicit 50M P2P = %d, want 50000000", got)
 	}
-	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 100_000); got != 100_000_000 {
-		t.Fatalf("explicit 100M P2P = %d, want 100000000", got)
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 100_000); got != 66_355_200 {
+		t.Fatalf("explicit 100M P2P = %d, want 1440p60 ceiling 66355200", got)
 	}
-	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 261_000); got != 100_000_000 {
-		t.Fatalf("clamped 261M P2P = %d, want 100000000", got)
+	if got := effectiveVideoBitrate(2560, 1440, false, false, 100, 261_000); got != 66_355_200 {
+		t.Fatalf("clamped 261M P2P = %d, want 66355200", got)
 	}
 
-	// TURN caps at 8 Mbps, and active file transfer yields to 4M (P2P) / 3M (TURN).
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 6_000); got != 6_000_000 {
-		t.Fatalf("explicit 6M TURN = %d, want 6000000", got)
+	// TURN caps at 3.2 Mbps (4 Mbps server with overhead headroom), and active
+	// file transfer yields to 4M (P2P) / 1.8M (TURN).
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 3_000); got != 3_000_000 {
+		t.Fatalf("explicit 3M TURN = %d, want 3000000", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 8_000_000 {
-		t.Fatalf("clamped 24M TURN = %d, want 8000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 3_200_000 {
+		t.Fatalf("clamped 24M TURN = %d, want 3200000", got)
 	}
 	if got := effectiveVideoBitrate(2560, 1440, false, true, 100, 50_000); got != 4_000_000 {
 		t.Fatalf("file transfer 50M P2P = %d, want 4000000", got)
 	}
-	if got := effectiveVideoBitrate(1920, 1080, true, true, 100, 8_000); got != 3_000_000 {
-		t.Fatalf("file transfer 8M TURN = %d, want 3000000", got)
+	if got := effectiveVideoBitrate(1920, 1080, true, true, 100, 8_000); got != 1_800_000 {
+		t.Fatalf("file transfer 8M TURN = %d, want 1800000", got)
+	}
+	// DESKPEER_RELAY_MAX_BITRATE_KBPS lets faster self-hosted TURN servers raise the cap.
+	t.Setenv("DESKPEER_RELAY_MAX_BITRATE_KBPS", "8000")
+	if got := effectiveVideoBitrate(1920, 1080, true, false, 100, 24_000); got != 8_000_000 {
+		t.Fatalf("env-raised TURN cap = %d, want 8000000", got)
+	}
+}
+
+func TestPerNodeTURNBitrateCapScalesFrom3MbpsTo1Gbps(t *testing.T) {
+	// 3 Mbps TURN (max_kbps=2400): 2.1M auto, 2.4M cap, 30 fps max.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 0, 2400); got != 2_100_000 {
+		t.Fatalf("3M auto effective bitrate = %d, want 2100000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 100_000, 2400); got != 2_400_000 {
+		t.Fatalf("3M 100M-clamped effective bitrate = %d, want 2400000", got)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 120, 1920, 1080, true, 120, 2400); got != 30 {
+		t.Fatalf("3M TURN fps = %d, want 30", got)
+	}
+
+	// 4 Mbps TURN (max_kbps=3200): 2.8M auto, 3.2M cap, 1.8M file transfer, 30 fps max.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, false, 100, 0, 3200); got != 2_800_000 {
+		t.Fatalf("4M auto effective bitrate = %d, want 2800000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 30, true, true, 100, 100_000, 3200); got != 1_800_000 {
+		t.Fatalf("4M file transfer bitrate = %d, want 1800000", got)
+	}
+
+	// 20 Mbps TURN (max_kbps=16000): 12M 1080p60 auto, 16M cap, up to 120 fps.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 0, 16000); got != 12_000_000 {
+		t.Fatalf("20M TURN 1080p60 auto = %d, want 12000000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(1920, 1080, 60, true, false, 100, 50_000, 16000); got != 16_000_000 {
+		t.Fatalf("20M TURN 50M-clamped = %d, want 16000000", got)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 60, 1920, 1080, true, 60, 16000); got != 60 {
+		t.Fatalf("20M TURN fps = %d, want 60", got)
+	}
+
+	// 200 Mbps TURN (max_kbps=160000) & 1 Gbps TURN (max_kbps=800000): unlock P2P-grade bitrate & 120 fps!
+	if got := effectiveVideoBitrateForFPSWithRelayCap(2560, 1440, 120, true, false, 100, 0, 160000); got != 20_800_000 {
+		t.Fatalf("200M TURN 1440p120 auto = %d, want 20800000", got)
+	}
+	if got := effectiveVideoBitrateForFPSWithRelayCap(2560, 1440, 120, true, false, 100, 100_000, 800000); got != 100_000_000 {
+		t.Fatalf("1G TURN 1440p120 100M manual = %d, want 100000000", got)
+	}
+	if got := effectiveVideoFPSWithRelayCap(protocol.VideoCodecAV1, 120, 2560, 1440, true, 120, 800000); got != 120 {
+		t.Fatalf("1G TURN fps = %d, want 120", got)
+	}
+	// P2P mode ignores TURN node cap.
+	if got := effectiveVideoBitrateForFPSWithRelayCap(2560, 1440, 60, false, false, 100, 50_000, 2400); got != 50_000_000 {
+		t.Fatalf("P2P ignores TURN node cap = %d, want 50000000", got)
 	}
 }
 
@@ -366,16 +397,45 @@ func TestHighFPSAutoBitrateBumpRespectsCapsAndExplicitMaxBitrate(t *testing.T) {
 	}
 
 	// TURN relay, file transfers, and explicit maxBitrateKbps are never exceeded by the 90/120fps bump.
-	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, false, 100, 0); got != 4_000_000 {
-		t.Fatalf("1080p120 TURN auto = %d, want 4000000", got)
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, false, 100, 0); got != 2_800_000 {
+		t.Fatalf("1080p120 TURN auto = %d, want 2800000", got)
 	}
 	if got := effectiveVideoBitrateForFPS(2560, 1440, 120, false, true, 100, 0); got != 4_000_000 {
 		t.Fatalf("1440p120 P2P file transfer = %d, want 4000000", got)
 	}
-	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, true, 100, 0); got != 3_000_000 {
-		t.Fatalf("1080p120 TURN file transfer = %d, want 3000000", got)
+	if got := effectiveVideoBitrateForFPS(1920, 1080, 120, true, true, 100, 0); got != 1_800_000 {
+		t.Fatalf("1080p120 TURN file transfer = %d, want 1800000", got)
 	}
 	if got := effectiveVideoBitrateForFPS(2560, 1440, 120, false, false, 100, 10_000); got != 10_000_000 {
 		t.Fatalf("1440p120 explicit 10M cap = %d, want 10000000", got)
+	}
+}
+
+// 90/120 fps used to be accepted verbatim even when the captured monitor only
+// refreshes at 60 Hz (field log: "video settings fps=120 ... refresh_hz=60" ->
+// "video encoder started ... fps=120"). DXGI / ScreenCaptureKit never deliver
+// more than the refresh rate, so the encoder budgeted each real frame for 120
+// fps (half the bits) without any extra motion.
+func TestEffectiveVideoFPSClampsToMonitorRefresh(t *testing.T) {
+	cases := []struct {
+		requested, refresh int
+		relay              bool
+		want               int
+	}{
+		{120, 60, false, 60},
+		{90, 60, false, 60},
+		{120, 144, false, 120},
+		{120, 120, false, 120},
+		{90, 120, false, 90},
+		{120, 75, false, 75},
+		{60, 60, false, 60},
+		{120, 0, false, 120}, // unknown refresh is not clamped
+		{120, 60, true, 30},
+		{30, 60, false, 30},
+	}
+	for _, tc := range cases {
+		if got := effectiveVideoFPS(protocol.VideoCodecAV1, tc.requested, 1920, 1080, tc.relay, tc.refresh); got != tc.want {
+			t.Errorf("effectiveVideoFPS(req=%d, refresh=%d, relay=%v) = %d, want %d", tc.requested, tc.refresh, tc.relay, got, tc.want)
+		}
 	}
 }

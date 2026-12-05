@@ -23,9 +23,13 @@ func videoCaptureArgsWithOptions(codec protocol.VideoCodec, encoder string, moni
 }
 
 func videoCaptureArgsWithChroma(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int, chroma444, hideCursor bool) []string {
+	return videoCaptureArgsWithRelayCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0, chroma444, hideCursor)
+}
+
+func videoCaptureArgsWithRelayCap(codec protocol.VideoCodec, encoder string, monitor capture.Monitor, width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int, chroma444, hideCursor bool) []string {
 	captureWidth := monitor.Bounds.Dx()
 	captureHeight := monitor.Bounds.Dy()
-	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	drawMouse := "1"
 	if hideCursor {

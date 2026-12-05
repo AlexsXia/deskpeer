@@ -2,30 +2,43 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
-	"time"
+	"strings"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func rtpPacingPlan(packetCount, fps int) (int, time.Duration) {
-	if packetCount <= 16 {
-		return 0, 0
-	}
-	chunkSize := max(12, (packetCount+7)/8)
-	frameInterval := time.Second / time.Duration(max(fps, 1))
-	maxPacing := min(frameInterval/2, 10*time.Millisecond)
-	return chunkSize, maxPacing
+// effectiveVideoFPS returns the frame rate the encoder is configured for.
+// refreshHz is the captured monitor's refresh rate: DXGI desktop duplication
+// and ScreenCaptureKit never deliver more distinct frames than the display
+// composites, so requesting 90/120 fps on a 60 Hz monitor only made the
+// encoder budget each frame for 120 fps (halving per-frame quality) without
+// any extra motion. Unknown (< 30) refresh rates are not clamped.
+func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, relay bool, refreshHz int) int {
+	return effectiveVideoFPSWithRelayCap(codec, requested, width, height, relay, refreshHz, 0)
 }
 
-func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, relay bool) int {
+func effectiveVideoFPSWithRelayCap(codec protocol.VideoCodec, requested, width, height int, relay bool, refreshHz, relayNodeMaxKbps int) int {
 	if requested <= 0 {
 		requested = 60
 	}
 	maxFPS := 120
-	if relay || width*height > 2560*1440 {
+	if width*height > 2560*1440 {
 		maxFPS = 30
+	}
+	if relay {
+		capBps := effectiveRelayCapBps(relayNodeMaxKbps)
+		switch {
+		case capBps < 8_000_000:
+			maxFPS = min(maxFPS, 30)
+		case capBps < 16_000_000:
+			maxFPS = min(maxFPS, 60)
+		}
+	}
+	if refreshHz >= 30 && refreshHz < maxFPS {
+		maxFPS = refreshHz
 	}
 	if requested > maxFPS {
 		return maxFPS
@@ -34,11 +47,50 @@ func effectiveVideoFPS(codec protocol.VideoCodec, requested, width, height int, 
 }
 
 const (
-	minVideoBitrateScale   = 2
-	minVideoBitrateBps     = 1_000_000
-	maxP2PVideoBitrateBps  = 100_000_000
-	maxRelayVideoBitrateBps = 8_000_000
+	minVideoBitrateScale  = 2
+	minVideoBitrateBps    = 1_000_000
+	maxP2PVideoBitrateBps = 100_000_000
+	// Default TURN server capacity is 4 Mbps; keep raw video at 2.8 Mbps
+	// (capped at 3.2 Mbps even when the user's P2P cap is 100 Mbps) so ~10%
+	// RTP/SRTP/TURN/UDP framing plus control/audio/keyframe headroom stay
+	// under 4 Mbps instead of triggering 89% tail-drop loss.
+	relayDefaultVideoBitrateBps = 2_800_000
+	maxRelayVideoBitrateBps     = 3_200_000
+	relayFileVideoBitrateBps    = 1_800_000
 )
+
+func relayMaxVideoBitrateBps() int {
+	raw := strings.TrimSpace(os.Getenv("DESKPEER_RELAY_MAX_BITRATE_KBPS"))
+	if raw == "" {
+		return maxRelayVideoBitrateBps
+	}
+	kbps, err := strconv.Atoi(raw)
+	if err != nil || kbps < 1_000 || kbps > 1_000_000 {
+		return maxRelayVideoBitrateBps
+	}
+	return min(kbps*1000, maxP2PVideoBitrateBps)
+}
+
+// effectiveRelayCapBps returns the usable video bitrate ceiling for the active
+// TURN node. High-bandwidth TURN nodes (e.g. 200 Mbps or 1 Gbps) scale smoothly
+// up to maxP2PVideoBitrateBps (100 Mbps), while low-bandwidth nodes (e.g. 3 Mbps
+// or 4 Mbps) stay tightly bounded to avoid policer tail drops.
+func effectiveRelayCapBps(relayNodeMaxKbps int) int {
+	envRaw := strings.TrimSpace(os.Getenv("DESKPEER_RELAY_MAX_BITRATE_KBPS"))
+	envCap := relayMaxVideoBitrateBps()
+	if relayNodeMaxKbps >= 1_000 && relayNodeMaxKbps <= 1_000_000 {
+		nodeCap := min(relayNodeMaxKbps*1000, maxP2PVideoBitrateBps)
+		if envRaw != "" && envCap < nodeCap {
+			return envCap
+		}
+		return nodeCap
+	}
+	return envCap
+}
+
+func relayFileTransferCapBps(relayCapBps int) int {
+	return min(4_000_000, max(minVideoBitrateBps, relayCapBps*9/16))
+}
 
 func scaledVideoBitrate(base, scale int) int {
 	if scale <= 0 || scale > 100 {
@@ -58,21 +110,52 @@ func effectiveVideoBitrate(width, height int, relay, fileActive bool, scale, max
 	return effectiveVideoBitrateForFPS(width, height, 60, relay, fileActive, scale, maxBitrateKbps)
 }
 
+// videoQualityCeilingBps is the highest useful target for a stream: roughly
+// 0.3 bit per pixel per frame, which is already visually lossless for desktop
+// content with AV1/VP9. A user "bitrate cap" above this used to be treated as
+// the CBR target (e.g. 100 Mbps for 1080p60), which saturated home uplinks,
+// produced 75–89% RTCP loss, PLI storms and repeated encoder restarts, and
+// the adaptive controller then crushed the stream to ~2% of the cap.
+func videoQualityCeilingBps(width, height, fps int) int {
+	ceiling := width * height * max(fps, 1) * 3 / 10
+	return min(maxP2PVideoBitrateBps, max(ceiling, videoBitrateForFPS(width, height, fps, false, false)))
+}
+
 func effectiveVideoBitrateForFPS(width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps int) int {
+	return effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0)
+}
+
+func effectiveVideoBitrateForFPSWithRelayCap(width, height, fps int, relay, fileActive bool, scale, maxBitrateKbps, relayNodeMaxKbps int) int {
+	if relay {
+		relayCapBps := effectiveRelayCapBps(relayNodeMaxKbps)
+		fileCapBps := relayFileTransferCapBps(relayCapBps)
+		var targetBps int
+		if maxBitrateKbps <= 0 {
+			p2pAutoBps := videoBitrateForFPS(width, height, fps, false, false)
+			nodeAutoBps := max(minVideoBitrateBps, relayCapBps*7/8)
+			targetBps = min(p2pAutoBps, nodeAutoBps)
+		} else {
+			targetBps = min(maxBitrateKbps*1000, relayCapBps)
+			if width > 0 && height > 0 {
+				targetBps = min(targetBps, videoQualityCeilingBps(width, height, fps))
+			}
+			targetBps = max(minVideoBitrateBps, targetBps)
+		}
+		if fileActive && targetBps > fileCapBps {
+			targetBps = fileCapBps
+		}
+		return scaledVideoBitrate(targetBps, scale)
+	}
 	if maxBitrateKbps <= 0 {
-		return scaledVideoBitrate(videoBitrateForFPS(width, height, fps, relay, fileActive), scale)
+		return scaledVideoBitrate(videoBitrateForFPS(width, height, fps, false, fileActive), scale)
 	}
 	targetBps := maxBitrateKbps * 1000
-	if relay {
-		targetBps = max(minVideoBitrateBps, min(targetBps, maxRelayVideoBitrateBps))
-		if fileActive && targetBps > 3_000_000 {
-			targetBps = 3_000_000
-		}
-	} else {
-		targetBps = max(minVideoBitrateBps, min(targetBps, maxP2PVideoBitrateBps))
-		if fileActive && targetBps > 4_000_000 {
-			targetBps = 4_000_000
-		}
+	if width > 0 && height > 0 {
+		targetBps = min(targetBps, videoQualityCeilingBps(width, height, fps))
+	}
+	targetBps = max(minVideoBitrateBps, min(targetBps, maxP2PVideoBitrateBps))
+	if fileActive && targetBps > 4_000_000 {
+		targetBps = 4_000_000
 	}
 	return scaledVideoBitrate(targetBps, scale)
 }
@@ -92,8 +175,14 @@ func videoCapturePixelFormatWithChroma(encoder string, chroma444 bool) string {
 }
 
 func effectiveChroma444(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool) bool {
+	return effectiveChroma444WithRelayCap(settings, codec, encoder, relay, 0)
+}
+
+func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec protocol.VideoCodec, encoder string, relay bool, relayNodeMaxKbps int) bool {
+	if relay && effectiveRelayCapBps(relayNodeMaxKbps) < 12_000_000 {
+		return false
+	}
 	return settings.ChromaSubsampling == protocol.ChromaSubsampling444 &&
-		!relay &&
 		codec == protocol.VideoCodecVP9 &&
 		encoder == "libvpx-vp9"
 }
@@ -132,7 +221,7 @@ func videoBitrate(width, height int, relay, fileActive bool) int {
 func videoBitrateForFPS(width, height, fps int, relay, fileActive bool) int {
 	bitrate := 0
 	if relay {
-		bitrate = 4_000_000
+		bitrate = min(relayDefaultVideoBitrateBps, relayMaxVideoBitrateBps())
 	} else {
 		pixels := width * height
 		switch {
@@ -150,8 +239,8 @@ func videoBitrateForFPS(width, height, fps int, relay, fileActive bool) int {
 		}
 	}
 	if fileActive {
-		if relay && bitrate > 3_000_000 {
-			return 3_000_000
+		if relay && bitrate > relayFileVideoBitrateBps {
+			return relayFileVideoBitrateBps
 		}
 		if !relay && bitrate > 4_000_000 {
 			return 4_000_000

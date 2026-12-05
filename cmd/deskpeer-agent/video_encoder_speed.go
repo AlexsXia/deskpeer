@@ -1,0 +1,200 @@
+package main
+
+import (
+	"runtime"
+	"strconv"
+	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+// Encoder speed levels trade CPU for quality on the software encoders.
+// Measured with the bundled FFmpeg (SVT-AV1 v4.3.0) on 1080p desktop content
+// at 12 Mbps CBR on an Apple M4: preset 8 = 56.3 dB PSNR / 166 fps, preset 9 =
+// 54.2 dB / 286 fps, preset 10 = 51.2 dB / 466 fps. SVT-AV1 also disables its
+// screen-content tools at preset >= 9, so "quality" is worth it whenever the
+// host CPU can sustain it.
+var encoderSpeedOrder = []string{protocol.EncoderSpeedQuality, protocol.EncoderSpeedBalanced, protocol.EncoderSpeedFast}
+
+func encoderHasSpeedLevels(encoder string) bool {
+	switch encoder {
+	case "libsvtav1", "libvpx-vp9", "libvpx":
+		return true
+	default:
+		return false
+	}
+}
+
+func encoderSpeedIndex(speed string) int {
+	for i, level := range encoderSpeedOrder {
+		if level == speed {
+			return i
+		}
+	}
+	return 1
+}
+
+// autoEncoderSpeed picks the starting level from the host CPU and the pixel
+// rate. Runtime throughput monitoring (encoderThroughputTracker) steps the
+// level down when the guess was too optimistic for a thermal-throttled or
+// older CPU.
+func autoEncoderSpeed(width, height, fps, cpus int, arch string) string {
+	if fps <= 0 {
+		fps = 60
+	}
+	pixelRate := width * height * fps
+	const ref1080p60 = 1920 * 1080 * 60
+	strongCPU := cpus >= 12 || (arch == "arm64" && cpus >= 8)
+	switch {
+	case cpus >= 6 && pixelRate <= ref1080p60/2:
+		// 1080p30 (e.g. TURN) or 720p60 has half the pixel load of 1080p60,
+		// and preset 8 also saves ~28% bitrate with screen-content tools on.
+		return protocol.EncoderSpeedQuality
+	case strongCPU && pixelRate <= ref1080p60:
+		return protocol.EncoderSpeedQuality
+	case strongCPU && pixelRate <= 2*ref1080p60:
+		return protocol.EncoderSpeedBalanced
+	case cpus >= 4 && pixelRate <= ref1080p60:
+		return protocol.EncoderSpeedBalanced
+	default:
+		return protocol.EncoderSpeedFast
+	}
+}
+
+// resolveEncoderSpeed returns the level to run: an explicit controller choice
+// wins; auto starts from autoEncoderSpeed and is stepped down by downgrades.
+func resolveEncoderSpeed(requested string, width, height, fps, downgrades int) string {
+	return resolveEncoderSpeedForHost(requested, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH)
+}
+
+func resolveEncoderSpeedForHost(requested string, width, height, fps, downgrades, cpus int, arch string) string {
+	if speed := protocol.NormalizeEncoderSpeed(requested); speed != "" {
+		return speed
+	}
+	start := encoderSpeedIndex(autoEncoderSpeed(width, height, fps, cpus, arch))
+	return encoderSpeedOrder[min(len(encoderSpeedOrder)-1, start+max(downgrades, 0))]
+}
+
+func svtAV1PresetForSpeed(speed string) int {
+	return 8 + encoderSpeedIndex(speed)
+}
+
+// vp9CPUUsedForSpeed: FFmpeg's libvpx-vp9 accepts cpu-used -8..8 and the
+// balanced default is already the fastest realtime level, so "fast" == 8.
+func vp9CPUUsedForSpeed(speed string) int {
+	return min(8, 7+encoderSpeedIndex(speed))
+}
+
+func vp8CPUUsedForSpeed(speed string) int {
+	return 8 + 2*encoderSpeedIndex(speed)
+}
+
+// applyEncoderSpeed rewrites the speed knob in already-built FFmpeg encoder
+// arguments (built at the "balanced" defaults: SVT-AV1 -preset 9, libvpx-vp9
+// -cpu-used 8, libvpx -cpu-used 10). Other encoders are returned unchanged.
+func applyEncoderSpeed(args []string, encoder, speed string) []string {
+	if !encoderHasSpeedLevels(encoder) || speed == "" {
+		return args
+	}
+	flag, value := "", 0
+	switch encoder {
+	case "libsvtav1":
+		flag, value = "-preset", svtAV1PresetForSpeed(speed)
+	case "libvpx-vp9":
+		flag, value = "-cpu-used", vp9CPUUsedForSpeed(speed)
+	case "libvpx":
+		flag, value = "-cpu-used", vp8CPUUsedForSpeed(speed)
+	}
+	out := append([]string(nil), args...)
+	for i := 0; i+1 < len(out); i++ {
+		if out[i] == flag {
+			out[i+1] = strconv.Itoa(value)
+		}
+	}
+	return out
+}
+
+func (s *liveSession) activeEncoderSpeed(encoder string, settings protocol.VideoSettings, width, height, fps int) string {
+	if !encoderHasSpeedLevels(encoder) {
+		return ""
+	}
+	downgrades := 0
+	if s != nil {
+		downgrades = int(s.encoderSpeedDowngrades.Load())
+	}
+	return resolveEncoderSpeed(settings.EncoderSpeed, width, height, fps, downgrades)
+}
+
+// canAutoStepDownEncoderSpeed reports whether runtime FPS monitoring is valid
+// and has a faster level available to step down to. Sparse/wallclock encoders
+// (libvpx) intentionally deliver fewer frames on static screens and are not
+// monitored here.
+func canAutoStepDownEncoderSpeed(requested, encoder, activeSpeed string) bool {
+	if protocol.NormalizeEncoderSpeed(requested) != "" {
+		return false
+	}
+	if !encoderHasSpeedLevels(encoder) || encoderRateControlUsesWallclock(encoder) {
+		return false
+	}
+	return activeSpeed != "" && activeSpeed != protocol.EncoderSpeedFast
+}
+
+const (
+	encoderThroughputWarmup   = 3 * time.Second
+	encoderThroughputWindow   = 3 * time.Second
+	encoderThroughputStrikes  = 2
+	encoderThroughputMinPct   = 75
+	maxEncoderSpeedDowngrades = 2
+)
+
+// encoderThroughputTracker watches the encoded frame count of a constant-rate
+// software encoder run and signals a step-down if sustained throughput stays
+// below 75% of targetFPS for two consecutive 3-second windows after warmup.
+type encoderThroughputTracker struct {
+	targetFPS   int
+	firstAt     time.Time
+	windowStart time.Time
+	windowBase  uint64
+	slowStrikes int
+}
+
+func newEncoderThroughputTracker(targetFPS int) *encoderThroughputTracker {
+	return &encoderThroughputTracker{targetFPS: max(targetFPS, 1)}
+}
+
+func (t *encoderThroughputTracker) observe(now time.Time, totalFrames uint64) bool {
+	if totalFrames == 0 {
+		return false
+	}
+	if t.firstAt.IsZero() {
+		t.firstAt = now
+		return false
+	}
+	if now.Sub(t.firstAt) < encoderThroughputWarmup {
+		return false
+	}
+	if t.windowStart.IsZero() {
+		t.windowStart = now
+		t.windowBase = totalFrames
+		return false
+	}
+	elapsed := now.Sub(t.windowStart)
+	if elapsed < encoderThroughputWindow {
+		return false
+	}
+	produced := float64(totalFrames - t.windowBase)
+	actualFPS := produced / elapsed.Seconds()
+	minFPS := float64(t.targetFPS*encoderThroughputMinPct) / 100.0
+	t.windowStart = now
+	t.windowBase = totalFrames
+	if actualFPS < minFPS {
+		t.slowStrikes++
+		if t.slowStrikes >= encoderThroughputStrikes {
+			t.slowStrikes = 0
+			return true
+		}
+		return false
+	}
+	t.slowStrikes = 0
+	return false
+}

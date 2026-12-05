@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,10 +84,13 @@ fun N4SessionDrawerHost(
             )
             N4SessionDrawer.QUALITY -> if (engine != null) {
                 val live by engine.state.collectAsStateWithLifecycle()
+                val appUiState by viewModel.uiState.collectAsStateWithLifecycle()
+                LaunchedEffect(Unit) { viewModel.refreshTurnNodes(force = false) }
                 N4QualityDrawerContent(
                     quality = live.quality,
                     availableCodecs = live.negotiatedVideoCodecs,
                     activeCodec = live.videoCodec,
+                    activeEncoderSpeed = live.activeEncoderSpeed,
                     fps = live.fps,
                     frameWidth = live.frameWidth,
                     frameHeight = live.frameHeight,
@@ -96,6 +100,14 @@ fun N4SessionDrawerHost(
                     framesDropped = live.framesDropped,
                     pathLabel = live.pathLabel,
                     rttMs = live.rttMs,
+                    preferredTurnNode = appUiState.preferredTurnNode,
+                    turnNodes = appUiState.turnNodes,
+                    turnProbes = appUiState.turnProbes,
+                    turnProbeBusy = appUiState.turnProbeBusy,
+                    activeTurnHost = live.activeTurnHost.ifEmpty { appUiState.activeTurnHost },
+                    activeTurnMaxKbps = live.activeTurnMaxKbps,
+                    relayBitrateCapMbps = live.relayBitrateCapMbps,
+                    isForceTurn = engine.isForceTurn,
                     onFps = { engine.setQuality(fps = it) },
                     onResolution = { engine.setQuality(resolution = it) },
                     onCodec = { codec ->
@@ -104,12 +116,13 @@ fun N4SessionDrawerHost(
                             viewModel.uiState.value.accountPreferences.copy(defaultCodec = codec.wireValue),
                         )
                     },
-                    onBitrateMbps = { mbps ->
-                        engine.setQuality(maxBitrateMbps = mbps)
-                        viewModel.updateAccountPreferences(
-                            viewModel.uiState.value.accountPreferences.copy(bitrateCapMbps = mbps),
-                        )
+                    onEncoderSpeed = { speed -> viewModel.setEncoderSpeed(speed) },
+                    onBitrateMbps = { mbps -> viewModel.setSessionBitrateCapMbps(mbps) },
+                    onSelectTurnNode = { host ->
+                        onDismiss()
+                        viewModel.selectTurnNode(host, reconnectActiveSession = true)
                     },
+                    onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
                     onRetryWithTurn = { onDismiss(); viewModel.retrySessionWithTurn() },
                 )
             }

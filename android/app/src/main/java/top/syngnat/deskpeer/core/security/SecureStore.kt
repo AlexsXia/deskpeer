@@ -10,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.User
+import top.syngnat.deskpeer.core.session.normalizeTurnHost
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -94,6 +95,13 @@ class SecureStore(context: Context) {
     fun setDefaultPointerMode(mode: String) {
         val normalized = if (mode.trim().equals("virtual_mouse", ignoreCase = true)) "virtual_mouse" else "direct_touch"
         plainPrefs.edit { putString(KEY_DEFAULT_POINTER_MODE, normalized) }
+    }
+
+    val preferredTurnNode: String
+        get() = normalizeTurnHost(plainPrefs.getString(KEY_PREFERRED_TURN_NODE, ""))
+
+    fun setPreferredTurnNode(host: String) {
+        plainPrefs.edit { putString(KEY_PREFERRED_TURN_NODE, normalizeTurnHost(host)) }
     }
 
     fun loadRecentGuestCodes(): List<String> {
@@ -219,6 +227,7 @@ class SecureStore(context: Context) {
         private const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock"
         private const val KEY_DEFAULT_POINTER_MODE = "default_pointer_mode"
+        private const val KEY_PREFERRED_TURN_NODE = "preferred_turn_node"
         private const val KEY_RECENT_GUEST_CODES = "recent_guest_codes_v1"
     }
 }

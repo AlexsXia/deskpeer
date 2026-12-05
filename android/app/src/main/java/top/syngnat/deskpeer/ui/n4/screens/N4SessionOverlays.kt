@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
@@ -130,17 +131,9 @@ fun N4ShortcutStrip(engine: SessionEngine) {
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        listOf(
-            "Esc" to { engine.sendSpecialKey("escape") },
-            "Tab" to { engine.sendSpecialKey("tab") },
-            "Ctrl+C" to { engine.sendShortcut(listOf("ctrl"), "c") },
-            "Ctrl+V" to { engine.sendShortcut(listOf("ctrl"), "v") },
-            "Alt+Tab" to { engine.sendShortcut(listOf("alt"), "tab") },
-            "Win" to { engine.sendSpecialKey("win") },
-            "Ctrl+Alt+Del" to { engine.sendShortcut(listOf("ctrl", "alt"), "delete") },
-        ).forEach { (lbl, action) ->
+        InputMappings.quickStrip(engine.targetPlatform).forEach { shortcut ->
             Text(
-                text = lbl,
+                text = shortcut.label,
                 color = n4.stageText,
                 fontSize = N4TokensGen.TextXs,
                 fontWeight = FontWeight.SemiBold,
@@ -148,7 +141,7 @@ fun N4ShortcutStrip(engine: SessionEngine) {
                     .clip(pill)
                     .background(n4.stageSurface.copy(alpha = 0.94f), pill)
                     .border(1.dp, n4.stageBorder, pill)
-                    .clickable(onClick = action)
+                    .clickable { engine.sendShortcut(shortcut.modifiers, shortcut.key) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
         }

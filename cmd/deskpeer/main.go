@@ -155,6 +155,12 @@ type app struct {
 	signalOnline           bool
 	signalingPinged        atomic.Bool
 	lastSignalPingAt       atomic.Int64
+	turnNodesMu            sync.RWMutex
+	turnNodes              []client.TURNNode
+	turnProbes             map[string]client.TURNProbeResult
+	turnProbedAt           time.Time
+	turnProbeBusy          bool
+	turnActiveHost         string
 	serverURLInput         string
 	releaseChannel         string
 	autostartMu            sync.RWMutex
@@ -585,6 +591,7 @@ func (a *app) refreshDevices() {
 				a.selected = a.preferredDeviceID(visible)
 			}
 			a.err = ""
+			a.refreshTURNNodesAsync(false)
 		})
 	}()
 }

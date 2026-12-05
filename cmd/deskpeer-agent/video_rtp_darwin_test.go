@@ -165,6 +165,7 @@ func TestStartVideoCaptureRetriesScreenCaptureKitOnceBeforeAvfoundation(t *testi
 		"/nonexistent/deskpeer-missing-ffmpeg",
 		protocol.VideoCodecAV1,
 		"libsvtav1",
+		"",
 		monitor,
 		1280,
 		720,
@@ -223,6 +224,7 @@ func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T)
 				"/nonexistent/deskpeer-missing-ffmpeg",
 				protocol.VideoCodecAV1,
 				"libsvtav1",
+				"",
 				monitor,
 				1280,
 				720,
@@ -259,6 +261,7 @@ func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T)
 			"/nonexistent/deskpeer-missing-ffmpeg",
 			protocol.VideoCodecAV1,
 			"libsvtav1",
+			"",
 			monitor,
 			1280,
 			720,
@@ -282,13 +285,15 @@ func TestStartVideoCaptureSkipsSCKRetryOnTimeoutAndPermanentErrors(t *testing.T)
 }
 
 func TestDarwinSCKKeepaliveInterval(t *testing.T) {
-	if got := sckKeepaliveInterval("libsvtav1"); got != 100*time.Millisecond {
-		t.Fatalf("sckKeepaliveInterval(libsvtav1) = %s, want 100ms", got)
+	// SVT-AV1 budgets bits per nominal frame: ScreenCaptureKit only delivers
+	// changed frames, so the pump repeats the last frame every frame interval.
+	if got := sckKeepaliveInterval("libsvtav1", 60); got != time.Second/60 {
+		t.Fatalf("sckKeepaliveInterval(libsvtav1, 60) = %s, want %s", got, time.Second/60)
 	}
-	if got := sckKeepaliveInterval("libvpx-vp9"); got != 500*time.Millisecond {
+	if got := sckKeepaliveInterval("libvpx-vp9", 60); got != 500*time.Millisecond {
 		t.Fatalf("sckKeepaliveInterval(libvpx-vp9) = %s, want 500ms", got)
 	}
-	if got := sckKeepaliveInterval("libvpx"); got != 500*time.Millisecond {
+	if got := sckKeepaliveInterval("libvpx", 30); got != 500*time.Millisecond {
 		t.Fatalf("sckKeepaliveInterval(libvpx) = %s, want 500ms", got)
 	}
 }

@@ -46,11 +46,18 @@ func TestHandleRemoteICECandidateCountsOnlyAllowedCandidates(t *testing.T) {
 			cs.remoteHostCands, cs.remoteSrflxCands, cs.remoteIPv6Cands, len(cs.pendingRemoteICE))
 	}
 
-	// In forceRelay mode, direct host/srflx candidates must not increment counters.
+	// In forceRelay mode (controller uses local ICETransportPolicyRelay), valid
+	// remote direct (host/srflx) and relay candidates are both accepted so ICE
+	// can establish a single-leg TURN path (local relay <-> remote srflx) while
+	// still blocking disallowed IPs (Fake-IP, link-local, ULA).
 	relayCS := &controllerSession{
 		id:         "sess-relay-count",
 		forceRelay: true,
 	}
+	relayCS.handleRemoteICECandidate(protocol.ICEPayload{
+		Candidate: "candidate:19 1 udp 2122260223 198.18.0.5 50019 typ host",
+		SDPMid:    "0",
+	})
 	relayCS.handleRemoteICECandidate(protocol.ICEPayload{
 		Candidate: "candidate:20 1 udp 2122194687 240e:3b0:1234::1 50020 typ host",
 		SDPMid:    "0",
@@ -59,7 +66,7 @@ func TestHandleRemoteICECandidateCountsOnlyAllowedCandidates(t *testing.T) {
 		Candidate: "candidate:21 1 udp 41885439 23.132.252.108 50021 typ relay",
 		SDPMid:    "0",
 	})
-	if relayCS.remoteHostCands != 0 || relayCS.remoteIPv6Cands != 0 || len(relayCS.pendingRemoteICE) != 1 {
+	if relayCS.remoteHostCands != 1 || relayCS.remoteIPv6Cands != 1 || len(relayCS.pendingRemoteICE) != 2 {
 		t.Fatalf("relay mode unexpected counts: host=%d ipv6=%d pending=%d",
 			relayCS.remoteHostCands, relayCS.remoteIPv6Cands, len(relayCS.pendingRemoteICE))
 	}

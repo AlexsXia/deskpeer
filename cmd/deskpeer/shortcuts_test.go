@@ -99,6 +99,15 @@ func TestResolveSwapCmdCtrl(t *testing.T) {
 	if !resolveSwapCmdCtrl(crossOSKeyMapAuto, "darwin", "windows") {
 		t.Fatal("auto mode on darwin -> windows should swap Cmd and Ctrl")
 	}
+	if !resolveSwapCmdCtrl(crossOSKeyMapAuto, "windows", "darwin") {
+		t.Fatal("auto mode on windows -> darwin should swap Ctrl and Cmd")
+	}
+	if !resolveSwapCmdCtrl(crossOSKeyMapAuto, "linux", "darwin") {
+		t.Fatal("auto mode on linux -> darwin should swap Ctrl and Cmd")
+	}
+	if resolveSwapCmdCtrl(crossOSKeyMapAuto, "windows", "windows") {
+		t.Fatal("auto mode on windows -> windows should not swap")
+	}
 	if resolveSwapCmdCtrl(crossOSKeyMapAuto, "darwin", "darwin") {
 		t.Fatal("auto mode on darwin -> darwin should not swap Cmd and Ctrl")
 	}
@@ -107,6 +116,9 @@ func TestResolveSwapCmdCtrl(t *testing.T) {
 	}
 	if resolveSwapCmdCtrl(crossOSKeyMapOff, "darwin", "windows") {
 		t.Fatal("off mode should disable Cmd <-> Ctrl swap")
+	}
+	if resolveSwapCmdCtrl(crossOSKeyMapOff, "windows", "darwin") {
+		t.Fatal("off mode should disable Ctrl <-> Cmd swap for windows -> darwin")
 	}
 }
 

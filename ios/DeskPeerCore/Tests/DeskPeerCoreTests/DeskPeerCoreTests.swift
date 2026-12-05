@@ -262,6 +262,12 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "darwin").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "macos").first?.label, "Cmd")
         XCTAssertEqual(InputMappings.modifiers(forPlatform: "windows").first?.label, "Ctrl")
+        let macStrip = InputMappings.quickStrip(forPlatform: "darwin")
+        XCTAssertTrue(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "c" }))
+        XCTAssertTrue(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "tab" }))
+        XCTAssertFalse(macStrip.contains(where: { $0.modifiers.contains("ctrl") || $0.key == "delete" }))
+        XCTAssertTrue(InputMappings.quickStrip(forPlatform: "windows").contains(where: { $0.modifiers == ["ctrl", "alt"] && $0.key == "delete" }))
+        XCTAssertEqual(InputMappings.quickStrip(forPlatform: "unknown").map(\.label), InputMappings.quickStrip(forPlatform: "windows").map(\.label))
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.modifiers, ["win"])
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.key, "tab")
         XCTAssertEqual(InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowDesktop)?.key, "d")
@@ -1626,5 +1632,290 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(afterStale.publicIp, "198.51.100.20")
         XCTAssertEqual(counter.total(), 2)
         XCTAssertFalse(NatProbe.localIPFingerprint().contains(":"))
+    }
+
+    func testEncoderSpeedWireAndSingleLegTurnFiltering() throws {
+        XCTAssertEqual(EncoderSpeed.fromWire(nil), .auto)
+        XCTAssertEqual(EncoderSpeed.fromWire("auto"), .auto)
+        XCTAssertEqual(EncoderSpeed.fromWire("unknown"), .auto)
+        XCTAssertEqual(EncoderSpeed.fromWire(" quality "), .quality)
+        XCTAssertEqual(EncoderSpeed.fromWire("BALANCED"), .balanced)
+        XCTAssertEqual(EncoderSpeed.fromWire("fast"), .fast)
+        XCTAssertNil(EncoderSpeed.fromWireActive("auto"))
+        XCTAssertEqual(EncoderSpeed.fromWireActive("quality"), .quality)
+
+        let autoSettings = VideoSettings(fps: 60, width: 1920, height: 1080, codec: "auto", encoderSpeed: EncoderSpeed.auto.wireValue)
+        let autoJSON = String(data: try Wire.encoder.encode(autoSettings), encoding: .utf8) ?? ""
+        XCTAssertFalse(autoJSON.contains("encoder_speed"))
+
+        let manualSettings = VideoSettings(fps: 60, width: 1920, height: 1080, codec: "av1", encoderSpeed: EncoderSpeed.quality.wireValue)
+        let manualJSON = String(data: try Wire.encoder.encode(manualSettings), encoding: .utf8) ?? ""
+        XCTAssertTrue(manualJSON.contains("\"encoder_speed\":\"quality\""))
+
+        let legacyStatus = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"video.status","codec":"av1","video":{"fps":60,"width":1920,"height":1080,"codec":"av1"}}"#.utf8)
+        )
+        XCTAssertNil(legacyStatus.video?.encoderSpeedActive)
+
+        let activeStatus = try Wire.decoder.decode(
+            ControlMessage.self,
+            from: Data(#"{"type":"video.status","codec":"av1","video":{"fps":60,"width":1920,"height":1080,"codec":"av1","encoder_speed_active":"balanced"}}"#.utf8)
+        )
+        XCTAssertEqual(EncoderSpeed.fromWireActive(activeStatus.video?.encoderSpeedActive), .balanced)
+
+        let remoteSrflx = "candidate:1 1 udp 1686052607 14.216.58.66 21287 typ srflx raddr 192.168.1.10 rport 50000"
+        let remoteRelay = "candidate:2 1 udp 41885439 43.139.148.5 49500 typ relay"
+        let fakeIp = "candidate:3 1 udp 2122260223 198.18.0.5 50000 typ host"
+        XCTAssertTrue(VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteSrflx, forceTurn: true))
+        XCTAssertTrue(VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteRelay, forceTurn: true))
+        XCTAssertFalse(VideoCodecNegotiation.isRemoteIceCandidateAllowed(fakeIp, forceTurn: true))
+        XCTAssertFalse(VideoCodecNegotiation.isIceCandidateAllowed(remoteSrflx, forceTurn: true))
+        XCTAssertFalse(VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteRelay, forceTurn: false))
+
+        let answerSdp = "v=0\r\na=\(remoteSrflx)\r\na=\(remoteRelay)\r\na=\(fakeIp)\r\n"
+        let remoteFiltered = IceIpv6Policy.prioritizeAndFilterRemoteSdp(sdp: answerSdp, p2pOnly: false)
+        XCTAssertTrue(remoteFiltered.contains("14.216.58.66"))
+        XCTAssertTrue(remoteFiltered.contains("43.139.148.5"))
+        XCTAssertFalse(remoteFiltered.contains("198.18.0.5"))
+        let localFiltered = IceIpv6Policy.prioritizeAndFilterSdp(sdp: answerSdp, forceRelay: true, p2pOnly: false)
+        XCTAssertFalse(localFiltered.contains("14.216.58.66"))
+        XCTAssertTrue(localFiltered.contains("43.139.148.5"))
+    }
+
+    func testMultiTurnNodeModelsSelectionAndStorePersistence() throws {
+        let multiIceJSON = Data(#"""
+        {
+          "urls": [
+            "stun:43.139.148.5:3478",
+            "stun:129.204.155.85:3478",
+            "turn:43.139.148.5:3478?transport=udp",
+            "turn:43.139.148.5:3478?transport=tcp",
+            "turn:129.204.155.85:3478?transport=udp",
+            "turn:129.204.155.85:3478?transport=tcp"
+          ],
+          "username": "u1",
+          "credential": "p1",
+          "expires_at": 1800000000,
+          "turn_nodes": [
+            {"host": "43.139.148.5", "label": " 广州 1 ", "urls": ["turn:43.139.148.5:3478?transport=udp", "turn:43.139.148.5:3478?transport=tcp"]},
+            {"host": "129.204.155.85", "label": "广州 MH", "urls": ["turn:129.204.155.85:3478?transport=udp", "turn:129.204.155.85:3478?transport=tcp"]}
+          ]
+        }
+        """#.utf8)
+        let multiCreds = try Wire.decoder.decode(IceCredentials.self, from: multiIceJSON)
+        XCTAssertEqual(multiCreds.turnNodes?.count, 2)
+        XCTAssertEqual(multiCreds.turnNodes?.first?.displayName, "广州 1")
+
+        let omittedNode = try Wire.decoder.decode(TurnNodeInfo.self, from: Data(#"{"host":"10.0.0.1"}"#.utf8))
+        XCTAssertEqual(omittedNode.host, "10.0.0.1")
+        XCTAssertNil(omittedNode.label)
+        XCTAssertEqual(omittedNode.urls, [])
+        XCTAssertEqual(omittedNode.displayName, "10.0.0.1")
+
+        let legacyIceJSON = Data(#"""
+        {
+          "urls": [
+            "stun:43.139.148.5:3478",
+            "turn:43.139.148.5:3478?transport=udp",
+            "turn:43.139.148.5:3478?transport=tcp",
+            "turns:TURN.EXAMPLE.COM:5349?transport=tcp"
+          ]
+        }
+        """#.utf8)
+        let legacyCreds = try Wire.decoder.decode(IceCredentials.self, from: legacyIceJSON)
+        XCTAssertNil(legacyCreds.turnNodes)
+
+        let reqWithTurn = SessionRequestPayload(
+            mode: Wire.modeTrusted,
+            capabilities: ["screen"],
+            transport: "turn",
+            turnHost: "129.204.155.85"
+        )
+        let reqData = try Wire.encoder.encode(reqWithTurn)
+        XCTAssertTrue((String(data: reqData, encoding: .utf8) ?? "").contains("\"turn_host\":\"129.204.155.85\""))
+        let decodedReq = try Wire.decoder.decode(SessionRequestPayload.self, from: reqData)
+        XCTAssertEqual(decodedReq.turnHost, "129.204.155.85")
+
+        let reqWithoutTurn = SessionRequestPayload(mode: Wire.modeTrusted, capabilities: ["screen"], transport: "p2p")
+        let noTurnData = try Wire.encoder.encode(reqWithoutTurn)
+        XCTAssertFalse((String(data: noTurnData, encoding: .utf8) ?? "").contains("turn_host"))
+        let legacyReq = try Wire.decoder.decode(SessionRequestPayload.self, from: Data(#"{"mode":"trusted","capabilities":["screen"]}"#.utf8))
+        XCTAssertNil(legacyReq.turnHost)
+
+        XCTAssertEqual(TurnNodeSelector.normalizeHost(" [2001:DB8::1] "), "2001:db8::1")
+        XCTAssertEqual(TurnNodeSelector.normalizeHost("invalid host/path"), "")
+
+        let legacyNodes = TurnNodeSelector.extractNodes(from: legacyCreds)
+        XCTAssertEqual(legacyNodes.map(\.host), ["43.139.148.5", "turn.example.com"])
+        XCTAssertEqual(legacyNodes[0].urls.count, 2)
+        XCTAssertEqual(legacyNodes[1].urls.count, 1)
+
+        let structuredNodes = TurnNodeSelector.extractNodes(from: multiCreds)
+        XCTAssertEqual(structuredNodes.map(\.displayName), ["广州 1", "广州 MH"])
+
+        let eps = TurnNodeSelector.probeEndpoints(for: structuredNodes[0])
+        XCTAssertEqual(eps.udp?.0, "43.139.148.5")
+        XCTAssertEqual(eps.udp?.1, 3478)
+        XCTAssertEqual(eps.tcp?.0, "43.139.148.5")
+        XCTAssertEqual(eps.tcp?.1, 3478)
+
+        let probes = [
+            TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 35, transport: "udp"),
+            TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 9, transport: "udp"),
+        ]
+        let (autoCreds, autoHost) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "", probes: probes)
+        XCTAssertEqual(autoHost, "129.204.155.85")
+        XCTAssertEqual(autoCreds.urls, [
+            "stun:43.139.148.5:3478",
+            "stun:129.204.155.85:3478",
+            "turn:129.204.155.85:3478?transport=udp",
+            "turn:129.204.155.85:3478?transport=tcp",
+        ])
+
+        let (_, udpWinner) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "", probes: [
+            TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 15, transport: "tcp"),
+            TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 15, transport: "udp"),
+        ])
+        XCTAssertEqual(udpWinner, "129.204.155.85")
+
+        let (_, orderWinner) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "", probes: [
+            TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 15, transport: "udp"),
+            TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 15, transport: "udp"),
+        ])
+        XCTAssertEqual(orderWinner, "43.139.148.5")
+
+        let (manualCreds, manualHost) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "43.139.148.5", probes: probes)
+        XCTAssertEqual(manualHost, "43.139.148.5")
+        XCTAssertTrue(manualCreds.urls.contains("turn:43.139.148.5:3478?transport=udp"))
+        XCTAssertFalse(manualCreds.urls.contains("turn:129.204.155.85:3478?transport=udp"))
+
+        let (staleCreds, staleHost) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "9.9.9.9", probes: probes)
+        XCTAssertEqual(staleHost, "129.204.155.85")
+        XCTAssertEqual(staleCreds.urls, autoCreds.urls)
+
+        let (fallbackCreds, fallbackHost) = TurnNodeSelector.selectCredentials(multiCreds, preferredHost: "", probes: [
+            TurnNodeProbeResult(host: "43.139.148.5", reachable: false),
+            TurnNodeProbeResult(host: "129.204.155.85", reachable: false),
+        ])
+        XCTAssertEqual(fallbackHost, "")
+        XCTAssertEqual(fallbackCreds.urls, multiCreds.urls)
+
+        let fakeCreds = IceCredentials(
+            urls: ["turn:turn.example.com:3478?transport=udp"],
+            turnNodes: [TurnNodeInfo(host: "turn.example.com", label: "Node A", urls: ["turn:turn.example.com:3478?transport=udp"])]
+        )
+        let repaired = NatProbe.repairFakeIceCredentials(fakeCreds) { host in
+            if host == "turn.example.com" { return ["198.18.0.5"] }
+            if host == "stun.example.com" { return ["203.0.113.55"] }
+            return []
+        }
+        XCTAssertEqual(repaired.urls, ["turn:203.0.113.55:3478?transport=udp"])
+        XCTAssertEqual(repaired.turnNodes?.first?.host, "203.0.113.55")
+
+        let memStore = InMemorySecureStore()
+        XCTAssertEqual(memStore.preferredTurnNode(), "")
+        memStore.setPreferredTurnNode(" 129.204.155.85 ")
+        XCTAssertEqual(memStore.preferredTurnNode(), "129.204.155.85")
+        memStore.setPreferredTurnNode("invalid host/path")
+        XCTAssertEqual(memStore.preferredTurnNode(), "")
+
+        let suiteName = "top.syngnat.deskpeer.xctest.\(UUID().uuidString)"
+        if let defaults = UserDefaults(suiteName: suiteName) {
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let kcStore = KeychainSecureStore(service: suiteName, defaults: defaults)
+            XCTAssertEqual(kcStore.preferredTurnNode(), "")
+            kcStore.setPreferredTurnNode(" 43.139.148.5 ")
+            XCTAssertEqual(kcStore.preferredTurnNode(), "43.139.148.5")
+            kcStore.setPreferredTurnNode("bad/host")
+            XCTAssertEqual(kcStore.preferredTurnNode(), "")
+        }
+    }
+
+    func testPerTurnNodeBitrateRangeEffectiveCapAndSharpTextPolicy() throws {
+        let cappedJSON = Data(#"""
+        {
+          "urls": [
+            "turn:43.139.148.5:3478?transport=udp",
+            "turn:129.204.155.85:3478?transport=udp",
+            "turn:hk-200m.example:3478?transport=udp",
+            "turn:sg-1g.example:3478?transport=udp"
+          ],
+          "turn_nodes": [
+            {"host": "43.139.148.5", "label": "广州 1 (4M)", "urls": ["turn:43.139.148.5:3478?transport=udp"], "max_kbps": 3200},
+            {"host": "129.204.155.85", "label": "广州 MH (3M)", "urls": ["turn:129.204.155.85:3478?transport=udp"], "max_kbps": 2400},
+            {"host": "hk-200m.example", "label": "香港 (200M)", "urls": ["turn:hk-200m.example:3478?transport=udp"], "max_kbps": 160000},
+            {"host": "sg-1g.example", "label": "新加坡 (1G)", "urls": ["turn:sg-1g.example:3478?transport=udp"], "max_kbps": 800000}
+          ]
+        }
+        """#.utf8)
+        let creds = try Wire.decoder.decode(IceCredentials.self, from: cappedJSON)
+        XCTAssertEqual(creds.turnNodes?.map(\.maxKbps), [3200, 2400, 160000, 800000])
+
+        let omittedMaxNode = try Wire.decoder.decode(TurnNodeInfo.self, from: Data(#"{"host":"10.0.0.1"}"#.utf8))
+        XCTAssertEqual(omittedMaxNode.maxKbps, 0)
+
+        let extracted = TurnNodeSelector.extractNodes(from: creds)
+        XCTAssertEqual(extracted.map(\.maxKbps), [3200, 2400, 160000, 800000])
+
+        let (selected, _) = TurnNodeSelector.selectCredentials(creds, preferredHost: "129.204.155.85", probes: [])
+        XCTAssertEqual(selected.turnNodes?.first?.maxKbps, 2400)
+
+        let noUrlCreds = IceCredentials(
+            urls: [],
+            turnNodes: [
+                TurnNodeInfo(host: "43.139.148.5", urls: [], maxKbps: 3200),
+                TurnNodeInfo(host: "129.204.155.85", urls: [], maxKbps: 2400),
+                TurnNodeInfo(host: "hk-200m.example", urls: [], maxKbps: 160000),
+                TurnNodeInfo(host: "sg-1g.example", urls: [], maxKbps: 800000),
+            ]
+        )
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "43.139.148.5"), 3200)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "129.204.155.85"), 2400)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "HK-200M.EXAMPLE"), 160000)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "sg-1g.example"), 800000)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: "unknown.example"), 0)
+        XCTAssertEqual(TurnNodeSelector.nodeMaxKbps(in: noUrlCreds, host: ""), 2400)
+
+        let r3m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 2400)
+        XCTAssertEqual(r3m, SessionBitrateRange(minMbps: 1, maxMbps: 2, autoMbps: 2, presets: [1, 2], capLabel: "TURN ≤ 2.4 Mbps", relayCapKbps: 2400, isLowBandwidthRelay: true))
+
+        let r4m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 3200)
+        XCTAssertEqual(r4m, SessionBitrateRange(minMbps: 1, maxMbps: 3, autoMbps: 3, presets: [1, 2, 3], capLabel: "TURN ≤ 3.2 Mbps", relayCapKbps: 3200, isLowBandwidthRelay: true))
+        XCTAssertEqual(SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 0), r4m)
+
+        let r5m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 4000)
+        XCTAssertEqual(r5m, SessionBitrateRange(minMbps: 1, maxMbps: 4, autoMbps: 4, presets: [1, 2, 3, 4], capLabel: "TURN ≤ 4 Mbps", relayCapKbps: 4000, isLowBandwidthRelay: true))
+
+        let r75m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 6000)
+        XCTAssertEqual(r75m, SessionBitrateRange(minMbps: 4, maxMbps: 6, autoMbps: 5, presets: [4, 6], capLabel: "TURN ≤ 6 Mbps", relayCapKbps: 6000, isLowBandwidthRelay: false))
+
+        let r20m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 16000)
+        XCTAssertEqual(r20m, SessionBitrateRange(minMbps: 4, maxMbps: 16, autoMbps: 14, presets: [4, 8, 16], capLabel: "TURN ≤ 16 Mbps", relayCapKbps: 16000, isLowBandwidthRelay: false))
+
+        let r200m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 160000)
+        XCTAssertEqual(r200m, SessionBitrateRange(minMbps: 4, maxMbps: 100, autoMbps: 16, presets: [8, 24, 50, 100], capLabel: "TURN ≤ 100 Mbps", relayCapKbps: 160000, isLowBandwidthRelay: false))
+
+        let r1g = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 800000)
+        XCTAssertEqual(r1g, SessionBitrateRange(minMbps: 4, maxMbps: 100, autoMbps: 16, presets: [8, 24, 50, 100], capLabel: "TURN ≤ 100 Mbps", relayCapKbps: 800000, isLowBandwidthRelay: false))
+
+        let rP2P = SessionMediaPolicy.bitrateRange(isTurn: false, relayNodeMaxKbps: 2400)
+        XCTAssertEqual(rP2P, SessionBitrateRange(minMbps: 4, maxMbps: 100, autoMbps: 16, presets: [8, 24, 50, 100], capLabel: nil, relayCapKbps: 0, isLowBandwidthRelay: false))
+
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r3m), 0)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: r3m), 1000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r20m), 16000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r200m), 50000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 100, relayBitrateCapMbps: 0, range: r1g), 100000)
+        XCTAssertEqual(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: rP2P), 50000)
+
+        XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: false, relayNodeMaxKbps: 2400))
+        XCTAssertTrue(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 0))
+        XCTAssertTrue(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 2400))
+        XCTAssertTrue(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 6000))
+        XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 12000))
+        XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 16000))
+        XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 160000))
+        XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 800000))
     }
 }

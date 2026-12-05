@@ -165,6 +165,8 @@ func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 			act.Translate("Bypass strict symmetric NAT or corporate firewalls when direct P2P fails."),
 			s.DefaultTurn, false, reduceMotion, act.Settings.SetDefaultTurn,
 		)
+
+		renderTURNNodeCardSection(c, tok, s, act, reduceMotion)
 	})
 
 	kit.Card(c, tok, 20, 22, 14, func() {
@@ -183,5 +185,61 @@ func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 				{Label: act.Translate("Quit app")},
 			}, s.CloseBehavior, false, true, reduceMotion, act.Settings.SetCloseBehavior)
 		})
+	})
+}
+
+func renderTURNNodeCardSection(c *ui.Context, tok styles.Tokens, s uibridge.SettingsState, act uibridge.Actions, reduceMotion bool) {
+	kit.Groove(c, tok, 10, 14, 8, styles.RadiusMD, func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, act.Translate("TURN relay node")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
+				ui.Text(c, act.Translate("Auto picks the lowest-latency reachable TURN server. Choose a node manually to pin relay traffic.")).
+					FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).LineHeight(1.35)
+			})
+			if s.TURNProbeBusy {
+				kit.StatusPill(c, tok, act.Translate("Probing…"), styles.ToneNeutral, false)
+			}
+			kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Probe TURN nodes"), 28, true, false, reduceMotion, act.Settings.RefreshTURNNodes)
+		})
+
+		autoSelected := s.PreferredTURNNode == ""
+		kit.ListRow(c, tok, act.Translate("Auto (lowest latency)"), autoSelected, func() {
+			act.Settings.SelectTURNNode("")
+		}, func() {
+			ui.Text(c, act.Translate("Auto (lowest latency)")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
+			if autoSelected {
+				ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorSuccess)
+			}
+		})
+
+		if len(s.TURNNodes) == 0 {
+			ui.Text(c, act.Translate("Sign in to discover available TURN relay nodes.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+			return
+		}
+
+		for _, item := range s.TURNNodes {
+			node := item
+			kit.ListRow(c, tok, node.Label, node.Selected, func() {
+				act.Settings.SelectTURNNode(node.Host)
+			}, func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, node.Label).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+					if node.Label != node.Host {
+						ui.Text(c, node.Host).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
+					}
+				})
+				if node.Probed {
+					if node.Reachable {
+						kit.StatusPill(c, tok, fmt.Sprintf("%d ms", node.RTTMs), styles.ToneSuccess, false)
+					} else {
+						kit.StatusPill(c, tok, act.Translate("Unavailable"), styles.ToneDanger, false)
+					}
+				}
+				if node.Selected {
+					ui.Icon(c, icons.SVG(icons.Check)).Size(14, 14).TextColor(tok.ColorSuccess)
+				}
+			})
+		}
 	})
 }

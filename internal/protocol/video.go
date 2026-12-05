@@ -30,6 +30,35 @@ type VideoSettings struct {
 	MaxBitrateKbps    int        `json:"max_bitrate_kbps,omitempty"`
 	ChromaSubsampling string     `json:"chroma_subsampling,omitempty"`
 	HideRemoteCursor  bool       `json:"hide_remote_cursor,omitempty"`
+	// EncoderSpeed is the controller's requested software-encoder speed level
+	// ("" / "auto", "quality", "balanced", "fast"). Omitted means auto.
+	EncoderSpeed string `json:"encoder_speed,omitempty"`
+	// EncoderSpeedActive is reported by the agent in video.status: the level
+	// actually used ("quality", "balanced", "fast"); omitted for encoders
+	// without speed levels.
+	EncoderSpeedActive string `json:"encoder_speed_active,omitempty"`
+}
+
+const (
+	EncoderSpeedAuto     = "auto"
+	EncoderSpeedQuality  = "quality"
+	EncoderSpeedBalanced = "balanced"
+	EncoderSpeedFast     = "fast"
+)
+
+// NormalizeEncoderSpeed maps the optional wire value to a known level; auto
+// (and anything unknown) is returned as "" so it stays omitted on the wire.
+func NormalizeEncoderSpeed(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case EncoderSpeedQuality:
+		return EncoderSpeedQuality
+	case EncoderSpeedBalanced:
+		return EncoderSpeedBalanced
+	case EncoderSpeedFast:
+		return EncoderSpeedFast
+	default:
+		return ""
+	}
 }
 
 // NormalizeChromaSubsampling normalizes the optional chroma subsampling wire
@@ -209,6 +238,7 @@ func NormalizeVideoSettings(settings *VideoSettings, nativeWidth, nativeHeight, 
 	out.Codec = NormalizeVideoCodec(settings.Codec)
 	out.ChromaSubsampling = NormalizeChromaSubsampling(settings.ChromaSubsampling)
 	out.HideRemoteCursor = settings.HideRemoteCursor
+	out.EncoderSpeed = NormalizeEncoderSpeed(settings.EncoderSpeed)
 	if FPSIndex(settings.FPS) >= 0 {
 		out.FPS = settings.FPS
 	}

@@ -1,7 +1,6 @@
 package top.syngnat.deskpeer.ui.components
 
 import android.content.Context
-import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -19,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import top.syngnat.deskpeer.core.session.ImeConnectionState
 import top.syngnat.deskpeer.core.session.LiveInputAction
+import top.syngnat.deskpeer.core.session.RemoteImeInputPolicy
 
 /**
  * Transparent native Android EditText that connects directly to the user's
@@ -31,6 +31,7 @@ class RemoteImeEditText(context: Context) : EditText(context) {
     var onSpecialKey: (String) -> Unit = {}
 
     private val imeState = ImeConnectionState()
+    private var modifiersLatched = false
 
     init {
         isFocusable = true
@@ -40,19 +41,39 @@ class RemoteImeEditText(context: Context) : EditText(context) {
         alpha = 0f
         isCursorVisible = false
         setPadding(0, 0, 0, 0)
-        inputType = InputType.TYPE_CLASS_TEXT
+        inputType = RemoteImeInputPolicy.inputType(modifiersLatched = false)
+    }
+
+    /**
+     * Switches the IME to a non-composing Latin layout while modifier chips are
+     * latched so the next key arrives as a raw character the bridge can turn into
+     * a shortcut; restores the normal layout (Pinyin etc.) once released.
+     */
+    fun setModifiersLatched(latched: Boolean) {
+        if (modifiersLatched == latched) return
+        modifiersLatched = latched
+        imeState.reset()
+        // TextView.setInputType restarts the active InputConnection itself.
+        inputType = RemoteImeInputPolicy.inputType(latched)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val base = super.onCreateInputConnection(outAttrs) ?: return null
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+        outAttrs.inputType = RemoteImeInputPolicy.inputType(modifiersLatched)
         outAttrs.imeOptions =
             EditorInfo.IME_FLAG_NO_EXTRACT_UI or
                 EditorInfo.IME_FLAG_NO_FULLSCREEN or
                 EditorInfo.IME_ACTION_NONE
         return object : InputConnectionWrapper(base, true) {
             override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                imeState.onSetComposingText(text)
+                val shortcut = imeState.onSetComposingText(text, hasActiveModifiers())
+                if (shortcut != null) {
+                    // Latched modifier + composed letter: fire now and drop the composition,
+                    // because many IMEs never commit a lone composing character.
+                    onLiveAction(shortcut)
+                    super.setComposingText("", 1)
+                    return super.finishComposingText()
+                }
                 return super.setComposingText(text, newCursorPosition)
             }
 
@@ -159,6 +180,7 @@ fun SystemImeHost(
     onLiveAction: (LiveInputAction) -> Unit,
     onSpecialKey: (String) -> Unit,
     modifier: Modifier = Modifier,
+    modifiersLatched: Boolean = false,
 ) {
     val latestHasMods by rememberUpdatedState(hasActiveModifiers)
     val latestOnLiveAction by rememberUpdatedState(onLiveAction)
@@ -187,6 +209,7 @@ fun SystemImeHost(
             view.hasActiveModifiers = { latestHasMods() }
             view.onLiveAction = { latestOnLiveAction(it) }
             view.onSpecialKey = { latestOnSpecialKey(it) }
+            view.setModifiersLatched(modifiersLatched)
         },
     )
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -123,16 +124,7 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 	}
 
 	keyLabel := keyName(ev.Key)
-	if cs.swapCmdCtrl {
-		switch code {
-		case uint32(ui.CodeSuperLeft):
-			code = uint32(ui.CodeControlLeft)
-			keyLabel = "ctrl"
-		case uint32(ui.CodeSuperRight):
-			code = uint32(ui.CodeControlRight)
-			keyLabel = "ctrl"
-		}
-	}
+	code, keyLabel = mapSessionModifierCode(code, keyLabel, cs.swapCmdCtrl, cs.targetPlatform)
 	event := input.Event{Type: "key", Action: action}
 	if code != 0 {
 		event.Code = code
@@ -177,7 +169,7 @@ func (cs *controllerSession) handleKey(ev ui.InputEvent) bool {
 		}
 		cs.pendingTextKey = nil
 		cs.heldKeys[key] = true
-		if textKey && !hasCommandMods(ev.Mods) {
+		if textKey && (!hasCommandMods(ev.Mods) || ev.Mods&ui.Super != 0) {
 			cs.lastPhysicalKey = cs.inputNow()
 			cs.lastPhysicalUIKey = textUIKey
 		}
@@ -203,6 +195,33 @@ func resolvedTextUIKey(ev ui.InputEvent) ui.Key {
 		return ev.Key
 	}
 	return ev.PhysicalKey
+}
+
+// mapSessionModifierCode translates Cmd/Win (Super) and Ctrl keys across OSes
+// when cross-OS Cmd<->Ctrl swapping is active.
+//   - Controlling macOS: Control <-> Super symmetrically, so Windows/Linux Ctrl+C/V/Z
+//     triggers macOS Cmd+C/V/Z while Win+key remains available as macOS Control.
+//   - Controlling Windows/Linux: Super -> Control, preserving Ctrl for terminal interrupts.
+func mapSessionModifierCode(code uint32, keyLabel string, swapCmdCtrl bool, targetPlatform string) (uint32, string) {
+	if !swapCmdCtrl {
+		return code, keyLabel
+	}
+	targetIsMac := strings.EqualFold(strings.TrimSpace(targetPlatform), "darwin")
+	switch code {
+	case uint32(ui.CodeSuperLeft):
+		return uint32(ui.CodeControlLeft), "ctrl"
+	case uint32(ui.CodeSuperRight):
+		return uint32(ui.CodeControlRight), "ctrl"
+	case uint32(ui.CodeControlLeft):
+		if targetIsMac {
+			return uint32(ui.CodeSuperLeft), "super"
+		}
+	case uint32(ui.CodeControlRight):
+		if targetIsMac {
+			return uint32(ui.CodeSuperRight), "super"
+		}
+	}
+	return code, keyLabel
 }
 
 func matchesPendingTextKey(text string, key ui.Key) bool {

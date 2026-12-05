@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 const maxRecentDialCodes = 12
@@ -39,6 +40,8 @@ type LocalUIPrefs struct {
 	AutoLockOnDisconnect bool                      `json:"auto_lock_on_disconnect"`
 	CloseBehavior        string                    `json:"close_behavior,omitempty"`
 	SharpText444         bool                      `json:"sharp_text_444,omitempty"`
+	EncoderSpeed         string                    `json:"encoder_speed,omitempty"`
+	PreferredTURNNode    string                    `json:"preferred_turn_node,omitempty"`
 	DefaultChannels      DefaultDataChannels       `json:"default_channels"`
 	Shortcuts            ShortcutPrefs             `json:"shortcuts,omitempty"`
 }
@@ -201,6 +204,8 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	}
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
+	p.EncoderSpeed = protocol.NormalizeEncoderSpeed(p.EncoderSpeed)
+	p.PreferredTURNNode = protocol.NormalizeTURNHost(p.PreferredTURNNode)
 	return p
 }
 

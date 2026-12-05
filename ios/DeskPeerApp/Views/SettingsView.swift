@@ -281,6 +281,27 @@ struct SettingsView: View {
                         .labelsHidden()
                         .tint(p.accent)
                     }
+                    Spacer().frame(height: 14)
+                    Rectangle()
+                        .fill(p.border)
+                        .frame(height: 1)
+                    Spacer().frame(height: 14)
+                    TurnNodeSelectorView(
+                        preferredHost: vm.preferredTurnNode,
+                        nodes: vm.displayTurnNodes,
+                        probes: vm.turnProbes,
+                        probeBusy: vm.turnProbeBusy,
+                        activeHost: vm.activeTurnHost,
+                        isTurnActive: false,
+                        isSignedIn: vm.user != nil,
+                        inSession: false,
+                        onSelect: { host in
+                            vm.selectTurnNode(host, reconnectSession: false)
+                        },
+                        onRefresh: {
+                            Task { await vm.refreshTurnNodes(force: true) }
+                        }
+                    )
                 }
 
                 // 7. About & Security
@@ -403,6 +424,7 @@ struct SettingsView: View {
         .onAppear {
             serverInput = ApiClient.editableServerURL(vm.serverURL)
             sensitivitySlider = vm.trackpadSensitivity
+            Task { await vm.refreshTurnNodes(force: false) }
         }
         .onChange(of: vm.serverURL) { newValue in
             serverInput = ApiClient.editableServerURL(newValue)

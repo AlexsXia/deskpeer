@@ -1,7 +1,9 @@
 package top.syngnat.deskpeer.core.session
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InputMappingsTest {
@@ -50,5 +52,65 @@ class InputMappingsTest {
             InputMappings.SystemActionDispatch.KEYBOARD_FALLBACK,
             InputMappings.resolveSystemActionDispatch(emptySet(), controlReady = true, action = InputMappings.SYSTEM_ACTION_SHOW_ALL_WINDOWS),
         )
+    }
+
+    private fun List<InputMappings.Shortcut>.has(modifiers: List<String>, key: String) =
+        any { it.modifiers == modifiers && it.key == key }
+
+    @Test fun macQuickStripUsesCommandShortcutsInsteadOfWindowsCombos() {
+        for (platform in listOf("darwin", "macos", " Darwin ")) {
+            val strip = InputMappings.quickStrip(platform)
+            assertTrue("$platform Cmd+C", strip.has(listOf("win"), "c"))
+            assertTrue("$platform Cmd+V", strip.has(listOf("win"), "v"))
+            assertTrue("$platform Cmd+Tab", strip.has(listOf("win"), "tab"))
+            assertTrue("$platform Cmd+Space", strip.has(listOf("win"), "space"))
+            assertTrue("$platform Force Quit", strip.has(listOf("win", "alt"), "escape"))
+            assertFalse("$platform must not send Ctrl+C", strip.has(listOf("ctrl"), "c"))
+            assertFalse("$platform must not send Alt+Tab", strip.has(listOf("alt"), "tab"))
+            assertFalse("$platform must not send Ctrl+Alt+Del", strip.any { it.key == "delete" })
+        }
+    }
+
+    @Test fun windowsQuickStripKeepsCtrlShortcutsAndCtrlAltDelete() {
+        val strip = InputMappings.quickStrip("windows")
+        assertTrue(strip.has(emptyList(), "escape"))
+        assertTrue(strip.has(emptyList(), "tab"))
+        assertTrue(strip.has(listOf("ctrl"), "c"))
+        assertTrue(strip.has(listOf("ctrl"), "v"))
+        assertTrue(strip.has(listOf("alt"), "tab"))
+        assertTrue(strip.has(emptyList(), "win"))
+        assertTrue(strip.has(listOf("ctrl", "alt"), "delete"))
+    }
+
+    @Test fun linuxQuickStripUsesCtrlAndSuperWithoutCtrlAltDelete() {
+        val strip = InputMappings.quickStrip("linux")
+        assertTrue(strip.has(listOf("ctrl"), "c"))
+        assertTrue(strip.has(listOf("alt"), "tab"))
+        assertTrue(strip.any { it.label == "Super" && it.key == "win" && it.modifiers.isEmpty() })
+        assertFalse(strip.any { it.key == "delete" })
+    }
+
+    @Test fun unknownPlatformFallsBackToWindowsLayout() {
+        val windows = InputMappings.quickStrip("windows")
+        assertEquals(windows, InputMappings.quickStrip("unknown"))
+        assertEquals(windows, InputMappings.quickStrip(""))
+        assertEquals(windows, InputMappings.quickStrip(" Windows "))
+        assertEquals(InputMappings.keyboardQuickShortcuts("windows"), InputMappings.keyboardQuickShortcuts("unknown"))
+    }
+
+    @Test fun modifierChipsAndKeyboardShortcutsFollowTargetPlatform() {
+        val mac = InputMappings.modifierChips("darwin")
+        assertEquals("Cmd" to "win", mac.first())
+        assertTrue(mac.contains("Opt" to "alt"))
+        assertEquals("Ctrl" to "ctrl", InputMappings.modifierChips("windows").first())
+        assertTrue(InputMappings.modifierChips("linux").contains("Super" to "win"))
+
+        val macKeys = InputMappings.keyboardQuickShortcuts("macos")
+        assertTrue(macKeys.has(listOf("win"), "c"))
+        assertTrue(macKeys.has(listOf("win"), "z"))
+        assertFalse(macKeys.any { "ctrl" in it.modifiers })
+        assertTrue(InputMappings.shortcuts("darwin").has(listOf("win"), "a"))
+        assertTrue(InputMappings.keyboardQuickShortcuts("windows").has(listOf("ctrl", "alt"), "delete"))
+        assertFalse(InputMappings.keyboardQuickShortcuts("linux").any { it.key == "delete" })
     }
 }

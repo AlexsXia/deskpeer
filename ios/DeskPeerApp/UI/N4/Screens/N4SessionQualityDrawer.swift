@@ -4,13 +4,16 @@ import SwiftUI
 /// Leaf-subscribes to SessionTelemetryStore so live stats updates never rebuild N4SessionView (L-021).
 struct N4QualityDrawerContent: View {
     @Environment(\.n4Palette) private var n4
+    @EnvironmentObject private var vm: AppViewModel
     @ObservedObject var telemetry: SessionTelemetryStore
     let chrome: SessionChromeSnapshot
     let onFps: (Int) -> Void
     let onResolution: (ResolutionPreset) -> Void
     let onCodec: (VideoCodec) -> Void
+    let onEncoderSpeed: (EncoderSpeed) -> Void
     let onBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
+    var onDismiss: () -> Void = {}
 
     @State private var bitrateSlider: Double = 16
 
@@ -30,7 +33,7 @@ struct N4QualityDrawerContent: View {
                     statRow("解码 / 丢帧", "\(dec) / \(rec)（丢 \(telemetry.framesDropped ?? 0)）")
                 }
                 let rtt = telemetry.rttMs.map { " · \($0) ms" } ?? ""
-                statRow("传输路径", "\(telemetry.pathLabel)\(rtt)")
+                statRow("传输路径", "\(pathSummary)\(rtt)")
             }
             .padding(N4TokensGen.spaceS3)
             .background(n4.stageRaised, in: cardShape)
@@ -66,7 +69,29 @@ struct N4QualityDrawerContent: View {
                 }
             }
 
+            encoderSpeedSection
+
             bitrateSection
+
+            if !vm.displayTurnNodes.isEmpty || isTurnPath {
+                N4TurnNodeSelector(
+                    preferredHost: vm.preferredTurnNode,
+                    nodes: vm.displayTurnNodes,
+                    probes: vm.turnProbes,
+                    probeBusy: vm.turnProbeBusy,
+                    activeHost: vm.activeTurnHost,
+                    isTurnActive: isTurnPath,
+                    isSignedIn: vm.user != nil,
+                    inSession: true,
+                    onSelect: { host in
+                        onDismiss()
+                        vm.selectTurnNode(host, reconnectSession: true)
+                    },
+                    onRefresh: {
+                        Task { await vm.refreshTurnNodes(force: true) }
+                    }
+                )
+            }
 
             Rectangle().fill(n4.stageBorder).frame(height: 1)
             let turnShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
@@ -83,44 +108,124 @@ struct N4QualityDrawerContent: View {
             }
             .buttonStyle(.plain)
         }
-        .onAppear { syncBitrateSlider(chrome.bitrateCapMbps) }
-        .onChange(of: chrome.bitrateCapMbps) { syncBitrateSlider($0) }
+        .onAppear {
+            syncBitrateSlider()
+            Task { await vm.refreshTurnNodes(force: false) }
+        }
+        .onChange(of: effectiveSelectedBitrateMbps) { _ in syncBitrateSlider() }
+        .onChange(of: bitrateRange) { _ in syncBitrateSlider() }
     }
 
-    private var bitrateSection: some View {
+    private var isTurnPath: Bool {
+        telemetry.pathLabel.uppercased().contains("TURN")
+    }
+
+    private var pathSummary: String {
+        guard isTurnPath else { return telemetry.pathLabel }
+        let normActive = TurnNodeSelector.normalizeHost(vm.activeTurnHost)
+        guard !normActive.isEmpty else { return telemetry.pathLabel }
+        return "\(telemetry.pathLabel) · \(vm.turnNodeDisplayName(normActive))"
+    }
+
+    private var encoderSpeedSection: some View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            let rounded = Int(bitrateSlider.rounded())
-            let display = (chrome.bitrateCapMbps <= 0 && rounded == 16) ? "自动（16 Mbps）" : "\(rounded) Mbps"
             HStack {
-                Text("码率上限")
+                Text("编码速度")
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.stageMuted)
                 Spacer()
+                if chrome.encoderSpeed == .auto, let active = chrome.activeEncoderSpeed {
+                    Text("自动 · \(active.label)")
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        .foregroundStyle(n4.stageAccent)
+                }
+            }
+            HStack(spacing: N4TokensGen.spaceS2) {
+                ForEach(EncoderSpeed.allCases, id: \.rawValue) { speed in
+                    N4StageChip(label: speed.label, selected: chrome.encoderSpeed == speed) {
+                        onEncoderSpeed(speed)
+                    }
+                }
+            }
+            Text("自动按被控端 CPU 性能选择，编码跟不上时自动降档。")
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(n4.stageMuted)
+        }
+    }
+
+    private var bitrateRange: SessionBitrateRange {
+        let turnCap = isTurnPath ? vm.resolvedActiveTurnMaxKbps(fallback: chrome.activeTurnMaxKbps) : 0
+        return SessionMediaPolicy.bitrateRange(isTurn: isTurnPath, relayNodeMaxKbps: turnCap)
+    }
+
+    private var effectiveSelectedBitrateMbps: Int {
+        let range = bitrateRange
+        if range.isLowBandwidthRelay {
+            return SessionMediaPolicy.normalizeBitrateCapMbps(chrome.relayBitrateCapMbps, range: range)
+        }
+        return SessionMediaPolicy.normalizeBitrateCapMbps(chrome.bitrateCapMbps, range: range)
+    }
+
+    private var bitrateSection: some View {
+        let range = bitrateRange
+        let selectedMbps = effectiveSelectedBitrateMbps
+        let isAuto = selectedMbps <= 0
+        let rounded = min(max(Int(bitrateSlider.rounded()), range.minMbps), range.maxMbps)
+        let display = (isAuto && rounded == range.autoMbps)
+            ? "自动（\(range.autoMbps) Mbps）"
+            : "\(rounded) Mbps"
+        let clampedBinding = Binding<Double>(
+            get: { min(max(bitrateSlider, Double(range.minMbps)), Double(range.maxMbps)) },
+            set: { bitrateSlider = $0 }
+        )
+        return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
+            HStack(spacing: N4TokensGen.spaceS2) {
+                Text("码率上限")
+                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    .foregroundStyle(n4.stageMuted)
+                if let capLabel = range.capLabel {
+                    Text(capLabel)
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(n4.stageText)
+                        .lineLimit(1)
+                        .padding(.horizontal, N4TokensGen.spaceS2)
+                        .padding(.vertical, 2)
+                        .background(n4.stageRaised, in: Capsule())
+                        .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
+                }
+                Spacer(minLength: N4TokensGen.spaceS1)
                 Text(display)
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
                     .foregroundStyle(n4.stageAccent)
+                    .lineLimit(1)
             }
-            N4Slider(
-                value: $bitrateSlider,
-                range: 4...100,
-                midValue: 16,
-                step: 1,
-                onStage: true,
-                onEditingFinished: {
-                    onBitrateMbps(SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded())))
-                }
-            )
+            if range.maxMbps > range.minMbps {
+                N4Slider(
+                    value: clampedBinding,
+                    range: Double(range.minMbps)...Double(range.maxMbps),
+                    midValue: Double(range.autoMbps),
+                    step: 1,
+                    onStage: true,
+                    onEditingFinished: {
+                        onBitrateMbps(
+                            SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded()), range: range)
+                        )
+                    }
+                )
+            }
             HStack(spacing: N4TokensGen.spaceS2) {
-                N4StageChip(label: "自动", selected: chrome.bitrateCapMbps <= 0) { onBitrateMbps(0) }
-                ForEach([8, 16, 24, 50], id: \.self) { mbps in
-                    N4StageChip(label: "\(mbps)M", selected: chrome.bitrateCapMbps == mbps) { onBitrateMbps(mbps) }
+                N4StageChip(label: "自动", selected: isAuto) { onBitrateMbps(0) }
+                ForEach(range.presets, id: \.self) { mbps in
+                    N4StageChip(label: "\(mbps)M", selected: !isAuto && selectedMbps == mbps) { onBitrateMbps(mbps) }
                 }
             }
         }
     }
 
-    private func syncBitrateSlider(_ capMbps: Int) {
-        bitrateSlider = Double(capMbps > 0 ? min(max(capMbps, 4), 100) : 16)
+    private func syncBitrateSlider() {
+        let range = bitrateRange
+        let selected = effectiveSelectedBitrateMbps
+        bitrateSlider = Double(selected > 0 ? selected : range.autoMbps)
     }
 
     private func statRow(_ label: String, _ value: String) -> some View {

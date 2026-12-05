@@ -40,26 +40,121 @@ func (cs *controllerSession) applyVideoCodecChoice(idx int) {
 	}
 }
 
+func sessionBitrateRange(relayCapKbps, p2pMaxMbps, p2pAutoMbps int) (minMbps, maxMbps, autoMbps int) {
+	if p2pMaxMbps < desktopBitrateMinMbps {
+		p2pMaxMbps = desktopBitrateMaxMbps
+	}
+	if relayCapKbps <= 0 {
+		return desktopBitrateMinMbps, p2pMaxMbps, min(p2pAutoMbps, p2pMaxMbps)
+	}
+	relayMaxMbps := max(1, relayCapKbps/1000)
+	maxMbps = min(p2pMaxMbps, min(desktopBitrateMaxMbps, relayMaxMbps))
+	if maxMbps < 1 {
+		maxMbps = 1
+	}
+	minMbps = desktopBitrateMinMbps
+	if maxMbps <= minMbps {
+		minMbps = 1
+	}
+	autoKbps := max(1000, relayCapKbps*7/8)
+	autoMbps = clampInt((autoKbps+500)/1000, minMbps, maxMbps)
+	if autoMbps > p2pAutoMbps {
+		autoMbps = p2pAutoMbps
+	}
+	return minMbps, maxMbps, autoMbps
+}
+
+func formatTURNBitrateCapLabel(relayCapKbps, maxSliderMbps int) string {
+	effectiveKbps := min(relayCapKbps, maxSliderMbps*1000)
+	if relayCapKbps > 0 && relayCapKbps < maxSliderMbps*1000+1000 {
+		effectiveKbps = relayCapKbps
+	}
+	if effectiveKbps%1000 == 0 {
+		return fmt.Sprintf("TURN ≤ %d Mbps", effectiveKbps/1000)
+	}
+	return fmt.Sprintf("TURN ≤ %.1f Mbps", float64(effectiveKbps)/1000.0)
+}
+
+func bitratePresetSteps(minMbps, maxSliderMbps int) []int {
+	if maxSliderMbps < minMbps {
+		return nil
+	}
+	var raw []int
+	switch {
+	case maxSliderMbps <= 4:
+		for m := max(1, minMbps); m <= maxSliderMbps; m++ {
+			raw = append(raw, m)
+		}
+	case maxSliderMbps <= 16:
+		raw = []int{4, 8, maxSliderMbps}
+	default:
+		raw = []int{8, 24, 50, maxSliderMbps}
+	}
+	seen := make(map[int]bool, len(raw))
+	out := make([]int, 0, len(raw))
+	for _, m := range raw {
+		if m < minMbps || m > maxSliderMbps || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+func (cs *controllerSession) effectiveSessionMaxBitrateKbps() int {
+	if cs == nil || cs.app == nil {
+		return 0
+	}
+	relayCapKbps := cs.activeTURNBitrateCapKbps()
+	if relayCapKbps > 0 && relayCapKbps <= desktopBitrateMinMbps*1000 {
+		if cs.relayBitrateCapMbps > 0 {
+			return min(cs.relayBitrateCapMbps*1000, relayCapKbps)
+		}
+		return 0
+	}
+	if cs.app.accountPrefs.BitrateCapMbps > 0 {
+		kbps := cs.app.accountPrefs.BitrateCapMbps * 1000
+		if relayCapKbps > 0 && kbps > relayCapKbps {
+			return relayCapKbps
+		}
+		return kbps
+	}
+	return 0
+}
+
 func (cs *controllerSession) applyBitrateCapMbps(mbps int) {
 	if cs == nil || cs.app == nil {
 		return
 	}
 	a := cs.app
-	maxMbps := a.effectiveMaxBitrateMbps()
-	autoMbps := a.effectiveAutoBitrateMbps()
+	relayCapKbps := cs.activeTURNBitrateCapKbps()
+	minMbps, maxMbps, autoMbps := sessionBitrateRange(relayCapKbps, a.effectiveMaxBitrateMbps(), a.effectiveAutoBitrateMbps())
 	a.bitrateSliderDirty = false
+	lowBWRelay := relayCapKbps > 0 && relayCapKbps <= desktopBitrateMinMbps*1000
 	if mbps <= 0 {
+		cs.relayBitrateCapMbps = 0
 		a.settingsBitrateMbps = autoMbps
-		a.accountPrefs.BitrateCapMbps = 0
+		if !lowBWRelay {
+			a.accountPrefs.BitrateCapMbps = 0
+		}
 		cs.status = trf("Bitrate: Auto (%d Mbps)", autoMbps)
 		cs.sendVideoSettings()
-		a.persistSettingsChange(func(next *client.AccountPreferences) {
-			next.BitrateCapMbps = 0
-		})
+		if !lowBWRelay {
+			a.persistSettingsChange(func(next *client.AccountPreferences) {
+				next.BitrateCapMbps = 0
+			})
+		}
 		return
 	}
-	clamped := clampInt(mbps, desktopBitrateMinMbps, maxMbps)
+	clamped := clampInt(mbps, minMbps, maxMbps)
 	a.settingsBitrateMbps = clamped
+	if lowBWRelay {
+		cs.relayBitrateCapMbps = clamped
+		cs.status = trf("Bitrate: %d Mbps", clamped)
+		cs.sendVideoSettings()
+		return
+	}
 	a.accountPrefs.BitrateCapMbps = clamped
 	cs.status = trf("Bitrate: %d Mbps", clamped)
 	cs.sendVideoSettings()
@@ -80,8 +175,36 @@ func (cs *controllerSession) bitrateDisplaySnapshot() (curMbps, minMbps, maxMbps
 	a := cs.app
 	linkInfo := a.localLinkSnapshot()
 	detectedLinkMbps := netlink.ClampLinkMbps(linkInfo.SpeedMbps)
-	maxMbps = a.effectiveMaxBitrateMbps()
-	midMbps = a.effectiveAutoBitrateMbps()
+	p2pMaxMbps := a.effectiveMaxBitrateMbps()
+	p2pAutoMbps := a.effectiveAutoBitrateMbps()
+	relayCapKbps := cs.activeTURNBitrateCapKbps()
+	minMbps, maxMbps, midMbps = sessionBitrateRange(relayCapKbps, p2pMaxMbps, p2pAutoMbps)
+
+	if relayCapKbps > 0 {
+		lowBWRelay := relayCapKbps <= desktopBitrateMinMbps*1000
+		if lowBWRelay {
+			isAuto = cs.relayBitrateCapMbps <= 0 && !a.bitrateSliderDirty
+			if a.bitrateSliderDirty {
+				curMbps = clampInt(a.settingsBitrateMbps, minMbps, maxMbps)
+			} else if cs.relayBitrateCapMbps > 0 {
+				curMbps = clampInt(cs.relayBitrateCapMbps, minMbps, maxMbps)
+			} else {
+				curMbps = midMbps
+			}
+		} else {
+			isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !a.bitrateSliderDirty
+			if a.bitrateSliderDirty {
+				curMbps = clampInt(a.settingsBitrateMbps, minMbps, maxMbps)
+			} else if a.accountPrefs.BitrateCapMbps <= 0 {
+				curMbps = midMbps
+			} else {
+				curMbps = clampInt(a.accountPrefs.BitrateCapMbps, minMbps, maxMbps)
+			}
+		}
+		linkLabel = formatTURNBitrateCapLabel(relayCapKbps, maxMbps)
+		return
+	}
+
 	isAuto = a.accountPrefs.BitrateCapMbps <= 0 && !a.bitrateSliderDirty
 	if !a.bitrateSliderDirty {
 		curMbps = a.effectiveBitrateForPref(a.accountPrefs.BitrateCapMbps)
@@ -155,12 +278,9 @@ func (cs *controllerSession) renderSessionBitrateSection(c *ui.Context, p palett
 			label string
 			auto  bool
 		}
-		rawPresets := []bitratePreset{
-			{mbps: 0, label: tr("Auto"), auto: true},
-			{mbps: min(maxSliderMbps, 8), label: "8M"},
-			{mbps: min(maxSliderMbps, 24), label: "24M"},
-			{mbps: min(maxSliderMbps, 50), label: "50M"},
-			{mbps: maxSliderMbps, label: fmt.Sprintf("%dM", maxSliderMbps)},
+		rawPresets := []bitratePreset{{mbps: 0, label: tr("Auto"), auto: true}}
+		for _, step := range bitratePresetSteps(minMbps, maxSliderMbps) {
+			rawPresets = append(rawPresets, bitratePreset{mbps: step, label: fmt.Sprintf("%dM", step)})
 		}
 		ui.Row(c).WidthPercent(100).Gap(5).Children(func() {
 			seen := map[int]bool{}

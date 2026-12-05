@@ -147,6 +147,37 @@ public enum InputMappings {
         isMacPlatform(platform) ? macShortcuts : shortcuts
     }
 
+    /// Session quick strip for the target host OS. The agent maps "win" to
+    /// Command and "alt" to Option on macOS, so Windows combos (Ctrl+C,
+    /// Alt+Tab, Ctrl+Alt+Del) do nothing there. Unknown platforms use Windows.
+    public static func quickStrip(forPlatform platform: String) -> [Shortcut] {
+        let esc = Shortcut(label: "Esc", modifiers: [], key: "escape")
+        let tab = Shortcut(label: "Tab", modifiers: [], key: "tab")
+        if isMacPlatform(platform) {
+            return [
+                esc, tab,
+                Shortcut(label: "Cmd+C", modifiers: ["win"], key: "c"),
+                Shortcut(label: "Cmd+V", modifiers: ["win"], key: "v"),
+                Shortcut(label: "Cmd+Tab", modifiers: ["win"], key: "tab"),
+                Shortcut(label: "Cmd+Space", modifiers: ["win"], key: "space"),
+                Shortcut(label: "Cmd+Opt+Esc", modifiers: ["win", "alt"], key: "escape"),
+            ]
+        }
+        let common = [
+            esc, tab,
+            Shortcut(label: "Ctrl+C", modifiers: ["ctrl"], key: "c"),
+            Shortcut(label: "Ctrl+V", modifiers: ["ctrl"], key: "v"),
+            Shortcut(label: "Alt+Tab", modifiers: ["alt"], key: "tab"),
+        ]
+        if isLinuxPlatform(platform) {
+            return common + [Shortcut(label: "Super", modifiers: [], key: "win")]
+        }
+        return common + [
+            Shortcut(label: "Win", modifiers: [], key: "win"),
+            Shortcut(label: "Ctrl+Alt+Del", modifiers: ["ctrl", "alt"], key: "delete"),
+        ]
+    }
+
     public static let specialKeys: [(label: String, wire: String)] = [
         ("Esc", "escape"),
         ("Tab", "tab"),

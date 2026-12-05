@@ -80,6 +80,8 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		}
 	}
 
+	preferredTURN, turnItems, _, turnProbing := a.buildBridgeTURNNodes()
+
 	return uibridge.SettingsState{
 		Category:         normalizeSettingsCategory(a.settingsCategory),
 		ShowMacPermsPage: a.showMacPermissions,
@@ -105,10 +107,13 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		ShortcutError:       a.shortcutEditErr,
 		Shortcuts:           scRows,
 
-		ServerURLInput: a.serverURLInput,
-		DefaultTurn:    a.accountPrefs.DefaultTurn,
-		CloseBehavior:  closeIdx,
-		ReleaseChannel: a.releaseChannel,
+		ServerURLInput:    a.serverURLInput,
+		DefaultTurn:       a.accountPrefs.DefaultTurn,
+		PreferredTURNNode: preferredTURN,
+		TURNNodes:         turnItems,
+		TURNProbeBusy:     turnProbing,
+		CloseBehavior:     closeIdx,
+		ReleaseChannel:    a.releaseChannel,
 
 		UnattendedEnabled:       a.localUnattendedEnabled,
 		UnattendedAllowExternal: a.localUnattendedAllowExternal,
@@ -142,6 +147,9 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.settingsCategory = normalizeSettingsCategory(cat)
 			a.recordingShortcutID = ""
 			a.shortcutEditErr = ""
+			if a.settingsCategory == 3 {
+				a.refreshTURNNodesAsync(false)
+			}
 		},
 		SetShowMacPermsPage: func(show bool) {
 			a.showMacPermissions = show
@@ -226,6 +234,12 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.persistSettingsChange(func(next *client.AccountPreferences) {
 				next.DefaultTurn = on
 			})
+		},
+		SelectTURNNode: func(host string) {
+			a.setPreferredTURNNode(host, false)
+		},
+		RefreshTURNNodes: func() {
+			a.refreshTURNNodesAsync(true)
 		},
 		SetCloseBehavior: func(idx int) {
 			a.setCloseBehavior(idx)

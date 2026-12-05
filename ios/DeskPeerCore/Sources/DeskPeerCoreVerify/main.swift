@@ -261,6 +261,15 @@ struct DeskPeerCoreVerify {
         expect(InputMappings.shortcuts(forPlatform: "darwin").contains(where: { $0.label == "Cmd+C" && $0.modifiers == ["win"] && $0.key == "c" }), "macOS shortcut Cmd+C")
         expect(InputMappings.modifiers(forPlatform: "windows").first?.label == "Ctrl", "Windows displays Ctrl first")
         expect(InputMappings.shortcuts(forPlatform: "linux").contains(where: { $0.label == "Ctrl+C" && $0.modifiers == ["ctrl"] && $0.key == "c" }), "Linux shortcut Ctrl+C")
+        let macStrip = InputMappings.quickStrip(forPlatform: "darwin")
+        expect(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "c" }) && macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "v" }), "macOS quick strip uses Cmd+C / Cmd+V")
+        expect(macStrip.contains(where: { $0.modifiers == ["win"] && $0.key == "tab" }), "macOS quick strip uses Cmd+Tab")
+        expect(!macStrip.contains(where: { $0.modifiers.contains("ctrl") || $0.key == "delete" }), "macOS quick strip has no Ctrl/CAD combos")
+        expect(InputMappings.quickStrip(forPlatform: "macos").map(\.label) == macStrip.map(\.label), "macos alias resolves mac quick strip")
+        let winStrip = InputMappings.quickStrip(forPlatform: "windows")
+        expect(winStrip.contains(where: { $0.modifiers == ["ctrl"] && $0.key == "c" }) && winStrip.contains(where: { $0.modifiers == ["ctrl", "alt"] && $0.key == "delete" }), "Windows quick strip keeps Ctrl+C and Ctrl+Alt+Del")
+        expect(InputMappings.quickStrip(forPlatform: "unknown").map(\.label) == winStrip.map(\.label), "unknown platform quick strip falls back to Windows")
+        expect(!InputMappings.quickStrip(forPlatform: "linux").contains(where: { $0.key == "delete" }) && InputMappings.quickStrip(forPlatform: "linux").contains(where: { $0.label == "Super" && $0.key == "win" }), "Linux quick strip uses Super without CAD")
         expect(
             InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.modifiers == ["win"] &&
                 InputMappings.systemActionFallbackShortcut(forPlatform: "windows", action: InputMappings.systemActionShowAllWindows)?.key == "tab",
@@ -1707,6 +1716,353 @@ struct DeskPeerCoreVerify {
         expect(cachedAfterStale.type == NatProbeResult.typeCone && cachedAfterStale.publicIp == "198.51.100.20", "stale inflight did not overwrite cache after invalidate")
         expect(counter.total() == 2, "stale completion did not trigger extra probe")
         expect(!NatProbe.localIPFingerprint().contains(":"), "localIPFingerprint excludes IPv6")
+
+        // Encoder speed wire parsing, omitempty JSON, store persistence, and single-leg TURN remote filtering
+        do {
+            expect(EncoderSpeed.fromWire(nil) == .auto, "nil encoder speed normalizes to auto")
+            expect(EncoderSpeed.fromWire("auto") == .auto, "auto encoder speed normalizes to auto")
+            expect(EncoderSpeed.fromWire("unknown") == .auto, "unknown encoder speed normalizes to auto")
+            expect(EncoderSpeed.fromWire(" quality ") == .quality, "quality encoder speed parses")
+            expect(EncoderSpeed.fromWire("BALANCED") == .balanced, "balanced encoder speed parses")
+            expect(EncoderSpeed.fromWire("fast") == .fast, "fast encoder speed parses")
+            expect(EncoderSpeed.fromWireActive("auto") == nil, "auto active level is nil")
+            expect(EncoderSpeed.fromWireActive("quality") == .quality, "active quality parses")
+
+            let autoSettings = VideoSettings(fps: 60, width: 1920, height: 1080, codec: "auto", encoderSpeed: EncoderSpeed.auto.wireValue)
+            let autoJSON = String(data: try Wire.encoder.encode(autoSettings), encoding: .utf8) ?? ""
+            expect(!autoJSON.contains("encoder_speed"), "auto encoder_speed is omitted on wire")
+
+            let manualSettings = VideoSettings(fps: 60, width: 1920, height: 1080, codec: "av1", encoderSpeed: EncoderSpeed.quality.wireValue)
+            let manualJSON = String(data: try Wire.encoder.encode(manualSettings), encoding: .utf8) ?? ""
+            expect(manualJSON.contains("\"encoder_speed\":\"quality\""), "manual encoder_speed encodes")
+
+            let legacyStatus = try Wire.decoder.decode(
+                ControlMessage.self,
+                from: Data(#"{"type":"video.status","codec":"av1","video":{"fps":60,"width":1920,"height":1080,"codec":"av1"}}"#.utf8)
+            )
+            expect(legacyStatus.video?.encoderSpeedActive == nil, "legacy video.status without encoder_speed_active decodes")
+
+            let activeStatus = try Wire.decoder.decode(
+                ControlMessage.self,
+                from: Data(#"{"type":"video.status","codec":"av1","video":{"fps":60,"width":1920,"height":1080,"codec":"av1","encoder_speed_active":"balanced"}}"#.utf8)
+            )
+            expect(EncoderSpeed.fromWireActive(activeStatus.video?.encoderSpeedActive) == .balanced, "video.status encoder_speed_active decodes")
+
+            let memStore = InMemorySecureStore()
+            expect(memStore.encoderSpeed() == "", "default stored encoderSpeed is empty (auto)")
+            memStore.setEncoderSpeed("quality")
+            expect(memStore.encoderSpeed() == "quality", "stored encoderSpeed persists")
+
+            let remoteSrflx = "candidate:1 1 udp 1686052607 14.216.58.66 21287 typ srflx raddr 192.168.1.10 rport 50000"
+            let remoteRelay = "candidate:2 1 udp 41885439 43.139.148.5 49500 typ relay"
+            let fakeIp = "candidate:3 1 udp 2122260223 198.18.0.5 50000 typ host"
+            expect(VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteSrflx, forceTurn: true), "single-leg TURN allows remote srflx")
+            expect(VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteRelay, forceTurn: true), "single-leg TURN allows remote relay")
+            expect(!VideoCodecNegotiation.isRemoteIceCandidateAllowed(fakeIp, forceTurn: true), "single-leg TURN blocks Fake-IP")
+            expect(!VideoCodecNegotiation.isIceCandidateAllowed(remoteSrflx, forceTurn: true), "local TURN filter still rejects non-relay")
+            expect(!VideoCodecNegotiation.isRemoteIceCandidateAllowed(remoteRelay, forceTurn: false), "P2P remote filter rejects relay")
+
+            let answerSdp = "v=0\r\na=\(remoteSrflx)\r\na=\(remoteRelay)\r\na=\(fakeIp)\r\n"
+            let remoteFiltered = IceIpv6Policy.prioritizeAndFilterRemoteSdp(sdp: answerSdp, p2pOnly: false)
+            expect(remoteFiltered.contains("14.216.58.66") && remoteFiltered.contains("43.139.148.5") && !remoteFiltered.contains("198.18.0.5"), "remote SDP in TURN keeps srflx + relay and drops Fake-IP")
+            let localFiltered = IceIpv6Policy.prioritizeAndFilterSdp(sdp: answerSdp, forceRelay: true, p2pOnly: false)
+            expect(!localFiltered.contains("14.216.58.66") && localFiltered.contains("43.139.148.5"), "local SDP in TURN keeps only relay")
+        }
+
+        // Multi-TURN node models, selection, fallback, fake-IP repair, and SecureStore persistence
+        do {
+            // 1. IceCredentials decoding with and without turn_nodes
+            let multiIceJson = Data(#"""
+            {
+              "urls": [
+                "stun:43.139.148.5:3478",
+                "stun:129.204.155.85:3478",
+                "turn:43.139.148.5:3478?transport=udp",
+                "turn:43.139.148.5:3478?transport=tcp",
+                "turn:129.204.155.85:3478?transport=udp",
+                "turn:129.204.155.85:3478?transport=tcp"
+              ],
+              "username": "u1",
+              "credential": "p1",
+              "expires_at": 1800000000,
+              "turn_nodes": [
+                {"host": "43.139.148.5", "label": " 广州 1 ", "urls": ["turn:43.139.148.5:3478?transport=udp", "turn:43.139.148.5:3478?transport=tcp"]},
+                {"host": "129.204.155.85", "label": "广州 MH", "urls": ["turn:129.204.155.85:3478?transport=udp", "turn:129.204.155.85:3478?transport=tcp"]}
+              ]
+            }
+            """#.utf8)
+            let decodedMultiIce = try Wire.decoder.decode(IceCredentials.self, from: multiIceJson)
+            expect(decodedMultiIce.turnNodes?.count == 2, "IceCredentials decodes turn_nodes")
+            expect(decodedMultiIce.turnNodes?.first?.displayName == "广州 1", "TurnNodeInfo trims displayName")
+
+            let minimalNode = try Wire.decoder.decode(TurnNodeInfo.self, from: Data(#"{"host":"10.0.0.1"}"#.utf8))
+            expect(minimalNode.host == "10.0.0.1" && minimalNode.label == nil && minimalNode.urls.isEmpty && minimalNode.displayName == "10.0.0.1", "TurnNodeInfo decodeIfPresent defaults label nil and urls empty")
+
+            let legacyIceJson = Data(#"""
+            {
+              "urls": [
+                "stun:43.139.148.5:3478",
+                "turn:43.139.148.5:3478?transport=udp",
+                "turn:43.139.148.5:3478?transport=tcp",
+                "turns:TURN.EXAMPLE.COM:5349?transport=tcp"
+              ],
+              "username": "u1",
+              "credential": "p1"
+            }
+            """#.utf8)
+            let decodedLegacyIce = try Wire.decoder.decode(IceCredentials.self, from: legacyIceJson)
+            expect(decodedLegacyIce.turnNodes == nil, "legacy IceCredentials decodes without turn_nodes")
+
+            // 2. SessionRequestPayload turn_host encode/decode & omitempty
+            let turnReq = SessionRequestPayload(
+                mode: Wire.modeTrusted,
+                capabilities: ["screen"],
+                transport: "turn",
+                turnHost: "129.204.155.85"
+            )
+            let turnReqData = try Wire.encoder.encode(turnReq)
+            let turnReqStr = String(data: turnReqData, encoding: .utf8) ?? ""
+            expect(turnReqStr.contains("\"turn_host\":\"129.204.155.85\""), "SessionRequestPayload encodes turn_host")
+            let decodedTurnReq = try Wire.decoder.decode(SessionRequestPayload.self, from: turnReqData)
+            expect(decodedTurnReq.turnHost == "129.204.155.85", "SessionRequestPayload decodes turn_host")
+            let noTurnReqData = try Wire.encoder.encode(SessionRequestPayload(mode: Wire.modeTrusted, capabilities: ["screen"], transport: "p2p"))
+            let noTurnReqStr = String(data: noTurnReqData, encoding: .utf8) ?? ""
+            expect(!noTurnReqStr.contains("turn_host"), "SessionRequestPayload omits nil turn_host")
+            let legacyReq = try Wire.decoder.decode(SessionRequestPayload.self, from: Data(#"{"mode":"trusted","capabilities":["screen"]}"#.utf8))
+            expect(legacyReq.turnHost == nil, "SessionRequestPayload decodes legacy payload without turn_host")
+
+            // 3. normalizeHost & extractNodes
+            expect(TurnNodeSelector.normalizeHost(" [2001:DB8::1] ") == "2001:db8::1", "normalizeHost trims brackets and lowercases")
+            expect(TurnNodeSelector.normalizeHost("invalid host/path") == "", "normalizeHost rejects invalid host")
+            expect(TurnNodeSelector.normalizeHost("user@host") == "", "normalizeHost rejects @")
+
+            let legacyNodes = TurnNodeSelector.extractNodes(from: decodedLegacyIce)
+            expect(legacyNodes.count == 2 && legacyNodes[0].host == "43.139.148.5" && legacyNodes[0].urls.count == 2 && legacyNodes[1].host == "turn.example.com" && legacyNodes[1].urls.count == 1, "extractNodes groups legacy URLs by lowercase host in insertion order")
+
+            let structuredNodes = TurnNodeSelector.extractNodes(from: decodedMultiIce)
+            expect(structuredNodes.count == 2 && structuredNodes[0].displayName == "广州 1" && structuredNodes[1].displayName == "广州 MH", "extractNodes preserves structured turn_nodes labels")
+
+            // 4. probeEndpoints
+            let eps = TurnNodeSelector.probeEndpoints(for: structuredNodes[0])
+            expect(eps.udp?.0 == "43.139.148.5" && eps.udp?.1 == 3478 && eps.tcp?.0 == "43.139.148.5" && eps.tcp?.1 == 3478, "probeEndpoints extracts udp and tcp")
+            let udpOnlyEps = TurnNodeSelector.probeEndpoints(for: TurnNodeInfo(host: "43.139.148.5", urls: ["turn:43.139.148.5:3478?transport=udp"]))
+            expect(udpOnlyEps.udp?.1 == 3478 && udpOnlyEps.tcp?.0 == "43.139.148.5" && udpOnlyEps.tcp?.1 == 3478, "probeEndpoints falls back tcp to udp endpoint")
+            let turnsEps = TurnNodeSelector.probeEndpoints(for: TurnNodeInfo(host: "turn.example.com", urls: ["turns:turn.example.com"]))
+            expect(turnsEps.udp == nil && turnsEps.tcp?.0 == "turn.example.com" && turnsEps.tcp?.1 == 5349, "probeEndpoints handles default turns port 5349/tcp")
+
+            // 5. selectCredentials: auto, tiebreak, manual pin, stale fallback, unreachable fallback
+            let probes = [
+                TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 35, transport: "udp"),
+                TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 9, transport: "udp"),
+            ]
+            let (autoCreds, autoHost) = TurnNodeSelector.selectCredentials(decodedMultiIce, preferredHost: "", probes: probes)
+            expect(
+                autoHost == "129.204.155.85" &&
+                autoCreds.urls == [
+                    "stun:43.139.148.5:3478",
+                    "stun:129.204.155.85:3478",
+                    "turn:129.204.155.85:3478?transport=udp",
+                    "turn:129.204.155.85:3478?transport=tcp",
+                ] &&
+                autoCreds.turnNodes?.count == 1 &&
+                autoCreds.turnNodes?.first?.host == "129.204.155.85",
+                "Auto selects lowest-RTT reachable node and preserves STUN URLs"
+            )
+
+            // Equal RTT tiebreak: UDP beats TCP
+            let tieUdpVsTcp = [
+                TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 15, transport: "tcp"),
+                TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 15, transport: "udp"),
+            ]
+            let (_, udpWinner) = TurnNodeSelector.selectCredentials(decodedMultiIce, preferredHost: "", probes: tieUdpVsTcp)
+            expect(udpWinner == "129.204.155.85", "Auto prefers UDP over TCP on equal RTT")
+
+            // Equal RTT + same transport tiebreak: configured node order wins
+            let tieOrder = [
+                TurnNodeProbeResult(host: "129.204.155.85", reachable: true, rttMs: 15, transport: "udp"),
+                TurnNodeProbeResult(host: "43.139.148.5", reachable: true, rttMs: 15, transport: "udp"),
+            ]
+            let (_, orderWinner) = TurnNodeSelector.selectCredentials(decodedMultiIce, preferredHost: "", probes: tieOrder)
+            expect(orderWinner == "43.139.148.5", "Auto tiebreaks equal RTT + transport by configured order")
+
+            // Manual pin overrides faster node
+            let (manualCreds, manualHost) = TurnNodeSelector.selectCredentials(decodedMultiIce, preferredHost: " 43.139.148.5 ", probes: probes)
+            expect(
+                manualHost == "43.139.148.5" &&
+                manualCreds.urls.contains("turn:43.139.148.5:3478?transport=udp") &&
+                !manualCreds.urls.contains("turn:129.204.155.85:3478?transport=udp"),
+                "Manual mode pins requested host even if slower"
+            )
+
+            // Stale manual host falls back to best probed Auto node
+            let (staleCreds, staleHost) = TurnNodeSelector.selectCredentials(decodedMultiIce, preferredHost: "9.9.9.9", probes: probes)
+            expect(staleHost == "129.204.155.85" && staleCreds.urls == autoCreds.urls, "Stale manual host falls back to auto lowest-RTT")
+
+            // Unreachable fallback returns original creds unchanged and empty chosen host
+            let (fallbackCreds, fallbackHost) = TurnNodeSelector.selectCredentials(
+                decodedMultiIce,
+                preferredHost: "",
+                probes: [
+                    TurnNodeProbeResult(host: "43.139.148.5", reachable: false),
+                    TurnNodeProbeResult(host: "129.204.155.85", reachable: false),
+                ]
+            )
+            expect(fallbackHost.isEmpty && fallbackCreds.urls == decodedMultiIce.urls, "Unreachable fallback preserves all original URLs")
+
+            // 6. Fake-IP repair updates turnNodes alongside urls
+            let fakeCreds = IceCredentials(
+                urls: ["turn:turn.example.com:3478?transport=udp"],
+                turnNodes: [TurnNodeInfo(host: "turn.example.com", label: "Node A", urls: ["turn:turn.example.com:3478?transport=udp"])]
+            )
+            let repairedCreds = NatProbe.repairFakeIceCredentials(fakeCreds) { host in
+                if host == "turn.example.com" { return ["198.18.0.5"] }
+                if host == "stun.example.com" { return ["203.0.113.55"] }
+                return []
+            }
+            expect(
+                repairedCreds.urls == ["turn:203.0.113.55:3478?transport=udp"] &&
+                repairedCreds.turnNodes?.first?.host == "203.0.113.55" &&
+                repairedCreds.turnNodes?.first?.urls == ["turn:203.0.113.55:3478?transport=udp"],
+                "repairFakeIceCredentials rewrites fake-IP hosts in both urls and turnNodes"
+            )
+
+            // 7. SecureStore persistence (InMemory & Keychain/UserDefaults)
+            let memTurnStore = InMemorySecureStore()
+            expect(memTurnStore.preferredTurnNode() == "", "InMemorySecureStore preferredTurnNode defaults empty")
+            memTurnStore.setPreferredTurnNode(" 129.204.155.85 ")
+            expect(memTurnStore.preferredTurnNode() == "129.204.155.85", "InMemorySecureStore persists normalized preferredTurnNode")
+            memTurnStore.setPreferredTurnNode("invalid host/path")
+            expect(memTurnStore.preferredTurnNode() == "", "InMemorySecureStore clears invalid preferredTurnNode")
+
+            let suiteName = "top.syngnat.deskpeer.verify.\(UUID().uuidString)"
+            if let defaults = UserDefaults(suiteName: suiteName) {
+                defer { defaults.removePersistentDomain(forName: suiteName) }
+                let kcStore = KeychainSecureStore(service: suiteName, defaults: defaults)
+                expect(kcStore.preferredTurnNode() == "", "KeychainSecureStore preferredTurnNode defaults empty")
+                kcStore.setPreferredTurnNode(" 43.139.148.5 ")
+                expect(kcStore.preferredTurnNode() == "43.139.148.5", "KeychainSecureStore persists normalized preferredTurnNode")
+                kcStore.setPreferredTurnNode("bad/host")
+                expect(kcStore.preferredTurnNode() == "", "KeychainSecureStore clears invalid preferredTurnNode")
+            }
+
+            // 8. Per-TURN-node max_kbps decoding, propagation, nodeMaxKbps, bitrateRange, effectiveMaxBitrateKbps & Sharp Text policy
+            let cappedIceJson = Data(#"""
+            {
+              "urls": [
+                "turn:43.139.148.5:3478?transport=udp",
+                "turn:129.204.155.85:3478?transport=udp",
+                "turn:hk-200m.example:3478?transport=udp",
+                "turn:sg-1g.example:3478?transport=udp"
+              ],
+              "turn_nodes": [
+                {"host": "43.139.148.5", "label": "广州 1 (4M)", "urls": ["turn:43.139.148.5:3478?transport=udp"], "max_kbps": 3200},
+                {"host": "129.204.155.85", "label": "广州 MH (3M)", "urls": ["turn:129.204.155.85:3478?transport=udp"], "max_kbps": 2400},
+                {"host": "hk-200m.example", "label": "香港 (200M)", "urls": ["turn:hk-200m.example:3478?transport=udp"], "max_kbps": 160000},
+                {"host": "sg-1g.example", "label": "新加坡 (1G)", "urls": ["turn:sg-1g.example:3478?transport=udp"], "max_kbps": 800000}
+              ]
+            }
+            """#.utf8)
+            let cappedCreds = try Wire.decoder.decode(IceCredentials.self, from: cappedIceJson)
+            expect(cappedCreds.turnNodes?[0].maxKbps == 3200 && cappedCreds.turnNodes?[1].maxKbps == 2400, "TurnNodeInfo decodes max_kbps")
+            expect(minimalNode.maxKbps == 0, "TurnNodeInfo defaults omitted max_kbps to 0")
+
+            let extractedCapped = TurnNodeSelector.extractNodes(from: cappedCreds)
+            expect(extractedCapped[0].maxKbps == 3200 && extractedCapped[1].maxKbps == 2400 && extractedCapped[2].maxKbps == 160000 && extractedCapped[3].maxKbps == 800000, "extractNodes preserves maxKbps")
+            let (selectedCapped, _) = TurnNodeSelector.selectCredentials(cappedCreds, preferredHost: "129.204.155.85", probes: [])
+            expect(selectedCapped.turnNodes?.first?.maxKbps == 2400, "selectCredentials preserves maxKbps")
+
+            let fakeCapped = IceCredentials(
+                urls: ["turn:turn.example.com:3478?transport=udp"],
+                turnNodes: [TurnNodeInfo(host: "turn.example.com", label: "Node 20M", urls: ["turn:turn.example.com:3478?transport=udp"], maxKbps: 16000)]
+            )
+            let repairedCapped = NatProbe.repairFakeIceCredentials(fakeCapped) { host in
+                if host == "turn.example.com" { return ["198.18.0.5"] }
+                if host == "stun.example.com" { return ["203.0.113.55"] }
+                return []
+            }
+            expect(repairedCapped.turnNodes?.first?.maxKbps == 16000, "repairFakeIceCredentials preserves maxKbps")
+
+            // nodeMaxKbps lookup (including nodes without URLs) and conservative fallback
+            let noUrlNodesCreds = IceCredentials(
+                urls: [],
+                turnNodes: [
+                    TurnNodeInfo(host: "43.139.148.5", label: "4M", urls: [], maxKbps: 3200),
+                    TurnNodeInfo(host: "129.204.155.85", label: "3M", urls: [], maxKbps: 2400),
+                    TurnNodeInfo(host: "hk-200m.example", label: "200M", urls: [], maxKbps: 160000),
+                    TurnNodeInfo(host: "sg-1g.example", label: "1G", urls: [], maxKbps: 800000),
+                ]
+            )
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "43.139.148.5") == 3200, "nodeMaxKbps finds 4M node even without urls")
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "129.204.155.85") == 2400, "nodeMaxKbps finds 3M node")
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "HK-200M.EXAMPLE") == 160000, "nodeMaxKbps normalizes host")
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "sg-1g.example") == 800000, "nodeMaxKbps finds 1G node")
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "missing.example") == 0, "nodeMaxKbps returns 0 for unknown host")
+            expect(TurnNodeSelector.nodeMaxKbps(in: noUrlNodesCreds, host: "") == 2400, "nodeMaxKbps returns conservative min when host empty")
+            let partialCapCreds = IceCredentials(
+                urls: [],
+                turnNodes: [
+                    TurnNodeInfo(host: "43.139.148.5", urls: [], maxKbps: 3200),
+                    TurnNodeInfo(host: "uncapped.example", urls: [], maxKbps: 0),
+                ]
+            )
+            expect(TurnNodeSelector.nodeMaxKbps(in: partialCapCreds, host: "") == 0, "nodeMaxKbps returns 0 when any node lacks valid cap")
+            let outOfRangeCreds = IceCredentials(
+                urls: [],
+                turnNodes: [
+                    TurnNodeInfo(host: "too-low.example", urls: [], maxKbps: 500),
+                    TurnNodeInfo(host: "too-high.example", urls: [], maxKbps: 2_000_000),
+                ]
+            )
+            expect(TurnNodeSelector.nodeMaxKbps(in: outOfRangeCreds, host: "too-low.example") == 0 && TurnNodeSelector.nodeMaxKbps(in: outOfRangeCreds, host: "too-high.example") == 0, "nodeMaxKbps rejects caps outside 1_000...1_000_000")
+
+            // SessionMediaPolicy.bitrateRange across all bandwidth tiers
+            let r3m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 2400)
+            expect(r3m.minMbps == 1 && r3m.maxMbps == 2 && r3m.autoMbps == 2 && r3m.presets == [1, 2] && r3m.capLabel == "TURN ≤ 2.4 Mbps" && r3m.relayCapKbps == 2400 && r3m.isLowBandwidthRelay, "3M TURN bitrateRange")
+
+            let r4m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 3200)
+            expect(r4m.minMbps == 1 && r4m.maxMbps == 3 && r4m.autoMbps == 3 && r4m.presets == [1, 2, 3] && r4m.capLabel == "TURN ≤ 3.2 Mbps" && r4m.relayCapKbps == 3200 && r4m.isLowBandwidthRelay, "4M TURN bitrateRange")
+
+            let rFallback = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 0)
+            expect(rFallback == r4m, "unset TURN max_kbps falls back to 3200 kbps (4M)")
+
+            let r5m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 4000)
+            expect(r5m.minMbps == 1 && r5m.maxMbps == 4 && r5m.autoMbps == 4 && r5m.presets == [1, 2, 3, 4] && r5m.capLabel == "TURN ≤ 4 Mbps" && r5m.isLowBandwidthRelay, "5M TURN bitrateRange")
+
+            let r75m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 6000)
+            expect(r75m.minMbps == 4 && r75m.maxMbps == 6 && r75m.autoMbps == 5 && r75m.presets == [4, 6] && r75m.capLabel == "TURN ≤ 6 Mbps" && !r75m.isLowBandwidthRelay, "7.5M TURN bitrateRange")
+
+            let r20m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 16000)
+            expect(r20m.minMbps == 4 && r20m.maxMbps == 16 && r20m.autoMbps == 14 && r20m.presets == [4, 8, 16] && r20m.capLabel == "TURN ≤ 16 Mbps" && !r20m.isLowBandwidthRelay, "20M TURN bitrateRange")
+
+            let r200m = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 160000)
+            expect(r200m.minMbps == 4 && r200m.maxMbps == 100 && r200m.autoMbps == 16 && r200m.presets == [8, 24, 50, 100] && r200m.capLabel == "TURN ≤ 100 Mbps" && !r200m.isLowBandwidthRelay, "200M TURN bitrateRange")
+
+            let r1g = SessionMediaPolicy.bitrateRange(isTurn: true, relayNodeMaxKbps: 800000)
+            expect(r1g.minMbps == 4 && r1g.maxMbps == 100 && r1g.autoMbps == 16 && r1g.presets == [8, 24, 50, 100] && r1g.capLabel == "TURN ≤ 100 Mbps" && !r1g.isLowBandwidthRelay, "1G TURN bitrateRange")
+
+            let rP2P = SessionMediaPolicy.bitrateRange(isTurn: false, relayNodeMaxKbps: 2400)
+            expect(rP2P.minMbps == 4 && rP2P.maxMbps == 100 && rP2P.autoMbps == 16 && rP2P.presets == [8, 24, 50, 100] && rP2P.capLabel == nil && rP2P.relayCapKbps == 0 && !rP2P.isLowBandwidthRelay, "P2P bitrateRange ignores relayNodeMaxKbps")
+
+            // effectiveMaxBitrateKbps & normalizeBitrateCapMbps(_, range:)
+            expect(SessionMediaPolicy.normalizeBitrateCapMbps(0, range: r3m) == 0 && SessionMediaPolicy.normalizeBitrateCapMbps(1, range: r3m) == 1 && SessionMediaPolicy.normalizeBitrateCapMbps(10, range: r3m) == 2, "normalizeBitrateCapMbps clamps to 3M TURN range")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r3m) == 0, "low-BW TURN Auto ignores saved 50M P2P cap")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: r3m) == 1000, "low-BW TURN manual 1M uses relayBitrateCapMbps")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r20m) == 16000, "20M TURN clamps saved 50M P2P cap to 16000 kbps")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 8, relayBitrateCapMbps: 0, range: r20m) == 8000, "20M TURN honors lower saved 8M P2P cap")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 0, range: r200m) == 50000, "200M TURN preserves saved 50M cap")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 100, relayBitrateCapMbps: 0, range: r1g) == 100000, "1G TURN unlocks full 100M cap")
+            expect(SessionMediaPolicy.effectiveMaxBitrateKbps(savedP2PCapMbps: 50, relayBitrateCapMbps: 1, range: rP2P) == 50000, "P2P uses saved P2P cap")
+
+            // sharpTextDisabledForRelay
+            expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: false, relayNodeMaxKbps: 2400), "Sharp Text enabled on P2P")
+            expect(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 0), "Sharp Text disabled on default 3.2M TURN")
+            expect(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 2400), "Sharp Text disabled on 3M TURN")
+            expect(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 6000), "Sharp Text disabled on 7.5M TURN")
+            expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 12000), "Sharp Text unlocked at 12000 kbps TURN")
+            expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 16000), "Sharp Text unlocked on 20M TURN")
+            expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 160000), "Sharp Text unlocked on 200M TURN")
+            expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 800000), "Sharp Text unlocked on 1G TURN")
+        }
 
         print("DeskPeerCoreVerify: all checks passed")
     }

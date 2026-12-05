@@ -46,19 +46,16 @@ struct N4SessionTopHud: View {
 
 struct N4SessionShortcutStrip: View {
     @Environment(\.n4Palette) private var n4
-    let onSendKey: (String) -> Void
+    /// Host OS ("windows" / "darwin" / "linux"); drives Cmd vs Ctrl combos.
+    let targetPlatform: String
     let onSendShortcut: ([String], String) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                pill("Esc") { onSendKey("escape") }
-                pill("Tab") { onSendKey("tab") }
-                pill("Ctrl+C") { onSendShortcut(["ctrl"], "c") }
-                pill("Ctrl+V") { onSendShortcut(["ctrl"], "v") }
-                pill("Alt+Tab") { onSendShortcut(["alt"], "tab") }
-                pill("Win") { onSendKey("win") }
-                pill("Ctrl+Alt+Del") { onSendShortcut(["ctrl", "alt"], "delete") }
+                ForEach(InputMappings.quickStrip(forPlatform: targetPlatform)) { item in
+                    pill(item.label) { onSendShortcut(item.modifiers, item.key) }
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 2)

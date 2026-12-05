@@ -22,11 +22,8 @@ func shouldUseDXGICapture() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKPEER_CAPTURE_BACKEND")), "gdigrab")
 }
 
-func dxgiKeepaliveInterval(encoder string) time.Duration {
-	if encoder == "libsvtav1" {
-		return 100 * time.Millisecond
-	}
-	return 500 * time.Millisecond
+func dxgiKeepaliveInterval(encoder string, fps int) time.Duration {
+	return rawPipeKeepaliveInterval(encoder, fps)
 }
 
 func startVideoCapture(
@@ -34,7 +31,7 @@ func startVideoCapture(
 	logger *slog.Logger,
 	ffmpegPath string,
 	codec protocol.VideoCodec,
-	encoder string,
+	encoder, speed string,
 	monitor capture.Monitor,
 	width, height, fps int,
 	relay, fileActive bool,
@@ -42,11 +39,27 @@ func startVideoCapture(
 	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
+	return startVideoCaptureWithRelayCap(ctx, logger, ffmpegPath, codec, encoder, speed, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0, chroma444, hideCursor, allowNativeCapture, stderr)
+}
+
+func startVideoCaptureWithRelayCap(
+	ctx context.Context,
+	logger *slog.Logger,
+	ffmpegPath string,
+	codec protocol.VideoCodec,
+	encoder, speed string,
+	monitor capture.Monitor,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps, relayNodeMaxKbps int,
+	chroma444, hideCursor, allowNativeCapture bool,
+	stderr io.Writer,
+) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseDXGICapture() {
 		stream, err := capture.StartDXGIDisplayStream(monitor, hideCursor)
 		if err == nil {
-			args := videoRawStdinArgsWithChroma("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)
-			keepaliveInterval := dxgiKeepaliveInterval(encoder)
+			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
+			keepaliveInterval := dxgiKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
 				return pumpDXGIFrames(pumpCtx, stream, fps, keepaliveInterval, stdin)
@@ -66,7 +79,7 @@ func startVideoCapture(
 		}
 	}
 
-	args := videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor)
+	args := applyEncoderSpeed(videoCaptureArgsWithRelayCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor), encoder, speed)
 	proc, err := startCaptureProcess(ctx, ffmpegPath, args, stderr)
 	if err != nil {
 		return nil, "", err
@@ -102,7 +115,7 @@ func pumpDXGIFrames(ctx context.Context, stream *capture.DXGIDisplayStream, fps 
 				return werr
 			}
 			lastWrite = time.Now()
-		} else if hasFrame && time.Since(lastWrite) >= keepaliveInterval {
+		} else if hasFrame && keepaliveDue(lastWrite, keepaliveInterval, time.Now()) {
 			if _, werr := stdin.Write(buf); werr != nil {
 				if ctx.Err() != nil {
 					return nil

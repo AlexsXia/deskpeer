@@ -354,8 +354,9 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					}
 				})
 			}
+			cs.renderSessionEncoderSpeedSection(c, p)
 			cs.renderSessionBitrateSection(c, p)
-			relaySharp := cs.forceRelay || cs.videoRelayActive.Load()
+			relaySharp := cs.sharpTextDisabledForRelay()
 			sharpSub := "Full-chroma VP9 for crisp text on P2P."
 			if relaySharp {
 				sharpSub = "Disabled on TURN relay"
@@ -366,6 +367,9 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 				cs.sharpText444 && !relaySharp, relaySharp,
 				cs.toggleSharpText444,
 			)
+			if cs.app != nil {
+				cs.app.renderLegacyTURNNodeSelector(c, p, true)
+			}
 		}
 
 		if len(cs.monitors) == 0 && len(cs.resolutionPresets) == 0 {
@@ -458,9 +462,9 @@ func (cs *controllerSession) renderActionsPopoverContent(c *ui.Context, p palett
 				cs.showLocalCursor, false,
 				cs.toggleLocalCursor,
 			)
-			if runtime.GOOS == "darwin" {
+			if runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl {
 				sessionPopoverToggleRow(
-					c, p, "Cmd↔Ctrl", "Swap Command and Control keys for Windows/Linux targets.",
+					c, p, "Cmd↔Ctrl", "Swap Command and Control keys across macOS and Windows/Linux.",
 					"",
 					cs.swapCmdCtrl, false,
 					cs.toggleSwapCmdCtrl,

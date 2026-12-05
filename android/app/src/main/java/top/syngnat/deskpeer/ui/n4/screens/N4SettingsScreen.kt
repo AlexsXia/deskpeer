@@ -66,6 +66,8 @@ fun N4SettingsScreen(
     onSetForceTurn: (Boolean) -> Unit,
     onSetForceSoftwareDecode: (Boolean) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
+    onSelectTurnNode: (String) -> Unit = {},
+    onRefreshTurnNodes: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit,
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
@@ -238,6 +240,20 @@ fun N4SettingsScreen(
                     checked = uiState.forceTurn,
                     onCheckedChange = onSetForceTurn,
                 )
+                Spacer(Modifier.height(N4TokensGen.SpaceS2))
+                N4TurnNodeSelector(
+                    preferredTurnNode = uiState.preferredTurnNode,
+                    turnNodes = uiState.turnNodes,
+                    turnProbes = uiState.turnProbes,
+                    turnProbeBusy = uiState.turnProbeBusy,
+                    activeTurnHost = uiState.activeTurnHost,
+                    onStage = false,
+                    isForceTurn = uiState.forceTurn,
+                    loggedIn = uiState.loggedIn,
+                    onSelectTurnNode = onSelectTurnNode,
+                    onRefreshTurnNodes = onRefreshTurnNodes,
+                )
+                Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 N4ToggleRow(
                     title = stringResource(R.string.settings_software_decode),
                     subtitle = stringResource(R.string.settings_software_decode_hint),

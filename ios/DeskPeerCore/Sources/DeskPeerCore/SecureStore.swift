@@ -27,12 +27,16 @@ public protocol SecureStoreProtocol: Sendable {
     func pushRecentCode(_ code: String)
     func preferredCodec(defaultCodec: String) -> String
     func setPreferredCodec(_ codec: String)
+    func encoderSpeed() -> String
+    func setEncoderSpeed(_ speed: String)
     func colorMode(defaultMode: String) -> String
     func setColorMode(_ mode: String)
     func themePreset(defaultPreset: String) -> String
     func setThemePreset(_ preset: String)
     func defaultTurn() -> Bool
     func setDefaultTurn(_ enabled: Bool)
+    func preferredTurnNode() -> String
+    func setPreferredTurnNode(_ host: String)
     func trackpadSensitivity() -> Double
     func setTrackpadSensitivity(_ value: Double)
     func hapticFeedback() -> Bool
@@ -49,9 +53,11 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var identityValue: GeneratedIdentity?
     private var recentCodesValue: [String] = []
     private var codecValue: String?
+    private var encoderSpeedValue: String = ""
     private var colorModeValue: String?
     private var themePresetValue: String?
     private var turnValue: Bool = false
+    private var preferredTurnNodeValue: String = ""
     private var sensitivityValue: Double = 1.0
     private var hapticValue: Bool = true
     private var defaultPointerModeValue: String = "direct_touch"
@@ -132,6 +138,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         codecValue = codec
     }
 
+    public func encoderSpeed() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return encoderSpeedValue
+    }
+
+    public func setEncoderSpeed(_ speed: String) {
+        lock.lock(); defer { lock.unlock() }
+        encoderSpeedValue = speed
+    }
+
     public func colorMode(defaultMode: String) -> String {
         lock.lock(); defer { lock.unlock() }
         return colorModeValue ?? defaultMode
@@ -160,6 +176,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     public func setDefaultTurn(_ enabled: Bool) {
         lock.lock(); defer { lock.unlock() }
         turnValue = enabled
+    }
+
+    public func preferredTurnNode() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return preferredTurnNodeValue
+    }
+
+    public func setPreferredTurnNode(_ host: String) {
+        lock.lock(); defer { lock.unlock() }
+        preferredTurnNodeValue = TurnNodeSelector.normalizeHost(host)
     }
 
     public func trackpadSensitivity() -> Double {
@@ -204,9 +230,11 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         static let lastEmail = "deskpeer.last_email"
         static let recentCodes = "deskpeer.recent_codes"
         static let preferredCodec = "deskpeer.preferred_codec"
+        static let encoderSpeed = "deskpeer.encoder_speed"
         static let colorMode = "deskpeer.color_mode"
         static let themePreset = "deskpeer.theme_preset"
         static let defaultTurn = "deskpeer.default_turn"
+        static let preferredTurnNode = "deskpeer.preferred_turn_node"
         static let trackpadSensitivity = "deskpeer.trackpad_sensitivity"
         static let hapticFeedback = "deskpeer.haptic_feedback"
         static let defaultPointerMode = "deskpeer.default_pointer_mode"
@@ -297,6 +325,14 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         defaults.set(codec, forKey: Keys.preferredCodec)
     }
 
+    public func encoderSpeed() -> String {
+        defaults.string(forKey: Keys.encoderSpeed) ?? ""
+    }
+
+    public func setEncoderSpeed(_ speed: String) {
+        defaults.set(speed, forKey: Keys.encoderSpeed)
+    }
+
     public func colorMode(defaultMode: String) -> String {
         defaults.string(forKey: Keys.colorMode) ?? defaultMode
     }
@@ -319,6 +355,14 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
 
     public func setDefaultTurn(_ enabled: Bool) {
         defaults.set(enabled, forKey: Keys.defaultTurn)
+    }
+
+    public func preferredTurnNode() -> String {
+        TurnNodeSelector.normalizeHost(defaults.string(forKey: Keys.preferredTurnNode))
+    }
+
+    public func setPreferredTurnNode(_ host: String) {
+        defaults.set(TurnNodeSelector.normalizeHost(host), forKey: Keys.preferredTurnNode)
     }
 
     public func trackpadSensitivity() -> Double {

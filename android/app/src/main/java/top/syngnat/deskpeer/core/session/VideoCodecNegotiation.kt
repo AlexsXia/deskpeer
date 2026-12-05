@@ -295,3 +295,16 @@ fun isIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
     val isRelay = candidate.lowercase().contains(" typ relay")
     return if (forceTurn) isRelay else !isRelay
 }
+
+/**
+ * Filters an incoming remote trickle ICE candidate. When `forceTurn` is true,
+ * local gathering is strictly `IceTransportsType.RELAY`, so remote host/srflx/relay
+ * candidates are all allowed to form single-leg TURN pairs (local relay <-> remote srflx)
+ * with relay <-> relay as fallback.
+ */
+fun isRemoteIceCandidateAllowed(candidate: String, forceTurn: Boolean): Boolean {
+    if (isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate)) return false
+    if (IceIpv6Policy.isDisallowedIpv6Candidate(candidate)) return false
+    val isRelay = candidate.lowercase().contains(" typ relay")
+    return if (forceTurn) true else !isRelay
+}

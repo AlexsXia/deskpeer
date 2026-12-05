@@ -234,8 +234,15 @@
     <string name="quality_codec">Encoding format</string>
     <string name="quality_bitrate">Bitrate cap</string>
     <string name="quality_bitrate_auto">Auto</string>
-    <string name="quality_bitrate_auto_value">Auto (16 Mbps)</string>
+    <string name="quality_bitrate_auto_value">Auto (%1$d Mbps)</string>
     <string name="quality_bitrate_mbps">%1$d Mbps</string>
+    <string name="quality_encoder_speed">Encoder speed</string>
+    <string name="quality_encoder_speed_auto">Auto</string>
+    <string name="quality_encoder_speed_quality">Quality</string>
+    <string name="quality_encoder_speed_balanced">Balanced</string>
+    <string name="quality_encoder_speed_fast">Smooth</string>
+    <string name="quality_encoder_speed_auto_active">Auto · %1$s</string>
+    <string name="quality_encoder_speed_hint">Auto picks by the remote computer\'s CPU and steps down if encoding can\'t keep up.</string>
     <string name="quality_codec_active">Active: %1$s</string>
     <string name="quality_codec_auto">Auto (AV1/VP9/VP8)</string>
     <string name="quality_codec_vp9">VP9</string>
@@ -326,6 +333,7 @@
     <string name="session_error_screen_capture_failed">The Mac could not capture its screen. Check Screen Recording access for DeskPeer and try again.</string>
     <string name="session_error_input_failed">The remote computer could not inject input. Check input or Accessibility permissions for DeskPeer (or elevate DeskPeer as administrator on Windows) and try again.</string>
     <string name="session_error_input_privilege">Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.</string>
+    <string name="session_error_sas_requires_service">Ctrl+Alt+Del was not sent: the remote Windows PC must run DeskPeer System Service. On the remote PC, open DeskPeer Settings and click Enable System Service.</string>
     <string name="session_error_audio_capture_failed">Audio capture failed on the target computer.</string>
     <string name="session_error_file_transfer_failed">File transfer failed on the target computer.</string>
     <string name="direct_option_title">Direct control</string>
@@ -433,4 +441,14 @@
     <string name="settings_biometric_lock">Biometric unlock on resume</string>
     <string name="settings_biometric_lock_hint">Require device lock confirmation before opening saved computers.</string>
     <string name="settings_ping_test">Test RTT</string>
+    <string name="turn_node_title">TURN relay node</string>
+    <string name="turn_node_auto">Auto (lowest latency)</string>
+    <string name="turn_node_hint_settings">Auto picks the lowest-latency reachable TURN server. Choose a node manually to pin relay traffic.</string>
+    <string name="turn_node_hint_session">Selecting a node reconnects this session via TURN.</string>
+    <string name="turn_node_sign_in_hint">Sign in to discover available TURN relay nodes.</string>
+    <string name="turn_node_refresh">Probe TURN nodes</string>
+    <string name="turn_node_probing">Probing…</string>
+    <string name="turn_node_unavailable">Unavailable</string>
+    <string name="turn_node_rtt_ms">%1$d ms</string>
+    <string name="turn_node_active_badge">Active</string>
 </resources>

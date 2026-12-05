@@ -3,9 +3,28 @@
 package capture
 
 /*
-#cgo LDFLAGS: -framework CoreGraphics
+#cgo LDFLAGS: -framework CoreGraphics -framework CoreVideo
 #include <CoreGraphics/CoreGraphics.h>
+#include <CoreVideo/CoreVideo.h>
 #include <stdlib.h>
+
+// Built-in (ProMotion) panels report 0 from CGDisplayModeGetRefreshRate; the
+// display link's nominal period still reflects the panel's maximum rate.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static double deskpeer_displaylink_refresh_hz(CGDirectDisplayID displayID) {
+	CVDisplayLinkRef link = NULL;
+	if (CVDisplayLinkCreateWithCGDisplay(displayID, &link) != kCVReturnSuccess || link == NULL) {
+		return 0;
+	}
+	CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+	CVDisplayLinkRelease(link);
+	if ((period.flags & kCVTimeIsIndefinite) != 0 || period.timeValue <= 0 || period.timeScale <= 0) {
+		return 0;
+	}
+	return (double)period.timeScale / (double)period.timeValue;
+}
+#pragma clang diagnostic pop
 
 static CGDirectDisplayID deskpeer_refresh_display_id(int displayIndex) {
 	CGDirectDisplayID mainID = CGMainDisplayID();
@@ -49,6 +68,9 @@ static double deskpeer_display_refresh_rate_hz(int displayIndex) {
 	}
 	double hz = CGDisplayModeGetRefreshRate(mode);
 	CGDisplayModeRelease(mode);
+	if (hz <= 0) {
+		hz = deskpeer_displaylink_refresh_hz(targetID);
+	}
 	return hz;
 }
 */

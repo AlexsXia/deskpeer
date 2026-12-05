@@ -227,6 +227,7 @@ func (s *Server) handleShareICE(w http.ResponseWriter, r *http.Request) {
 	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, target.target.ID, ttl, now)
 	writeJSON(w, http.StatusOK, iceResponse{
 		URLs:       s.iceURLs(),
+		TurnNodes:  s.turnNodes(),
 		Username:   username,
 		Credential: credential,
 		ExpiresAt:  now.Add(ttl).Unix(),

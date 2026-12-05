@@ -21,6 +21,8 @@ type Config struct {
 	STUNListenAddrs      []string
 	STUNAltListen        string
 	TURNURLs             []string
+	TURNLabels           map[string]string
+	TURNMaxKbps          map[string]int
 	AccessTTL            time.Duration
 	RefreshTTL           time.Duration
 	EnrollmentTTL        time.Duration
@@ -43,6 +45,8 @@ func Load() (Config, error) {
 		STUNListenAddrs:      splitList(envString("DESKPEER_STUN_LISTEN", "")),
 		STUNAltListen:        envString("DESKPEER_STUN_ALT_LISTEN", ""),
 		TURNURLs:             splitList(envString("DESKPEER_TURN_URLS", "turn:turn.syngnat.top:3478?transport=udp,turn:turn.syngnat.top:3478?transport=tcp,turns:turn.syngnat.top:5349?transport=tcp")),
+		TURNLabels:           parseTURNLabels(envString("DESKPEER_TURN_LABELS", "")),
+		TURNMaxKbps:          parseTURNMaxKbps(envString("DESKPEER_TURN_MAX_KBPS", "")),
 		AccessTTL:            envDuration("DESKPEER_ACCESS_TTL", 15*time.Minute),
 		RefreshTTL:           envDuration("DESKPEER_REFRESH_TTL", 30*24*time.Hour),
 		EnrollmentTTL:        envDuration("DESKPEER_ENROLLMENT_TTL", 10*time.Minute),
@@ -143,6 +147,56 @@ func splitList(value string) []string {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
 			out = append(out, trimmed)
 		}
+	}
+	return out
+}
+
+// parseTURNLabels parses comma-separated "host=label" entries into a lowercase-keyed map.
+func parseTURNLabels(value string) map[string]string {
+	parts := splitList(value)
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(parts))
+	for _, part := range parts {
+		rawHost, rawLabel, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(strings.Trim(rawHost, "[]")))
+		label := strings.TrimSpace(rawLabel)
+		if host == "" || label == "" {
+			continue
+		}
+		out[host] = label
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// parseTURNMaxKbps parses comma-separated "host=kbps" entries into a lowercase-keyed map.
+func parseTURNMaxKbps(value string) map[string]int {
+	parts := splitList(value)
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(parts))
+	for _, part := range parts {
+		rawHost, rawVal, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		host := strings.ToLower(strings.TrimSpace(strings.Trim(rawHost, "[]")))
+		kbps, err := strconv.Atoi(strings.TrimSpace(rawVal))
+		if host == "" || err != nil || kbps < 1000 || kbps > 1_000_000 {
+			continue
+		}
+		out[host] = kbps
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

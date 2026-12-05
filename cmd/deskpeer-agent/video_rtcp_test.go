@@ -15,20 +15,23 @@ func TestNextVideoBitrateScale(t *testing.T) {
 		want     int
 	}{
 		{100, 0, 100},
-		{100, 39, 80},
-		{80, 39, 60},
-		{35, 39, 15},
-		{15, 39, 2},
-		{100, 64, 65},
-		{65, 72, 30},
-		{30, 72, 2},
-		{100, 38, 100},
-		{80, 10, 80},
-		{80, 6, 80},
+		{100, 39, 85}, // 15% loss -> x0.85
+		{80, 39, 68},
+		{35, 39, 29},
+		{15, 39, 12},
+		{100, 64, 75}, // 25% -> x0.75
+		{65, 72, 46},  // 28% -> x0.72
+		{30, 72, 21},
+		{100, 38, 86}, // 14% -> x0.86
+		{80, 10, 80},  // 3% deadband
+		{80, 6, 100},  // 2% -> grow x1.25+5
 		{80, 3, 100},
-		{15, 0, 35},
+		{15, 0, 23},
 		{98, 0, 100},
-		{0, 39, 80},
+		{0, 39, 85},
+		{100, 200, 50}, // 78% -> never more than half per step
+		{15, 127, 7},   // field log: old fixed -35 step went 15 -> 2
+		{2, 200, 2},
 	}
 	for _, tc := range cases {
 		if got := nextVideoBitrateScale(tc.current, tc.fraction); got != tc.want {
@@ -62,10 +65,10 @@ func TestBitrateAdaptationWaitsForFirstFrameAndSustainedLoss(t *testing.T) {
 	default:
 	}
 
-	// Third consecutive moderate-loss report reduces scale to 80 and reconfigures.
+	// Third consecutive moderate-loss report reduces scale to 83 and reconfigures.
 	session.adjustVideoBitrate(45)
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
-		t.Fatalf("bitrate scale after sustained moderate loss = %d, want 80", got)
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("bitrate scale after sustained moderate loss = %d, want 83", got)
 	}
 	select {
 	case <-session.videoChanged:
@@ -73,15 +76,15 @@ func TestBitrateAdaptationWaitsForFirstFrameAndSustainedLoss(t *testing.T) {
 		t.Fatal("bitrate adaptation did not request encoder reconfigure")
 	}
 
-	// Severe loss (>= 25%, e.g. fraction 72 -> 28%) steps down by 35 after 2 reports once the 5s severe cooldown elapses.
+	// Severe loss (>= 25%, e.g. fraction 72 -> 28%) steps down x0.72 after 2 reports once the 5s severe cooldown elapses.
 	session.lastBitrateChange.Store(time.Now().Add(-6 * time.Second).UnixNano())
 	session.adjustVideoBitrate(72)
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
 		t.Fatalf("bitrate scale changed after only 1 severe-loss report: %d", got)
 	}
 	session.adjustVideoBitrate(72)
-	if got := int(session.videoBitrateScale.Load()); got != 45 {
-		t.Fatalf("bitrate scale after sustained severe loss = %d, want 45", got)
+	if got := int(session.videoBitrateScale.Load()); got != 59 {
+		t.Fatalf("bitrate scale after sustained severe loss = %d, want 59", got)
 	}
 	select {
 	case <-session.videoChanged:
@@ -106,38 +109,38 @@ func TestBitrateAdaptationResetsStreakAndEnforcesCooldown(t *testing.T) {
 		t.Fatalf("deadband failed to reset streak: scale=%d", got)
 	}
 
-	// 3rd consecutive moderate-loss report drops scale to 80.
+	// 3rd consecutive moderate-loss report drops scale to 83.
 	session.adjustVideoBitrate(45)
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
-		t.Fatalf("scale = %d, want 80", got)
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("scale = %d, want 83", got)
 	}
 	<-session.videoChanged
 
-	// Immediate further loss reports are suppressed during the 12s moderate / 5s severe cooldowns.
+	// Immediate further loss reports are suppressed during the 8s moderate / 5s severe cooldowns.
 	for i := 0; i < 4; i++ {
 		session.adjustVideoBitrate(45)
 	}
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
 		t.Fatalf("downscale bypassed moderate cooldown: scale=%d", got)
 	}
 	for i := 0; i < 4; i++ {
 		session.adjustVideoBitrate(200)
 	}
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
 		t.Fatalf("downscale bypassed severe cooldown: scale=%d", got)
 	}
 
-	// After the 60s upscale cooldown, recovery requires 12 low-loss reports.
-	session.lastBitrateChange.Store(time.Now().Add(-61 * time.Second).UnixNano())
-	for i := 0; i < 11; i++ {
+	// After the 15s upscale cooldown, recovery requires 8 low-loss reports.
+	session.lastBitrateChange.Store(time.Now().Add(-16 * time.Second).UnixNano())
+	for i := 0; i < rtcpLowLossReportsRequired-1; i++ {
 		session.adjustVideoBitrate(0)
 	}
-	if got := int(session.videoBitrateScale.Load()); got != 80 {
-		t.Fatalf("upscale happened before 12 low-loss reports: scale=%d", got)
+	if got := int(session.videoBitrateScale.Load()); got != 83 {
+		t.Fatalf("upscale happened before %d low-loss reports: scale=%d", rtcpLowLossReportsRequired, got)
 	}
 	session.adjustVideoBitrate(0)
 	if got := int(session.videoBitrateScale.Load()); got != 100 {
-		t.Fatalf("scale after 12 low-loss reports = %d, want 100", got)
+		t.Fatalf("scale after %d low-loss reports = %d, want 100", rtcpLowLossReportsRequired, got)
 	}
 }
 
@@ -165,6 +168,7 @@ func TestKeyframeRequestDoesNotRestartEncoderBeforeFirstFrame(t *testing.T) {
 func TestSustainedPLIStormTriggersEncoderRecovery(t *testing.T) {
 	session := &liveSession{videoChanged: make(chan struct{}, 1)}
 	session.videoFrameSent.Store(true)
+	session.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
 
 	// Space requests >1s apart via lastKeyframeRequest override so we don't sleep 3 seconds.
 	for i := 0; i < rtcpPLIStormThreshold-1; i++ {
@@ -256,12 +260,14 @@ func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
 		t.Fatal("high-bitrate fast backoff did not trigger encoder reconfigure")
 	}
 
-	// Second wave after 5s fast cooldown halves 50 -> 25 (25 Mbps effective).
-	session.lastBitrateChange.Store(time.Now().Add(-6 * time.Second).UnixNano())
+	// Second wave after 5s cooldown: 50% of the 37.3 Mbps 1080p60 ceiling is no
+	// longer "high bitrate", so it needs 3 moderate reports and steps x0.83.
+	session.lastBitrateChange.Store(time.Now().Add(-9 * time.Second).UnixNano())
 	session.adjustVideoBitrate(45)
 	session.adjustVideoBitrate(45)
-	if got := int(session.videoBitrateScale.Load()); got != 25 {
-		t.Fatalf("high-bitrate second wave scale = %d, want 25", got)
+	session.adjustVideoBitrate(45)
+	if got := int(session.videoBitrateScale.Load()); got != 41 {
+		t.Fatalf("high-bitrate second wave scale = %d, want 41", got)
 	}
 	select {
 	case <-session.videoChanged:
@@ -269,7 +275,7 @@ func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
 		t.Fatal("high-bitrate second backoff did not trigger encoder reconfigure")
 	}
 
-	// Sustained PLI storm at 100 Mbps (> 24 Mbps threshold) halves scale 100 -> 50.
+	// Sustained PLI storm at the 37.3 Mbps ceiling (> 24 Mbps threshold) halves scale 100 -> 50.
 	session.videoBitrateScale.Store(100)
 	for i := 0; i < rtcpPLIStormThreshold; i++ {
 		session.lastKeyframeRequest.Store(time.Now().Add(-2 * time.Second).UnixNano())
@@ -288,6 +294,7 @@ func TestHighBitrateFastBackoffAndPLIStormStepDown(t *testing.T) {
 	normalSession := &liveSession{videoChanged: make(chan struct{}, 2)}
 	normalSession.videoBitrateScale.Store(100)
 	normalSession.videoFrameSent.Store(true)
+	normalSession.videoFrameAt.Store(time.Now().Add(-10 * time.Second).UnixNano())
 	normalSession.videoSettings.Store(&protocol.VideoSettings{
 		Width:          1920,
 		Height:         1080,

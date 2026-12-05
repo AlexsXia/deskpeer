@@ -115,4 +115,43 @@ class ProtocolModelsTest {
         )
         assertEquals(null, legacyPerms.systemActions)
     }
+
+    @Test fun iceCredentialsAndSessionRequestDecodeTurnNodesAndTurnHost() {
+        val legacyIce = Wire.json.decodeFromString<IceCredentials>(
+            """{"urls":["turn:43.139.148.5:3478?transport=udp"],"username":"u","credential":"c","expires_at":123}""",
+        )
+        assertTrue(legacyIce.turnNodes.isEmpty())
+
+        val multiIce = Wire.json.decodeFromString<IceCredentials>(
+            """{"urls":["turn:43.139.148.5:3478?transport=udp"],"username":"u","credential":"c","expires_at":123,"turn_nodes":[{"host":"43.139.148.5","label":"广州 1","urls":["turn:43.139.148.5:3478?transport=udp"],"max_kbps":3200},{"host":"129.204.155.85","label":"广州 MH","urls":["turn:129.204.155.85:3478?transport=udp"]}]}""",
+        )
+        assertEquals(2, multiIce.turnNodes.size)
+        assertEquals("广州 1", multiIce.turnNodes[0].displayName())
+        assertEquals(3200, multiIce.turnNodes[0].maxKbps)
+        assertEquals("广州 MH", multiIce.turnNodes[1].displayName())
+        assertEquals(0, multiIce.turnNodes[1].maxKbps)
+
+        val reqWithTurnHost = Wire.json.encodeToString(
+            SessionRequestPayload.serializer(),
+            SessionRequestPayload(
+                mode = Wire.MODE_TRUSTED,
+                capabilities = listOf("screen"),
+                transport = "turn",
+                turnHost = "43.139.148.5",
+            ),
+        )
+        assertTrue(reqWithTurnHost.contains("\"turn_host\":\"43.139.148.5\""))
+        val decodedReq = Wire.json.decodeFromString<SessionRequestPayload>(reqWithTurnHost)
+        assertEquals("43.139.148.5", decodedReq.turnHost)
+
+        val reqWithoutTurnHost = Wire.json.encodeToString(
+            SessionRequestPayload.serializer(),
+            SessionRequestPayload(
+                mode = Wire.MODE_TRUSTED,
+                capabilities = listOf("screen"),
+                transport = "p2p",
+            ),
+        )
+        assertFalse(reqWithoutTurnHost.contains("turn_host"))
+    }
 }

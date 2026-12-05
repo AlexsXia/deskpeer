@@ -76,13 +76,29 @@ func (s *liveSession) readVideoRTCP(codec protocol.VideoCodec, sender *webrtc.RT
 const (
 	rtcpHighLossReportsRequired    = 3
 	rtcpSevereLossReportsRequired  = 2
-	rtcpLowLossReportsRequired     = 12
-	rtcpBitrateDownCooldown        = 12 * time.Second
+	rtcpLowLossReportsRequired     = 8
+	rtcpBitrateDownCooldown        = 8 * time.Second
 	rtcpSevereBitrateDownCooldown  = 5 * time.Second
-	rtcpBitrateUpCooldown          = 60 * time.Second
+	rtcpBitrateUpCooldown          = 15 * time.Second
 	rtcpHighBitrateThresholdBps    = 32_000_000
 	rtcpPLIHighBitrateThresholdBps = 24_000_000
+	// rtcpEncoderSettleWindow ignores loss reports and PLIs right after each
+	// encoder (re)start. Receiver reports lag by ~1 s and describe the previous
+	// process; the controller also PLIs while it waits for the first keyframe.
+	// Field logs showed every session declaring a "PLI storm" 2.3–2.9 s after
+	// the encoder started, restarting it and halving the bitrate.
+	rtcpEncoderSettleWindow = 3 * time.Second
 )
+
+// encoderSettled reports whether the current encoder run produced its first
+// frame at least rtcpEncoderSettleWindow ago.
+func (s *liveSession) encoderSettled() bool {
+	if !s.videoFrameSent.Load() {
+		return false
+	}
+	firstFrameAt := s.videoFrameAt.Load()
+	return firstFrameAt != 0 && time.Since(time.Unix(0, firstFrameAt)) >= rtcpEncoderSettleWindow
+}
 
 func (s *liveSession) currentEffectiveBitrateBps() int {
 	if s == nil {
@@ -97,8 +113,9 @@ func (s *liveSession) currentEffectiveBitrateBps() int {
 		scale = 100
 	}
 	relay := s.relayTransport.Load()
-	fps := effectiveVideoFPS(s.currentVideoCodec(), settings.FPS, settings.Width, settings.Height, relay)
-	return effectiveVideoBitrateForFPS(
+	relayCapKbps := int(s.relayMaxBitrateKbps.Load())
+	fps := effectiveVideoFPSWithRelayCap(s.currentVideoCodec(), settings.FPS, settings.Width, settings.Height, relay, s.currentRefreshRate(), relayCapKbps)
+	return effectiveVideoBitrateForFPSWithRelayCap(
 		settings.Width,
 		settings.Height,
 		fps,
@@ -106,15 +123,12 @@ func (s *liveSession) currentEffectiveBitrateBps() int {
 		s.fileTransferActive(),
 		scale,
 		settings.MaxBitrateKbps,
+		relayCapKbps,
 	)
 }
 
 func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
-	if !s.videoFrameSent.Load() {
-		return
-	}
-	firstFrameAt := s.videoFrameAt.Load()
-	if firstFrameAt == 0 || time.Since(time.Unix(0, firstFrameAt)) < 5*time.Second {
+	if !s.encoderSettled() {
 		return
 	}
 	loss := int(fractionLost) * 100 / 256
@@ -177,18 +191,24 @@ func (s *liveSession) adjustVideoBitrate(fractionLost uint8) {
 	}
 }
 
+// nextVideoBitrateScale is a multiplicative-decrease / multiplicative-increase
+// step (like libwebrtc's loss-based controller): loss >= 10% cuts the scale
+// proportionally to the loss but never more than half per step; clean links
+// (<= 2% loss) grow by 25%. The old fixed -35/-20 point steps were relative to
+// the user cap and drove sessions to the 2% floor within ~12 s, then took
+// minutes (+20 per 60 s) to recover — the persistent blur users saw.
 func nextVideoBitrateScale(current int, fractionLost uint8) int {
 	if current <= 0 {
 		current = 100
 	}
 	loss := int(fractionLost) * 100 / 256
 	switch {
-	case loss >= 25:
-		return max(minVideoBitrateScale, current-35)
-	case loss >= 15:
-		return max(minVideoBitrateScale, current-20)
-	case loss <= 1:
-		return min(100, current+20)
+	case loss >= 10:
+		factor := max(50, 100-loss)
+		next := min(current*factor/100, current-1)
+		return max(minVideoBitrateScale, next)
+	case loss <= 2:
+		return min(100, current*5/4+5)
 	default:
 		return current
 	}
@@ -214,6 +234,11 @@ func (s *liveSession) requestKeyframe() {
 				"codec", s.currentVideoCodec(),
 			)
 		}
+		return
+	}
+	if !s.encoderSettled() {
+		// The fresh encoder run is still delivering its first keyframe; a
+		// restart now would only emit another keyframe burst.
 		return
 	}
 	s.pliMu.Lock()

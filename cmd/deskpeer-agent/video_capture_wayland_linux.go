@@ -79,7 +79,7 @@ func startVideoCapture(
 	logger *slog.Logger,
 	ffmpegPath string,
 	codec protocol.VideoCodec,
-	encoder string,
+	encoder, speed string,
 	monitor capture.Monitor,
 	width, height, fps int,
 	relay, fileActive bool,
@@ -87,8 +87,24 @@ func startVideoCapture(
 	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
+	return startVideoCaptureWithRelayCap(ctx, logger, ffmpegPath, codec, encoder, speed, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0, chroma444, hideCursor, allowNativeCapture, stderr)
+}
+
+func startVideoCaptureWithRelayCap(
+	ctx context.Context,
+	logger *slog.Logger,
+	ffmpegPath string,
+	codec protocol.VideoCodec,
+	encoder, speed string,
+	monitor capture.Monitor,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps, relayNodeMaxKbps int,
+	chroma444, hideCursor, allowNativeCapture bool,
+	stderr io.Writer,
+) (captureProcess, string, error) {
 	if allowNativeCapture && shouldUseWaylandPipeWire() {
-		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor, stderr)
+		proc, err := startWaylandPipeWireCapture(ctx, ffmpegPath, codec, encoder, speed, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor, stderr)
 		if err == nil {
 			return proc, "wayland-pipewire", nil
 		}
@@ -97,7 +113,7 @@ func startVideoCapture(
 		}
 	}
 
-	args := videoCaptureArgsWithChroma(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444, hideCursor)
+	args := applyEncoderSpeed(videoCaptureArgsWithRelayCap(codec, encoder, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, hideCursor), encoder, speed)
 	proc, err := startCaptureProcess(ctx, ffmpegPath, args, stderr)
 	if err != nil {
 		return nil, "", err
@@ -136,10 +152,10 @@ func startWaylandPipeWireCapture(
 	ctx context.Context,
 	ffmpegPath string,
 	codec protocol.VideoCodec,
-	encoder string,
+	encoder, speed string,
 	width, height, fps int,
 	relay, fileActive bool,
-	scale, maxBitrateKbps int,
+	scale, maxBitrateKbps, relayNodeMaxKbps int,
 	chroma444, hideCursor bool,
 	stderr io.Writer,
 ) (captureProcess, error) {
@@ -154,7 +170,7 @@ func startWaylandPipeWireCapture(
 
 	w := (max(width, 2) + 1) &^ 1
 	h := (max(height, 2) + 1) &^ 1
-	ffArgs := videoY4MStdinArgsWithChroma(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, chroma444)
+	ffArgs := applyEncoderSpeed(videoY4MStdinArgsWithRelayCap(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
 
 	pipeR, pipeW, err := os.Pipe()
 	if err != nil {

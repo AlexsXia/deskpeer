@@ -71,6 +71,7 @@ import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
+import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.components.UpdateDialog
 import top.syngnat.deskpeer.ui.components.updateErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
@@ -84,6 +85,8 @@ fun SettingsScreen(
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
     onSetForceSoftwareDecode: (Boolean) -> Unit,
+    onSelectTurnNode: (String) -> Unit = {},
+    onRefreshTurnNodes: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit = {},
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
@@ -379,6 +382,19 @@ fun SettingsScreen(
                     Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceTurn, onCheckedChange = onSetForceTurn)
                 }
+                Spacer(Modifier.height(14.dp))
+                TurnNodeSelectorSection(
+                    preferredTurnNode = uiState.preferredTurnNode,
+                    turnNodes = uiState.turnNodes,
+                    turnProbes = uiState.turnProbes,
+                    turnProbeBusy = uiState.turnProbeBusy,
+                    activeTurnHost = uiState.activeTurnHost,
+                    inSession = false,
+                    isForceTurn = uiState.forceTurn,
+                    loggedIn = uiState.loggedIn,
+                    onSelectTurnNode = onSelectTurnNode,
+                    onRefreshTurnNodes = onRefreshTurnNodes,
+                )
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

@@ -7,6 +7,7 @@ package input
 #cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/hidsystem/IOLLEvent.h>
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 
@@ -14,7 +15,7 @@ static CGEventSourceRef deskpeer_event_source(void) {
 	static CGEventSourceRef source = NULL;
 	static dispatch_once_t onceToken;
 	dispatch_once(&onceToken, ^{
-		source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+		source = CGEventSourceCreate(kCGEventSourceStatePrivate);
 	});
 	return source;
 }
@@ -38,9 +39,7 @@ static void deskpeer_post_mouse_move(double x, double y, int heldButton, uint64_
 	}
 	CGEventRef event = CGEventCreateMouseEvent(deskpeer_event_source(), type, CGPointMake(x, y), button);
 	if (event) {
-		if (flags != 0) {
-			CGEventSetFlags(event, (CGEventFlags)flags);
-		}
+		CGEventSetFlags(event, (CGEventFlags)flags);
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
@@ -65,9 +64,7 @@ static void deskpeer_post_mouse_button(int button, int down, double x, double y,
 		if (clickState > 0) {
 			CGEventSetIntegerValueField(event, kCGMouseEventClickState, clickState);
 		}
-		if (flags != 0) {
-			CGEventSetFlags(event, (CGEventFlags)flags);
-		}
+		CGEventSetFlags(event, (CGEventFlags)flags);
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
@@ -76,35 +73,56 @@ static void deskpeer_post_mouse_button(int button, int down, double x, double y,
 static void deskpeer_post_scroll_pixels(int32_t dyPx, int32_t dxPx, uint64_t flags) {
 	CGEventRef event = CGEventCreateScrollWheelEvent(deskpeer_event_source(), kCGScrollEventUnitPixel, 2, dyPx, dxPx);
 	if (event) {
-		if (flags != 0) {
-			CGEventSetFlags(event, (CGEventFlags)flags);
-		}
+		CGEventSetFlags(event, (CGEventFlags)flags);
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
 }
 
-static void deskpeer_post_key(uint16_t code, int down, uint64_t flags) {
+static CGEventRef deskpeer_create_key_event(uint16_t code, int down, int isModifier, uint64_t flags) {
 	CGEventRef event = CGEventCreateKeyboardEvent(deskpeer_event_source(), (CGKeyCode)code, down ? true : false);
+	if (!event) {
+		return NULL;
+	}
+	if (isModifier) {
+		CGEventSetType(event, kCGEventFlagsChanged);
+	}
+	CGEventSetFlags(event, (CGEventFlags)flags);
+	return event;
+}
+
+static void deskpeer_post_key(uint16_t code, int down, int isModifier, uint64_t flags) {
+	CGEventRef event = deskpeer_create_key_event(code, down, isModifier, flags);
 	if (event) {
-		if (flags != 0) {
-			CGEventSetFlags(event, (CGEventFlags)flags);
-		}
 		CGEventPost(kCGHIDEventTap, event);
 		CFRelease(event);
 	}
+}
+
+static void deskpeer_inspect_key_event(uint16_t code, int down, int isModifier, uint64_t flags, uint32_t *outType, uint64_t *outFlags) {
+	CGEventRef event = deskpeer_create_key_event(code, down, isModifier, flags);
+	if (!event) {
+		if (outType) *outType = 0;
+		if (outFlags) *outFlags = 0;
+		return;
+	}
+	if (outType) *outType = (uint32_t)CGEventGetType(event);
+	if (outFlags) *outFlags = (uint64_t)CGEventGetFlags(event);
+	CFRelease(event);
 }
 
 static void deskpeer_post_unicode(const uint16_t *chars, int length) {
 	CGEventSourceRef src = deskpeer_event_source();
 	CGEventRef down = CGEventCreateKeyboardEvent(src, 0, true);
 	if (down) {
+		CGEventSetFlags(down, 0);
 		CGEventKeyboardSetUnicodeString(down, length, (const UniChar *)chars);
 		CGEventPost(kCGHIDEventTap, down);
 		CFRelease(down);
 	}
 	CGEventRef up = CGEventCreateKeyboardEvent(src, 0, false);
 	if (up) {
+		CGEventSetFlags(up, 0);
 		CGEventKeyboardSetUnicodeString(up, length, (const UniChar *)chars);
 		CGEventPost(kCGHIDEventTap, up);
 		CFRelease(up);
@@ -354,7 +372,8 @@ func (d *darwinInjector) Reset() {
 		}
 	}
 	for _, code := range keysToRelease {
-		C.deskpeer_post_key(C.uint16_t(code), 0, 0)
+		isMod := darwinIsModifierKeycode(code)
+		C.deskpeer_post_key(C.uint16_t(code), 0, C.int(boolInt(isMod)), 0)
 	}
 }
 
@@ -400,17 +419,44 @@ func darwinScrollPixels(delta int32) int32 {
 
 func darwinModifierFlagForKeycode(code uint16) uint64 {
 	switch code {
-	case 56, 60:
-		return uint64(C.kCGEventFlagMaskShift)
-	case 59, 62:
-		return uint64(C.kCGEventFlagMaskControl)
-	case 58, 61:
-		return uint64(C.kCGEventFlagMaskAlternate)
-	case 55, 54:
-		return uint64(C.kCGEventFlagMaskCommand)
+	case 56:
+		return uint64(C.kCGEventFlagMaskShift) | uint64(C.NX_DEVICELSHIFTKEYMASK)
+	case 60:
+		return uint64(C.kCGEventFlagMaskShift) | uint64(C.NX_DEVICERSHIFTKEYMASK)
+	case 59:
+		return uint64(C.kCGEventFlagMaskControl) | uint64(C.NX_DEVICELCTLKEYMASK)
+	case 62:
+		return uint64(C.kCGEventFlagMaskControl) | uint64(C.NX_DEVICERCTLKEYMASK)
+	case 58:
+		return uint64(C.kCGEventFlagMaskAlternate) | uint64(C.NX_DEVICELALTKEYMASK)
+	case 61:
+		return uint64(C.kCGEventFlagMaskAlternate) | uint64(C.NX_DEVICERALTKEYMASK)
+	case 55:
+		return uint64(C.kCGEventFlagMaskCommand) | uint64(C.NX_DEVICELCMDKEYMASK)
+	case 54:
+		return uint64(C.kCGEventFlagMaskCommand) | uint64(C.NX_DEVICERCMDKEYMASK)
 	default:
 		return 0
 	}
+}
+
+func darwinIsModifierKeycode(code uint16) bool {
+	return darwinModifierFlagForKeycode(code) != 0
+}
+
+func darwinModifierFlagsForHeldKeys(held map[uint16]bool) uint64 {
+	var flags uint64
+	for code := range held {
+		flags |= darwinModifierFlagForKeycode(code)
+	}
+	return flags
+}
+
+func darwinInspectCreatedKeyEvent(code uint16, down, isModifier bool, flags uint64) (eventType uint32, eventFlags uint64) {
+	var cType C.uint32_t
+	var cFlags C.uint64_t
+	C.deskpeer_inspect_key_event(C.uint16_t(code), C.int(boolInt(down)), C.int(boolInt(isModifier)), C.uint64_t(flags), &cType, &cFlags)
+	return uint32(cType), uint64(cFlags)
 }
 
 func (d *darwinInjector) injectDarwinKey(event Event) error {
@@ -425,21 +471,20 @@ func (d *darwinInjector) injectDarwinKey(event Event) error {
 		return fmt.Errorf("unsupported macOS key %q or HID code 0x%x", event.Key, event.Code)
 	}
 	down := event.Action == "down"
-	modFlag := darwinModifierFlagForKeycode(code)
+	isMod := darwinIsModifierKeycode(code)
 	d.mu.Lock()
 	if d.heldKeys == nil {
 		d.heldKeys = make(map[uint16]bool)
 	}
 	if down {
 		d.heldKeys[code] = true
-		d.modFlags |= modFlag
 	} else {
 		delete(d.heldKeys, code)
-		d.modFlags &^= modFlag
 	}
+	d.modFlags = darwinModifierFlagsForHeldKeys(d.heldKeys)
 	flags := d.modFlags
 	d.mu.Unlock()
-	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.uint64_t(flags))
+	C.deskpeer_post_key(C.uint16_t(code), C.int(boolInt(down)), C.int(boolInt(isMod)), C.uint64_t(flags))
 	return nil
 }
 

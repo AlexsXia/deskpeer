@@ -12,11 +12,13 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-func TestDXGIKeepaliveIntervalCapsCFRBursts(t *testing.T) {
-	if got := dxgiKeepaliveInterval("libsvtav1"); got != 100*time.Millisecond {
-		t.Fatalf("dxgiKeepaliveInterval(libsvtav1) = %s, want 100ms", got)
+func TestDXGIKeepaliveIntervalFeedsNominalRate(t *testing.T) {
+	// SVT-AV1 budgets bits per nominal frame, so DXGI repeats the last frame
+	// every frame interval instead of only every 100 ms.
+	if got := dxgiKeepaliveInterval("libsvtav1", 60); got != time.Second/60 {
+		t.Fatalf("dxgiKeepaliveInterval(libsvtav1, 60) = %s, want %s", got, time.Second/60)
 	}
-	if got := dxgiKeepaliveInterval("libvpx-vp9"); got != 500*time.Millisecond {
+	if got := dxgiKeepaliveInterval("libvpx-vp9", 60); got != 500*time.Millisecond {
 		t.Fatalf("dxgiKeepaliveInterval(libvpx-vp9) = %s, want 500ms", got)
 	}
 }

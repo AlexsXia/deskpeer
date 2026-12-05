@@ -200,11 +200,22 @@ data class AuthResponse(
 data class DeviceListResponse(val devices: List<Device> = emptyList())
 
 @Serializable
+data class TurnNodeInfo(
+    val host: String,
+    val label: String = "",
+    val urls: List<String> = emptyList(),
+    @SerialName("max_kbps") val maxKbps: Int = 0,
+) {
+    fun displayName(): String = label.trim().ifEmpty { host.trim() }
+}
+
+@Serializable
 data class IceCredentials(
     val urls: List<String>,
     val username: String,
     val credential: String,
     @SerialName("expires_at") val expiresAt: Long,
+    @SerialName("turn_nodes") val turnNodes: List<TurnNodeInfo> = emptyList(),
 )
 
 @Serializable
@@ -239,6 +250,7 @@ data class SessionRequestPayload(
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     val transport: String? = null,
+    @SerialName("turn_host") val turnHost: String? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
     @SerialName("requested_permissions") val requestedPermissions: Permissions? = null,
@@ -308,6 +320,8 @@ data class VideoSettings(
     val height: Int,
     val codec: String? = null,
     @SerialName("max_bitrate_kbps") val maxBitrateKbps: Int? = null,
+    @SerialName("encoder_speed") val encoderSpeed: String? = null,
+    @SerialName("encoder_speed_active") val encoderSpeedActive: String? = null,
 )
 
 @Serializable

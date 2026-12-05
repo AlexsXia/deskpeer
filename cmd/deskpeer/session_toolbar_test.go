@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
@@ -419,6 +420,10 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 	a.quitting.Store(true)
 	a.accountPrefs.BitrateCapMbps = 0
 	a.accountPrefs.DefaultCodec = "auto"
+	a.turnNodes = []client.TURNNode{
+		{Host: "10.0.0.200", Label: "High-BW TURN (200M)", MaxKbps: 160000, URLs: []string{"turn:10.0.0.200:3478?transport=udp"}},
+		{Host: "129.204.155.85", Label: "Guangzhou MH (3M)", MaxKbps: 2400, URLs: []string{"turn:129.204.155.85:3478?transport=udp"}},
+	}
 
 	cs := &controllerSession{
 		app:             a,
@@ -437,6 +442,7 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 		videoCodecIndex:        0,
 		videoRelay:             true,
 		forceRelay:             true,
+		turnHost:               "10.0.0.200",
 		displayPopoverOpen:     true,
 		permissions:            protocol.AllPermissions(),
 		heldKeys:               make(map[heldKey]bool),
@@ -456,6 +462,9 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 	if tt.HasText("TURN relay cap 720p") {
 		t.Fatal("unexpected stale TURN relay cap 720p badge in Display popover")
 	}
+	if !tt.HasText("TURN ≤ 100 Mbps") {
+		t.Fatal("expected dynamic TURN ≤ 100 Mbps badge on high-bandwidth TURN node")
+	}
 
 	if err := tt.Click("24M"); err != nil {
 		t.Fatalf("click 24M bitrate preset: %v", err)
@@ -466,6 +475,19 @@ func TestSessionDisplayPopoverAdjustsBitrateAndCodecWithout720pRelayCap(t *testi
 	vs, ok := cs.currentVideoSettings()
 	if !ok || vs.MaxBitrateKbps != 24_000 {
 		t.Fatalf("currentVideoSettings() = (%+v, %v), want MaxBitrateKbps=24000", vs, ok)
+	}
+
+	// Switching to a 3 Mbps TURN node dynamically narrows presets to 1M/2M and hides 24M.
+	cs.turnHost = "129.204.155.85"
+	ttLow := ui.NewTester(a.sessionView, 1200, 760)
+	if !ttLow.HasText("TURN ≤ 2.4 Mbps") {
+		t.Fatal("expected TURN ≤ 2.4 Mbps badge on 3M TURN node")
+	}
+	if ttLow.HasText("24M") {
+		t.Fatal("24M preset should not be shown on 3M TURN node")
+	}
+	if !ttLow.HasText("2M") {
+		t.Fatal("expected 2M preset on 3M TURN node")
 	}
 
 	cs.applyVideoCodecChoice(2) // VP9

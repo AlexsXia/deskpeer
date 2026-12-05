@@ -78,7 +78,8 @@ private struct RootContentView: View {
                         onSensitivityChange: { vm.setTrackpadSensitivity($0) },
                         onHapticsChange: { vm.setHapticFeedback($0) },
                         onCodecChange: { codec in Task { await vm.setPreferredCodec(codec.wireValue) } },
-                        onBitrateChange: { mbps in Task { await vm.setBitrateCapMbps(mbps) } },
+                        onEncoderSpeedChange: { speed in vm.setEncoderSpeed(speed) },
+                        onBitrateChange: { mbps in Task { await vm.applySessionBitrateCapMbps(mbps) } },
                         onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                         onDisconnect: { vm.disconnectSession() }
                     )

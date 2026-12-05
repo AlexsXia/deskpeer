@@ -627,7 +627,12 @@ func (p *Peer) OnTrack(fn func(*webrtc.TrackRemote, *webrtc.RTPReceiver)) {
 func (p *Peer) SetRemoteOffer(offer webrtc.SessionDescription) error {
 	sanitized := offer
 	var embeddedCands []string
-	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(offer.SDP, p.p2pOnly, p.relayOnly)
+	// Remote SDP in ForceRelay mode is allowed to carry direct (host/srflx)
+	// candidates alongside relay candidates: because this peer uses
+	// ICETransportPolicyRelay (local relay-only), ICE can pick a single-leg
+	// relay path (local relay <-> remote srflx) instead of hairpinning through
+	// two TURN allocations, while falling back to relay <-> relay if needed.
+	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(offer.SDP, p.p2pOnly, false)
 	if err := p.pc.SetRemoteDescription(sanitized); err != nil {
 		return fmt.Errorf("set remote offer: %w", err)
 	}
@@ -700,7 +705,7 @@ func (p *Peer) AcceptOffer(ctx context.Context, offer webrtc.SessionDescription)
 func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
 	sanitized := answer
 	var embeddedCands []string
-	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(answer.SDP, p.p2pOnly, p.relayOnly)
+	sanitized.SDP, embeddedCands = SanitizeAndPrioritizeSDP(answer.SDP, p.p2pOnly, false)
 	if err := p.pc.SetRemoteDescription(sanitized); err != nil {
 		return fmt.Errorf("set remote answer: %w", err)
 	}
@@ -715,7 +720,7 @@ func (p *Peer) SetAnswer(answer webrtc.SessionDescription) error {
 }
 
 func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
-	if !candidateAllowed(candidate.Candidate, p.p2pOnly, p.relayOnly) {
+	if !IsAllowedRemoteICECandidate(candidate.Candidate, p.p2pOnly, p.relayOnly) {
 		return nil
 	}
 	candidate = PrioritizeICECandidateInit(candidate)
@@ -728,8 +733,12 @@ func (p *Peer) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 
 // IsAllowedRemoteICECandidate reports whether a remote ICE candidate attribute
 // is permitted under the specified transport mode and IP filter policy.
-func IsAllowedRemoteICECandidate(raw string, p2pOnly, relayOnly bool) bool {
-	return candidateAllowed(raw, p2pOnly && !relayOnly, relayOnly)
+// When forceRelay is true, local gathering is strictly relay-only
+// (ICETransportPolicyRelay), so accepting non-relay remote candidates lets ICE
+// use a single-leg TURN path (local relay <-> remote srflx) and halve TURN
+// server bandwidth while keeping relay <-> relay as automatic fallback.
+func IsAllowedRemoteICECandidate(raw string, p2pOnly, forceRelay bool) bool {
+	return candidateAllowed(raw, p2pOnly && !forceRelay, false)
 }
 
 func candidateAllowed(raw string, p2pOnly, relayOnly bool) bool {

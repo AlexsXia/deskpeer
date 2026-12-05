@@ -139,11 +139,27 @@ type QRAuthPoll struct {
 	User         User   `json:"user,omitempty"`
 }
 
+type TURNNode struct {
+	Host    string   `json:"host"`
+	Label   string   `json:"label,omitempty"`
+	URLs    []string `json:"urls"`
+	MaxKbps int      `json:"max_kbps,omitempty"`
+}
+
+// DisplayName returns the configured label when set, falling back to Host.
+func (n TURNNode) DisplayName() string {
+	if label := strings.TrimSpace(n.Label); label != "" {
+		return label
+	}
+	return strings.TrimSpace(n.Host)
+}
+
 type ICECredentials struct {
-	URLs       []string `json:"urls"`
-	Username   string   `json:"username"`
-	Credential string   `json:"credential"`
-	ExpiresAt  int64    `json:"expires_at"`
+	URLs       []string   `json:"urls"`
+	TurnNodes  []TURNNode `json:"turn_nodes,omitempty"`
+	Username   string     `json:"username"`
+	Credential string     `json:"credential"`
+	ExpiresAt  int64      `json:"expires_at"`
 }
 
 type HTTPError struct {
@@ -874,19 +890,40 @@ func rewritePlainICEHosts(creds ICECredentials, mapHost func(string) string) ICE
 	out := creds
 	out.URLs = make([]string, 0, len(creds.URLs))
 	for _, raw := range creds.URLs {
-		scheme, host, port, query, ok := parsePlainICEURL(raw)
-		if !ok {
-			out.URLs = append(out.URLs, raw)
-			continue
+		out.URLs = append(out.URLs, rewritePlainICEURL(raw, mapHost))
+	}
+	if len(creds.TurnNodes) > 0 {
+		out.TurnNodes = make([]TURNNode, 0, len(creds.TurnNodes))
+		for _, node := range creds.TurnNodes {
+			rewrittenNode := TURNNode{
+				Host:    node.Host,
+				Label:   node.Label,
+				URLs:    make([]string, 0, len(node.URLs)),
+				MaxKbps: node.MaxKbps,
+			}
+			mappedHost := strings.TrimSpace(mapHost(node.Host))
+			if mappedHost != "" {
+				rewrittenNode.Host = strings.ToLower(strings.Trim(mappedHost, "[]"))
+			}
+			for _, raw := range node.URLs {
+				rewrittenNode.URLs = append(rewrittenNode.URLs, rewritePlainICEURL(raw, mapHost))
+			}
+			out.TurnNodes = append(out.TurnNodes, rewrittenNode)
 		}
-		replacement := strings.TrimSpace(mapHost(host))
-		if replacement == "" {
-			out.URLs = append(out.URLs, raw)
-			continue
-		}
-		out.URLs = append(out.URLs, scheme+net.JoinHostPort(replacement, port)+query)
 	}
 	return out
+}
+
+func rewritePlainICEURL(raw string, mapHost func(string) string) string {
+	scheme, host, port, query, ok := parsePlainICEURL(raw)
+	if !ok {
+		return raw
+	}
+	replacement := strings.TrimSpace(mapHost(host))
+	if replacement == "" {
+		return raw
+	}
+	return scheme + net.JoinHostPort(replacement, port) + query
 }
 
 func containsFakeIP(addresses []net.IP) bool {
