@@ -61,3 +61,38 @@ func TestNormalizeCurtainRectsSplitsMultiMonitorAndPutsPrimaryFirst(t *testing.T
 		t.Fatalf("fallback = %+v, want single 1920x1080 rect", fallback)
 	}
 }
+
+func TestChooseWindowsCurtainModeCoversLTSC2019AndModernWindows(t *testing.T) {
+	// Win10 1809 / Enterprise LTSC 2019 (Build 17763): unsupported without VDD,
+	// seamlessly switches to VirtualDisplay once DeskPeerIddDriver is installed.
+	if got := chooseWindowsCurtainMode(10, 17763, false, false); got != WindowsModeUnsupported {
+		t.Fatalf("LTSC 2019 without VDD = %v, want WindowsModeUnsupported", got)
+	}
+	if !needsVirtualDisplayDriver(10, 17763, false) {
+		t.Fatal("LTSC 2019 without VDD must report needsVirtualDisplayDriver=true")
+	}
+	if got := chooseWindowsCurtainMode(10, 17763, true, false); got != WindowsModeVirtualDisplay {
+		t.Fatalf("LTSC 2019 with VDD = %v, want WindowsModeVirtualDisplay", got)
+	}
+	if needsVirtualDisplayDriver(10, 17763, true) {
+		t.Fatal("LTSC 2019 with VDD installed must report needsVirtualDisplayDriver=false")
+	}
+
+	// Win10 2004+ / Win11: zero-driver WDA_EXCLUDEFROMCAPTURE by default,
+	// optional VDD override when preferVDD && vddInstalled.
+	if got := chooseWindowsCurtainMode(10, 19041, false, false); got != WindowsModeExcludeFromCapture {
+		t.Fatalf("Win10 2004 default = %v, want WindowsModeExcludeFromCapture", got)
+	}
+	if got := chooseWindowsCurtainMode(10, 22631, true, false); got != WindowsModeExcludeFromCapture {
+		t.Fatalf("Win11 with VDD default = %v, want WindowsModeExcludeFromCapture", got)
+	}
+	if got := chooseWindowsCurtainMode(10, 22631, true, true); got != WindowsModeVirtualDisplay {
+		t.Fatalf("Win11 with preferVDD = %v, want WindowsModeVirtualDisplay", got)
+	}
+	if needsVirtualDisplayDriver(10, 19041, false) {
+		t.Fatal("Win10 2004+ must not require VDD driver")
+	}
+	if got := chooseWindowsCurtainMode(10, 15063, true, false); got != WindowsModeUnsupported {
+		t.Fatalf("Win10 1703 (< IddCx 1.2) = %v, want WindowsModeUnsupported", got)
+	}
+}

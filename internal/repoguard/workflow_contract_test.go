@@ -211,3 +211,54 @@ func TestAgentWorkflowDocsExist(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsVirtualDisplayDriverContracts(t *testing.T) {
+	license := readRepoFile(t, "drivers", "windows", "deskpeer-idd", "LICENSE")
+	if !strings.Contains(license, "Microsoft Public License (MS-PL)") {
+		t.Fatal("drivers/windows/deskpeer-idd/LICENSE must contain the full MS-PL license text")
+	}
+
+	notice := readRepoFile(t, "drivers", "windows", "deskpeer-idd", "NOTICE.md")
+	for _, want := range []string{"Microsoft", "RustDeskIddDriver", "MS-PL"} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("drivers/windows/deskpeer-idd/NOTICE.md missing attribution %q", want)
+		}
+	}
+
+	inf := readRepoFile(t, "drivers", "windows", "deskpeer-idd", "DeskPeerIddDriver.inf")
+	for _, want := range []string{
+		"UmdfExtensions = IddCx0102",
+		"DeskPeerIddDriver",
+		`D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;UD)`,
+	} {
+		if !strings.Contains(inf, want) {
+			t.Fatalf("DeskPeerIddDriver.inf missing required contract %q", want)
+		}
+	}
+	for _, forbidden := range []string{";;;WD)", ";;;BU)", ";;;AU)", ";;;IU)"} {
+		if strings.Contains(inf, forbidden) {
+			t.Fatalf("DeskPeerIddDriver.inf must not grant GA IOCTL permissions to unprivileged principal %q", forbidden)
+		}
+	}
+
+	vcxproj := readRepoFile(t, "drivers", "windows", "deskpeer-idd", "DeskPeerIddDriver.vcxproj")
+	for _, want := range []string{
+		"<IDDCX_VERSION_MAJOR>1</IDDCX_VERSION_MAJOR>",
+		"<IDDCX_VERSION_MINOR>2</IDDCX_VERSION_MINOR>",
+		"/DIDDCX_MINIMUM_VERSION_REQUIRED=2",
+	} {
+		if !strings.Contains(vcxproj, want) {
+			t.Fatalf("DeskPeerIddDriver.vcxproj missing Win10 1809/LTSC 2019 IddCx 1.2 contract %q", want)
+		}
+	}
+	if strings.Contains(vcxproj, "/DIDDCX_VERSION_MAJOR=") || strings.Contains(vcxproj, "/DIDDCX_VERSION_MINOR=") {
+		t.Fatal("DeskPeerIddDriver.vcxproj must not duplicate /DIDDCX_VERSION_* in AdditionalOptions (causes C4005 under WDK /WX)")
+	}
+
+	for _, wf := range [][]string{{".github", "workflows", "ci.yml"}, {".github", "workflows", "release.yml"}} {
+		content := readRepoFile(t, wf...)
+		if !strings.Contains(content, "windows-vdd:") {
+			t.Fatalf("%s must define windows-vdd job", filepath.Join(wf...))
+		}
+	}
+}

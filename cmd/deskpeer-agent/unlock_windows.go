@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"time"
 
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/winlock"
@@ -71,5 +72,17 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 		}
 		s.addHostAudit("unlock", "已为可信同账号设备自动解锁 Windows 锁屏")
 		s.requestVideoReconfigure()
+		if policy.PrivacyCurtain && !s.privacyCurtain.Load() && s.agent != nil {
+			timer := time.NewTimer(350 * time.Millisecond)
+			select {
+			case <-s.done:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if s.agent.isLiveSessionActive(s) && !s.privacyCurtain.Load() {
+				s.agent.applyPrivacyCurtain(s, true, true)
+			}
+		}
 	})
 }

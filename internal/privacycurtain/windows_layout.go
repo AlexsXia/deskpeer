@@ -1,11 +1,46 @@
 package privacycurtain
 
-import "sort"
+import (
+	"sort"
+
+	"syngnat.top/deskpeer/internal/vdd"
+)
 
 // minWindowsBuildForExcludeFromCapture is Windows 10 version 2004 (Build 19041),
 // the first Windows build that truly omits WDA_EXCLUDEFROMCAPTURE windows from
 // DWM/DXGI/GDI screen captures instead of rendering them as solid black rectangles.
 const minWindowsBuildForExcludeFromCapture uint32 = 19041
+
+// WindowsCurtainMode describes which mechanism Windows uses for local privacy blackout.
+type WindowsCurtainMode int
+
+const (
+	WindowsModeUnsupported WindowsCurtainMode = iota
+	WindowsModeExcludeFromCapture
+	WindowsModeVirtualDisplay
+)
+
+// chooseWindowsCurtainMode selects the Windows privacy blackout strategy:
+//   - Windows 10 2004+ (Build 19041+) uses zero-driver WDA_EXCLUDEFROMCAPTURE by
+//     default, unless preferVDD is set and DeskPeerIddDriver is installed.
+//   - Windows 10 1803–1909 (including Enterprise LTSC 2019 Build 17763) uses
+//     DeskPeerIddDriver virtual-display switching once installed.
+func chooseWindowsCurtainMode(major, build uint32, vddInstalled, preferVDD bool) WindowsCurtainMode {
+	if preferVDD && vddInstalled && vdd.SupportsOS(major, build) {
+		return WindowsModeVirtualDisplay
+	}
+	if supportsExcludeFromCapture(major, build) {
+		return WindowsModeExcludeFromCapture
+	}
+	if vddInstalled && vdd.SupportsOS(major, build) {
+		return WindowsModeVirtualDisplay
+	}
+	return WindowsModeUnsupported
+}
+
+func needsVirtualDisplayDriver(major, build uint32, vddInstalled bool) bool {
+	return !supportsExcludeFromCapture(major, build) && vdd.SupportsOS(major, build) && !vddInstalled
+}
 
 type curtainRect struct {
 	Left   int32

@@ -130,8 +130,14 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			s.AutoLockOnDisconnect, false, reduceMotion, act.Settings.SetAutoLockOnDisconnect,
 		)
 		curtainDesc := act.Translate("Blank local monitors automatically during unattended sessions (Ctrl+Alt+P to exit).")
-		if !s.PrivacyCurtainSupported {
-			curtainDesc = act.Translate("Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported).")
+		if s.PrivacyCurtainUsesVDD {
+			curtainDesc = act.Translate("Uses DeskPeer Virtual Display Driver to disconnect physical monitors while streaming (requires System Service; Ctrl+Alt+P to exit).")
+		} else if !s.PrivacyCurtainSupported {
+			if s.PrivacyCurtainNeedsVDD {
+				curtainDesc = act.Translate("Windows 10 < 2004 (e.g. LTSC 2019 / 1809) requires installing DeskPeer Virtual Display Driver and System Service below.")
+			} else {
+				curtainDesc = act.Translate("Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported).")
+			}
 		}
 		kit.ToggleRow(c, tok,
 			act.Translate("Default privacy blackout curtain"),
@@ -180,6 +186,31 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 				kit.DangerButton(c, tok, act.Translate("Uninstall"), false, kit.ButtonOpts{Height: 32, Disabled: s.WinServiceBusy, ReduceMotion: reduceMotion}, act.Settings.UninstallWinService)
 			}
 		})
+
+		if s.WinVDDSupportedOS {
+			vddTone := styles.ToneNeutral
+			vddLbl := act.Translate("Not installed")
+			if s.WinVDDInstalled {
+				vddTone = styles.ToneSuccess
+				vddLbl = act.Translate("Installed")
+			} else if !s.WinVDDBundled {
+				vddLbl = act.Translate("Unavailable")
+			}
+			kit.GrooveRow(c, tok, 10, 12, 8, styles.RadiusMD, func() {
+				ui.Column(c).Gap(2).Grow(1).MinWidth(0).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, act.Translate("Virtual Display Driver (Privacy Blackout)")).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary)
+						kit.StatusPill(c, tok, vddLbl, vddTone, s.WinVDDInstalled)
+					})
+					ui.Text(c, act.Translate("Open-source MS-PL IddCx 1.2 driver enabling hardware-level privacy blackout on Windows 10 1809 / LTSC 2019 and newer.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+				})
+				if !s.WinVDDInstalled {
+					kit.PrimaryButton(c, tok, act.Translate("Install driver"), kit.ButtonOpts{Height: 32, Disabled: s.WinVDDBusy || !s.WinVDDBundled, ReduceMotion: reduceMotion}, act.Settings.InstallWinVDD)
+				} else {
+					kit.DangerButton(c, tok, act.Translate("Uninstall"), false, kit.ButtonOpts{Height: 32, Disabled: s.WinVDDBusy, ReduceMotion: reduceMotion}, act.Settings.UninstallWinVDD)
+				}
+			})
+		}
 
 		kit.ToggleRow(c, tok,
 			act.Translate("Auto-unlock Windows lock screen"),

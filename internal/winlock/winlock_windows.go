@@ -736,6 +736,16 @@ func UninstallServiceElevated(serviceExe string) error {
 	return runElevatedCommand(serviceExe, "uninstall")
 }
 
+func InstallVDDElevated(serviceExe, _ string) error {
+	// Always let the elevated deskpeer-service binary resolve its own sibling
+	// vdd\ directory rather than forwarding an untrusted command-line path.
+	return runElevatedCommand(serviceExe, "vdd-install")
+}
+
+func UninstallVDDElevated(serviceExe string) error {
+	return runElevatedCommand(serviceExe, "vdd-uninstall")
+}
+
 func runElevatedCommand(exePath, params string) error {
 	verbPtr, err := windows.UTF16PtrFromString("runas")
 	if err != nil {

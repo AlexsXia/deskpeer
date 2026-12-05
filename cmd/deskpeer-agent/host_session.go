@@ -8,6 +8,7 @@ import (
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/screenlock"
 	"syngnat.top/deskpeer/internal/winlock"
@@ -118,6 +119,13 @@ func (a *agent) sendSessionEnd(s *liveSession, reason string) {
 	}
 }
 
+func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted bool, controllerID string, sessionLocked, usesVDD bool) bool {
+	if !policy.PrivacyCurtain || !usesVDD || !sessionLocked {
+		return false
+	}
+	return shouldAttemptAutoUnlock(policy, trusted, controllerID)
+}
+
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
@@ -126,10 +134,17 @@ func (s *liveSession) startHostPresence() {
 		}
 		if policyPath := s.agent.effectiveHostPolicyPath(); policyPath != "" {
 			if policy, err := hostsession.LoadPolicy(policyPath); err == nil {
+				deferCurtain := shouldDeferPrivacyCurtainForAutoUnlock(
+					policy,
+					s.trusted,
+					s.controllerID,
+					winlock.IsSessionLocked(),
+					privacycurtain.UsesVirtualDisplay(),
+				)
 				if policy.AutoUnlock {
 					go s.maybeAutoUnlockLockedScreen(policy)
 				}
-				if policy.PrivacyCurtain {
+				if policy.PrivacyCurtain && !deferCurtain {
 					select {
 					case <-s.done:
 						return
@@ -196,7 +211,8 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.privacyCurtain.Store(false)
 			return
 		}
-		if backend := s.currentCaptureBackend(); !captureBackendSupportsPrivacyCurtain(runtime.GOOS, backend) {
+		usesVDD := privacycurtain.UsesVirtualDisplay()
+		if backend := s.currentCaptureBackend(); !captureBackendSupportsPrivacyCurtainWithMode(runtime.GOOS, backend, usesVDD) {
 			if a.log != nil {
 				a.log.Warn("refusing privacy curtain on incompatible capture backend", "session_id", s.id, "capture", backend)
 			}
@@ -222,7 +238,7 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			}
 			s.privacyCurtain.Store(false)
 			s.addHostAudit("curtain", "本机隐私黑屏开启失败："+err.Error())
-			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "被控端不支持防窥隐私黑屏（Windows 需要 10 2004 / Build 19041 及以上版本）："+err.Error())
+			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "被控端隐私黑屏开启失败（Win10 2004 以下需安装 DeskPeer 虚拟显示器驱动与系统服务）："+err.Error())
 			s.publishHostPresence()
 			return
 		}
@@ -231,7 +247,17 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.privacyCurtain.Store(false)
 			return
 		}
+		changedTopology := curtainChangesDisplayTopology(ctrl)
+		if changedTopology {
+			// Allow brief CCD + DXGI Desktop Duplication teardown/reinit window
+			// before arming the black-frame safety tripwire.
+			s.curtainGuard.resetForEnableWithGrace(time.Now(), 3*time.Second)
+		}
+		s.curtainGuard.topologyChanged.Store(changedTopology)
 		s.privacyCurtain.Store(true)
+		if changedTopology {
+			go s.refreshAfterDisplayTopologyChange()
+		}
 		if auto {
 			s.addHostAudit("curtain", "已自动开启本机防窥隐私黑屏")
 		} else {
@@ -242,8 +268,39 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 	}
 	a.disablePrivacyCurtain()
 	s.privacyCurtain.Store(false)
+	if s.curtainGuard.topologyChanged.Swap(false) {
+		go s.refreshAfterDisplayTopologyChange()
+	}
 	s.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
 	s.publishHostPresence()
+}
+
+func curtainChangesDisplayTopology(ctrl privacycurtain.Controller) bool {
+	if ctrl == nil {
+		return false
+	}
+	tc, ok := ctrl.(privacycurtain.TopologyChanger)
+	return ok && tc.ChangesDisplayTopology()
+}
+
+func (s *liveSession) refreshAfterDisplayTopologyChange() {
+	if s == nil {
+		return
+	}
+	timer := time.NewTimer(250 * time.Millisecond)
+	defer timer.Stop()
+	if s.done != nil {
+		select {
+		case <-s.done:
+			return
+		case <-timer.C:
+		}
+	} else {
+		<-timer.C
+	}
+	s.refreshMonitorList()
+	s.sendMonitors()
+	s.requestVideoReconfigure()
 }
 
 func (a *agent) abortPrivacyCurtain(s *liveSession, reason, auditMsg, controllerMsg string) {
@@ -254,6 +311,9 @@ func (a *agent) abortPrivacyCurtain(s *liveSession, reason, auditMsg, controller
 		return
 	}
 	a.disablePrivacyCurtain()
+	if s.curtainGuard.topologyChanged.Swap(false) {
+		go s.refreshAfterDisplayTopologyChange()
+	}
 	if a.log != nil {
 		a.log.Warn("auto-disabled privacy curtain to protect remote video", "session_id", s.id, "reason", reason)
 	}
@@ -281,7 +341,7 @@ func (s *liveSession) setActiveCaptureBackend(backend string) {
 		return
 	}
 	s.activeCaptureBackend.Store(backend)
-	if !captureBackendSupportsPrivacyCurtain(runtime.GOOS, backend) && s.privacyCurtain.Load() && s.agent != nil {
+	if !captureBackendSupportsPrivacyCurtainWithMode(runtime.GOOS, backend, s.curtainGuard.topologyChanged.Load()) && s.privacyCurtain.Load() && s.agent != nil {
 		s.agent.abortPrivacyCurtain(
 			s,
 			"incompatible_capture_backend:"+backend,
@@ -338,6 +398,9 @@ func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
 		return
 	}
 	current.privacyCurtain.Store(false)
+	if current.curtainGuard.topologyChanged.Swap(false) {
+		go current.refreshAfterDisplayTopologyChange()
+	}
 	current.addHostAudit("curtain", "本机快捷键已临时退出隐私黑屏")
 	current.publishHostPresence()
 }

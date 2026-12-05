@@ -536,3 +536,59 @@ func TestAbortPrivacyCurtainDisablesCurtainAndAudits(t *testing.T) {
 		t.Fatal("expected abort audit event")
 	}
 }
+
+func TestCaptureBackendSupportsPrivacyCurtainWithVDDMode(t *testing.T) {
+	if captureBackendSupportsPrivacyCurtainWithMode("windows", "gdigrab", false) {
+		t.Fatal("DWM privacy curtain must refuse gdigrab on Windows")
+	}
+	if !captureBackendSupportsPrivacyCurtainWithMode("windows", "gdigrab", true) {
+		t.Fatal("Virtual-display privacy mode has no DWM overlay and must allow gdigrab fallback")
+	}
+	if !captureBackendSupportsPrivacyCurtainWithMode("windows", "dxgi", false) {
+		t.Fatal("DXGI must support privacy curtain on Windows")
+	}
+}
+
+func TestCurtainBlackFrameGuardHonorsTopologySwitchGraceWindow(t *testing.T) {
+	var g curtainBlackFrameGuard
+	t0 := time.Unix(1700000000, 0)
+	// Session already saw normal frames before enabling VDD curtain.
+	if abort, _ := g.observe(t0, false, false, false); abort {
+		t.Fatal("initial normal frame must not trip")
+	}
+	// VDD switches CCD display topology; grant 3s reconfigure grace.
+	g.resetForEnableWithGrace(t0, 3*time.Second)
+
+	for i := 0; i < 6; i++ {
+		if abort, _ := g.observe(t0.Add(time.Duration(i)*400*time.Millisecond), true, true, true); abort {
+			t.Fatalf("transient black frame %d during CCD topology grace must not trip", i)
+		}
+	}
+	// Once grace expires, sustained black frames still rescue the remote viewer.
+	if abort, _ := g.observe(t0.Add(3100*time.Millisecond), true, true, false); abort {
+		t.Fatal("first post-grace black frame should not trip immediately")
+	}
+	if abort, _ := g.observe(t0.Add(3500*time.Millisecond), true, true, false); abort {
+		t.Fatal("second post-grace black frame should not trip yet")
+	}
+	abort, reason := g.observe(t0.Add(4000*time.Millisecond), true, true, false)
+	if !abort || reason != "dxgi_black_frames_after_curtain" {
+		t.Fatalf("post-grace sustained black = (%v, %q), want (true, dxgi_black_frames_after_curtain)", abort, reason)
+	}
+}
+
+func TestShouldDeferPrivacyCurtainForAutoUnlockOnLockedVDDHost(t *testing.T) {
+	policy := hostsession.Policy{PrivacyCurtain: true, AutoUnlock: true}
+	if !shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", true, true) {
+		t.Fatal("locked VDD host with eligible auto-unlock must defer privacy curtain until unlock completes")
+	}
+	if shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", false, true) {
+		t.Fatal("unlocked VDD host must apply privacy curtain immediately")
+	}
+	if shouldDeferPrivacyCurtainForAutoUnlock(policy, true, "dev-phone-1", true, false) {
+		t.Fatal("non-VDD host does not need SetDisplayConfig deferral")
+	}
+	if shouldDeferPrivacyCurtainForAutoUnlock(policy, false, "guest-1", true, true) {
+		t.Fatal("untrusted/guest session without auto-unlock eligibility must not defer")
+	}
+}

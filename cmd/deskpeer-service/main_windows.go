@@ -24,7 +24,7 @@ const serviceName = "DeskPeerService"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|status|run [--agent <path> --config <path>]")
+		fmt.Fprintln(os.Stderr, "usage: deskpeer-service check|install|uninstall|status|run|vdd-install|vdd-uninstall|vdd-status [--agent <path> --config <path>]")
 		os.Exit(2)
 	}
 	var err error
@@ -39,6 +39,12 @@ func main() {
 		err = checkService(os.Args[2:])
 	case "run":
 		err = runService(os.Args[2:])
+	case "vdd-install":
+		err = installVDD(os.Args[2:])
+	case "vdd-uninstall":
+		err = uninstallVDD()
+	case "vdd-status":
+		err = statusVDD()
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

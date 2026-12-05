@@ -4,7 +4,9 @@ package privacycurtain
 
 import (
 	"fmt"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -12,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"syngnat.top/deskpeer/internal/vdd"
 )
 
 const (
@@ -169,16 +173,47 @@ var (
 	enumCurtainCB     uintptr
 )
 
-func windowsSupportsExcludeFromCapture() bool {
+func windowsVersionNumbers() (uint32, uint32) {
 	v := windows.RtlGetVersion()
 	if v == nil {
-		return false
+		return 0, 0
 	}
-	return supportsExcludeFromCapture(v.MajorVersion, v.BuildNumber)
+	return v.MajorVersion, v.BuildNumber
+}
+
+func windowsSupportsExcludeFromCapture() bool {
+	major, build := windowsVersionNumbers()
+	return supportsExcludeFromCapture(major, build)
+}
+
+func windowsPreferVDDEnv() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("DESKPEER_PRIVACY_CURTAIN_MODE")), "vdd")
+}
+
+func activeWindowsCurtainMode() WindowsCurtainMode {
+	major, build := windowsVersionNumbers()
+	return chooseWindowsCurtainMode(major, build, vdd.SupportsHostOS() && vdd.IsDriverInstalled(), windowsPreferVDDEnv())
 }
 
 func Supported() bool {
-	return windowsSupportsExcludeFromCapture()
+	return activeWindowsCurtainMode() != WindowsModeUnsupported
+}
+
+// UsesVirtualDisplay reports whether enabling privacy blackout on this Windows
+// host will use DeskPeerIddDriver virtual-display switching.
+func UsesVirtualDisplay() bool {
+	return activeWindowsCurtainMode() == WindowsModeVirtualDisplay
+}
+
+// NeedsVirtualDisplayDriver reports whether this Windows host is older than
+// Windows 10 2004 (Build 19041) and needs DeskPeerIddDriver installed to support
+// privacy blackout (for example Windows 10 Enterprise LTSC 2019 / Build 17763).
+func NeedsVirtualDisplayDriver() bool {
+	if !vdd.SupportsHostOS() {
+		return false
+	}
+	major, build := windowsVersionNumbers()
+	return needsVirtualDisplayDriver(major, build, vdd.IsDriverInstalled())
 }
 
 func New() Controller {
@@ -257,7 +292,10 @@ func (m *windowsMagCursor) restore() {
 
 type windowsCurtain struct {
 	mu          sync.Mutex
+	gen         uint64
 	active      atomic.Bool
+	usingVDD    atomic.Bool
+	vddCtrl     *vddCurtain
 	stopping    bool
 	hwnd        uintptr // primary curtain window owning hotkeys & timer
 	done        chan struct{}
@@ -278,7 +316,55 @@ func (c *windowsCurtain) Active() bool {
 	return c.active.Load()
 }
 
+func (c *windowsCurtain) ChangesDisplayTopology() bool {
+	return c.usingVDD.Load()
+}
+
+func (c *windowsCurtain) enableVDD(onLocalEscape func()) error {
+	c.mu.Lock()
+	myGen := c.gen
+	vc := c.vddCtrl
+	if vc == nil {
+		vc = &vddCurtain{}
+		c.vddCtrl = vc
+	}
+	c.mu.Unlock()
+
+	if err := vc.Enable(func() {
+		c.mu.Lock()
+		c.active.Store(false)
+		c.usingVDD.Store(false)
+		c.mu.Unlock()
+		if onLocalEscape != nil {
+			onLocalEscape()
+		}
+	}); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.gen != myGen || !vc.Active() {
+		c.mu.Unlock()
+		vc.Disable()
+		return nil
+	}
+	c.usingVDD.Store(true)
+	c.active.Store(true)
+	c.mu.Unlock()
+	return nil
+}
+
 func (c *windowsCurtain) Enable(onLocalEscape func()) error {
+	mode := activeWindowsCurtainMode()
+	if mode == WindowsModeVirtualDisplay {
+		return c.enableVDD(onLocalEscape)
+	}
+	if mode == WindowsModeUnsupported {
+		if NeedsVirtualDisplayDriver() {
+			return fmt.Errorf("%w: install DeskPeer Virtual Display Driver (Settings -> Security) to enable privacy blackout on Windows 10 1803-1909 / LTSC 2019", ErrUnsupported)
+		}
+		return fmt.Errorf("%w: Windows 10 version 2004 (build 19041) or newer is required for privacy blackout", ErrUnsupported)
+	}
+
 	c.mu.Lock()
 	if c.active.Load() && c.hwnd != 0 {
 		c.stopping = false
@@ -310,19 +396,36 @@ func (c *windowsCurtain) Enable(onLocalEscape func()) error {
 		c.hwnd = 0
 		c.active.Store(false)
 		c.mu.Unlock()
+		// If DWM capture exclusion failed on Win10 2004+/Win11 but the DeskPeer
+		// Virtual Display Driver is installed, seamlessly fall back to VDD mode.
+		if vdd.IsDriverInstalled() && vdd.SupportsHostOS() {
+			if vddErr := c.enableVDD(onLocalEscape); vddErr == nil {
+				return nil
+			}
+		}
 		return err
 	}
+	c.usingVDD.Store(false)
 	return nil
 }
 
 func (c *windowsCurtain) Disable() {
 	c.mu.Lock()
+	c.gen++
+	vc := c.vddCtrl
+	wasVDD := c.usingVDD.Swap(false)
 	c.stopping = true
 	hwnd := c.hwnd
 	done := c.done
 	c.mu.Unlock()
+	if vc != nil && (wasVDD || vc.Active()) {
+		vc.Disable()
+	}
 	if hwnd == 0 && done == nil {
 		c.active.Store(false)
+		c.mu.Lock()
+		c.stopping = false
+		c.mu.Unlock()
 		return
 	}
 	if hwnd != 0 {

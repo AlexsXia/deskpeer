@@ -71,12 +71,18 @@ type SettingsState struct {
 	ShowUnattendedPIN       bool
 	AutoLockOnDisconnect    bool
 	PrivacyCurtainSupported bool
+	PrivacyCurtainNeedsVDD  bool
+	PrivacyCurtainUsesVDD   bool
 	PrivacyCurtainDefault   bool
 	AutostartEnabled        bool
 	AutostartStatusText     string
 	WinServiceInstalled     bool
 	WinServiceRunning       bool
 	WinServiceBusy          bool
+	WinVDDSupportedOS       bool
+	WinVDDInstalled         bool
+	WinVDDBundled           bool
+	WinVDDBusy              bool
 	HostAutoUnlock          bool
 	UnlockCredConfigured    bool
 	UnlockPasswordInput     string
@@ -124,6 +130,8 @@ type SettingsActions struct {
 	ToggleAutostart           func(bool)
 	InstallWinService         func()
 	UninstallWinService       func()
+	InstallWinVDD             func()
+	UninstallWinVDD           func()
 	SetHostAutoUnlock         func(bool)
 	SetUnlockPasswordInput    func(string)
 	SetShowUnlockPassword     func(bool)
@@ -225,6 +233,12 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.UninstallWinService == nil {
 		out.UninstallWinService = func() {}
+	}
+	if out.InstallWinVDD == nil {
+		out.InstallWinVDD = func() {}
+	}
+	if out.UninstallWinVDD == nil {
+		out.UninstallWinVDD = func() {}
 	}
 	if out.SetHostAutoUnlock == nil {
 		out.SetHostAutoUnlock = func(bool) {}

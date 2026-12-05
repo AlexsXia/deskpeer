@@ -75,3 +75,11 @@ func InstallServiceElevated(serviceExe, agentExe, configPath, ownerSID string) e
 func UninstallServiceElevated(serviceExe string) error {
 	return ErrUnsupported
 }
+
+func InstallVDDElevated(serviceExe, vddDir string) error {
+	return ErrUnsupported
+}
+
+func UninstallVDDElevated(serviceExe string) error {
+	return ErrUnsupported
+}
