@@ -5,15 +5,31 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import top.syngnat.deskpeer.core.model.CustomIceConstants
+import top.syngnat.deskpeer.core.model.CustomIceResponse
+import top.syngnat.deskpeer.core.model.CustomTurnNodeView
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.net.NatProbe
+import top.syngnat.deskpeer.core.session.CommitNodeResult
+import top.syngnat.deskpeer.core.session.CustomTurnNodeEditorState
+import top.syngnat.deskpeer.core.session.IceServerSpec
+import top.syngnat.deskpeer.core.session.PrepareCustomIceSubmitResult
 import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.applySessionBitrateSelection
+import top.syngnat.deskpeer.core.session.buildCustomTurnNodeInput
 import top.syngnat.deskpeer.core.session.buildDisplayTurnNodes
+import top.syngnat.deskpeer.core.session.buildIceServerSpecs
+import top.syngnat.deskpeer.core.session.buildIceServerSpecsForUrls
+import top.syngnat.deskpeer.core.session.commitCustomTurnNodeEditor
+import top.syngnat.deskpeer.core.session.customTurnNodeDraftsFrom
 import top.syngnat.deskpeer.core.session.extractTurnNodes
+import top.syngnat.deskpeer.core.session.formatBandwidthBadge
 import top.syngnat.deskpeer.core.session.isSharpTextDisabledForRelay
 import top.syngnat.deskpeer.core.session.normalizeTurnHost
+import top.syngnat.deskpeer.core.session.parseBandwidthMbpsToKbps
+import top.syngnat.deskpeer.core.session.parseStunUrlsInput
+import top.syngnat.deskpeer.core.session.prepareCustomIceSubmit
 import top.syngnat.deskpeer.core.session.probeTurnNodes
 import top.syngnat.deskpeer.core.session.resolveActiveTurnMaxKbps
 import top.syngnat.deskpeer.core.session.resolveEffectiveMaxBitrateKbps
@@ -226,6 +242,267 @@ class TurnNodeSelectorTest {
         assertEquals("203.0.113.5", repaired.turnNodes.single().host)
         assertEquals(listOf("turn:203.0.113.5:3478?transport=udp"), repaired.turnNodes.single().urls)
         assertEquals(16000, repaired.turnNodes.single().maxKbps)
+    }
+
+    @Test fun perNodeCredentialsAndCustomFlagArePreservedThroughExtractSelectAndRepair() {
+        val creds = IceCredentials(
+            urls = listOf(
+                "stun:203.0.113.50:3478",
+                "turn:203.0.113.50:3478?transport=udp",
+                "turn:203.0.113.50:3478?transport=tcp",
+                "turn:43.139.148.5:3478?transport=udp",
+            ),
+            username = "official-u",
+            credential = "official-c",
+            expiresAt = 12345L,
+            turnNodes = listOf(
+                TurnNodeInfo(
+                    host = "203.0.113.50",
+                    label = "My HK 200M",
+                    urls = listOf("turn:203.0.113.50:3478?transport=udp"),
+                    maxKbps = 200000,
+                    username = "custom-u",
+                    credential = "custom-c",
+                    custom = true,
+                ),
+                TurnNodeInfo(
+                    host = "203.0.113.50",
+                    urls = listOf("turn:203.0.113.50:3478?transport=tcp"),
+                ),
+                TurnNodeInfo(
+                    host = "43.139.148.5",
+                    label = "Official GZ",
+                    urls = listOf("turn:43.139.148.5:3478?transport=udp"),
+                    maxKbps = 3200,
+                ),
+            ),
+        )
+
+        val extracted = extractTurnNodes(creds)
+        assertEquals(2, extracted.size)
+        assertEquals("203.0.113.50", extracted[0].host)
+        assertEquals(2, extracted[0].urls.size)
+        assertEquals("custom-u", extracted[0].username)
+        assertEquals("custom-c", extracted[0].credential)
+        assertTrue(extracted[0].custom)
+        assertEquals("", extracted[1].username)
+        assertFalse(extracted[1].custom)
+
+        // Selecting the custom node updates both filtered turnNodes and top-level credentials.
+        val (selectedCustom, customHost) = selectTurnCredentials(creds, "203.0.113.50", emptyList())
+        assertEquals("203.0.113.50", customHost)
+        assertEquals("custom-u", selectedCustom.username)
+        assertEquals("custom-c", selectedCustom.credential)
+        assertEquals(1, selectedCustom.turnNodes.size)
+        assertEquals("custom-u", selectedCustom.turnNodes.single().username)
+        assertEquals("custom-c", selectedCustom.turnNodes.single().credential)
+        assertTrue(selectedCustom.turnNodes.single().custom)
+        assertEquals(2, selectedCustom.turnNodes.single().urls.size)
+
+        // Selecting the official node without per-node credentials preserves top-level credentials.
+        val (selectedOfficial, officialHost) = selectTurnCredentials(creds, "43.139.148.5", emptyList())
+        assertEquals("43.139.148.5", officialHost)
+        assertEquals("official-u", selectedOfficial.username)
+        assertEquals("official-c", selectedOfficial.credential)
+        assertFalse(selectedOfficial.turnNodes.single().custom)
+
+        // Fake-IP repair preserves per-node username, credential, and custom flag.
+        val fakeCreds = IceCredentials(
+            urls = listOf("turn:turn.custom.example:3478?transport=udp"),
+            username = "official-u",
+            credential = "official-c",
+            expiresAt = 12345L,
+            turnNodes = listOf(
+                TurnNodeInfo(
+                    host = "turn.custom.example",
+                    label = "Custom",
+                    urls = listOf("turn:turn.custom.example:3478?transport=udp"),
+                    maxKbps = 200000,
+                    username = "custom-u",
+                    credential = "custom-c",
+                    custom = true,
+                ),
+            ),
+        )
+        val repaired = NatProbe.repairFakeIceCredentials(fakeCreds) { host ->
+            when (host) {
+                "turn.custom.example" -> listOf("198.18.0.20")
+                "stun.custom.example" -> listOf("203.0.113.99")
+                else -> emptyList()
+            }
+        }
+        assertEquals("203.0.113.99", repaired.turnNodes.single().host)
+        assertEquals("custom-u", repaired.turnNodes.single().username)
+        assertEquals("custom-c", repaired.turnNodes.single().credential)
+        assertTrue(repaired.turnNodes.single().custom)
+    }
+
+    @Test fun buildIceServerSpecsGroupsPerNodeCredentialsAndPreservesLegacyBehavior() {
+        // 1. Legacy credentials without per-node credentials keep per-URL top-level behavior.
+        val legacyCreds = IceCredentials(
+            urls = listOf(
+                "stun:43.139.148.5:3478",
+                "turn:43.139.148.5:3478?transport=udp",
+                "turn:43.139.148.5:3478?transport=tcp",
+            ),
+            username = "legacy-u",
+            credential = "legacy-c",
+            expiresAt = 12345L,
+            turnNodes = listOf(
+                TurnNodeInfo(
+                    host = "43.139.148.5",
+                    urls = listOf(
+                        "turn:43.139.148.5:3478?transport=udp",
+                        "turn:43.139.148.5:3478?transport=tcp",
+                    ),
+                ),
+            ),
+        )
+        val legacyMixed = buildIceServerSpecsForUrls(legacyCreds.urls, legacyCreds)
+        assertEquals(
+            listOf(
+                IceServerSpec(listOf("stun:43.139.148.5:3478")),
+                IceServerSpec(listOf("turn:43.139.148.5:3478?transport=udp"), "legacy-u", "legacy-c"),
+                IceServerSpec(listOf("turn:43.139.148.5:3478?transport=tcp"), "legacy-u", "legacy-c"),
+            ),
+            legacyMixed,
+        )
+
+        // 2. Per-node credentials emit separate TURN IceServerSpecs per node alongside STUN servers,
+        //    falling back to top-level credentials for nodes without per-node credentials or uncovered URLs.
+        val mergedCreds = IceCredentials(
+            urls = listOf(
+                "stun:203.0.113.50:3478",
+                "turn:203.0.113.50:3478?transport=udp",
+                "turn:203.0.113.50:3478?transport=tcp",
+                "turn:43.139.148.5:3478?transport=udp",
+                "turn:129.204.155.85:3478?transport=udp",
+            ),
+            username = "official-u",
+            credential = "official-c",
+            expiresAt = 12345L,
+            turnNodes = listOf(
+                TurnNodeInfo(
+                    host = "203.0.113.50",
+                    label = "Custom HK",
+                    urls = listOf(
+                        "turn:203.0.113.50:3478?transport=udp",
+                        "turn:203.0.113.50:3478?transport=tcp",
+                    ),
+                    username = "custom-u",
+                    credential = "custom-c",
+                    custom = true,
+                ),
+                TurnNodeInfo(
+                    host = "43.139.148.5",
+                    label = "Official GZ",
+                    urls = listOf("turn:43.139.148.5:3478?transport=udp"),
+                ),
+            ),
+        )
+        val mergedAll = buildIceServerSpecsForUrls(mergedCreds.urls, mergedCreds)
+        assertEquals(
+            listOf(
+                IceServerSpec(listOf("stun:203.0.113.50:3478")),
+                IceServerSpec(
+                    listOf("turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"),
+                    "custom-u",
+                    "custom-c",
+                ),
+                IceServerSpec(listOf("turn:43.139.148.5:3478?transport=udp"), "official-u", "official-c"),
+                IceServerSpec(listOf("turn:129.204.155.85:3478?transport=udp"), "official-u", "official-c"),
+            ),
+            mergedAll,
+        )
+
+        // 3. P2P mode (forceTurn = false) returns STUN-only specs with no credentials.
+        val p2pOnly = buildIceServerSpecs(mergedCreds, forceTurn = false)
+        assertEquals(listOf(IceServerSpec(listOf("stun:203.0.113.50:3478"))), p2pOnly)
+
+        // 4. Relay mode (forceTurn = true) returns TURN-only specs with per-node credentials.
+        val relayOnly = buildIceServerSpecs(mergedCreds, forceTurn = true)
+        assertEquals(3, relayOnly.size)
+        assertEquals("custom-u", relayOnly[0].username)
+        assertEquals("custom-c", relayOnly[0].credential)
+        assertEquals("official-u", relayOnly[1].username)
+        assertEquals("official-u", relayOnly[2].username)
+    }
+
+    @Test fun customIceFormHelperConvertsDraftsBandwidthAndBuildsRequests() {
+        assertEquals(0, parseBandwidthMbpsToKbps(""))
+        assertEquals(0, parseBandwidthMbpsToKbps("0"))
+        assertEquals(200_000, parseBandwidthMbpsToKbps("200"))
+        assertEquals(2_400, parseBandwidthMbpsToKbps("2.4"))
+        assertEquals(null, parseBandwidthMbpsToKbps("-5"))
+        assertEquals(null, parseBandwidthMbpsToKbps("0.5"))
+        assertEquals(null, parseBandwidthMbpsToKbps("1001"))
+        assertEquals(null, parseBandwidthMbpsToKbps("abc"))
+        assertEquals("200 Mbps", formatBandwidthBadge(200_000))
+        assertEquals("2.4 Mbps", formatBandwidthBadge(2_400))
+        assertEquals(null, formatBandwidthBadge(0))
+        assertEquals(listOf("stun:1.2.3.4:3478", "stun:5.6.7.8:3478"), parseStunUrlsInput("stun:1.2.3.4:3478, stun:5.6.7.8:3478 , stun:1.2.3.4:3478"))
+
+        val resp = CustomIceResponse(
+            mode = CustomIceConstants.MODE_MERGE,
+            stunUrls = listOf("stun:203.0.113.50:3478"),
+            turnNodes = listOf(
+                CustomTurnNodeView(
+                    host = "203.0.113.50",
+                    label = "My HK 200M",
+                    urls = listOf(
+                        "turn:203.0.113.50:3478?transport=udp",
+                        "turn:203.0.113.50:3478?transport=tcp",
+                    ),
+                    maxKbps = 200_000,
+                    authType = CustomIceConstants.AUTH_SECRET,
+                    hasSecret = true,
+                ),
+            ),
+        )
+        val drafts = customTurnNodeDraftsFrom(resp)
+        assertEquals(1, drafts.size)
+        assertEquals("203.0.113.50", drafts[0].address)
+        assertEquals("200", drafts[0].maxMbpsText)
+        assertTrue(drafts[0].hasUneditedSavedCredential)
+
+        // Editing label while keeping secret blank preserves hasSavedSecret and sends blank authSecret to keep server secret.
+        val editing = CustomTurnNodeEditorState.fromDraft(drafts[0]).copy(label = "HK Renamed")
+        val committed = commitCustomTurnNodeEditor(drafts, editing) as CommitNodeResult.Success
+        assertEquals(1, committed.nodes.size)
+        assertEquals("HK Renamed", committed.nodes[0].label)
+        assertTrue(committed.nodes[0].hasSavedSecret)
+        val nodeInput = buildCustomTurnNodeInput(committed.nodes[0])!!
+        assertEquals("203.0.113.50", nodeInput.host)
+        assertTrue(nodeInput.urls.isEmpty())
+        assertEquals(200_000, nodeInput.maxKbps)
+        assertEquals("", nodeInput.authSecret)
+
+        // Auto-commits pending editor entry when saving directly with comma-separated turn: URLs.
+        val pendingEditor = CustomTurnNodeEditorState(
+            address = "turns:relay.example.com:5349?transport=tcp, turn:relay.example.com:3478?transport=udp",
+            label = "Static TLS",
+            mbpsText = "50",
+            authType = CustomIceConstants.AUTH_STATIC,
+            username = "bob",
+            password = "secret-password",
+        )
+        val prep = prepareCustomIceSubmit(CustomIceConstants.MODE_CUSTOM_ONLY, "", emptyList(), pendingEditor)
+        assertTrue(prep is PrepareCustomIceSubmitResult.Ready)
+        val ready = prep as PrepareCustomIceSubmitResult.Ready
+        assertEquals(CustomIceConstants.MODE_CUSTOM_ONLY, ready.request.mode)
+        assertEquals(1, ready.request.turnNodes.size)
+        assertEquals("", ready.request.turnNodes[0].host)
+        assertEquals(
+            listOf("turns:relay.example.com:5349?transport=tcp", "turn:relay.example.com:3478?transport=udp"),
+            ready.request.turnNodes[0].urls,
+        )
+        assertEquals(50_000, ready.request.turnNodes[0].maxKbps)
+        assertEquals("bob", ready.request.turnNodes[0].username)
+        assertEquals("secret-password", ready.request.turnNodes[0].password)
+
+        // Rejects enabled mode with no STUN or TURN entries.
+        val missing = prepareCustomIceSubmit(CustomIceConstants.MODE_CUSTOM_ONLY, "", emptyList(), CustomTurnNodeEditorState())
+        assertEquals(PrepareCustomIceSubmitResult.ServerRequired, missing)
     }
 
     @Test fun turnNodeMaxKbpsResolvesPerNodeAndConservativeMinimum() {

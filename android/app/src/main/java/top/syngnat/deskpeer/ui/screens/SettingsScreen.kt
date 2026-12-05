@@ -59,8 +59,10 @@ import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.update.UpdateUiState
+import top.syngnat.deskpeer.ui.components.CustomIceCard
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PaperBackground
@@ -87,6 +89,8 @@ fun SettingsScreen(
     onSetForceSoftwareDecode: (Boolean) -> Unit,
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
+    onSaveCustomIce: (CustomIceRequest) -> Unit = {},
+    onResetCustomIce: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit = {},
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
@@ -405,6 +409,19 @@ fun SettingsScreen(
                     Spacer(Modifier.size(14.dp))
                     Switch(checked = uiState.forceSoftwareDecode, onCheckedChange = onSetForceSoftwareDecode)
                 }
+            }
+
+            if (uiState.loggedIn) {
+                Spacer(Modifier.height(18.dp))
+                SectionLabel(stringResource(R.string.custom_ice_title), Modifier.padding(start = 4.dp, bottom = 8.dp))
+                CustomIceCard(
+                    customIce = uiState.customIce,
+                    saving = uiState.customIceSaving,
+                    error = uiState.customIceError,
+                    notice = uiState.customIceNotice,
+                    onSave = onSaveCustomIce,
+                    onReset = onResetCustomIce,
+                )
             }
 
             // 7. About & Updater

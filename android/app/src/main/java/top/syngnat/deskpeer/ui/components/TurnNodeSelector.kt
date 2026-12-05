@@ -70,6 +70,7 @@ fun TurnNodeSelectorSection(
     val rowSelectedBorder = p.accentBorder
     val successColor = if (inSession) p.stageAccent else p.success
     val dangerColor = if (inSession) p.stageDanger else p.danger
+    val customTagColor = if (inSession) p.stageAccent else p.amethyst
     val activeNodeLabel = if (isForceTurn && normalizedActive.isNotEmpty()) {
         displayNodes.firstOrNull { normalizeTurnHost(it.host) == normalizedActive }?.displayName() ?: normalizedActive
     } else {
@@ -154,6 +155,8 @@ fun TurnNodeSelectorSection(
                 label = label,
                 subtitle = host.takeIf { it != label && !inSession },
                 selected = selected,
+                isCustom = node.custom,
+                customTagColor = customTagColor,
                 badgeText = badgeText,
                 badgeColor = badgeColor,
                 titleColor = titleColor,
@@ -181,6 +184,8 @@ private fun LegacyTurnNodeRow(
     label: String,
     subtitle: String?,
     selected: Boolean,
+    isCustom: Boolean = false,
+    customTagColor: androidx.compose.ui.graphics.Color = accentColorDefault(),
     badgeText: String?,
     badgeColor: androidx.compose.ui.graphics.Color,
     titleColor: androidx.compose.ui.graphics.Color,
@@ -205,14 +210,36 @@ private fun LegacyTurnNodeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                color = titleColor,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = titleColor,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isCustom) {
+                    val tagShape = RoundedCornerShape(6.dp)
+                    Text(
+                        text = stringResource(R.string.turn_node_custom_badge),
+                        color = customTagColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(tagShape)
+                            .background(customTagColor.copy(alpha = 0.14f), tagShape)
+                            .border(1.dp, customTagColor.copy(alpha = 0.35f), tagShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -234,3 +261,6 @@ private fun LegacyTurnNodeRow(
         }
     }
 }
+
+@Composable
+private fun accentColorDefault() = LocalDeskPeerPalette.current.accent

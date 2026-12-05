@@ -170,12 +170,22 @@ fun extractTurnNodes(creds: IceCredentials): List<TurnNodeInfo> {
                 if (existing.maxKbps == 0 && node.maxKbps > 0) {
                     existing.maxKbps = node.maxKbps
                 }
+                if (existing.username.isEmpty() && node.username.isNotEmpty()) {
+                    existing.username = node.username
+                    existing.credential = node.credential
+                }
+                if (node.custom) {
+                    existing.custom = true
+                }
             } else {
                 merged[host] = MutableTurnNode(
                     host = host,
                     label = node.label.trim(),
                     urls = urls.toMutableList(),
                     maxKbps = node.maxKbps,
+                    username = node.username,
+                    credential = node.credential,
+                    custom = node.custom,
                 )
             }
         }
@@ -186,6 +196,9 @@ fun extractTurnNodes(creds: IceCredentials): List<TurnNodeInfo> {
                     label = it.label,
                     urls = it.urls.toList(),
                     maxKbps = it.maxKbps,
+                    username = it.username,
+                    credential = it.credential,
+                    custom = it.custom,
                 )
             }
         }
@@ -206,6 +219,9 @@ private class MutableTurnNode(
     var label: String,
     val urls: MutableList<String>,
     var maxKbps: Int = 0,
+    var username: String = "",
+    var credential: String = "",
+    var custom: Boolean = false,
 )
 
 /**
@@ -416,12 +432,33 @@ fun selectTurnCredentials(
         filteredUrls.addAll(nodeUrls)
     }
 
+    var outUsername = creds.username
+    var outCredential = creds.credential
     val filteredTurnNodes = if (creds.turnNodes.isNotEmpty()) {
         val exact = creds.turnNodes.filter { normalizeTurnHost(it.host) == targetHost }
         if (exact.isNotEmpty()) {
             val first = exact.first()
             val mergedCap = if (first.maxKbps > 0) first.maxKbps else exact.firstOrNull { it.maxKbps > 0 }?.maxKbps ?: 0
-            listOf(first.copy(maxKbps = mergedCap))
+            val credNode = exact.firstOrNull { it.username.isNotEmpty() }
+            val mergedUsername = first.username.ifEmpty { credNode?.username.orEmpty() }
+            val mergedCredential = if (first.username.isNotEmpty()) first.credential else credNode?.credential.orEmpty()
+            val mergedCustom = exact.any { it.custom }
+            val mergedLabel = first.label.ifEmpty { exact.firstOrNull { it.label.isNotBlank() }?.label.orEmpty() }
+            val mergedUrls = exact.flatMap { it.urls }.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.distinct()
+            if (mergedUsername.isNotEmpty()) {
+                outUsername = mergedUsername
+                outCredential = mergedCredential
+            }
+            listOf(
+                first.copy(
+                    label = mergedLabel,
+                    urls = mergedUrls.ifEmpty { first.urls },
+                    maxKbps = mergedCap,
+                    username = mergedUsername,
+                    credential = mergedCredential,
+                    custom = mergedCustom,
+                ),
+            )
         } else {
             creds.turnNodes
         }
@@ -429,7 +466,12 @@ fun selectTurnCredentials(
         emptyList()
     }
 
-    return creds.copy(urls = filteredUrls, turnNodes = filteredTurnNodes) to targetHost
+    return creds.copy(
+        urls = filteredUrls,
+        username = outUsername,
+        credential = outCredential,
+        turnNodes = filteredTurnNodes,
+    ) to targetHost
 }
 
 /**
@@ -683,4 +725,97 @@ fun buildDisplayTurnNodes(
         return nodes
     }
     return nodes + TurnNodeInfo(host = pref, label = pref, urls = emptyList())
+}
+
+data class IceServerSpec(
+    val urls: List<String>,
+    val username: String = "",
+    val credential: String = "",
+)
+
+/**
+ * Builds WebRTC ICE server entries for [creds] and [forceTurn].
+ *
+ * When any entry in [IceCredentials.turnNodes] carries per-node credentials (`username`/`credential`),
+ * emits separate [IceServerSpec] entries per TURN node using that node's credentials (falling back to
+ * top-level [IceCredentials.username]/[IceCredentials.credential]), alongside STUN servers.
+ * Keeps legacy per-URL single-credential behavior when no per-node credentials are present.
+ */
+fun buildIceServerSpecs(
+    creds: IceCredentials,
+    forceTurn: Boolean,
+): List<IceServerSpec> {
+    val urls = p2pIceServerUrls(creds.urls, forceTurn)
+    return buildIceServerSpecsForUrls(urls, creds)
+}
+
+fun buildIceServerSpecsForUrls(
+    urls: List<String>,
+    creds: IceCredentials,
+): List<IceServerSpec> {
+    val stunUrls = mutableListOf<String>()
+    val turnUrls = mutableListOf<String>()
+    val turnUrlSet = LinkedHashSet<String>()
+    for (raw in urls) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) continue
+        if (isTurnIceUrl(trimmed)) {
+            if (turnUrlSet.add(trimmed)) {
+                turnUrls += trimmed
+            }
+        } else {
+            stunUrls += trimmed
+        }
+    }
+
+    val hasPerNodeCreds = creds.turnNodes.any { it.username.isNotBlank() || it.credential.isNotBlank() }
+    if (!hasPerNodeCreds) {
+        return urls.mapNotNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            if (isTurnIceUrl(trimmed) && creds.username.isNotBlank()) {
+                IceServerSpec(urls = listOf(trimmed), username = creds.username, credential = creds.credential)
+            } else {
+                IceServerSpec(urls = listOf(trimmed))
+            }
+        }
+    }
+
+    val specs = ArrayList<IceServerSpec>(stunUrls.size + creds.turnNodes.size + 1)
+    for (stunUrl in stunUrls) {
+        specs += IceServerSpec(urls = listOf(stunUrl))
+    }
+    if (turnUrls.isEmpty()) {
+        return specs
+    }
+
+    val covered = HashSet<String>(turnUrls.size)
+    for (node in creds.turnNodes) {
+        val nodeUrls = ArrayList<String>(node.urls.size)
+        for (raw in node.urls) {
+            val trimmed = raw.trim()
+            if (trimmed in turnUrlSet && covered.add(trimmed)) {
+                nodeUrls += trimmed
+            }
+        }
+        if (nodeUrls.isEmpty()) continue
+        val hasNodeCred = node.username.isNotBlank() || node.credential.isNotBlank()
+        val u = if (hasNodeCred) node.username else creds.username
+        val c = if (hasNodeCred) node.credential else creds.credential
+        specs += if (u.isNotBlank()) {
+            IceServerSpec(urls = nodeUrls, username = u, credential = c)
+        } else {
+            IceServerSpec(urls = nodeUrls)
+        }
+    }
+
+    val remaining = turnUrls.filter { it !in covered }
+    if (remaining.isNotEmpty()) {
+        specs += if (creds.username.isNotBlank()) {
+            IceServerSpec(urls = remaining, username = creds.username, credential = creds.credential)
+        } else {
+            IceServerSpec(urls = remaining)
+        }
+    }
+    return specs
 }

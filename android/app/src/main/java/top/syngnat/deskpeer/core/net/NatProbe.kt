@@ -588,11 +588,9 @@ object NatProbe {
             val mappedHost = replacements[node.host.trim()]?.let(::normalizeTurnHost)?.takeIf(String::isNotEmpty)
                 ?: replacements[normalizeTurnHost(node.host)]?.let(::normalizeTurnHost)?.takeIf(String::isNotEmpty)
                 ?: node.host
-            TurnNodeInfo(
+            node.copy(
                 host = mappedHost,
-                label = node.label,
                 urls = applyFakeIceHostReplacements(node.urls, replacements),
-                maxKbps = node.maxKbps,
             )
         }
         return creds.copy(urls = rewrittenUrls, turnNodes = rewrittenNodes)

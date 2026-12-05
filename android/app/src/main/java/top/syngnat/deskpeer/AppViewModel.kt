@@ -21,6 +21,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.decodeFromJsonElement
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
+import top.syngnat.deskpeer.core.model.CustomIceRequest
+import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DevicePatch
 import top.syngnat.deskpeer.core.model.IceCredentials
@@ -86,6 +88,10 @@ data class AppUiState(
     val turnProbes: Map<String, TurnNodeProbeResult> = emptyMap(),
     val turnProbeBusy: Boolean = false,
     val activeTurnHost: String = "",
+    val customIce: CustomIceResponse = CustomIceResponse(),
+    val customIceSaving: Boolean = false,
+    val customIceError: String? = null,
+    val customIceNotice: String? = null,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -184,6 +190,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val turnProbeGen = AtomicLong(0L)
     @Volatile
     private var lastTurnProbedAtMs: Long = 0L
+    private var customIceJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -450,6 +457,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!force && snapshot.turnNodes.isNotEmpty() && (now - lastTurnProbedAtMs) < TURN_PROBE_CACHE_TTL_MS) {
             return
         }
+        if (force) {
+            cancelAndResetTurnProbeState()
+        }
         if (!turnProbeInFlight.compareAndSet(false, true)) return
         val gen = turnProbeGen.get()
         updateUi { it.copy(turnProbeBusy = true) }
@@ -457,18 +467,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val state = _uiState.value
                 var nodes = emptyList<TurnNodeInfo>()
+                var fetchedCreds = false
                 if (state.loggedIn || state.guestMode) {
                     val creds = runCatching { api.ice() }.getOrNull()
                     if (creds != null) {
+                        fetchedCreds = true
                         nodes = extractTurnNodes(NatProbe.repairFakeIceCredentials(creds))
                     }
                 }
-                if (nodes.isEmpty()) {
+                if (!fetchedCreds && nodes.isEmpty()) {
                     nodes = _uiState.value.turnNodes
                 }
                 ensureActive()
-                if (turnProbeGen.get() != gen || nodes.isEmpty()) return@launch
-                updateUi { it.copy(turnNodes = nodes) }
+                if (turnProbeGen.get() != gen) return@launch
+                if (nodes.isEmpty()) {
+                    if (fetchedCreds) {
+                        lastTurnProbedAtMs = System.currentTimeMillis()
+                        updateUi { it.copy(turnNodes = emptyList(), turnProbes = emptyMap()) }
+                    }
+                    return@launch
+                }
+                val validHosts = nodes.mapNotNull { normalizeTurnHost(it.host).takeIf(String::isNotEmpty) }.toSet()
+                updateUi { st ->
+                    st.copy(
+                        turnNodes = nodes,
+                        turnProbes = st.turnProbes.filterKeys { it in validHosts },
+                    )
+                }
                 val probes = probeTurnNodes(nodes, timeoutMs = 900)
                 ensureActive()
                 if (turnProbeGen.get() != gen) return@launch
@@ -483,12 +508,116 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: CancellationException) {
                 throw error
             } finally {
-                turnProbeInFlight.set(false)
                 if (turnProbeGen.get() == gen) {
+                    turnProbeInFlight.set(false)
                     updateUi { it.copy(turnProbeBusy = false) }
                 }
             }
         }
+    }
+
+    private fun cancelAndResetTurnProbeState() {
+        turnProbeGen.incrementAndGet()
+        turnProbeJob?.cancel()
+        turnProbeJob = null
+        turnProbeInFlight.set(false)
+        lastTurnProbedAtMs = 0L
+    }
+
+    fun refreshCustomIce() {
+        val state = _uiState.value
+        if (!state.loggedIn || state.customIceSaving) return
+        viewModelScope.launch {
+            val loaded = runCatching { api.getCustomIce() }.getOrNull() ?: return@launch
+            if (!_uiState.value.loggedIn || _uiState.value.customIceSaving) return@launch
+            updateUi { it.copy(customIce = loaded) }
+        }
+    }
+
+    fun saveCustomIce(req: CustomIceRequest) {
+        val state = _uiState.value
+        if (!state.loggedIn || state.customIceSaving) return
+        customIceJob?.cancel()
+        customIceJob = viewModelScope.launch {
+            updateUi { it.copy(customIceSaving = true, customIceError = null, customIceNotice = null) }
+            try {
+                val saved = api.updateCustomIce(req)
+                NatProbe.invalidate()
+                cancelAndResetTurnProbeState()
+                updateUi {
+                    it.copy(
+                        customIce = saved,
+                        customIceSaving = false,
+                        customIceError = null,
+                        customIceNotice = app.getString(R.string.custom_ice_saved_notice),
+                    )
+                }
+                refreshTurnNodes(force = true)
+                warmUpNatProbeAsync()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                updateUi {
+                    it.copy(
+                        customIceSaving = false,
+                        customIceError = formatCustomIceError(error),
+                        customIceNotice = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetCustomIce() {
+        val state = _uiState.value
+        if (!state.loggedIn || state.customIceSaving) return
+        customIceJob?.cancel()
+        customIceJob = viewModelScope.launch {
+            updateUi { it.copy(customIceSaving = true, customIceError = null, customIceNotice = null) }
+            try {
+                val reset = api.deleteCustomIce()
+                NatProbe.invalidate()
+                cancelAndResetTurnProbeState()
+                updateUi {
+                    it.copy(
+                        customIce = reset,
+                        customIceSaving = false,
+                        customIceError = null,
+                        customIceNotice = app.getString(R.string.custom_ice_reset_notice),
+                    )
+                }
+                refreshTurnNodes(force = true)
+                warmUpNatProbeAsync()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                updateUi {
+                    it.copy(
+                        customIceSaving = false,
+                        customIceError = formatCustomIceError(error),
+                        customIceNotice = null,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearCustomIceFeedback() {
+        if (_uiState.value.customIceError != null || _uiState.value.customIceNotice != null) {
+            updateUi { it.copy(customIceError = null, customIceNotice = null) }
+        }
+    }
+
+    private fun formatCustomIceError(error: Throwable): String {
+        if (error is ApiException) {
+            if (error.status == 404) {
+                return app.getString(R.string.custom_ice_error_unsupported_server)
+            }
+            if (error.code == "invalid_custom_ice" && error.message.isNotBlank()) {
+                return error.message
+            }
+        }
+        return humanError(error)
     }
 
     fun selectTurnNode(host: String, reconnectActiveSession: Boolean = false) {
@@ -565,6 +694,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         turnProbeJob = null
         turnProbeInFlight.set(false)
         lastTurnProbedAtMs = 0L
+        customIceJob?.cancel()
+        customIceJob = null
         sessionJob?.cancel()
         sessionJob = null
         viewModelScope.launch {
@@ -594,6 +725,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     turnProbes = emptyMap(),
                     turnProbeBusy = false,
                     activeTurnHost = "",
+                    customIce = CustomIceResponse(),
+                    customIceSaving = false,
+                    customIceError = null,
+                    customIceNotice = null,
                 )
             }
             onDone()
@@ -625,6 +760,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         turnProbeJob = null
         turnProbeInFlight.set(false)
         lastTurnProbedAtMs = 0L
+        customIceJob?.cancel()
+        customIceJob = null
         pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
@@ -663,6 +800,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     turnProbes = emptyMap(),
                     turnProbeBusy = false,
                     activeTurnHost = "",
+                    customIce = CustomIceResponse(),
+                    customIceSaving = false,
+                    customIceError = null,
+                    customIceNotice = null,
                 )
             }
             pingSignaling(manual = true)
@@ -836,6 +977,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (syncedPrefs != null) {
             applyAccountPreferences(syncedPrefs, fromServer = true)
         }
+        val loadedCustomIce = runCatching { api.getCustomIce() }.getOrElse { CustomIceResponse() }
         updateUi {
             it.copy(
                 booting = false,
@@ -846,6 +988,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 busy = false,
                 error = null,
                 serverUrl = api.currentBaseUrl(),
+                customIce = loadedCustomIce,
+                customIceSaving = false,
+                customIceError = null,
+                customIceNotice = null,
             )
         }
         pingSignaling()
@@ -1284,6 +1430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         accountSyncJob?.cancel()
         deviceRefreshJob?.cancel()
         turnProbeJob?.cancel()
+        customIceJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)
         super.onCleared()

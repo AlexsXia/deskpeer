@@ -22,6 +22,9 @@ import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.AuthResponse
 import top.syngnat.deskpeer.core.model.CreateDeviceRequest
+import top.syngnat.deskpeer.core.model.CustomIceConstants
+import top.syngnat.deskpeer.core.model.CustomIceRequest
+import top.syngnat.deskpeer.core.model.CustomIceResponse
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DeviceListResponse
 import top.syngnat.deskpeer.core.model.DevicePatch
@@ -217,6 +220,39 @@ class ApiClient(private val secureStore: SecureStore) {
             path = if (guestSession != null) "/api/v1/guest/ice" else "/api/v1/ice",
             authenticated = true,
             useGuest = guestSession != null,
+        )
+    }
+
+    suspend fun getCustomIce(): CustomIceResponse {
+        return try {
+            request(
+                method = "GET",
+                path = "/api/v1/ice/custom",
+                authenticated = true,
+            )
+        } catch (error: ApiException) {
+            if (error.status == 404) {
+                CustomIceResponse(mode = CustomIceConstants.MODE_OFF)
+            } else {
+                throw error
+            }
+        }
+    }
+
+    suspend fun updateCustomIce(request: CustomIceRequest): CustomIceResponse {
+        return request(
+            method = "PUT",
+            path = "/api/v1/ice/custom",
+            body = request,
+            authenticated = true,
+        )
+    }
+
+    suspend fun deleteCustomIce(): CustomIceResponse {
+        return request(
+            method = "DELETE",
+            path = "/api/v1/ice/custom",
+            authenticated = true,
         )
     }
 
@@ -480,6 +516,7 @@ class ApiClient(private val secureStore: SecureStore) {
 
     private fun serializeBody(body: Any): String = when (body) {
         is CreateDeviceRequest -> json.encodeToString(CreateDeviceRequest.serializer(), body)
+        is CustomIceRequest -> json.encodeToString(CustomIceRequest.serializer(), body)
         is AccountPreferences -> json.encodeToString(AccountPreferences.serializer(), body)
         is UpdatePreferencesRequest -> json.encodeToString(UpdatePreferencesRequest.serializer(), body)
         is DevicePatch -> json.encodeToString(DevicePatch.serializer(), body)

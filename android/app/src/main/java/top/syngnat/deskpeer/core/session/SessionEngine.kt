@@ -1257,14 +1257,14 @@ class SessionEngine(
             .createPeerConnectionFactory()
         factory = connectionFactory
 
-        val urls = p2pIceServerUrls(creds.urls, forceTurn)
-        if (forceTurn && urls.isEmpty()) {
+        val iceSpecs = buildIceServerSpecs(creds, forceTurn)
+        if (forceTurn && iceSpecs.isEmpty()) {
             throw SessionSetupException(appContext.getString(R.string.session_error_turn_unavailable))
         }
-        val iceServers = urls.map { url ->
-            val builder = PeerConnection.IceServer.builder(url)
-            if (isTurnIceUrl(url) && creds.username.isNotBlank()) {
-                builder.setUsername(creds.username).setPassword(creds.credential)
+        val iceServers = iceSpecs.map { spec ->
+            val builder = PeerConnection.IceServer.builder(spec.urls)
+            if (spec.username.isNotBlank()) {
+                builder.setUsername(spec.username).setPassword(spec.credential)
             }
             builder.createIceServer()
         }

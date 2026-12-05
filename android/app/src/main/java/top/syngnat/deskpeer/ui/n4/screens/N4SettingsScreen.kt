@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
@@ -68,6 +69,8 @@ fun N4SettingsScreen(
     onSetDefaultPointerMode: (String) -> Unit,
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
+    onSaveCustomIce: (CustomIceRequest) -> Unit = {},
+    onResetCustomIce: () -> Unit = {},
     onUpdatePreferences: (AccountPreferences) -> Unit,
     onUpdateTouchSettings: (Float, Boolean, Boolean) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
@@ -271,6 +274,18 @@ fun N4SettingsScreen(
                     subtitle = stringResource(R.string.settings_biometric_lock_hint),
                     checked = uiState.biometricLock,
                     onCheckedChange = { onUpdateTouchSettings(uiState.trackpadSensitivity, uiState.hapticFeedback, it) },
+                )
+            }
+
+            // 3b. Account-Scoped Custom STUN/TURN Relay
+            if (uiState.loggedIn) {
+                N4CustomIceSection(
+                    customIce = uiState.customIce,
+                    saving = uiState.customIceSaving,
+                    error = uiState.customIceError,
+                    notice = uiState.customIceNotice,
+                    onSave = onSaveCustomIce,
+                    onReset = onResetCustomIce,
                 )
             }
 
