@@ -43,22 +43,26 @@ class LowLatencyDefaultVideoDecoderFactory(
     }
 }
 
-private class LowLatencyHardwareVideoDecoderFactory(
+class LowLatencyHardwareVideoDecoderFactory(
     private val sharedContext: EglBase.Context?,
 ) : VideoDecoderFactory {
     private val stockFactory = HardwareVideoDecoderFactory(sharedContext)
     private val codecList by lazy { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }
 
-    override fun getSupportedCodecs(): Array<VideoCodecInfo> = stockFactory.supportedCodecs
+    override fun getSupportedCodecs(): Array<VideoCodecInfo> = stockFactory.supportedCodecs.filter { info ->
+        val type = runCatching { VideoCodecMimeType.valueOf(info.name) }.getOrNull()
+        type != null && findHardwareCodecForType(type) != null
+    }.toTypedArray()
 
-    override fun createDecoder(info: VideoCodecInfo): VideoDecoder? {
-        val mimeType = runCatching { VideoCodecMimeType.valueOf(info.name) }.getOrNull()
-            ?: return stockFactory.createDecoder(info)
-        val codecInfo = findHardwareCodecForType(mimeType) ?: return stockFactory.createDecoder(info)
+    override fun createDecoder(info: VideoCodecInfo): VideoDecoder? = createHardwareDecoder(info)
+
+    internal fun createHardwareDecoder(info: VideoCodecInfo): VideoDecoder? {
+        val mimeType = runCatching { VideoCodecMimeType.valueOf(info.name) }.getOrNull() ?: return null
+        val codecInfo = findHardwareCodecForType(mimeType) ?: return null
         val caps = runCatching { codecInfo.getCapabilitiesForType(mimeType.mimeType()) }.getOrNull()
-            ?: return stockFactory.createDecoder(info)
+            ?: return null
         val colorFormat = MediaCodecUtils.selectColorFormat(MediaCodecUtils.DECODER_COLOR_FORMATS, caps)
-            ?: return stockFactory.createDecoder(info)
+            ?: return null
         return AndroidVideoDecoder(
             LowLatencyMediaCodecWrapperFactory(),
             codecInfo.name,
@@ -68,18 +72,53 @@ private class LowLatencyHardwareVideoDecoderFactory(
         )
     }
 
+    private fun supportsDeskPeerProfile(
+        type: VideoCodecMimeType,
+        caps: MediaCodecInfo.CodecCapabilities,
+    ): Boolean {
+        val profiles = caps.profileLevels.map { it.profile }.toSet()
+        if (profiles.isEmpty()) return false
+        return when (type) {
+            VideoCodecMimeType.VP8 -> profiles.contains(MediaCodecInfo.CodecProfileLevel.VP8ProfileMain)
+            VideoCodecMimeType.VP9 -> profiles.contains(MediaCodecInfo.CodecProfileLevel.VP9Profile0)
+            VideoCodecMimeType.AV1 ->
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    profiles.contains(MediaCodecInfo.CodecProfileLevel.AV1ProfileMain8)
+            else -> true
+        }
+    }
+
     private fun findHardwareCodecForType(type: VideoCodecMimeType): MediaCodecInfo? {
         for (info in codecList) {
             if (info.isEncoder) continue
             if (!MediaCodecUtils.isHardwareAccelerated(info)) continue
             if (!MediaCodecUtils.codecSupportsType(info, type)) continue
             val caps = runCatching { info.getCapabilitiesForType(type.mimeType()) }.getOrNull() ?: continue
-            if (MediaCodecUtils.selectColorFormat(MediaCodecUtils.DECODER_COLOR_FORMATS, caps) != null) {
-                return info
-            }
+            if (MediaCodecUtils.selectColorFormat(MediaCodecUtils.DECODER_COLOR_FORMATS, caps) == null) continue
+            if (!supportsDeskPeerProfile(type, caps)) continue
+            return info
         }
         return null
     }
+}
+
+class LowLatencyHardwareOnlyVideoDecoderFactory(
+    sharedContext: EglBase.Context?,
+) : VideoDecoderFactory {
+    private val hardware = LowLatencyHardwareVideoDecoderFactory(sharedContext)
+
+    override fun createDecoder(info: VideoCodecInfo): VideoDecoder? = hardware.createHardwareDecoder(info)
+
+    override fun getSupportedCodecs(): Array<VideoCodecInfo> = hardware.supportedCodecs
+}
+
+object HardwareVideoDecodeCapabilities {
+    fun supportedCodecs(): Set<String> = runCatching {
+        LowLatencyHardwareVideoDecoderFactory(null)
+            .supportedCodecs
+            .map { it.name.uppercase() }
+            .toSet()
+    }.getOrDefault(emptySet())
 }
 
 private class LowLatencyMediaCodecWrapperFactory(

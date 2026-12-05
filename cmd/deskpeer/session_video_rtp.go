@@ -105,12 +105,14 @@ func (cs *controllerSession) syncVideoDecoderLocked() {
 		closed := cs.closed.Load()
 		fallback := cs.videoFallbackPending.Load()
 		codec := cs.activeVideoCodec
+		mode := cs.decoderMode
 		transport := cs.videoTransport
 		width, height := cs.videoSettings.Width, cs.videoSettings.Height
 		track := cs.videoTracks[codec]
 		running := cs.videoDecoderStarted
 		matches := running &&
 			cs.videoDecoderCodec == codec &&
+			cs.videoDecoderMode == mode &&
 			cs.videoDecoderTransport == transport &&
 			cs.videoDecoderWidth == width &&
 			cs.videoDecoderHeight == height
@@ -142,6 +144,26 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 		cs.mu.Unlock()
 		return
 	}
+	mode := normalizeDesktopDecoderMode(cs.decoderMode)
+	blocked := cs.hardwareDecodeBlocked[codec]
+	cs.mu.Unlock()
+	hardwareDevice := ""
+	hardwareAvailable := false
+	if mode != desktopDecoderModeSoftware && !blocked {
+		hardwareDevice, hardwareAvailable = desktopHardwareDecodeDevice(codec)
+	}
+	hardwareDevice, allowStart := resolveDesktopDecoderBackend(mode, blocked, hardwareDevice, hardwareAvailable)
+	cs.mu.Lock()
+	track = cs.videoTracks[codec]
+	if cs.closed.Load() || cs.videoFallbackPending.Load() || cs.videoDecoderStarted || track == nil || cs.activeVideoCodec != codec || normalizeDesktopDecoderMode(cs.decoderMode) != mode || cs.videoSettings.Width <= 0 || cs.videoSettings.Height <= 0 {
+		cs.mu.Unlock()
+		return
+	}
+	if !allowStart {
+		cs.mu.Unlock()
+		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoding is unavailable; switched decoder mode to Auto."), strings.ToUpper(string(codec))), false)
+		return
+	}
 	cs.remoteVideoTrack = track
 	cs.videoReceiver = cs.videoReceivers[codec]
 	width, height := cs.videoSettings.Width, cs.videoSettings.Height
@@ -151,13 +173,15 @@ func (cs *controllerSession) startVideoDecoderLocked() {
 	cs.videoDecoderGeneration = generation
 	cs.videoDecoderStarted = true
 	cs.videoDecoderCodec = codec
+	cs.videoDecoderMode = mode
+	cs.videoDecoderHardware = hardwareDevice
 	cs.videoDecoderTransport = cs.videoTransport
 	cs.videoDecoderWidth = width
 	cs.videoDecoderHeight = height
 	cs.videoDecoderCancel = cancel
 	cs.videoDecoderDone = done
 	cs.mu.Unlock()
-	go cs.runVideoDecoder(ctx, cancel, track, codec, width, height, generation, done)
+	go cs.runVideoDecoder(ctx, cancel, track, codec, width, height, hardwareDevice, generation, done)
 }
 
 func (cs *controllerSession) stopVideoDecoder() {
@@ -176,6 +200,8 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	cs.videoDecoderDone = nil
 	cs.videoDecoderStarted = false
 	cs.videoDecoderCodec = ""
+	cs.videoDecoderMode = ""
+	cs.videoDecoderHardware = ""
 	cs.videoDecoderTransport = ""
 	cs.videoDecoderWidth = 0
 	cs.videoDecoderHeight = 0
@@ -194,7 +220,7 @@ func (cs *controllerSession) stopVideoDecoderLocked() {
 	}
 }
 
-func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height int, generation uint64, done chan struct{}) {
+func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context.CancelFunc, track *webrtc.TrackRemote, codec protocol.VideoCodec, width, height int, hardwareDevice string, generation uint64, done chan struct{}) {
 	unblockCleanup := func() {}
 	defer func() {
 		unblockCleanup()
@@ -204,6 +230,8 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		if isActive {
 			cs.videoDecoderStarted = false
 			cs.videoDecoderCodec = ""
+			cs.videoDecoderMode = ""
+			cs.videoDecoderHardware = ""
 			cs.videoDecoderTransport = ""
 			cs.videoDecoderWidth = 0
 			cs.videoDecoderHeight = 0
@@ -222,7 +250,7 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 		cs.reportVideoDecoderFailure(generation, fmt.Sprintf(tr("%s decoding requires ffmpeg on this PC."), strings.ToUpper(string(codec))))
 		return
 	}
-	args := videoDecoderArgsForCodec(codec, desktopSupportsLibdav1d())
+	args := videoDecoderArgsForCodecWithHardware(codec, desktopSupportsLibdav1d(), hardwareDevice)
 	cmd := exec.CommandContext(ctx, ffmpeg, args...)
 	mediaexec.ConfigureProcess(cmd)
 	stdin, err := cmd.StdinPipe()
@@ -282,7 +310,34 @@ func (cs *controllerSession) runVideoDecoder(ctx context.Context, cancel context
 	if detail == "" {
 		detail = err.Error()
 	}
+	if hardwareDevice != "" && cs.tryHardwareDecoderFallback(generation, codec, detail) {
+		return
+	}
 	cs.reportVideoDecoderFailure(generation, detail)
+}
+
+func (cs *controllerSession) tryHardwareDecoderFallback(generation uint64, codec protocol.VideoCodec, detail string) bool {
+	cs.mu.Lock()
+	active := !cs.closed.Load() && cs.activeVideoCodec == codec && cs.videoDecoderGeneration == generation
+	mode := normalizeDesktopDecoderMode(cs.decoderMode)
+	if active {
+		if cs.hardwareDecodeBlocked == nil {
+			cs.hardwareDecodeBlocked = make(map[protocol.VideoCodec]bool)
+		}
+		cs.hardwareDecodeBlocked[codec] = true
+	}
+	cs.mu.Unlock()
+	if !active {
+		return false
+	}
+	_ = detail
+	if mode == desktopDecoderModeHardware {
+		cs.switchHardwareModeToAuto(fmt.Sprintf(tr("%s hardware decoder failed; switched decoder mode to Auto."), strings.ToUpper(string(codec))), true)
+		return true
+	}
+	cs.setVideoStatus(fmt.Sprintf(tr("%s hardware decoder unavailable; using software."), strings.ToUpper(string(codec))))
+	time.AfterFunc(150*time.Millisecond, cs.maybeStartVideoDecoder)
+	return true
 }
 
 func (cs *controllerSession) feedVideoRTP(ctx context.Context, track *webrtc.TrackRemote, dst io.Writer, codec protocol.VideoCodec, width, height int) error {
@@ -503,22 +558,52 @@ func videoDecoderArgs() []string {
 }
 
 func videoDecoderArgsForCodec(codec protocol.VideoCodec, useLibdav1d bool) []string {
+	return videoDecoderArgsForCodecWithHardware(codec, useLibdav1d, "")
+}
+
+func videoDecoderArgsForCodecWithHardware(codec protocol.VideoCodec, useLibdav1d bool, hardwareDevice string) []string {
 	args := []string{
 		"-hide_banner", "-loglevel", "warning", "-nostats", "-nostdin",
 		"-probesize", "32768", "-analyzeduration", "0", "-fpsprobesize", "0", "-max_error_rate", "1", "-flags", "low_delay",
 		"-max_pixels", fmt.Sprintf("%d", maxY4MPixels),
 		"-threads", strconv.Itoa(decoderThreads()),
 	}
-	if codec == protocol.VideoCodecAV1 && useLibdav1d {
+	if hardwareDevice != "" {
+		args = append(args,
+			"-hwaccel", hardwareDevice,
+			"-hwaccel_output_format", hardwareOutputFormat(hardwareDevice),
+			"-c:v", string(codec),
+		)
+	} else if codec == protocol.VideoCodecAV1 && useLibdav1d {
 		args = append(args, "-c:v", "libdav1d")
 	}
-	return append(args,
+	args = append(args,
 		"-f", "ivf", "-i", "pipe:0",
 		// Keep 1:1 input-to-output frames; otherwise a 90 kHz IVF timebase with a
 		// >32 KB keyframe causes FFmpeg's default CFR output to duplicate frames.
 		"-fps_mode", "passthrough",
-		"-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1",
 	)
+	if hardwareDevice != "" {
+		args = append(args, "-vf", "hwdownload,format=nv12,format=yuv420p")
+	}
+	return append(args, "-strict", "-1", "-f", "yuv4mpegpipe", "pipe:1")
+}
+
+func hardwareOutputFormat(device string) string {
+	switch strings.ToLower(strings.TrimSpace(device)) {
+	case "d3d11va":
+		return "d3d11"
+	case "videotoolbox":
+		return "videotoolbox"
+	case "vaapi":
+		return "vaapi"
+	case "cuda":
+		return "cuda"
+	case "dxva2":
+		return "dxva2"
+	default:
+		return strings.TrimSpace(device)
+	}
 }
 
 type rtpFrameAssembler struct {

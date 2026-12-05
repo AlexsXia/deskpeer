@@ -393,10 +393,14 @@ struct DeskPeerCoreVerify {
 
         let memStore = InMemorySecureStore()
         expect(memStore.themePreset(defaultPreset: "12t") == "12t" && memStore.trackpadSensitivity() == 1.0 && memStore.hapticFeedback(), "default 12T store values")
+        expect(DecoderMode.fromPref("HARDWARE") == .hardware && DecoderMode.fromPref("bogus") == .auto, "decoder mode parsing")
+        expect(memStore.decoderMode(defaultMode: .auto) == .auto, "default decoder mode")
         memStore.setThemePreset("classic")
         memStore.setTrackpadSensitivity(5.0)
         memStore.setHapticFeedback(false)
+        memStore.setDecoderMode(.software)
         expect(memStore.themePreset(defaultPreset: "12t") == "classic" && memStore.trackpadSensitivity() == 2.5 && !memStore.hapticFeedback(), "store clamps sensitivity & persists preset/haptic")
+        expect(memStore.decoderMode(defaultMode: .auto) == .software, "store persists decoder mode")
 
         // 10. NatProbe STUN packet/parser & SessionRequestPayload NAT hints
         let txId: [UInt8] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]

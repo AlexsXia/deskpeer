@@ -247,7 +247,7 @@ func sessionPopoverToggleRow(c *ui.Context, p palette, title, subtitle, shortcut
 }
 
 func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palette) {
-	ui.Column(c).Width(332).Padding(14, 14).Gap(12).Children(func() {
+	ui.Column(c).Width(332).Padding(14, 14).Gap(8).Children(func() {
 		tText(c, "Display settings").FontSize(12.5).FontWeight(700).TextColor(p.Text)
 		if len(cs.monitors) > 0 {
 			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
@@ -354,6 +354,7 @@ func (cs *controllerSession) renderDisplayPopoverContent(c *ui.Context, p palett
 					}
 				})
 			}
+			cs.renderSessionDecoderSection(c, p)
 			cs.renderSessionEncoderSpeedSection(c, p)
 			cs.renderSessionBitrateSection(c, p)
 			relaySharp := cs.sharpTextDisabledForRelay()

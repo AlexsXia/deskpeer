@@ -130,6 +130,12 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	if cs.encoderSpeed == "" {
 		st.ActiveEncoderSpeedLabel = cs.activeEncoderSpeedLabel()
 	}
+	decoderChoices := cs.decoderModeChoicesForActiveCodec()
+	st.DecoderOptions = make([]string, len(decoderChoices))
+	for index, choice := range decoderChoices {
+		st.DecoderOptions[index] = desktopDecoderModeLabel(choice)
+	}
+	st.SelectedDecoderIdx = desktopDecoderModeChoiceIndex(cs.decoderModeSnapshot(), decoderChoices)
 	st.PreferredTURNNode, st.TURNNodes, st.ActiveTURNLabel, st.TURNProbeBusy = a.buildBridgeTURNNodes()
 
 	curMbps, minMbps, maxMbps, midMbps, isAuto, linkLbl := cs.bitrateDisplaySnapshot()
@@ -171,7 +177,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 		CodecLabel:  strings.ToUpper(string(cs.currentVideoCodecPreference())),
 		Resolution:  resLbl,
 		PathLabel:   pathLbl,
-		DecodeMode:  tr("Hardware / Adaptive"),
+		DecodeMode:  cs.decoderModeDiagnostic(),
 		RTTHistory:  rttHist,
 	}
 
@@ -262,6 +268,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		SetEncoderSpeedIdx: func(idx int) {
 			if cs != nil {
 				cs.applyEncoderSpeedChoice(idx)
+			}
+		},
+		SetDecoderIdx: func(idx int) {
+			if cs != nil {
+				cs.applyDecoderModeChoice(idx)
 			}
 		},
 		SelectTURNNode: func(host string) {

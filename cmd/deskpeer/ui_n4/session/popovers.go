@@ -91,6 +91,17 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		})
 	}
 
+	if len(st.DecoderOptions) > 0 {
+		ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			ui.Text(c, act.Translate("Decoder")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+			items := make([]kit.SegmentItem, len(st.DecoderOptions))
+			for i, name := range st.DecoderOptions {
+				items[i] = kit.SegmentItem{Label: name}
+			}
+			kit.SegmentedGroove(c, tok, items, st.SelectedDecoderIdx, true, false, reduceMotion, act.SetDecoderIdx)
+		})
+	}
+
 	renderSessionEncoderSpeedSection(c, tok, st, act, reduceMotion)
 
 	renderSessionBitrateGroove(c, tok, st, act, reduceMotion)

@@ -21,7 +21,7 @@ struct N4QualityDrawerContent: View {
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
             let cardShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
             VStack(alignment: .leading, spacing: 6) {
-                Text("VideoToolbox 实时媒体诊断")
+                Text("实时媒体诊断")
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(n4.stageAccent)
                 let stream = (chrome.frameWidth != nil && chrome.frameHeight != nil && telemetry.fps != nil)

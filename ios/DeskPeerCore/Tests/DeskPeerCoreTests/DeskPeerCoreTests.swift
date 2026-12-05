@@ -335,10 +335,17 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(clamped.x, 32, accuracy: 0.01)
         XCTAssertEqual(clamped.y, 270, accuracy: 0.01)
 
+        XCTAssertEqual(DecoderMode.fromPref(nil), .auto)
+        XCTAssertEqual(DecoderMode.fromPref("unknown"), .auto)
+        XCTAssertEqual(DecoderMode.fromPref("HARDWARE"), .hardware)
+        XCTAssertEqual(DecoderMode.fromPref(" software "), .software)
         let store = InMemorySecureStore()
         XCTAssertEqual(store.themePreset(defaultPreset: "12t"), "12t")
         XCTAssertEqual(store.trackpadSensitivity(), 1.0, accuracy: 0.001)
         XCTAssertTrue(store.hapticFeedback())
+        XCTAssertEqual(store.decoderMode(defaultMode: .auto), .auto)
+        store.setDecoderMode(.hardware)
+        XCTAssertEqual(store.decoderMode(defaultMode: .auto), .hardware)
         store.setTrackpadSensitivity(0.1)
         XCTAssertEqual(store.trackpadSensitivity(), 0.5, accuracy: 0.001)
     }

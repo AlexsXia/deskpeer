@@ -302,6 +302,31 @@ struct SettingsView: View {
                             Task { await vm.refreshTurnNodes(force: true) }
                         }
                     )
+                    Spacer().frame(height: 14)
+                    Rectangle()
+                        .fill(p.border)
+                        .frame(height: 1)
+                    Spacer().frame(height: 14)
+                    Text("解码方式")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Text("自动优先使用真实硬件解码；硬件只协商本机实际枚举到且 profile 受支持的 AV1/VP9 硬解；VP8 与不支持的码流 profile/分辨率请使用自动或软件。")
+                        .font(.caption)
+                        .foregroundStyle(p.textMuted)
+                    Spacer().frame(height: 10)
+                    HStack(spacing: 8) {
+                        ForEach(vm.decoderModeChoices, id: \.rawValue) { mode in
+                            OptionPillChip(label: decoderModeLabel(mode), selected: vm.decoderMode == mode) {
+                                vm.setDecoderMode(mode)
+                            }
+                        }
+                    }
+                    if vm.hardwareDecodeCodecs.isEmpty {
+                        Spacer().frame(height: 6)
+                        Text("本机未枚举到 AV1/VP9 硬件解码器，因此不显示硬件选项。VP8 不提供 VideoToolbox 硬解。")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
+                    }
                 }
 
                 // 6b. Account-Scoped Custom STUN/TURN Relay
@@ -476,5 +501,13 @@ struct SettingsView: View {
         case "guest": return "访客"
         default: return "DeskPeer"
         }
+    }
+}
+
+private func decoderModeLabel(_ mode: DecoderMode) -> String {
+    switch mode {
+    case .auto: return "自动"
+    case .hardware: return "硬件"
+    case .software: return "软件"
     }
 }
