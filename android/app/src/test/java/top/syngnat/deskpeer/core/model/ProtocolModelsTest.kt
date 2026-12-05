@@ -154,4 +154,20 @@ class ProtocolModelsTest {
         )
         assertFalse(reqWithoutTurnHost.contains("turn_host"))
     }
+
+    @Test fun androidPreferencesUpdateOmitsHostAutoLockOnDisconnect() {
+        val prefs = AccountPreferences(
+            themePreset = "n4",
+            colorMode = "dark",
+            autoLockOnDisconnect = false,
+        )
+        val encoded = Wire.json.encodeToString(
+            UpdatePreferencesRequest.serializer(),
+            prefs.toUpdateRequest(),
+        )
+        assertFalse(
+            "Android preferences update must omit auto_lock_on_disconnect so mobile theme edits never disable Windows host auto-lock",
+            encoded.contains("auto_lock_on_disconnect"),
+        )
+    }
 }

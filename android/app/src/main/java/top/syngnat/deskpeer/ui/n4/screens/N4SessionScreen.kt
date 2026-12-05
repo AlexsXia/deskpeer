@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -79,6 +78,9 @@ fun N4SessionScreen(
     val appUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val state = chromeState ?: return
     val engine = viewModel.sessionController()
+    if (state.headlessMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+        N4TerminalSessionView(viewModel, engine, onExit); return
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findN4Activity() }
@@ -159,11 +161,7 @@ fun N4SessionScreen(
     val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
     val remoteW = state.frameWidth ?: monitor?.width ?: 1920
     val remoteH = state.frameHeight ?: monitor?.height ?: 1080
-    val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED &&
-        !orientation.isLandscape &&
-        portraitSplitDeck &&
-        state.permissions.mouse &&
-        !showKeyboard
+    val showPortraitDeckNow = state.phase == SessionPhase.CONNECTED && !orientation.isLandscape && portraitSplitDeck && state.permissions.mouse && !showKeyboard
 
     Column(modifier = Modifier.fillMaxSize().background(n4.stageBg)) {
         Box(modifier = Modifier.fillMaxWidth().weight(1f).onSizeChanged { stageSize = it }) {
@@ -272,7 +270,7 @@ fun N4SessionScreen(
                     )
                 }
 
-                if (showHint && !controlsVisible && !showKeyboard) {
+                if (showHint && !controlsVisible && !showKeyboard && state.warning.isNullOrBlank()) {
                     Text(
                         text = stringResource(R.string.session_controls_hint),
                         color = n4.stageText,
@@ -287,6 +285,13 @@ fun N4SessionScreen(
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                     )
                 }
+
+                N4SessionWarningBanner(
+                    warning = state.warning,
+                    controlsVisible = controlsVisible,
+                    onDismiss = engine::clearWarning,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = controlsVisible,
@@ -384,7 +389,7 @@ fun N4SessionScreen(
     )
 }
 
-private tailrec fun Context.findN4Activity(): Activity? = when (this) {
+internal tailrec fun Context.findN4Activity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findN4Activity()
     else -> null

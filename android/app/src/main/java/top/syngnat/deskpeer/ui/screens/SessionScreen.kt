@@ -161,6 +161,10 @@ fun SessionScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
+    if (state.headlessMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+        TerminalSessionView(viewModel = viewModel, engine = engine, onExit = onExit)
+        return
+    }
     val activity = remember(context) { context.findActivity() }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
     var pointerMode by rememberSaveable { mutableStateOf(PointerControlMode.DEFAULT) }

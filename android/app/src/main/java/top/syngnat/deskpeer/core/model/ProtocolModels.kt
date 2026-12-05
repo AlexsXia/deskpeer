@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 
 object Wire {
     const val VERSION = 1
@@ -37,6 +38,27 @@ object Wire {
     const val CHANNEL_FILES = "files"
     const val CHANNEL_AUDIO_SYSTEM = "audio-system"
     const val CHANNEL_AUDIO_MIC = "audio-mic"
+    const val CHANNEL_TERMINAL = "terminal"
+    const val DATA_CHANNEL_TERMINAL = CHANNEL_TERMINAL
+
+    const val CONTROL_TERMINAL_MODE = "terminal.mode"
+
+    const val TERMINAL_MSG_OPEN = "open"
+    const val TERMINAL_MSG_READY = "ready"
+    const val TERMINAL_MSG_INPUT = "input"
+    const val TERMINAL_MSG_OUTPUT = "output"
+    const val TERMINAL_MSG_RESIZE = "resize"
+    const val TERMINAL_MSG_CLOSE = "close"
+    const val TERMINAL_MSG_EXIT = "exit"
+    const val TERMINAL_MSG_ERROR = "error"
+
+    const val TERMINAL_DEFAULT_COLS = 100
+    const val TERMINAL_DEFAULT_ROWS = 30
+    const val TERMINAL_MIN_COLS = 20
+    const val TERMINAL_MAX_COLS = 300
+    const val TERMINAL_MIN_ROWS = 5
+    const val TERMINAL_MAX_ROWS = 120
+    const val TERMINAL_MAX_CHUNK = 64 * 1024
 
     val json: Json = Json {
         ignoreUnknownKeys = true
@@ -129,7 +151,7 @@ data class AccountPreferences(
         defaultCodec = defaultCodec,
         bitrateCapMbps = bitrateCapMbps,
         defaultTurn = defaultTurn,
-        autoLockOnDisconnect = autoLockOnDisconnect,
+        autoLockOnDisconnect = null,
         defaultAllowClipboard = defaultAllowClipboard,
         defaultAllowFiles = defaultAllowFiles,
     )
@@ -143,7 +165,7 @@ data class UpdatePreferencesRequest(
     @SerialName("default_codec") val defaultCodec: String = "auto",
     @SerialName("bitrate_cap_mbps") val bitrateCapMbps: Int = 0,
     @SerialName("default_turn") val defaultTurn: Boolean = false,
-    @SerialName("auto_lock_on_disconnect") val autoLockOnDisconnect: Boolean = false,
+    @SerialName("auto_lock_on_disconnect") val autoLockOnDisconnect: Boolean? = null,
     @SerialName("default_allow_clipboard") val defaultAllowClipboard: Boolean = true,
     @SerialName("default_allow_files") val defaultAllowFiles: Boolean = true,
 )
@@ -260,6 +282,7 @@ data class SessionRequestPayload(
 data class SessionAcceptPayload(
     val accepted: Boolean,
     val reason: String? = null,
+    val headless: Boolean = false,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
@@ -334,7 +357,53 @@ data class Permissions(
     val files: Boolean = false,
     @SerialName("audio_system") val audioSystem: Boolean = false,
     @SerialName("audio_mic") val audioMic: Boolean = false,
+    val terminal: Boolean = false,
 )
+
+@Serializable
+data class TerminalMessage(
+    val type: String,
+    val data: String? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
+    val code: Int? = null,
+    val shell: String? = null,
+    val error: String? = null,
+) {
+    companion object {
+        fun clampSize(cols: Int, rows: Int): Pair<Int, Int> {
+            val clampedCols = when {
+                cols <= 0 -> Wire.TERMINAL_DEFAULT_COLS
+                cols < Wire.TERMINAL_MIN_COLS -> Wire.TERMINAL_MIN_COLS
+                cols > Wire.TERMINAL_MAX_COLS -> Wire.TERMINAL_MAX_COLS
+                else -> cols
+            }
+            val clampedRows = when {
+                rows <= 0 -> Wire.TERMINAL_DEFAULT_ROWS
+                rows < Wire.TERMINAL_MIN_ROWS -> Wire.TERMINAL_MIN_ROWS
+                rows > Wire.TERMINAL_MAX_ROWS -> Wire.TERMINAL_MAX_ROWS
+                else -> rows
+            }
+            return clampedCols to clampedRows
+        }
+
+        fun encodeData(raw: ByteArray): String =
+            if (raw.isEmpty()) "" else Base64.getEncoder().encodeToString(raw)
+
+        fun decodeData(encoded: String?): ByteArray {
+            if (encoded.isNullOrEmpty()) return ByteArray(0)
+            val approxDecoded = (encoded.length.toLong() * 3L) / 4L
+            if (approxDecoded > Wire.TERMINAL_MAX_CHUNK + 4L) {
+                throw IllegalArgumentException("terminal payload exceeds ${Wire.TERMINAL_MAX_CHUNK} bytes")
+            }
+            val raw = Base64.getDecoder().decode(encoded)
+            if (raw.size > Wire.TERMINAL_MAX_CHUNK) {
+                throw IllegalArgumentException("terminal payload exceeds maximum chunk size")
+            }
+            return raw
+        }
+    }
+}
 
 @Serializable
 data class ControlMessage(

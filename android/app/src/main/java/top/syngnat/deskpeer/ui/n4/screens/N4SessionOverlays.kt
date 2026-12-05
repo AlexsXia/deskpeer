@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GridView
@@ -118,6 +119,40 @@ fun N4SessionTopHud(
         ) {
             Icon(Icons.Outlined.PowerSettingsNew, contentDescription = stringResource(R.string.session_disconnect), tint = n4.stageDanger, modifier = Modifier.size(15.dp))
         }
+    }
+}
+
+@Composable
+fun N4SessionWarningBanner(
+    warning: String?,
+    controlsVisible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val text = warning?.takeIf { it.isNotBlank() } ?: return
+    val n4 = LocalN4Palette.current
+    val shape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    Row(
+        modifier = modifier
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+            .padding(top = if (controlsVisible) 58.dp else 14.dp, start = 16.dp, end = 16.dp)
+            .widthIn(max = 460.dp)
+            .clip(shape)
+            .background(n4.stageSurface.copy(alpha = 0.96f), shape)
+            .border(1.dp, n4.warning, shape)
+            .clickable(onClick = onDismiss)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = n4.warning, modifier = Modifier.size(16.dp))
+        Text(
+            text = text,
+            color = n4.stageText,
+            fontSize = N4TokensGen.TextSm,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(Icons.Outlined.Close, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(15.dp))
     }
 }
 
@@ -268,8 +303,8 @@ fun N4SessionLifecycleOverlay(
                 }
                 Text(title, color = n4.stageText, fontSize = N4TokensGen.TextLg, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text(
-                    text = state.statusDetail.ifBlank { stringResource(R.string.session_negotiating_body) },
-                    color = n4.stageMuted,
+                    text = state.warning?.takeIf { it.isNotBlank() } ?: state.statusDetail.ifBlank { stringResource(R.string.session_negotiating_body) },
+                    color = if (!state.warning.isNullOrBlank()) n4.warning else n4.stageMuted,
                     fontSize = N4TokensGen.TextSm,
                     textAlign = TextAlign.Center,
                 )

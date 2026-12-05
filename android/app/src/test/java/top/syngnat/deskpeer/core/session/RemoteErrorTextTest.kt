@@ -48,6 +48,31 @@ class RemoteErrorTextTest {
     }
 
     @Test
+    fun transientDesktopUnavailableIsNonFatalAndMapsToLocalizedString() {
+        val transientMsg = "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume..."
+        assertFalse(isFatalRemoteError(ERROR_CODE_DESKTOP_UNAVAILABLE, transientMsg))
+        assertTrue(isTransientDesktopUnavailableError(ERROR_CODE_DESKTOP_UNAVAILABLE, transientMsg))
+        assertEquals(
+            R.string.session_error_desktop_unavailable,
+            remoteErrorStringRes(ERROR_CODE_DESKTOP_UNAVAILABLE, message = transientMsg),
+        )
+
+        // Backward compatibility: v0.0.55 agents emitted the transient warning under "video_failed".
+        assertFalse(isFatalRemoteError("video_failed", transientMsg))
+        assertTrue(isTransientDesktopUnavailableError("video_failed", transientMsg))
+        assertEquals(
+            R.string.session_error_desktop_unavailable,
+            remoteErrorStringRes("video_failed", message = transientMsg),
+        )
+
+        // Genuine fatal video errors still terminate the session.
+        assertTrue(isFatalRemoteError("video_failed", "RTP screen video failed: encoder crashed"))
+        assertTrue(isFatalRemoteError("screen_capture_failed", "capture failed"))
+        assertTrue(isFatalRemoteError("screen_permission_required", "permission denied"))
+        assertFalse(isFatalRemoteError(ERROR_CODE_INPUT_SAS_SERVICE, "Ctrl+Alt+Del requires service"))
+    }
+
+    @Test
     fun leavesUnknownErrorsForFallbackMessage() {
         assertNull(remoteErrorStringRes("unknown_error"))
         assertNull(remoteErrorStringRes(null))

@@ -334,6 +334,7 @@
     <string name="session_error_input_failed">The remote computer could not inject input. Check input or Accessibility permissions for DeskPeer (or elevate DeskPeer as administrator on Windows) and try again.</string>
     <string name="session_error_input_privilege">Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.</string>
     <string name="session_error_sas_requires_service">Ctrl+Alt+Del was not sent: the remote Windows PC must run DeskPeer System Service. On the remote PC, open DeskPeer Settings and click Enable System Service.</string>
+    <string name="session_error_desktop_unavailable">Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume…</string>
     <string name="session_error_audio_capture_failed">Audio capture failed on the target computer.</string>
     <string name="session_error_file_transfer_failed">File transfer failed on the target computer.</string>
     <string name="direct_option_title">Direct control</string>
@@ -451,4 +452,14 @@
     <string name="turn_node_unavailable">Unavailable</string>
     <string name="turn_node_rtt_ms">%1$d ms</string>
     <string name="turn_node_active_badge">Active</string>
+    <string name="terminal_mode_badge">CLI</string>
+    <string name="terminal_connecting">Starting remote shell…</string>
+    <string name="terminal_starting_shell">Waiting for shell prompt…</string>
+    <string name="terminal_input_placeholder">Enter command…</string>
+    <string name="terminal_send">Send command</string>
+    <string name="terminal_clear">Clear terminal</string>
+    <string name="terminal_key_clear">Clear</string>
+    <string name="terminal_restart">Restart shell</string>
+    <string name="terminal_exited_code">Shell exited (code %1$d)</string>
+    <string name="terminal_error_generic">Remote terminal error.</string>
 </resources>
