@@ -169,6 +169,8 @@ func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 		renderTURNNodeCardSection(c, tok, s, act, reduceMotion)
 	})
 
+	renderCustomICECard(c, tok, s, act, reduceMotion)
+
 	kit.Card(c, tok, 20, 22, 14, func() {
 		kit.SectionHeader(c, tok,
 			act.Translate("Window & System Tray Behavior"),
@@ -224,7 +226,12 @@ func renderTURNNodeCardSection(c *ui.Context, tok styles.Tokens, s uibridge.Sett
 				act.Settings.SelectTURNNode(node.Host)
 			}, func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, node.Label).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, node.Label).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+						if node.Custom {
+							kit.StatusPill(c, tok, act.Translate("Custom"), styles.ToneAccent, false)
+						}
+					})
 					if node.Label != node.Host {
 						ui.Text(c, node.Host).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
 					}

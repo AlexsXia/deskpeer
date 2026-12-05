@@ -24,6 +24,7 @@ type TURNNodeItem struct {
 	Probed    bool
 	Selected  bool
 	Active    bool
+	Custom    bool
 }
 
 type SettingsState struct {
@@ -59,6 +60,7 @@ type SettingsState struct {
 	PreferredTURNNode string
 	TURNNodes         []TURNNodeItem
 	TURNProbeBusy     bool
+	CustomICE         CustomICEState
 	CloseBehavior     int // 0=Ask/Tray, 1=Minimize to tray, 2=Quit
 	ReleaseChannel    string
 
@@ -110,6 +112,7 @@ type SettingsActions struct {
 	SetDefaultTurn            func(bool)
 	SelectTURNNode            func(host string)
 	RefreshTURNNodes          func()
+	CustomICE                 CustomICEActions
 	SetCloseBehavior          func(int)
 	SetUnattendedPINInput     func(string)
 	SetShowUnattendedPIN      func(bool)
@@ -247,5 +250,6 @@ func (a SettingsActions) safe() SettingsActions {
 	if out.OpenMacPermissionSettings == nil {
 		out.OpenMacPermissionSettings = func(string) {}
 	}
+	out.CustomICE = out.CustomICE.safe()
 	return out
 }

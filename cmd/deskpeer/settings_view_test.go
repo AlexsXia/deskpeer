@@ -317,6 +317,9 @@ func TestDefaultServerURLHiddenInLoginAndSettingsUI(t *testing.T) {
 
 func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
 	setupSettingsTestLocale(t, "en")
+	prevSupported := privacyCurtainSupported
+	privacyCurtainSupported = func() bool { return true }
+	t.Cleanup(func() { privacyCurtainSupported = prevSupported })
 	dir := t.TempDir()
 	policyPath := filepath.Join(dir, "host-policy.json")
 	prefsPath := filepath.Join(dir, "ui-prefs.json")
@@ -348,6 +351,44 @@ func TestSyncHostAutoLockPolicyPreservesOtherFlags(t *testing.T) {
 	}
 	if got.AutoLockOnDisconnect || !got.PrivacyCurtain || !got.AutoUnlock {
 		t.Fatalf("policy after disable = %#v, want AutoLockOnDisconnect=false and others true", got)
+	}
+}
+
+func TestSetPersistentHostPrivacyCurtainRejectsUnsupportedHost(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	prevSupported := privacyCurtainSupported
+	privacyCurtainSupported = func() bool { return false }
+	t.Cleanup(func() { privacyCurtainSupported = prevSupported })
+
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+	if err := hostsession.SavePolicy(policyPath, hostsession.Policy{PrivacyCurtain: true, AutoUnlock: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := newSettingsTestApp(appearanceDark)
+	a.loadLocalHostPolicy()
+	if a.hostPrivacyCurtain {
+		t.Fatal("loadLocalHostPolicy must clear hostPrivacyCurtain on unsupported OS builds")
+	}
+	if !a.hostAutoUnlock {
+		t.Fatal("loadLocalHostPolicy must preserve AutoUnlock")
+	}
+
+	a.setPersistentHostPrivacyCurtain(true)
+	if a.hostPrivacyCurtain {
+		t.Fatal("setPersistentHostPrivacyCurtain(true) must stay false on unsupported OS builds")
+	}
+	got, err := hostsession.LoadPolicy(policyPath)
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	if got.PrivacyCurtain {
+		t.Fatalf("unsupported OS must clear persisted PrivacyCurtain=true, got %#v", got)
+	}
+	if !got.AutoUnlock {
+		t.Fatalf("unsupported OS refusal must preserve AutoUnlock, got %#v", got)
 	}
 }
 

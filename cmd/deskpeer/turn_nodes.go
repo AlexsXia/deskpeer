@@ -24,6 +24,7 @@ type turnNodeChoice struct {
 	Reachable bool
 	Probed    bool
 	Transport string
+	Custom    bool
 }
 
 func (a *app) preferredTURNNode() string {
@@ -156,6 +157,7 @@ func (a *app) refreshTURNNodesAsync(force bool) {
 		}()
 
 		var nodes []client.TURNNode
+		fetched := false
 		if sessionClient != nil && signedIn {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			creds, err := sessionClient.ICE(ctx)
@@ -166,12 +168,19 @@ func (a *app) refreshTURNNodesAsync(force bool) {
 			}
 			cancel()
 			if err == nil {
+				fetched = true
 				creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 				creds = client.RepairFakeTurnDNS(creds)
 				nodes = client.ExtractTURNNodes(creds)
 			}
 		}
-		if len(nodes) == 0 {
+		if fetched && len(nodes) == 0 {
+			a.turnNodesMu.Lock()
+			a.turnNodes, a.turnProbes, a.turnProbedAt = nil, nil, time.Now()
+			a.turnNodesMu.Unlock()
+			return
+		}
+		if !fetched && len(nodes) == 0 {
 			a.turnNodesMu.RLock()
 			nodes = append([]client.TURNNode(nil), a.turnNodes...)
 			a.turnNodesMu.RUnlock()
@@ -209,8 +218,9 @@ func (a *app) turnNodeChoices() (preferred string, choices []turnNodeChoice, act
 	for _, n := range nodes {
 		seen[n.Host] = true
 		c := turnNodeChoice{
-			Host:  n.Host,
-			Label: n.DisplayName(),
+			Host:   n.Host,
+			Label:  n.DisplayName(),
+			Custom: n.Custom,
 		}
 		if p, ok := probes[n.Host]; ok {
 			c.Probed = true
@@ -238,6 +248,9 @@ func formatTURNNodeChoiceLabel(c turnNodeChoice) string {
 	name := strings.TrimSpace(c.Label)
 	if name == "" {
 		name = c.Host
+	}
+	if c.Custom {
+		name = "[" + tr("Custom") + "] " + name
 	}
 	if !c.Probed {
 		return name
@@ -339,6 +352,7 @@ func (a *app) buildBridgeTURNNodes() (preferred string, items []uibridge.TURNNod
 			Probed:    ch.Probed,
 			Selected:  preferred != "" && preferred == ch.Host,
 			Active:    activeHost != "" && activeHost == ch.Host,
+			Custom:    ch.Custom,
 		})
 	}
 	if activeLabel == "" && activeHost != "" {

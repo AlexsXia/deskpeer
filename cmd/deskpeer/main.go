@@ -156,6 +156,7 @@ type app struct {
 	signalingPinged        atomic.Bool
 	lastSignalPingAt       atomic.Int64
 	turnNodesMu            sync.RWMutex
+	customICE              *customICEState
 	turnNodes              []client.TURNNode
 	turnProbes             map[string]client.TURNProbeResult
 	turnProbedAt           time.Time
@@ -592,6 +593,7 @@ func (a *app) refreshDevices() {
 			}
 			a.err = ""
 			a.refreshTURNNodesAsync(false)
+			a.loadCustomICEAsync(false)
 		})
 	}()
 }

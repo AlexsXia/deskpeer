@@ -14,7 +14,6 @@ import (
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/netlink"
 	"syngnat.top/deskpeer/internal/permission"
-	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -112,6 +111,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		PreferredTURNNode: preferredTURN,
 		TURNNodes:         turnItems,
 		TURNProbeBusy:     turnProbing,
+		CustomICE:         a.buildBridgeCustomICEState(),
 		CloseBehavior:     closeIdx,
 		ReleaseChannel:    a.releaseChannel,
 
@@ -120,8 +120,8 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		UnattendedPINInput:      a.settingsPassword,
 		ShowUnattendedPIN:       a.showSettingsPassword,
 		AutoLockOnDisconnect:    a.accountPrefs.AutoLockOnDisconnect,
-		PrivacyCurtainSupported: privacycurtain.Supported(),
-		PrivacyCurtainDefault:   a.hostPrivacyCurtain,
+		PrivacyCurtainSupported: privacyCurtainSupported(),
+		PrivacyCurtainDefault:   a.hostPrivacyCurtain && privacyCurtainSupported(),
 		AutostartEnabled:        autoOn,
 		AutostartStatusText:     autoHint,
 		WinServiceInstalled:     a.winServiceStatus == winlock.ServiceRunning || a.winServiceStatus == winlock.ServiceStopped,
@@ -150,6 +150,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.shortcutEditErr = ""
 			if a.settingsCategory == 3 {
 				a.refreshTURNNodesAsync(false)
+				a.loadCustomICEAsync(false)
 			}
 		},
 		SetShowMacPermsPage: func(show bool) {
@@ -242,6 +243,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 		RefreshTURNNodes: func() {
 			a.refreshTURNNodesAsync(true)
 		},
+		CustomICE: a.buildBridgeCustomICEActions(),
 		SetCloseBehavior: func(idx int) {
 			a.setCloseBehavior(idx)
 		},
@@ -304,7 +306,7 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		DisconnectLabel:     a.hostSessionDisconnectLabel(),
 		ShieldExpanded:      a.hostShieldExpanded,
 		PrivacyCurtain:      a.hostSession.PrivacyCurtain,
-		PrivacySupported:    privacycurtain.Supported(),
+		PrivacySupported:    privacyCurtainSupported(),
 		LocalInputPriority:  a.hostSession.LocalInputPriority,
 		ApprovalOpen:        a.hostApprovalOpen,
 		ApprovalSubmitting:  a.hostApprovalSubmitting,
