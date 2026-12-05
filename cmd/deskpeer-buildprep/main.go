@@ -187,6 +187,10 @@ func installWindowsVDD(goarch, archivePath, expectedSHA256 string) error {
 		"LICENSE.MS-PL.txt":     false,
 		"NOTICE.md":             false,
 	}
+	canonicalNames := make(map[string]string, len(required))
+	for name := range required {
+		canonicalNames[strings.ToLower(name)] = name
+	}
 	for _, entry := range zr.File {
 		if entry.FileInfo().IsDir() {
 			continue
@@ -194,6 +198,9 @@ func installWindowsVDD(goarch, archivePath, expectedSHA256 string) error {
 		base := filepath.Base(strings.ReplaceAll(entry.Name, "\\", "/"))
 		if base == "." || base == "/" || base == ".." || strings.Contains(entry.Name, "..") {
 			return fmt.Errorf("unsafe entry in Windows VDD archive: %q", entry.Name)
+		}
+		if canonical, ok := canonicalNames[strings.ToLower(base)]; ok {
+			base = canonical
 		}
 		rc, err := entry.Open()
 		if err != nil {

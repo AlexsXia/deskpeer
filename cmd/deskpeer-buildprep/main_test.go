@@ -232,7 +232,15 @@ func TestInstallWindowsVDDExtractsAndVerifiesChecksum(t *testing.T) {
 		t.Fatal(err)
 	}
 	zw := zip.NewWriter(f)
-	files := map[string]string{
+	archiveFiles := map[string]string{
+		"DeskPeerIddDriver.dll": "dll-bytes",
+		"DeskPeerIddDriver.inf": "inf-bytes",
+		"deskpeeridddriver.cat": "cat-bytes",
+		"DeskPeerIddDriver.cer": "cer-bytes",
+		"LICENSE.MS-PL.txt":     "MS-PL",
+		"NOTICE.md":             "notice",
+	}
+	expectedFiles := map[string]string{
 		"DeskPeerIddDriver.dll": "dll-bytes",
 		"DeskPeerIddDriver.inf": "inf-bytes",
 		"DeskPeerIddDriver.cat": "cat-bytes",
@@ -240,7 +248,7 @@ func TestInstallWindowsVDDExtractsAndVerifiesChecksum(t *testing.T) {
 		"LICENSE.MS-PL.txt":     "MS-PL",
 		"NOTICE.md":             "notice",
 	}
-	for name, content := range files {
+	for name, content := range archiveFiles {
 		w, err := zw.Create(name)
 		if err != nil {
 			t.Fatal(err)
@@ -269,7 +277,7 @@ func TestInstallWindowsVDDExtractsAndVerifiesChecksum(t *testing.T) {
 	if err := installWindowsVDD("amd64", zipPath, wantSHA); err != nil {
 		t.Fatalf("installWindowsVDD: %v", err)
 	}
-	for name, want := range files {
+	for name, want := range expectedFiles {
 		got, err := os.ReadFile(filepath.Join("resources", "windows-amd64", "vdd", name))
 		if err != nil || string(got) != want {
 			t.Fatalf("extracted %s = (%q, %v), want %q", name, got, err, want)
