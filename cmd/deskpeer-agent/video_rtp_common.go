@@ -19,6 +19,9 @@ import (
 )
 
 func (s *liveSession) selectVideoEncoder(codec protocol.VideoCodec) (string, bool) {
+	if s == nil || s.agent == nil {
+		return "", false
+	}
 	candidates := s.agent.videoEncoders(codec)
 	if len(candidates) == 0 {
 		return s.agent.videoEncoder(codec), false
@@ -114,9 +117,10 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		settings := s.currentVideoSettings()
 		relay := s.relayTransport.Load()
+		relayCapKbps := int(s.relayMaxBitrateKbps.Load())
 		fileActive := s.fileTransferActive()
 		width, height := videoFrameSizeForCodec(settings, relay, codec)
-		fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay)
+		fps := effectiveVideoFPSWithRelayCap(codec, settings.FPS, width, height, relay, monitor.RefreshRate, relayCapKbps)
 		if fileActive {
 			fps = min(fps, 15)
 		}
@@ -124,6 +128,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if scale <= 0 {
 			scale = 100
 		}
+		pacingBps := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps)
 		packetizer := s.videoPacketizers[codec]
 		if packetizer == nil {
 			var err error
@@ -139,12 +144,17 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		}
 		s.sendVideoPolicy()
 
-		chroma444 := effectiveChroma444(settings, codec, encoder, relay)
+		chroma444 := effectiveChroma444WithRelayCap(settings, codec, encoder, relay, relayCapKbps)
 		hideCursor := s.effectiveHideRemoteCursor(settings)
+		encoderSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
 		procCtx, cancel := context.WithCancel(ctx)
 		stderr := &limitedLogBuffer{limit: 16 << 10}
 		allowNative := !s.disableNativeCapture.Load()
-		proc, captureBackend, err := startVideoCapture(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, chroma444, hideCursor, allowNative, stderr)
+		// Each encoder run starts a fresh RTCP settle window: loss reports and
+		// PLIs that describe the previous process (or this run's first
+		// keyframe) must not immediately trigger another restart.
+		s.videoFrameAt.Store(0)
+		proc, captureBackend, err := startVideoCaptureWithRelayCap(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, encoderSpeed, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps, chroma444, hideCursor, allowNative, stderr)
 		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
@@ -154,11 +164,12 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		if hideCursor {
 			go s.runCursorShapeSync(procCtx)
 		}
-		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "desktop", proc.Desktop())
+		s.agent.log.Info("video encoder started", "codec", codec, "encoder", encoder, "encoder_speed", encoderSpeed, "capture", captureBackend, "path", s.ffmpegPath, "width", width, "height", height, "fps", fps, "refresh_hz", monitor.RefreshRate, "monitor", monitor.ID, "bitrate", pacingBps, "relay", relay, "file_active", fileActive, "chroma444", chroma444, "desktop", proc.Desktop())
 
 		var firstFrameSeen atomic.Bool
 		var firstFrameTimedOut atomic.Bool
 		var lastFrameAt atomic.Int64
+		var runFrames atomic.Uint64
 		var midStreamStalled atomic.Bool
 		runStartedAt := time.Now()
 		firstFrameTimeout := videoFirstFrameTimeoutForBackend(codec, captureBackend)
@@ -193,36 +204,21 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					firstFrameTimer.Stop()
 				}
 				packets := packetizer.PacketizeAt(frame, time.Now())
-				chunkSize, maxPacing := rtpPacingPlan(len(packets), fps)
-				chunkSleep := time.Duration(0)
-				if chunkSize > 0 {
-					chunkCount := (len(packets) + chunkSize - 1) / chunkSize
-					if chunkCount > 1 {
-						chunkSleep = max(500*time.Microsecond, min(2*time.Millisecond, maxPacing/time.Duration(chunkCount-1)))
-					}
-				}
-				frameStart := time.Now()
-				for index, packet := range packets {
-					if err := track.WriteRTP(packet); err != nil {
-						done <- err
-						return
-					}
-					if chunkSize > 0 && chunkSleep > 0 && (index+1)%chunkSize == 0 && index+1 < len(packets) && time.Since(frameStart) < maxPacing {
-						if procCtx.Err() != nil {
-							done <- procCtx.Err()
-							return
-						}
-						time.Sleep(chunkSleep)
-					}
+				if err := writePacedRTP(procCtx, packets, pacingBps, fps, relay, track.WriteRTP); err != nil {
+					done <- err
+					return
 				}
 				if s.videoFrameAt.Load() == 0 {
 					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
 				}
 				s.videoFrameSent.Store(true)
+				runFrames.Add(1)
 				s.videoFramesSent.Add(1)
 			}
 		}()
 
+		monitorThroughput := canAutoStepDownEncoderSpeed(settings.EncoderSpeed, encoder, encoderSpeed)
+		throughputTracker := newEncoderThroughputTracker(fps)
 		watchdogDone := make(chan struct{})
 		go func() {
 			defer close(watchdogDone)
@@ -250,6 +246,18 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 						}
 						return
 					}
+					if monitorThroughput && throughputTracker.observe(now, runFrames.Load()) {
+						downgrades := s.encoderSpeedDowngrades.Add(1)
+						if downgrades > maxEncoderSpeedDowngrades {
+							s.encoderSpeedDowngrades.Store(maxEncoderSpeedDowngrades)
+						}
+						nextSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
+						if logger := s.agent.loggerOrNil(); logger != nil {
+							logger.Warn("auto encoder speed stepped down due to low throughput", "encoder", encoder, "from", encoderSpeed, "to", nextSpeed, "target_fps", fps)
+						}
+						s.requestVideoReconfigure()
+						return
+					}
 				}
 			}
 		}()
@@ -263,6 +271,9 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			_ = proc.Wait()
 			return nil
 		case <-s.videoChanged:
+			// Keep streaming while further changes (e.g. a bitrate slider being
+			// dragged) arrive, then restart the encoder once.
+			s.settleVideoReconfigure(ctx, done)
 			firstFrameTimer.Stop()
 			cancel()
 			<-watchdogDone

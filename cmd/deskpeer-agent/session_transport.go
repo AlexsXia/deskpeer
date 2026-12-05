@@ -37,6 +37,40 @@ func (a *agent) takeSessionTransport(sessionID string) string {
 	return transport
 }
 
+func (a *agent) setSessionTURNHost(sessionID, turnHost string) {
+	if sessionID == "" {
+		return
+	}
+	norm := protocol.NormalizeTURNHost(turnHost)
+	a.transportMu.Lock()
+	if norm == "" {
+		delete(a.turnHosts, sessionID)
+		a.transportMu.Unlock()
+		return
+	}
+	if a.turnHosts == nil {
+		a.turnHosts = make(map[string]string)
+	}
+	if len(a.turnHosts) >= maxSessionTransports {
+		for k := range a.turnHosts {
+			if k != sessionID {
+				delete(a.turnHosts, k)
+				break
+			}
+		}
+	}
+	a.turnHosts[sessionID] = norm
+	a.transportMu.Unlock()
+}
+
+func (a *agent) takeSessionTURNHost(sessionID string) string {
+	a.transportMu.Lock()
+	defer a.transportMu.Unlock()
+	host := protocol.NormalizeTURNHost(a.turnHosts[sessionID])
+	delete(a.turnHosts, sessionID)
+	return host
+}
+
 func (a *agent) setSessionPeerNAT(sessionID, natType string, portStep int) {
 	if sessionID == "" {
 		return
@@ -74,10 +108,27 @@ func (a *agent) clearSessionTransport(sessionID string) {
 	a.transportMu.Lock()
 	if sessionID == "" {
 		clear(a.transports)
+		clear(a.turnHosts)
 		clear(a.peerNATs)
 	} else {
 		delete(a.transports, sessionID)
+		delete(a.turnHosts, sessionID)
 		delete(a.peerNATs, sessionID)
 	}
 	a.transportMu.Unlock()
+}
+
+// agentSessionICEPolicy returns the ICE policy for a session on the host agent.
+// When the controller selects TURN mode (transport=="turn"), the controller
+// already runs ICETransportPolicyRelay (local relay-only), so letting the agent
+// gather both direct (host/srflx) and relay candidates allows ICE to pick a
+// single-leg relay path (controller-relay <-> agent-srflx) that halves TURN
+// server bandwidth while keeping relay <-> relay as fallback if direct UDP to
+// the TURN server is blocked or the controller is an older release. Setting
+// DESKPEER_FORCE_TURN on the agent still enforces local relay-only on both sides.
+func agentSessionICEPolicy(transport string, envForceRelay bool) (turnRequested, forceRelay, p2pOnly bool) {
+	turnRequested = envForceRelay || protocol.NormalizeSessionTransport(transport) == protocol.SessionTransportTURN
+	forceRelay = envForceRelay
+	p2pOnly = !turnRequested
+	return turnRequested, forceRelay, p2pOnly
 }

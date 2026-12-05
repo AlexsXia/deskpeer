@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,63 @@ func (s *liveSession) requestVideoReconfigure() {
 	case s.videoChanged <- struct{}{}:
 	default:
 	}
+}
+
+// Reconfigure requests are coalesced: every FFmpeg restart costs a capture
+// restart plus a fresh keyframe burst, so a burst of settings messages (the
+// controller's bitrate slider sends one per step; field logs showed five
+// restarts in four seconds) must collapse into a single restart.
+var (
+	videoReconfigureQuiet    = 200 * time.Millisecond
+	videoReconfigureMaxDelay = 700 * time.Millisecond
+)
+
+// settleVideoReconfigure waits until no further reconfigure request arrived
+// for videoReconfigureQuiet (bounded by videoReconfigureMaxDelay) while the
+// current encoder keeps streaming. It returns early if the session ends or
+// the running encoder exits on its own (done receives).
+func (s *liveSession) settleVideoReconfigure(ctx context.Context, done <-chan error) {
+	quiet := time.NewTimer(videoReconfigureQuiet)
+	defer quiet.Stop()
+	limit := time.NewTimer(videoReconfigureMaxDelay)
+	defer limit.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-limit.C:
+			return
+		case <-quiet.C:
+			return
+		case <-s.videoChanged:
+			if !quiet.Stop() {
+				select {
+				case <-quiet.C:
+				default:
+				}
+			}
+			quiet.Reset(videoReconfigureQuiet)
+		}
+	}
+}
+
+// currentRefreshRate returns the refresh rate of the selected monitor from the
+// cached monitor list (never enumerating displays), or 0 when unknown.
+func (s *liveSession) currentRefreshRate() int {
+	if s == nil {
+		return 0
+	}
+	id := int(s.monitorID.Load())
+	s.monitorsMu.RLock()
+	defer s.monitorsMu.RUnlock()
+	for _, monitor := range s.monitors {
+		if monitor.ID == id {
+			return monitor.RefreshRate
+		}
+	}
+	return 0
 }
 
 func (s *liveSession) currentVideoCodec() protocol.VideoCodec {

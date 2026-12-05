@@ -78,6 +78,7 @@ type agent struct {
 	icePrefetch     map[string]*icePrefetch
 	transportMu     sync.Mutex
 	transports      map[string]string
+	turnHosts       map[string]string
 	peerNATs        map[string]peerNATHint
 	peerKeysMu         sync.RWMutex
 	peerKeys           map[string]string
@@ -259,7 +260,9 @@ type liveSession struct {
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
 	relayTransport      atomic.Bool
+	relayMaxBitrateKbps atomic.Int32
 	videoSettings       atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon    atomic.Int32 // monitor ID the stored videoSettings were normalized for
 	videoChanged        chan struct{}
 	videoBitrateScale   atomic.Uint32
 	lastBitrateChange   atomic.Int64
@@ -280,9 +283,10 @@ type liveSession struct {
 	videoPacketizers    map[protocol.VideoCodec]*videostream.Packetizer
 	videoCodec           atomic.Value
 	videoCodecs          []protocol.VideoCodec
-	videoPolicyMu        sync.Mutex
-	disableNativeCapture atomic.Bool
-	videoMidStreamStalls atomic.Int32
+	videoPolicyMu          sync.Mutex
+	disableNativeCapture   atomic.Bool
+	videoMidStreamStalls   atomic.Int32
+	encoderSpeedDowngrades atomic.Int32
 	disabledEncoderMu    sync.Mutex
 	disabledEncoders     map[string]bool
 	ffmpegPath          string
@@ -824,9 +828,11 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	}
 	a.warmUpNATProbeAsync()
 	transport := protocol.NormalizeSessionTransport(payload.Transport)
+	turnHost := protocol.NormalizeTURNHost(payload.TURNHost)
 	a.setSessionTransport(env.SessionID, transport)
+	a.setSessionTURNHost(env.SessionID, turnHost)
 	a.setSessionPeerNAT(env.SessionID, payload.NATType, payload.NATPortStep)
-	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport, "peer_nat", payload.NATType, "peer_step", payload.NATPortStep)
+	a.log.Info("session transport requested", "session_id", env.SessionID, "transport", transport, "turn_host", turnHost, "peer_nat", payload.NATType, "peer_step", payload.NATPortStep)
 	mode := payload.Mode
 	if mode == "" {
 		mode = protocol.SessionModeAttended
@@ -1139,8 +1145,8 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		}
 	}
 	transport := a.takeSessionTransport(env.SessionID)
-	forceRelay := a.forceRelay || transport == protocol.SessionTransportTURN
-	p2pOnly := !forceRelay
+	turnHost := a.takeSessionTURNHost(env.SessionID)
+	turnRequested, forceRelay, p2pOnly := agentSessionICEPolicy(transport, a.forceRelay)
 	iceCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	creds, err, prefetched := a.takeICEPrefetch(iceCtx, env.SessionID)
 	if !prefetched || err != nil {
@@ -1149,10 +1155,13 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err == nil {
 		creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 		creds = client.RepairFakeTurnDNS(creds)
-		if !forceRelay {
+		if turnRequested && turnHost != "" {
+			creds = client.PrioritizeTURNCredentials(creds, turnHost)
+		}
+		if !turnRequested {
 			go natprobe.Default().WarmUp(context.Background(), creds.URLs)
 		}
-		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", forceRelay, "transport", transport, "prefetched", prefetched)
+		a.log.Info("ice credentials", "urls", len(creds.URLs), "force_turn", forceRelay, "turn_requested", turnRequested, "turn_host", turnHost, "transport", transport, "prefetched", prefetched)
 		a.log.Info("ice urls", "urls", creds.URLs)
 	}
 	cancel()
@@ -1160,7 +1169,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		return failOffer(nil, fmt.Errorf("get ICE credentials: %w", err))
 	}
 	localNAT := natprobe.Result{Type: natprobe.TypeUnknown}
-	if !forceRelay {
+	if !turnRequested {
 		natCtx, natCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 		localNAT = natprobe.Default().WaitOrCached(natCtx, creds.URLs, 1000*time.Millisecond)
 		natCancel()
@@ -1170,6 +1179,8 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	peer, err := session.NewWithOptions(creds, session.Options{
 		ForceRelay:      forceRelay,
 		P2POnly:         p2pOnly,
+		DisableNATMap:   turnRequested,
+		DisableNATPunch: turnRequested,
 		Logger:          a.log,
 		LocalNATType:    localNAT.Type,
 		PeerNATType:     peerNATType,
@@ -1206,6 +1217,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	ls.audioMicEnabled.Store(permissions.AudioMic)
 	ls.monitorID.Store(int32(monitorIdx))
 	ls.videoBitrateScale.Store(100)
+	ls.relayTransport.Store(turnRequested)
+	if nodeCap := client.TURNNodeMaxKbps(creds, turnHost); nodeCap > 0 {
+		ls.relayMaxBitrateKbps.Store(int32(nodeCap))
+	}
 
 	peer.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		a.log.Info("peer state", "state", state.String())
@@ -1620,29 +1635,29 @@ func (s *liveSession) sendVideoPolicy() {
 	settings := s.currentVideoSettings()
 	relay := s.relayTransport.Load()
 	codec := s.currentVideoCodec()
-	encoder := ""
-	if s.agent != nil {
-		encoder = s.agent.videoEncoder(codec)
-	}
+	encoder, _ := s.selectVideoEncoder(codec)
 	chroma := ""
 	if effectiveChroma444(settings, codec, encoder, relay) {
 		chroma = protocol.ChromaSubsampling444
 	}
 	width, height := videoFrameSizeForCodec(settings, relay, codec)
 	transport := protocol.VideoTransport(codec)
-	fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay)
+	fps := effectiveVideoFPS(codec, settings.FPS, width, height, relay, s.currentRefreshRate())
 	if s.fileTransferActive() {
 		fps = min(fps, 15)
 	}
+	activeSpeed := s.activeEncoderSpeed(encoder, settings, width, height, fps)
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type: protocol.ControlVideoStatus, Transport: transport, Relay: relay, Codec: codec, Codecs: codecs,
 		Video: &protocol.VideoSettings{
-			FPS:               fps,
-			Width:             width,
-			Height:            height,
-			Codec:             codec,
-			ChromaSubsampling: chroma,
-			HideRemoteCursor:  s.effectiveHideRemoteCursor(settings),
+			FPS:                fps,
+			Width:              width,
+			Height:             height,
+			Codec:              codec,
+			ChromaSubsampling:  chroma,
+			HideRemoteCursor:   s.effectiveHideRemoteCursor(settings),
+			EncoderSpeed:       settings.EncoderSpeed,
+			EncoderSpeedActive: activeSpeed,
 		},
 	})
 }
@@ -1665,6 +1680,7 @@ func (s *liveSession) handleControl(data []byte) {
 					MaxBitrateKbps:    prev.MaxBitrateKbps,
 					ChromaSubsampling: prev.ChromaSubsampling,
 					HideRemoteCursor:  prev.HideRemoteCursor,
+					EncoderSpeed:      prev.EncoderSpeed,
 				}
 			} else if codec := s.currentVideoCodec(); codec != "" && codec != protocol.VideoCodecAuto {
 				preserved = &protocol.VideoSettings{Codec: codec}
@@ -2219,17 +2235,28 @@ func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) proto
 	}
 	sameCodec := prevCodec == s.currentVideoCodec()
 	s.videoCodecMu.Unlock()
-	if previous != nil && *previous == normalized && sameCodec {
+	// VideoSettings carries no monitor identity: switching between two
+	// monitors with the same mode used to normalize to identical settings and
+	// return early, so the encoder kept capturing the old monitor while input
+	// was already mapped to the new one.
+	sameMonitor := s.videoSettingsMon.Load() == int32(monitor.ID)
+	if previous != nil && *previous == normalized && sameCodec && sameMonitor {
 		return normalized
 	}
+	s.videoSettingsMon.Store(int32(monitor.ID))
 	s.videoSettings.Store(&normalized)
+	if previous == nil || !sameCodec || !sameMonitor ||
+		previous.Width != normalized.Width || previous.Height != normalized.Height ||
+		previous.FPS != normalized.FPS || previous.EncoderSpeed != normalized.EncoderSpeed {
+		s.encoderSpeedDowngrades.Store(0)
+	}
 	if s.videoChanged != nil {
 		select {
 		case s.videoChanged <- struct{}{}:
 		default:
 		}
 	}
-	s.agent.log.Info("video settings", "fps", normalized.FPS, "width", normalized.Width, "height", normalized.Height, "codec", normalized.Codec, "refresh_hz", monitor.RefreshRate)
+	s.agent.log.Info("video settings", "fps", normalized.FPS, "width", normalized.Width, "height", normalized.Height, "codec", normalized.Codec, "encoder_speed", normalized.EncoderSpeed, "max_bitrate_kbps", normalized.MaxBitrateKbps, "monitor", monitor.ID, "refresh_hz", monitor.RefreshRate)
 	return normalized
 }
 
@@ -2330,13 +2357,19 @@ func (s *liveSession) reportVideoFailure(err error) {
 
 func (s *liveSession) reportInputError(err error) {
 	now := time.Now().Unix()
-	if now-s.lastInputError.Load() < 5 {
+	sasBlocked := errors.Is(err, input.ErrSASRequiresService)
+	// Ctrl+Alt+Del is an explicit user action; never swallow its explanation
+	// behind the generic 5 s input-error rate limit.
+	if !sasBlocked && now-s.lastInputError.Load() < 5 {
 		return
 	}
 	s.lastInputError.Store(now)
 	code := protocol.ErrorCodeInput
 	message := "Input injection failed: " + err.Error()
-	if errors.Is(err, input.ErrSecureDesktopBlocked) {
+	if sasBlocked {
+		code = protocol.ErrorCodeInputSASService
+		message = "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
+	} else if errors.Is(err, input.ErrSecureDesktopBlocked) {
 		code = protocol.ErrorCodeInputPrivilege
 		message = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC."
 	} else if errors.Is(err, input.ErrPrivilegeBlocked) {

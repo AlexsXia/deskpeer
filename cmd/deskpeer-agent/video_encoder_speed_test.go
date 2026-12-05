@@ -1,0 +1,200 @@
+package main
+
+import (
+	"image"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func TestAutoEncoderSpeedByHostPerformanceAndLoad(t *testing.T) {
+	cases := []struct {
+		name            string
+		w, h, fps, cpus int
+		arch            string
+		want            string
+	}{
+		{"apple silicon 1080p60", 1920, 1080, 60, 10, "arm64", protocol.EncoderSpeedQuality},
+		{"apple silicon 1440p60", 2560, 1440, 60, 10, "arm64", protocol.EncoderSpeedBalanced},
+		{"strong x86 1080p60", 1920, 1080, 60, 16, "amd64", protocol.EncoderSpeedQuality},
+		{"strong x86 1440p120", 2560, 1440, 120, 16, "amd64", protocol.EncoderSpeedFast},
+		{"mid x86 1080p60", 1920, 1080, 60, 8, "amd64", protocol.EncoderSpeedBalanced},
+		{"mid x86 1080p30 turn", 1920, 1080, 30, 8, "amd64", protocol.EncoderSpeedQuality},
+		{"mid x86 1440p60", 2560, 1440, 60, 8, "amd64", protocol.EncoderSpeedFast},
+		{"weak cpu 1080p60", 1920, 1080, 60, 2, "amd64", protocol.EncoderSpeedFast},
+	}
+	for _, tc := range cases {
+		if got := autoEncoderSpeed(tc.w, tc.h, tc.fps, tc.cpus, tc.arch); got != tc.want {
+			t.Errorf("%s: autoEncoderSpeed = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestResolveEncoderSpeedManualOverridesAutoAndDowngrades(t *testing.T) {
+	// Auto steps down quality -> balanced -> fast as downgrades increments.
+	if got := resolveEncoderSpeedForHost("", 1920, 1080, 60, 0, 16, "amd64"); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("auto 0 downgrades = %q, want quality", got)
+	}
+	if got := resolveEncoderSpeedForHost("auto", 1920, 1080, 60, 1, 16, "amd64"); got != protocol.EncoderSpeedBalanced {
+		t.Fatalf("auto 1 downgrade = %q, want balanced", got)
+	}
+	if got := resolveEncoderSpeedForHost("", 1920, 1080, 60, 5, 16, "amd64"); got != protocol.EncoderSpeedFast {
+		t.Fatalf("auto clamped downgrades = %q, want fast", got)
+	}
+	// Explicit manual choice always wins regardless of CPU or downgrades.
+	if got := resolveEncoderSpeedForHost(protocol.EncoderSpeedQuality, 2560, 1440, 120, 2, 2, "amd64"); got != protocol.EncoderSpeedQuality {
+		t.Fatalf("manual quality = %q, want quality", got)
+	}
+	if got := resolveEncoderSpeedForHost(protocol.EncoderSpeedFast, 1920, 1080, 30, 0, 16, "arm64"); got != protocol.EncoderSpeedFast {
+		t.Fatalf("manual fast = %q, want fast", got)
+	}
+}
+
+func TestApplyEncoderSpeedRewritesEncoderKnobs(t *testing.T) {
+	svtBase := videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 12_000_000, 60)
+	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset 8") {
+		t.Fatalf("svt quality args missing -preset 8: %s", got)
+	}
+	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedBalanced), " "); !strings.Contains(got, "-preset 9") {
+		t.Fatalf("svt balanced args missing -preset 9: %s", got)
+	}
+	if got := strings.Join(applyEncoderSpeed(svtBase, "libsvtav1", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-preset 10") {
+		t.Fatalf("svt fast args missing -preset 10: %s", got)
+	}
+
+	vp9Base := videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 12_000_000, 60)
+	if got := strings.Join(applyEncoderSpeed(vp9Base, "libvpx-vp9", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-cpu-used 7") {
+		t.Fatalf("vp9 quality args missing -cpu-used 7: %s", got)
+	}
+	if got := strings.Join(applyEncoderSpeed(vp9Base, "libvpx-vp9", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-cpu-used 8") {
+		t.Fatalf("vp9 fast args must stay within valid <= 8 range: %s", got)
+	}
+
+	vp8Base := videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 12_000_000, 60)
+	if got := strings.Join(applyEncoderSpeed(vp8Base, "libvpx", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-cpu-used 8") {
+		t.Fatalf("vp8 quality args missing -cpu-used 8: %s", got)
+	}
+	if got := strings.Join(applyEncoderSpeed(vp8Base, "libvpx", protocol.EncoderSpeedFast), " "); !strings.Contains(got, "-cpu-used 12") {
+		t.Fatalf("vp8 fast args missing -cpu-used 12: %s", got)
+	}
+
+	// Hardware encoders are untouched.
+	nvenc := videoEncoderArgs(protocol.VideoCodecAV1, "av1_nvenc", 12_000_000, 60)
+	if got := strings.Join(applyEncoderSpeed(nvenc, "av1_nvenc", protocol.EncoderSpeedQuality), " "); !strings.Contains(got, "-preset p1") {
+		t.Fatalf("hardware encoder args altered: %s", got)
+	}
+}
+
+func TestEncoderThroughputTrackerStepsDownOnlyOnSustainedSlowEncoding(t *testing.T) {
+	tr := newEncoderThroughputTracker(60)
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Warmup (0..3s) never triggers even at low FPS.
+	if tr.observe(t0, 1) || tr.observe(t0.Add(2*time.Second), 30) {
+		t.Fatal("triggered during warmup")
+	}
+	// Baseline window opens at t+3s.
+	if tr.observe(t0.Add(3*time.Second), 60) {
+		t.Fatal("triggered while opening window")
+	}
+	// Window 1 (t+6s): 100 frames in 3s = 33.3 fps (< 75% of 60 = 45 fps) -> strike 1, not yet triggered.
+	if tr.observe(t0.Add(6*time.Second), 160) {
+		t.Fatal("triggered after only 1 slow window")
+	}
+	// Window 2 (t+9s): healthy 170 frames in 3s = 56.7 fps -> resets strikes.
+	if tr.observe(t0.Add(9*time.Second), 330) {
+		t.Fatal("triggered on healthy window")
+	}
+	// Two consecutive slow windows (t+12s and t+15s): ~30 fps each -> must trigger step-down.
+	if tr.observe(t0.Add(12*time.Second), 420) {
+		t.Fatal("triggered on first consecutive slow window")
+	}
+	if !tr.observe(t0.Add(15*time.Second), 510) {
+		t.Fatal("did not trigger step-down after 2 consecutive slow windows")
+	}
+}
+
+func TestCanAutoStepDownEncoderSpeedGuards(t *testing.T) {
+	if !canAutoStepDownEncoderSpeed("", "libsvtav1", protocol.EncoderSpeedQuality) {
+		t.Fatal("auto libsvtav1 quality should allow runtime step-down")
+	}
+	if canAutoStepDownEncoderSpeed(protocol.EncoderSpeedQuality, "libsvtav1", protocol.EncoderSpeedQuality) {
+		t.Fatal("explicit manual quality must not auto step-down")
+	}
+	if canAutoStepDownEncoderSpeed("", "libsvtav1", protocol.EncoderSpeedFast) {
+		t.Fatal("already at fast should not step down further")
+	}
+	if canAutoStepDownEncoderSpeed("", "libvpx-vp9", protocol.EncoderSpeedQuality) {
+		t.Fatal("sparse wallclock libvpx-vp9 must not step down on static desktop FPS")
+	}
+	if canAutoStepDownEncoderSpeed("", "av1_nvenc", "") {
+		t.Fatal("hardware encoder should not step down")
+	}
+}
+
+func TestApplyVideoSettingsResetsDowngradesAndReconfiguresOnSpeedChange(t *testing.T) {
+	s := newMonitorTestSession([]capture.Monitor{
+		{ID: 0, Bounds: image.Rect(0, 0, 1920, 1080), RefreshRate: 60, Primary: true},
+	})
+	s.monitorID.Store(0)
+	s.applyVideoSettings(&protocol.VideoSettings{FPS: 60})
+	select {
+	case <-s.videoChanged:
+	default:
+	}
+	s.encoderSpeedDowngrades.Store(2)
+
+	// Switching to explicit quality resets downgrades and triggers encoder restart.
+	got := s.applyVideoSettings(&protocol.VideoSettings{FPS: 60, EncoderSpeed: protocol.EncoderSpeedQuality})
+	if got.EncoderSpeed != protocol.EncoderSpeedQuality {
+		t.Fatalf("EncoderSpeed = %q, want quality", got.EncoderSpeed)
+	}
+	if s.encoderSpeedDowngrades.Load() != 0 {
+		t.Fatalf("downgrades = %d, want 0 after speed change", s.encoderSpeedDowngrades.Load())
+	}
+	select {
+	case <-s.videoChanged:
+	default:
+		t.Fatal("changing encoder speed did not trigger videoChanged")
+	}
+
+	// Switching back to auto ("" / "auto") normalizes to "" and triggers restart.
+	got = s.applyVideoSettings(&protocol.VideoSettings{FPS: 60, EncoderSpeed: protocol.EncoderSpeedAuto})
+	if got.EncoderSpeed != "" {
+		t.Fatalf("auto EncoderSpeed = %q, want empty (omitted on wire)", got.EncoderSpeed)
+	}
+	select {
+	case <-s.videoChanged:
+	default:
+		t.Fatal("switching back to auto did not trigger videoChanged")
+	}
+}
+
+func TestAgentSessionICEPolicySingleLegTURN(t *testing.T) {
+	// Controller requested TURN, no agent env override -> agent allows direct
+	// host/srflx + relay candidates so ICE picks single-leg controller-relay <-> agent-srflx.
+	turnReq, forceRelay, p2pOnly := agentSessionICEPolicy(protocol.SessionTransportTURN, false)
+	if !turnReq || forceRelay || p2pOnly {
+		t.Fatalf("turn mode = (turnReq=%v, forceRelay=%v, p2pOnly=%v), want (true, false, false)", turnReq, forceRelay, p2pOnly)
+	}
+	// Agent DESKPEER_FORCE_TURN=1 keeps local relay-only.
+	turnReq, forceRelay, p2pOnly = agentSessionICEPolicy(protocol.SessionTransportP2P, true)
+	if !turnReq || !forceRelay || p2pOnly {
+		t.Fatalf("env forceRelay = (turnReq=%v, forceRelay=%v, p2pOnly=%v), want (true, true, false)", turnReq, forceRelay, p2pOnly)
+	}
+	// Normal P2P stays p2pOnly.
+	turnReq, forceRelay, p2pOnly = agentSessionICEPolicy(protocol.SessionTransportP2P, false)
+	if turnReq || forceRelay || !p2pOnly {
+		t.Fatalf("p2p mode = (turnReq=%v, forceRelay=%v, p2pOnly=%v), want (false, false, true)", turnReq, forceRelay, p2pOnly)
+	}
+	// Sanity: activeEncoderSpeed returns empty for hardware encoders.
+	ls := &liveSession{agent: &agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))}}
+	if got := ls.activeEncoderSpeed("av1_nvenc", protocol.VideoSettings{}, 1920, 1080, 60); got != "" {
+		t.Fatalf("hardware activeEncoderSpeed = %q, want empty", got)
+	}
+}

@@ -856,7 +856,7 @@ func (s *DisplayStream) ReadFrame(buf []byte, timeoutMs int) (bool, error) {
 		(*C.uchar)(unsafe.Pointer(&buf[0])),
 		C.size_t(len(buf)),
 		&outLen,
-		C.int(max(timeoutMs, 10)),
+		C.int(max(timeoutMs, 1)),
 		&errPtr,
 	)
 	if errPtr != nil {

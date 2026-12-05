@@ -36,13 +36,26 @@ func videoRawStdinArgsWithChroma(
 	scale, maxBitrateKbps int,
 	chroma444 bool,
 ) []string {
+	return videoRawStdinArgsWithRelayCap(inputPixelFormat, srcWidth, srcHeight, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0, chroma444)
+}
+
+func videoRawStdinArgsWithRelayCap(
+	inputPixelFormat string,
+	srcWidth, srcHeight int,
+	codec protocol.VideoCodec,
+	encoder string,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps, relayNodeMaxKbps int,
+	chroma444 bool,
+) []string {
 	if srcWidth <= 0 {
 		srcWidth = width
 	}
 	if srcHeight <= 0 {
 		srcHeight = height
 	}
-	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	vf := videoScaleFilter(srcWidth, srcHeight, width, height, inputPixelFormat, targetPixFmt)
 
@@ -84,7 +97,18 @@ func videoY4MStdinArgsWithChroma(
 	scale, maxBitrateKbps int,
 	chroma444 bool,
 ) []string {
-	bitrate := effectiveVideoBitrateForFPS(width, height, fps, relay, fileActive, scale, maxBitrateKbps)
+	return videoY4MStdinArgsWithRelayCap(codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, 0, chroma444)
+}
+
+func videoY4MStdinArgsWithRelayCap(
+	codec protocol.VideoCodec,
+	encoder string,
+	width, height, fps int,
+	relay, fileActive bool,
+	scale, maxBitrateKbps, relayNodeMaxKbps int,
+	chroma444 bool,
+) []string {
+	bitrate := effectiveVideoBitrateForFPSWithRelayCap(width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps)
 	targetPixFmt := videoCapturePixelFormatWithChroma(encoder, chroma444)
 	vf := fmt.Sprintf("scale=%d:%d:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=%s", width, height, targetPixFmt)
 	args := []string{

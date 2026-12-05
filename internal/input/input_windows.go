@@ -168,8 +168,10 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 	}
 	sasCombo := down && w.isCtrlAltDeleteHeldLocked()
 	w.mu.Unlock()
-	if sasCombo && trySendSAS() {
-		return nil
+	if sasCombo {
+		// Windows ignores synthesized Ctrl+Alt+Del from SendInput; only SendSAS
+		// from LocalSystem works. Report instead of silently dropping it.
+		return trySendSAS()
 	}
 	return injectKey(event)
 }
@@ -437,19 +439,37 @@ func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) error
 	return nil
 }
 
-func trySendSAS() bool {
-	if !currentProcessElevated() {
-		return false
+func trySendSAS() error {
+	action, err := sasStrategy(currentProcessElevated(), currentProcessIsLocalSystem())
+	if action != sasActionSendAsService {
+		return err
 	}
 	if err := sasDLL.Load(); err != nil {
-		return false
+		return fmt.Errorf("SendSAS unavailable (sas.dll): %w", err)
 	}
 	if err := procSendSAS.Find(); err != nil {
-		return false
+		return fmt.Errorf("SendSAS unavailable: %w", err)
 	}
 	_, _, _ = procSendSAS.Call(0)
-	return true
+	return nil
 }
+
+// currentProcessIsLocalSystem is a variable so tests can inject the identity.
+var currentProcessIsLocalSystem = func() bool {
+	selfSystemOnce.Do(func() {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil || user == nil || user.User.Sid == nil {
+			return
+		}
+		selfSystem = user.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
+	})
+	return selfSystem
+}
+
+var (
+	selfSystemOnce sync.Once
+	selfSystem     bool
+)
 
 type pidElevationEntry struct {
 	elevated  bool
@@ -502,9 +522,9 @@ func queryProcessElevated(pid uint32) bool {
 }
 
 var (
-	fgElevatedMu       sync.Mutex
-	fgElevatedChecked  time.Time
-	fgElevatedCached   bool
+	fgElevatedMu         sync.Mutex
+	fgElevatedChecked    time.Time
+	fgElevatedCached     bool
 	fgElevatedRectCached winRect
 )
 
@@ -597,17 +617,17 @@ func virtualKey(key string) (uint16, bool) {
 			return uint16(r), true
 		}
 		punctuation := map[rune]uint16{
-			'-': 0xBD, // VK_OEM_MINUS
-			'=': 0xBB, // VK_OEM_PLUS
-			'[': 0xDB, // VK_OEM_4
-			']': 0xDD, // VK_OEM_6
+			'-':  0xBD, // VK_OEM_MINUS
+			'=':  0xBB, // VK_OEM_PLUS
+			'[':  0xDB, // VK_OEM_4
+			']':  0xDD, // VK_OEM_6
 			'\\': 0xDC, // VK_OEM_5
-			';': 0xBA, // VK_OEM_1
+			';':  0xBA, // VK_OEM_1
 			'\'': 0xDE, // VK_OEM_7
-			'`': 0xC0, // VK_OEM_3
-			',': 0xBC, // VK_OEM_COMMA
-			'.': 0xBE, // VK_OEM_PERIOD
-			'/': 0xBF, // VK_OEM_2
+			'`':  0xC0, // VK_OEM_3
+			',':  0xBC, // VK_OEM_COMMA
+			'.':  0xBE, // VK_OEM_PERIOD
+			'/':  0xBF, // VK_OEM_2
 		}
 		if vk, ok := punctuation[r]; ok {
 			return vk, true
