@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -18,6 +20,9 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 		default:
 		}
 		if !shouldAttemptAutoUnlock(policy, s.trusted, s.controllerID) {
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Info("auto-unlock skipped: controller not eligible", "session_id", s.id, "trusted", s.trusted, "controller_device_id", s.controllerID)
+			}
 			return
 		}
 		if !winlock.IsSessionLocked() {
@@ -30,16 +35,18 @@ func (s *liveSession) maybeAutoUnlockLockedScreen(policy hostsession.Policy) {
 			s.addHostAudit("unlock", "自动解锁已跳过：需要启用 DeskPeer 系统服务权限")
 			return
 		}
-		secret, err := winlock.LoadCredential(winlock.CredentialPath())
+		activeHome, _ := winlock.ActiveConsoleUserHomeDir()
+		candidates := winlock.CandidateCredentialPaths(winlock.CredentialPath(), os.Getenv("ProgramData"), activeHome)
+		secret, credPath, err := winlock.LoadCredentialFromPaths(candidates)
 		if err != nil || secret == "" {
 			if s.agent != nil && s.agent.log != nil {
-				s.agent.log.Warn("auto-unlock skipped: no local unlock credential", "session_id", s.id, "err", err)
+				s.agent.log.Warn("auto-unlock skipped: no local unlock credential", "session_id", s.id, "candidates", candidates, "err", err)
 			}
 			s.addHostAudit("unlock", "自动解锁已跳过：未保存本地锁屏解锁凭据")
 			return
 		}
 		if s.agent != nil && s.agent.log != nil {
-			s.agent.log.Info("attempting trusted auto-unlock on Windows lock screen", "session_id", s.id, "controller_device_id", s.controllerID)
+			s.agent.log.Info("attempting trusted auto-unlock on Windows lock screen", "session_id", s.id, "controller_device_id", s.controllerID, "cred_path", credPath)
 		}
 		s.addHostAudit("unlock", "检测到锁屏，正在为可信设备执行自动解锁")
 		if err := winlock.UnlockLockScreen(secret); err != nil {

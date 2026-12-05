@@ -31,10 +31,19 @@ func TestLiveSessionInputPermissions(t *testing.T) {
 }
 
 func TestLivePermissionUpdatesAndIntersect(t *testing.T) {
-	req := protocol.Permissions{Mouse: false, Keyboard: true, Files: false, Clipboard: true}
+	req := protocol.Permissions{Mouse: false, Keyboard: true, Files: false, Clipboard: true, Terminal: true}
 	merged := intersectPermissions(protocol.DefaultAttendedPermissions(), &req)
-	if !merged.Screen || merged.Mouse || !merged.Keyboard || merged.Files || !merged.Clipboard {
+	if !merged.Screen || merged.Mouse || !merged.Keyboard || merged.Files || !merged.Clipboard || !merged.Terminal {
 		t.Fatalf("unexpected intersected permissions: %+v", merged)
+	}
+	noTermReq := protocol.Permissions{Mouse: false, Keyboard: false, Files: true, Terminal: false}
+	noTermMerged := intersectPermissions(protocol.DefaultAttendedPermissions(), &noTermReq)
+	if noTermMerged.Terminal || !noTermMerged.Files {
+		t.Fatalf("intersectPermissions must preserve explicit terminal=false and files=true: %+v", noTermMerged)
+	}
+	headlessPerms := intersectHeadlessPermissions(noTermMerged)
+	if headlessPerms.Screen || headlessPerms.Mouse || headlessPerms.Keyboard || headlessPerms.Terminal || !headlessPerms.Files {
+		t.Fatalf("intersectHeadlessPermissions must clear graphical flags without escalating denied terminal: %+v", headlessPerms)
 	}
 
 	dir := t.TempDir()

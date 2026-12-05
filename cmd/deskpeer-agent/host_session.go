@@ -9,7 +9,19 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/screenlock"
+	"syngnat.top/deskpeer/internal/winlock"
 )
+
+func (a *agent) effectiveHostPolicyPath() string {
+	if a == nil {
+		return ""
+	}
+	if !winlock.IsRunningAsSystem() {
+		return a.hostPolicyPath
+	}
+	home, _ := winlock.ActiveConsoleUserHomeDir()
+	return hostsession.ResolvePolicyPathForAgent(a.hostPolicyPath, home, true)
+}
 
 func (a *agent) watchHostCommands(ctx context.Context) {
 	if a.hostCommandPath == "" {
@@ -111,8 +123,8 @@ func (s *liveSession) startHostPresence() {
 		if s.ctx != nil {
 			go capture.HoldDisplayAwake(s.ctx)
 		}
-		if s.agent != nil && s.agent.hostPolicyPath != "" {
-			if policy, err := hostsession.LoadPolicy(s.agent.hostPolicyPath); err == nil {
+		if policyPath := s.agent.effectiveHostPolicyPath(); policyPath != "" {
+			if policy, err := hostsession.LoadPolicy(policyPath); err == nil {
 				if policy.AutoUnlock {
 					go s.maybeAutoUnlockLockedScreen(policy)
 				}
@@ -408,17 +420,24 @@ func (a *agent) sessionClosed(s *liveSession) {
 		}
 		a.hostStateMu.Unlock()
 	}
-	if !hasActive && wasStarted && a.hostPolicyPath != "" {
+	if !hasActive && wasStarted && a.effectiveHostPolicyPath() != "" {
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }
 
 func (a *agent) maybeAutoLockOnDisconnect(sessionID string) {
-	if a == nil || a.hostPolicyPath == "" {
+	policyPath := a.effectiveHostPolicyPath()
+	if a == nil || policyPath == "" {
 		return
 	}
-	policy, err := hostsession.LoadPolicy(a.hostPolicyPath)
-	if err != nil || !policy.AutoLockOnDisconnect {
+	policy, err := hostsession.LoadPolicy(policyPath)
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("load host policy for auto-lock failed", "session_id", sessionID, "policy_path", policyPath, "err", err)
+		}
+		return
+	}
+	if !policy.AutoLockOnDisconnect {
 		return
 	}
 	lockFn := a.lockScreen

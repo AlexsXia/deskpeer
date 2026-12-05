@@ -27,6 +27,9 @@ func newApprovalPrompter() consent.Prompter {
 	if statePath != "" && commandPath != "" {
 		return &uiApprovalPrompter{statePath: statePath, commandPath: commandPath}
 	}
+	if isHeadlessAgentMode() {
+		return nil
+	}
 	return consent.New()
 }
 

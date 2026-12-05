@@ -20,7 +20,6 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
-	"syngnat.top/deskpeer/internal/agentcfg"
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
@@ -36,9 +35,11 @@ import (
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/screenlock"
 	"syngnat.top/deskpeer/internal/securemsg"
 	"syngnat.top/deskpeer/internal/session"
 	"syngnat.top/deskpeer/internal/sessionstore"
+	"syngnat.top/deskpeer/internal/terminal"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/videostream"
 	"syngnat.top/deskpeer/internal/winlock"
@@ -228,6 +229,9 @@ type liveSession struct {
 	hostPresenceOnce sync.Once
 	autoUnlockOnce   sync.Once
 	trusted          bool
+	headless         bool
+	terminalMu       sync.Mutex
+	termSess         *terminal.Session
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
 
@@ -309,20 +313,36 @@ func main() {
 		fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 		os.Exit(2)
 	}
+	if len(args) > 0 && args[0] == "lock-screen" {
+		if err := screenlock.LockCurrentUser(); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if configPath == "" {
 		configPath = strings.TrimSpace(os.Getenv("DESKPEER_CONFIG"))
 	}
 	if configPath != "" {
-		var applyErr error
-		if winlock.IsRunningAsSystem() {
-			applyErr = agentcfg.ApplySystemSafe(configPath)
-		} else {
-			applyErr = agentcfg.Apply(configPath)
-		}
-		if applyErr != nil {
+		allowMissing := len(args) > 0 && args[0] == "login"
+		if applyErr := applyAgentConfigPath(configPath, allowMissing); applyErr != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", applyErr)
 			os.Exit(1)
 		}
+	}
+	if len(args) > 0 && args[0] == "login" {
+		if err := runLoginCommand(args[1:], configPath, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "status" {
+		if err := runStatusCommand(args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if len(args) > 0 && args[0] == "unattended" {
 		if err := runUnattendedCommand(args[1:]); err != nil {
@@ -547,8 +567,12 @@ func run() error {
 			continue
 		}
 		a.setSignalConn(ws)
+		helloCaps := []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"}
+		if isHeadlessAgentMode() {
+			helloCaps = []string{"terminal", "files", "clipboard"}
+		}
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
-			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
+			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
 		})
 		if err == nil {
 			err = ws.Send(wsCtx, hello)
@@ -1194,6 +1218,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	permissions := a.peekPendingPermissions(env.SessionID, env.DeviceID)
 	trusted := a.takeSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
+	headless := isHeadlessAgentMode()
+	if headless {
+		permissions = intersectHeadlessPermissions(permissions)
+	}
 	ls := &liveSession{
 		agent:                 a,
 		id:                    env.SessionID,
@@ -1203,6 +1231,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		controllerEmail:       cEmail,
 		controllerFingerprint: cFP,
 		trusted:               trusted,
+		headless:              headless,
 		peer:                  peer,
 		permissions:           permissions,
 		ctx:                   lsCtx,
@@ -1265,7 +1294,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
 		return failOffer(ls, err)
 	}
-	if (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
+	if !ls.headless && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
 		support := detectVideoCodecSupportWithLogger(a.log)
 		ffmpeg := support.ffmpegPath
 		if ffmpeg == "" {
@@ -1411,6 +1440,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Unlock()
 		dc.OnOpen(func() {
 			s.sendPermissions()
+			if s.headless {
+				s.sendTerminalMode()
+				return
+			}
 			s.sendMonitors()
 			time.AfterFunc(videoSettingsStartFallback, func() {
 				select {
@@ -1423,6 +1456,12 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		})
 		dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 			s.handleControl(msg.Data)
+		})
+		dc.OnClose(func() {
+			// Ensure abrupt controller disconnect immediately tears down the
+			// host session (disabling privacy curtain and running auto-lock)
+			// even if the WebSocket session.end frame was lost or raced.
+			go s.close()
 		})
 	case protocol.DataChannelInput:
 		s.channelsMu.Lock()
@@ -1501,6 +1540,8 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 				s.startAudio(audio.SourceMicrophone)
 			}
 		})
+	case protocol.DataChannelTerminal:
+		s.attachTerminalChannel(dc)
 	}
 }
 
@@ -1510,13 +1551,17 @@ func (s *liveSession) sendMonitors() {
 		return
 	}
 	monitors := s.monitorList()
+	activeID := 0
+	if mon, ok := s.resolveMonitorLocked(monitors); ok {
+		activeID = mon.ID
+	}
 	out := make([]protocol.MonitorInfo, 0, len(monitors))
 	for _, monitor := range monitors {
 		out = append(out, protocol.MonitorInfo{
 			ID: monitor.ID, Name: monitor.Name, Width: monitor.CaptureWidth(), Height: monitor.CaptureHeight(), RefreshRate: monitor.RefreshRate, Primary: monitor.Primary,
 		})
 	}
-	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out}); err != nil {
+	if err := session.SendControl(control, protocol.ControlMessage{Type: protocol.ControlMonitors, Monitors: out, MonitorID: activeID}); err != nil {
 		s.agent.log.Debug("send monitors", "err", err)
 	}
 }
@@ -2157,6 +2202,9 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	return out
 }
 func (s *liveSession) startVideo() {
+	if s.headless {
+		return
+	}
 	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
 		s.reportVideoFailure(errors.New("no RTP video track is available"))
 		return
@@ -2187,18 +2235,26 @@ func (s *liveSession) stopVideo() {
 	}
 }
 
-func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
-	monitors := s.monitorList()
+func (s *liveSession) resolveMonitorLocked(monitors []capture.Monitor) (capture.Monitor, bool) {
 	if len(monitors) == 0 {
 		return capture.Monitor{}, false
 	}
 	monitorID := int(s.monitorID.Load())
-	if monitorID < 0 {
-		monitorID = monitors[0].ID
-		s.monitorID.Store(int32(monitorID))
+	if monitorID >= 0 {
+		if monitor, err := capture.SelectMonitor(monitors, monitorID); err == nil {
+			return monitor, true
+		}
 	}
-	monitor, err := capture.SelectMonitor(monitors, monitorID)
-	return monitor, err == nil
+	monitor, ok := capture.DefaultMonitor(monitors)
+	if !ok {
+		return capture.Monitor{}, false
+	}
+	s.monitorID.Store(int32(monitor.ID))
+	return monitor, true
+}
+
+func (s *liveSession) currentMonitor() (capture.Monitor, bool) {
+	return s.resolveMonitorLocked(s.monitorList())
 }
 
 func (s *liveSession) applyVideoSettings(settings *protocol.VideoSettings) protocol.VideoSettings {
@@ -2395,6 +2451,7 @@ func (s *liveSession) close() {
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 	s.cancelOnce.Do(func() {
+		s.stopTerminal()
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)
 		s.stopVideo()
@@ -2557,9 +2614,10 @@ func (s *liveSession) mapInput(event input.Event) (input.Event, error) {
 	if len(s.monitors) == 0 {
 		s.monitors = capture.New().Monitors()
 	}
+	monitor, ok := s.resolveMonitorLocked(s.monitors)
 	monitorID := int(s.monitorID.Load())
-	if monitorID < 0 && len(s.monitors) > 0 {
-		monitorID = s.monitors[0].ID
+	if ok {
+		monitorID = monitor.ID
 	}
 	x, y, err := capture.MapMonitorPoint(s.monitors, monitorID, event.X, event.Y)
 	if err != nil {

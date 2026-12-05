@@ -1,6 +1,16 @@
 package main
 
-import "time"
+import (
+	"strings"
+	"time"
+)
+
+// shouldUseDXGICaptureForEnv decides whether Windows DXGI Desktop Duplication
+// should be attempted first (for both user-mode and LocalSystem service agents)
+// unless DESKPEER_CAPTURE_BACKEND explicitly forces "gdigrab".
+func shouldUseDXGICaptureForEnv(backendEnv string) bool {
+	return !strings.EqualFold(strings.TrimSpace(backendEnv), "gdigrab")
+}
 
 // encoderRateControlUsesWallclock reports whether the encoder's rate control
 // follows real frame timestamps. libvpx (VP8/VP9) receives

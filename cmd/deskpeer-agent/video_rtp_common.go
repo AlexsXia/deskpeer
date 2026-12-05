@@ -300,7 +300,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			if err == nil {
 				err = waitErr
 			}
-			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
+			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
 				if isTransient {
 					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)

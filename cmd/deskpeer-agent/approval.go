@@ -46,6 +46,7 @@ func intersectPermissions(base protocol.Permissions, requested *protocol.Permiss
 		AudioSystem:    b.AudioSystem && r.AudioSystem,
 		AudioMic:       b.AudioMic && r.AudioMic,
 		ClipboardFiles: b.ClipboardFiles && r.ClipboardFiles,
+		Terminal:       b.Terminal && r.Terminal,
 	}
 }
 
@@ -82,7 +83,11 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 	}
 
 	if a.prompter == nil {
-		a.sendReject(env, "Local approval is unavailable on this device.")
+		reason := "Local approval is unavailable on this device."
+		if isHeadlessAgentMode() {
+			reason = "Headless host has no display for local approval; connect with the same account or an unattended PIN."
+		}
+		a.sendReject(env, reason)
 		return consent.ErrDialogUnavailable
 	}
 	if a.signalConn() == nil {
@@ -397,10 +402,14 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
-	support := detectVideoCodecSupportWithLogger(a.log)
-	codecs := append([]protocol.VideoCodec(nil), support.codecs...)
-	if len(codecs) == 0 && a.log != nil {
-		a.log.Warn("session accepted with no RTP video codecs", "session_id", env.SessionID, "reason", support.probeErr)
+	headless := isHeadlessAgentMode()
+	var codecs []protocol.VideoCodec
+	if !headless {
+		support := detectVideoCodecSupportWithLogger(a.log)
+		codecs = append([]protocol.VideoCodec(nil), support.codecs...)
+		if len(codecs) == 0 && a.log != nil {
+			a.log.Warn("session accepted with no RTP video codecs", "session_id", env.SessionID, "reason", support.probeErr)
+		}
 	}
 	localNAT := natprobe.Default().Cached()
 	if (localNAT.Type == "" || localNAT.Type == natprobe.TypeUnknown) && !a.forceRelay && a.client != nil {
@@ -410,7 +419,7 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 			cancel()
 		}
 	}
-	payload := protocol.SessionAcceptPayload{Accepted: true, VideoCodecs: codecs}
+	payload := protocol.SessionAcceptPayload{Accepted: true, Headless: headless, VideoCodecs: codecs}
 	if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 		payload.NATType = localNAT.Type
 		payload.NATPortStep = localNAT.PortStep

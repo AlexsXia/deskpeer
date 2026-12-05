@@ -8,9 +8,27 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+const transientDesktopUnavailableMessage = "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume..."
+
+func transientCaptureWarningError() (protocol.ErrorCode, string) {
+	return protocol.ErrorCodeDesktopUnavailable, transientDesktopUnavailableMessage
+}
+
+func transientCaptureRetryDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 150 * time.Millisecond
+	case attempt == 2:
+		return 350 * time.Millisecond
+	default:
+		return 750 * time.Millisecond
+	}
+}
+
 func (s *liveSession) videoLoop(ctx context.Context) {
 	var transientSince time.Time
 	transientWarned := false
+	transientAttempts := 0
 	for {
 		codec := s.currentVideoCodec()
 		if !s.videoRTP.Load() || codec == "" {
@@ -25,10 +43,12 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 		if s.videoFramesSent.Load() > framesBefore {
 			transientSince = time.Time{}
 			transientWarned = false
+			transientAttempts = 0
 		}
 		if errors.Is(err, errVideoReconfigure) {
 			transientSince = time.Time{}
 			transientWarned = false
+			transientAttempts = 0
 			continue
 		}
 		if errors.Is(err, errVideoCaptureTransient) {
@@ -38,11 +58,13 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 			if transientSince.IsZero() {
 				transientSince = time.Now()
 			}
+			transientAttempts++
 			if !transientWarned && time.Since(transientSince) >= 3*time.Second {
 				transientWarned = true
-				s.sendControlError(protocol.ErrorCodeVideo, "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume...")
+				code, msg := transientCaptureWarningError()
+				s.sendControlError(code, msg)
 			}
-			timer := time.NewTimer(750 * time.Millisecond)
+			timer := time.NewTimer(transientCaptureRetryDelay(transientAttempts))
 			select {
 			case <-ctx.Done():
 				timer.Stop()
@@ -51,12 +73,14 @@ func (s *liveSession) videoLoop(ctx context.Context) {
 				timer.Stop()
 				transientSince = time.Time{}
 				transientWarned = false
+				transientAttempts = 0
 			case <-timer.C:
 			}
 			continue
 		}
 		transientSince = time.Time{}
 		transientWarned = false
+		transientAttempts = 0
 		if err != nil {
 			s.agent.log.Warn("RTP video stopped", "codec", codec, "err", err)
 		}
