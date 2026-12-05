@@ -2465,6 +2465,14 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertFalse(AppLanguage.system.usesChinese(systemPreferred: ["en-US", "zh-Hans-CN"]))
         XCTAssertFalse(AppLanguage.system.usesChinese(systemPreferred: []))
         XCTAssertEqual(AppLanguage.allCases.map { $0.rawValue }, ["system", "zh-Hans", "en"])
+
+        defer { CoreL10n.reset() }
+        CoreL10n.reset()
+        XCTAssertEqual(SignalErrorFormatter.format(nil), "信令服务返回错误")
+        CoreL10n.install { key in
+            key == "信令服务返回错误" ? "Signaling server returned an error" : key
+        }
+        XCTAssertEqual(SignalErrorFormatter.format(nil), "Signaling server returned an error")
     }
 
 }

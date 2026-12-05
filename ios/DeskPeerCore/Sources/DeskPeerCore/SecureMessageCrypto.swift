@@ -34,17 +34,17 @@ public enum CryptoError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidBase64:
-            return "密钥或签名 Base64 编码无效。"
+            return CoreL10n.t("密钥或签名 Base64 编码无效。")
         case .invalidKeyLength:
-            return "设备加密密钥长度无效。"
+            return CoreL10n.t("设备加密密钥长度无效。")
         case .malformedSdpFingerprint(let detail):
-            return "WebRTC SDP DTLS 指纹格式无效：\(detail)"
+            return CoreL10n.f("WebRTC SDP DTLS 指纹格式无效：%@", detail)
         case .missingSdpFingerprint:
-            return "WebRTC SDP 缺少 DTLS 安全指纹（a=fingerprint）。"
+            return CoreL10n.t("WebRTC SDP 缺少 DTLS 安全指纹（a=fingerprint）。")
         case .invalidSessionIdentifiers:
-            return "会话或设备标识无效，无法校验 SDP 签名。"
+            return CoreL10n.t("会话或设备标识无效，无法校验 SDP 签名。")
         case .unsupportedRole(let role):
-            return "不支持的 SDP 角色：\(role)"
+            return CoreL10n.f("不支持的 SDP 角色：%@", role)
         }
     }
 }

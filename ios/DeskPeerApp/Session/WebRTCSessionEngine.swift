@@ -339,7 +339,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         var next = state
         next.videoFrameSeen = true
         next.phase = .connected
-        if next.warning == RemoteSessionPolicy.desktopUnavailableWarningText {
+        if L10n.matches(next.warning, RemoteSessionPolicy.desktopUnavailableWarningKey) {
             next.warning = nil
         }
         if size.width > 0 && size.height > 0 {
@@ -360,7 +360,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func onVideoFrameResumedOnMain() {
         guard !isClosed() else { return }
-        if state.warning == RemoteSessionPolicy.desktopUnavailableWarningText {
+        if L10n.matches(state.warning, RemoteSessionPolicy.desktopUnavailableWarningKey) {
             var next = state
             next.warning = nil
             state = next

@@ -65,7 +65,7 @@ public struct CustomTurnNodeDraft: Identifiable, Equatable, Sendable {
     public var authSummary: String {
         if authType == CustomIceRequest.authTypeStatic {
             let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmedUser.isEmpty ? "用户名/密码" : "静态凭证 · \(trimmedUser)"
+            return trimmedUser.isEmpty ? CoreL10n.t("用户名/密码") : CoreL10n.f("静态凭证 · %@", trimmedUser)
         }
         return "Shared Secret"
     }
@@ -151,14 +151,14 @@ public enum CustomIceFormHelper {
             return .success(0)
         }
         guard let mbps = Double(trimmed), mbps.isFinite, mbps >= 0 else {
-            return .failure(CustomIceValidationError("带宽上限请输入 1–1000 之间的数字（Mbps），留空不限。"))
+            return .failure(CustomIceValidationError(CoreL10n.t("带宽上限请输入 1–1000 之间的数字（Mbps），留空不限。")))
         }
         if mbps == 0 {
             return .success(0)
         }
         let kbps = Int((mbps * 1000.0).rounded())
         guard (minMaxKbps...maxMaxKbps).contains(kbps) else {
-            return .failure(CustomIceValidationError("带宽上限范围需在 1–1000 Mbps（1000–1000000 kbps）之间。"))
+            return .failure(CustomIceValidationError(CoreL10n.t("带宽上限范围需在 1–1000 Mbps（1000–1000000 kbps）之间。")))
         }
         return .success(kbps)
     }
@@ -216,11 +216,11 @@ public enum CustomIceFormHelper {
     ) -> Result<CustomTurnNodeDraft, CustomIceValidationError> {
         let entries = splitEndpoints(addressInput)
         guard !entries.isEmpty else {
-            return .failure(CustomIceValidationError("请输入 TURN 服务器地址（如 host:3478 或 turn: URL）。"))
+            return .failure(CustomIceValidationError(CoreL10n.t("请输入 TURN 服务器地址（如 host:3478 或 turn: URL）。")))
         }
         let host = extractDisplayHost(fromAddress: addressInput)
         guard !host.isEmpty else {
-            return .failure(CustomIceValidationError("无法解析 TURN 服务器主机名，请检查地址格式。"))
+            return .failure(CustomIceValidationError(CoreL10n.t("无法解析 TURN 服务器主机名，请检查地址格式。")))
         }
 
         let maxKbps: Int
@@ -243,22 +243,22 @@ public enum CustomIceFormHelper {
         if cleanAuth == CustomIceRequest.authTypeSecret {
             if cleanSecret.isEmpty {
                 guard hasSavedSecret && sameSavedHost else {
-                    return .failure(CustomIceValidationError("Shared Secret 至少需要 8 个字符。"))
+                    return .failure(CustomIceValidationError(CoreL10n.t("Shared Secret 至少需要 8 个字符。")))
                 }
             } else if cleanSecret.count < minSecretLength || cleanSecret.count > maxAuthFieldLength {
-                return .failure(CustomIceValidationError("Shared Secret 长度需在 8–256 个字符之间。"))
+                return .failure(CustomIceValidationError(CoreL10n.t("Shared Secret 长度需在 8–256 个字符之间。")))
             }
         } else {
             guard !cleanUser.isEmpty && cleanUser.count <= maxAuthFieldLength else {
-                return .failure(CustomIceValidationError("请输入静态凭证用户名。"))
+                return .failure(CustomIceValidationError(CoreL10n.t("请输入静态凭证用户名。")))
             }
             let canReuseSavedPassword = hasSavedPassword && sameSavedHost && cleanUser == savedUsername
             if cleanPass.isEmpty {
                 guard canReuseSavedPassword else {
-                    return .failure(CustomIceValidationError("请输入静态凭证密码。"))
+                    return .failure(CustomIceValidationError(CoreL10n.t("请输入静态凭证密码。")))
                 }
             } else if cleanPass.count > maxAuthFieldLength {
-                return .failure(CustomIceValidationError("静态凭证密码长度不能超过 256 个字符。"))
+                return .failure(CustomIceValidationError(CoreL10n.t("静态凭证密码长度不能超过 256 个字符。")))
             }
         }
 
@@ -296,13 +296,13 @@ public enum CustomIceFormHelper {
 
         let stunUrls = splitEndpoints(stunInput)
         if stunUrls.count > maxStunUrls {
-            return .failure(CustomIceValidationError("最多支持配置 \(maxStunUrls) 个自定义 STUN 地址。"))
+            return .failure(CustomIceValidationError(CoreL10n.f("最多支持配置 %ld 个自定义 STUN 地址。", maxStunUrls)))
         }
         if nodes.count > maxTurnNodes {
-            return .failure(CustomIceValidationError("最多支持配置 \(maxTurnNodes) 个自建 TURN 节点。"))
+            return .failure(CustomIceValidationError(CoreL10n.f("最多支持配置 %ld 个自建 TURN 节点。", maxTurnNodes)))
         }
         if normalizedMode != CustomIceRequest.modeOff && nodes.isEmpty && stunUrls.isEmpty {
-            return .failure(CustomIceValidationError("启用自建模式时请至少配置一个自建 TURN 节点或 STUN 地址。"))
+            return .failure(CustomIceValidationError(CoreL10n.t("启用自建模式时请至少配置一个自建 TURN 节点或 STUN 地址。")))
         }
 
         return .success(CustomIceRequest(
@@ -383,13 +383,13 @@ public struct CustomIceEditorState: Equatable, Sendable {
             return .failure(err)
         case .success(let draft):
             if nodes.contains(where: { $0.id != targetId && $0.displayHost == draft.displayHost }) {
-                return .failure(CustomIceValidationError("列表中已存在主机 \(draft.displayHost)，请直接编辑该节点。"))
+                return .failure(CustomIceValidationError(CoreL10n.f("列表中已存在主机 %@，请直接编辑该节点。", draft.displayHost)))
             }
             if let idx = nodes.firstIndex(where: { $0.id == targetId }) {
                 nodes[idx] = draft
             } else {
                 guard nodes.count < CustomIceFormHelper.maxTurnNodes else {
-                    return .failure(CustomIceValidationError("最多支持配置 \(CustomIceFormHelper.maxTurnNodes) 个自建 TURN 节点。"))
+                    return .failure(CustomIceValidationError(CoreL10n.f("最多支持配置 %ld 个自建 TURN 节点。", CustomIceFormHelper.maxTurnNodes)))
                 }
                 nodes.append(draft)
             }

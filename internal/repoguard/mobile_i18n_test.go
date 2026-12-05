@@ -10,7 +10,8 @@ import (
 	"unicode"
 )
 
-// iOS N4 UI plus the shared files N4 renders text from. Legacy Views/* and DeskPeerCore are out of scope.
+// iOS N4 UI plus the shared files N4 renders text from (DeskPeerCore is also scanned via CoreL10n).
+// Legacy Views/* are out of scope.
 var iosLocalizedSharedFiles = []string{
 	"AppViewModel.swift",
 	"DeskPeerApp.swift",
@@ -20,9 +21,11 @@ var iosLocalizedSharedFiles = []string{
 }
 
 var (
-	iosStringsLineRe = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)";\s*$`)
-	printfSpecRe     = regexp.MustCompile(`%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?(?:ll|l|h)?[@dsfdiu]`)
-	androidNameRe    = regexp.MustCompile(`<(string|plurals|string-array)\s+name="([^"]+)"([^>]*)>`)
+	iosStringsLineRe    = regexp.MustCompile(`^"((?:[^"\\]|\\.)*)"\s*=\s*"((?:[^"\\]|\\.)*)";\s*$`)
+	printfSpecRe        = regexp.MustCompile(`%(?:\d+\$)?[-+ 0#]*\d*(?:\.\d+)?(?:ll|l|h)?[@dsfdiu]`)
+	androidNameRe       = regexp.MustCompile(`<(string|plurals|string-array)\s+name="([^"]+)"([^>]*)>`)
+	desktopTranslateRe  = regexp.MustCompile(`\bTranslate\(\s*"((?:[^"\\]|\\.)*)"`)
+	desktopZhMapEntryRe = regexp.MustCompile(`(?m)^\s*"((?:[^"\\]|\\.)*)":\s*"((?:[^"\\]|\\.)*)",?\s*$`)
 )
 
 type swiftLiteral struct {
@@ -97,7 +100,16 @@ func scanSwiftLiterals(src string) []swiftLiteral {
 			if containsHan(lit) {
 				before := strings.TrimRight(src[:i], " \t\r\n")
 				lineStart := strings.LastIndex(before, "\n") + 1
+				linePrefix := strings.TrimSpace(before[lineStart:])
+				// Markdown release-note heading parser cases (e.g. `case "中文", "下载":`) are not UI text.
+				if (linePrefix == "case" || strings.HasPrefix(linePrefix, "case ")) && !strings.Contains(linePrefix, "return ") {
+					line += strings.Count(src[i:next], "\n")
+					i = next
+					continue
+				}
 				wrapped := strings.HasSuffix(before, "L10n.t(") || strings.HasSuffix(before, "L10n.f(") ||
+					strings.HasSuffix(before, "CoreL10n.t(") || strings.HasSuffix(before, "CoreL10n.f(") ||
+					strings.HasSuffix(before, "CoreL10n.key(") ||
 					(strings.HasSuffix(before, ",") && strings.Contains(before[lineStart:], "L10n.matches("))
 				out = append(out, swiftLiteral{line: line, value: lit, hasInterp: interp, wrapped: wrapped})
 			}
@@ -179,6 +191,19 @@ func iosLocalizedFiles(t *testing.T) []string {
 	}
 	for _, rel := range iosLocalizedSharedFiles {
 		files = append(files, filepath.Join(appDir, filepath.FromSlash(rel)))
+	}
+	coreDir := repoPath("ios", "DeskPeerCore", "Sources", "DeskPeerCore")
+	if _, err := os.Stat(coreDir); err == nil {
+		err = filepath.WalkDir(coreDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".swift") {
+				return err
+			}
+			files = append(files, path)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	return files
 }
@@ -346,5 +371,53 @@ func TestSwiftLiteralScannerDetectors(t *testing.T) {
 		if got[i].wrapped != w.wrapped || got[i].hasInterp != w.interp {
 			t.Errorf("literal %d (%q): wrapped=%v interp=%v, want %+v", i, got[i].value, got[i].wrapped, got[i].hasInterp, w)
 		}
+	}
+}
+
+// TestDesktopN4TranslateKeysInZhHans verifies every Translate("...") key in Desktop N4 has a Chinese translation.
+func TestDesktopN4TranslateKeysInZhHans(t *testing.T) {
+	i18nBytes, err := os.ReadFile(repoPath("cmd", "deskpeer", "i18n.go"))
+	if err != nil {
+		t.Fatalf("read cmd/deskpeer/i18n.go: %v", err)
+	}
+	i18nSrc := string(i18nBytes)
+	start := strings.Index(i18nSrc, "var zhHansMessages = map[string]string{")
+	if start < 0 {
+		t.Fatal("zhHansMessages map not found in cmd/deskpeer/i18n.go")
+	}
+	end := strings.Index(i18nSrc[start:], "\n}")
+	if end < 0 {
+		t.Fatal("zhHansMessages closing brace not found")
+	}
+	zhMap := map[string]string{}
+	for _, m := range desktopZhMapEntryRe.FindAllStringSubmatch(i18nSrc[start:start+end], -1) {
+		zhMap[unescapeStringsValue(m[1])] = unescapeStringsValue(m[2])
+	}
+
+	n4Dir := repoPath("cmd", "deskpeer", "ui_n4")
+	err = filepath.WalkDir(n4Dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(repoPath(), path)
+		for lineNo, line := range strings.Split(string(data), "\n") {
+			for _, m := range desktopTranslateRe.FindAllStringSubmatch(line, -1) {
+				key := unescapeStringsValue(m[1])
+				val, ok := zhMap[key]
+				if !ok || strings.TrimSpace(val) == "" {
+					t.Errorf("%s:%d Translate(%q) missing Chinese translation in cmd/deskpeer/i18n.go", filepath.ToSlash(rel), lineNo+1, key)
+				} else if sortedSpecs(key) != sortedSpecs(val) {
+					t.Errorf("%s:%d format specifiers differ for %q => %q", filepath.ToSlash(rel), lineNo+1, key, val)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

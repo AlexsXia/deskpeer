@@ -437,8 +437,8 @@
 
 ### L-048 移动端 N4 用户可见文案必须走本地化通道，禁止在 UI 里硬编码单一语言
 
-- **规则**：Android N4 的文案只能来自 `values/strings.xml` 与 `values-zh/strings.xml`（键必须一一对应）；iOS N4 及其共享渲染文件（`AppViewModel.swift`、`DeskPeerApp.swift`、`Session/WebRTCSessionEngine.swift`、`Views/QrScannerSheet.swift`、`Views/UpdatePromptSheet.swift`）的中文文案只能写成 `L10n.t("中文")` / `L10n.f("含 %@ 的中文", 参数)`，中文即键，英文放在 `ios/DeskPeerApp/Resources/en.lproj/Localizable.strings`，格式占位符必须与键一致；禁止字符串插值进入本地化键，判断状态文案时用 `L10n.matches`，不得比较显示文本。
-- **原因**：Android 早期按资源做了中英双语，iOS 却完全没有本地化，约 688 处中文字面量散落在视图里，英文系统用户看到的是纯中文；两端也没有应用内语言切换，无法与桌面端账号偏好 `language` 保持一致。
-- **证据**：2026-12-06 “双端 N4 国际化是否优化” 审计：Android `values` / `values-zh` 各 497 键且 N4 全部使用 `stringResource`；iOS 没有任何 `.strings` / `NSLocalizedString`。修复后新增 `internal/repoguard/mobile_i18n_test.go`（`TestIOSN4UserTextIsLocalized`、`TestAndroidStringsLocaleParity`、`TestAndroidN4HasNoHardcodedChinese`）。
+- **规则**：Android N4 的文案只能来自 `values/strings.xml` 与 `values-zh/strings.xml`（键必须一一对应）；iOS N4、其共享渲染文件与 `DeskPeerCore` 的中文文案只能写成 `L10n.t/f` 或 `CoreL10n.t/f/key`（中文即键，英文放在 `ios/DeskPeerApp/Resources/en.lproj/Localizable.strings`，格式占位符与键一致；禁止字符串插值进入本地化键，状态比较用 `L10n.matches`）；桌面端 N4（`cmd/deskpeer/ui_n4`）每条 `Translate("...")` 英文键必须在 `cmd/deskpeer/i18n.go` 的 `zhHansMessages` 中有对应中文翻译。
+- **原因**：Android 早期按资源做了中英双语，iOS 却完全没有本地化，桌面端 N4 则有 107 条 `Translate(...)` 键遗漏在 `zhHansMessages` 之外导致中文模式回退英文；移动端也缺少与桌面端 `language` 对齐的应用内语言切换。
+- **证据**：2026-12-06 全端 N4 国际化审计：Android `values` / `values-zh` 键对齐且 N4 全部使用 `stringResource`；iOS 原无 `.strings` / `NSLocalizedString`；桌面端 N4 缺失 107 条中文翻译。修复后由 `internal/repoguard/mobile_i18n_test.go`（`TestIOSN4UserTextIsLocalized`、`TestAndroidStringsLocaleParity`、`TestAndroidN4HasNoHardcodedChinese`、`TestDesktopN4TranslateKeysInZhHans`）全量守卫。
 - **Seen**：1×（2026-12-06）
-- **正确做法**：新增文案时先加 Android 两份 strings、iOS `Localizable.strings`，再写 UI；语言偏好统一用账号字段 `language`（`system` / `zh-Hans` / `en`）；遗留的 iOS `Views/*` 与 `DeskPeerCore` 文案暂未本地化，迁移到 N4 时一并纳入守卫范围。
+- **正确做法**：新增文案时同步补齐对应语言表（桌面 `i18n.go`、Android 两份 `strings.xml`、iOS `Localizable.strings`），再写 UI；语言偏好统一用账号字段 `language`（`system` / `zh-Hans` / `en`）；仅遗留的旧版 iOS `Views/*` 暂未本地化，迁移到 N4 时一并纳入守卫范围。

@@ -240,7 +240,7 @@ struct N4CustomIceSection: View {
                         .focused($focusedField, equals: .password)
                 }
             } else {
-                N4FieldBox(label: "Shared Secret（static-auth-secret）", focused: focusedField == .secret) {
+                N4FieldBox(label: L10n.t("共享密钥（static-auth-secret）"), focused: focusedField == .secret) {
                     SecureField(editor.canPreserveSecret ? L10n.t("已保存，留空保持不变") : L10n.t("至少 8 位密钥"), text: $editor.secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

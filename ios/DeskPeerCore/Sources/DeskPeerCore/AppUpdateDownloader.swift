@@ -620,7 +620,7 @@ extension AppUpdateChecker {
         }
         let hardCap = max(Int64(1), min(maxBytes, Self.defaultMaxUpdateBytes))
         if release.size > hardCap {
-            throw AppUpdateError.downloadFailed("安装包体积超过允许上限。")
+            throw AppUpdateError.downloadFailed(CoreL10n.t("安装包体积超过允许上限。"))
         }
 
         var updatesDir: URL
@@ -637,7 +637,7 @@ extension AppUpdateChecker {
         guard let targetURL = Self.resolveSafeUpdateFileURL(in: updatesDir, fileName: release.ipaName),
               let partURL = Self.resolveSafeUpdateFileURL(in: updatesDir, fileName: "\(release.ipaName).part"),
               let metaURL = Self.resolveSafeUpdateFileURL(in: updatesDir, fileName: "\(release.ipaName).part.meta") else {
-            throw AppUpdateError.downloadFailed("安装包文件名无效。")
+            throw AppUpdateError.downloadFailed(CoreL10n.t("安装包文件名无效。"))
         }
 
         let clearPartAndMeta: @Sendable () -> Void = {
@@ -797,7 +797,7 @@ extension AppUpdateChecker {
                 guard let http = response as? HTTPURLResponse else {
                     streamTask.cancel()
                     streamSession.invalidateAndCancel()
-                    throw AppUpdateError.downloadFailed("下载安装包失败：无效响应。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败：无效响应。"))
                 }
 
                 var append = false
@@ -844,18 +844,18 @@ extension AppUpdateChecker {
                             fallbacks += 1
                             continue
                         }
-                        throw AppUpdateError.downloadFailed("下载安装包失败（HTTP 206 Range 校验失败）。")
+                        throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败（HTTP 206 Range 校验失败）。"))
                     }
                     guard let parsed else {
                         streamTask.cancel()
                         streamSession.invalidateAndCancel()
-                        throw AppUpdateError.downloadFailed("下载安装包失败（HTTP 206 Range 校验失败）。")
+                        throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败（HTTP 206 Range 校验失败）。"))
                     }
                     if computedExpected > hardCap || parsed.end >= hardCap {
                         streamTask.cancel()
                         streamSession.invalidateAndCancel()
                         clearPartAndMeta()
-                        throw AppUpdateError.downloadFailed("安装包体积超过允许上限。")
+                        throw AppUpdateError.downloadFailed(CoreL10n.t("安装包体积超过允许上限。"))
                     }
 
                     let newMeta = PartMeta(
@@ -908,7 +908,7 @@ extension AppUpdateChecker {
                         streamTask.cancel()
                         streamSession.invalidateAndCancel()
                         clearPartAndMeta()
-                        throw AppUpdateError.downloadFailed("安装包体积超过允许上限。")
+                        throw AppUpdateError.downloadFailed(CoreL10n.t("安装包体积超过允许上限。"))
                     }
                     clearPartAndMeta()
                     existingBytes = 0
@@ -990,13 +990,13 @@ extension AppUpdateChecker {
                         fallbacks += 1
                         continue
                     }
-                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP 416）。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败（HTTP 416）。"))
 
                 case 404, 410:
                     streamTask.cancel()
                     streamSession.invalidateAndCancel()
                     clearPartAndMeta()
-                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
 
                 case 408, 429, 500...599:
                     streamTask.cancel()
@@ -1008,7 +1008,7 @@ extension AppUpdateChecker {
                 default:
                     streamTask.cancel()
                     streamSession.invalidateAndCancel()
-                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
                 }
 
                 let handle: FileHandle
@@ -1067,7 +1067,7 @@ extension AppUpdateChecker {
                                 try? handle.close()
                                 handleClosed = true
                                 clearPartAndMeta()
-                                throw AppUpdateError.downloadFailed("下载安装包超过允许的大小上限。")
+                                throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包超过允许的大小上限。"))
                             }
                             try handle.write(contentsOf: chunk)
                             received += Int64(chunk.count)
@@ -1100,7 +1100,7 @@ extension AppUpdateChecker {
                     subRangeChunks += 1
                     if subRangeChunks > Self.maxSubRangeChunks {
                         clearPartAndMeta()
-                        throw AppUpdateError.downloadFailed("下载安装包失败（206 分段数超限）。")
+                        throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败（206 分段数超限）。"))
                     }
                     existingBytes = received
                     continue
@@ -1119,13 +1119,13 @@ extension AppUpdateChecker {
             } catch {
                 (existingBytes, meta) = inspectExistingBytes()
                 if meta?.segmented == true {
-                    throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
                 }
                 if existingBytes - bytesBeforeCall >= Self.retryProgressResetBytes {
                     consecutiveFailures = 0
                 }
                 if consecutiveFailures >= retriesAllowed || totalRecoveries >= totalRecoveryCap {
-                    throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
                 }
                 let delayMs: UInt64 = retryBackoffMs.isEmpty ? 1500 : retryBackoffMs[min(consecutiveFailures, retryBackoffMs.count - 1)]
                 consecutiveFailures += 1
@@ -1182,7 +1182,7 @@ extension AppUpdateChecker {
                 guard let http = response as? HTTPURLResponse else {
                     task.cancel()
                     session.invalidateAndCancel()
-                    throw AppUpdateError.downloadFailed("下载安装包失败：无效响应。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败：无效响应。"))
                 }
                 switch http.statusCode {
                 case 206:
@@ -1242,7 +1242,7 @@ extension AppUpdateChecker {
                     task.cancel()
                     session.invalidateAndCancel()
                     clearPartAndMeta()
-                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
                 case 408, 429, 500...599:
                     task.cancel()
                     session.invalidateAndCancel()
@@ -1250,7 +1250,7 @@ extension AppUpdateChecker {
                 default:
                     task.cancel()
                     session.invalidateAndCancel()
-                    throw AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
                 }
             } catch let err as AppUpdateError {
                 throw err
@@ -1259,7 +1259,7 @@ extension AppUpdateChecker {
                 throw CancellationError()
             } catch {
                 if consecutive >= retriesAllowed {
-                    throw AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                    throw AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
                 }
                 let delayMs: UInt64 = retryBackoffMs.isEmpty ? 1500 : retryBackoffMs[min(consecutive, retryBackoffMs.count - 1)]
                 consecutive += 1
@@ -1422,7 +1422,7 @@ extension AppUpdateChecker {
                                 session.invalidateAndCancel()
                                 state.markPurged()
                                 clearPartAndMeta()
-                                let err = AppUpdateError.downloadFailed("下载安装包失败（HTTP 206 Range 校验失败）。")
+                                let err = AppUpdateError.downloadFailed(CoreL10n.t("下载安装包失败（HTTP 206 Range 校验失败）。"))
                                 state.recordError(err)
                                 throw err
                             }
@@ -1472,14 +1472,14 @@ extension AppUpdateChecker {
                                 (response.expectedContentLength > 0 && response.expectedContentLength != totalSize) {
                                 state.markPurged()
                                 clearPartAndMeta()
-                                let err = AppUpdateError.downloadFailed("安装包内容已更新，请重试下载。")
+                                let err = AppUpdateError.downloadFailed(CoreL10n.t("安装包内容已更新，请重试下载。"))
                                 state.recordError(err)
                                 throw err
                             }
                             if state.tryActivateFallbackSingle() {
                                 return
                             }
-                            let err = AppUpdateError.downloadFailed("服务器不支持分段下载（HTTP 200）。")
+                            let err = AppUpdateError.downloadFailed(CoreL10n.t("服务器不支持分段下载（HTTP 200）。"))
                             state.recordError(err)
                             throw err
 
@@ -1488,7 +1488,7 @@ extension AppUpdateChecker {
                             session.invalidateAndCancel()
                             state.markPurged()
                             clearPartAndMeta()
-                            let err = AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                            let err = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
                             state.recordError(err)
                             throw err
 
@@ -1500,7 +1500,7 @@ extension AppUpdateChecker {
                         default:
                             task.cancel()
                             session.invalidateAndCancel()
-                            let err = AppUpdateError.downloadFailed("下载安装包失败（HTTP \(http.statusCode)）。")
+                            let err = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode))
                             state.recordError(err)
                             throw err
                         }
@@ -1519,7 +1519,7 @@ extension AppUpdateChecker {
                             consecutive = 0
                         }
                         guard consecutive < retriesAllowed, state.consumeTotalRecovery() else {
-                            let wrapped = AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                            let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
                             state.recordError(wrapped)
                             throw wrapped
                         }
@@ -1598,7 +1598,7 @@ extension AppUpdateChecker {
                             if pos <= cur.e {
                                 state.persistMeta(synchronize: true)
                                 guard state.requeueFront(ByteRange(s: pos, e: cur.e)) else {
-                                    let wrapped = AppUpdateError.downloadFailed("下载安装包失败：\(error.localizedDescription)")
+                                    let wrapped = AppUpdateError.downloadFailed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription))
                                     state.recordError(wrapped)
                                     throw wrapped
                                 }
@@ -1610,7 +1610,7 @@ extension AppUpdateChecker {
                         if !state.isAborted() && pos <= cur.e {
                             state.persistMeta(synchronize: true)
                             guard state.requeueFront(ByteRange(s: pos, e: cur.e)) else {
-                                let wrapped = AppUpdateError.downloadFailed("下载安装包中断。")
+                                let wrapped = AppUpdateError.downloadFailed(CoreL10n.t("下载安装包中断。"))
                                 state.recordError(wrapped)
                                 throw wrapped
                             }
@@ -1645,7 +1645,7 @@ extension AppUpdateChecker {
         state.persistMeta(synchronize: true)
         state.closeHandle()
         if state.completedTotalBytes() != totalSize {
-            throw AppUpdateError.downloadFailed("分段下载未完整完成。")
+            throw AppUpdateError.downloadFailed(CoreL10n.t("分段下载未完整完成。"))
         }
     }
 }

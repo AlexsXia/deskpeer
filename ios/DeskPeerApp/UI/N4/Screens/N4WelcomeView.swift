@@ -29,7 +29,7 @@ struct N4WelcomeView: View {
                             Text("DeskPeer")
                                 .font(.system(size: N4TokensGen.textLg, weight: .bold))
                                 .foregroundStyle(n4.textPrimary)
-                            Text("SELF-HOSTED · P2P ENCRYPTED")
+                            Text(L10n.t("自托管 · P2P 加密"))
                                 .font(.system(size: N4TokensGen.textXs))
                                 .foregroundStyle(n4.textMuted)
                         }

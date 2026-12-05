@@ -114,7 +114,7 @@ func renderCustomICEDraftEditor(c *ui.Context, tok styles.Tokens, ci uibridge.Cu
 	kit.Groove(c, tok, 12, 14, 10, styles.RadiusMD, func() {
 		kit.TextField(c, tok, ci.DraftHost, kit.TextFieldOpts{
 			Label:       act.Translate("TURN host or URLs"),
-			Placeholder: "203.0.113.10:3478 or turn:host:3478?transport=udp",
+			Placeholder: act.Translate("203.0.113.10:3478 or turn:host:3478?transport=udp"),
 			Icon:        icons.Server,
 			Height:      36,
 			OnChange:    cAct.SetDraftHost,

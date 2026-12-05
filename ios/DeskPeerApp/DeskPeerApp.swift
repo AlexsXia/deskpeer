@@ -1,3 +1,4 @@
+import DeskPeerCore
 import SwiftUI
 
 enum AppTab: Hashable {
@@ -10,6 +11,10 @@ enum AppTab: Hashable {
 struct DeskPeerApp: App {
     @UIApplicationDelegateAdaptor(DeskPeerAppDelegate.self) private var appDelegate
     @StateObject private var vm = AppViewModel()
+
+    init() {
+        CoreL10n.install { L10n.t($0) }
+    }
 
     private var overriddenColorScheme: ColorScheme? {
         switch vm.colorMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
