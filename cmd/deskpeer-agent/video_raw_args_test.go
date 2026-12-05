@@ -25,22 +25,29 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	args := videoRawStdinArgs("nv12", 1920, 1080, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"-use_wallclock_as_timestamps 1",
 		"-f rawvideo",
 		"-pixel_format nv12",
 		"-video_size 1920x1080",
 		"-framerate 60",
 		"-i pipe:0",
+		"-fps_mode passthrough",
 		"-c:v libvpx-vp9",
-		"-crf 16",
+		"-crf 18",
+		"-qmax 56",
+		"-max-intra-rate 180",
+		"-static-thresh 1",
 		"-b:v 12000000",
 		"-maxrate 12000000",
-		"-g 120",
+		"-bufsize 3000000",
+		"-g 180",
 		"pipe:1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("raw stdin args missing %q: %s", want, joined)
 		}
+	}
+	if strings.Contains(joined, "-use_wallclock_as_timestamps") {
+		t.Fatalf("steady-paced raw stdin args must not pass -use_wallclock_as_timestamps: %s", joined)
 	}
 	if slices.Contains(args, "-nostdin") {
 		t.Fatalf("raw stdin args must not pass -nostdin: %s", joined)
@@ -55,14 +62,14 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-crf 12"} {
+	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-crf 16", "-qmax 50"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}
 	}
 
 	y4m := strings.Join(videoY4MStdinArgs(protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 0), " ")
-	for _, want := range []string{"-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int", "format=yuv420p"} {
+	for _, want := range []string{"-use_wallclock_as_timestamps 1", "-f yuv4mpegpipe", "-i pipe:0", "scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int", "format=yuv420p"} {
 		if !strings.Contains(y4m, want) {
 			t.Fatalf("y4m stdin args missing %q: %s", want, y4m)
 		}

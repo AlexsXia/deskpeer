@@ -905,9 +905,10 @@ class ResumableFileDownloaderTest {
     fun parallelDownloadPersistsSegmentsAndResumesOnlyMissing() = runBlocking {
         val payload = samplePayload(256 * 1024)
         val sha = sha256Hex(payload)
-        val failMiddle = AtomicInteger(1)
+        val failLast = AtomicInteger(1)
         val resumedServed = AtomicLong(0L)
-        val middleHit = CountDownLatch(1)
+        val firstProgressRecorded = CountDownLatch(1)
+        val lastChunkFailed = CountDownLatch(1)
 
         MiniHttpServer { headers, out ->
             val range = headers["range"]
@@ -923,18 +924,18 @@ class ResumableFileDownloaderTest {
                     offset = 0,
                     length = 64 * 1024,
                 )
-                middleHit.await(2, TimeUnit.SECONDS)
-                runCatching {
-                    out.write(payload, 64 * 1024, payload.size - 64 * 1024)
-                    out.flush()
-                }
+                // Keep the 200 OK socket open (without feeding later chunks) until the
+                // failing range chunk has returned 502, so worker 0 can never silently
+                // stream all remaining bytes over the initial connection.
+                lastChunkFailed.await(5, TimeUnit.SECONDS)
                 return@MiniHttpServer
             }
             val parts = range.removePrefix("bytes=").split("-")
             val start = parts[0].toInt()
             val end = if (parts.size > 1 && parts[1].isNotEmpty()) parts[1].toInt() else payload.size - 1
-            if (failMiddle.get() == 1 && start >= 64 * 1024 && start < 128 * 1024) {
-                middleHit.countDown()
+            if (failLast.get() == 1 && start >= 192 * 1024) {
+                firstProgressRecorded.await(5, TimeUnit.SECONDS)
+                lastChunkFailed.countDown()
                 out.writeHttpResponse(
                     statusLine = "502 Bad Gateway",
                     headers = listOf("Content-Length" to "0"),
@@ -942,7 +943,7 @@ class ResumableFileDownloaderTest {
                 return@MiniHttpServer
             }
             val len = end - start + 1
-            if (failMiddle.get() == 0) {
+            if (failLast.get() == 0) {
                 resumedServed.addAndGet(len.toLong())
             }
             out.writeHttpResponse(
@@ -976,8 +977,13 @@ class ResumableFileDownloaderTest {
                     parallelThresholdBytes = 64L * 1024L,
                     chunkSizeBytes = 64L * 1024L,
                     maxAutoRetries = 0,
+                    onProgress = { received, _ ->
+                        if (received >= 64L * 1024L) {
+                            firstProgressRecorded.countDown()
+                        }
+                    },
                 )
-                fail("expected failure when middle chunk returns 502 with maxAutoRetries=0")
+                fail("expected failure when last chunk returns 502 with maxAutoRetries=0")
             } catch (_: IOException) {
             }
 
@@ -991,7 +997,7 @@ class ResumableFileDownloaderTest {
             assertNotNull("expected partial segmented progress recorded", partialProgress)
             assertTrue("expected partial progress in (0, 1), got $partialProgress", partialProgress!! > 0f && partialProgress < 1f)
 
-            failMiddle.set(0)
+            failLast.set(0)
             ResumableFileDownloader.download(
                 client = client,
                 url = url,

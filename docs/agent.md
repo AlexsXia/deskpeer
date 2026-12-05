@@ -51,6 +51,7 @@ deskpeer-agent
 连接方式：
 - **同账号直连**：在桌面端、Android 或 iOS 登录同一账号，在「我的设备」中点击该主机即可直接进入交互式 CLI 终端并支持双向文件传输（P2P 优先，受阻可走 TURN）。
 - **跨账号 / 免登录连接**：在任意控制端输入 `deskpeer-agent status` 输出的 **9 位固定设备码 + 6 位无人值守 PIN** 即可直连。
+- **自动继承自建 STUN/TURN**：若当前账号已在任意客户端的 **设置 → 自定义 STUN / TURN 中继** 中配置了自建中继，无桌面 Agent 无需本地额外配置，会通过 `/api/v1/ice` 自动获取并使用（参见 [`docs/self-hosting.md`](self-hosting.md)）。
 
 也可以仍通过环境变量或只读凭据文件启动：
 

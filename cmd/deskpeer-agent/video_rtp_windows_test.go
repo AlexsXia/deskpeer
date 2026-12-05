@@ -13,13 +13,13 @@ import (
 )
 
 func TestDXGIKeepaliveIntervalFeedsNominalRate(t *testing.T) {
-	// SVT-AV1 budgets bits per nominal frame, so DXGI repeats the last frame
-	// every frame interval instead of only every 100 ms.
+	// All raw-pipe encoders receive a steady nominal frame cadence so DXGI
+	// never collapses the reported FPS to 2 fps on idle desktops.
 	if got := dxgiKeepaliveInterval("libsvtav1", 60); got != time.Second/60 {
 		t.Fatalf("dxgiKeepaliveInterval(libsvtav1, 60) = %s, want %s", got, time.Second/60)
 	}
-	if got := dxgiKeepaliveInterval("libvpx-vp9", 60); got != 500*time.Millisecond {
-		t.Fatalf("dxgiKeepaliveInterval(libvpx-vp9) = %s, want 500ms", got)
+	if got := dxgiKeepaliveInterval("libvpx-vp9", 60); got != time.Second/60 {
+		t.Fatalf("dxgiKeepaliveInterval(libvpx-vp9, 60) = %s, want %s", got, time.Second/60)
 	}
 }
 
@@ -32,9 +32,12 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-deadline realtime",
 		"-cpu-used 8",
 		"-qmin 4",
-		"-qmax 38",
-		"-crf 16",
+		"-qmax 56",
+		"-crf 18",
 		"-undershoot-pct 95",
+		"-overshoot-pct 15",
+		"-max-intra-rate 180",
+		"-static-thresh 1",
 		"-tile-columns 2",
 		"-row-mt 1",
 		"-tune-content screen",
@@ -44,8 +47,9 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedMonitor(t *testing.T) {
 		"-framerate 60",
 		"-b:v 12000000",
 		"-maxrate 12000000",
+		"-bufsize 3000000",
 		"-threads",
-		"-g 120",
+		"-g 180",
 		"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
@@ -75,7 +79,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1",
+		"-svtav1-params rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {

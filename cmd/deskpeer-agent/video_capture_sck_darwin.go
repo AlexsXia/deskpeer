@@ -159,20 +159,18 @@ func startVideoCaptureWithRelayCap(
 
 func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, keepaliveInterval time.Duration, stdin io.WriteCloser) error {
 	buf := make([]byte, stream.FrameSize())
-	hasFrame := false
-	lastWrite := time.Time{}
 	if keepaliveInterval <= 0 {
-		keepaliveInterval = 500 * time.Millisecond
+		keepaliveInterval = time.Second / 60
 	}
-	maxReadTimeoutMs := min(100, max(int(keepaliveInterval/time.Millisecond)/2, 20))
+	pacer := newRawFramePacer(keepaliveInterval)
+	maxReadTimeoutMs := min(100, max(int(keepaliveInterval/time.Millisecond), 16))
+	pendingFresh := false
 
 	for ctx.Err() == nil {
-		readTimeoutMs := maxReadTimeoutMs
-		if hasFrame {
-			// Wake up in time to repeat the last frame when the next keepalive
-			// write is due (frame-interval keepalives for nominal-rate encoders).
-			due := int(time.Until(lastWrite.Add(keepaliveInterval)) / time.Millisecond)
-			readTimeoutMs = max(1, min(maxReadTimeoutMs, due))
+		now := time.Now()
+		readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
+		if readTimeoutMs < 1 {
+			readTimeoutMs = 1
 		}
 		got, err := stream.ReadFrame(buf, readTimeoutMs)
 		if err != nil {
@@ -182,25 +180,20 @@ func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, kee
 			return err
 		}
 		if got {
-			hasFrame = true
-			if _, werr := stdin.Write(buf); werr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return werr
-			}
-			lastWrite = time.Now()
+			pendingFresh = true
+		}
+		emitNow := time.Now()
+		if !pacer.shouldEmit(emitNow, pendingFresh) {
 			continue
 		}
-		if hasFrame && keepaliveDue(lastWrite, keepaliveInterval, time.Now()) {
-			if _, werr := stdin.Write(buf); werr != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return werr
+		if _, werr := stdin.Write(buf); werr != nil {
+			if ctx.Err() != nil {
+				return nil
 			}
-			lastWrite = time.Now()
+			return werr
 		}
+		pendingFresh = false
+		pacer.markEmitted(emitNow)
 	}
 	return nil
 }

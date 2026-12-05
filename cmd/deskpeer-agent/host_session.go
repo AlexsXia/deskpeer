@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"time"
 
 	"syngnat.top/deskpeer/internal/audio"
@@ -195,6 +196,16 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.privacyCurtain.Store(false)
 			return
 		}
+		if backend := s.currentCaptureBackend(); !captureBackendSupportsPrivacyCurtain(runtime.GOOS, backend) {
+			if a.log != nil {
+				a.log.Warn("refusing privacy curtain on incompatible capture backend", "session_id", s.id, "capture", backend)
+			}
+			s.privacyCurtain.Store(false)
+			s.addHostAudit("curtain", "当前视频采集模式（"+backend+"）不支持本机隐私黑屏，已避免远端画面变黑")
+			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "本机当前采集后端不支持隐私黑屏（需要 DXGI 采集），已自动关闭以保持远端画面正常。")
+			s.publishHostPresence()
+			return
+		}
 		a.curtainMu.Lock()
 		ctrl := a.curtain
 		a.curtainMu.Unlock()
@@ -204,12 +215,14 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 			s.publishHostPresence()
 			return
 		}
+		s.curtainGuard.resetForEnable()
 		if err := ctrl.Enable(func() { a.handleLocalPrivacyCurtainEscape(s.id) }); err != nil {
 			if a.log != nil {
 				a.log.Warn("enable privacy curtain failed", "session_id", s.id, "err", err)
 			}
 			s.privacyCurtain.Store(false)
 			s.addHostAudit("curtain", "本机隐私黑屏开启失败："+err.Error())
+			s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, "被控端不支持防窥隐私黑屏（Windows 需要 10 2004 / Build 19041 及以上版本）："+err.Error())
 			s.publishHostPresence()
 			return
 		}
@@ -231,6 +244,70 @@ func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
 	s.privacyCurtain.Store(false)
 	s.addHostAudit("curtain", "已关闭本机防窥隐私黑屏")
 	s.publishHostPresence()
+}
+
+func (a *agent) abortPrivacyCurtain(s *liveSession, reason, auditMsg, controllerMsg string) {
+	if a == nil || s == nil {
+		return
+	}
+	if !s.privacyCurtain.Swap(false) {
+		return
+	}
+	a.disablePrivacyCurtain()
+	if a.log != nil {
+		a.log.Warn("auto-disabled privacy curtain to protect remote video", "session_id", s.id, "reason", reason)
+	}
+	if auditMsg != "" {
+		s.addHostAudit("curtain", auditMsg)
+	}
+	if controllerMsg != "" {
+		s.sendControlError(protocol.ErrorCodePrivacyCurtainUnsupported, controllerMsg)
+	}
+	s.publishHostPresence()
+}
+
+func (s *liveSession) currentCaptureBackend() string {
+	if s == nil {
+		return ""
+	}
+	if v, ok := s.activeCaptureBackend.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+func (s *liveSession) setActiveCaptureBackend(backend string) {
+	if s == nil {
+		return
+	}
+	s.activeCaptureBackend.Store(backend)
+	if !captureBackendSupportsPrivacyCurtain(runtime.GOOS, backend) && s.privacyCurtain.Load() && s.agent != nil {
+		s.agent.abortPrivacyCurtain(
+			s,
+			"incompatible_capture_backend:"+backend,
+			"采集已回退至 "+backend+"，已自动关闭本机隐私黑屏以防止远端黑屏",
+			"被控端采集模式已回退为兼容模式（"+backend+"），已自动关闭隐私黑屏以保持远端画面正常。",
+		)
+	}
+}
+
+func (s *liveSession) observeCapturedBGRAFrame(bgra []byte, width, height int, maskedOut bool) {
+	if s == nil {
+		return
+	}
+	curtainActive := s.privacyCurtain.Load()
+	if !s.curtainGuard.shouldSample(curtainActive) {
+		return
+	}
+	isBlack := capture.IsBGRAFrameMostlyBlack(bgra, width, height)
+	if shouldAbort, reason := s.curtainGuard.observe(time.Now(), curtainActive, isBlack, maskedOut); shouldAbort && s.agent != nil {
+		go s.agent.abortPrivacyCurtain(
+			s,
+			reason,
+			"检测到开启隐私黑屏后远端画面持续全黑（"+reason+"），已自动关闭隐私黑屏以恢复画面",
+			"检测到被控端显卡或系统未能排除隐私黑屏层导致画面发黑，已自动关闭隐私黑屏以恢复画面。",
+		)
+	}
 }
 
 func (a *agent) isLiveSessionActive(s *liveSession) bool {

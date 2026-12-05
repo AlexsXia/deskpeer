@@ -9,7 +9,6 @@ import (
 	"syngnat.top/deskpeer/internal/autostart"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
-	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/unattended"
 	"syngnat.top/deskpeer/internal/winlock"
 )
@@ -150,6 +149,8 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 		a.renderLegacyTURNNodeSelector(c, p, false)
 	})
 
+	a.renderLegacyCustomICESection(c, p)
+
 	// Card B: Window & Tray Behavior
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Window & Tray Behavior").FontSize(13).FontWeight(700).TextColor(p.Text)
@@ -244,10 +245,11 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 	elevatedCard(c, p, 16, 18, 12, func() {
 		tText(c, "Privacy, Lock & Startup").FontSize(13).FontWeight(700).TextColor(p.Text)
 
-		curtainOn := a.hostPrivacyCurtain
+		curtainSupported := privacyCurtainSupported()
+		curtainOn := a.hostPrivacyCurtain && curtainSupported
 		curtainDesc := "Cover local screens in pure black while controlled; remote view and input stay normal (Ctrl+Alt+P to exit locally)."
-		if !privacycurtain.Supported() {
-			curtainDesc = "Supported on Windows 10 2004+, macOS, and Linux X11 controlled hosts (Linux Wayland is not supported)."
+		if !curtainSupported {
+			curtainDesc = "Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported)."
 		}
 		compactToggleRow(c, p, "Host privacy blackout screen", curtainDesc, &curtainOn, func(v bool) {
 			a.setPersistentHostPrivacyCurtain(v)

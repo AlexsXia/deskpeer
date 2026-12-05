@@ -2146,4 +2146,298 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(scrollSnap.lines.contains("L2060"))
         XCTAssertFalse(scrollSnap.lines.contains("L1"))
     }
+
+    func testCustomIceModelsPerNodeCredentialsAndServerSpecs() async throws {
+        // 1. TurnNodeInfo with username/credential/custom present & omitted
+        let customNodeJSON = Data(#"{"host":"203.0.113.50","label":"香港自建","urls":["turn:203.0.113.50:3478?transport=udp","turn:203.0.113.50:3478?transport=tcp"],"max_kbps":200000,"username":"custom-u","credential":"custom-c","custom":true}"#.utf8)
+        let customNode = try Wire.decoder.decode(TurnNodeInfo.self, from: customNodeJSON)
+        XCTAssertEqual(customNode.host, "203.0.113.50")
+        XCTAssertEqual(customNode.displayName, "香港自建")
+        XCTAssertEqual(customNode.maxKbps, 200000)
+        XCTAssertEqual(customNode.username, "custom-u")
+        XCTAssertEqual(customNode.credential, "custom-c")
+        XCTAssertTrue(customNode.custom)
+
+        let legacyNode = try Wire.decoder.decode(
+            TurnNodeInfo.self,
+            from: Data(#"{"host":"43.139.148.5","urls":["turn:43.139.148.5:3478?transport=udp"]}"#.utf8)
+        )
+        XCTAssertNil(legacyNode.username)
+        XCTAssertNil(legacyNode.credential)
+        XCTAssertFalse(legacyNode.custom)
+        XCTAssertEqual(legacyNode.maxKbps, 0)
+
+        // 2. CustomIceRequest & CustomIceResponse JSON round-trip & Go omitempty compatibility
+        let req = CustomIceRequest(
+            mode: CustomIceRequest.modeMerge,
+            stunUrls: ["stun:203.0.113.50:3478"],
+            turnNodes: [
+                CustomTurnNodeInput(
+                    host: "203.0.113.50:3478",
+                    label: "香港自建",
+                    urls: [],
+                    maxKbps: 200000,
+                    authType: CustomIceRequest.authTypeSecret,
+                    authSecret: "super-secret-key"
+                ),
+                CustomTurnNodeInput(
+                    host: "",
+                    label: "备用静态",
+                    urls: ["turns:turn.backup.example:5349?transport=tcp"],
+                    maxKbps: 20000,
+                    authType: CustomIceRequest.authTypeStatic,
+                    username: "alice",
+                    password: "pw-123"
+                ),
+            ]
+        )
+        let reqData = try Wire.encoder.encode(req)
+        let reqJSON = String(data: reqData, encoding: .utf8) ?? ""
+        XCTAssertTrue(reqJSON.contains("\"stun_urls\""))
+        XCTAssertTrue(reqJSON.contains("\"turn_nodes\""))
+        XCTAssertTrue(reqJSON.contains("\"max_kbps\":200000"))
+        XCTAssertTrue(reqJSON.contains("\"auth_secret\":\"super-secret-key\""))
+        XCTAssertEqual(try Wire.decoder.decode(CustomIceRequest.self, from: reqData), req)
+
+        let respJSON = Data(#"""
+        {
+          "mode": "merge",
+          "stun_urls": ["stun:203.0.113.50:3478"],
+          "turn_nodes": [
+            {
+              "host": "203.0.113.50",
+              "label": "香港自建",
+              "urls": ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+              "max_kbps": 200000,
+              "auth_type": "secret",
+              "has_secret": true
+            },
+            {
+              "host": "turn.backup.example",
+              "urls": ["turns:turn.backup.example:5349?transport=tcp"],
+              "auth_type": "static",
+              "username": "alice",
+              "has_password": true
+            }
+          ],
+          "updated_at": "2026-12-05T08:00:00Z"
+        }
+        """#.utf8)
+        let resp = try Wire.decoder.decode(CustomIceResponse.self, from: respJSON)
+        XCTAssertEqual(resp.mode, "merge")
+        XCTAssertEqual(resp.stunUrls, ["stun:203.0.113.50:3478"])
+        XCTAssertEqual(resp.turnNodes.count, 2)
+        XCTAssertTrue(resp.turnNodes[0].hasSecret)
+        XCTAssertFalse(resp.turnNodes[0].hasPassword)
+        XCTAssertEqual(resp.turnNodes[1].username, "alice")
+        XCTAssertTrue(resp.turnNodes[1].hasPassword)
+        XCTAssertEqual(resp.turnNodes[1].maxKbps, 0)
+        XCTAssertEqual(try Wire.decoder.decode(CustomIceResponse.self, from: try Wire.encoder.encode(resp)), resp)
+        XCTAssertEqual(
+            try Wire.decoder.decode(CustomIceResponse.self, from: Data(#"{"mode":"off"}"#.utf8)),
+            CustomIceResponse(mode: "off")
+        )
+
+        // 3. selectCredentials & extractNodes & repairFakeIceCredentials preserve per-node credentials & custom
+        let mergeCreds = IceCredentials(
+            urls: [
+                "stun:203.0.113.50:3478",
+                "stun:43.139.148.5:3478",
+                "turn:203.0.113.50:3478?transport=udp",
+                "turn:203.0.113.50:3478?transport=tcp",
+                "turn:43.139.148.5:3478?transport=udp",
+            ],
+            username: "official-u",
+            credential: "official-c",
+            expiresAt: 1800000000,
+            turnNodes: [
+                TurnNodeInfo(
+                    host: "203.0.113.50",
+                    label: "香港自建",
+                    urls: ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                    maxKbps: 200000,
+                    username: "custom-u",
+                    credential: "custom-c",
+                    custom: true
+                ),
+                TurnNodeInfo(
+                    host: "43.139.148.5",
+                    label: "官方广州",
+                    urls: ["turn:43.139.148.5:3478?transport=udp"],
+                    maxKbps: 3200,
+                    username: "official-u",
+                    credential: "official-c",
+                    custom: false
+                ),
+            ]
+        )
+        let extracted = TurnNodeSelector.extractNodes(from: mergeCreds)
+        XCTAssertEqual(extracted.count, 2)
+        XCTAssertTrue(extracted[0].custom)
+        XCTAssertEqual(extracted[0].username, "custom-u")
+        XCTAssertEqual(extracted[0].credential, "custom-c")
+        XCTAssertFalse(extracted[1].custom)
+
+        let (selected, chosenHost) = TurnNodeSelector.selectCredentials(mergeCreds, preferredHost: "203.0.113.50", probes: [])
+        XCTAssertEqual(chosenHost, "203.0.113.50")
+        XCTAssertEqual(selected.username, "custom-u")
+        XCTAssertEqual(selected.credential, "custom-c")
+        XCTAssertEqual(selected.turnNodes?.count, 1)
+        XCTAssertEqual(selected.turnNodes?.first?.custom, true)
+        XCTAssertEqual(selected.turnNodes?.first?.username, "custom-u")
+        XCTAssertFalse(selected.urls.contains("turn:43.139.148.5:3478?transport=udp"))
+
+        let fakeCustom = IceCredentials(
+            urls: ["turn:turn.custom.example:3478?transport=udp"],
+            username: "official-u",
+            credential: "official-c",
+            turnNodes: [
+                TurnNodeInfo(
+                    host: "turn.custom.example",
+                    label: "自建域名",
+                    urls: ["turn:turn.custom.example:3478?transport=udp"],
+                    maxKbps: 100000,
+                    username: "custom-u",
+                    credential: "custom-c",
+                    custom: true
+                ),
+            ]
+        )
+        let repairedCustom = NatProbe.repairFakeIceCredentials(fakeCustom) { host in
+            if host == "turn.custom.example" { return ["198.18.0.9"] }
+            if host == "stun.custom.example" { return ["203.0.113.99"] }
+            return []
+        }
+        XCTAssertEqual(repairedCustom.turnNodes?.first?.host, "203.0.113.99")
+        XCTAssertEqual(repairedCustom.turnNodes?.first?.username, "custom-u")
+        XCTAssertEqual(repairedCustom.turnNodes?.first?.credential, "custom-c")
+        XCTAssertEqual(repairedCustom.turnNodes?.first?.custom, true)
+
+        // 4. buildIceServerSpecs splits custom + official TURN nodes with distinct credentials
+        XCTAssertEqual(
+            TurnNodeSelector.buildIceServerSpecs(creds: mergeCreds, forceTurn: false),
+            [IceServerSpec(urls: ["stun:203.0.113.50:3478", "stun:43.139.148.5:3478"], username: nil, credential: nil)]
+        )
+        XCTAssertEqual(
+            TurnNodeSelector.buildIceServerSpecs(creds: mergeCreds, forceTurn: true),
+            [
+                IceServerSpec(
+                    urls: ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                    username: "custom-u",
+                    credential: "custom-c"
+                ),
+                IceServerSpec(
+                    urls: ["turn:43.139.148.5:3478?transport=udp"],
+                    username: "official-u",
+                    credential: "official-c"
+                ),
+            ]
+        )
+        XCTAssertEqual(
+            TurnNodeSelector.buildIceServerSpecs(creds: selected, forceTurn: true),
+            [
+                IceServerSpec(
+                    urls: ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                    username: "custom-u",
+                    credential: "custom-c"
+                ),
+            ]
+        )
+        XCTAssertTrue(
+            TurnNodeSelector.buildIceServerSpecs(
+                creds: IceCredentials(urls: ["stun:203.0.113.50:3478"], turnNodes: []),
+                forceTurn: true
+            ).isEmpty
+        )
+
+        // 5. CustomIceFormHelper validation & ApiClient 404 fallback
+        let drafts = CustomIceFormHelper.drafts(from: resp.turnNodes)
+        XCTAssertEqual(drafts.count, 2)
+        XCTAssertTrue(drafts[0].hasSavedSecret)
+        XCTAssertTrue(drafts[1].hasSavedPassword)
+        let preserved = CustomIceFormHelper.validateAndMakeDraft(
+            addressInput: drafts[0].addressInput,
+            savedHost: drafts[0].savedHost,
+            label: "香港 200M",
+            authType: CustomIceRequest.authTypeSecret,
+            authSecret: "",
+            hasSavedSecret: true,
+            username: "",
+            savedUsername: "",
+            password: "",
+            hasSavedPassword: false,
+            maxMbpsInput: "200"
+        )
+        switch preserved {
+        case .success(let d):
+            XCTAssertEqual(d.toInput().maxKbps, 200000)
+            XCTAssertEqual(d.toInput().authSecret, "")
+        case .failure(let err):
+            XCTFail("Unexpected failure: \(err.message)")
+        }
+
+        var editorDrafts = drafts
+        var editorState = CustomIceEditorState()
+        XCTAssertFalse(editorState.isEditing)
+        editorState.load(from: editorDrafts[0])
+        XCTAssertTrue(editorState.isEditing)
+        XCTAssertTrue(editorState.canPreserveSecret)
+        editorState.label = "香港 200M 更新"
+        switch editorState.commit(into: &editorDrafts) {
+        case .success:
+            XCTAssertEqual(editorDrafts[0].label, "香港 200M 更新")
+        case .failure(let err):
+            XCTFail("Unexpected editor commit failure: \(err.message)")
+        }
+        editorState.address = "203.0.113.50:3478"
+        editorState.secret = "another-secret-123"
+        if case .success = editorState.commit(into: &editorDrafts) {
+            XCTFail("Duplicate host should fail")
+        }
+        editorState.reset()
+        XCTAssertFalse(editorState.hasAddressInput)
+
+        final class CustomIceStubURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let client, let h = Self.handler else { return }
+                let (status, data) = h(request)
+                let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                client.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(self, didLoad: data)
+                client.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CustomIceStubURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let client = ApiClient(secureStore: InMemorySecureStore(), defaultServerURL: "http://127.0.0.1:8080", urlSession: session)
+        CustomIceStubURLProtocol.handler = { req in
+            let path = req.url?.path ?? ""
+            if path == "/api/v1/auth/login" {
+                return (200, Data(#"{"access_token":"tok","refresh_token":"ref","expires_in":3600,"user":{"id":"u1","email":"a@b.com","role":"user"}}"#.utf8))
+            }
+            if path == "/api/v1/ice/custom" && req.httpMethod == "GET" {
+                return (404, Data(#"{"error":{"code":"not_found","message":"not found"}}"#.utf8))
+            }
+            if path == "/api/v1/ice/custom" && req.httpMethod == "PUT" {
+                return (200, respJSON)
+            }
+            if path == "/api/v1/ice/custom" && req.httpMethod == "DELETE" {
+                return (200, Data(#"{"mode":"off"}"#.utf8))
+            }
+            return (500, Data())
+        }
+        _ = try await client.login(email: "a@b.com", password: "password123")
+        let fallbackOff = try await client.getCustomIce()
+        XCTAssertEqual(fallbackOff, CustomIceResponse(mode: "off"))
+        let savedResp = try await client.updateCustomIce(req)
+        XCTAssertEqual(savedResp.mode, "merge")
+        let resetResp = try await client.deleteCustomIce()
+        XCTAssertEqual(resetResp, CustomIceResponse(mode: "off"))
+    }
 }

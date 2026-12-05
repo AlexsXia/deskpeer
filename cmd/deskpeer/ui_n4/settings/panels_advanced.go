@@ -129,13 +129,18 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			act.Translate("Immediately lock the local OS session when a remote controller disconnects."),
 			s.AutoLockOnDisconnect, false, reduceMotion, act.Settings.SetAutoLockOnDisconnect,
 		)
-		if s.PrivacyCurtainSupported {
-			kit.ToggleRow(c, tok,
-				act.Translate("Default privacy blackout curtain"),
-				act.Translate("Blank local monitors automatically during unattended sessions (Ctrl+Alt+P to exit)."),
-				s.PrivacyCurtainDefault, false, reduceMotion, act.Settings.SetPrivacyCurtainDefault,
-			)
+		curtainDesc := act.Translate("Blank local monitors automatically during unattended sessions (Ctrl+Alt+P to exit).")
+		if !s.PrivacyCurtainSupported {
+			curtainDesc = act.Translate("Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported).")
 		}
+		kit.ToggleRow(c, tok,
+			act.Translate("Default privacy blackout curtain"),
+			curtainDesc,
+			s.PrivacyCurtainDefault && s.PrivacyCurtainSupported,
+			!s.PrivacyCurtainSupported,
+			reduceMotion,
+			act.Settings.SetPrivacyCurtainDefault,
+		)
 		kit.ToggleRow(c, tok,
 			act.Translate("Launch DeskPeer at login"),
 			s.AutostartStatusText,

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/rtp"
+
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/videostream"
@@ -154,11 +156,13 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 		// PLIs that describe the previous process (or this run's first
 		// keyframe) must not immediately trigger another restart.
 		s.videoFrameAt.Store(0)
-		proc, captureBackend, err := startVideoCaptureWithRelayCap(procCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, encoderSpeed, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps, chroma444, hideCursor, allowNative, stderr)
+		captureCtx := withRawFrameObserver(procCtx, s.observeCapturedBGRAFrame)
+		proc, captureBackend, err := startVideoCaptureWithRelayCap(captureCtx, s.agent.loggerOrNil(), s.ffmpegPath, codec, encoder, encoderSpeed, monitor, width, height, fps, relay, fileActive, scale, settings.MaxBitrateKbps, relayCapKbps, chroma444, hideCursor, allowNative, stderr)
 		if err != nil {
 			cancel()
 			return fmt.Errorf("start %s encoder: %w", codec, err)
 		}
+		s.setActiveCaptureBackend(captureBackend)
 		stdout := proc.Stdout()
 		go watchDesktopSwitch(procCtx, proc.Desktop(), s.requestVideoReconfigure)
 		if hideCursor {
@@ -180,10 +184,34 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 		})
 
-		done := make(chan error, 1)
+		done := make(chan error, 2)
+		rtpSendQueue := make(chan []*rtp.Packet, 4)
+		pacerDone := make(chan struct{})
+		go func() {
+			defer close(pacerDone)
+			for packets := range rtpSendQueue {
+				if procCtx.Err() != nil {
+					return
+				}
+				if err := writePacedRTP(procCtx, packets, pacingBps, fps, relay, track.WriteRTP); err != nil {
+					if procCtx.Err() == nil {
+						done <- err
+					}
+					return
+				}
+				if s.videoFrameAt.Load() == 0 {
+					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
+				}
+				s.videoFrameSent.Store(true)
+				runFrames.Add(1)
+				s.videoFramesSent.Add(1)
+			}
+		}()
+
 		readerDone := make(chan struct{})
 		go func() {
 			defer close(readerDone)
+			defer close(rtpSendQueue)
 			reader, err := videostream.NewIVFFrameReader(stdout, codec)
 			if err != nil {
 				done <- err
@@ -199,21 +227,20 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 					}
 					return
 				}
-				lastFrameAt.Store(time.Now().UnixNano())
+				now := time.Now()
+				lastFrameAt.Store(now.UnixNano())
 				if firstFrameSeen.CompareAndSwap(false, true) {
 					firstFrameTimer.Stop()
 				}
-				packets := packetizer.PacketizeAt(frame, time.Now())
-				if err := writePacedRTP(procCtx, packets, pacingBps, fps, relay, track.WriteRTP); err != nil {
-					done <- err
+				packets := packetizer.PacketizeAt(frame, now)
+				if len(packets) == 0 {
+					continue
+				}
+				select {
+				case rtpSendQueue <- packets:
+				case <-procCtx.Done():
 					return
 				}
-				if s.videoFrameAt.Load() == 0 {
-					s.videoFrameAt.CompareAndSwap(0, time.Now().UnixNano())
-				}
-				s.videoFrameSent.Store(true)
-				runFrames.Add(1)
-				s.videoFramesSent.Add(1)
 			}
 		}()
 
@@ -268,6 +295,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			cancel()
 			<-watchdogDone
 			<-readerDone
+			<-pacerDone
 			_ = proc.Wait()
 			return nil
 		case <-s.videoChanged:
@@ -278,6 +306,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			cancel()
 			<-watchdogDone
 			<-readerDone
+			<-pacerDone
 			_ = proc.Wait()
 			return errVideoReconfigure
 		case err := <-done:
@@ -286,6 +315,7 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			cancel()
 			<-watchdogDone
 			<-readerDone
+			<-pacerDone
 			waitErr := proc.Wait()
 			if ctx.Err() != nil {
 				return nil

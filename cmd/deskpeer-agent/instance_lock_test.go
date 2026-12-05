@@ -142,6 +142,20 @@ func TestShouldReplaceLockHolder(t *testing.T) {
 	if !shouldReplaceLockHolder(replaceLockModeStale, deadParentHolder, shareSelf) {
 		t.Fatal("stale mode should allow share-only to replace orphaned account agent whose parent DeskPeer is dead")
 	}
+
+	sysSelf := self
+	sysSelf.IsSystem = true
+	if !shouldReplaceLockHolder(replaceLockModeStale, liveParentHolder, sysSelf) {
+		t.Fatal("signed-in LocalSystem service agent must reclaim lock from live non-system user-mode agent")
+	}
+	sysHolder := liveParentHolder
+	sysHolder.IsSystem = true
+	if shouldReplaceLockHolder(replaceLockModeStale, sysHolder, self) {
+		t.Fatal("non-system user-mode agent must NOT preempt live signed-in LocalSystem service agent under stale mode")
+	}
+	if !shouldReplaceLockHolder(replaceLockModeForce, sysHolder, self) {
+		t.Fatal("explicit force mode (e.g. after service uninstall) must still allow replacement")
+	}
 }
 
 func TestReadInstanceLockMetaFallbackToLegacyPID(t *testing.T) {

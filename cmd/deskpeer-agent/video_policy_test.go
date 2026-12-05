@@ -100,20 +100,23 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"libvpx-vp9",
 		"-cpu-used 8",
 		"-qmin 4",
-		"-qmax 38",
-		"-crf 16",
+		"-qmax 56",
+		"-crf 18",
+		"-overshoot-pct 15",
+		"-max-intra-rate 180",
+		"-static-thresh 1",
 		"-tile-columns 2",
 		"-threads ",
 		"-b:v 16000000",
 		"-maxrate 16000000",
-		"-bufsize 16000000",
-		"-g 120",
+		"-bufsize 4000000",
+		"-g 180",
 	} {
 		if !strings.Contains(vp9, want) {
 			t.Fatalf("VP9 encoder args missing %q: %s", want, vp9)
 		}
 	}
-	for _, unwanted := range []string{"-aq-mode 3", "-max-intra-rate 200", "-minrate", "h264"} {
+	for _, unwanted := range []string{"-aq-mode 3", "-minrate", "h264"} {
 		if strings.Contains(vp9, unwanted) {
 			t.Fatalf("VP9 encoder args should not contain %q: %s", unwanted, vp9)
 		}
@@ -124,41 +127,45 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		"-cpu-used 10",
 		"-slices 4",
 		"-qmin 4",
-		"-qmax 38",
-		"-crf 16",
+		"-qmax 56",
+		"-crf 18",
+		"-overshoot-pct 15",
+		"-max-intra-rate 180",
 		"-screen-content-mode 1",
 		"-auto-alt-ref 0",
 		"-threads ",
-		"-static-thresh 0",
+		"-static-thresh 1",
 		"-b:v 12000000",
 		"-maxrate 12000000",
-		"-bufsize 12000000",
-		"-g 120",
+		"-bufsize 3000000",
+		"-g 180",
 	} {
 		if !strings.Contains(vp8, want) {
 			t.Fatalf("VP8 encoder args missing %q: %s", want, vp8)
 		}
 	}
-	for _, unwanted := range []string{"-max-intra-rate 200", "-minrate"} {
+	for _, unwanted := range []string{"-minrate"} {
 		if strings.Contains(vp8, unwanted) {
 			t.Fatalf("VP8 encoder args should not contain %q: %s", unwanted, vp8)
 		}
 	}
 
-	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 5_000_000, 30), " ")
-	if !strings.Contains(vp8At30, "-g 60") {
-		t.Fatalf("VP8 30fps encoder args = %s", vp8At30)
+	vp8At30 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP8, "libvpx", 2_800_000, 30), " ")
+	for _, want := range []string{"-g 90", "-crf 24", "-qmax 60", "-max-intra-rate 150", "-bufsize 700000"} {
+		if !strings.Contains(vp8At30, want) {
+			t.Fatalf("VP8 30fps TURN encoder args missing %q: %s", want, vp8At30)
+		}
 	}
 	av1 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 30), " ")
-	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 60") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
-		t.Fatalf("AV1 CBR low-delay encoder args = %s", av1)
+	if !strings.Contains(av1, "-b:v 16000000") || !strings.Contains(av1, "-g 90") || !strings.Contains(av1, "-preset 9") || !strings.Contains(av1, "-svtav1-params rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1") || strings.Contains(av1, "-maxrate") {
+		t.Fatalf("AV1 RTC CBR low-delay encoder args = %s", av1)
 	}
 	vp9At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecVP9, "libvpx-vp9", 16_000_000, 120), " ")
 	if !strings.Contains(vp9At120, "-g 240") || !strings.Contains(vp9At120, "-keyint_min 240") {
-		t.Fatalf("VP9 120fps encoder args missing 2s keyframe interval (-g 240): %s", vp9At120)
+		t.Fatalf("VP9 120fps encoder args missing capped keyframe interval (-g 240): %s", vp9At120)
 	}
 	av1At120 := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 16_000_000, 120), " ")
-	if !strings.Contains(av1At120, "-g 240") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
+	if !strings.Contains(av1At120, "-g 240") || !strings.Contains(av1At120, "rtc=1:") || !strings.Contains(av1At120, "fps-num=120:fps-denom=1") {
 		t.Fatalf("AV1 120fps encoder args mismatch: %s", av1At120)
 	}
 	av1Clamped := strings.Join(videoEncoderArgs(protocol.VideoCodecAV1, "libsvtav1", 200_000_000, 60), " ")
@@ -174,9 +181,9 @@ func TestVideoEncoderArgsUseIVFAndAvoidAV1BitrateOverride(t *testing.T) {
 		t.Fatalf("av1_nvenc encoder args = %s", nvenc)
 	}
 
-	// High-bitrate VP9 (>= 24 Mbps) tightens CRF/qmax and supports Profile 1 yuv444p.
+	// High-bitrate VP9 (>= 24 Mbps) tightens CRF/qmax while keeping keyframe spikes bounded and supports Profile 1 yuv444p.
 	vp9444 := strings.Join(videoEncoderArgsWithChroma(protocol.VideoCodecVP9, "libvpx-vp9", 50_000_000, 60, true), " ")
-	for _, want := range []string{"-profile:v 1", "-pix_fmt yuv444p", "-crf 12", "-qmax 32", "-b:v 50000000"} {
+	for _, want := range []string{"-profile:v 1", "-pix_fmt yuv444p", "-crf 16", "-qmax 50", "-max-intra-rate 180", "-b:v 50000000"} {
 		if !strings.Contains(vp9444, want) {
 			t.Fatalf("VP9 444 high-bitrate args missing %q: %s", want, vp9444)
 		}

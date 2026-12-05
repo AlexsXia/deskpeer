@@ -75,6 +75,8 @@ fun N4TurnNodeSelector(
     val dangerFg = if (onStage) n4.stageDanger else n4.danger
     val dangerBg = if (onStage) n4.stageDanger.copy(alpha = 0.18f) else n4.dangerSoft
     val neutralBg = if (onStage) n4.stageRaised else n4.grooveStart
+    val customTagFg = if (onStage) n4.stageAccent else n4.focusRing
+    val customTagBg = customTagFg.copy(alpha = 0.14f)
     val activeLabel = if (isForceTurn && normalizedActive.isNotEmpty()) {
         displayNodes.firstOrNull { normalizeTurnHost(it.host) == normalizedActive }?.displayName() ?: normalizedActive
     } else {
@@ -153,6 +155,9 @@ fun N4TurnNodeSelector(
                 label = label,
                 subtitle = host.takeIf { it != label && !onStage },
                 selected = selected,
+                isCustom = node.custom,
+                customTagFg = customTagFg,
+                customTagBg = customTagBg,
                 badgeText = badgeText,
                 badgeFg = badgeFg,
                 badgeBg = badgeBg,
@@ -181,6 +186,9 @@ private fun N4TurnNodeRow(
     label: String,
     subtitle: String?,
     selected: Boolean,
+    isCustom: Boolean = false,
+    customTagFg: Color = Color.Unspecified,
+    customTagBg: Color = Color.Unspecified,
     badgeText: String?,
     badgeFg: Color,
     badgeBg: Color,
@@ -206,14 +214,36 @@ private fun N4TurnNodeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                color = textColor,
-                fontSize = N4TokensGen.TextSm,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = textColor,
+                    fontSize = N4TokensGen.TextSm,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isCustom) {
+                    val tagShape = RoundedCornerShape(N4TokensGen.RadiusXs)
+                    Text(
+                        text = stringResource(R.string.turn_node_custom_badge),
+                        color = customTagFg,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(tagShape)
+                            .background(customTagBg, tagShape)
+                            .border(1.dp, customTagFg.copy(alpha = 0.28f), tagShape)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
             if (!subtitle.isNullOrBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Text(

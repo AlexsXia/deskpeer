@@ -180,6 +180,10 @@ final class AppViewModel: ObservableObject {
     @Published var activeTurnHost: String = ""
     @Published var activeTurnMaxKbps: Int = 0
     @Published var relayBitrateCapMbps: Int = 0
+    @Published var customIce = CustomIceResponse(mode: CustomIceRequest.modeOff)
+    @Published var customIceSaving: Bool = false
+    @Published var customIceError: String? = nil
+    @Published var customIceNotice: String? = nil
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
     @Published var defaultPointerMode: String
@@ -393,6 +397,7 @@ final class AppViewModel: ObservableObject {
                 self.user = restored
                 try? await ensureControllerRegistered()
                 await refreshDevicesAndPreferences()
+                await refreshCustomIce()
                 Task { @MainActor [weak self] in
                     await self?.refreshTurnNodes(force: false)
                 }
@@ -442,6 +447,7 @@ final class AppViewModel: ObservableObject {
                 registeredControllerId = nil
                 lastAccountPrefs = AccountPreferences()
                 resetTurnNodeCache()
+                resetCustomIceState()
             }
             try await api.configure(baseUrl: normalized)
             serverURL = await api.currentBaseUrl()
@@ -469,6 +475,7 @@ final class AppViewModel: ObservableObject {
             self.user = signedUser
             try await ensureControllerRegistered()
             await refreshDevicesAndPreferences()
+            await refreshCustomIce()
             Task { @MainActor [weak self] in
                 await self?.refreshTurnNodes(force: false)
             }
@@ -495,6 +502,7 @@ final class AppViewModel: ObservableObject {
         registeredControllerId = nil
         lastAccountPrefs = AccountPreferences()
         resetTurnNodeCache()
+        resetCustomIceState()
         showToast("已退出账号")
     }
 
@@ -675,15 +683,24 @@ final class AppViewModel: ObservableObject {
                 }
             }
             var nodes: [TurnNodeInfo] = []
+            var fetchedIce = false
             let hasGuest = await self.api.hasGuestSession()
             if self.user != nil || hasGuest {
                 if let rawIce = try? await self.api.ice() {
+                    fetchedIce = true
                     let repaired = NatProbe.repairFakeIceCredentials(rawIce)
                     nodes = TurnNodeSelector.extractNodes(from: repaired)
                 }
             }
-            if nodes.isEmpty {
+            if !fetchedIce && nodes.isEmpty {
                 nodes = self.turnNodes
+            }
+            if fetchedIce && nodes.isEmpty {
+                guard !Task.isCancelled, self.turnProbeGeneration == gen else { return }
+                self.turnNodes = []
+                self.turnProbes = [:]
+                self.turnProbedAtUptime = ProcessInfo.processInfo.systemUptime
+                return
             }
             guard !nodes.isEmpty, !Task.isCancelled else {
                 return
@@ -744,7 +761,8 @@ final class AppViewModel: ObservableObject {
         if !nodes.isEmpty {
             turnNodes = nodes
         }
-        var updated = turnProbes
+        let validHosts = Set(turnNodes.map { TurnNodeSelector.normalizeHost($0.host) }.filter { !$0.isEmpty })
+        var updated = turnProbes.filter { validHosts.isEmpty || validHosts.contains($0.key) }
         for res in results {
             let host = TurnNodeSelector.normalizeHost(res.host)
             if !host.isEmpty {
@@ -777,6 +795,88 @@ final class AppViewModel: ObservableObject {
         activeTurnHost = ""
         activeTurnMaxKbps = 0
         relayBitrateCapMbps = 0
+    }
+
+    private func resetCustomIceState() {
+        customIce = CustomIceResponse(mode: CustomIceRequest.modeOff)
+        customIceSaving = false
+        customIceError = nil
+        customIceNotice = nil
+    }
+
+    func clearCustomIceFeedback() {
+        customIceError = nil
+        customIceNotice = nil
+    }
+
+    func refreshCustomIce() async {
+        guard user != nil else {
+            resetCustomIceState()
+            return
+        }
+        do {
+            customIce = try await api.getCustomIce()
+        } catch let apiError as ApiException where apiError.status == 404 {
+            customIce = CustomIceResponse(mode: CustomIceRequest.modeOff)
+        } catch {
+            // Silently ignore transient fetch errors during background restore/appear
+        }
+    }
+
+    @discardableResult
+    func saveCustomIce(_ req: CustomIceRequest) async -> Bool {
+        guard user != nil else {
+            customIceError = "请先登录账号后再配置自建 STUN / TURN。"
+            return false
+        }
+        guard !customIceSaving else { return false }
+        customIceSaving = true
+        customIceError = nil
+        customIceNotice = nil
+        defer { customIceSaving = false }
+        do {
+            let saved = try await api.updateCustomIce(req)
+            customIce = saved
+            NatProbe.shared.invalidate()
+            await refreshTurnNodes(force: true)
+            customIceNotice = "已保存并完成中继节点测速"
+            showToast("自建 STUN / TURN 已保存")
+            return true
+        } catch let apiError as ApiException where apiError.status == 404 {
+            customIceError = "当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。"
+            return false
+        } catch {
+            customIceError = friendlyError(error)
+            return false
+        }
+    }
+
+    @discardableResult
+    func resetCustomIce() async -> Bool {
+        guard user != nil else {
+            customIceError = "请先登录账号。"
+            return false
+        }
+        guard !customIceSaving else { return false }
+        customIceSaving = true
+        customIceError = nil
+        customIceNotice = nil
+        defer { customIceSaving = false }
+        do {
+            let reset = try await api.deleteCustomIce()
+            customIce = reset
+            NatProbe.shared.invalidate()
+            await refreshTurnNodes(force: true)
+            customIceNotice = "已恢复默认官方节点并重新测速"
+            showToast("已恢复默认 STUN / TURN 配置")
+            return true
+        } catch let apiError as ApiException where apiError.status == 404 {
+            customIceError = "当前信令服务器版本暂不支持自建 STUN / TURN 配置，请升级服务端。"
+            return false
+        } catch {
+            customIceError = friendlyError(error)
+            return false
+        }
     }
 
     private func turnProbeSnapshot() -> (probes: [TurnNodeProbeResult], fresh: Bool) {

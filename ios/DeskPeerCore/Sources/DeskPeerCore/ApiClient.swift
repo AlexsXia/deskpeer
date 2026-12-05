@@ -184,6 +184,37 @@ public actor ApiClient {
         )
     }
 
+    public func getCustomIce() async throws -> CustomIceResponse {
+        do {
+            return try await self.request(
+                method: "GET",
+                path: "/api/v1/ice/custom",
+                body: EmptyBody?.none,
+                authenticated: true
+            )
+        } catch let error as ApiException where error.status == 404 {
+            return CustomIceResponse(mode: CustomIceRequest.modeOff)
+        }
+    }
+
+    public func updateCustomIce(_ request: CustomIceRequest) async throws -> CustomIceResponse {
+        try await self.request(
+            method: "PUT",
+            path: "/api/v1/ice/custom",
+            body: request,
+            authenticated: true
+        )
+    }
+
+    public func deleteCustomIce() async throws -> CustomIceResponse {
+        try await self.request(
+            method: "DELETE",
+            path: "/api/v1/ice/custom",
+            body: EmptyBody?.none,
+            authenticated: true
+        )
+    }
+
     public func joinGuest(code: String) async throws -> GuestJoinResponse {
         let normalized = RemoteCodeFormatter.normalize(code)
         let resp: GuestJoinResponse = try await request(

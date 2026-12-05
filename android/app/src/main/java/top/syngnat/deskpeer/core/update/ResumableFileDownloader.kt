@@ -3,12 +3,14 @@ package top.syngnat.deskpeer.core.update
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -1032,7 +1034,11 @@ internal object ResumableFileDownloader {
                 workerJobs.awaitAll()
             } catch (t: Throwable) {
                 abortFlag.set(true)
+                runCatching { initialResponse.close() }
                 workerJobs.forEach { it.cancel() }
+                withContext(NonCancellable) {
+                    workerJobs.forEach { runCatching { it.join() } }
+                }
                 runCatching { channel.force(false) }
                 persistMeta()
                 throw firstError.get() ?: t

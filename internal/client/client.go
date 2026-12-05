@@ -158,10 +158,57 @@ type QRAuthPoll struct {
 }
 
 type TURNNode struct {
-	Host    string   `json:"host"`
-	Label   string   `json:"label,omitempty"`
-	URLs    []string `json:"urls"`
-	MaxKbps int      `json:"max_kbps,omitempty"`
+	Host       string   `json:"host"`
+	Label      string   `json:"label,omitempty"`
+	URLs       []string `json:"urls"`
+	MaxKbps    int      `json:"max_kbps,omitempty"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+	Custom     bool     `json:"custom,omitempty"`
+}
+
+const (
+	CustomICEModeOff        = "off"
+	CustomICEModeCustomOnly = "custom_only"
+	CustomICEModeMerge      = "merge"
+
+	CustomTURNAuthSecret = "secret"
+	CustomTURNAuthStatic = "static"
+)
+
+type CustomTURNNodeInput struct {
+	Host       string   `json:"host,omitempty"`
+	Label      string   `json:"label,omitempty"`
+	URLs       []string `json:"urls,omitempty"`
+	MaxKbps    int      `json:"max_kbps,omitempty"`
+	AuthType   string   `json:"auth_type,omitempty"`
+	AuthSecret string   `json:"auth_secret,omitempty"`
+	Username   string   `json:"username,omitempty"`
+	Password   string   `json:"password,omitempty"`
+}
+
+type CustomICERequest struct {
+	Mode      string                `json:"mode"`
+	STUNURLs  []string              `json:"stun_urls,omitempty"`
+	TurnNodes []CustomTURNNodeInput `json:"turn_nodes,omitempty"`
+}
+
+type CustomTURNNodeView struct {
+	Host        string   `json:"host"`
+	Label       string   `json:"label,omitempty"`
+	URLs        []string `json:"urls"`
+	MaxKbps     int      `json:"max_kbps,omitempty"`
+	AuthType    string   `json:"auth_type"`
+	HasSecret   bool     `json:"has_secret,omitempty"`
+	Username    string   `json:"username,omitempty"`
+	HasPassword bool     `json:"has_password,omitempty"`
+}
+
+type CustomICEResponse struct {
+	Mode      string               `json:"mode"`
+	STUNURLs  []string             `json:"stun_urls,omitempty"`
+	TurnNodes []CustomTURNNodeView `json:"turn_nodes,omitempty"`
+	UpdatedAt string               `json:"updated_at,omitempty"`
 }
 
 // DisplayName returns the configured label when set, falling back to Host.
@@ -666,6 +713,24 @@ func (c *Client) ICE(ctx context.Context) (ICECredentials, error) {
 	var creds ICECredentials
 	err := c.doJSON(ctx, http.MethodGet, path, c.AccessToken(), nil, &creds)
 	return creds, err
+}
+
+func (c *Client) GetCustomICE(ctx context.Context) (CustomICEResponse, error) {
+	var resp CustomICEResponse
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/ice/custom", c.AccessToken(), nil, &resp)
+	return resp, err
+}
+
+func (c *Client) UpdateCustomICE(ctx context.Context, req CustomICERequest) (CustomICEResponse, error) {
+	var resp CustomICEResponse
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/ice/custom", c.AccessToken(), req, &resp)
+	return resp, err
+}
+
+func (c *Client) DeleteCustomICE(ctx context.Context) (CustomICEResponse, error) {
+	var resp CustomICEResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/ice/custom", c.AccessToken(), nil, &resp)
+	return resp, err
 }
 
 type GuestCode struct {

@@ -219,3 +219,56 @@ func TestForceRelayAllowsDirectRemoteCandidatesForSingleLegTURN(t *testing.T) {
 		t.Fatal("p2pOnly accepted relay candidate")
 	}
 }
+
+func TestBuildICEServersSupportsPerNodeCredentials(t *testing.T) {
+	creds := client.ICECredentials{
+		URLs: []string{
+			"stun:203.0.113.50:3478",
+			"turn:203.0.113.50:3478?transport=udp",
+			"turn:43.139.148.5:3478?transport=udp",
+		},
+		Username:   "official-u",
+		Credential: "official-c",
+		TurnNodes: []client.TURNNode{
+			{
+				Host:       "203.0.113.50",
+				Label:      "Custom HK",
+				URLs:       []string{"turn:203.0.113.50:3478?transport=udp"},
+				Username:   "custom-u",
+				Credential: "custom-c",
+				Custom:     true,
+			},
+			{
+				Host:       "43.139.148.5",
+				Label:      "Official GZ",
+				URLs:       []string{"turn:43.139.148.5:3478?transport=udp"},
+				Username:   "official-u",
+				Credential: "official-c",
+			},
+		},
+	}
+
+	got := buildICEServers(creds, Options{})
+	if len(got) != 3 {
+		t.Fatalf("buildICEServers count = %d, want 3 (1 stun + 2 distinct turn): %+v", len(got), got)
+	}
+	if len(got[0].URLs) != 1 || got[0].URLs[0] != "stun:203.0.113.50:3478" {
+		t.Fatalf("servers[0] = %+v", got[0])
+	}
+	if got[1].Username != "custom-u" || got[1].Credential != "custom-c" || got[1].URLs[0] != "turn:203.0.113.50:3478?transport=udp" {
+		t.Fatalf("servers[1] = %+v", got[1])
+	}
+	if got[2].Username != "official-u" || got[2].Credential != "official-c" || got[2].URLs[0] != "turn:43.139.148.5:3478?transport=udp" {
+		t.Fatalf("servers[2] = %+v", got[2])
+	}
+
+	// Selecting a single custom node narrows both URLs and top-level/per-node credentials.
+	selected, host := client.SelectTURNCredentials(creds, "203.0.113.50", nil)
+	if host != "203.0.113.50" || selected.Username != "custom-u" || selected.Credential != "custom-c" {
+		t.Fatalf("SelectTURNCredentials = (%q, %+v)", host, selected)
+	}
+	relayOnly := buildICEServers(selected, Options{ForceRelay: true})
+	if len(relayOnly) != 1 || relayOnly[0].Username != "custom-u" || relayOnly[0].URLs[0] != "turn:203.0.113.50:3478?transport=udp" {
+		t.Fatalf("ForceRelay servers = %+v", relayOnly)
+	}
+}

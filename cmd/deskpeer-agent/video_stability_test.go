@@ -167,8 +167,8 @@ func TestRawPipeKeepaliveMatchesNominalRateEncoders(t *testing.T) {
 		{"libsvtav1", 30, time.Second / 30},
 		{"av1_nvenc", 60, time.Second / 60},
 		{"av1_qsv", 120, time.Second / 120},
-		{"libvpx-vp9", 60, 500 * time.Millisecond},
-		{"libvpx", 30, 500 * time.Millisecond},
+		{"libvpx-vp9", 60, time.Second / 60},
+		{"libvpx", 30, time.Second / 30},
 	} {
 		if got := rawPipeKeepaliveInterval(tc.encoder, tc.fps); got != tc.want {
 			t.Errorf("rawPipeKeepaliveInterval(%s, %d) = %s, want %s", tc.encoder, tc.fps, got, tc.want)
@@ -180,5 +180,141 @@ func TestRawPipeKeepaliveMatchesNominalRateEncoders(t *testing.T) {
 	}
 	if keepaliveDue(now.Add(-5*time.Millisecond), time.Second/60, now) {
 		t.Fatal("keepalive fired far before the frame interval")
+	}
+}
+
+func TestRawFramePacerSustains60FPSWithoutDriftOrOverfeed(t *testing.T) {
+	interval := time.Second / 60
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// 1. Static screen over 3 seconds: must emit ~180 frames (60.0 fps) without
+	// accumulating per-frame timer drift or double-wait slippage.
+	pStatic := newRawFramePacer(interval)
+	now := t0
+	emitted := 0
+	// Initial frame arrives at t=0.
+	if !pStatic.shouldEmit(now, true) {
+		t.Fatal("first frame must emit immediately")
+	}
+	pStatic.markEmitted(now)
+	emitted++
+	for now.Sub(t0) < 3*time.Second {
+		ms := pStatic.readTimeoutMs(now, 33)
+		now = now.Add(time.Duration(max(ms, 1)) * time.Millisecond)
+		if pStatic.shouldEmit(now, false) {
+			pStatic.markEmitted(now)
+			emitted++
+		}
+	}
+	if emitted < 178 || emitted > 182 {
+		t.Fatalf("static 60fps pacer emitted %d frames in 3s (%.1f fps), want 178..182", emitted, float64(emitted)/3.0)
+	}
+
+	// 2. 144 Hz monitor presenting every 7ms into a 60 fps encoder must pace to
+	// ~60 fps rather than over-feeding 144 fps.
+	p144 := newRawFramePacer(interval)
+	now = t0
+	emitted144 := 0
+	for now.Sub(t0) < 2*time.Second {
+		if p144.shouldEmit(now, true) {
+			p144.markEmitted(now)
+			emitted144++
+		}
+		now = now.Add(7 * time.Millisecond)
+	}
+	if emitted144 < 115 || emitted144 > 125 {
+		t.Fatalf("144Hz->60fps pacer emitted %d frames in 2s, want 115..125", emitted144)
+	}
+
+	// 3. Long pause (e.g. UAC stall) re-anchors without bursting catch-up frames.
+	pStall := newRawFramePacer(interval)
+	pStall.markEmitted(t0)
+	afterPause := t0.Add(250 * time.Millisecond)
+	if !pStall.shouldEmit(afterPause, false) {
+		t.Fatal("expected emit after pause")
+	}
+	pStall.markEmitted(afterPause)
+	if pStall.shouldEmit(afterPause.Add(2*time.Millisecond), false) {
+		t.Fatal("pacer must re-anchor after long pause instead of bursting catch-up frames")
+	}
+}
+
+type slowCheckWriter struct {
+	delay  time.Duration
+	writes int
+	failAt int
+	err    error
+}
+
+func (w *slowCheckWriter) Write(p []byte) (int, error) {
+	if len(p) > 0 {
+		// Verify buffer wasn't mutated concurrently while Write is running!
+		expected := p[0]
+		for _, b := range p {
+			if b != expected {
+				return 0, io.ErrShortWrite
+			}
+		}
+	}
+	if w.delay > 0 {
+		time.Sleep(w.delay)
+	}
+	w.writes++
+	if w.failAt > 0 && w.writes >= w.failAt {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+func TestAsyncRawPipeWriterTripleBufferRaceFreeAndPropagatesErrors(t *testing.T) {
+	dst := &slowCheckWriter{delay: 500 * time.Microsecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	w := newAsyncRawPipeWriter(ctx, 4096, dst)
+	for i := 1; i <= 40; i++ {
+		slot, buf, err := w.captureBuffer()
+		if err != nil {
+			t.Fatalf("captureBuffer(%d): %v", i, err)
+		}
+		val := byte(i)
+		for j := range buf {
+			buf[j] = val
+		}
+		if err := w.submitFresh(slot); err != nil {
+			t.Fatalf("submitFresh(%d): %v", i, err)
+		}
+		if i%3 == 0 {
+			if _, err := w.repeatLatest(); err != nil {
+				t.Fatalf("repeatLatest(%d): %v", i, err)
+			}
+		}
+	}
+	if err := w.close(); err != nil {
+		t.Fatalf("writer close returned unexpected error (corruption or race): %v", err)
+	}
+	if dst.writes == 0 {
+		t.Fatal("expected asyncRawPipeWriter to deliver frames")
+	}
+
+	// Verify write error propagation.
+	boom := io.ErrClosedPipe
+	failDst := &slowCheckWriter{failAt: 2, err: boom}
+	w2 := newAsyncRawPipeWriter(ctx, 128, failDst)
+	for i := 0; i < 10; i++ {
+		slot, buf, err := w2.captureBuffer()
+		if err != nil {
+			break
+		}
+		for j := range buf {
+			buf[j] = byte(i)
+		}
+		if err := w2.submitFresh(slot); err != nil {
+			break
+		}
+		time.Sleep(1 * time.Millisecond)
+	}
+	if err := w2.close(); err != boom {
+		t.Fatalf("failed writer close err = %v, want %v", err, boom)
 	}
 }

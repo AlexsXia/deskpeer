@@ -275,6 +275,9 @@ private fun AppNavigation(
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val updateState by viewModel.updateState.collectAsStateWithLifecycle()
                 LaunchedEffect(uiState.loggedIn) {
+                    if (uiState.loggedIn) {
+                        viewModel.refreshCustomIce()
+                    }
                     viewModel.refreshTurnNodes(force = false)
                 }
                 if (useN4) {
@@ -287,6 +290,8 @@ private fun AppNavigation(
                         onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
                         onSelectTurnNode = { host -> viewModel.selectTurnNode(host, reconnectActiveSession = false) },
                         onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
+                        onSaveCustomIce = viewModel::saveCustomIce,
+                        onResetCustomIce = viewModel::resetCustomIce,
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,
@@ -312,6 +317,8 @@ private fun AppNavigation(
                         onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
                         onSelectTurnNode = { host -> viewModel.selectTurnNode(host, reconnectActiveSession = false) },
                         onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
+                        onSaveCustomIce = viewModel::saveCustomIce,
+                        onResetCustomIce = viewModel::resetCustomIce,
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,

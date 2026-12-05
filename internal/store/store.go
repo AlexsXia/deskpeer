@@ -233,6 +233,12 @@ func (s *Store) initialize(ctx context.Context, path string) error {
 			default_allow_files INTEGER NOT NULL DEFAULT 1,
 			updated_at INTEGER NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS user_custom_ice (
+			user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+			mode TEXT NOT NULL DEFAULT 'off',
+			payload_enc BLOB NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
 	)
 	for _, statement := range statements {
 		if _, err := s.db.ExecContext(ctx, statement); err != nil {

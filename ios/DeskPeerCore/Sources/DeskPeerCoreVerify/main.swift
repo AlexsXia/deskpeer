@@ -2437,6 +2437,345 @@ struct DeskPeerCoreVerify {
             expect(scrollSnap.lines.contains("L2060") && !scrollSnap.lines.contains("L1"), "oldest lines evicted beyond scrollback cap")
         }
 
+        // Account-scoped Custom STUN/TURN & Per-Node ICE credentials
+        do {
+            // 1. TurnNodeInfo backward-compatible decoding (username/credential/custom present & omitted)
+            let customNodeJson = Data(#"{"host":"203.0.113.50","label":"香港自建","urls":["turn:203.0.113.50:3478?transport=udp","turn:203.0.113.50:3478?transport=tcp"],"max_kbps":200000,"username":"custom-u","credential":"custom-c","custom":true}"#.utf8)
+            let decodedCustomNode = try Wire.decoder.decode(TurnNodeInfo.self, from: customNodeJson)
+            expect(
+                decodedCustomNode.host == "203.0.113.50" &&
+                decodedCustomNode.displayName == "香港自建" &&
+                decodedCustomNode.maxKbps == 200000 &&
+                decodedCustomNode.username == "custom-u" &&
+                decodedCustomNode.credential == "custom-c" &&
+                decodedCustomNode.custom == true,
+                "TurnNodeInfo decodes username, credential, and custom=true"
+            )
+
+            let legacyNodeJson = Data(#"{"host":"43.139.148.5","urls":["turn:43.139.148.5:3478?transport=udp"]}"#.utf8)
+            let decodedLegacyNode = try Wire.decoder.decode(TurnNodeInfo.self, from: legacyNodeJson)
+            expect(
+                decodedLegacyNode.username == nil &&
+                decodedLegacyNode.credential == nil &&
+                decodedLegacyNode.custom == false &&
+                decodedLegacyNode.maxKbps == 0,
+                "TurnNodeInfo defaults omitted username/credential to nil and custom to false"
+            )
+
+            // 2. CustomIceRequest & CustomIceResponse JSON round-trip & Go omitempty decoding
+            let customReq = CustomIceRequest(
+                mode: CustomIceRequest.modeMerge,
+                stunUrls: ["stun:203.0.113.50:3478"],
+                turnNodes: [
+                    CustomTurnNodeInput(
+                        host: "203.0.113.50:3478",
+                        label: "香港自建",
+                        urls: [],
+                        maxKbps: 200000,
+                        authType: CustomIceRequest.authTypeSecret,
+                        authSecret: "super-secret-key"
+                    ),
+                    CustomTurnNodeInput(
+                        host: "",
+                        label: "备用静态",
+                        urls: ["turns:turn.backup.example:5349?transport=tcp"],
+                        maxKbps: 20000,
+                        authType: CustomIceRequest.authTypeStatic,
+                        username: "alice",
+                        password: "pw-123"
+                    ),
+                ]
+            )
+            let encodedReq = try Wire.encoder.encode(customReq)
+            let encodedReqStr = String(data: encodedReq, encoding: .utf8) ?? ""
+            expect(
+                encodedReqStr.contains("\"stun_urls\"") &&
+                encodedReqStr.contains("\"turn_nodes\"") &&
+                encodedReqStr.contains("\"max_kbps\":200000") &&
+                encodedReqStr.contains("\"auth_type\":\"secret\"") &&
+                encodedReqStr.contains("\"auth_secret\":\"super-secret-key\""),
+                "CustomIceRequest encodes snake_case wire keys"
+            )
+            let decodedReq = try Wire.decoder.decode(CustomIceRequest.self, from: encodedReq)
+            expect(decodedReq == customReq, "CustomIceRequest JSON round-trip preserves all fields")
+
+            let wireRespJson = Data(#"""
+            {
+              "mode": "merge",
+              "stun_urls": ["stun:203.0.113.50:3478"],
+              "turn_nodes": [
+                {
+                  "host": "203.0.113.50",
+                  "label": "香港自建",
+                  "urls": ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                  "max_kbps": 200000,
+                  "auth_type": "secret",
+                  "has_secret": true
+                },
+                {
+                  "host": "turn.backup.example",
+                  "urls": ["turns:turn.backup.example:5349?transport=tcp"],
+                  "auth_type": "static",
+                  "username": "alice",
+                  "has_password": true
+                }
+              ],
+              "updated_at": "2026-12-05T08:00:00Z"
+            }
+            """#.utf8)
+            let decodedResp = try Wire.decoder.decode(CustomIceResponse.self, from: wireRespJson)
+            expect(
+                decodedResp.mode == "merge" &&
+                decodedResp.stunUrls == ["stun:203.0.113.50:3478"] &&
+                decodedResp.turnNodes.count == 2 &&
+                decodedResp.turnNodes[0].hasSecret &&
+                !decodedResp.turnNodes[0].hasPassword &&
+                decodedResp.turnNodes[0].maxKbps == 200000 &&
+                decodedResp.turnNodes[1].authType == "static" &&
+                decodedResp.turnNodes[1].username == "alice" &&
+                decodedResp.turnNodes[1].hasPassword &&
+                decodedResp.turnNodes[1].maxKbps == 0 &&
+                decodedResp.updatedAt == "2026-12-05T08:00:00Z",
+                "CustomIceResponse decodes masked server JSON and omitted fields"
+            )
+            let roundTrippedResp = try Wire.decoder.decode(CustomIceResponse.self, from: try Wire.encoder.encode(decodedResp))
+            expect(roundTrippedResp == decodedResp, "CustomIceResponse JSON round-trip matches")
+
+            let minimalResp = try Wire.decoder.decode(CustomIceResponse.self, from: Data(#"{"mode":"off"}"#.utf8))
+            expect(minimalResp == CustomIceResponse(mode: "off"), "CustomIceResponse decodes minimal off payload")
+
+            // 3. TurnNodeSelector.extractNodes, selectCredentials & repairFakeIceCredentials preserve per-node credentials & custom
+            let mergeCreds = IceCredentials(
+                urls: [
+                    "stun:203.0.113.50:3478",
+                    "stun:43.139.148.5:3478",
+                    "turn:203.0.113.50:3478?transport=udp",
+                    "turn:203.0.113.50:3478?transport=tcp",
+                    "turn:43.139.148.5:3478?transport=udp",
+                ],
+                username: "official-u",
+                credential: "official-c",
+                expiresAt: 1800000000,
+                turnNodes: [
+                    TurnNodeInfo(
+                        host: "203.0.113.50",
+                        label: "香港自建",
+                        urls: ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                        maxKbps: 200000,
+                        username: "custom-u",
+                        credential: "custom-c",
+                        custom: true
+                    ),
+                    TurnNodeInfo(
+                        host: "43.139.148.5",
+                        label: "官方广州",
+                        urls: ["turn:43.139.148.5:3478?transport=udp"],
+                        maxKbps: 3200,
+                        username: "official-u",
+                        credential: "official-c",
+                        custom: false
+                    ),
+                ]
+            )
+            let extractedMerge = TurnNodeSelector.extractNodes(from: mergeCreds)
+            expect(
+                extractedMerge.count == 2 &&
+                extractedMerge[0].custom &&
+                extractedMerge[0].username == "custom-u" &&
+                extractedMerge[0].credential == "custom-c" &&
+                !extractedMerge[1].custom &&
+                extractedMerge[1].username == "official-u",
+                "extractNodes preserves username, credential, and custom flag"
+            )
+
+            let (selectedCustom, chosenCustomHost) = TurnNodeSelector.selectCredentials(mergeCreds, preferredHost: "203.0.113.50", probes: [])
+            expect(
+                chosenCustomHost == "203.0.113.50" &&
+                selectedCustom.username == "custom-u" &&
+                selectedCustom.credential == "custom-c" &&
+                selectedCustom.turnNodes?.count == 1 &&
+                selectedCustom.turnNodes?.first?.custom == true &&
+                selectedCustom.turnNodes?.first?.username == "custom-u" &&
+                selectedCustom.turnNodes?.first?.credential == "custom-c" &&
+                !selectedCustom.urls.contains("turn:43.139.148.5:3478?transport=udp"),
+                "selectCredentials narrows to custom node and copies per-node credentials to top-level"
+            )
+
+            let fakeCustomCreds = IceCredentials(
+                urls: ["turn:turn.custom.example:3478?transport=udp"],
+                username: "fallback-u",
+                credential: "fallback-c",
+                turnNodes: [
+                    TurnNodeInfo(
+                        host: "turn.custom.example",
+                        label: "自建域名",
+                        urls: ["turn:turn.custom.example:3478?transport=udp"],
+                        maxKbps: 100000,
+                        username: "custom-u",
+                        credential: "custom-c",
+                        custom: true
+                    ),
+                ]
+            )
+            let repairedCustom = NatProbe.repairFakeIceCredentials(fakeCustomCreds) { host in
+                if host == "turn.custom.example" { return ["198.18.0.9"] }
+                if host == "stun.custom.example" { return ["203.0.113.99"] }
+                return []
+            }
+            expect(
+                repairedCustom.turnNodes?.first?.host == "203.0.113.99" &&
+                repairedCustom.turnNodes?.first?.username == "custom-u" &&
+                repairedCustom.turnNodes?.first?.credential == "custom-c" &&
+                repairedCustom.turnNodes?.first?.custom == true,
+                "repairFakeIceCredentials preserves per-node credentials and custom flag"
+            )
+
+            // 4. buildIceServerSpecs splits custom + official TURN nodes with distinct credentials
+            let p2pSpecs = TurnNodeSelector.buildIceServerSpecs(creds: mergeCreds, forceTurn: false)
+            expect(
+                p2pSpecs.count == 1 &&
+                p2pSpecs[0] == IceServerSpec(urls: ["stun:203.0.113.50:3478", "stun:43.139.148.5:3478"], username: nil, credential: nil),
+                "buildIceServerSpecs(forceTurn: false) emits credential-less STUN spec"
+            )
+
+            let mergeTurnSpecs = TurnNodeSelector.buildIceServerSpecs(creds: mergeCreds, forceTurn: true)
+            expect(
+                mergeTurnSpecs.count == 2 &&
+                mergeTurnSpecs[0] == IceServerSpec(
+                    urls: ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                    username: "custom-u",
+                    credential: "custom-c"
+                ) &&
+                mergeTurnSpecs[1] == IceServerSpec(
+                    urls: ["turn:43.139.148.5:3478?transport=udp"],
+                    username: "official-u",
+                    credential: "official-c"
+                ),
+                "buildIceServerSpecs(forceTurn: true) splits custom and official TURN servers with distinct credentials"
+            )
+
+            let narrowedSpecs = TurnNodeSelector.buildIceServerSpecs(creds: selectedCustom, forceTurn: true)
+            expect(
+                narrowedSpecs.count == 1 &&
+                narrowedSpecs[0].username == "custom-u" &&
+                narrowedSpecs[0].credential == "custom-c" &&
+                narrowedSpecs[0].urls == ["turn:203.0.113.50:3478?transport=udp", "turn:203.0.113.50:3478?transport=tcp"],
+                "buildIceServerSpecs on narrowed custom creds emits single custom TURN spec"
+            )
+
+            let legacyOnlyCreds = IceCredentials(
+                urls: ["stun:43.139.148.5:3478", "turn:43.139.148.5:3478?transport=udp"],
+                username: "legacy-u",
+                credential: "legacy-c",
+                turnNodes: nil
+            )
+            let legacyTurnSpecs = TurnNodeSelector.buildIceServerSpecs(creds: legacyOnlyCreds, forceTurn: true)
+            expect(
+                legacyTurnSpecs == [IceServerSpec(urls: ["turn:43.139.148.5:3478?transport=udp"], username: "legacy-u", credential: "legacy-c")],
+                "buildIceServerSpecs falls back to top-level credentials without turnNodes"
+            )
+
+            let stunOnlyCustomCreds = IceCredentials(urls: ["stun:203.0.113.50:3478"], turnNodes: [])
+            expect(TurnNodeSelector.buildIceServerSpecs(creds: stunOnlyCustomCreds, forceTurn: true).isEmpty, "buildIceServerSpecs returns empty for forceTurn when no TURN URLs exist")
+
+            // 5. CustomIceFormHelper validation & conversion
+            let drafts = CustomIceFormHelper.drafts(from: decodedResp.turnNodes)
+            expect(drafts.count == 2 && drafts[0].hasSavedSecret && drafts[1].hasSavedPassword && drafts[0].maxKbps == 200000, "CustomIceFormHelper.drafts preserves masked saved flags")
+            let preservedSecretDraft = CustomIceFormHelper.validateAndMakeDraft(
+                addressInput: drafts[0].addressInput,
+                savedHost: drafts[0].savedHost,
+                label: "香港 200M",
+                authType: CustomIceRequest.authTypeSecret,
+                authSecret: "",
+                hasSavedSecret: true,
+                username: "",
+                savedUsername: "",
+                password: "",
+                hasSavedPassword: false,
+                maxMbpsInput: "200"
+            )
+            if case .success(let d) = preservedSecretDraft {
+                let inp = d.toInput()
+                expect(inp.maxKbps == 200000 && inp.authSecret.isEmpty && inp.urls.count == 2, "Blank secret preserves saved secret for unchanged host and converts Mbps -> maxKbps")
+            } else {
+                expect(false, "Expected preservedSecretDraft to succeed")
+            }
+            let invalidOffEmpty = CustomIceFormHelper.buildRequest(mode: CustomIceRequest.modeCustomOnly, stunInput: "", nodes: [])
+            if case .failure = invalidOffEmpty {
+                // expected
+            } else {
+                expect(false, "custom_only without STUN or TURN must fail validation")
+            }
+
+            // 5b. CustomIceEditorState load/commit/duplicate-host/preserve checks (verifies cross-module public API)
+            var editorDrafts = drafts
+            var editorState = CustomIceEditorState()
+            expect(!editorState.isEditing && !editorState.hasAddressInput, "CustomIceEditorState starts clean")
+            editorState.load(from: editorDrafts[0])
+            expect(editorState.isEditing && editorState.hasAddressInput && editorState.canPreserveSecret && !editorState.canPreservePassword, "CustomIceEditorState loads saved secret node")
+            editorState.label = "香港 200M 更新"
+            editorState.maxMbps = "200"
+            if case .success = editorState.commit(into: &editorDrafts) {
+                expect(!editorState.isEditing && editorDrafts[0].label == "香港 200M 更新" && editorDrafts[0].maxKbps == 200000, "CustomIceEditorState updates existing node in place")
+            } else {
+                expect(false, "Expected CustomIceEditorState commit to succeed")
+            }
+            editorState.address = "203.0.113.50:3478"
+            editorState.secret = "another-secret-123"
+            if case .failure = editorState.commit(into: &editorDrafts) {
+                // duplicate host rejected as expected
+            } else {
+                expect(false, "CustomIceEditorState must reject duplicate host")
+            }
+            editorState.reset()
+            expect(!editorState.hasAddressInput, "CustomIceEditorState reset clears fields")
+
+            // 6. ApiClient custom ICE HTTP endpoints & 404 fallback on getCustomIce()
+            final class CustomIceStubProtocol: URLProtocol, @unchecked Sendable {
+                nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
+                override class func canInit(with request: URLRequest) -> Bool { true }
+                override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+                override func startLoading() {
+                    guard let client, let h = Self.handler else { return }
+                    let (status, data) = h(request)
+                    let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+                    client.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocol(self, didLoad: data)
+                    client.urlProtocolDidFinishLoading(self)
+                }
+                override func stopLoading() {}
+            }
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.protocolClasses = [CustomIceStubProtocol.self]
+            let stubSession = URLSession(configuration: cfg)
+            defer { stubSession.invalidateAndCancel() }
+            let stubStore = InMemorySecureStore()
+            let stubClient = ApiClient(secureStore: stubStore, defaultServerURL: "http://127.0.0.1:8080", urlSession: stubSession)
+            CustomIceStubProtocol.handler = { req in
+                let path = req.url?.path ?? ""
+                if path == "/api/v1/auth/login" {
+                    return (200, Data(#"{"access_token":"tok","refresh_token":"ref","expires_in":3600,"user":{"id":"u1","email":"a@b.com","role":"user"}}"#.utf8))
+                }
+                if path == "/api/v1/ice/custom" && req.httpMethod == "GET" {
+                    return (404, Data(#"{"error":{"code":"not_found","message":"not found"}}"#.utf8))
+                }
+                if path == "/api/v1/ice/custom" && req.httpMethod == "PUT" {
+                    return (200, wireRespJson)
+                }
+                if path == "/api/v1/ice/custom" && req.httpMethod == "DELETE" {
+                    return (200, Data(#"{"mode":"off"}"#.utf8))
+                }
+                return (500, Data())
+            }
+            _ = try await stubClient.login(email: "a@b.com", password: "password123")
+            let got404 = try await stubClient.getCustomIce()
+            expect(got404 == CustomIceResponse(mode: "off"), "ApiClient.getCustomIce treats HTTP 404 as mode=off")
+            let updatedIce = try await stubClient.updateCustomIce(customReq)
+            expect(updatedIce.mode == "merge" && updatedIce.turnNodes.count == 2, "ApiClient.updateCustomIce decodes PUT response")
+            let deletedIce = try await stubClient.deleteCustomIce()
+            expect(deletedIce == CustomIceResponse(mode: "off"), "ApiClient.deleteCustomIce resets to mode=off")
+        }
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

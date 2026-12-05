@@ -227,6 +227,9 @@ data class TurnNodeInfo(
     val label: String = "",
     val urls: List<String> = emptyList(),
     @SerialName("max_kbps") val maxKbps: Int = 0,
+    val username: String = "",
+    val credential: String = "",
+    val custom: Boolean = false,
 ) {
     fun displayName(): String = label.trim().ifEmpty { host.trim() }
 }
@@ -238,6 +241,56 @@ data class IceCredentials(
     val credential: String,
     @SerialName("expires_at") val expiresAt: Long,
     @SerialName("turn_nodes") val turnNodes: List<TurnNodeInfo> = emptyList(),
+)
+
+object CustomIceConstants {
+    const val MODE_OFF = "off"
+    const val MODE_CUSTOM_ONLY = "custom_only"
+    const val MODE_MERGE = "merge"
+
+    const val AUTH_SECRET = "secret"
+    const val AUTH_STATIC = "static"
+}
+
+@Serializable
+data class CustomTurnNodeInput(
+    val host: String = "",
+    val label: String = "",
+    val urls: List<String> = emptyList(),
+    @SerialName("max_kbps") val maxKbps: Int = 0,
+    @SerialName("auth_type") val authType: String = CustomIceConstants.AUTH_SECRET,
+    @SerialName("auth_secret") val authSecret: String = "",
+    val username: String = "",
+    val password: String = "",
+)
+
+@Serializable
+data class CustomIceRequest(
+    val mode: String,
+    @SerialName("stun_urls") val stunUrls: List<String> = emptyList(),
+    @SerialName("turn_nodes") val turnNodes: List<CustomTurnNodeInput> = emptyList(),
+)
+
+@Serializable
+data class CustomTurnNodeView(
+    val host: String = "",
+    val label: String = "",
+    val urls: List<String> = emptyList(),
+    @SerialName("max_kbps") val maxKbps: Int = 0,
+    @SerialName("auth_type") val authType: String = CustomIceConstants.AUTH_SECRET,
+    @SerialName("has_secret") val hasSecret: Boolean = false,
+    val username: String = "",
+    @SerialName("has_password") val hasPassword: Boolean = false,
+) {
+    fun displayName(): String = label.trim().ifEmpty { host.trim() }
+}
+
+@Serializable
+data class CustomIceResponse(
+    val mode: String = CustomIceConstants.MODE_OFF,
+    @SerialName("stun_urls") val stunUrls: List<String> = emptyList(),
+    @SerialName("turn_nodes") val turnNodes: List<CustomTurnNodeView> = emptyList(),
+    @SerialName("updated_at") val updatedAt: String = "",
 )
 
 @Serializable

@@ -19,6 +19,7 @@ import (
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const winMouseEventHWheel uint32 = 0x01000
@@ -486,6 +487,13 @@ func trySendSAS() error {
 		return err
 	}
 	ensureSoftwareSASGeneration()
+	// Delegate SendSAS(FALSE) to the Session 0 DeskPeerService process first:
+	// Microsoft's sas.dll!SendSAS(FALSE) requires a true SCM service context
+	// in Session 0 and can be silently ignored on Windows 10 (e.g. LTSC 2019)
+	// when invoked from a Session 1 child process.
+	if handled, svcErr := winlock.SendSASViaService(); handled {
+		return svcErr
+	}
 	if err := sasDLL.Load(); err != nil {
 		return fmt.Errorf("SendSAS unavailable (sas.dll): %w", err)
 	}

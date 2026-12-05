@@ -54,14 +54,14 @@ struct N4TurnNodeSelector: View {
             }
 
             VStack(spacing: N4TokensGen.spaceS2) {
-                nodeRow("自动选择（最低延迟）", sub: nil, selected: normPreferred.isEmpty, active: false, probe: nil) {
+                nodeRow("自动选择（最低延迟）", sub: nil, selected: normPreferred.isEmpty, active: false, custom: false, probe: nil) {
                     onSelect("")
                 }
                 ForEach(nodes, id: \.host) { node in
                     let selected = !normPreferred.isEmpty && normPreferred == node.host
                     let active = inSession && isTurnActive && !normActive.isEmpty && normActive == node.host
                     let sub = (!inSession && node.displayName != node.host) ? node.host : nil
-                    nodeRow(node.displayName, sub: sub, selected: selected, active: active, probe: probes[node.host]) {
+                    nodeRow(node.displayName, sub: sub, selected: selected, active: active, custom: node.custom, probe: probes[node.host]) {
                         onSelect(node.host)
                     }
                 }
@@ -89,6 +89,7 @@ struct N4TurnNodeSelector: View {
         sub: String?,
         selected: Bool,
         active: Bool,
+        custom: Bool,
         probe: TurnNodeProbeResult?,
         action: @escaping () -> Void
     ) -> some View {
@@ -103,7 +104,17 @@ struct N4TurnNodeSelector: View {
         return Button(action: action) {
             HStack(spacing: N4TokensGen.spaceS2) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: N4TokensGen.textSm, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1)
+                    HStack(spacing: N4TokensGen.spaceS1) {
+                        Text(title).font(.system(size: N4TokensGen.textSm, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1)
+                        if custom {
+                            badge(
+                                "自建",
+                                fg: inSession ? n4.stageAccent : n4.focusRing,
+                                bg: inSession ? n4.stageAccent.opacity(0.18) : n4.grooveStart
+                            )
+                            .layoutPriority(1)
+                        }
+                    }
                     if let sub, !sub.isEmpty {
                         Text(sub).font(.system(size: N4TokensGen.textXs, design: .monospaced)).foregroundStyle(subFg).lineLimit(1)
                     }

@@ -190,12 +190,25 @@ func effectiveChroma444WithRelayCap(settings protocol.VideoSettings, codec proto
 func vpxQualityParams(_ string, bitrate int) (crf, qmax int) {
 	switch {
 	case bitrate >= 24_000_000:
-		return 12, 32
+		return 16, 50
 	case bitrate >= 12_000_000:
-		return 16, 38
+		return 18, 56
+	case bitrate <= 4_000_000:
+		return 24, 60
 	default:
-		return 20, 48
+		return 20, 58
 	}
+}
+
+func vpxMaxIntraRatePct(bitrate int) int {
+	if bitrate <= 4_000_000 {
+		return 150
+	}
+	return 180
+}
+
+func vpxBufsize(bitrate int) int {
+	return max(bitrate/4, 250_000)
 }
 
 func videoScaleFilter(srcWidth, srcHeight, width, height int, inputPixelFormat, targetPixFmt string) string {
@@ -283,7 +296,7 @@ func videoEncoderArgs(codec protocol.VideoCodec, encoder string, bitrate, fps in
 }
 
 func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, fps int, chroma444 bool) []string {
-	keyframe := min(max(fps*2, 30), 240)
+	keyframe := min(max(fps*3, 60), 240)
 	threads := strconv.Itoa(encoderThreads())
 	args := []string{"-c:v", encoder}
 	vpxCQ := false
@@ -306,6 +319,9 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmax", strconv.Itoa(qmax),
 			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
+			"-overshoot-pct", "15",
+			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
+			"-static-thresh", "1",
 			"-tile-columns", "2",
 			"-threads", threads,
 			"-row-mt", "1",
@@ -325,18 +341,20 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 			"-qmax", strconv.Itoa(qmax),
 			"-crf", strconv.Itoa(crf),
 			"-undershoot-pct", "95",
+			"-overshoot-pct", "15",
+			"-max-intra-rate", strconv.Itoa(vpxMaxIntraRatePct(bitrate)),
 			"-screen-content-mode", "1",
 			"-threads", threads,
 			"-lag-in-frames", "0",
 			"-auto-alt-ref", "0",
-			"-static-thresh", "0",
+			"-static-thresh", "1",
 			"-error-resilient", "1",
 		)
 	case "libsvtav1":
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-preset", "9",
-			"-svtav1-params", fmt.Sprintf("rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=%d:fps-denom=1", max(fps, 1)),
+			"-svtav1-params", fmt.Sprintf("rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=%d:fps-denom=1", max(fps, 1)),
 		)
 	case "libaom-av1":
 		args = append(args,
@@ -385,7 +403,7 @@ func videoEncoderArgsWithChroma(_ protocol.VideoCodec, encoder string, bitrate, 
 		args = append(args,
 			"-b:v", rateStr,
 			"-maxrate", rateStr,
-			"-bufsize", rateStr,
+			"-bufsize", strconv.Itoa(vpxBufsize(bitrate)),
 		)
 	} else {
 		maxRate := bitrate * 6 / 5

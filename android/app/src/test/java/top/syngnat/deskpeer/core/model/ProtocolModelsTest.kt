@@ -155,6 +155,80 @@ class ProtocolModelsTest {
         assertFalse(reqWithoutTurnHost.contains("turn_host"))
     }
 
+    @Test fun turnNodeInfoDecodesPerNodeCredentialsAndCustomWhenPresentOrOmitted() {
+        val omitted = Wire.json.decodeFromString<TurnNodeInfo>(
+            """{"host":"43.139.148.5","label":"Official GZ","urls":["turn:43.139.148.5:3478?transport=udp"]}""",
+        )
+        assertEquals("43.139.148.5", omitted.host)
+        assertEquals("", omitted.username)
+        assertEquals("", omitted.credential)
+        assertFalse(omitted.custom)
+
+        val present = Wire.json.decodeFromString<TurnNodeInfo>(
+            """{"host":"203.0.113.50","label":"My HK 200M","urls":["turn:203.0.113.50:3478?transport=udp","turn:203.0.113.50:3478?transport=tcp"],"max_kbps":200000,"username":"1795847247:u1:abc","credential":"hmac-cred","custom":true}""",
+        )
+        assertEquals("203.0.113.50", present.host)
+        assertEquals("My HK 200M", present.displayName())
+        assertEquals(200000, present.maxKbps)
+        assertEquals("1795847247:u1:abc", present.username)
+        assertEquals("hmac-cred", present.credential)
+        assertTrue(present.custom)
+    }
+
+    @Test fun customIceModelsDecodeOmittedAndPresentFieldsAndEncodeRequest() {
+        val omittedResp = Wire.json.decodeFromString<CustomIceResponse>("""{"mode":"off"}""")
+        assertEquals(CustomIceConstants.MODE_OFF, omittedResp.mode)
+        assertTrue(omittedResp.stunUrls.isEmpty())
+        assertTrue(omittedResp.turnNodes.isEmpty())
+        assertEquals("", omittedResp.updatedAt)
+
+        val fullResp = Wire.json.decodeFromString<CustomIceResponse>(
+            """{"mode":"merge","stun_urls":["stun:203.0.113.50:3478"],"turn_nodes":[{"host":"203.0.113.50","label":"HK 200M","urls":["turn:203.0.113.50:3478?transport=udp"],"max_kbps":200000,"auth_type":"secret","has_secret":true},{"host":"198.51.100.10","urls":["turns:198.51.100.10:5349?transport=tcp"],"auth_type":"static","username":"alice","has_password":true}],"updated_at":"2026-12-05T08:00:00Z"}""",
+        )
+        assertEquals(CustomIceConstants.MODE_MERGE, fullResp.mode)
+        assertEquals(listOf("stun:203.0.113.50:3478"), fullResp.stunUrls)
+        assertEquals(2, fullResp.turnNodes.size)
+        assertEquals("HK 200M", fullResp.turnNodes[0].displayName())
+        assertEquals(200000, fullResp.turnNodes[0].maxKbps)
+        assertEquals(CustomIceConstants.AUTH_SECRET, fullResp.turnNodes[0].authType)
+        assertTrue(fullResp.turnNodes[0].hasSecret)
+        assertFalse(fullResp.turnNodes[0].hasPassword)
+        assertEquals("198.51.100.10", fullResp.turnNodes[1].displayName())
+        assertEquals(CustomIceConstants.AUTH_STATIC, fullResp.turnNodes[1].authType)
+        assertEquals("alice", fullResp.turnNodes[1].username)
+        assertTrue(fullResp.turnNodes[1].hasPassword)
+        assertEquals("2026-12-05T08:00:00Z", fullResp.updatedAt)
+
+        val req = CustomIceRequest(
+            mode = CustomIceConstants.MODE_CUSTOM_ONLY,
+            stunUrls = listOf("stun:203.0.113.50:3478"),
+            turnNodes = listOf(
+                CustomTurnNodeInput(
+                    host = "203.0.113.50:3478",
+                    label = "HK 200M",
+                    maxKbps = 200000,
+                    authType = CustomIceConstants.AUTH_SECRET,
+                    authSecret = "super-secret-value",
+                ),
+                CustomTurnNodeInput(
+                    urls = listOf("turns:198.51.100.10:5349?transport=tcp"),
+                    authType = CustomIceConstants.AUTH_STATIC,
+                    username = "alice",
+                    password = "pw-value",
+                ),
+            ),
+        )
+        val encoded = Wire.json.encodeToString(CustomIceRequest.serializer(), req)
+        assertTrue(encoded.contains("\"mode\":\"custom_only\""))
+        assertTrue(encoded.contains("\"stun_urls\":[\"stun:203.0.113.50:3478\"]"))
+        assertTrue(encoded.contains("\"max_kbps\":200000"))
+        assertTrue(encoded.contains("\"auth_type\":\"secret\""))
+        assertTrue(encoded.contains("\"auth_secret\":\"super-secret-value\""))
+        assertTrue(encoded.contains("\"auth_type\":\"static\""))
+        val roundTripped = Wire.json.decodeFromString<CustomIceRequest>(encoded)
+        assertEquals(req, roundTripped)
+    }
+
     @Test fun androidPreferencesUpdateOmitsHostAutoLockOnDisconnect() {
         val prefs = AccountPreferences(
             themePreset = "n4",

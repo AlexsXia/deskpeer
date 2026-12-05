@@ -13,16 +13,9 @@ func shouldUseDXGICaptureForEnv(backendEnv string) bool {
 }
 
 // encoderRateControlUsesWallclock reports whether the encoder's rate control
-// follows real frame timestamps. libvpx (VP8/VP9) receives
-// -use_wallclock_as_timestamps and budgets bits per elapsed time, so feeding it
-// only changed frames is fine.
-//
-// SVT-AV1 (and the hardware AV1 encoders) budget bits per frame from the
-// nominal frame rate (fps-num / -framerate). ScreenCaptureKit and DXGI only
-// deliver frames when the desktop changes, so with change-driven feeding a
-// 1080p60 CBR 12 Mbps stream that actually received 15 frames/s spent only
-// ~3 Mbps and looked blurry; the controller's FPS counter also jumped between
-// ~10 and 60.
+// follows real frame timestamps when fed from an event-driven external stream
+// (such as Linux Wayland PipeWire yuv4mpegpipe) where the agent does not run
+// its own raw-pipe frame pacer.
 func encoderRateControlUsesWallclock(encoder string) bool {
 	switch encoder {
 	case "libvpx", "libvpx-vp9":
@@ -33,14 +26,13 @@ func encoderRateControlUsesWallclock(encoder string) bool {
 }
 
 // rawPipeKeepaliveInterval is the longest gap between two frames written to
-// the encoder's raw stdin pipe. For nominal-rate encoders the last frame is
-// repeated every frame interval so the encoder sees a constant frame rate that
-// matches its configuration; repeated frames cost almost no bits and let the
-// encoder refine static text to full quality.
-func rawPipeKeepaliveInterval(encoder string, fps int) time.Duration {
-	if encoderRateControlUsesWallclock(encoder) {
-		return 500 * time.Millisecond
-	}
+// the encoder's raw stdin pipe. All raw-pipe encoders (SVT-AV1, hardware AV1,
+// libvpx-vp9, and libvpx) now receive a steady nominal frame cadence so
+// ScreenCaptureKit and DXGI (which only deliver frames on screen damage) never
+// cause the remote FPS counter to collapse to 2 fps on idle screens or jump
+// wildly between 5 and 60 fps. Repeated static frames encode to tiny skip
+// frames (~30–100 bytes on VP9 with -static-thresh 1) while refining sharp text.
+func rawPipeKeepaliveInterval(_ string, fps int) time.Duration {
 	if fps <= 0 {
 		fps = 60
 	}
@@ -53,4 +45,79 @@ func rawPipeKeepaliveInterval(encoder string, fps int) time.Duration {
 func keepaliveDue(lastWrite time.Time, interval time.Duration, now time.Time) bool {
 	slack := min(2*time.Millisecond, interval/8)
 	return now.Sub(lastWrite) >= interval-slack
+}
+
+// rawFramePacer schedules steady nominal-FPS frame emission on top of
+// damage-driven native capture streams (macOS ScreenCaptureKit and Windows
+// DXGI) without cumulative timer drift or ReadFrame/sleep double-waits.
+type rawFramePacer struct {
+	interval time.Duration
+	nextTick time.Time
+	hasFrame bool
+}
+
+func newRawFramePacer(interval time.Duration) *rawFramePacer {
+	if interval <= 0 {
+		interval = time.Second / 60
+	}
+	return &rawFramePacer{interval: interval}
+}
+
+// readTimeoutMs returns how long the capture backend should wait for a new
+// damaged frame before waking up to emit the scheduled keepalive frame.
+func (p *rawFramePacer) readTimeoutMs(now time.Time, maxTimeoutMs int) int {
+	if maxTimeoutMs <= 0 {
+		maxTimeoutMs = 33
+	}
+	if !p.hasFrame {
+		return maxTimeoutMs
+	}
+	rem := p.nextTick.Sub(now)
+	if rem <= 0 {
+		return 0
+	}
+	ms := int((rem + time.Millisecond - 1) / time.Millisecond)
+	if ms < 1 {
+		ms = 1
+	}
+	if ms > maxTimeoutMs {
+		ms = maxTimeoutMs
+	}
+	return ms
+}
+
+// shouldEmit reports whether a frame should be written to the encoder now.
+// Fresh damaged frames emit immediately with zero added latency once at least
+// 70% of a frame interval has elapsed (preventing 120/144 Hz displays from
+// over-feeding a 60 fps encoder), while static frames emit on the exact
+// monotonic nextTick deadline.
+func (p *rawFramePacer) shouldEmit(now time.Time, gotNewFrame bool) bool {
+	if !p.hasFrame {
+		return gotNewFrame
+	}
+	slack := min(2*time.Millisecond, p.interval/8)
+	if !now.Before(p.nextTick.Add(-slack)) {
+		return true
+	}
+	if gotNewFrame {
+		minReady := p.nextTick.Add(-p.interval * 3 / 10)
+		return !now.Before(minReady)
+	}
+	return false
+}
+
+// markEmitted advances the monotonic deadline without accumulating drift.
+// If capture or encoding paused for more than a full extra interval, the
+// schedule re-anchors to now so we never burst stale catch-up frames.
+func (p *rawFramePacer) markEmitted(now time.Time) {
+	if !p.hasFrame {
+		p.hasFrame = true
+		p.nextTick = now.Add(p.interval)
+		return
+	}
+	next := p.nextTick.Add(p.interval)
+	if now.Sub(next) > p.interval {
+		next = now.Add(p.interval)
+	}
+	p.nextTick = next
 }

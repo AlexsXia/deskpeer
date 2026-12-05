@@ -69,7 +69,11 @@ const (
 	// ErrorCodeInputSASService: Ctrl+Alt+Del (SendSAS) only works when the
 	// Windows agent runs as LocalSystem under DeskPeer System Service.
 	ErrorCodeInputSASService ErrorCode = "input_sas_service_required"
-	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
+	// ErrorCodePrivacyCurtainUnsupported reports a non-fatal host privacy
+	// blackout refusal or safety auto-abort (for example Windows 10 < 2004,
+	// non-DXGI gdigrab capture fallback, or DWM/driver black-frame masking).
+	ErrorCodePrivacyCurtainUnsupported ErrorCode = "privacy_curtain_unsupported"
+	ErrorCodeAudioCapture              ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
 	ErrorCodeTerminal                ErrorCode = "terminal_failed"
 )

@@ -12,11 +12,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/privacycurtain"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
 const hostSessionNotificationID = "deskpeer-host-session"
+
+var privacyCurtainSupported = privacycurtain.Supported
 
 func (a *app) watchHostSession() {
 	lastActive := false
@@ -91,7 +94,7 @@ func (a *app) loadLocalHostPolicy() {
 	if err != nil {
 		log.Printf("load host policy: %v", err)
 	} else {
-		a.hostPrivacyCurtain = policy.PrivacyCurtain
+		a.hostPrivacyCurtain = policy.PrivacyCurtain && privacyCurtainSupported()
 		a.hostAutoUnlock = policy.AutoUnlock
 	}
 	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
@@ -99,6 +102,15 @@ func (a *app) loadLocalHostPolicy() {
 }
 
 func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
+	if enable && !privacyCurtainSupported() {
+		a.hostPrivacyCurtain = false
+		if policy, err := hostsession.LoadPolicy(hostsession.PolicyPath()); err == nil && policy.PrivacyCurtain {
+			policy.PrivacyCurtain = false
+			_ = hostsession.SavePolicy(hostsession.PolicyPath(), policy)
+		}
+		a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		return
+	}
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
 	if err != nil {
 		policy = hostsession.Policy{}
@@ -268,6 +280,10 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
+	if enable && !privacyCurtainSupported() {
+		a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		return
+	}
 	if !a.hostSessionActive || a.hostSession.SessionID == "" {
 		return
 	}

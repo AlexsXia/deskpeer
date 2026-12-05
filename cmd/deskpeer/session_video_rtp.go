@@ -987,6 +987,7 @@ func (cs *controllerSession) videoDisplayLoop() {
 	var previous *decodedVideoFrame
 	lastReport := time.Now()
 	decodedFrames := 0
+	lastStatus := ""
 	for {
 		select {
 		case <-cs.done:
@@ -1000,6 +1001,33 @@ func (cs *controllerSession) videoDisplayLoop() {
 				cs.recycleVideoBuffer(frame)
 				continue
 			}
+			var nextStatus string
+			if elapsed := time.Since(lastReport); elapsed >= time.Second {
+				fps := computeStreamFPS(decodedFrames+1, elapsed)
+				decodedFrames = 0
+				lastReport = time.Now()
+				cs.expireRemoteWarningIfNeeded()
+				var width, height int
+				if frame.rgba != nil {
+					width, height = frame.rgba.Bounds().Dx(), frame.rgba.Bounds().Dy()
+				} else if frame.image != nil {
+					width, height = frame.image.Width, frame.image.Height
+				}
+				chromaLabel := ""
+				if frame.rgba != nil {
+					chromaLabel = " 4:4:4"
+				}
+				cs.mu.Lock()
+				codec := cs.activeVideoCodec
+				cs.mu.Unlock()
+				formatted := fmt.Sprintf("%s%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), chromaLabel, fps, width, height)
+				if formatted != lastStatus {
+					lastStatus = formatted
+					nextStatus = formatted
+				}
+			} else {
+				decodedFrames++
+			}
 			done := make(chan struct{})
 			sessionWin.Update(func() {
 				if cs.bitmap != nil {
@@ -1008,6 +1036,9 @@ func (cs *controllerSession) videoDisplayLoop() {
 					} else if frame.image != nil {
 						cs.bitmap.UpdateYUV(frame.image)
 					}
+				}
+				if nextStatus != "" && cs.app.session == cs {
+					cs.status = nextStatus
 				}
 				close(done)
 			})
@@ -1028,36 +1059,11 @@ func (cs *controllerSession) videoDisplayLoop() {
 				cs.renderedFrameCount.Add(1)
 				cs.lastRenderedFrameAt.Store(time.Now().UnixNano())
 				cs.clearTransientDesktopWarningIfActive()
-				decodedFrames++
 				cs.firstFrameOnce.Do(func() {
 					cs.firstFrameReady.Store(true)
 					cs.updateSessionUI(func() {})
 					log.Printf("session %s first video frame after %s", cs.id, time.Since(cs.startedAt))
 				})
-				if elapsed := time.Since(lastReport); elapsed >= time.Second {
-					fps := computeStreamFPS(decodedFrames, elapsed)
-					decodedFrames = 0
-					lastReport = time.Now()
-					cs.expireRemoteWarningIfNeeded()
-					var width, height int
-					if frame.rgba != nil {
-						width, height = frame.rgba.Bounds().Dx(), frame.rgba.Bounds().Dy()
-					} else if frame.image != nil {
-						width, height = frame.image.Width, frame.image.Height
-					}
-					chromaLabel := ""
-					if frame.rgba != nil {
-						chromaLabel = " 4:4:4"
-					}
-					cs.mu.Lock()
-					codec := cs.activeVideoCodec
-					cs.mu.Unlock()
-					cs.updateSessionUI(func() {
-						if cs.app.session == cs {
-							cs.status = fmt.Sprintf("%s%s stream: %d fps · %dx%d", strings.ToUpper(string(codec)), chromaLabel, fps, width, height)
-						}
-					})
-				}
 			case <-cs.done:
 				return
 			}

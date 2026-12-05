@@ -84,3 +84,43 @@ func TestMonitorCaptureDimensionsPreferPhysicalPixels(t *testing.T) {
 		t.Fatalf("retina logical bounds changed = %v, want 1512x982", retina.Bounds)
 	}
 }
+
+func TestIsBGRAFrameMostlyBlack(t *testing.T) {
+	const w, h = 64, 64
+	black := make([]byte, w*h*4)
+	for i := 3; i < len(black); i += 4 {
+		black[i] = 255
+	}
+	if !IsBGRAFrameMostlyBlack(black, w, h) {
+		t.Fatal("expected pure black BGRA frame to be detected as mostly black")
+	}
+
+	// One bright cursor pixel on a grid point must still count as mostly black.
+	cursorHit := append([]byte(nil), black...)
+	cx, cy := (0*w+w/2)/16, (0*h+h/2)/16
+	off := (cy*w + cx) * 4
+	cursorHit[off], cursorHit[off+1], cursorHit[off+2] = 255, 255, 255
+	if !IsBGRAFrameMostlyBlack(cursorHit, w, h) {
+		t.Fatal("expected single bright cursor pixel on black frame to remain mostly black")
+	}
+
+	// Even a dark-mode taskbar strip at the bottom must NOT trigger black detection.
+	darkDesktop := append([]byte(nil), black...)
+	for y := h - 6; y < h; y++ {
+		for x := 0; x < w; x++ {
+			o := (y*w + x) * 4
+			darkDesktop[o], darkDesktop[o+1], darkDesktop[o+2] = 32, 32, 32
+		}
+	}
+	if IsBGRAFrameMostlyBlack(darkDesktop, w, h) {
+		t.Fatal("dark desktop with visible taskbar must not trigger black-frame detection")
+	}
+
+	// Invalid / short buffers must return false safely.
+	if IsBGRAFrameMostlyBlack(make([]byte, 16), w, h) {
+		t.Fatal("short buffer must return false")
+	}
+	if IsBGRAFrameMostlyBlack(nil, 0, 0) {
+		t.Fatal("zero dimensions must return false")
+	}
+}

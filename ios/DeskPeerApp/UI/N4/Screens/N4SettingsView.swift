@@ -140,6 +140,11 @@ struct N4SettingsView: View {
                     )
                 }
 
+                // 3b. Account-Scoped Custom STUN/TURN Relay
+                if vm.user != nil {
+                    N4CustomIceSection()
+                }
+
                 // 4. Desktop QR Approval
                 if vm.user != nil {
                     N4RaisedCard(padding: N4TokensGen.spaceS4) {
@@ -214,7 +219,12 @@ struct N4SettingsView: View {
         .background(n4.canvasBg.ignoresSafeArea())
         .onAppear {
             serverInput = ApiClient.editableServerURL(vm.serverURL)
-            Task { await vm.refreshTurnNodes(force: false) }
+            Task {
+                if vm.user != nil {
+                    await vm.refreshCustomIce()
+                }
+                await vm.refreshTurnNodes(force: false)
+            }
         }
         .sheet(isPresented: $showQrSheet) {
             QrScannerSheet { payload in

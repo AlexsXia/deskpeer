@@ -304,6 +304,14 @@ struct SettingsView: View {
                     )
                 }
 
+                // 6b. Account-Scoped Custom STUN/TURN Relay
+                if vm.user != nil {
+                    Spacer().frame(height: 18)
+                    SectionLabel(text: "自建 STUN / TURN 中继（跟随账号同步）")
+                    Spacer().frame(height: 8)
+                    CustomIceSectionView()
+                }
+
                 // 7. About & Security
                 Spacer().frame(height: 18)
                 SectionLabel(text: "关于")
@@ -424,7 +432,12 @@ struct SettingsView: View {
         .onAppear {
             serverInput = ApiClient.editableServerURL(vm.serverURL)
             sensitivitySlider = vm.trackpadSensitivity
-            Task { await vm.refreshTurnNodes(force: false) }
+            Task {
+                if vm.user != nil {
+                    await vm.refreshCustomIce()
+                }
+                await vm.refreshTurnNodes(force: false)
+            }
         }
         .onChange(of: vm.serverURL) { newValue in
             serverInput = ApiClient.editableServerURL(newValue)

@@ -1313,8 +1313,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let factory = RTCPeerConnectionFactory(encoderFactory: encoderFactory, decoderFactory: decoderFactory)
         self.peerFactory = factory
 
-        let urls = VideoCodecNegotiation.selectIceUrls(urls: ice.urls, forceTurn: forceTurn)
-        if forceTurn && urls.isEmpty {
+        let iceSpecs = TurnNodeSelector.buildIceServerSpecs(creds: ice, forceTurn: forceTurn)
+        if forceTurn && iceSpecs.isEmpty {
             fail("已开启 TURN 中继，但未配置可用的 TURN 服务器。", canRetryWithTurn: false)
             return
         }
@@ -1328,11 +1328,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             config.iceCheckMinInterval = NSNumber(value: 15)
             config.iceCheckIntervalWeakConnectivity = NSNumber(value: 20)
         }
-        if !urls.isEmpty {
-            let server = forceTurn
-                ? RTCIceServer(urlStrings: urls, username: ice.username, credential: ice.credential)
-                : RTCIceServer(urlStrings: urls)
-            config.iceServers = [server]
+        if !iceSpecs.isEmpty {
+            config.iceServers = iceSpecs.map { spec in
+                if let username = spec.username, !username.isEmpty {
+                    return RTCIceServer(urlStrings: spec.urls, username: username, credential: spec.credential ?? "")
+                }
+                return RTCIceServer(urlStrings: spec.urls)
+            }
         }
 
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
