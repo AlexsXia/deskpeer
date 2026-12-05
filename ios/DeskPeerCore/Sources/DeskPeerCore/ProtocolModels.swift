@@ -512,17 +512,31 @@ public struct TurnNodeInfo: Codable, Equatable, Sendable {
     public let label: String?
     public let urls: [String]
     public let maxKbps: Int
+    public let username: String?
+    public let credential: String?
+    public let custom: Bool
 
     enum CodingKeys: String, CodingKey {
-        case host, label, urls
+        case host, label, urls, username, credential, custom
         case maxKbps = "max_kbps"
     }
 
-    public init(host: String, label: String? = nil, urls: [String], maxKbps: Int = 0) {
+    public init(
+        host: String,
+        label: String? = nil,
+        urls: [String],
+        maxKbps: Int = 0,
+        username: String? = nil,
+        credential: String? = nil,
+        custom: Bool = false
+    ) {
         self.host = host
         self.label = label
         self.urls = urls
         self.maxKbps = maxKbps
+        self.username = username
+        self.credential = credential
+        self.custom = custom
     }
 
     public var displayName: String {
@@ -536,6 +550,9 @@ public struct TurnNodeInfo: Codable, Equatable, Sendable {
         label = try c.decodeIfPresent(String.self, forKey: .label)
         urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
         maxKbps = try c.decodeIfPresent(Int.self, forKey: .maxKbps) ?? 0
+        username = try c.decodeIfPresent(String.self, forKey: .username)
+        credential = try c.decodeIfPresent(String.self, forKey: .credential)
+        custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
     }
 }
 
@@ -573,6 +590,182 @@ public struct IceCredentials: Codable, Equatable, Sendable {
         credential = try c.decodeIfPresent(String.self, forKey: .credential) ?? ""
         expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
         turnNodes = try c.decodeIfPresent([TurnNodeInfo].self, forKey: .turnNodes)
+    }
+}
+
+public struct CustomTurnNodeInput: Codable, Equatable, Sendable {
+    public var host: String
+    public var label: String
+    public var urls: [String]
+    public var maxKbps: Int
+    public var authType: String
+    public var authSecret: String
+    public var username: String
+    public var password: String
+
+    enum CodingKeys: String, CodingKey {
+        case host, label, urls, username, password
+        case maxKbps = "max_kbps"
+        case authType = "auth_type"
+        case authSecret = "auth_secret"
+    }
+
+    public init(
+        host: String = "",
+        label: String = "",
+        urls: [String] = [],
+        maxKbps: Int = 0,
+        authType: String = CustomIceRequest.authTypeSecret,
+        authSecret: String = "",
+        username: String = "",
+        password: String = ""
+    ) {
+        self.host = host
+        self.label = label
+        self.urls = urls
+        self.maxKbps = maxKbps
+        self.authType = authType
+        self.authSecret = authSecret
+        self.username = username
+        self.password = password
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
+        maxKbps = try c.decodeIfPresent(Int.self, forKey: .maxKbps) ?? 0
+        authType = try c.decodeIfPresent(String.self, forKey: .authType) ?? CustomIceRequest.authTypeSecret
+        authSecret = try c.decodeIfPresent(String.self, forKey: .authSecret) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+    }
+}
+
+public struct CustomIceRequest: Codable, Equatable, Sendable {
+    public static let modeOff = "off"
+    public static let modeCustomOnly = "custom_only"
+    public static let modeMerge = "merge"
+
+    public static let authTypeSecret = "secret"
+    public static let authTypeStatic = "static"
+
+    public var mode: String
+    public var stunUrls: [String]
+    public var turnNodes: [CustomTurnNodeInput]
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case stunUrls = "stun_urls"
+        case turnNodes = "turn_nodes"
+    }
+
+    public init(
+        mode: String = CustomIceRequest.modeOff,
+        stunUrls: [String] = [],
+        turnNodes: [CustomTurnNodeInput] = []
+    ) {
+        self.mode = mode
+        self.stunUrls = stunUrls
+        self.turnNodes = turnNodes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? CustomIceRequest.modeOff
+        stunUrls = try c.decodeIfPresent([String].self, forKey: .stunUrls) ?? []
+        turnNodes = try c.decodeIfPresent([CustomTurnNodeInput].self, forKey: .turnNodes) ?? []
+    }
+}
+
+public struct CustomTurnNodeView: Codable, Equatable, Sendable {
+    public var host: String
+    public var label: String
+    public var urls: [String]
+    public var maxKbps: Int
+    public var authType: String
+    public var hasSecret: Bool
+    public var username: String
+    public var hasPassword: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case host, label, urls, username
+        case maxKbps = "max_kbps"
+        case authType = "auth_type"
+        case hasSecret = "has_secret"
+        case hasPassword = "has_password"
+    }
+
+    public init(
+        host: String = "",
+        label: String = "",
+        urls: [String] = [],
+        maxKbps: Int = 0,
+        authType: String = CustomIceRequest.authTypeSecret,
+        hasSecret: Bool = false,
+        username: String = "",
+        hasPassword: Bool = false
+    ) {
+        self.host = host
+        self.label = label
+        self.urls = urls
+        self.maxKbps = maxKbps
+        self.authType = authType
+        self.hasSecret = hasSecret
+        self.username = username
+        self.hasPassword = hasPassword
+    }
+
+    public var displayName: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? host : trimmed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
+        maxKbps = try c.decodeIfPresent(Int.self, forKey: .maxKbps) ?? 0
+        authType = try c.decodeIfPresent(String.self, forKey: .authType) ?? CustomIceRequest.authTypeSecret
+        hasSecret = try c.decodeIfPresent(Bool.self, forKey: .hasSecret) ?? false
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? false
+    }
+}
+
+public struct CustomIceResponse: Codable, Equatable, Sendable {
+    public var mode: String
+    public var stunUrls: [String]
+    public var turnNodes: [CustomTurnNodeView]
+    public var updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case stunUrls = "stun_urls"
+        case turnNodes = "turn_nodes"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        mode: String = CustomIceRequest.modeOff,
+        stunUrls: [String] = [],
+        turnNodes: [CustomTurnNodeView] = [],
+        updatedAt: String = ""
+    ) {
+        self.mode = mode
+        self.stunUrls = stunUrls
+        self.turnNodes = turnNodes
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? CustomIceRequest.modeOff
+        stunUrls = try c.decodeIfPresent([String].self, forKey: .stunUrls) ?? []
+        turnNodes = try c.decodeIfPresent([CustomTurnNodeView].self, forKey: .turnNodes) ?? []
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
     }
 }
 

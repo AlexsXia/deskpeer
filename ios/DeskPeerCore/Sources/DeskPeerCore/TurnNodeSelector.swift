@@ -22,6 +22,18 @@ public struct TurnNodeProbeResult: Equatable, Sendable {
     }
 }
 
+public struct IceServerSpec: Equatable, Sendable {
+    public let urls: [String]
+    public let username: String?
+    public let credential: String?
+
+    public init(urls: [String], username: String? = nil, credential: String? = nil) {
+        self.urls = urls
+        self.username = username
+        self.credential = credential
+    }
+}
+
 public enum TurnNodeSelector {
     /// Trims, strips enclosing IPv6 brackets, lowercases, and validates an optional TURN host.
     public static func normalizeHost(_ raw: String?) -> String {
@@ -62,20 +74,37 @@ public enum TurnNodeSelector {
                 guard !urls.isEmpty else { continue }
                 let cleanLabel = node.label?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let nonEmptyLabel = (cleanLabel?.isEmpty == false) ? cleanLabel : nil
+                let nodeUser = (node.username?.isEmpty == false) ? node.username : nil
+                let nodeCred = nodeUser != nil ? node.credential : ((node.credential?.isEmpty == false) ? node.credential : nil)
                 if let idx = seen[host] {
                     let existing = out[idx]
                     let mergedLabel = (existing.label?.isEmpty == false) ? existing.label : nonEmptyLabel
                     let mergedMaxKbps = existing.maxKbps > 0 ? existing.maxKbps : node.maxKbps
+                    let hasExistingUser = !(existing.username ?? "").isEmpty
+                    let mergedUser = hasExistingUser ? existing.username : nodeUser
+                    let mergedCred = hasExistingUser ? existing.credential : (nodeUser != nil ? node.credential : existing.credential)
+                    let mergedCustom = existing.custom || node.custom
                     out[idx] = TurnNodeInfo(
                         host: existing.host,
                         label: mergedLabel,
                         urls: existing.urls + urls,
-                        maxKbps: mergedMaxKbps
+                        maxKbps: mergedMaxKbps,
+                        username: mergedUser,
+                        credential: mergedCred,
+                        custom: mergedCustom
                     )
                     continue
                 }
                 seen[host] = out.count
-                out.append(TurnNodeInfo(host: host, label: nonEmptyLabel, urls: urls, maxKbps: node.maxKbps))
+                out.append(TurnNodeInfo(
+                    host: host,
+                    label: nonEmptyLabel,
+                    urls: urls,
+                    maxKbps: node.maxKbps,
+                    username: nodeUser,
+                    credential: nodeCred,
+                    custom: node.custom
+                ))
             }
             if !out.isEmpty {
                 return out
@@ -191,20 +220,107 @@ public enum TurnNodeSelector {
         }
 
         var filteredNodes: [TurnNodeInfo]? = creds.turnNodes
+        var resolvedUsername = creds.username
+        var resolvedCredential = creds.credential
         if let existingNodes = creds.turnNodes, !existingNodes.isEmpty {
             if let matchedNode = existingNodes.first(where: { normalizeHost($0.host) == targetHost }) {
                 filteredNodes = [matchedNode]
+                if let nodeUser = matchedNode.username, !nodeUser.isEmpty {
+                    resolvedUsername = nodeUser
+                    resolvedCredential = matchedNode.credential ?? ""
+                }
             }
         }
 
         let selected = IceCredentials(
             urls: filteredURLs,
-            username: creds.username,
-            credential: creds.credential,
+            username: resolvedUsername,
+            credential: resolvedCredential,
             expiresAt: creds.expiresAt,
             turnNodes: filteredNodes
         )
         return (selected, targetHost)
+    }
+
+    /// Converts ICE credentials into one or more WebRTC ICE server specifications.
+    ///
+    /// - When `forceTurn` is `false`, returns credential-less STUN server entries selected for P2P.
+    /// - When `forceTurn` is `true`, emits one TURN server entry per node whenever any `turnNodes`
+    ///   entry carries per-node credentials (e.g. `merge` mode with custom + official relays using
+    ///   distinct secrets), falling back to top-level `creds.username`/`creds.credential` for nodes
+    ///   without node-specific credentials or any uncovered TURN URLs.
+    public static func buildIceServerSpecs(creds: IceCredentials, forceTurn: Bool) -> [IceServerSpec] {
+        let selectedUrls = VideoCodecNegotiation.selectIceUrls(urls: creds.urls, forceTurn: forceTurn)
+        var stunUrls: [String] = []
+        var turnUrls: [String] = []
+        var turnUrlSet = Set<String>()
+
+        for raw in selectedUrls {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("turn:") || lower.hasPrefix("turns:") {
+                if turnUrlSet.insert(trimmed).inserted {
+                    turnUrls.append(trimmed)
+                }
+            } else if lower.hasPrefix("stun:") || lower.hasPrefix("stuns:") {
+                stunUrls.append(trimmed)
+            }
+        }
+
+        var specs: [IceServerSpec] = []
+        if !stunUrls.isEmpty {
+            specs.append(IceServerSpec(urls: stunUrls, username: nil, credential: nil))
+        }
+        guard !turnUrls.isEmpty else {
+            return specs
+        }
+
+        let topUser: String? = creds.username.isEmpty ? nil : creds.username
+        let topCred: String? = topUser != nil ? creds.credential : nil
+
+        let structuredNodes = creds.turnNodes ?? []
+        let hasPerNodeCreds = structuredNodes.contains { node in
+            !(node.username ?? "").isEmpty || !(node.credential ?? "").isEmpty
+        }
+        guard hasPerNodeCreds else {
+            specs.append(IceServerSpec(urls: turnUrls, username: topUser, credential: topCred))
+            return specs
+        }
+
+        var covered = Set<String>()
+        for node in structuredNodes {
+            var nodeUrls: [String] = []
+            for raw in node.urls {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard turnUrlSet.contains(trimmed), covered.insert(trimmed).inserted else {
+                    continue
+                }
+                nodeUrls.append(trimmed)
+            }
+            guard !nodeUrls.isEmpty else { continue }
+            let nodeUser = node.username ?? ""
+            let nodeCred = node.credential ?? ""
+            let effectiveUser: String?
+            let effectiveCred: String?
+            if nodeUser.isEmpty && nodeCred.isEmpty {
+                effectiveUser = topUser
+                effectiveCred = topCred
+            } else if nodeUser.isEmpty {
+                effectiveUser = nil
+                effectiveCred = nil
+            } else {
+                effectiveUser = nodeUser
+                effectiveCred = nodeCred
+            }
+            specs.append(IceServerSpec(urls: nodeUrls, username: effectiveUser, credential: effectiveCred))
+        }
+
+        let remaining = turnUrls.filter { !covered.contains($0) }
+        if !remaining.isEmpty {
+            specs.append(IceServerSpec(urls: remaining, username: topUser, credential: topCred))
+        }
+        return specs
     }
 
     /// Returns the server-advertised relay video bitrate cap (in kbps) for `host`, or `0` if unset.

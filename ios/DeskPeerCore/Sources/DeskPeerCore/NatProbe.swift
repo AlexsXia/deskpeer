@@ -868,7 +868,15 @@ public final class NatProbe: @unchecked Sendable {
             let normHost = TurnNodeSelector.normalizeHost(node.host)
             let newHost = replacements[node.host] ?? replacements[normHost] ?? node.host
             let newUrls = node.urls.map { rewritePlainIceUrl($0, replacements: replacements) }
-            return TurnNodeInfo(host: newHost, label: node.label, urls: newUrls, maxKbps: node.maxKbps)
+            return TurnNodeInfo(
+                host: newHost,
+                label: node.label,
+                urls: newUrls,
+                maxKbps: node.maxKbps,
+                username: node.username,
+                credential: node.credential,
+                custom: node.custom
+            )
         }
         return IceCredentials(
             urls: repairedUrls,

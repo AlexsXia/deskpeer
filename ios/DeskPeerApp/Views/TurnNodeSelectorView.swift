@@ -65,6 +65,7 @@ struct TurnNodeSelectorView: View {
                     subtitle: nil,
                     selected: normalizedPreferred.isEmpty,
                     isActiveTag: false,
+                    isCustom: false,
                     probe: nil
                 ) {
                     onSelect("")
@@ -79,6 +80,7 @@ struct TurnNodeSelectorView: View {
                         subtitle: subtitle,
                         selected: isSelected,
                         isActiveTag: showActive,
+                        isCustom: node.custom,
                         probe: probes[node.host]
                     ) {
                         onSelect(node.host)
@@ -107,6 +109,7 @@ struct TurnNodeSelectorView: View {
         subtitle: String?,
         selected: Bool,
         isActiveTag: Bool,
+        isCustom: Bool,
         probe: TurnNodeProbeResult?,
         action: @escaping () -> Void
     ) -> some View {
@@ -122,10 +125,20 @@ struct TurnNodeSelectorView: View {
         return Button(action: action) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(selected ? accentColor : primaryText)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(selected ? accentColor : primaryText)
+                            .lineLimit(1)
+                        if isCustom {
+                            tagPill(
+                                text: "自建",
+                                fg: accentColor,
+                                bg: inSession ? p.stageAccent.opacity(0.16) : p.accentSoft
+                            )
+                            .layoutPriority(1)
+                        }
+                    }
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.caption2.monospaced())

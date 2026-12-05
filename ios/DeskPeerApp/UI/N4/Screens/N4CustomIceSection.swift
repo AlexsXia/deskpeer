@@ -1,0 +1,308 @@
+import DeskPeerCore
+import SwiftUI
+
+struct N4CustomIceSection: View {
+    @EnvironmentObject private var vm: AppViewModel
+    @Environment(\.n4Palette) private var n4
+
+    @State private var syncedSnapshot: CustomIceResponse? = nil
+    @State private var mode: String = CustomIceRequest.modeOff
+    @State private var stunInput: String = ""
+    @State private var draftNodes: [CustomTurnNodeDraft] = []
+    @State private var editor = CustomIceEditorState()
+    @State private var localError: String? = nil
+    @FocusState private var focusedField: Field?
+
+    private enum Field { case address, label, secret, username, password, maxMbps, stun }
+
+    private let modes = [
+        CustomIceRequest.modeOff,
+        CustomIceRequest.modeCustomOnly,
+        CustomIceRequest.modeMerge,
+    ]
+
+    private var activeError: String? {
+        if let localError, !localError.isEmpty { return localError }
+        if let err = vm.customIceError, !err.isEmpty { return err }
+        return nil
+    }
+
+    private var showConfigFields: Bool {
+        mode != CustomIceRequest.modeOff || !draftNodes.isEmpty
+    }
+
+    var body: some View {
+        N4RaisedCard(padding: N4TokensGen.spaceS4) {
+            N4SectionLabel(text: "自建 STUN / TURN 中继（账号同步）")
+
+            Text("按账号加密保存自建中继节点，支持仅用自建或与官方节点合并测速。")
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(n4.textMuted)
+
+            Spacer().frame(height: N4TokensGen.spaceS2)
+            N4SegmentedRow(
+                items: ["默认", "仅用自建", "合并自建与官方"],
+                selectedIndex: modes.firstIndex(of: mode) ?? 0
+            ) { idx in
+                mode = modes[idx]
+                localError = nil
+                vm.clearCustomIceFeedback()
+            }
+
+            if let err = activeError {
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                banner(text: err, fg: n4.danger, bg: n4.dangerSoft)
+            } else if let notice = vm.customIceNotice, !notice.isEmpty {
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                banner(text: notice, fg: n4.success, bg: n4.successSoft)
+            }
+
+            if showConfigFields {
+                if !draftNodes.isEmpty {
+                    Spacer().frame(height: N4TokensGen.spaceS3)
+                    Text("已配置自建节点（\(draftNodes.count)）")
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        .foregroundStyle(n4.textSecondary)
+                    Spacer().frame(height: N4TokensGen.spaceS2)
+                    VStack(spacing: N4TokensGen.spaceS2) {
+                        ForEach(draftNodes) { node in
+                            nodeRow(node)
+                        }
+                    }
+                }
+
+                Spacer().frame(height: N4TokensGen.spaceS3)
+                nodeEditorBox
+
+                Spacer().frame(height: N4TokensGen.spaceS3)
+                N4FieldBox(label: "自建 STUN 地址（可选，逗号分隔，留空自动推导）", focused: focusedField == .stun) {
+                    TextField("stun:203.0.113.50:3478", text: $stunInput)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .stun)
+                }
+            } else {
+                Spacer().frame(height: N4TokensGen.spaceS2)
+                Text("当前使用默认官方 STUN / TURN 节点；切换上方模式即可配置自建中继。")
+                    .font(.system(size: N4TokensGen.textXs))
+                    .foregroundStyle(n4.textMuted)
+            }
+
+            Spacer().frame(height: N4TokensGen.spaceS3)
+            HStack(spacing: N4TokensGen.spaceS2) {
+                N4SecondaryButton(title: "恢复默认", disabled: vm.customIceSaving) {
+                    localError = nil
+                    focusedField = nil
+                    Task {
+                        if await vm.resetCustomIce() { syncFromServer(vm.customIce) }
+                    }
+                }
+                N4PrimaryButton(
+                    title: vm.customIceSaving ? "保存并测速…" : "保存并测速",
+                    loading: vm.customIceSaving,
+                    disabled: vm.customIceSaving
+                ) {
+                    submitCustomIce()
+                }
+            }
+        }
+        .onAppear {
+            if syncedSnapshot != vm.customIce { syncFromServer(vm.customIce) }
+        }
+        .onChange(of: vm.customIce) { updated in
+            if updated != syncedSnapshot { syncFromServer(updated) }
+        }
+    }
+
+    private func banner(text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(.system(size: N4TokensGen.textXs, weight: .medium))
+            .foregroundStyle(fg)
+            .padding(N4TokensGen.spaceS2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(bg, in: RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous))
+    }
+
+    private func nodeRow(_ node: CustomTurnNodeDraft) -> some View {
+        let isEditing = editor.editingNodeId == node.id
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
+        var meta = [node.displayHost, node.authSummary]
+        if let bw = CustomIceFormHelper.formatBandwidthSummary(maxKbps: node.maxKbps) {
+            meta.append(bw)
+        }
+
+        return HStack(spacing: N4TokensGen.spaceS2) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: N4TokensGen.spaceS1) {
+                    Text(node.displayTitle)
+                        .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                        .foregroundStyle(n4.textPrimary)
+                        .lineLimit(1)
+                    if isEditing {
+                        Text("编辑中")
+                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                            .foregroundStyle(n4.focusRing)
+                            .padding(.horizontal, N4TokensGen.spaceS2)
+                            .padding(.vertical, 2)
+                            .background(n4.grooveStart, in: Capsule())
+                    }
+                }
+                Text(meta.joined(separator: " · "))
+                    .font(.system(size: N4TokensGen.textXs))
+                    .foregroundStyle(n4.textMuted)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: N4TokensGen.spaceS1)
+            compactAction("编辑", fg: n4.focusRing, bg: n4.raisedStart) {
+                editor.load(from: node)
+                localError = nil
+                vm.clearCustomIceFeedback()
+            }
+            compactAction("移除", fg: n4.danger, bg: n4.dangerSoft) {
+                draftNodes.removeAll { $0.id == node.id }
+                if editor.editingNodeId == node.id { editor.reset() }
+                localError = nil
+                vm.clearCustomIceFeedback()
+            }
+        }
+        .padding(N4TokensGen.spaceS3)
+        .background(n4.grooveStart, in: shape)
+        .overlay(shape.stroke(isEditing ? n4.focusRing : n4.divider, lineWidth: 1))
+    }
+
+    private func compactAction(_ title: String, fg: Color, bg: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .foregroundStyle(fg)
+                .padding(.horizontal, N4TokensGen.spaceS2)
+                .frame(minHeight: 30)
+                .background(bg, in: Capsule())
+                .overlay(Capsule().stroke(n4.divider, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var nodeEditorBox: some View {
+        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+        return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
+            HStack {
+                Text(editor.isEditing ? "编辑自建 TURN 节点" : "添加自建 TURN 节点")
+                    .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                    .foregroundStyle(n4.textSecondary)
+                Spacer()
+                if editor.isEditing {
+                    Button("取消编辑") { editor.reset() }
+                        .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        .foregroundStyle(n4.textMuted)
+                        .buttonStyle(.plain)
+                }
+            }
+
+            N4FieldBox(label: "TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）", focused: focusedField == .address) {
+                TextField("203.0.113.50:3478", text: $editor.address)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .address)
+            }
+
+            N4FieldBox(label: "节点标签（可选）", focused: focusedField == .label) {
+                TextField("如：香港自建 200M", text: $editor.label)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .label)
+            }
+
+            Text("认证方式")
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .foregroundStyle(n4.textSecondary)
+            N4SegmentedRow(
+                items: ["Shared Secret", "用户名/密码"],
+                selectedIndex: editor.authType == CustomIceRequest.authTypeStatic ? 1 : 0
+            ) { idx in
+                editor.authType = idx == 1 ? CustomIceRequest.authTypeStatic : CustomIceRequest.authTypeSecret
+                localError = nil
+            }
+
+            if editor.authType == CustomIceRequest.authTypeStatic {
+                N4FieldBox(label: "用户名", focused: focusedField == .username) {
+                    TextField("coturn 静态用户名", text: $editor.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .username)
+                }
+                N4FieldBox(label: "密码", focused: focusedField == .password) {
+                    SecureField(editor.canPreservePassword ? "已保存，留空保持不变" : "请输入密码", text: $editor.password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .password)
+                }
+            } else {
+                N4FieldBox(label: "Shared Secret（static-auth-secret）", focused: focusedField == .secret) {
+                    SecureField(editor.canPreserveSecret ? "已保存，留空保持不变" : "至少 8 位密钥", text: $editor.secret)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focusedField, equals: .secret)
+                }
+            }
+
+            N4FieldBox(label: "单会话带宽上限 Mbps（可选，留空默认）", focused: focusedField == .maxMbps) {
+                TextField("如：20、200", text: $editor.maxMbps)
+                    .keyboardType(.decimalPad)
+                    .autocorrectionDisabled()
+                    .focused($focusedField, equals: .maxMbps)
+            }
+
+            N4SecondaryButton(
+                title: editor.isEditing ? "更新该节点" : "添加到节点列表",
+                icon: editor.isEditing ? "checkmark.circle" : "plus.circle",
+                disabled: vm.customIceSaving || !editor.hasAddressInput
+            ) {
+                _ = commitEditorNode()
+            }
+        }
+        .padding(N4TokensGen.spaceS3)
+        .background(n4.grooveStart, in: shape)
+        .overlay(shape.stroke(n4.divider, lineWidth: 1))
+    }
+
+    private func syncFromServer(_ cfg: CustomIceResponse) {
+        syncedSnapshot = cfg
+        mode = cfg.mode.isEmpty ? CustomIceRequest.modeOff : cfg.mode
+        stunInput = cfg.stunUrls.joined(separator: ", ")
+        draftNodes = CustomIceFormHelper.drafts(from: cfg.turnNodes)
+        editor.reset()
+        localError = nil
+    }
+
+    private func commitEditorNode() -> Bool {
+        localError = nil
+        vm.clearCustomIceFeedback()
+        switch editor.commit(into: &draftNodes) {
+        case .success:
+            return true
+        case .failure(let err):
+            localError = err.message
+            return false
+        }
+    }
+
+    private func submitCustomIce() {
+        focusedField = nil
+        localError = nil
+        vm.clearCustomIceFeedback()
+        if editor.hasAddressInput {
+            guard commitEditorNode() else { return }
+        }
+        switch CustomIceFormHelper.buildRequest(mode: mode, stunInput: stunInput, nodes: draftNodes) {
+        case .failure(let err):
+            localError = err.message
+        case .success(let req):
+            Task {
+                if await vm.saveCustomIce(req) { syncFromServer(vm.customIce) }
+            }
+        }
+    }
+}
