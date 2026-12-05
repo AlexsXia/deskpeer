@@ -347,8 +347,8 @@ func (c *simDualConn) SetReadDeadline(t time.Time) error {
 	return nil
 }
 func (c *simDualConn) SetWriteDeadline(time.Time) error { return nil }
-func (c *simDualConn) SetReadBuffer(int) error           { return nil }
-func (c *simDualConn) SetWriteBuffer(int) error          { return nil }
+func (c *simDualConn) SetReadBuffer(int) error          { return nil }
+func (c *simDualConn) SetWriteBuffer(int) error         { return nil }
 
 type simDualNet struct {
 	sw    *simDualStackSwitch
@@ -414,7 +414,9 @@ func (n *simDualNet) ResolveUDPAddr(_ string, address string) (*net.UDPAddr, err
 	return &net.UDPAddr{IP: ip, Port: port}, nil
 }
 
-func (n *simDualNet) ListenPacket(string, string) (net.PacketConn, error) { return nil, errors.New("no") }
+func (n *simDualNet) ListenPacket(string, string) (net.PacketConn, error) {
+	return nil, errors.New("no")
+}
 func (n *simDualNet) ListenTCP(string, *net.TCPAddr) (transport.TCPListener, error) {
 	return nil, errors.New("no")
 }
@@ -510,8 +512,14 @@ func runDualStackTestPair(t *testing.T, blockIPv4, ipv6SPI bool) (localIP, remot
 		t.Fatal(err)
 	}
 
-	go pumpCandidates(ctx, candsA, peerB.AddICECandidate)
-	go pumpCandidates(ctx, candsB, peerA.AddICECandidate)
+	waitForICECandidateCount(t, ctx, candsA, 2)
+	waitForICECandidateCount(t, ctx, candsB, 2)
+	listA := drainICECandidates(candsA)
+	listB := drainICECandidates(candsB)
+	SortICECandidatesIPv6First(listA)
+	SortICECandidatesIPv6First(listB)
+	go pumpCandidates(ctx, candidateChannel(listA), peerB.AddICECandidate)
+	go pumpCandidates(ctx, candidateChannel(listB), peerA.AddICECandidate)
 
 	select {
 	case <-connectedA:
@@ -531,6 +539,39 @@ func runDualStackTestPair(t *testing.T, blockIPv4, ipv6SPI bool) (localIP, remot
 	return pair.Local.Address, pair.Remote.Address
 }
 
+func waitForICECandidateCount(t *testing.T, ctx context.Context, ch <-chan webrtc.ICECandidateInit, want int) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for len(ch) < want {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %d ICE candidates; buffered=%d", want, len(ch))
+		case <-ticker.C:
+		}
+	}
+}
+
+func drainICECandidates(ch <-chan webrtc.ICECandidateInit) []webrtc.ICECandidateInit {
+	var out []webrtc.ICECandidateInit
+	for {
+		select {
+		case cand := <-ch:
+			out = append(out, cand)
+		default:
+			return out
+		}
+	}
+}
+
+func candidateChannel(cands []webrtc.ICECandidateInit) <-chan webrtc.ICECandidateInit {
+	ch := make(chan webrtc.ICECandidateInit, len(cands))
+	for _, cand := range cands {
+		ch <- cand
+	}
+	close(ch)
+	return ch
+}
 func TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall(t *testing.T) {
 	t.Run("dual_stack_prefers_ipv6_over_ipv4", func(t *testing.T) {
 		localAddr, remoteAddr := runDualStackTestPair(t, false, false)

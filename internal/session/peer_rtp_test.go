@@ -269,7 +269,10 @@ func pumpCandidates(ctx context.Context, src <-chan webrtc.ICECandidateInit, add
 		select {
 		case <-ctx.Done():
 			return
-		case candidate := <-src:
+		case candidate, ok := <-src:
+			if !ok {
+				return
+			}
 			_ = add(candidate)
 		}
 	}

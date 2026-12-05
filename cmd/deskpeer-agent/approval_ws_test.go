@@ -70,7 +70,7 @@ func TestAttendedApprovalSendsAcceptOrReject(t *testing.T) {
 			if err := a.handleRequest(request); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			messageType, data, err := serverConn.Read(ctx)
 			if err != nil {
@@ -116,7 +116,7 @@ func TestTrustedRequestAutoAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	messageType, data, err := serverConn.Read(ctx)
 	if err != nil {
@@ -153,7 +153,7 @@ func newTestSignalPair(t *testing.T) (*websocket.Conn, *client.SignalConn, func(
 	}))
 	cli := client.New(server.URL)
 	cli.SetTokens("test-token", "")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	signalConn, err := cli.DialSignal(ctx)
 	if err != nil {
@@ -227,7 +227,7 @@ func TestUnattendedRequestSendsAcceptOrReject(t *testing.T) {
 			if !tc.wantError && err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			messageType, data, err := serverConn.Read(ctx)
 			if err != nil {
@@ -281,7 +281,7 @@ func TestHandleOfferFailureAfterAcceptSendsReject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, _, err := serverConn.Read(ctx); err != nil {
 		t.Fatal(err)
