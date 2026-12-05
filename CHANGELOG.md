@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.0.58
+
+### 中文
+
+- 修复 macOS 锁屏/解锁远控帧率骤降与画面冻结：Agent 每 250 ms 检测 Quartz 会话锁屏状态，锁屏时切换到 `CGDisplayCreateImage` 兼容抓帧（最高 15 fps 新鲜帧，编码器继续按目标 FPS 补帧），解锁后重建 ScreenCaptureKit；补齐 USB HID 小键盘 `0x53–0x67` 映射，修复 Windows 控制端在 macOS 锁屏密码框按小键盘数字失败的问题。
+- 新增真实硬件解码能力探测与「自动 / 硬件 / 软件」三态模式（Desktop / Android / iOS）：Windows 仅在随包 FFmpeg 为当前 codec 实际报告 D3D11VA 时显示硬件选项，硬解失败会显式切回自动；Android 按 `MediaCodec.isHardwareAccelerated` 与 VP8 Main / VP9 Profile 0 / AV1 Main8 profile 门控；iOS 按 `VTIsHardwareDecodeSupported` 与 VP9 Profile 0 / AV1 Main 门控，VP8 保持软件解码。Hardware 模式不会静默回退 CPU，质量面板展示实际解码后端。
+- 升级 Windows 随包 FFmpeg minimal runtime：libvpx 1.17.0、SVT-AV1 4.3.1、dav1d 1.5.5，启用 D3D11VA AV1/VP9 硬解与 `hwdownload`；新归档 SHA-256 为 `92247cfbecb85d0f5a38276a9b84eadfb2f1aedea324465f077b4f47301a8b0e`，并补齐 SVT-AV1 / dav1d 许可证与 SOURCE 信息。
+- 移除用户可见的 ONIE 品牌，TURN 文案统一为通用 TURN；文档更新为广州控制面 `43.139.148.5`、广州 TURN `129.204.155.85` 与 Google HK TURN `35.215.173.32` 的 STUN/TURN 结构，`signal` / `turn` / `stun` 全部保持 DNS-only。
+- 修复 Windows 服务态下托管 Agent guest-code 清理测试隔离，以及 WebSocket 审批测试在完整并行测试中的假超时；`go test ./...` 与 `go vet ./...` 全绿。
+
+### English
+
+- Fix macOS lock/unlock remote-control frame-rate collapse and frozen video: the Agent now checks the Quartz session lock state every 250 ms, switches to `CGDisplayCreateImage` fresh-frame capture while locked (up to 15 fps fresh frames while the encoder keeps nominal-FPS cadence), and rebuilds ScreenCaptureKit after unlock. Complete the USB HID keypad `0x53–0x67` mapping so Windows controllers can enter keypad digits into the macOS lock-screen password field.
+- Add real hardware-decoder probing and explicit Auto / Hardware / Software modes across Desktop, Android, and iOS. Windows exposes Hardware only when the bundled FFmpeg reports D3D11VA for the active codec and explicitly falls back to Auto on failure; Android gates on `MediaCodec.isHardwareAccelerated` plus VP8 Main / VP9 Profile 0 / AV1 Main8 profiles; iOS gates on `VTIsHardwareDecodeSupported` plus VP9 Profile 0 / AV1 Main. Hardware never silently falls back to CPU, and the quality panel reports the actual backend.
+- Upgrade the bundled Windows minimal FFmpeg runtime to libvpx 1.17.0, SVT-AV1 4.3.1, and dav1d 1.5.5, enabling D3D11VA AV1/VP9 decode plus `hwdownload`. The new archive SHA-256 is `92247cfbecb85d0f5a38276a9b84eadfb2f1aedea324465f077b4f47301a8b0e`, with SVT-AV1 / dav1d licenses and SOURCE information included.
+- Remove user-visible ONIE branding and standardize TURN copy. Update deployment docs for the Guangzhou control plane (`43.139.148.5`), Guangzhou TURN (`129.204.155.85`), and Google HK TURN (`35.215.173.32`); keep `signal` / `turn` / `stun` DNS-only.
+- Stabilize the Windows managed-Agent guest-code cleanup test isolation and the WebSocket approval test under full parallel test load. `go test ./...` and `go vet ./...` now pass.
 ## 0.0.57
 
 ### 中文
