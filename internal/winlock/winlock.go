@@ -65,6 +65,74 @@ func CredentialPath() string {
 	return filepath.Join(dir, "DeskPeer", "unlock-cred.bin")
 }
 
+// CandidateCredentialPaths returns a deduplicated search order covering the
+// configured path, the shared ProgramData path, and the active console user's
+// AppData path so credentials saved before or after installing DeskPeerService
+// are always found.
+func CandidateCredentialPaths(configuredPath, programData, activeConsoleHome string) []string {
+	var raw []string
+	if p := strings.TrimSpace(configuredPath); p != "" && !IsSystemProfileDir(p) {
+		raw = append(raw, p)
+	}
+	joinWin := func(base string, elems ...string) string {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			return ""
+		}
+		sep := string(filepath.Separator)
+		if strings.Contains(base, "\\") {
+			sep = "\\"
+		}
+		out := strings.TrimRight(base, "\\/")
+		for _, elem := range elems {
+			out += sep + elem
+		}
+		return out
+	}
+	if pd := joinWin(programData, "DeskPeer", "unlock-cred.bin"); pd != "" {
+		raw = append(raw, pd)
+	}
+	if userPath := joinWin(activeConsoleHome, "AppData", "Roaming", "DeskPeer", "unlock-cred.bin"); userPath != "" {
+		raw = append(raw, userPath)
+	}
+	if p := strings.TrimSpace(configuredPath); p != "" && IsSystemProfileDir(p) {
+		raw = append(raw, p)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		key := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, p)
+	}
+	return out
+}
+
+// LoadCredentialFromPaths tries each candidate path in order and returns the
+// first readable decrypted unlock credential along with the matched path.
+func LoadCredentialFromPaths(paths []string) (string, string, error) {
+	var firstErr error
+	for _, path := range paths {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		secret, err := LoadCredential(path)
+		if err == nil && secret != "" {
+			return secret, path, nil
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = os.ErrNotExist
+	}
+	return "", "", firstErr
+}
+
 // ServiceDataDir returns the shared ProgramData directory used by DeskPeerService.
 func ServiceDataDir() string {
 	if runtime.GOOS == "windows" {

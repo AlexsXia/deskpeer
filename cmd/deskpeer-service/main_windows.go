@@ -231,6 +231,7 @@ func runService(args []string) error {
 	if err != nil {
 		return err
 	}
+	enableSoftwareSASGeneration()
 	logger := newServiceLogger()
 	ownerSID := strings.TrimSpace(cfg.OwnerSID)
 	if ownerSID == "" {

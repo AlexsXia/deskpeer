@@ -74,3 +74,30 @@ func TestBuildLockedFileSDDL(t *testing.T) {
 		t.Fatalf("buildLockedFileSDDL(owner) = %q", got)
 	}
 }
+
+func TestCandidateCredentialPathsCoversProgramDataAndConsoleUserAppData(t *testing.T) {
+	paths := CandidateCredentialPaths(
+		`C:\ProgramData\DeskPeer\unlock-cred.bin`,
+		`C:\ProgramData`,
+		`C:\Users\alice`,
+	)
+	if len(paths) != 2 {
+		t.Fatalf("len(paths) = %d (%v), want 2 deduplicated paths", len(paths), paths)
+	}
+	if paths[0] != `C:\ProgramData\DeskPeer\unlock-cred.bin` {
+		t.Fatalf("paths[0] = %q, want ProgramData path", paths[0])
+	}
+	if paths[1] != `C:\Users\alice\AppData\Roaming\DeskPeer\unlock-cred.bin` {
+		t.Fatalf("paths[1] = %q, want user AppData fallback path", paths[1])
+	}
+
+	// When configuredPath points inside systemprofile, deprioritize it behind ProgramData and user AppData.
+	sysPaths := CandidateCredentialPaths(
+		`C:\Windows\System32\config\systemprofile\AppData\Roaming\DeskPeer\unlock-cred.bin`,
+		`C:\ProgramData`,
+		`C:\Users\alice`,
+	)
+	if len(sysPaths) != 3 || sysPaths[0] != `C:\ProgramData\DeskPeer\unlock-cred.bin` || sysPaths[1] != `C:\Users\alice\AppData\Roaming\DeskPeer\unlock-cred.bin` {
+		t.Fatalf("systemprofile candidate order = %v", sysPaths)
+	}
+}

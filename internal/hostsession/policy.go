@@ -34,6 +34,30 @@ func PolicyPath() string {
 	return filepath.Join(dir, "DeskPeer", "host-policy.json")
 }
 
+// ResolvePolicyPathForAgent ensures a Windows LocalSystem service agent reads
+// the active console user's host-policy.json when DESKPEER_HOST_POLICY_PATH is
+// missing or resolved into the LocalSystem systemprofile directory.
+func ResolvePolicyPathForAgent(configuredPath, activeConsoleHome string, isSystem bool) string {
+	trimmed := strings.TrimSpace(configuredPath)
+	home := strings.TrimSpace(activeConsoleHome)
+	if !isSystem || home == "" {
+		return trimmed
+	}
+	normalized := strings.ReplaceAll(strings.ToLower(trimmed), "\\", "/")
+	inSystemProfile := trimmed == "" ||
+		strings.Contains(normalized, "/system32/config/systemprofile") ||
+		strings.Contains(normalized, "/syswow64/config/systemprofile")
+	if !inSystemProfile {
+		return trimmed
+	}
+	sep := string(filepath.Separator)
+	if strings.Contains(home, "\\") {
+		sep = "\\"
+	}
+	home = strings.TrimRight(home, "\\/")
+	return home + sep + "AppData" + sep + "Roaming" + sep + "DeskPeer" + sep + "host-policy.json"
+}
+
 func LoadPolicy(path string) (Policy, error) {
 	if strings.TrimSpace(path) == "" {
 		return Policy{}, errors.New("host policy path is required")

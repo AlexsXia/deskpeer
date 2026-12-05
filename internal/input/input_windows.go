@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const winMouseEventHWheel uint32 = 0x01000
@@ -35,8 +37,9 @@ type windowsInjector struct {
 	lastX       float64
 	lastY       float64
 
-	workerOnce sync.Once
-	tasks      chan inputTask
+	workerOnce        sync.Once
+	tasks             chan inputTask
+	forceDesktopCheck atomic.Bool
 }
 
 func newPlatformInjector() Injector {
@@ -64,7 +67,7 @@ func (w *windowsInjector) startWorker() {
 		}()
 		for task := range w.tasks {
 			checkInterval := 200 * time.Millisecond
-			shouldCheck := attachedDesk == 0
+			shouldCheck := attachedDesk == 0 || w.forceDesktopCheck.Swap(false)
 			if !shouldCheck {
 				if task.isMove {
 					if currentProcessElevated() {
@@ -167,8 +170,32 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 		}
 	}
 	sasCombo := down && w.isCtrlAltDeleteHeldLocked()
+	var sasHeldCodes []uint32
+	var sasHeldKeys []string
+	if sasCombo {
+		for _, code := range []uint32{0xE0, 0xE4, 0xE2, 0xE6} {
+			if w.heldCodes[code] {
+				sasHeldCodes = append(sasHeldCodes, code)
+			}
+		}
+		for _, key := range []string{"control", "ctrl", "alt"} {
+			if w.heldKeys[key] {
+				sasHeldKeys = append(sasHeldKeys, key)
+			}
+		}
+	}
 	w.mu.Unlock()
 	if sasCombo {
+		// Release held Ctrl/Alt modifiers before triggering SAS so they do not
+		// stick across the Default -> Winlogon desktop transition, and force
+		// the next input event to re-attach to the newly active input desktop.
+		for _, code := range sasHeldCodes {
+			_ = injectScanCode(code, true)
+		}
+		for _, key := range sasHeldKeys {
+			_ = injectKey(Event{Type: "key", Action: "up", Key: key})
+		}
+		w.forceDesktopCheck.Store(true)
 		// Windows ignores synthesized Ctrl+Alt+Del from SendInput; only SendSAS
 		// from LocalSystem works. Report instead of silently dropping it.
 		return trySendSAS()
@@ -179,7 +206,7 @@ func (w *windowsInjector) injectKeyTracked(event Event) error {
 func (w *windowsInjector) isCtrlAltDeleteHeldLocked() bool {
 	ctrl := w.heldKeys["control"] || w.heldKeys["ctrl"] || w.heldCodes[0xE0] || w.heldCodes[0xE4]
 	alt := w.heldKeys["alt"] || w.heldCodes[0xE2] || w.heldCodes[0xE6]
-	del := w.heldKeys["delete"] || w.heldCodes[0x4C] || w.heldCodes[0x63]
+	del := w.heldKeys["delete"] || w.heldKeys["del"] || w.heldCodes[0x4C] || w.heldCodes[0x63]
 	return ctrl && alt && del
 }
 
@@ -412,10 +439,7 @@ func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) error
 	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
 	if hDesk == 0 {
 		if errno, ok := callErr.(syscall.Errno); ok && uint32(errno) == winErrorAccessDenied {
-			if !currentProcessElevated() {
-				return ErrSecureDesktopBlocked
-			}
-			return ErrPrivilegeBlocked
+			return desktopAccessDeniedError(currentProcessIsLocalSystem())
 		}
 		return nil
 	}
@@ -439,11 +463,29 @@ func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) error
 	return nil
 }
 
+func ensureSoftwareSASGeneration() {
+	key, _, err := registry.CreateKey(
+		registry.LOCAL_MACHINE,
+		`SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`,
+		registry.QUERY_VALUE|registry.SET_VALUE,
+	)
+	if err != nil {
+		return
+	}
+	defer key.Close()
+	cur, _, getErr := key.GetIntegerValue("SoftwareSASGeneration")
+	next, needsWrite := softwareSASNextValue(uint32(cur), getErr == nil)
+	if needsWrite {
+		_ = key.SetDWordValue("SoftwareSASGeneration", next)
+	}
+}
+
 func trySendSAS() error {
 	action, err := sasStrategy(currentProcessElevated(), currentProcessIsLocalSystem())
 	if action != sasActionSendAsService {
 		return err
 	}
+	ensureSoftwareSASGeneration()
 	if err := sasDLL.Load(); err != nil {
 		return fmt.Errorf("SendSAS unavailable (sas.dll): %w", err)
 	}

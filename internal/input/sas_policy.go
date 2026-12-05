@@ -30,3 +30,23 @@ func sasStrategy(elevated, isSystem bool) (sasAction, error) {
 		return sasActionRefuse, fmt.Errorf("agent runs as a standard user: %w", ErrSASRequiresService)
 	}
 }
+
+// softwareSASNextValue decides whether HKLM\...\Policies\System\SoftwareSASGeneration
+// must be updated before calling sas.dll SendSAS(FALSE). Bit 0 (value 1) enables
+// services; setting 3 enables both services and Ease of Access apps.
+func softwareSASNextValue(current uint32, exists bool) (next uint32, needsWrite bool) {
+	if !exists || (current&1) == 0 {
+		return current | 3, true
+	}
+	return current, false
+}
+
+// desktopAccessDeniedError classifies ERROR_ACCESS_DENIED from OpenInputDesktop.
+// Only LocalSystem can open Winlogon/UAC secure desktops; both standard users
+// and elevated administrators need DeskPeer System Service.
+func desktopAccessDeniedError(isLocalSystem bool) error {
+	if !isLocalSystem {
+		return ErrSecureDesktopBlocked
+	}
+	return ErrPrivilegeBlocked
+}

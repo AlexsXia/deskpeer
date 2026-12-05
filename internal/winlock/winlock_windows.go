@@ -26,22 +26,29 @@ const (
 	seeMaskNoCloseProc = 0x00000040
 	swHide             = 0
 	errorAccessDenied  = windows.ERROR_ACCESS_DENIED
+	mapVKToVSC         = 0
+	esSystemRequired   = 0x00000001
+	esDisplayRequired  = 0x00000002
 )
 
 var (
 	dpapiEntropy = []byte("DeskPeer.WinLock.v1")
 
-	user32               = syscall.NewLazyDLL("user32.dll")
-	shell32              = syscall.NewLazyDLL("shell32.dll")
-	wtsapi32             = syscall.NewLazyDLL("wtsapi32.dll")
-	userenv              = syscall.NewLazyDLL("userenv.dll")
-	procOpenInputDesktop = user32.NewProc("OpenInputDesktop")
-	procSetThreadDesktop = user32.NewProc("SetThreadDesktop")
-	procCloseDesktop     = user32.NewProc("CloseDesktop")
-	procGetUserObjInfoW  = user32.NewProc("GetUserObjectInformationW")
-	procSendInput        = user32.NewProc("SendInput")
-	procShellExecuteExW  = shell32.NewProc("ShellExecuteExW")
-	procWTSQueryUserToken      = wtsapi32.NewProc("WTSQueryUserToken")
+	user32                       = syscall.NewLazyDLL("user32.dll")
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	wtsapi32                     = syscall.NewLazyDLL("wtsapi32.dll")
+	userenv                      = syscall.NewLazyDLL("userenv.dll")
+	procOpenInputDesktop         = user32.NewProc("OpenInputDesktop")
+	procSetThreadDesktop         = user32.NewProc("SetThreadDesktop")
+	procCloseDesktop             = user32.NewProc("CloseDesktop")
+	procGetUserObjInfoW          = user32.NewProc("GetUserObjectInformationW")
+	procSendInput                = user32.NewProc("SendInput")
+	procMapVirtualKeyW           = user32.NewProc("MapVirtualKeyW")
+	procVkKeyScanW               = user32.NewProc("VkKeyScanW")
+	procSetThreadExecutionState  = kernel32.NewProc("SetThreadExecutionState")
+	procShellExecuteExW          = shell32.NewProc("ShellExecuteExW")
+	procWTSQueryUserToken        = wtsapi32.NewProc("WTSQueryUserToken")
 	procGetUserProfileDirectoryW = userenv.NewProc("GetUserProfileDirectoryW")
 )
 
@@ -292,71 +299,190 @@ func UnlockLockScreen(secret string) error {
 	if err := ValidateCredential(secret); err != nil {
 		return err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	// Run Winlogon desktop attachment on a dedicated goroutine so that once
+	// SetThreadDesktop modifies the OS thread's desktop, we keep the thread
+	// locked on exit and Go terminates it instead of returning a Winlogon-bound
+	// thread to the shared goroutine pool.
+	resCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		desktopAttached := false
+		defer func() {
+			if !desktopAttached {
+				runtime.UnlockOSThread()
+			}
+		}()
 
-	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
-	if hDesk == 0 {
-		if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
-			return ErrSecureDesktopDenied
+		hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+		if hDesk == 0 {
+			if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
+				resCh <- ErrSecureDesktopDenied
+				return
+			}
+			resCh <- fmt.Errorf("OpenInputDesktop: %w", callErr)
+			return
 		}
-		return fmt.Errorf("OpenInputDesktop: %w", callErr)
-	}
-	defer procCloseDesktop.Call(hDesk)
+		defer procCloseDesktop.Call(hDesk)
 
-	if ok, _, err := procSetThreadDesktop.Call(hDesk); ok == 0 {
-		if errno, ok := err.(syscall.Errno); ok && errno == errorAccessDenied {
-			return ErrSecureDesktopDenied
+		if ok, _, err := procSetThreadDesktop.Call(hDesk); ok == 0 {
+			if errno, ok := err.(syscall.Errno); ok && errno == errorAccessDenied {
+				resCh <- ErrSecureDesktopDenied
+				return
+			}
+			resCh <- fmt.Errorf("SetThreadDesktop: %w", err)
+			return
 		}
-		return fmt.Errorf("SetThreadDesktop: %w", err)
-	}
+		desktopAttached = true
 
-	name, _ := ActiveInputDesktopName()
-	if !strings.EqualFold(name, "Winlogon") {
-		return ErrNotLocked
-	}
-
-	// Dismiss the Windows lock screen curtain so LogonUI exposes the password/PIN box.
-	if err := sendVK(win.VK_SPACE); err != nil {
-		return err
-	}
-	time.Sleep(450 * time.Millisecond)
-
-	units := utf16.Encode([]rune(secret))
-	defer clear(units)
-	for _, code := range units {
-		if err := sendUnicodeUnit(code); err != nil {
-			return err
+		name, _ := ActiveInputDesktopName()
+		if !strings.EqualFold(name, "Winlogon") {
+			resCh <- ErrNotLocked
+			return
 		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if err := sendVK(win.VK_RETURN); err != nil {
-		return err
-	}
 
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		time.Sleep(250 * time.Millisecond)
+		resCh <- attemptUnlockOnWinlogon(secret)
+	}()
+	return <-resCh
+}
+
+func attemptUnlockOnWinlogon(secret string) error {
+	runes := []rune(secret)
+	defer clear(runes)
+
+	// Up to 2 attempts: if the physical display was asleep, the first key/mouse
+	// wake can turn on the monitor without dismissing the lock screen curtain.
+	for attempt := 0; attempt < 2; attempt++ {
 		if !IsSessionLocked() {
 			return nil
+		}
+		wakeDisplayForUnlock()
+		// Dismiss the Windows lock screen curtain so LogonUI focuses the PIN/password box.
+		if err := sendVK(win.VK_SPACE); err != nil {
+			return err
+		}
+		time.Sleep(900 * time.Millisecond)
+		if !IsSessionLocked() {
+			return nil
+		}
+		// Clear any stray space or stale text in case the password/PIN box was
+		// already focused before VK_SPACE was sent.
+		_ = sendClearInputBox()
+		time.Sleep(100 * time.Millisecond)
+
+		for _, r := range runes {
+			if err := sendCredentialRune(r); err != nil {
+				return err
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+
+		// Windows Hello numeric PINs auto-submit on the last digit. Wait briefly
+		// and check whether the session already unlocked before pressing Enter so
+		// we avoid firing a stray Return key into the newly unlocked desktop.
+		time.Sleep(450 * time.Millisecond)
+		if !IsSessionLocked() {
+			return nil
+		}
+		if err := sendVK(win.VK_RETURN); err != nil {
+			return err
+		}
+
+		waitWindow := 3500 * time.Millisecond
+		if attempt == 0 {
+			waitWindow = 2500 * time.Millisecond
+		}
+		deadline := time.Now().Add(waitWindow)
+		for time.Now().Before(deadline) {
+			time.Sleep(250 * time.Millisecond)
+			if !IsSessionLocked() {
+				return nil
+			}
 		}
 	}
 	return errors.New("Windows session remained locked after entering credential")
 }
 
-func sendVK(vk uint16) error {
-	var down win.KEYBD_INPUT
-	down.Type = win.INPUT_KEYBOARD
-	down.Ki.WVk = vk
-	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&down)), unsafe.Sizeof(down)); sent == 0 {
+func wakeDisplayForUnlock() {
+	_, _, _ = procSetThreadExecutionState.Call(esDisplayRequired | esSystemRequired)
+	var move win.MOUSE_INPUT
+	move.Type = win.INPUT_MOUSE
+	move.Mi.DwFlags = win.MOUSEEVENTF_MOVE
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&move)), unsafe.Sizeof(move))
+}
+
+func scanCodeForVK(vk uint16) uint16 {
+	sc, _, _ := procMapVirtualKeyW.Call(uintptr(vk), mapVKToVSC)
+	return uint16(sc)
+}
+
+func sendVKEvent(vk uint16, up bool) error {
+	var ev win.KEYBD_INPUT
+	ev.Type = win.INPUT_KEYBOARD
+	ev.Ki.WVk = vk
+	ev.Ki.WScan = scanCodeForVK(vk)
+	if up {
+		ev.Ki.DwFlags = win.KEYEVENTF_KEYUP
+	}
+	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev)); sent == 0 {
+		if up {
+			return fmt.Errorf("SendInput keyup: %w", err)
+		}
 		return fmt.Errorf("SendInput keydown: %w", err)
 	}
-	var up win.KEYBD_INPUT
-	up.Type = win.INPUT_KEYBOARD
-	up.Ki.WVk = vk
-	up.Ki.DwFlags = win.KEYEVENTF_KEYUP
-	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&up)), unsafe.Sizeof(up)); sent == 0 {
-		return fmt.Errorf("SendInput keyup: %w", err)
+	return nil
+}
+
+func sendVK(vk uint16) error {
+	if err := sendVKEvent(vk, false); err != nil {
+		return err
+	}
+	return sendVKEvent(vk, true)
+}
+
+func sendClearInputBox() error {
+	// Ctrl+A followed by BackSpace clears any stray character without affecting
+	// an empty PIN/password field.
+	if err := sendVKEvent(win.VK_CONTROL, false); err != nil {
+		return err
+	}
+	_ = sendVK('A')
+	_ = sendVKEvent(win.VK_CONTROL, true)
+	time.Sleep(30 * time.Millisecond)
+	return sendVK(win.VK_BACK)
+}
+
+func sendCredentialRune(r rune) error {
+	// Prefer real VK + hardware scan codes for ASCII characters (including
+	// Windows Hello 0-9 PIN digits and standard passwords), because LogonUI /
+	// Windows Hello XAML PasswordBox can drop KEYEVENTF_UNICODE (VK_PACKET)
+	// events on Win10/11.
+	if r >= 0x20 && r <= 0x7E {
+		raw, _, _ := procVkKeyScanW.Call(uintptr(uint16(r)))
+		mapped := int16(raw)
+		if mapped != -1 {
+			vk := uint16(mapped & 0xFF)
+			shiftState := uint8((mapped >> 8) & 0xFF)
+			if vk != 0 && (shiftState == 0 || shiftState == 1) {
+				needShift := shiftState == 1
+				if needShift {
+					if err := sendVKEvent(win.VK_SHIFT, false); err != nil {
+						return err
+					}
+				}
+				err := sendVK(vk)
+				if needShift {
+					_ = sendVKEvent(win.VK_SHIFT, true)
+				}
+				return err
+			}
+		}
+	}
+	units := utf16.Encode([]rune{r})
+	defer clear(units)
+	for _, code := range units {
+		if err := sendUnicodeUnit(code); err != nil {
+			return err
+		}
 	}
 	return nil
 }

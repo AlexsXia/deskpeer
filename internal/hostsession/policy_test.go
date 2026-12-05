@@ -44,3 +44,20 @@ func TestPolicyDefaultsRoundTripAndEnvOverride(t *testing.T) {
 		t.Fatalf("PolicyPath() = %q, want %q", got, custom)
 	}
 }
+
+func TestResolvePolicyPathForAgentFallsBackFromSystemProfileToConsoleUser(t *testing.T) {
+	wantUserPolicy := `C:\Users\alice\AppData\Roaming\DeskPeer\host-policy.json`
+	if got := ResolvePolicyPathForAgent(`C:\Windows\System32\config\systemprofile\AppData\Roaming\DeskPeer\host-policy.json`, `C:\Users\alice`, true); got != wantUserPolicy {
+		t.Fatalf("systemprofile fallback = %q, want %q", got, wantUserPolicy)
+	}
+	if got := ResolvePolicyPathForAgent("", `C:\Users\alice\`, true); got != wantUserPolicy {
+		t.Fatalf("empty configured path fallback = %q, want %q", got, wantUserPolicy)
+	}
+	explicit := `D:\DeskPeer\host-policy.json`
+	if got := ResolvePolicyPathForAgent(explicit, `C:\Users\alice`, true); got != explicit {
+		t.Fatalf("explicit non-systemprofile path = %q, want %q", got, explicit)
+	}
+	if got := ResolvePolicyPathForAgent(`C:\Windows\System32\config\systemprofile\host-policy.json`, `C:\Users\alice`, false); got != `C:\Windows\System32\config\systemprofile\host-policy.json` {
+		t.Fatalf("non-system process should keep configured path, got %q", got)
+	}
+}

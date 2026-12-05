@@ -233,6 +233,20 @@ func refreshRateAt(rates []int, index int) int {
 	}
 	return 60
 }
+// DefaultMonitor returns the primary monitor if one is marked, otherwise the
+// first available monitor.
+func DefaultMonitor(monitors []Monitor) (Monitor, bool) {
+	if len(monitors) == 0 {
+		return Monitor{}, false
+	}
+	for _, monitor := range monitors {
+		if monitor.Primary {
+			return monitor, true
+		}
+	}
+	return monitors[0], true
+}
+
 func SelectMonitor(monitors []Monitor, monitorID int) (Monitor, error) {
 	for _, monitor := range monitors {
 		if monitor.ID == monitorID {
