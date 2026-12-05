@@ -14,9 +14,9 @@ CatalogFile=DeskPeerIddDriver.cat
 DriverVer=01/01/2026,1.0.0.0
 
 [Manufacturer]
-%ManufacturerName%=Standard,NT$ARCH$
+%ManufacturerName%=Standard,NT$ARCH$.10.0...17134
 
-[Standard.NT$ARCH$]
+[Standard.NT$ARCH$.10.0...17134]
 %DeviceName%=DeskPeerDevice_Install, Root\DeskPeerIddDriver
 %DeviceName%=DeskPeerDevice_Install, DeskPeerIddDriver
 

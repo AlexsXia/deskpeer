@@ -76,6 +76,7 @@ Write-Host "==> Building DeskPeerIddDriver ($Configuration|$Platform) via $msbui
     "/p:Platform=$Platform" `
     "/p:TargetVersion=Windows10" `
     "/p:SignMode=Off" `
+    "/p:EnableInf2cat=false" `
     "/p:Inf2CatUseLocalTime=true" `
     "/m" `
     "/v:minimal"
@@ -109,11 +110,12 @@ try {
     Copy-Item -LiteralPath $dllSrc -Destination (Join-Path $staging "DeskPeerIddDriver.dll") -Force
     Copy-Item -LiteralPath $infSrc -Destination (Join-Path $staging "DeskPeerIddDriver.inf") -Force
 
-    # Generate Windows 10/11 catalog file (10_X64 covers Win10 1709/1809/2004/22H2 through Win11)
+    # Generate Windows 10/11 catalog file matching NT$ARCH$.10.0...17134
+    # (10_RS4_X64 = Win10 1803 Build 17134, 10_RS5_X64 = Win10 1809/LTSC 2019 Build 17763+)
     # before adding non-INF notice/license files so inf2cat only hashes INF-referenced files.
     $catPath = Join-Path $staging "DeskPeerIddDriver.cat"
     $inf2cat = Find-WindowsKitTool "inf2cat.exe"
-    $inf2catOS = if ($Platform -eq "ARM64") { "10_RS5_ARM64" } else { "10_X64" }
+    $inf2catOS = if ($Platform -eq "ARM64") { "10_RS5_ARM64" } else { "10_RS4_X64,10_RS5_X64" }
     Write-Host "==> Generating catalog with $inf2cat (/os:$inf2catOS)"
     & $inf2cat "/driver:$staging" "/os:$inf2catOS" "/uselocaltime"
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $catPath)) {
