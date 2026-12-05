@@ -81,9 +81,27 @@ type AccountPreferences struct {
 	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool   `json:"default_turn"`
 	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
+	AutoLockKnown         bool   `json:"-"`
 	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
 	DefaultAllowFiles     bool   `json:"default_allow_files"`
 	UpdatedAt             string `json:"updated_at,omitempty"`
+}
+
+func (p *AccountPreferences) UnmarshalJSON(data []byte) error {
+	type alias AccountPreferences
+	var raw struct {
+		alias
+		RawAutoLock *bool `json:"auto_lock_on_disconnect"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*p = AccountPreferences(raw.alias)
+	if raw.RawAutoLock != nil {
+		p.AutoLockOnDisconnect = *raw.RawAutoLock
+		p.AutoLockKnown = true
+	}
+	return nil
 }
 
 func DefaultAccountPreferences() AccountPreferences {
@@ -444,7 +462,6 @@ type legacyUpdatePreferencesBody struct {
 	DefaultCodec          string `json:"default_codec"`
 	BitrateCapMbps        int    `json:"bitrate_cap_mbps"`
 	DefaultTurn           bool   `json:"default_turn"`
-	AutoLockOnDisconnect  bool   `json:"auto_lock_on_disconnect"`
 	DefaultAllowClipboard bool   `json:"default_allow_clipboard"`
 	DefaultAllowFiles     bool   `json:"default_allow_files"`
 }
@@ -463,6 +480,12 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 	}
 	var resp PreferencesResponse
 	err := c.doJSON(ctx, http.MethodPut, "/api/v1/account/preferences", c.AccessToken(), body, &resp)
+	if err == nil {
+		if !resp.Preferences.AutoLockKnown {
+			resp.Preferences.AutoLockOnDisconnect = prefs.AutoLockOnDisconnect
+		}
+		return resp, nil
+	}
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) && httpErr.Status == http.StatusBadRequest &&
 		(httpErr.Code == "invalid_request" || httpErr.Code == "invalid_bitrate_cap" || httpErr.Code == "invalid_theme_preset") {
@@ -484,7 +507,6 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 			DefaultCodec:          prefs.DefaultCodec,
 			BitrateCapMbps:        legacyCap,
 			DefaultTurn:           prefs.DefaultTurn,
-			AutoLockOnDisconnect:  prefs.AutoLockOnDisconnect,
 			DefaultAllowClipboard: prefs.DefaultAllowClipboard,
 			DefaultAllowFiles:     prefs.DefaultAllowFiles,
 		}
@@ -498,6 +520,7 @@ func (c *Client) UpdatePreferences(ctx context.Context, prefs AccountPreferences
 			if prefs.BitrateCapMbps <= 0 || prefs.BitrateCapMbps > 50 {
 				resp.Preferences.BitrateCapMbps = prefs.BitrateCapMbps
 			}
+			resp.Preferences.AutoLockOnDisconnect = prefs.AutoLockOnDisconnect
 			return resp, nil
 		}
 	}

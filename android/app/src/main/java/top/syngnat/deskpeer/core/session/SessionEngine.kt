@@ -59,6 +59,7 @@ import top.syngnat.deskpeer.core.model.SessionAcceptPayload
 import top.syngnat.deskpeer.core.model.SessionEndPayload
 import top.syngnat.deskpeer.core.model.SessionRequestPayload
 import top.syngnat.deskpeer.core.model.SignalPayload
+import top.syngnat.deskpeer.core.model.TerminalMessage
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.model.VideoSettings
 import top.syngnat.deskpeer.core.model.Wire
@@ -127,6 +128,14 @@ data class SessionUiState(
     val controlReady: Boolean = false,
     val inputReady: Boolean = false,
     val supportedSystemActions: Set<String> = emptySet(),
+    val headlessMode: Boolean = false,
+    val terminalLines: List<String> = emptyList(),
+    val terminalShell: String = "",
+    val terminalTitle: String = "",
+    val terminalReady: Boolean = false,
+    val terminalExited: Boolean = false,
+    val terminalExitCode: Int? = null,
+    val terminalError: String? = null,
 )
 
 data class SessionChromeState(
@@ -145,6 +154,7 @@ data class SessionChromeState(
     val frameHeight: Int?,
     val videoFrameSeen: Boolean,
     val quality: SessionQuality,
+    val headlessMode: Boolean = false,
 )
 
 fun SessionUiState.toChromeState() = SessionChromeState(
@@ -163,6 +173,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     frameHeight = frameHeight,
     videoFrameSeen = videoFrameSeen,
     quality = quality,
+    headlessMode = headlessMode,
 )
 
 class SessionEngine(
@@ -202,7 +213,7 @@ class SessionEngine(
             targetName = target.name,
             targetPlatform = target.platform,
             statusDetail = initialStatusDetail.orEmpty(),
-            permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true),
+            permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true, terminal = true),
             quality = SessionQuality(
                 codec = preferredCodec,
                 maxBitrateMbps = if (maxBitrateKbps > 0) normalizeSessionBitrateCapMbps(maxBitrateKbps / 1000) else 0,
@@ -228,6 +239,8 @@ class SessionEngine(
 
     @Volatile
     private var lastSasRequestAtMs: Long = 0L
+
+    private val transientDesktopWarningActive = AtomicBoolean(false)
 
     @Volatile
     private var signal: SignalSocket? = null
@@ -310,6 +323,15 @@ class SessionEngine(
     private var controlChannel: DataChannel? = null
     private var inputChannel: DataChannel? = null
     private var pointerChannel: DataChannel? = null
+    @Volatile
+    private var terminalChannel: DataChannel? = null
+    @Volatile
+    private var headlessMode = false
+    private var terminalOpenSent = false
+    private var terminalCols = 80
+    private var terminalRows = 28
+    private val terminalScreen = TerminalScreen(initialCols = 80, initialRows = 28)
+    private val terminalPublishPending = AtomicBoolean(false)
     @Volatile
     private var pointerReady = false
     @Volatile
@@ -778,6 +800,80 @@ class SessionEngine(
         }
     }
 
+    fun sendTerminalText(text: String) {
+        if (text.isEmpty()) return
+        sendTerminalBytes(text.toByteArray(Charsets.UTF_8))
+    }
+
+    fun sendTerminalBytes(bytes: ByteArray) {
+        if (closed.get() || bytes.isEmpty()) return
+        var offset = 0
+        val maxStep = min(16 * 1024, Wire.TERMINAL_MAX_CHUNK)
+        while (offset < bytes.size) {
+            val end = min(bytes.size, offset + maxStep)
+            val slice = bytes.copyOfRange(offset, end)
+            sendTerminalMessage(
+                TerminalMessage(
+                    type = Wire.TERMINAL_MSG_INPUT,
+                    data = TerminalMessage.encodeData(slice),
+                ),
+            )
+            offset = end
+        }
+    }
+
+    fun resizeTerminal(cols: Int, rows: Int) {
+        val (clampedCols, clampedRows) = TerminalMessage.clampSize(cols, rows)
+        val changed = synchronized(lock) {
+            if (terminalCols == clampedCols && terminalRows == clampedRows) {
+                false
+            } else {
+                terminalCols = clampedCols
+                terminalRows = clampedRows
+                true
+            }
+        }
+        if (!changed) return
+        terminalScreen.resize(clampedCols, clampedRows)
+        val snap = terminalScreen.snapshot()
+        stateFlow.update { it.copy(terminalLines = snap.lines, terminalTitle = snap.title) }
+        sendTerminalMessage(
+            TerminalMessage(
+                type = Wire.TERMINAL_MSG_RESIZE,
+                cols = clampedCols,
+                rows = clampedRows,
+            ),
+        )
+    }
+
+    fun clearTerminal() {
+        terminalScreen.clear()
+        val snap = terminalScreen.snapshot()
+        stateFlow.update { it.copy(terminalLines = snap.lines, terminalTitle = snap.title) }
+    }
+
+    fun restartTerminal() {
+        if (closed.get()) return
+        val (cols, rows) = synchronized(lock) {
+            terminalOpenSent = true
+            terminalCols to terminalRows
+        }
+        stateFlow.update {
+            it.copy(
+                terminalExited = false,
+                terminalExitCode = null,
+                terminalError = null,
+            )
+        }
+        sendTerminalMessage(
+            TerminalMessage(
+                type = Wire.TERMINAL_MSG_OPEN,
+                cols = cols,
+                rows = rows,
+            ),
+        )
+    }
+
     fun close(userInitiated: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return
         val current = stateFlow.value
@@ -841,6 +937,18 @@ class SessionEngine(
     private fun disposeWebRtcResources() {
         try {
             webrtcExecutor.execute {
+                if (headlessMode) {
+                    val tc = terminalChannel
+                    if (tc != null && tc.state() == DataChannel.State.OPEN) {
+                        runCatching {
+                            val closeJson = Wire.json.encodeToString(
+                                TerminalMessage.serializer(),
+                                TerminalMessage(type = Wire.TERMINAL_MSG_CLOSE),
+                            )
+                            tc.send(DataChannel.Buffer(ByteBuffer.wrap(closeJson.toByteArray(Charsets.UTF_8)), false))
+                        }
+                    }
+                }
                 channels.values.forEach { channel ->
                     runCatching { channel.unregisterObserver() }
                     runCatching { channel.close() }
@@ -850,6 +958,8 @@ class SessionEngine(
                 controlChannel = null
                 inputChannel = null
                 pointerChannel = null
+                terminalChannel = null
+                synchronized(lock) { terminalOpenSent = false }
                 pointerReady = false
                 inputBufferedAmount = 0L
                 pointerBufferedAmount = 0L
@@ -1119,6 +1229,8 @@ class SessionEngine(
         controlChannel = null
         inputChannel = null
         pointerChannel = null
+        terminalChannel = null
+        synchronized(lock) { terminalOpenSent = false }
         pointerReady = false
         inputBufferedAmount = 0L
         pointerBufferedAmount = 0L
@@ -1188,6 +1300,7 @@ class SessionEngine(
         createChannel(connection, Wire.CHANNEL_FILES, ordered = true)
         createChannel(connection, Wire.CHANNEL_AUDIO_SYSTEM, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_AUDIO_MIC, ordered = false, maxRetransmits = 0)
+        createChannel(connection, Wire.CHANNEL_TERMINAL, ordered = true)
     }
 
     private fun createChannel(
@@ -1206,6 +1319,7 @@ class SessionEngine(
             Wire.CHANNEL_CONTROL -> controlChannel = channel
             Wire.CHANNEL_INPUT -> inputChannel = channel
             Wire.CHANNEL_POINTER -> pointerChannel = channel
+            Wire.CHANNEL_TERMINAL -> terminalChannel = channel
         }
         channel.registerObserver(channelObserver(label, channel))
     }
@@ -1231,12 +1345,12 @@ class SessionEngine(
                 when (label) {
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
-                        if (open) {
+                        if (open && !headlessMode) {
                             synchronized(lock) {
                                 initialSettingsJob?.cancel()
                                 initialSettingsJob = scope.launch {
                                     delay(1_000)
-                                    if (!closed.get() && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
+                                    if (!closed.get() && !headlessMode && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
                                         sendVideoSettings()
                                     }
                                 }
@@ -1246,12 +1360,20 @@ class SessionEngine(
                     }
                     Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
                     Wire.CHANNEL_POINTER -> pointerReady = open
+                    Wire.CHANNEL_TERMINAL -> {
+                        if (open && headlessMode) {
+                            maybeOpenTerminalChannel()
+                        }
+                    }
                 }
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
-                if (label != Wire.CHANNEL_CONTROL || closed.get()) return
-                handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
+                if (closed.get()) return
+                when (label) {
+                    Wire.CHANNEL_CONTROL -> handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
+                    Wire.CHANNEL_TERMINAL -> handleTerminalMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
+                }
             }
         }
     }
@@ -1313,50 +1435,55 @@ class SessionEngine(
                 failMessage(appContext.getString(R.string.session_error_start_generic))
                 return@postWebRtc
             }
-            val agentCodecs = payload.videoCodecs.orEmpty()
-                .mapNotNull { VideoCodec.fromWire(it) }
-                .distinct()
-            lastAgentVideoCodecs = agentCodecs
-            val negotiated = videoCodecNegotiationOrder(
-                local = localVideoCodecs,
-                remote = agentCodecs,
-            )
-            val added = addVideoTransceivers(connection, negotiated)
-            if (added.isEmpty()) {
-                Log.w(
+            if (payload.headless) {
+                enableHeadlessMode()
+                Log.i("DeskPeerSession", "headless CLI target accepted; skipping video recv transceivers")
+            } else {
+                val agentCodecs = payload.videoCodecs.orEmpty()
+                    .mapNotNull { VideoCodec.fromWire(it) }
+                    .distinct()
+                lastAgentVideoCodecs = agentCodecs
+                val negotiated = videoCodecNegotiationOrder(
+                    local = localVideoCodecs,
+                    remote = agentCodecs,
+                )
+                val added = addVideoTransceivers(connection, negotiated)
+                if (added.isEmpty()) {
+                    Log.w(
+                        "DeskPeerSession",
+                        "no compatible RTP video codec; agent=${agentCodecs.joinToString { it.wireValue }} " +
+                            "local=${localVideoCodecs.joinToString { it.wireValue }} " +
+                            "probeErr=$localVideoProbeError transceiverErr=$lastTransceiverError",
+                    )
+                    failMessage(buildNoRtpCodecMessage(agentCodecs, negotiated))
+                    return@postWebRtc
+                }
+                val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
+                val initialCodec = when {
+                    preferred == VideoCodec.AUTO -> automaticVideoCodec(added)
+                    preferred in added -> preferred
+                    else -> automaticVideoCodec(added)
+                }
+                val resolvedCodec = initialCodec ?: VideoCodec.AUTO
+                activeVideoCodec = resolvedCodec
+                stateFlow.update {
+                    it.copy(
+                        negotiatedVideoCodecs = added,
+                        videoCodec = resolvedCodec,
+                        transport = initialCodec?.transport,
+                        quality = if (!autoCodecRequested && preferred !in added) {
+                            it.quality.copy(codec = resolvedCodec)
+                        } else {
+                            it.quality
+                        },
+                    )
+                }
+                Log.i(
                     "DeskPeerSession",
-                    "no compatible RTP video codec; agent=${agentCodecs.joinToString { it.wireValue }} " +
-                        "local=${localVideoCodecs.joinToString { it.wireValue }} " +
-                        "probeErr=$localVideoProbeError transceiverErr=$lastTransceiverError",
-                )
-                failMessage(buildNoRtpCodecMessage(agentCodecs, negotiated))
-                return@postWebRtc
-            }
-            val preferred = if (autoCodecRequested) VideoCodec.AUTO else stateFlow.value.quality.codec
-            val initialCodec = when {
-                preferred == VideoCodec.AUTO -> automaticVideoCodec(added)
-                preferred in added -> preferred
-                else -> automaticVideoCodec(added)
-            }
-            val resolvedCodec = initialCodec ?: VideoCodec.AUTO
-            activeVideoCodec = resolvedCodec
-            stateFlow.update {
-                it.copy(
-                    negotiatedVideoCodecs = added,
-                    videoCodec = resolvedCodec,
-                    transport = initialCodec?.transport,
-                    quality = if (!autoCodecRequested && preferred !in added) {
-                        it.quality.copy(codec = resolvedCodec)
-                    } else {
-                        it.quality
-                    },
+                    "agent codecs=${agentCodecs.joinToString { it.wireValue }} " +
+                        "negotiated=${added.joinToString { it.wireValue }}",
                 )
             }
-            Log.i(
-                "DeskPeerSession",
-                "agent codecs=${agentCodecs.joinToString { it.wireValue }} " +
-                    "negotiated=${added.joinToString { it.wireValue }}",
-            )
             connection.createOffer(
                 simpleSdpObserver(
                     onCreateSuccess = { description ->
@@ -1571,13 +1698,19 @@ class SessionEngine(
             "monitors" -> {
                 val monitors = message.monitors.orEmpty()
                 val current = stateFlow.value
-                val selected = current.selectedMonitor?.takeIf { id -> monitors.any { it.id == id } }
-                    ?: monitors.firstOrNull()?.id
+                val resolved = resolveSelectedMonitor(
+                    monitors = monitors,
+                    currentSelected = current.selectedMonitor,
+                    reportedMonitorId = message.monitorId,
+                )
                 stateFlow.update {
                     it.copy(
                         monitors = monitors,
-                        selectedMonitor = selected,
+                        selectedMonitor = resolved.selectedId,
                     )
+                }
+                if (resolved.shouldRequestSelect && resolved.selectedId != null) {
+                    sendControl(ControlMessage(type = "monitor.select", monitorId = resolved.selectedId))
                 }
                 if (monitors.isNotEmpty()) {
                     synchronized(lock) {
@@ -1588,11 +1721,19 @@ class SessionEngine(
                 }
             }
             "video.status" -> mainHandler.post { handleVideoStatus(message) }
+            Wire.CONTROL_TERMINAL_MODE -> {
+                if (message.enabled == true) {
+                    enableHeadlessMode(shellHint = message.message)
+                }
+            }
             "error" -> {
                 val errorText = remoteErrorMessage(message)
-                if (message.code in FATAL_REMOTE_ERROR_CODES) {
+                if (isFatalRemoteError(message.code, message.message)) {
                     failMessage(errorText)
                 } else {
+                    if (isTransientDesktopUnavailableError(message.code, message.message)) {
+                        transientDesktopWarningActive.set(true)
+                    }
                     stateFlow.update { it.copy(warning = errorText) }
                 }
             }
@@ -1602,7 +1743,7 @@ class SessionEngine(
     private fun remoteErrorMessage(message: ControlMessage): String {
         val sasAt = lastSasRequestAtMs
         val sinceSas = if (sasAt > 0L) SystemClock.elapsedRealtime() - sasAt else null
-        remoteErrorStringRes(message.code, sinceSas)?.let { return appContext.getString(it) }
+        remoteErrorStringRes(message.code, sinceSas, message.message)?.let { return appContext.getString(it) }
         return message.message?.takeIf { it.isNotBlank() }
             ?: appContext.getString(R.string.session_error_remote_generic)
     }
@@ -1620,7 +1761,125 @@ class SessionEngine(
         return true
     }
 
+    private fun enableHeadlessMode(shellHint: String? = null) {
+        headlessMode = true
+        synchronized(lock) {
+            initialSettingsJob?.cancel()
+            initialSettingsJob = null
+        }
+        mainHandler.post {
+            videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+            videoWatchdog = null
+        }
+        stateFlow.update {
+            it.copy(
+                headlessMode = true,
+                terminalShell = shellHint?.trim()?.takeIf(String::isNotEmpty) ?: it.terminalShell,
+            )
+        }
+        maybeOpenTerminalChannel()
+    }
+
+    private fun maybeOpenTerminalChannel() {
+        val channel = terminalChannel ?: return
+        if (channel.state() != DataChannel.State.OPEN || !headlessMode || closed.get()) return
+        val (cols, rows) = synchronized(lock) {
+            if (terminalOpenSent) return
+            terminalOpenSent = true
+            terminalCols to terminalRows
+        }
+        sendTerminalMessage(
+            TerminalMessage(
+                type = Wire.TERMINAL_MSG_OPEN,
+                cols = cols,
+                rows = rows,
+            ),
+        )
+    }
+
+    private fun sendTerminalMessage(msg: TerminalMessage): Boolean {
+        if (closed.get()) return false
+        val json = Wire.json.encodeToString(TerminalMessage.serializer(), msg)
+        val payload = json.toByteArray(Charsets.UTF_8)
+        postWebRtc {
+            val channel = terminalChannel ?: return@postWebRtc
+            if (channel.state() == DataChannel.State.OPEN) {
+                channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+            }
+        }
+        return true
+    }
+
+    private fun handleTerminalMessage(raw: String) {
+        val msg = runCatching {
+            Wire.json.decodeFromString<TerminalMessage>(raw)
+        }.getOrNull() ?: return
+        when (msg.type.trim().lowercase()) {
+            Wire.TERMINAL_MSG_READY -> {
+                headlessMode = true
+                val shell = msg.shell?.trim().orEmpty()
+                stateFlow.update {
+                    it.copy(
+                        headlessMode = true,
+                        terminalReady = true,
+                        terminalExited = false,
+                        terminalExitCode = null,
+                        terminalError = null,
+                        terminalShell = shell.ifEmpty { it.terminalShell },
+                    )
+                }
+            }
+            Wire.TERMINAL_MSG_OUTPUT -> {
+                val bytes = runCatching { TerminalMessage.decodeData(msg.data) }.getOrNull() ?: return
+                if (bytes.isEmpty()) return
+                headlessMode = true
+                terminalScreen.write(bytes)
+                scheduleTerminalSnapshotPublish()
+            }
+            Wire.TERMINAL_MSG_EXIT -> {
+                val code = msg.code ?: 0
+                terminalScreen.write("\r\n[process exited with code $code]\r\n".toByteArray(Charsets.UTF_8))
+                val snap = terminalScreen.snapshot()
+                synchronized(lock) { terminalOpenSent = false }
+                stateFlow.update {
+                    it.copy(
+                        terminalLines = snap.lines,
+                        terminalTitle = snap.title,
+                        terminalExited = true,
+                        terminalExitCode = code,
+                    )
+                }
+            }
+            Wire.TERMINAL_MSG_ERROR -> {
+                val errText = msg.error?.trim().takeUnless { it.isNullOrEmpty() }
+                    ?: appContext.getString(R.string.terminal_error_generic)
+                stateFlow.update { it.copy(terminalError = errText) }
+            }
+        }
+    }
+
+    private fun scheduleTerminalSnapshotPublish() {
+        if (!terminalPublishPending.compareAndSet(false, true)) return
+        mainHandler.postDelayed(
+            {
+                terminalPublishPending.set(false)
+                if (closed.get()) return@postDelayed
+                val snap = terminalScreen.snapshot()
+                stateFlow.update {
+                    it.copy(
+                        headlessMode = true,
+                        terminalReady = !it.terminalExited,
+                        terminalLines = snap.lines,
+                        terminalTitle = snap.title,
+                    )
+                }
+            },
+            33L,
+        )
+    }
+
     private fun sendVideoSettings(codecOverride: VideoCodec? = null) {
+        if (headlessMode) return
         val state = stateFlow.value
         val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
         val selectedHeight = when (state.quality.resolution) {
@@ -2114,7 +2373,7 @@ class SessionEngine(
     fun onHostResume() {
         hostPaused = false
         mainHandler.post {
-            if (closed.get()) return@post
+            if (closed.get() || headlessMode) return@post
             val current = stateFlow.value
             if (current.phase == SessionPhase.CONNECTED && current.controlReady) {
                 if (renderer?.isAvailable == true) {
@@ -2194,6 +2453,7 @@ class SessionEngine(
     private fun canArmVideoWatchdog(): Boolean {
         val current = stateFlow.value
         return !closed.get() &&
+            !headlessMode &&
             !hostPaused &&
             current.phase == SessionPhase.CONNECTED &&
             renderer != null &&
@@ -2303,6 +2563,7 @@ class SessionEngine(
         videoWatchdog?.let { mainHandler.removeCallbacks(it) }
         videoWatchdog = null
         watchdogRetryCount = 0
+        transientDesktopWarningActive.set(false)
         Log.i("DeskPeerSession", "${codec.wireValue} produced its first frame (generation=$generation)")
         stateFlow.update {
             if (it.statusDetail.isBlank() && it.warning == null) {
@@ -2329,6 +2590,16 @@ class SessionEngine(
         override fun onFrame(frame: VideoFrame) {
             if (closed.get() || activeRendererSink !== this) {
                 return
+            }
+            if (transientDesktopWarningActive.compareAndSet(true, false)) {
+                mainHandler.post {
+                    if (!closed.get()) {
+                        stateFlow.update {
+                            val nextWarning = if (stickyWarning) stickyWarningMessage else null
+                            it.copy(warning = nextWarning)
+                        }
+                    }
+                }
             }
             try {
                 target.onFrame(frame)
@@ -2686,11 +2957,6 @@ class SessionEngine(
         val natWarmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         const val POINTER_MOVE_INTERVAL_MS = 8L
         const val POINTER_BACKPRESSURE_BYTES = 16L * 1024L
-        val FATAL_REMOTE_ERROR_CODES = setOf(
-            "video_failed",
-            "screen_permission_required",
-            "screen_capture_failed",
-        )
     }
     private object WebRtcRuntime {
         @Volatile

@@ -1,0 +1,20 @@
+[Unit]
+Description=DeskPeer Headless Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Run as your non-root user (recommended) so terminal sessions and file transfers
+# use normal user permissions instead of root.
+# User=ubuntu
+# Group=ubuntu
+ExecStart=/usr/local/bin/deskpeer-agent --config /etc/deskpeer/agent.json
+Restart=always
+RestartSec=3
+Environment=DESKPEER_HEADLESS=auto
+# To run a graphical virtual desktop via Xvfb instead of pure CLI mode, replace ExecStart with:
+# ExecStart=/usr/local/bin/deskpeer-xvfb.sh --config /etc/deskpeer/agent.json
+
+[Install]
+WantedBy=multi-user.target

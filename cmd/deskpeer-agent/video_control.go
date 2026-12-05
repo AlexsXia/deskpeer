@@ -8,6 +8,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/session"
 )
@@ -77,10 +78,15 @@ func (s *liveSession) currentRefreshRate() int {
 	id := int(s.monitorID.Load())
 	s.monitorsMu.RLock()
 	defer s.monitorsMu.RUnlock()
-	for _, monitor := range s.monitors {
-		if monitor.ID == id {
-			return monitor.RefreshRate
+	if id >= 0 {
+		for _, monitor := range s.monitors {
+			if monitor.ID == id {
+				return monitor.RefreshRate
+			}
 		}
+	}
+	if def, ok := capture.DefaultMonitor(s.monitors); ok {
+		return def.RefreshRate
 	}
 	return 0
 }

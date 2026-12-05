@@ -11,6 +11,7 @@ type Permissions struct {
 	Files          bool `json:"files"`
 	AudioSystem    bool `json:"audio_system"`
 	AudioMic       bool `json:"audio_mic"`
+	Terminal       bool `json:"terminal,omitempty"`
 }
 
 func AllPermissions() Permissions {
@@ -23,6 +24,7 @@ func AllPermissions() Permissions {
 		Files:          true,
 		AudioSystem:    true,
 		AudioMic:       true,
+		Terminal:       true,
 	}
 }
 
@@ -35,6 +37,17 @@ func DefaultAttendedPermissions() Permissions {
 		ClipboardFiles: true,
 		Files:          true,
 		AudioSystem:    true,
+		Terminal:       true,
+	}
+}
+
+// HeadlessPermissions returns the granted capability set for a pure-CLI
+// headless target session (interactive PTY shell + file transfer, no screen).
+func HeadlessPermissions() Permissions {
+	return Permissions{
+		Clipboard: true,
+		Files:     true,
+		Terminal:  true,
 	}
 }
 

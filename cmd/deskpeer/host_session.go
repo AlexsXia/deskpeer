@@ -169,6 +169,19 @@ func (a *app) saveWindowsUnlockCredential() {
 	a.unlockPassword = ""
 	a.unlockCredErr = ""
 	a.unlockCredConfigured = true
+	if !a.hostAutoUnlock {
+		policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
+		if err != nil {
+			policy = hostsession.Policy{Version: hostsession.Version}
+		}
+		policy.AutoUnlock = true
+		if err := hostsession.SavePolicy(hostsession.PolicyPath(), policy); err != nil {
+			log.Printf("enable host auto-unlock policy: %v", err)
+		} else {
+			a.hostAutoUnlock = true
+		}
+	}
+	a.syncWindowsServiceConfigIfRunning()
 	a.showToast(tr("Windows unlock credential saved locally"), badgeSuccess)
 }
 

@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type sessionStageStatus struct {
@@ -21,7 +23,7 @@ type sessionStageStatus struct {
 }
 
 func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) sessionStageStatus {
-	if cs != nil && cs.firstFrameReady.Load() {
+	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady()) {
 		return sessionStageStatus{Visible: false}
 	}
 
@@ -65,7 +67,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 	cs.mu.Unlock()
 	out.PathLabel = pathLabel
 
-	_, remoteWarning := cs.activeRemoteWarning()
+	warnCode, remoteWarning := cs.activeRemoteWarning()
 	out.Warning = strings.TrimSpace(remoteWarning)
 
 	rawStatus := strings.TrimSpace(cs.status)
@@ -125,7 +127,7 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 		}
 	}
 
-	if out.Warning != "" && out.StatusTone != badgeDanger {
+	if out.Warning != "" && out.StatusTone != badgeDanger && warnCode != protocol.ErrorCodeDesktopUnavailable {
 		out.StatusTone = badgeDanger
 		out.ShowProgress = false
 	}

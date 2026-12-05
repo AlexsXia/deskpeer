@@ -22,9 +22,37 @@ DeskPeer 的桌面客户端自带托管版被控进程（Windows 为 `deskpeer-a
 
 排查客户端或 Agent 启动问题时，优先检查日志中是否出现 `share target ready` / `device ready` 与 `agent online`。
 
-## 独立 Agent
+## 独立 Agent（含无桌面 Linux 终端 + 文件模式）
 
-无界面服务器、远程工作站或命令行诊断场景可直接单独运行 `deskpeer-agent`（Windows 为 `deskpeer-agent.exe`）。独立模式需要配置控制面地址与账号凭据：
+Release 提供独立的 Linux 无界面包 `deskpeer-agent-<ver>-linux-amd64.tar.gz` 与 `deskpeer-agent-<ver>-linux-arm64.tar.gz`（内含 `deskpeer-agent`、静态 `ffmpeg`、`install.sh`、`deskpeer-agent.service` 与可选虚拟桌面脚本 `deskpeer-xvfb.sh`）。
+
+### 无桌面 Linux 快速上手
+
+```sh
+tar -xzf deskpeer-agent-<ver>-linux-amd64.tar.gz
+cd deskpeer-agent-<ver>-linux-amd64
+sudo bash install.sh
+
+# 1. 终端登录并注册本机（自动保存受保护会话并输出永久 9 位固定设备码，不保存明文密码）
+deskpeer-agent login --url https://signal.example.com --email user@example.com --device-name Prod-Server
+
+# 2. 可选：设置 6 位无人值守 PIN（用于跨账号通过固定设备码连接）
+echo "123456" | deskpeer-agent unattended set
+
+# 3. 查看当前设备码、登录状态与自动识别的运行模式（x11 / wayland / headless）
+deskpeer-agent status
+
+# 4. 启动（无 X11/Wayland 时自动进入纯 CLI 终端 + 文件传输模式，无需桌面环境）
+deskpeer-agent
+# 或安装当前用户自启：deskpeer-agent autostart install
+# 如确需无显示器图形桌面：deskpeer-xvfb.sh
+```
+
+连接方式：
+- **同账号直连**：在桌面端、Android 或 iOS 登录同一账号，在「我的设备」中点击该主机即可直接进入交互式 CLI 终端并支持双向文件传输（P2P 优先，受阻可走 TURN）。
+- **跨账号 / 免登录连接**：在任意控制端输入 `deskpeer-agent status` 输出的 **9 位固定设备码 + 6 位无人值守 PIN** 即可直连。
+
+也可以仍通过环境变量或只读凭据文件启动：
 
 ```sh
 DESKPEER_URL=https://signal.syngnat.top:8443

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -15,6 +17,7 @@ import (
 )
 
 const (
+	d3dDriverTypeUnknown   uintptr = 0
 	d3dDriverTypeHardware  uintptr = 1
 	d3d11SDKVersion        uintptr = 7
 	d3d11CreateBgraSupport uintptr = 0x20
@@ -30,12 +33,22 @@ const (
 
 	dxgiErrWaitTimeout uint32 = 0x887A0027
 	dxgiErrAccessLost  uint32 = 0x887A0026
+	dxgiUOIDesktopName uintptr = 2
 )
 
 var (
-	modD3D11              = windows.NewLazySystemDLL("d3d11.dll")
-	procD3D11CreateDevice = modD3D11.NewProc("D3D11CreateDevice")
+	modD3D11               = windows.NewLazySystemDLL("d3d11.dll")
+	procD3D11CreateDevice  = modD3D11.NewProc("D3D11CreateDevice")
+	modDXGI                = windows.NewLazySystemDLL("dxgi.dll")
+	procCreateDXGIFactory1 = modDXGI.NewProc("CreateDXGIFactory1")
 
+	dxgiUser32DLL            = windows.NewLazySystemDLL("user32.dll")
+	procDXGIOpenInputDesktop = dxgiUser32DLL.NewProc("OpenInputDesktop")
+	procDXGISetThreadDesktop = dxgiUser32DLL.NewProc("SetThreadDesktop")
+	procDXGICloseDesktop     = dxgiUser32DLL.NewProc("CloseDesktop")
+	procDXGIGetUserObjInfoW  = dxgiUser32DLL.NewProc("GetUserObjectInformationW")
+
+	iidIDXGIFactory1  = windows.GUID{Data1: 0x770aae78, Data2: 0xf26f, Data3: 0x4dba, Data4: [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	iidIDXGIDevice    = windows.GUID{Data1: 0x54ec77fa, Data2: 0x1377, Data3: 0x44e6, Data4: [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
 	iidIDXGIOutput1   = windows.GUID{Data1: 0x00cddea8, Data2: 0x939b, Data3: 0x4b83, Data4: [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
 	iidID3D11Texture2 = windows.GUID{Data1: 0x6f15aaf2, Data2: 0xd208, Data3: 0x4e89, Data4: [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
@@ -113,11 +126,22 @@ type d3d11MappedSubresource struct {
 	DepthPitch uint32
 }
 
+type dxgiReadReq struct {
+	out       []byte
+	timeoutMs uint32
+	got       bool
+	err       error
+	done      chan struct{}
+}
+
 // DXGIDisplayStream continuously duplicates a Windows monitor surface via DXGI
-// Desktop Duplication into tightly packed BGRA frames.
+// Desktop Duplication into tightly packed BGRA frames. All COM and Win32
+// desktop-attachment calls execute on a dedicated OS-locked worker thread so
+// LocalSystem services can attach to Winlogon/UAC desktops cleanly.
 type DXGIDisplayStream struct {
-	Width  int
-	Height int
+	Width   int
+	Height  int
+	Desktop string
 
 	mu          sync.Mutex
 	device      *comObject
@@ -133,20 +157,137 @@ type DXGIDisplayStream struct {
 	pointerY    int
 	pointerVis  bool
 	hasPointer  bool
+	reqCh       chan *dxgiReadReq
+	closeCh     chan struct{}
+	workerDone  chan struct{}
 	closed      atomic.Bool
 }
 
-// StartDXGIDisplayStream initializes D3D11 + IDXGIOutputDuplication for monitor.
+// StartDXGIDisplayStream initializes D3D11 + IDXGIOutputDuplication for monitor
+// on an OS thread attached to the currently active input desktop.
 func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStream, error) {
 	if err := procD3D11CreateDevice.Find(); err != nil {
 		return nil, fmt.Errorf("d3d11.dll unavailable: %w", err)
 	}
 
+	s := &DXGIDisplayStream{
+		hideCursor: hideCursor,
+		reqCh:      make(chan *dxgiReadReq),
+		closeCh:    make(chan struct{}),
+		workerDone: make(chan struct{}),
+	}
+	initDone := make(chan error, 1)
+	go s.runWorker(monitor, initDone)
+	if err := <-initDone; err != nil {
+		<-s.workerDone
+		return nil, err
+	}
+	return s, nil
+}
+
+func dxgiDesktopName(hDesk uintptr) string {
+	var buf [128]uint16
+	var needed uint32
+	ok, _, _ := procDXGIGetUserObjInfoW.Call(
+		hDesk,
+		dxgiUOIDesktopName,
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(len(buf)*2),
+		uintptr(unsafe.Pointer(&needed)),
+	)
+	if ok == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:])
+}
+
+func attachDXGIInputDesktop() (uintptr, string, error) {
+	hDesk, _, callErr := procDXGIOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+	if hDesk == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && errno == windows.ERROR_ACCESS_DENIED {
+			return 0, "", fmt.Errorf("%w: OpenInputDesktop access denied", ErrDXGIAccessLost)
+		}
+		return 0, "", nil
+	}
+	name := dxgiDesktopName(hDesk)
+	if ok, _, setErr := procDXGISetThreadDesktop.Call(hDesk); ok == 0 {
+		_, _, _ = procDXGICloseDesktop.Call(hDesk)
+		if errno, ok := setErr.(syscall.Errno); ok && errno == windows.ERROR_ACCESS_DENIED {
+			return 0, "", fmt.Errorf("%w: SetThreadDesktop access denied", ErrDXGIAccessLost)
+		}
+		if strings.EqualFold(name, "Winlogon") {
+			return 0, "", fmt.Errorf("%w: SetThreadDesktop(Winlogon) failed: %v", ErrDXGIAccessLost, setErr)
+		}
+		return 0, "", nil
+	}
+	return hDesk, name, nil
+}
+
+func (s *DXGIDisplayStream) runWorker(monitor Monitor, initDone chan<- error) {
+	runtime.LockOSThread()
+	desktopAttached := false
+	defer func() {
+		// If SetThreadDesktop bound this OS thread to a specific desktop (such
+		// as Winlogon), keep the thread locked on goroutine exit so Go
+		// terminates it instead of returning it to the shared thread pool.
+		if !desktopAttached {
+			runtime.UnlockOSThread()
+		}
+		close(s.workerDone)
+	}()
+
+	hDesk, deskName, attachErr := attachDXGIInputDesktop()
+	if attachErr != nil {
+		initDone <- attachErr
+		return
+	}
+	if hDesk != 0 {
+		desktopAttached = true
+		defer func() { _, _, _ = procDXGICloseDesktop.Call(hDesk) }()
+		s.Desktop = deskName
+	}
+
+	if err := s.initOnWorker(monitor); err != nil {
+		s.releaseCOMOnWorker()
+		initDone <- err
+		return
+	}
+	defer s.releaseCOMOnWorker()
+	initDone <- nil
+
+	for {
+		if s.closed.Load() {
+			return
+		}
+		select {
+		case <-s.closeCh:
+			return
+		case req := <-s.reqCh:
+			if s.closed.Load() {
+				req.err = errors.New("DXGI stream closed")
+				close(req.done)
+				return
+			}
+			req.got, req.err = s.readFrameOnWorker(req.out, req.timeoutMs)
+			close(req.done)
+		}
+	}
+}
+
+func createD3D11Device(adapter *comObject) (*comObject, *comObject, error) {
 	var device, devCtx *comObject
 	var featureLevel uintptr
+	driverType := d3dDriverTypeHardware
+	adapterPtr := uintptr(0)
+	if adapter != nil {
+		// Per D3D11CreateDevice docs, DriverType MUST be D3D_DRIVER_TYPE_UNKNOWN
+		// whenever a non-NULL IDXGIAdapter is provided.
+		driverType = d3dDriverTypeUnknown
+		adapterPtr = uintptr(unsafe.Pointer(adapter))
+	}
 	hr, _, _ := procD3D11CreateDevice.Call(
-		0,
-		d3dDriverTypeHardware,
+		adapterPtr,
+		driverType,
 		0,
 		d3d11CreateBgraSupport,
 		0,
@@ -159,42 +300,150 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 	if !hresultOK(hr) || device == nil || devCtx == nil {
 		comRelease(device)
 		comRelease(devCtx)
-		return nil, fmt.Errorf("D3D11CreateDevice failed: 0x%08x", uint32(hr))
+		return nil, nil, fmt.Errorf("D3D11CreateDevice failed: 0x%08x", uint32(hr))
+	}
+	return device, devCtx, nil
+}
+
+func selectDXGIAdapterAndOutput(monitor Monitor) (*comObject, *comObject, image.Rectangle, error) {
+	if err := procCreateDXGIFactory1.Find(); err != nil {
+		return nil, nil, image.Rectangle{}, err
+	}
+	var factory *comObject
+	hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if !hresultOK(hr) || factory == nil || factory.vtbl == nil {
+		comRelease(factory)
+		return nil, nil, image.Rectangle{}, fmt.Errorf("CreateDXGIFactory1 failed: 0x%08x", uint32(hr))
+	}
+	defer comRelease(factory)
+
+	type entry struct {
+		adapter *comObject
+		output  *comObject
+		bounds  image.Rectangle
+	}
+	var entries []entry
+	var adapters []*comObject
+	var candidates []dxgiOutputCandidate
+	defer func() {
+		for _, e := range entries {
+			if e.output != nil {
+				comRelease(e.output)
+			}
+		}
+		for _, a := range adapters {
+			if a != nil {
+				comRelease(a)
+			}
+		}
+	}()
+
+	for aIdx := uint32(0); aIdx < 8; aIdx++ {
+		var adapter *comObject
+		// IDXGIFactory::EnumAdapters is slot 7.
+		hr, _, _ = syscall.SyscallN(factory.vtbl[7], uintptr(unsafe.Pointer(factory)), uintptr(aIdx), uintptr(unsafe.Pointer(&adapter)))
+		if !hresultOK(hr) || adapter == nil || adapter.vtbl == nil {
+			break
+		}
+		adapters = append(adapters, adapter)
+		for oIdx := uint32(0); oIdx < 16; oIdx++ {
+			var out *comObject
+			// IDXGIAdapter::EnumOutputs is slot 7.
+			hr, _, _ = syscall.SyscallN(adapter.vtbl[7], uintptr(unsafe.Pointer(adapter)), uintptr(oIdx), uintptr(unsafe.Pointer(&out)))
+			if !hresultOK(hr) || out == nil {
+				break
+			}
+			var desc dxgiOutputDesc
+			if out.vtbl != nil {
+				hr, _, _ = syscall.SyscallN(out.vtbl[7], uintptr(unsafe.Pointer(out)), uintptr(unsafe.Pointer(&desc)))
+			} else {
+				hr = 0x80004003
+			}
+			if !hresultOK(hr) || desc.AttachedToDesktop == 0 {
+				comRelease(out)
+				continue
+			}
+			bounds := image.Rect(
+				int(desc.DesktopCoordinates.Left),
+				int(desc.DesktopCoordinates.Top),
+				int(desc.DesktopCoordinates.Right),
+				int(desc.DesktopCoordinates.Bottom),
+			)
+			candidates = append(candidates, dxgiOutputCandidate{index: len(entries), bounds: bounds})
+			entries = append(entries, entry{adapter: adapter, output: out, bounds: bounds})
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil, image.Rectangle{}, errors.New("no attached DXGI outputs found across adapters")
 	}
 
-	dxgiDev, hr := comQueryInterface(device, &iidIDXGIDevice)
-	if !hresultOK(hr) || dxgiDev == nil {
-		comRelease(devCtx)
-		comRelease(device)
-		return nil, fmt.Errorf("QueryInterface(IDXGIDevice) failed: 0x%08x", uint32(hr))
+	picked := matchDXGIOutputIndex(candidates, monitor)
+	selectedAdapter := entries[picked].adapter
+	selectedOutput := entries[picked].output
+	selectedBounds := entries[picked].bounds
+	entries[picked].output = nil
+	for i := range adapters {
+		if adapters[i] == selectedAdapter {
+			adapters[i] = nil
+			break
+		}
 	}
-	defer comRelease(dxgiDev)
+	return selectedAdapter, selectedOutput, selectedBounds, nil
+}
 
-	// IDXGIDevice::GetAdapter is slot 7 (IUnknown 3 + IDXGIObject 4).
-	var adapter *comObject
-	if dxgiDev.vtbl != nil {
-		hr, _, _ = syscall.SyscallN(dxgiDev.vtbl[7], uintptr(unsafe.Pointer(dxgiDev)), uintptr(unsafe.Pointer(&adapter)))
-	}
-	if !hresultOK(hr) || adapter == nil {
-		comRelease(devCtx)
-		comRelease(device)
-		return nil, fmt.Errorf("IDXGIDevice.GetAdapter failed: 0x%08x", uint32(hr))
-	}
-	defer comRelease(adapter)
+func (s *DXGIDisplayStream) initOnWorker(monitor Monitor) error {
+	var device, devCtx, adapter, output *comObject
+	var outBounds image.Rectangle
 
-	output, outBounds, err := selectDXGIOutput(adapter, monitor)
-	if err != nil {
-		comRelease(devCtx)
-		comRelease(device)
-		return nil, err
+	if matchedAdapter, matchedOutput, matchedBounds, err := selectDXGIAdapterAndOutput(monitor); err == nil {
+		adapter = matchedAdapter
+		output = matchedOutput
+		outBounds = matchedBounds
+		defer comRelease(adapter)
+		defer comRelease(output)
+		device, devCtx, err = createD3D11Device(adapter)
+		if err != nil {
+			return err
+		}
+	} else {
+		var devErr error
+		device, devCtx, devErr = createD3D11Device(nil)
+		if devErr != nil {
+			return devErr
+		}
+		dxgiDev, hr := comQueryInterface(device, &iidIDXGIDevice)
+		if !hresultOK(hr) || dxgiDev == nil {
+			comRelease(devCtx)
+			comRelease(device)
+			return fmt.Errorf("QueryInterface(IDXGIDevice) failed: 0x%08x", uint32(hr))
+		}
+		defer comRelease(dxgiDev)
+
+		// IDXGIDevice::GetAdapter is slot 7 (IUnknown 3 + IDXGIObject 4).
+		if dxgiDev.vtbl != nil {
+			hr, _, _ = syscall.SyscallN(dxgiDev.vtbl[7], uintptr(unsafe.Pointer(dxgiDev)), uintptr(unsafe.Pointer(&adapter)))
+		}
+		if !hresultOK(hr) || adapter == nil {
+			comRelease(devCtx)
+			comRelease(device)
+			return fmt.Errorf("IDXGIDevice.GetAdapter failed: 0x%08x", uint32(hr))
+		}
+		defer comRelease(adapter)
+
+		output, outBounds, err = selectDXGIOutput(adapter, monitor)
+		if err != nil {
+			comRelease(devCtx)
+			comRelease(device)
+			return err
+		}
+		defer comRelease(output)
 	}
-	defer comRelease(output)
 
 	output1, hr := comQueryInterface(output, &iidIDXGIOutput1)
 	if !hresultOK(hr) || output1 == nil {
 		comRelease(devCtx)
 		comRelease(device)
-		return nil, fmt.Errorf("QueryInterface(IDXGIOutput1) failed: 0x%08x", uint32(hr))
+		return fmt.Errorf("QueryInterface(IDXGIOutput1) failed: 0x%08x", uint32(hr))
 	}
 	defer comRelease(output1)
 
@@ -206,7 +455,7 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 	if !hresultOK(hr) || dupl == nil {
 		comRelease(devCtx)
 		comRelease(device)
-		return nil, fmt.Errorf("IDXGIOutput1.DuplicateOutput failed: 0x%08x", uint32(hr))
+		return classifyDXGIHRESULT("IDXGIOutput1.DuplicateOutput", uint32(hr))
 	}
 
 	w := outBounds.Dx()
@@ -215,18 +464,16 @@ func StartDXGIDisplayStream(monitor Monitor, hideCursor bool) (*DXGIDisplayStrea
 		comRelease(dupl)
 		comRelease(devCtx)
 		comRelease(device)
-		return nil, fmt.Errorf("invalid DXGI output dimensions %dx%d", w, h)
+		return fmt.Errorf("invalid DXGI output dimensions %dx%d", w, h)
 	}
 
-	return &DXGIDisplayStream{
-		Width:      w,
-		Height:     h,
-		device:     device,
-		devCtx:     devCtx,
-		dupl:       dupl,
-		hideCursor: hideCursor,
-		lastBGRA:   make([]byte, w*h*4),
-	}, nil
+	s.Width = w
+	s.Height = h
+	s.device = device
+	s.devCtx = devCtx
+	s.dupl = dupl
+	s.lastBGRA = make([]byte, w*h*4)
+	return nil
 }
 
 // FrameSize returns the byte size of one BGRA frame.
@@ -246,6 +493,28 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return false, errors.New("DXGI stream closed")
+	}
+	req := &dxgiReadReq{
+		out:       out,
+		timeoutMs: timeoutMs,
+		done:      make(chan struct{}),
+	}
+	select {
+	case s.reqCh <- req:
+	case <-s.closeCh:
+		return false, errors.New("DXGI stream closed")
+	}
+	select {
+	case <-req.done:
+		return req.got, req.err
+	case <-s.closeCh:
+		return false, errors.New("DXGI stream closed")
+	}
+}
+
+func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (bool, error) {
 	if s.closed.Load() || s.dupl == nil || s.dupl.vtbl == nil {
 		return false, errors.New("DXGI stream closed")
 	}
@@ -263,11 +532,8 @@ func (s *DXGIDisplayStream) ReadFrame(out []byte, timeoutMs uint32) (bool, error
 	if uint32(hr) == dxgiErrWaitTimeout {
 		return false, nil
 	}
-	if uint32(hr) == dxgiErrAccessLost {
-		return false, fmt.Errorf("%w: AcquireNextFrame failed: 0x%08x", ErrDXGIAccessLost, uint32(hr))
-	}
 	if !hresultOK(hr) {
-		return false, fmt.Errorf("AcquireNextFrame failed: 0x%08x", uint32(hr))
+		return false, classifyDXGIHRESULT("AcquireNextFrame", uint32(hr))
 	}
 	defer func() {
 		comRelease(desktopRes)
@@ -416,13 +682,18 @@ func (s *DXGIDisplayStream) ensureStagingTextureLocked() error {
 	return nil
 }
 
-// Close releases all DXGI and D3D11 COM interfaces.
+// Close stops the DXGI worker thread and releases all DXGI/D3D11 COM
+// interfaces and any attached desktop handle.
 func (s *DXGIDisplayStream) Close() error {
 	if s == nil || !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	close(s.closeCh)
+	<-s.workerDone
+	return nil
+}
+
+func (s *DXGIDisplayStream) releaseCOMOnWorker() {
 	comRelease(s.stagingTex)
 	s.stagingTex = nil
 	comRelease(s.dupl)
@@ -431,7 +702,6 @@ func (s *DXGIDisplayStream) Close() error {
 	s.devCtx = nil
 	comRelease(s.device)
 	s.device = nil
-	return nil
 }
 
 type dxgiOutputCandidate struct {

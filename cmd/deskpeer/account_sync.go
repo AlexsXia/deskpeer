@@ -240,6 +240,9 @@ func preserveLegacyPreferences(incoming client.AccountPreferences, local LocalUI
 			incoming.ThemePreset = PresetIDN4
 		}
 	}
+	if !incoming.AutoLockKnown && (local.AccountPrefs.AutoLockOnDisconnect || local.AutoLockOnDisconnect) {
+		incoming.AutoLockOnDisconnect = true
+	}
 	return incoming
 }
 
@@ -337,7 +340,8 @@ func (a *app) saveAccountPreferencesToServer(prefs client.AccountPreferences) {
 			}
 			a.localPrefs.PendingAccountSync = false
 			a.availablePresets = resp.AvailablePresets
-			a.applyAccountPreferences(resp.Preferences, true)
+			merged := preserveLegacyPreferences(resp.Preferences, a.localPrefs, resp.AvailablePresets)
+			a.applyAccountPreferences(merged, true)
 			a.showToast(tr("Theme & layout synced to account"), badgeSuccess)
 		})
 	}()
@@ -607,6 +611,10 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 		if err := env.DecodePayload(&payload); err != nil {
 			return
 		}
+		var rawAutoLock struct {
+			AutoLock *bool `json:"auto_lock_on_disconnect"`
+		}
+		_ = env.DecodePayload(&rawAutoLock)
 		prefs := client.AccountPreferences{
 			ThemePreset:           payload.ThemePreset,
 			ColorMode:             payload.ColorMode,
@@ -615,6 +623,7 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 			BitrateCapMbps:        payload.BitrateCapMbps,
 			DefaultTurn:           payload.DefaultTurn,
 			AutoLockOnDisconnect:  payload.AutoLockOnDisconnect,
+			AutoLockKnown:         rawAutoLock.AutoLock != nil,
 			DefaultAllowClipboard: payload.DefaultAllowClipboard,
 			DefaultAllowFiles:     payload.DefaultAllowFiles,
 			UpdatedAt:             payload.UpdatedAt,

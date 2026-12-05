@@ -29,13 +29,15 @@ func RenderWindow(
 		renderAlertBanners(c, tok, st, act, reduceMotion)
 
 		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(0, 12, 12, 12).Gap(12).Children(func() {
-			// Live Video Stage Container
+			// Live Video or Headless CLI Terminal Stage Container
 			stage := ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(tok.ColorStageBG).Clip()
 			styles.ApplySurface(stage, tok, styles.SurfaceStage, false, false).Children(func() {
-				if renderVideoStage != nil {
+				if st.Terminal.Active {
+					renderTerminalStage(c, tok, st, act, reduceMotion)
+				} else if renderVideoStage != nil {
 					renderVideoStage()
 				}
-				if !st.HasVideoFrame {
+				if !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
 				}
 				if st.FileTransfer.Visible {
@@ -87,35 +89,37 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
 
 		// Right Layered Control Keycaps
-		kit.KeycapButton(c, tok, act.Translate("Display"), kit.ButtonOpts{
-			Icon:         icons.Monitor,
-			TrailingIcon: icons.ChevronDown,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, func() { act.TogglePopover("display") })
+		if !st.Terminal.Active {
+			kit.KeycapButton(c, tok, act.Translate("Display"), kit.ButtonOpts{
+				Icon:         icons.Monitor,
+				TrailingIcon: icons.ChevronDown,
+				Height:       30,
+				ReduceMotion: reduceMotion,
+			}, func() { act.TogglePopover("display") })
 
-		audioIc := icons.Volume
-		if !st.AudioEnabled {
-			audioIc = icons.VolumeOff
+			audioIc := icons.Volume
+			if !st.AudioEnabled {
+				audioIc = icons.VolumeOff
+			}
+			kit.KeycapButton(c, tok, act.Translate("Audio"), kit.ButtonOpts{
+				Icon:         audioIc,
+				TrailingIcon: icons.ChevronDown,
+				Height:       30,
+				ReduceMotion: reduceMotion,
+			}, func() { act.TogglePopover("audio") })
+
+			kit.KeycapButton(c, tok, act.Translate("Actions"), kit.ButtonOpts{
+				Icon:         icons.Sliders,
+				TrailingIcon: icons.ChevronDown,
+				Height:       30,
+				ReduceMotion: reduceMotion,
+			}, func() { act.TogglePopover("actions") })
 		}
-		kit.KeycapButton(c, tok, act.Translate("Audio"), kit.ButtonOpts{
-			Icon:         audioIc,
-			TrailingIcon: icons.ChevronDown,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, func() { act.TogglePopover("audio") })
-
-		kit.KeycapButton(c, tok, act.Translate("Actions"), kit.ButtonOpts{
-			Icon:         icons.Sliders,
-			TrailingIcon: icons.ChevronDown,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, func() { act.TogglePopover("actions") })
 
 		kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
 			Icon:         icons.FileUpload,
 			Height:       30,
-			Disabled:     st.ViewOnly,
+			Disabled:     st.ViewOnly || st.FilesDisabled,
 			ReduceMotion: reduceMotion,
 		}, act.SendFile)
 

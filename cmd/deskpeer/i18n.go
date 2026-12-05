@@ -712,6 +712,7 @@ var zhHansMessages = map[string]string{
 	"Windows password or PIN is too long":          "Windows 登录密码或 PIN 过长",
 	"Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.": "远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。",
 	"Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC.": "Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行，请在被控 Windows 电脑的 DeskPeer「设置」中启用系统服务。",
+	"Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume...":                                        "远端桌面暂时不可用（UAC 或锁屏界面），正在等待恢复…",
 	"deskpeer-service.exe is missing from the DeskPeer package": "安装包中缺少 deskpeer-service.exe，无法启用系统服务。",
 	"Input Monitoring":                             "输入监控",
 	"Full Disk Access":                             "完全磁盘访问权限",
@@ -1173,6 +1174,13 @@ var zhHansMessages = map[string]string{
 	"Sign in to discover available TURN relay nodes.":                                                                           "登录后将自动发现可用 TURN 中继节点。",
 	"Swap Command and Control keys across macOS and Windows/Linux.":                                                             "在 macOS 与 Windows/Linux 间互换 Command 与 Ctrl 键（Windows 控 Mac 时 Ctrl→Cmd、Win→Ctrl）。",
 	"Auto swaps Cmd and Ctrl between macOS and Windows/Linux so Copy/Paste habits match.":                                       "在 macOS 与 Windows/Linux 互控时自动互换 Cmd 与 Ctrl，保持复制/粘贴/撤回等快捷键习惯一致；切换为原始键位时 Windows 的 Win 键直接作为 Mac 的 Cmd。",
+	"CLI Terminal":                                                                                                              "CLI 终端",
+	"Paste":                                                                                                                     "粘贴",
+	"Send":                                                                                                                      "发送",
+	"Restart shell":                                                                                                             "重启终端",
+	"Shell exited":                                                                                                              "终端已退出",
+	"Waiting for remote shell…":                                                                                                 "正在连接远端终端…",
+	"Type command and press Enter…":                                                                                             "输入命令后按回车发送…",
 }
 
 var (

@@ -37,16 +37,35 @@ struct SessionView: View {
             p.stageBlack.ignoresSafeArea()
 
             if state.phase == .connected {
-                connectedStage(state: state)
+                if state.headlessMode {
+                    TerminalSessionView(
+                        engine: engine,
+                        state: state,
+                        terminalStore: vm.sessionTerminalStore,
+                        telemetry: vm.sessionTelemetry,
+                        onDisconnect: { vm.disconnectSession() }
+                    )
+                } else {
+                    connectedStage(state: state)
+                }
             } else {
                 connectingStage(state: state)
             }
         }
         .preferredColorScheme(.dark)
-        .statusBarHidden(state.phase == .connected && !controlsVisible)
+        .statusBarHidden(state.phase == .connected && !state.headlessMode && !controlsVisible)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+            if state.headlessMode {
+                AppOrientationController.shared.resetToDefault()
+            } else {
+                AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
+            }
+        }
+        .onChange(of: state.headlessMode) { isHeadless in
+            if isHeadless {
+                AppOrientationController.shared.resetToDefault()
+            }
         }
         .onChange(of: sessionOrientation) { newOrientation in
             AppOrientationController.shared.apply(sessionOrientation: newOrientation)
@@ -301,6 +320,9 @@ struct SessionView: View {
                         }
                     )
                     .transition(.move(edge: .top).combined(with: .opacity))
+                    if let warning = state.warning, !warning.isEmpty {
+                        collapsedWarningPill(message: warning)
+                    }
                 } else {
                     if let warning = state.warning, !warning.isEmpty {
                         collapsedWarningPill(message: warning)

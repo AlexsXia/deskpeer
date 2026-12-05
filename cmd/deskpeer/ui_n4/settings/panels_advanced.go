@@ -176,15 +176,25 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 			}
 		})
 
+		kit.ToggleRow(c, tok,
+			act.Translate("Auto-unlock Windows lock screen"),
+			act.Translate("Automatically unlock this Windows PC when a same-account trusted device connects (requires DeskPeer System Service and a locally saved Windows password or PIN)."),
+			s.HostAutoUnlock, false, reduceMotion, act.Settings.SetHostAutoUnlock,
+		)
+
 		if s.UnlockCredError != "" {
 			kit.Banner(c, tok, icons.Alert, act.Translate("Unlock credential error"), s.UnlockCredError, styles.ToneDanger, nil)
 		}
 
+		credPlaceholder := act.Translate("Enter Windows password or PIN")
+		if s.UnlockCredConfigured {
+			credPlaceholder = act.Translate("Saved locally (enter to replace)")
+		}
 		showUnlock := s.ShowUnlockPassword
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 			kit.TextField(c, tok, s.UnlockPasswordInput, kit.TextFieldOpts{
-				Label:       act.Translate("Windows account password"),
-				Placeholder: act.Translate("Windows password (stored locally via DPAPI)"),
+				Label:       act.Translate("Windows sign-in password or PIN"),
+				Placeholder: credPlaceholder,
 				Icon:        icons.Lock,
 				Height:      36,
 				Password:    true,
@@ -200,6 +210,7 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 				kit.KeycapButton(c, tok, act.Translate("Clear"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.ClearUnlockCredential)
 			}
 		})
+		ui.Text(c, act.Translate("Encrypted locally with Windows DPAPI; never uploaded to the server.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
 	})
 }
 

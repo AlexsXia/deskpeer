@@ -77,6 +77,11 @@ func serviceConfigDataNeedsAccountSync(data []byte, readErr error, baseURL strin
 	if strings.TrimSpace(cfg.Env["DESKPEER_SHARE_ONLY"]) != "" {
 		return true
 	}
+	if len(cfg.Env) > 0 &&
+		(strings.TrimSpace(cfg.Env["DESKPEER_HOST_POLICY_PATH"]) == "" ||
+			strings.TrimSpace(cfg.Env["DESKPEER_UNLOCK_CRED_PATH"]) == "") {
+		return true
+	}
 	targetURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if targetURL == "" {
 		return false

@@ -64,8 +64,10 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.Connected = cs.mediaConnected.Load()
 	st.ForceRelay = cs.forceRelay
 	access := cs.permissionSnapshot()
-	st.ViewOnly = !access.Mouse && !access.Keyboard
-	st.KeyboardAllowed = access.Keyboard
+	st.Terminal = cs.terminalSnapshot()
+	st.ViewOnly = !st.Terminal.Active && !access.Mouse && !access.Keyboard
+	st.FilesDisabled = !access.Files
+	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active
 	if !stage.Visible {
 		if _, warn := cs.activeRemoteWarning(); warn != "" {
 			st.UIPIWarningText = warn
@@ -378,6 +380,38 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			a.startSession()
 		},
 		Disconnect: a.closeSession,
+		Terminal: uibridge.TerminalActions{
+			ChangeDraft: func(v string) {
+				if cs != nil {
+					cs.setTerminalDraft(v)
+				}
+			},
+			SubmitDraft: func() {
+				if cs != nil {
+					cs.submitTerminalDraft()
+				}
+			},
+			SendKey: func(k string) {
+				if cs != nil {
+					cs.sendTerminalSpecialKey(k)
+				}
+			},
+			Paste: func() {
+				if cs != nil {
+					cs.pasteToTerminal()
+				}
+			},
+			Clear: func() {
+				if cs != nil {
+					cs.clearTerminalScreen()
+				}
+			},
+			Restart: func() {
+				if cs != nil {
+					cs.restartRemoteTerminal()
+				}
+			},
+		},
 	}
 }
 

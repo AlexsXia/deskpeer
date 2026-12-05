@@ -40,6 +40,7 @@ type SessionState struct {
 	Connected         bool
 	HasVideoFrame     bool
 	ViewOnly          bool
+	FilesDisabled     bool
 	KeyboardAllowed   bool
 	UIPIWarningText   string
 	ForceRelay        bool
@@ -79,6 +80,7 @@ type SessionState struct {
 	OpenPopover       string // "", "display", "audio", "actions"
 	Diagnostics       SessionDiagnosticsState
 	FileTransfer      FileTransferCardState
+	Terminal          TerminalSessionState
 	ToastText         string
 	ToastTone         ToastTone
 }
@@ -118,6 +120,7 @@ type SessionActions struct {
 	ToggleFullscreen    func()
 	ReconnectTURN       func()
 	Disconnect          func()
+	Terminal            TerminalActions
 }
 
 func (a SessionActions) Translate(key string) string {
@@ -231,5 +234,6 @@ func (a SessionActions) Safe() SessionActions {
 	if out.Disconnect == nil {
 		out.Disconnect = func() {}
 	}
+	out.Terminal = out.Terminal.Safe()
 	return out
 }

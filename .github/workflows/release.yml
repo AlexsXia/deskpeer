@@ -402,6 +402,41 @@ jobs:
           done
           gh release upload "v${VERSION}" out/deskpeer-server-${VERSION}-*.zip --clobber
 
+  server-docker:
+    name: Publish server Docker image (GHCR)
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch deskpeer-server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/syngnat/deskpeer-server:v${{ needs.verify.outputs.version }}
+            ghcr.io/syngnat/deskpeer-server:${{ needs.verify.outputs.version }}
+            ghcr.io/syngnat/deskpeer-server:latest
+          labels: |
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.revision=${{ needs.verify.outputs.sha }}
+
   macos-media:
     needs: verify
     timeout-minutes: 60
@@ -619,19 +654,31 @@ jobs:
 
   linux-media:
     needs: verify
-    runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.verify.outputs.sha }}
       - name: Install Linux FFmpeg build dependencies
         run: |
+          extra_pkgs=""
+          if [ "${{ matrix.arch }}" = "amd64" ]; then
+            extra_pkgs="nasm"
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             pkg-config \
-            nasm \
+            $extra_pkgs \
             cmake \
             meson \
             ninja-build \
@@ -643,14 +690,70 @@ jobs:
       - name: Build minimal static Linux FFmpeg with AV1, VP9, and VP8
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/ffmpeg-amd64"
-          bash tools/build-ffmpeg-minimal-linux.sh amd64 "$out"
-          tar -czf "$RUNNER_TEMP/deskpeer-ffmpeg-linux-amd64.tar.gz" -C "$out" .
+          out="$RUNNER_TEMP/ffmpeg-${{ matrix.arch }}"
+          bash tools/build-ffmpeg-minimal-linux.sh "${{ matrix.arch }}" "$out"
+          tar -czf "$RUNNER_TEMP/deskpeer-ffmpeg-linux-${{ matrix.arch }}.tar.gz" -C "$out" .
       - uses: actions/upload-artifact@v6
         with:
-          name: deskpeer-ffmpeg-linux-amd64
-          path: ${{ runner.temp }}/deskpeer-ffmpeg-linux-amd64.tar.gz
+          name: deskpeer-ffmpeg-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/deskpeer-ffmpeg-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+
+  linux-agent:
+    name: Build standalone Linux Agent packages (amd64 & arm64)
+    needs: [verify, linux-media]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.3'
+      - run: go mod download
+      - uses: actions/download-artifact@v7
+        with:
+          name: deskpeer-ffmpeg-linux-amd64
+          path: ${{ runner.temp }}/ffmpeg-artifacts/amd64
+      - uses: actions/download-artifact@v7
+        with:
+          name: deskpeer-ffmpeg-linux-arm64
+          path: ${{ runner.temp }}/ffmpeg-artifacts/arm64
+      - name: Build and package standalone Linux Agent tarballs
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          for arch in amd64 arm64; do
+            stage="$RUNNER_TEMP/linux-agent-${arch}/deskpeer-agent-${VERSION}-linux-${arch}"
+            mkdir -p "$stage/ffmpeg"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" \
+              -o "$stage/deskpeer-agent" ./cmd/deskpeer-agent
+            go version -m "$stage/deskpeer-agent" | grep -F "GOARCH=$arch"
+            tar -xzf "$RUNNER_TEMP/ffmpeg-artifacts/$arch/deskpeer-ffmpeg-linux-$arch.tar.gz" -C "$stage/ffmpeg"
+            test -x "$stage/ffmpeg/ffmpeg"
+            install -m 0755 deploy/linux-agent/install.sh "$stage/install.sh"
+            install -m 0755 deploy/linux-agent/deskpeer-xvfb.sh "$stage/deskpeer-xvfb.sh"
+            install -m 0644 deploy/linux-agent/deskpeer-agent.service "$stage/deskpeer-agent.service"
+            install -m 0644 deploy/agent/agent.json.example "$stage/agent.json.example"
+            archive="out/deskpeer-agent-${VERSION}-linux-${arch}.tar.gz"
+            tar -czf "$archive" -C "$RUNNER_TEMP/linux-agent-${arch}" "deskpeer-agent-${VERSION}-linux-${arch}"
+            test -s "$archive"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-agent"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/ffmpeg/ffmpeg"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/install.sh"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-xvfb.sh"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/deskpeer-agent.service"
+            tar -tzf "$archive" | grep -Fx "deskpeer-agent-${VERSION}-linux-${arch}/agent.json.example"
+            if [ "$arch" = "amd64" ]; then
+              "$stage/deskpeer-agent" status --json >/dev/null
+            fi
+          done
+          gh release upload "v${VERSION}" out/deskpeer-agent-${VERSION}-linux-*.tar.gz --clobber
 
   linux:
     needs: [verify, linux-media]
@@ -837,7 +940,7 @@ jobs:
           gh release upload "v${VERSION}" "out/deskpeer-ios-${VERSION}-unsigned.ipa" --clobber
 
   publish:
-    needs: [verify, windows, macos, linux, server, android, ios]
+    needs: [verify, windows, macos, linux, linux-agent, server, server-docker, android, ios]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -856,6 +959,8 @@ jobs:
             "deskpeer-${VERSION}-macos-amd64.dmg"
             "deskpeer_${VERSION}_amd64.deb"
             "deskpeer-${VERSION}-1.x86_64.rpm"
+            "deskpeer-agent-${VERSION}-linux-amd64.tar.gz"
+            "deskpeer-agent-${VERSION}-linux-arm64.tar.gz"
             "deskpeer-android-${VERSION}-arm64-v8a.apk"
             "deskpeer-android-${VERSION}-universal.apk"
             "deskpeer-ios-${VERSION}-unsigned.ipa"
@@ -875,6 +980,8 @@ jobs:
           done
           for asset in "${uploaded[@]}"; do
             case "$asset" in
+              deskpeer-agent-*.tar.gz)
+                ;;
               *.tar.gz|update-*.json|install.ps1|install.sh)
                 echo "::error::Update-only asset $asset must stay in $UPDATES_REPO."
                 exit 1
@@ -914,13 +1021,15 @@ jobs:
               echo
               echo "Linux x64 (.rpm): [DeskPeer ${VERSION} x86_64 RPM](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-${VERSION}-1.x86_64.rpm)"
               echo
+              echo "Linux Headless Agent (standalone CLI + bundled FFmpeg, no GUI required): [Linux x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-agent-${VERSION}-linux-amd64.tar.gz) · [Linux ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-agent-${VERSION}-linux-arm64.tar.gz)"
+              echo
               echo "Android arm64 (recommended): [DeskPeer ${VERSION} arm64-v8a APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-arm64-v8a.apk)"
               echo
               echo "Android universal (emulators and older devices): [DeskPeer ${VERSION} universal APK](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-android-${VERSION}-universal.apk)"
               echo
               echo "iOS (unsigned IPA for sideloading / self-signing with AltStore, SideStore, or TrollStore): [DeskPeer ${VERSION} unsigned IPA](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-ios-${VERSION}-unsigned.ipa)"
               echo
-              echo "Self-hosted Server (optional, not required by client users): [Linux x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-amd64.zip) · [Linux ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-arm64.zip) · [macOS Apple silicon](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-arm64.zip) · [macOS Intel](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-amd64.zip) · [Windows x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-amd64.zip) · [Windows ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-arm64.zip)"
+              echo "Self-hosted Server (optional, not required by client users): [Linux x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-amd64.zip) · [Linux ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-linux-arm64.zip) · [macOS Apple silicon](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-arm64.zip) · [macOS Intel](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-darwin-amd64.zip) · [Windows x64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-amd64.zip) · [Windows ARM64](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/deskpeer-server-${VERSION}-windows-arm64.zip) · Docker: \`ghcr.io/syngnat/deskpeer-server:${tag}\`"
               echo
               printf '%s\n' "$body"
             } > "$RUNNER_TEMP/release-body.md"

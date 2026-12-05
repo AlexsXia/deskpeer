@@ -230,6 +230,7 @@ type SessionRequestPayload struct {
 type SessionAcceptPayload struct {
 	Accepted    bool         `json:"accepted"`
 	Reason      string       `json:"reason,omitempty"`
+	Headless    bool         `json:"headless,omitempty"`
 	VideoCodecs []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec  VideoCodec   `json:"video_codec,omitempty"`
 	NATType     string       `json:"nat_type,omitempty"`

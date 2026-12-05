@@ -202,6 +202,9 @@ func normalizeLocalPrefs(p LocalUIPrefs) LocalUIPrefs {
 	if len(p.RecentDialCodes) > maxRecentDialCodes {
 		p.RecentDialCodes = p.RecentDialCodes[:maxRecentDialCodes]
 	}
+	if p.AutoLockOnDisconnect && !p.AccountPrefs.AutoLockOnDisconnect {
+		p.AccountPrefs.AutoLockOnDisconnect = true
+	}
 	p.Shortcuts = normalizeShortcutPrefs(p.Shortcuts)
 	p.CloseBehavior = normalizeCloseBehaviorPref(p.CloseBehavior)
 	p.EncoderSpeed = protocol.NormalizeEncoderSpeed(p.EncoderSpeed)

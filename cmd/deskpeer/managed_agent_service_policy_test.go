@@ -58,6 +58,9 @@ func TestServiceConfigDataNeedsAccountSync(t *testing.T) {
 	if !serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://signal.syngnat.top"}`), nil, "https://43.139.148.5") {
 		t.Fatal("legacy URL service config must request account sync")
 	}
+	if !serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_URL":"https://43.139.148.5"}}`), nil, "https://43.139.148.5") {
+		t.Fatal("legacy env missing host policy / unlock cred paths must request account sync")
+	}
 	if serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5/"}`), nil, "https://43.139.148.5") {
 		t.Fatal("matching normalized URL without share-only should not need sync")
 	}

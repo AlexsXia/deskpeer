@@ -8,6 +8,7 @@ const (
 	DataChannelFiles       = "files"
 	DataChannelAudioSystem = "audio-system"
 	DataChannelAudioMic    = "audio-mic"
+	DataChannelTerminal    = "terminal"
 )
 
 type ControlType string
@@ -28,6 +29,7 @@ const (
 	ControlCursor         ControlType = "cursor.shape"
 	ControlFileProgress   ControlType = "file.progress"
 	ControlSystemAction   ControlType = "system.action"
+	ControlTerminalMode   ControlType = "terminal.mode"
 	ControlError          ControlType = "error"
 )
 
@@ -57,6 +59,11 @@ const (
 	ErrorCodeAccessibilityPermission ErrorCode = "accessibility_permission_required"
 	ErrorCodeScreenCapture           ErrorCode = "screen_capture_failed"
 	ErrorCodeVideo                   ErrorCode = "video_failed"
+	// ErrorCodeDesktopUnavailable reports a transient, recoverable desktop
+	// capture interruption (e.g. Windows UAC prompt, lock screen, or
+	// Ctrl+Alt+Del secure desktop switch). Controllers must keep the session
+	// alive and auto-clear the warning once video frames resume.
+	ErrorCodeDesktopUnavailable      ErrorCode = "desktop_unavailable"
 	ErrorCodeInput                   ErrorCode = "input_failed"
 	ErrorCodeInputPrivilege          ErrorCode = "input_privilege_required"
 	// ErrorCodeInputSASService: Ctrl+Alt+Del (SendSAS) only works when the
@@ -64,6 +71,7 @@ const (
 	ErrorCodeInputSASService ErrorCode = "input_sas_service_required"
 	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
+	ErrorCodeTerminal                ErrorCode = "terminal_failed"
 )
 
 type MonitorInfo struct {

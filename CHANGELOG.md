@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.0.56
+
+### 中文
+
+- 新增服务端 Docker 化部署与 GHCR 多架构镜像发布：提供 `Dockerfile`、`deploy/docker/`（`docker-compose.yml`、`server.env.example`、`turnserver.conf.example` 与中英文指南），并在发布流水线自动构建推送 `ghcr.io/syngnat/deskpeer-server`（`linux/amd64`、`linux/arm64`）；全面升级中英文 `README` 与 `docs/self-hosting` 文档，区分国内云厂商（阿里云 DNS / 腾讯云 DNSPod）与 Cloudflare 解析示例，新增纯公网 IP（Let's Encrypt IP 证书）自部署指南。
+- 新增独立 Linux 无桌面 Agent 发行包（`amd64` + `arm64`）与纯 CLI 终端 + 文件传输模式（Go / Desktop / Android / iOS，覆盖 Legacy 与 N4）：
+  - `deskpeer-agent` 新增 `login`（支持 `--config` 首次创建与 Unix TTY 无回显密码输入）与 `status [--json]`，发布 `deskpeer-agent-${VERSION}-linux-{amd64,arm64}.tar.gz`（内置 `install.sh`、`deskpeer-xvfb.sh`、`deskpeer-agent.service` 与静态 FFmpeg）；
+  - Linux 无 `DISPLAY`/`WAYLAND_DISPLAY` 自动进入纯 CLI 无桌面模式（跳过视频采集，零 CGO 纯 Go PTY 桥接 `terminal` DataChannel 并保留 `files` 文件传输）；Desktop、Android、iOS 控制端均新增交互式 VT100/ANSI 终端界面、快捷按键条、自适应窗口 `resize` 与 33ms 刷新节流。
+- 修复 Windows 安全桌面（UAC / 锁屏 / `Ctrl+Alt+Del`）误断线与多屏主屏默认对齐（Agent / Desktop / Android / iOS）：新增非致命错误码 `desktop_unavailable` 取代致命 `video_failed`，三端 Legacy + N4 统一展示顶部警告横幅并在恢复出帧后自动收起；Windows `LocalSystem` 托管 Agent 启用独立桌面附着线程 DXGI 采集并持续确保 `SoftwareSASGeneration`；多显示器场景下 Agent 与三端统一默认打开 `Primary == true` 主屏幕。
+- 修复双屏 Windows 隐私黑屏致远控全黑、自动解锁锁屏与断开自动锁屏失效问题：Windows 隐私黑屏校验 Win10 2004+（Build 19041），按每个物理显示器创建独立黑屏窗并回读验证 `WDA_EXCLUDEFROMCAPTURE`，DXGI 遍历全部显卡适配器适配双显卡外接屏；N4 设置页补齐「可信设备连接时自动解锁锁屏」开关并在保存凭据时自动启用 `AutoUnlock`，防旧版服务端与移动端偏好覆写 `auto_lock_on_disconnect`；Windows 自动解锁改用 `VkKeyScanW`+硬件扫描码适配 Windows Hello PIN 并支持唤醒重试，`LocalSystem` 断开自动锁屏原生调用 `deskpeer-agent lock-screen`（`LockWorkStation`）且 `control` 断开即触发。
+
+### English
+
+- Add Dockerized self-hosted server deployment and multi-arch GHCR image publishing: introduce `Dockerfile`, `deploy/docker/` (`docker-compose.yml`, `server.env.example`, `turnserver.conf.example`, and bilingual docs), and automated `linux/amd64,linux/arm64` publishing to `ghcr.io/syngnat/deskpeer-server`; overhaul bilingual `README` and `docs/self-hosting` guides with vendor-neutral DNS rules, separate examples for domestic CN cloud DNS (Alibaba Cloud DNS / Tencent Cloud DNSPod) vs. Cloudflare, and an IP-only self-hosting path using Let's Encrypt IP certificates.
+- Add standalone Linux Headless Agent packages (`amd64` + `arm64`) and Pure-CLI Headless Terminal + File Transfer mode across Go, Desktop, Android, and iOS (both Legacy and N4 UIs):
+  - Add `deskpeer-agent login` (creating missing `--config` files on first run with no-echo Unix TTY password prompts) and `deskpeer-agent status [--json]`, publishing `deskpeer-agent-${VERSION}-linux-{amd64,arm64}.tar.gz` with `install.sh`, `deskpeer-xvfb.sh`, `deskpeer-agent.service`, and static FFmpeg;
+  - Auto-detect monitorless Linux hosts without `DISPLAY`/`WAYLAND_DISPLAY`, skipping video capture to bridge a zero-CGO pure-Go PTY over the `terminal` DataChannel while keeping `files` transfer active; add interactive VT100/ANSI terminal views, soft key strips, dynamic PTY resize, and 33ms coalesced UI refreshes across Desktop, Android, and iOS.
+- Fix Windows secure desktop (`UAC` / lock screen / `Ctrl+Alt+Del`) fatal disconnects and multi-monitor primary display selection across Agent, Desktop, Android, and iOS: emit non-fatal `desktop_unavailable` warnings rendered in both Legacy and N4 UIs and cleared automatically once frames resume; enable desktop-attached DXGI capture and `SoftwareSASGeneration` maintenance under Windows `LocalSystem`; align default monitor selection to `Primary == true` across Agent and all three controllers.
+- Fix dual-monitor Windows privacy curtain blacking out remote viewers, auto-unlock on connect, and auto-lock on disconnect: enforce Windows 10 2004+ (Build 19041), create one `WDA_EXCLUDEFROMCAPTURE` curtain window per physical monitor with read-back verification, and enumerate all DXGI adapters for multi-GPU setups; add the missing N4 Settings `AutoUnlock` toggle (auto-enabling on credential save) and protect `auto_lock_on_disconnect` from legacy-server or mobile preference overwrites; improve Windows Hello PIN typing (`VkKeyScanW` + hardware scan codes + wake retry) and run native `deskpeer-agent lock-screen` (`LockWorkStation`) immediately on `LocalSystem` disconnect.
+
 ## 0.0.55
 
 ### 中文

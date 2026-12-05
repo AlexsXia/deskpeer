@@ -71,34 +71,37 @@ var (
 	kernel32      = windows.NewLazySystemDLL("kernel32.dll")
 	magnification = windows.NewLazySystemDLL("magnification.dll")
 
-	procGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
-	procGetStockObject            = gdi32.NewProc("GetStockObject")
-	procRegisterClassExW          = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW           = user32.NewProc("CreateWindowExW")
-	procDestroyWindow             = user32.NewProc("DestroyWindow")
-	procDefWindowProcW            = user32.NewProc("DefWindowProcW")
-	procGetMessageW               = user32.NewProc("GetMessageW")
-	procTranslateMessage          = user32.NewProc("TranslateMessage")
-	procDispatchMessageW          = user32.NewProc("DispatchMessageW")
-	procPostMessageW              = user32.NewProc("PostMessageW")
-	procPostQuitMessage           = user32.NewProc("PostQuitMessage")
-	procShowWindow                = user32.NewProc("ShowWindow")
-	procUpdateWindow              = user32.NewProc("UpdateWindow")
-	procSetWindowPos              = user32.NewProc("SetWindowPos")
-	procGetSystemMetrics          = user32.NewProc("GetSystemMetrics")
-	procSetLayeredWindowAttrs     = user32.NewProc("SetLayeredWindowAttributes")
-	procSetWindowDisplayAffinity  = user32.NewProc("SetWindowDisplayAffinity")
-	procRegisterHotKey            = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey          = user32.NewProc("UnregisterHotKey")
-	procSetTimer                  = user32.NewProc("SetTimer")
-	procKillTimer                 = user32.NewProc("KillTimer")
-	procBeginPaint                = user32.NewProc("BeginPaint")
-	procEndPaint                  = user32.NewProc("EndPaint")
-	procFillRect                  = user32.NewProc("FillRect")
-	procGetClientRect             = user32.NewProc("GetClientRect")
-	procMagInitialize             = magnification.NewProc("MagInitialize")
-	procMagUninitialize           = magnification.NewProc("MagUninitialize")
-	procMagShowSystemCursor       = magnification.NewProc("MagShowSystemCursor")
+	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
+	procGetStockObject           = gdi32.NewProc("GetStockObject")
+	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
+	procDestroyWindow            = user32.NewProc("DestroyWindow")
+	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
+	procGetMessageW              = user32.NewProc("GetMessageW")
+	procTranslateMessage         = user32.NewProc("TranslateMessage")
+	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
+	procPostMessageW             = user32.NewProc("PostMessageW")
+	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
+	procShowWindow               = user32.NewProc("ShowWindow")
+	procUpdateWindow             = user32.NewProc("UpdateWindow")
+	procSetWindowPos             = user32.NewProc("SetWindowPos")
+	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
+	procEnumDisplayMonitors      = user32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
+	procSetLayeredWindowAttrs    = user32.NewProc("SetLayeredWindowAttributes")
+	procSetWindowDisplayAffinity = user32.NewProc("SetWindowDisplayAffinity")
+	procGetWindowDisplayAffinity = user32.NewProc("GetWindowDisplayAffinity")
+	procRegisterHotKey           = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey         = user32.NewProc("UnregisterHotKey")
+	procSetTimer                 = user32.NewProc("SetTimer")
+	procKillTimer                = user32.NewProc("KillTimer")
+	procBeginPaint               = user32.NewProc("BeginPaint")
+	procEndPaint                 = user32.NewProc("EndPaint")
+	procFillRect                 = user32.NewProc("FillRect")
+	procGetClientRect            = user32.NewProc("GetClientRect")
+	procMagInitialize            = magnification.NewProc("MagInitialize")
+	procMagUninitialize          = magnification.NewProc("MagUninitialize")
+	procMagShowSystemCursor      = magnification.NewProc("MagShowSystemCursor")
 )
 
 type wndClassExW struct {
@@ -128,6 +131,13 @@ type rect struct {
 	Bottom int32
 }
 
+type monitorInfo struct {
+	CbSize    uint32
+	RcMonitor rect
+	RcWork    rect
+	DwFlags   uint32
+}
+
 type msg struct {
 	Hwnd     uintptr
 	Message  uint32
@@ -152,10 +162,23 @@ var (
 	curtainClassErr  error
 	curtainProcPtr   = syscall.NewCallback(curtainWndProc)
 	curtainInstances sync.Map // hwnd uintptr -> *windowsCurtain
+
+	enumCurtainMu     sync.Mutex
+	enumCurtainRects  []curtainRect
+	enumCurtainCBOnce sync.Once
+	enumCurtainCB     uintptr
 )
 
+func windowsSupportsExcludeFromCapture() bool {
+	v := windows.RtlGetVersion()
+	if v == nil {
+		return false
+	}
+	return supportsExcludeFromCapture(v.MajorVersion, v.BuildNumber)
+}
+
 func Supported() bool {
-	return true
+	return windowsSupportsExcludeFromCapture()
 }
 
 func New() Controller {
@@ -233,15 +256,22 @@ func (m *windowsMagCursor) restore() {
 }
 
 type windowsCurtain struct {
-	mu       sync.Mutex
-	active   atomic.Bool
-	stopping bool
-	hwnd     uintptr
-	done     chan struct{}
-	onEscape func()
-	escapeMu sync.Mutex
-	escaped  bool
-	cursor   windowsMagCursor
+	mu          sync.Mutex
+	active      atomic.Bool
+	stopping    bool
+	hwnd        uintptr // primary curtain window owning hotkeys & timer
+	done        chan struct{}
+	onEscape    func()
+	escapeMu    sync.Mutex
+	escaped     bool
+	cursor      windowsMagCursor
+
+	// Window-loop thread-only fields:
+	hInstance  uintptr
+	classUTF16 *uint16
+	titleUTF16 *uint16
+	hwnds      []uintptr
+	tearingDn  bool
 }
 
 func (c *windowsCurtain) Active() bool {
@@ -332,10 +362,149 @@ func (c *windowsCurtain) triggerLocalEscape() {
 	}
 }
 
+func applyAndVerifyExcludeAffinity(hwnd uintptr) error {
+	okAffinity, _, affinityErr := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapture)
+	var actual uint32
+	okGet, _, getErr := procGetWindowDisplayAffinity.Call(hwnd, uintptr(unsafe.Pointer(&actual)))
+	if !verifyDisplayAffinity(okAffinity != 0, okGet != 0, actual, wdaExcludeFromCapture) {
+		if okAffinity == 0 {
+			return fmt.Errorf("%w: SetWindowDisplayAffinity failed: %v", ErrUnsupported, affinityErr)
+		}
+		if okGet == 0 {
+			return fmt.Errorf("%w: GetWindowDisplayAffinity failed: %v", ErrUnsupported, getErr)
+		}
+		return fmt.Errorf("%w: DWM downgraded display affinity to 0x%x", ErrUnsupported, actual)
+	}
+	return nil
+}
+
+func (c *windowsCurtain) createMonitorWindowOnLoop(r curtainRect) (uintptr, error) {
+	exStyle := uintptr(wsExTopMost | wsExToolWindow | wsExNoActivate | wsExLayered | wsExTransparent)
+	hwnd, _, createErr := procCreateWindowExW.Call(
+		exStyle,
+		uintptr(unsafe.Pointer(c.classUTF16)),
+		uintptr(unsafe.Pointer(c.titleUTF16)),
+		uintptr(wsPopup),
+		uintptr(r.Left),
+		uintptr(r.Top),
+		uintptr(r.Width()),
+		uintptr(r.Height()),
+		0,
+		0,
+		c.hInstance,
+		0,
+	)
+	if hwnd == 0 {
+		return 0, fmt.Errorf("create privacy curtain window: %w", createErr)
+	}
+
+	okAttrs, _, attrErr := procSetLayeredWindowAttrs.Call(hwnd, 0, 255, lwaAlpha)
+	if okAttrs == 0 {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0, fmt.Errorf("configure privacy curtain alpha: %w", attrErr)
+	}
+
+	// Exclude the blackout window from desktop duplication and GDI capture BEFORE showing it,
+	// and verify DWM actually registered WDA_EXCLUDEFROMCAPTURE (not WDA_MONITOR).
+	if err := applyAndVerifyExcludeAffinity(hwnd); err != nil {
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0, err
+	}
+
+	curtainInstances.Store(hwnd, c)
+	_, _, _ = procShowWindow.Call(hwnd, swShowNoActivate)
+	_, _, _ = procSetWindowPos.Call(
+		hwnd,
+		hwndTopMost,
+		uintptr(r.Left),
+		uintptr(r.Top),
+		uintptr(r.Width()),
+		uintptr(r.Height()),
+		swpNoActivate|swpShowWindow,
+	)
+	_, _, _ = procUpdateWindow.Call(hwnd)
+
+	// Re-verify affinity AFTER mapping the window onto its monitor so a driver
+	// or compositor downgrade can never leave the remote controller seeing black.
+	if err := applyAndVerifyExcludeAffinity(hwnd); err != nil {
+		curtainInstances.Delete(hwnd)
+		_, _, _ = procDestroyWindow.Call(hwnd)
+		return 0, err
+	}
+	return hwnd, nil
+}
+
+func (c *windowsCurtain) destroyAllWindowsOnLoop() {
+	if c.tearingDn {
+		return
+	}
+	c.tearingDn = true
+	// Destroy secondary monitor windows first, then primary (which posts WM_QUIT).
+	for i := len(c.hwnds) - 1; i >= 0; i-- {
+		h := c.hwnds[i]
+		if h != 0 {
+			_, _, _ = procDestroyWindow.Call(h)
+		}
+	}
+	c.hwnds = nil
+}
+
+func (c *windowsCurtain) syncMonitorsOnLoop() {
+	if c.tearingDn || len(c.hwnds) == 0 {
+		return
+	}
+	rects := enumerateCurtainMonitorRects()
+	if len(rects) == 0 {
+		return
+	}
+	for i, r := range rects {
+		if i < len(c.hwnds) {
+			hwnd := c.hwnds[i]
+			_, _, _ = procSetWindowPos.Call(
+				hwnd,
+				hwndTopMost,
+				uintptr(r.Left),
+				uintptr(r.Top),
+				uintptr(r.Width()),
+				uintptr(r.Height()),
+				swpNoActivate|swpShowWindow,
+			)
+			if err := applyAndVerifyExcludeAffinity(hwnd); err != nil {
+				c.cursor.restore()
+				c.triggerLocalEscape()
+				c.destroyAllWindowsOnLoop()
+				return
+			}
+		} else {
+			hwnd, err := c.createMonitorWindowOnLoop(r)
+			if err != nil {
+				c.cursor.restore()
+				c.triggerLocalEscape()
+				c.destroyAllWindowsOnLoop()
+				return
+			}
+			c.hwnds = append(c.hwnds, hwnd)
+		}
+	}
+	for i := len(c.hwnds) - 1; i >= len(rects); i-- {
+		h := c.hwnds[i]
+		if h != 0 {
+			curtainInstances.Delete(h)
+			_, _, _ = procDestroyWindow.Call(h)
+		}
+	}
+	c.hwnds = c.hwnds[:len(rects)]
+}
+
 func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 	defer close(done)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+
+	if !windowsSupportsExcludeFromCapture() {
+		ready <- fmt.Errorf("%w: Windows 10 version 2004 (build 19041) or newer is required for privacy blackout", ErrUnsupported)
+		return
+	}
 
 	hInstance, err := registerCurtainClass()
 	if err != nil {
@@ -353,85 +522,64 @@ func (c *windowsCurtain) runWindowLoop(ready chan<- error, done chan struct{}) {
 		return
 	}
 
-	vx, vy, vw, vh := virtualScreenBounds()
-	exStyle := uintptr(wsExTopMost | wsExToolWindow | wsExNoActivate | wsExLayered | wsExTransparent)
-	hwnd, _, createErr := procCreateWindowExW.Call(
-		exStyle,
-		uintptr(unsafe.Pointer(classUTF16)),
-		uintptr(unsafe.Pointer(titleUTF16)),
-		uintptr(wsPopup),
-		uintptr(int32(vx)),
-		uintptr(int32(vy)),
-		uintptr(int32(vw)),
-		uintptr(int32(vh)),
-		0,
-		0,
-		hInstance,
-		0,
-	)
-	if hwnd == 0 {
-		ready <- fmt.Errorf("create privacy curtain window: %w", createErr)
-		return
+	c.hInstance = hInstance
+	c.classUTF16 = classUTF16
+	c.titleUTF16 = titleUTF16
+	c.hwnds = nil
+	c.tearingDn = false
+
+	rects := enumerateCurtainMonitorRects()
+	created := make([]uintptr, 0, len(rects))
+	for _, r := range rects {
+		hwnd, createErr := c.createMonitorWindowOnLoop(r)
+		if createErr != nil {
+			for i := len(created) - 1; i >= 0; i-- {
+				curtainInstances.Delete(created[i])
+				_, _, _ = procDestroyWindow.Call(created[i])
+			}
+			ready <- createErr
+			return
+		}
+		created = append(created, hwnd)
 	}
-	curtainInstances.Store(hwnd, c)
+	c.hwnds = created
+	primaryHWND := created[0]
+
 	defer func() {
-		curtainInstances.Delete(hwnd)
+		for _, h := range c.hwnds {
+			curtainInstances.Delete(h)
+		}
+		curtainInstances.Delete(primaryHWND)
+		c.hwnds = nil
 		c.mu.Lock()
-		if c.hwnd == hwnd {
+		if c.hwnd == primaryHWND {
 			c.hwnd = 0
 		}
 		c.active.Store(false)
 		c.mu.Unlock()
 	}()
 
-	okAttrs, _, attrErr := procSetLayeredWindowAttrs.Call(hwnd, 0, 255, lwaAlpha)
-	if okAttrs == 0 {
-		_, _, _ = procDestroyWindow.Call(hwnd)
-		ready <- fmt.Errorf("configure privacy curtain alpha: %w", attrErr)
-		return
-	}
-
-	// Exclude the blackout window from desktop duplication and GDI capture BEFORE showing it,
-	// so the remote controller continues to see the clean underlying desktop instead of black.
-	okAffinity, _, affinityErr := procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeFromCapture)
-	if okAffinity == 0 {
-		_, _, _ = procDestroyWindow.Call(hwnd)
-		ready <- fmt.Errorf("%w: %v", ErrUnsupported, affinityErr)
-		return
-	}
-
-	// Register Ctrl+Alt+P (with Ctrl+Alt+Shift+P fallback) so the host user can always exit locally.
-	okHotkey, _, _ := procRegisterHotKey.Call(hwnd, hotkeyIDPrimary, modControl|modAlt|modNoRepeat, vkP)
+	// Register Ctrl+Alt+P (with Ctrl+Alt+Shift+P fallback) on the primary window
+	// so the host user can always exit locally.
+	okHotkey, _, _ := procRegisterHotKey.Call(primaryHWND, hotkeyIDPrimary, modControl|modAlt|modNoRepeat, vkP)
 	if okHotkey == 0 {
-		_, _, _ = procRegisterHotKey.Call(hwnd, hotkeyIDFallback, modControl|modAlt|modShift|modNoRepeat, vkP)
+		_, _, _ = procRegisterHotKey.Call(primaryHWND, hotkeyIDFallback, modControl|modAlt|modShift|modNoRepeat, vkP)
 	}
-	_, _, _ = procSetTimer.Call(hwnd, timerIDTopMost, topMostSyncInterval, 0)
+	_, _, _ = procSetTimer.Call(primaryHWND, timerIDTopMost, topMostSyncInterval, 0)
 
 	c.mu.Lock()
 	if c.stopping {
 		c.mu.Unlock()
-		_, _, _ = procDestroyWindow.Call(hwnd)
+		c.destroyAllWindowsOnLoop()
 		ready <- nil
 		return
 	}
-	c.hwnd = hwnd
+	c.hwnd = primaryHWND
 	c.active.Store(true)
 	c.mu.Unlock()
 
-	_, _, _ = procShowWindow.Call(hwnd, swShowNoActivate)
-	_, _, _ = procSetWindowPos.Call(
-		hwnd,
-		hwndTopMost,
-		uintptr(int32(vx)),
-		uintptr(int32(vy)),
-		uintptr(int32(vw)),
-		uintptr(int32(vh)),
-		swpNoActivate|swpShowWindow,
-	)
-	_, _, _ = procUpdateWindow.Call(hwnd)
-
 	// Hide the DWM physical cursor on the host display without altering HCURSOR bitmaps
-	// so gdigrab continues capturing the cursor normally for the remote controller.
+	// so capture continues capturing the cursor normally for the remote controller.
 	c.cursor = defaultWindowsMagCursor()
 	c.cursor.hide()
 	defer c.cursor.restore()
@@ -492,24 +640,44 @@ func virtualScreenBounds() (x, y, w, h int32) {
 	return x, y, w, h
 }
 
+func virtualScreenRect() curtainRect {
+	x, y, w, h := virtualScreenBounds()
+	return curtainRect{Left: x, Top: y, Right: x + w, Bottom: y + h}
+}
+
+func initEnumCurtainMonitorCallback() {
+	enumCurtainCB = syscall.NewCallback(func(hMonitor, _ uintptr, _ *rect, _ uintptr) uintptr {
+		var mi monitorInfo
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		ok, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi)))
+		if ok != 0 {
+			enumCurtainRects = append(enumCurtainRects, curtainRect{
+				Left:   mi.RcMonitor.Left,
+				Top:    mi.RcMonitor.Top,
+				Right:  mi.RcMonitor.Right,
+				Bottom: mi.RcMonitor.Bottom,
+			})
+		}
+		return 1
+	})
+}
+
+func enumerateCurtainMonitorRects() []curtainRect {
+	enumCurtainCBOnce.Do(initEnumCurtainMonitorCallback)
+	enumCurtainMu.Lock()
+	enumCurtainRects = nil
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, enumCurtainCB, 0)
+	copied := append([]curtainRect(nil), enumCurtainRects...)
+	enumCurtainRects = nil
+	enumCurtainMu.Unlock()
+	return normalizeCurtainRects(copied, virtualScreenRect())
+}
+
 func fillBlack(hdc uintptr, r *rect) {
 	brush, _, _ := procGetStockObject.Call(blackBrush)
 	if brush != 0 {
 		_, _, _ = procFillRect.Call(hdc, uintptr(unsafe.Pointer(r)), brush)
 	}
-}
-
-func syncCurtainBoundsAndTopMost(hwnd uintptr) {
-	vx, vy, vw, vh := virtualScreenBounds()
-	_, _, _ = procSetWindowPos.Call(
-		hwnd,
-		hwndTopMost,
-		uintptr(int32(vx)),
-		uintptr(int32(vy)),
-		uintptr(int32(vw)),
-		uintptr(int32(vh)),
-		swpNoActivate|swpShowWindow,
-	)
 }
 
 func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
@@ -532,14 +700,17 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 	case wmDisplayChange, wmTimer:
-		syncCurtainBoundsAndTopMost(hwnd)
 		if raw, ok := curtainInstances.Load(hwnd); ok {
 			if ctrl, ok := raw.(*windowsCurtain); ok {
 				ctrl.mu.Lock()
+				primary := ctrl.hwnd
 				stopping := ctrl.stopping
 				ctrl.mu.Unlock()
-				if !stopping {
-					ctrl.cursor.reassert()
+				if hwnd == primary {
+					ctrl.syncMonitorsOnLoop()
+					if !stopping {
+						ctrl.cursor.reassert()
+					}
 				}
 			}
 		}
@@ -549,23 +720,41 @@ func curtainWndProc(hwnd uintptr, uMsg uint32, wParam, lParam uintptr) uintptr {
 			if ctrl, ok := raw.(*windowsCurtain); ok {
 				ctrl.cursor.restore()
 				ctrl.triggerLocalEscape()
+				ctrl.destroyAllWindowsOnLoop()
+				return 0
 			}
 		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmClose:
+		if raw, ok := curtainInstances.Load(hwnd); ok {
+			if ctrl, ok := raw.(*windowsCurtain); ok {
+				ctrl.destroyAllWindowsOnLoop()
+				return 0
+			}
+		}
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		isPrimary := true
 		if raw, ok := curtainInstances.Load(hwnd); ok {
+			curtainInstances.Delete(hwnd)
 			if ctrl, ok := raw.(*windowsCurtain); ok {
-				ctrl.cursor.restore()
+				ctrl.mu.Lock()
+				primary := ctrl.hwnd
+				ctrl.mu.Unlock()
+				isPrimary = primary == 0 || hwnd == primary
+				if isPrimary {
+					ctrl.cursor.restore()
+				}
 			}
 		}
-		_, _, _ = procKillTimer.Call(hwnd, timerIDTopMost)
-		_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDPrimary)
-		_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDFallback)
-		_, _, _ = procPostQuitMessage.Call(0)
+		if isPrimary {
+			_, _, _ = procKillTimer.Call(hwnd, timerIDTopMost)
+			_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDPrimary)
+			_, _, _ = procUnregisterHotKey.Call(hwnd, hotkeyIDFallback)
+			_, _, _ = procPostQuitMessage.Call(0)
+		}
 		return 0
 	default:
 		ret, _, _ := procDefWindowProcW.Call(hwnd, uintptr(uMsg), wParam, lParam)

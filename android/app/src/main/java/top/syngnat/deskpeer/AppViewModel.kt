@@ -424,6 +424,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun sendTerminalText(text: String) {
+        sessionEngine?.sendTerminalText(text)
+    }
+
+    fun sendTerminalBytes(bytes: ByteArray) {
+        sessionEngine?.sendTerminalBytes(bytes)
+    }
+
+    fun resizeTerminal(cols: Int, rows: Int) {
+        sessionEngine?.resizeTerminal(cols, rows)
+    }
+
+    fun clearTerminal() {
+        sessionEngine?.clearTerminal()
+    }
+
+    fun restartTerminal() {
+        sessionEngine?.restartTerminal()
+    }
+
     fun refreshTurnNodes(force: Boolean = false) {
         val snapshot = _uiState.value
         val now = System.currentTimeMillis()
@@ -1042,6 +1062,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             clipboardFiles = true,
             files = true,
             audioSystem = true,
+            terminal = true,
         )
     }
 

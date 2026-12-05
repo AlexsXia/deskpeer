@@ -20,9 +20,9 @@
 
 DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟媒体传输、清晰的本地安全边界，以及完全自主可控的信令与中继基础设施。
 
-- **全端原生 UI（零 WebView）**：桌面端基于 **Go + [MyGo](https://github.com/egoist/mygo)**，Android 基于 **Jetpack Compose + WebRTC**，iOS 基于 **SwiftUI + WebRTC + Metal**。
-- **P2P 直连优先**：屏幕画面、系统音频、剪贴板、文件传输与键鼠/触控输入默认走 WebRTC P2P 直连，仅在明确启用或建连受阻后重试时才经由自托管 `coturn` TURN 中继。
-- **免登录 / 同账号双模式**：临时协助可直接用 9 位**远控码**（需被控端弹窗同意），个人多设备可登录同一账号免确认直连、配置 6 位无人值守 PIN、局域网唤醒（WOL）与实时偏好同步。
+- **全端原生 N4 UI（零 WebView）**：桌面端基于 **Go + [MyGo](https://github.com/egoist/mygo)**，Android 基于 **Jetpack Compose + WebRTC**，iOS 基于 **SwiftUI + WebRTC + Metal**；三端采用统一 `ui-spec` 瓷感（Ceramic）设计规范并保留旧版界面回退。
+- **P2P 直连优先 + 多 TURN 智能选路**：屏幕画面、系统音频、剪贴板、文件传输与键鼠/触控输入默认走 WebRTC P2P 直连（IPv6 优先），仅在明确启用或建连受阻后才经由自托管 `coturn` 多节点中继（自动测速择优 / 手动切换，优先单跳中继减半服务器带宽开销）。
+- **免登录 / 固定设备码 / 同账号三模式**：临时协助可使用每 8 分钟刷新的 9 位**临时远控码**（需被控端弹窗同意），已登录设备分配**永久 9 位固定设备码**（可配 6 位无人值守 PIN 跨账号连接），同账号设备支持免确认直连、局域网唤醒（WOL）与实时偏好同步。
 
 ## 目录
 
@@ -31,7 +31,7 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 - [下载与快速上手](#下载与快速上手)
 - [常见使用方式](#常见使用方式)
 - [系统架构](#系统架构)
-- [自托管控制面](#自托管控制面)
+- [自托管控制面与 STUN / TURN](#自托管控制面与-stun--turn)
 - [开发与本地预检](#开发与本地预检)
 - [常见问题](#常见问题)
 - [更多文档](#更多文档)
@@ -39,12 +39,13 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 
 ## 核心特性
 
-- **跨网 NAT 穿透与自动重连**：内置双端口 STUN NAT 拓扑与端口步长探测（`internal/natprobe`）、UPnP / NAT-PMP / PCP 自动端口映射（`internal/natmap`）、多波次对称型 NAT 预测打洞（`internal/session/natpunch.go`）、IPv6/NAT64 探测，以及 P2P 失败时的单次无感自动重试与手动一键 TURN 切换。
-- **2K 60 FPS 低延迟编码（`AV1 → VP9 → VP8`）**：支持高达 `2560×1440` 的 60 FPS 桌面采集与 RTP 实时传输，内置精简静态 FFmpeg（`SVT-AV1`、`dav1d`、`libvpx`），支持带宽自适应与运行时动态切码。
-- **跨端隐私黑屏幕布**：远控期间可隐藏被控电脑本地画面——Windows 采用防捕获全黑置顶层，macOS 采用 CoreGraphics 硬件 Gamma LUT，Linux X11 采用 XRandR CRTC Gamma LUT；支持本机紧急快捷键恢复（Windows/Linux 为 `Ctrl+Alt+P`，macOS 为 `Control+Option+P`）并在断开或进程退出时自动复原。
-- **Windows 锁屏、UAC 远控与信任自动解锁**：通过 `LocalSystem` 权限的 `DeskPeerService` 实现跨桌面采集与切换（`winsta0\Winlogon` ↔ `winsta0\Default`）、注入 `SendSAS`（`Ctrl+Alt+Del`），并可选通过本机 DPAPI 加密保存登录凭证以在同账号连接时自动解锁。
-- **专为手机端打磨的触控交互**：Android 与 iOS 均提供可拖动吸边悬浮球、直接触控/虚拟触控板切换、双指缩放与平移、双指滚动、系统/第三方输入法桥接，以及三指快捷手势。
-- **剪贴板、文件传输与签名更新**：支持双向文本/PNG 剪贴板同步（Windows 额外支持资源管理器文件复制粘贴，单次最多 32 个文件 / 2 GiB）、双向显式文件传输，以及基于 Ed25519 公钥校验的应用内安全更新（更新日志按客户端语言自动展示中/英文）。
+- **跨网 IPv6 优先直连与多出口 NAT 穿透**：内置双端口 STUN NAT 拓扑与端口步长探测（`internal/natprobe`）、UPnP / NAT-PMP / PCP 自动端口映射（`internal/natmap`）、全局单播 IPv6 优先与 SPI 穿通、多 WAN / 随机对称型 NAT 生日打洞（`internal/session/natpunch.go`），以及 P2P 失败后的无感重试与手动 TURN 切换。
+- **2K 30–120 FPS 稳定低延迟视频（`AV1 → VP9 → VP8`）**：支持最高 `2560×1440`、30/60/90/120 FPS（自动夹紧被采集显示器真实刷新率，iOS 解锁 ProMotion 120 FPS），内置精简静态 FFmpeg（`SVT-AV1`、`dav1d`、`libvpx`），具备目标码率 RTP 发包整形、编码重启冷静期、软编速度档自动按主机性能选档/降档与手动切换，以及会话菜单实时调节码率、编码与 Sharp Text 4:4:4。
+- **多 TURN 节点测速与动态中继带宽限速（1 Mbps–1 Gbps）**：服务端支持配置多台异构带宽 `coturn` 节点（`DESKPEER_TURN_LABELS` / `DESKPEER_TURN_MAX_KBPS`），全端并发测速自动择优或手动锁定，优先单跳中继减半中继流量；Agent 码率/帧率/4:4:4/发包整形与三端滑块随当前节点动态伸缩（如 3M/4M 节点防丢包且不覆盖 P2P 偏好，200M/1G 节点完整开放 100 Mbps / 120 FPS）。
+- **跨平台快捷键与系统操作**：桌面端双向支持 Windows/Linux ↔ macOS 自动 `Cmd↔Ctrl` 互换（含零 CGO Windows `WH_KEYBOARD_LL` Win 键捕获与会话动作菜单开关）；Android / iOS 快捷键条与修饰键按被控端平台自动切换，并支持全端一键「展开所有窗口」与「显示桌面」。
+- **纯 CLI Linux 无头终端与文件模式**：在无 X11/Wayland 桌面环境的 Linux 服务器上，独立 `deskpeer-agent`（提供 `linux/amd64` 与 `linux/arm64` 无界面包）自动进入无视频终端 + 文件传输模式，基于 WebRTC `terminal` DataChannel 直连远端交互式 PTY Shell（覆盖桌面端、Android 与 iOS 全部界面）；如需图形桌面亦可使用随包 `deskpeer-xvfb.sh` 一键拉起虚拟 X11。
+- **跨端隐私黑屏幕布与 Windows 锁屏/UAC 远控**：Windows（防捕获置顶层）、macOS（CoreGraphics Gamma LUT）、Linux X11（XRandR Gamma LUT）均支持隐私黑屏及紧急快捷键恢复（`Ctrl+Alt+P` / `Control+Option+P`）；Windows `DeskPeerService`（`LocalSystem`）支持跨桌面采集（`Winlogon` ↔ `Default`）、`SendSAS`（`Ctrl+Alt+Del`）与 DPAPI 同账号自动解锁。
+- **专为手机端打磨的交互与断点续传更新**：Android 与 iOS 提供吸边悬浮球、直触/虚拟触控板、双指缩放滚动、系统输入法桥接、三指手势与切后台保活重连；桌面端支持双向文本/PNG/Windows 文件剪贴板与显式文件传输；全端支持断点续传与 Ed25519 签名校验的应用内更新。
 
 ## 平台与产物支持
 
@@ -52,10 +53,10 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 |---|---|---|---|
 | **Windows 10/11** | 控制端 & 被控端 | `amd64`, `arm64`（`.exe` 安装包） | 内置托管 Agent、`DeskPeerService`（支持锁屏/UAC）与精简 LGPL FFmpeg 运行时 |
 | **macOS 13+** | 控制端 & 被控端 | `arm64`, `amd64`（`.dmg`） | 使用固定自签名证书（未公证）；内置静态精简 FFmpeg |
-| **Linux (X11)** | 控制端 & 被控端 | `amd64`（`.deb`, `.rpm`） | 支持 X11 屏幕采集（`x11grab`）与 XRandR 隐私黑屏；Wayland 进度见 [平台说明](docs/platforms.md) |
+| **Linux (X11 / Wayland / 无头 CLI)** | 控制端 & 被控端 | 桌面套件 `amd64`（`.deb`, `.rpm`）；独立无界面 Agent `amd64`, `arm64`（`deskpeer-agent-*.tar.gz`） | 桌面端支持 X11（`xcbgrab`/XRandR）与 Wayland（Portal/PipeWire）；无桌面服务器可直接装独立 Agent 自动进入纯 CLI 终端 + 文件模式，或用 `deskpeer-xvfb.sh` 启虚拟桌面，详见 [Agent 指南](docs/agent.md) |
 | **Android 8.0+** | 控制端 | `arm64-v8a`, `universal`（`.apk`） | 基于 `TextureViewRenderer`（`EglRenderer`）硬件加速渲染，使用项目自签名证书 |
 | **iOS 16.0+** | 控制端 | `arm64`（未签名 `.ipa`） | SwiftUI + Metal 渲染；可通过 AltStore、SideStore 或 TrollStore 自签安装 |
-| **Server** | 自托管控制面 | Linux / macOS / Windows（`amd64`, `arm64` `.zip`） | 账号管理、设备目录、WebSocket 信令、扫码登录与临时 TURN 凭证签发 |
+| **Server** | 自托管控制面 | Linux / macOS / Windows（`amd64`, `arm64` `.zip`）与多架构 Docker 镜像（`ghcr.io/syngnat/deskpeer-server`） | 账号管理、设备目录、WebSocket 信令、扫码登录与临时 TURN 凭证签发；含 `docker-compose.yml`（`deskpeer-server` + `coturn`） |
 
 ## 下载与快速上手
 
@@ -98,18 +99,27 @@ DeskPeer 是一个自托管、P2P 优先的远程桌面套件，聚焦低延迟�
 
 修改协议、安全边界、媒体传输或部署行为前，请先阅读 [系统架构设计](docs/architecture.md)。
 
-## 自托管控制面
+## 自托管控制面与 STUN / TURN
+
+客户端只需在设置中填写一个 **Signal 控制面地址**（例如 `https://signal.example.com` 或纯公网 IP `https://203.0.113.10`）；STUN / TURN 节点列表、展示名、12 小时短期凭证与单节点动态带宽上限全部由 `deskpeer-server` 通过 `/api/v1/ice` 自动下发，客户端无需单独配置 STUN/TURN。
+
+> 当前版本（`v0.0.55`）暂不支持“账号/信令走官方服、STUN/TURN 单独走用户自建”的混合模式；如需使用自建 TURN 中继，请一同部署轻量的 `deskpeer-server`（单文件 Go 二进制，内存约 20 MB）与 `coturn`。
 
 本地开发可直接启动控制面：
 
 ```sh
-go run ./cmd/deskpeer-server serve
+DESKPEER_DEV=1 go run ./cmd/deskpeer-server serve
 ```
 
-生产环境（含 `coturn`、TLS 证书与 `systemd` 配置）请参考 [ONIE 部署指南](deploy/onie/README.zh-CN.md) 与 [Agent 运维指南](docs/agent.md)。
+生产环境支持 **Docker Compose 一键部署**（[deploy/docker/README.zh-CN.md](deploy/docker/README.zh-CN.md)，含官方多架构镜像 `ghcr.io/syngnat/deskpeer-server` + `coturn` 模板）或原生 `systemd` 部署；完整说明（含 `server.env`、`coturn`、`Nginx`、多 TURN 节点与动态带宽 `1 Mbps–1 Gbps`）请阅读 **[通用服务端自部署指南（Signal / STUN / TURN）](docs/self-hosting.md)**，自动化脚本参考 [ONIE 部署指南](deploy/onie/README.zh-CN.md) 与 [Agent 运维指南](docs/agent.md)。
 
-- Cloudflare 中的 `signal`、`turn`、`stun` 记录**必须保持 DNS-only（灰云）**，严禁为 TURN/STUN 开启橙云代理。
-- 切勿将私钥、数据库文件、TURN Secret、Android Keystore 或 Cloudflare Token 提交进仓库或日志。
+### DNS 与网络配置要点
+
+- **通用 DNS 原则**：`stun` 与 `turn` 必须通过标准 `A`/`AAAA` 记录**直连服务器公网 IP**，严禁挂接任何 HTTP CDN、WAF 或代理转发；`signal` 可直连，也可置于支持 HTTPS + WebSocket 的反代/CDN 之后。
+- **国内云厂商（阿里云 DNS / 腾讯云 DNSPod）**：默认即直连解析，直接为 `signal` / `stun` / `turn` 添加 `A` 记录即可（不要给 `stun`/`turn` 绑定 CDN）；若 `signal` 前置了 SLB/CLB/Nginx 反代，需开启 WebSocket 升级并在 `server.env` 配置 `DESKPEER_TRUSTED_PROXIES`。
+- **Cloudflare DNS**：`turn` 与 `stun` **必须保持仅 DNS（灰云）**；`signal` 可用灰云直连，若开启橙云代理（或 Cloudflare for SaaS 优选），需先在 `deskpeer-server` 启用 `DESKPEER_TRUST_CF_PROXY=1`，并在 Cloudflare 控制台开启 **SSL/TLS: Full (strict)** 与 **WebSockets**。
+- **没有域名、只有公网 IP**：**完全可行**（Windows / macOS / Linux / Android / iOS 全端支持）。生产客户端强制要求受系统信任的 HTTPS 证书，可使用 **Let's Encrypt 免费公网 IP 证书**（`certbot >= 5.x` 配合 `--preferred-profile shortlived --ip-address <公网IP>` 自动续期）+ Nginx 反代提供 `https://<公网IP>`，`DESKPEER_STUN_URLS` / `DESKPEER_TURN_URLS` 直接填公网 IP 即可，详见 [无域名纯公网 IP 部署示例](docs/self-hosting.md#4-场景二没有域名只有公网-ip-怎么自部署完全可行)。
+- **安全红线**：切勿将私钥、数据库文件、`DESKPEER_TURN_SECRET`、Android Keystore 或云厂商 API Token 提交进仓库或日志；每台 `coturn` 节点务必放行 `3478/udp,tcp` 与中继端口段（如 `49000-49500/udp`）。
 
 ## 开发与本地预检
 
@@ -189,7 +199,8 @@ tools/                  FFmpeg 构建脚本、verify-local.sh 与分支保护脚
 - [Android 控制端说明](docs/android.md)
 - [macOS 与 Linux 平台说明](docs/platforms.md)
 - [Agent 运行与部署](docs/agent.md)
-- [ONIE 服务端与 TURN 部署](deploy/onie/README.zh-CN.md)
+- [通用服务端自部署指南（Signal / STUN / TURN / 纯公网 IP）](docs/self-hosting.md) · [Docker Compose 部署](deploy/docker/README.zh-CN.md)
+- [ONIE 自动化部署参考](deploy/onie/README.zh-CN.md)
 - [发布与应用内更新](docs/release.md)
 - [变更验收标准](docs/code-standards.md) · [工程规范](AGENTS.md) · [错题本与教训](LESSONS.md) · [分支保护配置](docs/branch-protection.md)
 - [第三方组件与许可证声明](THIRD_PARTY_NOTICES.md)

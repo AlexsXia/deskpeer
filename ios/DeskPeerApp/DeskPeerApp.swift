@@ -68,22 +68,34 @@ private struct RootContentView: View {
         ZStack(alignment: .bottom) {
             if let engine = vm.activeSessionEngine {
                 if useN4 {
-                    N4SessionView(
-                        engine: engine,
-                        chromeStore: vm.sessionChromeStore,
-                        telemetry: vm.sessionTelemetry,
-                        initialPointerMode: vm.defaultPointerMode,
-                        initialSensitivity: vm.trackpadSensitivity,
-                        initialHaptics: vm.hapticFeedback,
-                        onSensitivityChange: { vm.setTrackpadSensitivity($0) },
-                        onHapticsChange: { vm.setHapticFeedback($0) },
-                        onCodecChange: { codec in Task { await vm.setPreferredCodec(codec.wireValue) } },
-                        onEncoderSpeedChange: { speed in vm.setEncoderSpeed(speed) },
-                        onBitrateChange: { mbps in Task { await vm.applySessionBitrateCapMbps(mbps) } },
-                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
-                        onDisconnect: { vm.disconnectSession() }
-                    )
-                    .id(ObjectIdentifier(engine))
+                    if vm.isHeadlessSession {
+                        N4TerminalSessionView(
+                            engine: engine,
+                            chromeStore: vm.sessionChromeStore,
+                            terminalStore: vm.sessionTerminalStore,
+                            telemetry: vm.sessionTelemetry,
+                            onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                        .id(ObjectIdentifier(engine))
+                    } else {
+                        N4SessionView(
+                            engine: engine,
+                            chromeStore: vm.sessionChromeStore,
+                            telemetry: vm.sessionTelemetry,
+                            initialPointerMode: vm.defaultPointerMode,
+                            initialSensitivity: vm.trackpadSensitivity,
+                            initialHaptics: vm.hapticFeedback,
+                            onSensitivityChange: { vm.setTrackpadSensitivity($0) },
+                            onHapticsChange: { vm.setHapticFeedback($0) },
+                            onCodecChange: { codec in Task { await vm.setPreferredCodec(codec.wireValue) } },
+                            onEncoderSpeedChange: { speed in vm.setEncoderSpeed(speed) },
+                            onBitrateChange: { mbps in Task { await vm.applySessionBitrateCapMbps(mbps) } },
+                            onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                        .id(ObjectIdentifier(engine))
+                    }
                 } else {
                     SessionView(engine: engine)
                         .id(ObjectIdentifier(engine))

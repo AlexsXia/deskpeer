@@ -40,3 +40,36 @@ func TestSASStrategyOnlySendsAsLocalSystem(t *testing.T) {
 		})
 	}
 }
+
+func TestSoftwareSASNextValueEnablesServicesBit(t *testing.T) {
+	cases := []struct {
+		name       string
+		current    uint32
+		exists     bool
+		wantNext   uint32
+		wantWrite  bool
+	}{
+		{name: "missing", current: 0, exists: false, wantNext: 3, wantWrite: true},
+		{name: "disabled", current: 0, exists: true, wantNext: 3, wantWrite: true},
+		{name: "ease of access only", current: 2, exists: true, wantNext: 3, wantWrite: true},
+		{name: "services only", current: 1, exists: true, wantNext: 1, wantWrite: false},
+		{name: "services and apps", current: 3, exists: true, wantNext: 3, wantWrite: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			next, needsWrite := softwareSASNextValue(tc.current, tc.exists)
+			if next != tc.wantNext || needsWrite != tc.wantWrite {
+				t.Fatalf("softwareSASNextValue(%d, %v) = (%d, %v), want (%d, %v)", tc.current, tc.exists, next, needsWrite, tc.wantNext, tc.wantWrite)
+			}
+		})
+	}
+}
+
+func TestDesktopAccessDeniedErrorRequiresLocalSystem(t *testing.T) {
+	if err := desktopAccessDeniedError(false); !errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("desktopAccessDeniedError(false) = %v, want ErrSecureDesktopBlocked", err)
+	}
+	if err := desktopAccessDeniedError(true); !errors.Is(err, ErrPrivilegeBlocked) || errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("desktopAccessDeniedError(true) = %v, want ErrPrivilegeBlocked (not secure desktop)", err)
+	}
+}

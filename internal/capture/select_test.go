@@ -1,9 +1,52 @@
 package capture
 
 import (
+	"errors"
 	"image"
 	"testing"
 )
+
+func TestDefaultMonitorPrefersPrimaryOverFirst(t *testing.T) {
+	monitors := []Monitor{
+		{ID: 0, Name: "Display 1", Bounds: image.Rect(-1920, 0, 0, 1080), Primary: false},
+		{ID: 1, Name: "Display 2", Bounds: image.Rect(0, 0, 2560, 1440), Primary: true},
+	}
+	got, ok := DefaultMonitor(monitors)
+	if !ok || got.ID != 1 || !got.Primary {
+		t.Fatalf("DefaultMonitor = (%#v, %v), want Display 2 (ID=1, Primary=true)", got, ok)
+	}
+
+	noPrimary := []Monitor{
+		{ID: 0, Name: "Display 1"},
+		{ID: 1, Name: "Display 2"},
+	}
+	fallback, ok := DefaultMonitor(noPrimary)
+	if !ok || fallback.ID != 0 {
+		t.Fatalf("DefaultMonitor fallback = (%#v, %v), want ID=0", fallback, ok)
+	}
+
+	if _, ok := DefaultMonitor(nil); ok {
+		t.Fatal("DefaultMonitor(nil) returned ok=true, want false")
+	}
+}
+
+func TestClassifyDXGIHRESULTMarksDesktopSwitchErrorsTransient(t *testing.T) {
+	for _, hr := range []uint32{
+		dxgiHResultAccessLost,
+		dxgiHResultAccessDenied,
+		dxgiHResultSessionDisconnected,
+		dxgiHResultNotCurrentlyAvailable,
+	} {
+		err := classifyDXGIHRESULT("IDXGIOutput1.DuplicateOutput", hr)
+		if !errors.Is(err, ErrDXGIAccessLost) {
+			t.Fatalf("classifyDXGIHRESULT(0x%08x) = %v, want wrapping ErrDXGIAccessLost", hr, err)
+		}
+	}
+	unsupported := classifyDXGIHRESULT("IDXGIOutput1.DuplicateOutput", 0x887A0004)
+	if errors.Is(unsupported, ErrDXGIAccessLost) {
+		t.Fatalf("DXGI_ERROR_UNSUPPORTED must not be classified as transient: %v", unsupported)
+	}
+}
 
 func TestSelectMonitorByID(t *testing.T) {
 	monitors := []Monitor{

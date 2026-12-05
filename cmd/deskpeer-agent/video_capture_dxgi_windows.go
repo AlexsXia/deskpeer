@@ -7,19 +7,17 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
-	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func shouldUseDXGICapture() bool {
-	if winlock.IsRunningAsSystem() {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKPEER_CAPTURE_BACKEND")), "gdigrab")
+	// DXGIDisplayStream attaches its dedicated capture thread to the active
+	// input desktop (Default or Winlogon), so it works under LocalSystem as
+	// well as standard user sessions, with gdigrab remaining as fallback.
+	return shouldUseDXGICaptureForEnv(os.Getenv("DESKPEER_CAPTURE_BACKEND"))
 }
 
 func dxgiKeepaliveInterval(encoder string, fps int) time.Duration {
@@ -61,7 +59,7 @@ func startVideoCaptureWithRelayCap(
 			args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap("bgra", stream.Width, stream.Height, codec, encoder, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444), encoder, speed)
 			keepaliveInterval := dxgiKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
-			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
+			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, stream.Desktop, func(stdin io.WriteCloser) error {
 				return pumpDXGIFrames(pumpCtx, stream, fps, keepaliveInterval, stdin)
 			}, func() {
 				pumpCancel()

@@ -145,3 +145,34 @@ func TestClassifyVideoFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestTransientCaptureWarningUsesNonFatalDesktopUnavailableCode(t *testing.T) {
+	code, msg := transientCaptureWarningError()
+	if code != protocol.ErrorCodeDesktopUnavailable {
+		t.Fatalf("transientCaptureWarningError code = %q, want %q (must never emit fatal %q)", code, protocol.ErrorCodeDesktopUnavailable, protocol.ErrorCodeVideo)
+	}
+	if !strings.Contains(strings.ToLower(msg), "temporarily unavailable") {
+		t.Fatalf("transientCaptureWarningError message = %q", msg)
+	}
+	if got := transientCaptureRetryDelay(1); got != 150*time.Millisecond {
+		t.Fatalf("attempt 1 delay = %s, want 150ms", got)
+	}
+	if got := transientCaptureRetryDelay(2); got != 350*time.Millisecond {
+		t.Fatalf("attempt 2 delay = %s, want 350ms", got)
+	}
+	if got := transientCaptureRetryDelay(3); got != 750*time.Millisecond {
+		t.Fatalf("attempt 3 delay = %s, want 750ms", got)
+	}
+}
+
+func TestShouldUseDXGICaptureForEnvAllowsDefaultAndHonorsGdigrabOverride(t *testing.T) {
+	if !shouldUseDXGICaptureForEnv("") {
+		t.Fatal("default env should allow DXGI capture (including under LocalSystem)")
+	}
+	if !shouldUseDXGICaptureForEnv("dxgi") {
+		t.Fatal("dxgi env should allow DXGI capture")
+	}
+	if shouldUseDXGICaptureForEnv("gdigrab") || shouldUseDXGICaptureForEnv(" GDIGRAB ") {
+		t.Fatal("explicit gdigrab override must disable DXGI capture")
+	}
+}
