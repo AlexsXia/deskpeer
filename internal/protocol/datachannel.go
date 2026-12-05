@@ -59,6 +59,9 @@ const (
 	ErrorCodeVideo                   ErrorCode = "video_failed"
 	ErrorCodeInput                   ErrorCode = "input_failed"
 	ErrorCodeInputPrivilege          ErrorCode = "input_privilege_required"
+	// ErrorCodeInputSASService: Ctrl+Alt+Del (SendSAS) only works when the
+	// Windows agent runs as LocalSystem under DeskPeer System Service.
+	ErrorCodeInputSASService ErrorCode = "input_sas_service_required"
 	ErrorCodeAudioCapture            ErrorCode = "audio_capture_failed"
 	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
 )

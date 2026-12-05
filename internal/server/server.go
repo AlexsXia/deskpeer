@@ -164,6 +164,62 @@ func (s *Server) iceURLs() []string {
 	return out
 }
 
+func (s *Server) turnNodes() []iceTURNNode {
+	if len(s.cfg.TURNURLs) == 0 {
+		return nil
+	}
+	indexByHost := make(map[string]int, len(s.cfg.TURNURLs))
+	nodes := make([]iceTURNNode, 0, len(s.cfg.TURNURLs))
+	for _, raw := range s.cfg.TURNURLs {
+		host := extractTURNURLHost(raw)
+		if host == "" {
+			continue
+		}
+		if idx, ok := indexByHost[host]; ok {
+			nodes[idx].URLs = append(nodes[idx].URLs, raw)
+			continue
+		}
+		indexByHost[host] = len(nodes)
+		nodes = append(nodes, iceTURNNode{
+			Host:    host,
+			Label:   s.cfg.TURNLabels[host],
+			URLs:    []string{raw},
+			MaxKbps: s.cfg.TURNMaxKbps[host],
+		})
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	return nodes
+}
+
+func extractTURNURLHost(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "turns:"):
+		rest = trimmed[len("turns:"):]
+	case strings.HasPrefix(lower, "turn:"):
+		rest = trimmed[len("turn:"):]
+	default:
+		return ""
+	}
+	hostPort, _, _ := strings.Cut(rest, "?")
+	hostPort = strings.TrimSpace(hostPort)
+	if hostPort == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(hostPort); err == nil {
+		return strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	}
+	clean := strings.ToLower(strings.TrimSpace(strings.Trim(hostPort, "[]")))
+	if strings.ContainsAny(clean, "/?#@") {
+		return ""
+	}
+	return clean
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealth)

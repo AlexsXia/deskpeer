@@ -171,3 +171,28 @@ func TestVideoCodecNegotiationOrderUsesAV1VP9VP8(t *testing.T) {
 		t.Fatalf("AV1-only negotiation = %v, want [av1]", got)
 	}
 }
+
+func TestNormalizeEncoderSpeedAndJSONOmitEmpty(t *testing.T) {
+	if got := NormalizeEncoderSpeed(""); got != "" {
+		t.Fatalf("empty = %q, want empty", got)
+	}
+	if got := NormalizeEncoderSpeed("auto"); got != "" {
+		t.Fatalf("auto = %q, want empty", got)
+	}
+	if got := NormalizeEncoderSpeed("bogus"); got != "" {
+		t.Fatalf("bogus = %q, want empty", got)
+	}
+	for _, want := range []string{EncoderSpeedQuality, EncoderSpeedBalanced, EncoderSpeedFast} {
+		if got := NormalizeEncoderSpeed(" " + want + " "); got != want {
+			t.Fatalf("NormalizeEncoderSpeed(%q) = %q, want %q", want, got, want)
+		}
+	}
+	norm := NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, EncoderSpeed: "quality"}, 1920, 1080, 60)
+	if norm.EncoderSpeed != EncoderSpeedQuality {
+		t.Fatalf("normalized EncoderSpeed = %q, want quality", norm.EncoderSpeed)
+	}
+	normAuto := NormalizeVideoSettings(&VideoSettings{FPS: 60, Width: 1920, Height: 1080, EncoderSpeed: "auto"}, 1920, 1080, 60)
+	if normAuto.EncoderSpeed != "" {
+		t.Fatalf("normalized auto EncoderSpeed = %q, want empty", normAuto.EncoderSpeed)
+	}
+}

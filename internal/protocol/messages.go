@@ -30,6 +30,20 @@ func NormalizeSessionTransport(value string) string {
 	return SessionTransportP2P
 }
 
+// NormalizeTURNHost trims and validates an optional TURN node host hint.
+func NormalizeTURNHost(value string) string {
+	host := strings.ToLower(strings.TrimSpace(strings.Trim(value, "[]")))
+	if host == "" || len(host) > 253 {
+		return ""
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f || r == '/' || r == '?' || r == '#' || r == '@' {
+			return ""
+		}
+	}
+	return host
+}
+
 const (
 	TypeClientHello       Type = "client.hello"
 	TypeAuthResume        Type = "auth.resume"
@@ -204,6 +218,7 @@ type SessionRequestPayload struct {
 	VideoCodecs          []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec           VideoCodec   `json:"video_codec,omitempty"`
 	Transport            string       `json:"transport,omitempty"`
+	TURNHost             string       `json:"turn_host,omitempty"`
 	NATType              string       `json:"nat_type,omitempty"`
 	NATPortStep          int          `json:"nat_port_step,omitempty"`
 	ControllerName       string       `json:"controller_name,omitempty"`

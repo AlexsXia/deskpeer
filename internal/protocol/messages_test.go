@@ -155,3 +155,31 @@ func TestSessionNATHintsNormalizationAndJSON(t *testing.T) {
 		t.Fatalf("decoded accept = %+v", acc)
 	}
 }
+
+func TestNormalizeTURNHostAndJSONRoundTrip(t *testing.T) {
+	if got := NormalizeTURNHost(" 129.204.155.85 "); got != "129.204.155.85" {
+		t.Fatalf("NormalizeTURNHost ip = %q", got)
+	}
+	if got := NormalizeTURNHost("[2001:DB8::1]"); got != "2001:db8::1" {
+		t.Fatalf("NormalizeTURNHost ipv6 = %q", got)
+	}
+	if got := NormalizeTURNHost("bad host/path"); got != "" {
+		t.Fatalf("NormalizeTURNHost invalid = %q, want empty", got)
+	}
+
+	env, err := NewEnvelope(TypeSessionRequest, "sess-turn", "ctrl-1", "tgt-1", SessionRequestPayload{
+		Mode:      SessionModeTrusted,
+		Transport: SessionTransportTURN,
+		TURNHost:  "129.204.155.85",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got SessionRequestPayload
+	if err := env.DecodePayload(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.TURNHost != "129.204.155.85" {
+		t.Fatalf("decoded turn_host = %q", got.TURNHost)
+	}
+}

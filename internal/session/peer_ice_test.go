@@ -193,3 +193,29 @@ func TestSummarizeICECandidate(t *testing.T) {
 		t.Fatalf("SummarizeICECandidate(malformed) = (%q, %q, %q)", typ2, proto2, addr2)
 	}
 }
+
+func TestForceRelayAllowsDirectRemoteCandidatesForSingleLegTURN(t *testing.T) {
+	srflx := "candidate:1 1 udp 1686052607 14.216.58.66 12452 typ srflx raddr 192.168.1.142 rport 50000"
+	host := "candidate:2 1 udp 2122194687 240e:3b0:1234::1 50020 typ host"
+	relay := "candidate:3 1 udp 41885439 43.139.148.5 49500 typ relay"
+	fakeIP := "candidate:4 1 udp 2122260223 198.18.0.5 50000 typ host"
+	ula := "candidate:5 1 udp 2122260223 fd00::1 50002 typ host"
+
+	// ForceRelay controller uses local ICETransportPolicyRelay, so it must
+	// accept remote srflx/host/relay candidates to form single-leg TURN pairs
+	// (local relay <-> remote srflx) while still blocking disallowed IPs.
+	for _, cand := range []string{srflx, host, relay} {
+		if !IsAllowedRemoteICECandidate(cand, false, true) {
+			t.Fatalf("forceRelay rejected valid remote candidate for single-leg TURN: %s", cand)
+		}
+	}
+	for _, cand := range []string{fakeIP, ula} {
+		if IsAllowedRemoteICECandidate(cand, false, true) {
+			t.Fatalf("forceRelay accepted disallowed remote IP: %s", cand)
+		}
+	}
+	// P2P-only still blocks relay candidates.
+	if IsAllowedRemoteICECandidate(relay, true, false) {
+		t.Fatal("p2pOnly accepted relay candidate")
+	}
+}
