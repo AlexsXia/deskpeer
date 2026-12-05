@@ -41,17 +41,30 @@ function Find-WindowsKitTool {
 }
 
 $msbuildPath = ""
-$msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
-if (-not $msbuild) {
-    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path -LiteralPath $vswhere) {
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (Test-Path -LiteralPath $vswhere) {
+    # Prefer 64-bit MSBuild so WDK 10.0.26100 InfVerif loads x64\InfVerif.dll instead of missing x86\InfVerif.dll.
+    $found64 = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\amd64\MSBuild.exe" | Select-Object -First 1
+    if ($found64) {
+        $msbuildPath = $found64
+    }
+}
+if ([string]::IsNullOrWhiteSpace($msbuildPath)) {
+    $msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
+    if ($msbuild) {
+        $cand = $msbuild.Source
+        $amd64Cand = Join-Path (Split-Path -Parent $cand) "amd64\MSBuild.exe"
+        if (Test-Path -LiteralPath $amd64Cand) {
+            $msbuildPath = $amd64Cand
+        } else {
+            $msbuildPath = $cand
+        }
+    } elseif (Test-Path -LiteralPath $vswhere) {
         $found = & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
         if ($found) {
             $msbuildPath = $found
         }
     }
-} else {
-    $msbuildPath = $msbuild.Source
 }
 if ([string]::IsNullOrWhiteSpace($msbuildPath)) {
     throw "MSBuild.exe not found; run on windows-2022 or setup MSBuild first."

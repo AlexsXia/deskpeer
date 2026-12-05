@@ -49,7 +49,7 @@ UmdfKernelModeClientPolicy = AllowKernelModeClients
 
 [DeskPeerIddDriver_Install]
 UmdfLibraryVersion=$UMDFVERSION$
-ServiceBinary=%12%\UMDF\DeskPeerIddDriver.dll
+ServiceBinary=%13%\DeskPeerIddDriver.dll
 UmdfExtensions = IddCx0102
 
 [WUDFRD_ServiceInstall]
@@ -60,7 +60,7 @@ ErrorControl = 1
 ServiceBinary = %12%\WUDFRd.sys
 
 [DestinationDirs]
-UMDriverCopy=12,UMDF
+UMDriverCopy=13
 
 [UMDriverCopy]
 DeskPeerIddDriver.dll

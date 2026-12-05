@@ -65,7 +65,7 @@ namespace DeskPeer
             IDDCX_SWAPCHAIN m_hSwapChain;
             std::unique_ptr<Direct3DDevice> m_Device;
             HANDLE m_hAvailableBufferEvent;
-            Microsoft::WRL::Wrappers::Thread m_hThread;
+            HANDLE m_hThread;
             Microsoft::WRL::Wrappers::Event m_hTerminateEvent;
         };
 

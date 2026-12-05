@@ -346,11 +346,12 @@ SwapChainProcessor::SwapChainProcessor(IDDCX_SWAPCHAIN hSwapChain, unique_ptr<Di
     : m_hSwapChain(hSwapChain)
     , m_Device(move(Device))
     , m_hAvailableBufferEvent(NewFrameEvent)
+    , m_hThread(nullptr)
 {
     m_hTerminateEvent.Attach(CreateEvent(nullptr, FALSE, FALSE, nullptr));
     if (m_hTerminateEvent.IsValid())
     {
-        m_hThread.Attach(CreateThread(nullptr, 0, RunThread, this, 0, nullptr));
+        m_hThread = CreateThread(nullptr, 0, RunThread, this, 0, nullptr);
     }
 }
 
@@ -360,9 +361,11 @@ SwapChainProcessor::~SwapChainProcessor()
     {
         SetEvent(m_hTerminateEvent.Get());
     }
-    if (m_hThread.IsValid())
+    if (m_hThread != nullptr)
     {
-        WaitForSingleObject(m_hThread.Get(), INFINITE);
+        WaitForSingleObject(m_hThread, INFINITE);
+        CloseHandle(m_hThread);
+        m_hThread = nullptr;
     }
     if (m_hSwapChain != nullptr)
     {
@@ -733,7 +736,7 @@ NTSTATUS IndirectDeviceContext::UpdateMonitorModes(_In_ const DeskPeerCtlMonitor
 
     IDARG_IN_UPDATEMODES UpdateModes = {};
     UpdateModes.Reason = IDDCX_UPDATE_REASON_OTHER;
-    UpdateModes.TargetModeBufferInputCount = ModeCount;
+    UpdateModes.TargetModeCount = ModeCount;
     UpdateModes.pTargetModes = targetModes;
     return IddCxMonitorUpdateModes(m_Monitors[ConnectorIndex], &UpdateModes);
 }

@@ -269,6 +269,8 @@ jobs:
         with:
           ref: ${{ needs.verify.outputs.sha }}
       - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
       - name: Build DeskPeer Virtual Display Driver (MS-PL, IddCx 1.2)
         shell: pwsh
         run: |
