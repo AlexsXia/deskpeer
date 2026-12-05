@@ -172,7 +172,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             return
         }
         guard AppUpdateChecker.isSafeUpdateFileName(release.ipaName) else {
-            emit(.failed("安装包文件名无效。"))
+            emit(.failed(CoreL10n.t("安装包文件名无效。")))
             return
         }
 
@@ -192,7 +192,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             do {
                 let dir = try self.updatesDirectoryOnQueue()
                 guard let targetURL = AppUpdateChecker.resolveSafeUpdateFileURL(in: dir, fileName: release.ipaName) else {
-                    self.emit(.failed("安装包文件名无效。"))
+                    self.emit(.failed(CoreL10n.t("安装包文件名无效。")))
                     return
                 }
                 if FileManager.default.fileExists(atPath: targetURL.path) {
@@ -222,7 +222,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                 try self.savePendingMetaOnQueue(meta)
             } catch {
                 if self.isCurrentGeneration(gen) {
-                    self.emit(.failed("准备下载目录失败：\(error.localizedDescription)"))
+                    self.emit(.failed(CoreL10n.f("准备下载目录失败：%@", error.localizedDescription)))
                 }
                 return
             }
@@ -555,7 +555,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                 self.clearPendingMetaOnQueue()
                 self.clearResumeDataOnQueue()
                 self.clearActiveTaskIfMatching(taskID: taskID)
-                self.emit(.failed("下载安装包失败（HTTP \(http.statusCode)）。"))
+                self.emit(.failed(CoreL10n.f("下载安装包失败（HTTP %ld）。", http.statusCode)))
                 return
             }
 
@@ -577,7 +577,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                     self.clearPendingMetaOnQueue()
                     self.clearResumeDataOnQueue()
                     self.clearActiveTaskIfMatching(taskID: taskID)
-                    self.emit(.failed("安装包文件名无效。"))
+                    self.emit(.failed(CoreL10n.t("安装包文件名无效。")))
                     return
                 }
                 let stagedURL = dir.appendingPathComponent(".staged-\(UUID().uuidString).ipa")
@@ -609,7 +609,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
                 self.clearPendingMetaOnQueue()
                 self.clearResumeDataOnQueue()
                 self.clearActiveTaskIfMatching(taskID: taskID)
-                self.emit(.failed("保存或校验安装包失败：\(error.localizedDescription)"))
+                self.emit(.failed(CoreL10n.f("保存或校验安装包失败：%@", error.localizedDescription)))
             }
         }
     }
@@ -650,7 +650,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 if let resumeData, !resumeData.isEmpty {
                     try? self.saveResumeDataOnQueue(resumeData)
-                    self.emit(.failed("下载已中断，点击可断点续传。"))
+                    self.emit(.failed(CoreL10n.t("下载已中断，点击可断点续传。")))
                 } else {
                     self.emit(.cancelled)
                 }
@@ -679,7 +679,7 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             } else if usedResumeData && !receivedBytes {
                 self.clearResumeDataOnQueue()
             }
-            self.emit(.failed("下载安装包失败：\(error.localizedDescription)"))
+            self.emit(.failed(CoreL10n.f("下载安装包失败：%@", error.localizedDescription)))
         }
     }
 

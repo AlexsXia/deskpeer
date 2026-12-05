@@ -35,6 +35,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import top.syngnat.deskpeer.core.i18n.AppLanguage
+import top.syngnat.deskpeer.core.security.SecureStore
 import top.syngnat.deskpeer.service.UpdateDownloadService
 import top.syngnat.deskpeer.ui.AppRoot
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
@@ -51,6 +53,7 @@ class MainActivity : ComponentActivity() {
     private var locked by mutableStateOf(false)
     private var backgrounded = false
     private var awaitingUnlock = false
+    private var activeLanguage = AppLanguage.SYSTEM
 
     private val unlockLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         awaitingUnlock = false
@@ -58,6 +61,11 @@ class MainActivity : ComponentActivity() {
             locked = false
             backgrounded = false
         }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        activeLanguage = SecureStore.savedLanguageTag(newBase)
+        super.attachBaseContext(AppLanguage.wrapSaved(newBase, activeLanguage))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -70,6 +78,13 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             val prefs = viewModel.accountPreferences.collectAsStateWithLifecycle().value
+            val languageTag = AppLanguage.normalize(prefs.language)
+            LaunchedEffect(languageTag) {
+                if (languageTag != activeLanguage) {
+                    AppLanguage.applyToProcess(application, languageTag)
+                    recreate()
+                }
+            }
             val systemDark = isSystemInDarkTheme()
             val useDark = when (prefs.colorMode.trim().lowercase()) {
                 "light" -> false

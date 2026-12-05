@@ -28,20 +28,20 @@ struct N4TurnNodeSelector: View {
 
         VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             HStack(spacing: N4TokensGen.spaceS2) {
-                Text("TURN 中继节点")
+                Text(L10n.t("TURN 中继节点"))
                     .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     .foregroundStyle(headingFg)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if probeBusy {
-                    Text("测速中…")
+                    Text(L10n.t("测速中…"))
                         .font(.system(size: N4TokensGen.textXs, weight: .medium))
                         .foregroundStyle(mutedFg)
                 }
                 Button(action: onRefresh) {
                     HStack(spacing: N4TokensGen.spaceS1) {
                         Image(systemName: "arrow.clockwise").font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                        Text("测速刷新").font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                        Text(L10n.t("测速刷新")).font(.system(size: N4TokensGen.textXs, weight: .semibold))
                     }
                     .foregroundStyle(probeBusy ? mutedFg : accentFg)
                     .padding(.horizontal, N4TokensGen.spaceS2)
@@ -54,7 +54,7 @@ struct N4TurnNodeSelector: View {
             }
 
             VStack(spacing: N4TokensGen.spaceS2) {
-                nodeRow("自动选择（最低延迟）", sub: nil, selected: normPreferred.isEmpty, active: false, custom: false, probe: nil) {
+                nodeRow(L10n.t("自动选择（最低延迟）"), sub: nil, selected: normPreferred.isEmpty, active: false, custom: false, probe: nil) {
                     onSelect("")
                 }
                 ForEach(nodes, id: \.host) { node in
@@ -77,11 +77,11 @@ struct N4TurnNodeSelector: View {
     }
 
     private var helperText: String {
-        if inSession { return "选择节点后将立即通过该 TURN 节点重连当前会话。" }
+        if inSession { return L10n.t("选择节点后将立即通过该 TURN 节点重连当前会话。") }
         if nodes.isEmpty {
-            return isSignedIn ? "点击测速刷新获取可用 TURN 中继节点。" : "登录后将自动发现可用 TURN 中继节点。"
+            return isSignedIn ? L10n.t("点击测速刷新获取可用 TURN 中继节点。") : L10n.t("登录后将自动发现可用 TURN 中继节点。")
         }
-        return "自动按延迟选择最快可用 TURN 服务器，也可手动指定中继节点。"
+        return L10n.t("自动按延迟选择最快可用 TURN 服务器，也可手动指定中继节点。")
     }
 
     private func nodeRow(
@@ -108,7 +108,7 @@ struct N4TurnNodeSelector: View {
                         Text(title).font(.system(size: N4TokensGen.textSm, weight: .semibold)).foregroundStyle(titleFg).lineLimit(1)
                         if custom {
                             badge(
-                                "自建",
+                                L10n.t("自建"),
                                 fg: inSession ? n4.stageAccent : n4.focusRing,
                                 bg: inSession ? n4.stageAccent.opacity(0.18) : n4.grooveStart
                             )
@@ -121,13 +121,13 @@ struct N4TurnNodeSelector: View {
                 }
                 Spacer(minLength: N4TokensGen.spaceS2)
                 if active {
-                    badge("当前", fg: inSession ? n4.stageAccent : n4.focusRing, bg: inSession ? n4.stageAccent.opacity(0.18) : n4.grooveStart)
+                    badge(L10n.t("当前"), fg: inSession ? n4.stageAccent : n4.focusRing, bg: inSession ? n4.stageAccent.opacity(0.18) : n4.grooveStart)
                 }
                 if let probe {
                     if probe.reachable, let rttMs = probe.rttMs {
                         badge("\(rttMs) ms", fg: inSession ? n4.stageAccent : n4.success, bg: inSession ? n4.stageAccent.opacity(0.18) : n4.successSoft)
                     } else {
-                        badge("不可用", fg: inSession ? n4.stageDanger : n4.danger, bg: inSession ? n4.stageDanger.opacity(0.18) : n4.dangerSoft)
+                        badge(L10n.t("不可用"), fg: inSession ? n4.stageDanger : n4.danger, bg: inSession ? n4.stageDanger.opacity(0.18) : n4.dangerSoft)
                     }
                 }
                 if selected {

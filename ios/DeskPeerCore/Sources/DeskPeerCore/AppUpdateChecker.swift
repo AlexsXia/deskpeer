@@ -41,13 +41,13 @@ public enum AppUpdateError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .network(let detail):
-            return detail.isEmpty ? "检查或下载更新失败，请检查网络。" : detail
+            return detail.isEmpty ? CoreL10n.t("检查或下载更新失败，请检查网络。") : detail
         case .noRelease:
-            return "未找到可用的 iOS 发布包。"
+            return CoreL10n.t("未找到可用的 iOS 发布包。")
         case .checksumMismatch:
-            return "安装包校验和不一致或缺失，已取消打开。"
+            return CoreL10n.t("安装包校验和不一致或缺失，已取消打开。")
         case .downloadFailed(let detail):
-            return detail.isEmpty ? "下载安装包失败。" : detail
+            return detail.isEmpty ? CoreL10n.t("下载安装包失败。") : detail
         }
     }
 }
@@ -393,7 +393,7 @@ public struct AppUpdateChecker: Sendable {
         locale: String = AppUpdateChecker.currentLocaleIdentifier()
     ) async throws -> AppReleaseInfo? {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases?per_page=30") else {
-            throw AppUpdateError.network("更新源地址无效。")
+            throw AppUpdateError.network(CoreL10n.t("更新源地址无效。"))
         }
         var req = URLRequest(url: url)
         req.timeoutInterval = 20
@@ -406,10 +406,10 @@ public struct AppUpdateChecker: Sendable {
         do {
             (data, response) = try await dataWithRetry(for: req)
         } catch {
-            throw AppUpdateError.network("无法连接更新服务器：\(error.localizedDescription)")
+            throw AppUpdateError.network(CoreL10n.f("无法连接更新服务器：%@", error.localizedDescription))
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AppUpdateError.network("检查更新失败（HTTP \(http.statusCode)）。")
+            throw AppUpdateError.network(CoreL10n.f("检查更新失败（HTTP %ld）。", http.statusCode))
         }
 
         guard let candidate = try Self.selectLatestReleaseCandidate(from: data, currentVersion: currentVersion, locale: locale) else {
@@ -458,10 +458,10 @@ public struct AppUpdateChecker: Sendable {
         do {
             (data, response) = try await dataWithRetry(for: req)
         } catch {
-            throw AppUpdateError.network("获取更新校验和失败：\(error.localizedDescription)")
+            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败：%@", error.localizedDescription))
         }
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw AppUpdateError.network("获取更新校验和失败（HTTP \(http.statusCode)）。")
+            throw AppUpdateError.network(CoreL10n.f("获取更新校验和失败（HTTP %ld）。", http.statusCode))
         }
         guard let text = String(data: data, encoding: .utf8),
               let parsed = Self.parseSha256Sums(text, assetName: assetName) else {

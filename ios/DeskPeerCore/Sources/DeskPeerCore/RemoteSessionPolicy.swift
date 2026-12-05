@@ -13,8 +13,11 @@ public struct MonitorSelectionResult: Equatable, Sendable {
 public enum RemoteSessionPolicy {
     public static let errorCodeDesktopUnavailable = "desktop_unavailable"
     public static let errorCodeInputSASService = "input_sas_service_required"
-    public static let desktopUnavailableWarningText = "远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…"
-    public static let sasRequiresServiceWarningText = "Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行。请在被控 Windows 电脑的 DeskPeer 设置中点击“启用系统服务”。"
+    public static let desktopUnavailableWarningKey = CoreL10n.key("远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…")
+    public static var desktopUnavailableWarningText: String { CoreL10n.t(desktopUnavailableWarningKey) }
+    public static var sasRequiresServiceWarningText: String {
+        CoreL10n.t("Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行。请在被控 Windows 电脑的 DeskPeer 设置中点击“启用系统服务”。")
+    }
 
     private static let baseFatalRemoteErrorCodes: Set<String> = [
         "video_failed",
@@ -51,7 +54,7 @@ public enum RemoteSessionPolicy {
             return sasRequiresServiceWarningText
         }
         let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "被控端返回错误" : trimmed
+        return trimmed.isEmpty ? CoreL10n.t("被控端返回错误") : trimmed
     }
 
     /// Resolves the active monitor when the agent sends a `monitors` list.

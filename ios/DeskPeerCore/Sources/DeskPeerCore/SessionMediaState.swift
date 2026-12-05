@@ -9,7 +9,7 @@ public enum ResolutionPreset: String, CaseIterable, Equatable, Sendable {
         switch self {
         case .p720: return "720p"
         case .p1080: return "1080p"
-        case .native: return "原始分辨率"
+        case .native: return CoreL10n.t("原始分辨率")
         }
     }
 
@@ -47,10 +47,10 @@ public enum EncoderSpeed: String, CaseIterable, Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .auto: return "自动"
-        case .quality: return "清晰优先"
-        case .balanced: return "均衡"
-        case .fast: return "流畅优先"
+        case .auto: return CoreL10n.t("自动")
+        case .quality: return CoreL10n.t("清晰优先")
+        case .balanced: return CoreL10n.t("均衡")
+        case .fast: return CoreL10n.t("流畅优先")
         }
     }
 

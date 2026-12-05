@@ -17,7 +17,7 @@ struct N4SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-                Text("我的与设置")
+                Text(L10n.t("我的与设置"))
                     .font(.system(size: N4TokensGen.textLg, weight: .bold))
                     .foregroundStyle(n4.textPrimary)
 
@@ -25,7 +25,7 @@ struct N4SettingsView: View {
                 N4HeroCard(padding: N4TokensGen.spaceS4) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(vm.user?.email ?? "访客会话")
+                            Text(vm.user?.email ?? L10n.t("访客会话"))
                                 .font(.system(size: N4TokensGen.textBase, weight: .semibold))
                                 .foregroundStyle(n4.textPrimary)
                                 .lineLimit(1)
@@ -35,23 +35,23 @@ struct N4SettingsView: View {
                         }
                         Spacer()
                         N4StatusPill(
-                            text: vm.user != nil ? "已登录" : "未登录",
+                            text: vm.user != nil ? L10n.t("已登录") : L10n.t("未登录"),
                             fg: vm.user != nil ? n4.success : n4.textMuted,
                             bg: vm.user != nil ? n4.successSoft : n4.grooveStart
                         )
                     }
                     if vm.user == nil {
                         Spacer().frame(height: N4TokensGen.spaceS3)
-                        N4PrimaryButton(title: "登录 / 注册账号", action: onOpenSignIn)
+                        N4PrimaryButton(title: L10n.t("登录 / 注册账号"), action: onOpenSignIn)
                     }
                 }
 
                 // 2. Theme & ColorMode Sync
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: "主题与外观模式（账号同步）")
+                    N4SectionLabel(text: L10n.t("主题与外观模式（账号同步）"))
                     let presets = ["n4", "12t", "classic"]
                     N4SegmentedRow(
-                        items: ["N4 瓷感", "12T", "Classic"],
+                        items: [L10n.t("N4 瓷感"), "12T", "Classic"],
                         selectedIndex: presets.firstIndex(of: vm.themePreset.lowercased()) ?? 0
                     ) { idx in
                         Task { await vm.setThemePreset(presets[idx]) }
@@ -59,22 +59,24 @@ struct N4SettingsView: View {
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     let modes = ["light", "dark", "system"]
                     N4SegmentedRow(
-                        items: ["浅色", "深色", "跟随系统"],
+                        items: [L10n.t("浅色"), L10n.t("深色"), L10n.t("跟随系统")],
                         selectedIndex: modes.firstIndex(of: vm.colorMode.lowercased()) ?? 0
                     ) { idx in
                         Task { await vm.setColorMode(modes[idx]) }
                     }
                 }
 
+                N4LanguageSection()
+
                 // 3. Pointer, Codec & Connection
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: "控制与画质默认项")
-                    Text("默认指针模式")
+                    N4SectionLabel(text: L10n.t("控制与画质默认项"))
+                    Text(L10n.t("默认指针模式"))
                         .font(.system(size: N4TokensGen.textXs, weight: .semibold))
                         .foregroundStyle(n4.textSecondary)
                     Spacer().frame(height: 6)
                     N4SegmentedRow(
-                        items: ["虚拟鼠标", "直接触控"],
+                        items: [L10n.t("虚拟鼠标"), L10n.t("直接触控")],
                         selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
                     ) { idx in
                         vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
@@ -82,7 +84,7 @@ struct N4SettingsView: View {
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     HStack {
-                        Text("触控板灵敏度")
+                        Text(L10n.t("触控板灵敏度"))
                             .font(.system(size: N4TokensGen.textSm, weight: .medium))
                             .foregroundStyle(n4.textPrimary)
                         Spacer()
@@ -117,7 +119,7 @@ struct N4SettingsView: View {
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4ToggleRow(
-                        title: "默认强制使用 TURN 中继",
+                        title: L10n.t("默认强制使用 TURN 中继"),
                         isOn: Binding(get: { vm.defaultTurn }, set: { val in Task { await vm.setDefaultTurn(val) } })
                     )
                     Spacer().frame(height: N4TokensGen.spaceS2)
@@ -134,10 +136,10 @@ struct N4SettingsView: View {
                         onRefresh: { Task { await vm.refreshTurnNodes(force: true) } }
                     )
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    Text("解码方式")
+                    Text(L10n.t("解码方式"))
                         .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                         .foregroundStyle(n4.textPrimary)
-                    Text("硬件模式只协商本机真实枚举到 VideoToolbox 硬解且 profile 受支持的 AV1/VP9；VP8 始终为软件解码。若当前码流 profile/分辨率不支持，请切回自动或软件。")
+                    Text(L10n.t("硬件模式只协商本机真实枚举到 VideoToolbox 硬解且 profile 受支持的 AV1/VP9；VP8 始终为软件解码。若当前码流 profile/分辨率不支持，请切回自动或软件。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textMuted)
                     Spacer().frame(height: N4TokensGen.spaceS2)
@@ -149,13 +151,13 @@ struct N4SettingsView: View {
                         vm.setDecoderMode(decoderModes[idx])
                     }
                     if vm.hardwareDecodeCodecs.isEmpty {
-                        Text("本机未枚举到 AV1/VP9 硬件解码器，仅显示自动与软件。")
+                        Text(L10n.t("本机未枚举到 AV1/VP9 硬件解码器，仅显示自动与软件。"))
                             .font(.system(size: N4TokensGen.textXs))
                             .foregroundStyle(n4.textMuted)
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     N4ToggleRow(
-                        title: "触感振动反馈",
+                        title: L10n.t("触感振动反馈"),
                         isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) })
                     )
                 }
@@ -168,19 +170,19 @@ struct N4SettingsView: View {
                 // 4. Desktop QR Approval
                 if vm.user != nil {
                     N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: "桌面端扫码授权登录")
-                        N4PrimaryButton(title: "扫一扫授权登录", icon: "qrcode.viewfinder", disabled: vm.isBusy) {
+                        N4SectionLabel(text: L10n.t("桌面端扫码授权登录"))
+                        N4PrimaryButton(title: L10n.t("扫一扫授权登录"), icon: "qrcode.viewfinder", disabled: vm.isBusy) {
                             showQrSheet = true
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4FieldBox(label: "或粘贴授权链接 / ID", focused: focusedField == .qr) {
+                        N4FieldBox(label: L10n.t("或粘贴授权链接 / ID"), focused: focusedField == .qr) {
                             TextField("deskpeer://qr-approve?id=…", text: $qrInput)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .focused($focusedField, equals: .qr)
                         }
                         Spacer().frame(height: N4TokensGen.spaceS2)
-                        N4SecondaryButton(title: "批准桌面端登录", disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        N4SecondaryButton(title: L10n.t("批准桌面端登录"), disabled: vm.isBusy || qrInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                             let payload = qrInput
                             Task {
                                 await vm.approveQr(codeOrUri: payload)
@@ -194,25 +196,25 @@ struct N4SettingsView: View {
 
                 // 5. Server & Updates
                 N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                    N4SectionLabel(text: "信令服务器与更新")
-                    N4FieldBox(label: "服务器地址", focused: focusedField == .server) {
-                        TextField("默认官方节点", text: $serverInput)
+                    N4SectionLabel(text: L10n.t("信令服务器与更新"))
+                    N4FieldBox(label: L10n.t("服务器地址"), focused: focusedField == .server) {
+                        TextField(L10n.t("默认官方节点"), text: $serverInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($focusedField, equals: .server)
                     }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: "测速") {
+                        N4SecondaryButton(title: L10n.t("测速")) {
                             Task { await vm.pingServer(manual: true) }
                         }
-                        N4PrimaryButton(title: "保存") {
+                        N4PrimaryButton(title: L10n.t("保存")) {
                             Task { await vm.updateServerURL(serverInput) }
                         }
                     }
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4SecondaryButton(
-                        title: vm.updateState.available != nil ? "查看新版本并安装" : (vm.updateState.checking ? "检查更新中…" : "检查更新"),
+                        title: vm.updateState.available != nil ? L10n.t("查看新版本并安装") : (vm.updateState.checking ? L10n.t("检查更新中…") : L10n.t("检查更新")),
                         icon: "arrow.down.circle",
                         disabled: vm.updateState.checking
                     ) {
@@ -225,7 +227,7 @@ struct N4SettingsView: View {
                 }
 
                 if vm.user != nil {
-                    N4SecondaryButton(title: "退出登录", icon: "rectangle.portrait.and.arrow.right", danger: true) {
+                    N4SecondaryButton(title: L10n.t("退出登录"), icon: "rectangle.portrait.and.arrow.right", danger: true) {
                         Task {
                             await vm.signOut()
                             onSignedOut()
@@ -261,8 +263,8 @@ struct N4SettingsView: View {
 
 private func decoderModeLabel(_ mode: DecoderMode) -> String {
     switch mode {
-    case .auto: return "自动"
-    case .hardware: return "硬件"
-    case .software: return "软件"
+    case .auto: return L10n.t("自动")
+    case .hardware: return L10n.t("硬件")
+    case .software: return L10n.t("软件")
     }
 }

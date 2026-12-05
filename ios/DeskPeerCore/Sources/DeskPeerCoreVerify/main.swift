@@ -2780,6 +2780,15 @@ struct DeskPeerCoreVerify {
             expect(deletedIce == CustomIceResponse(mode: "off"), "ApiClient.deleteCustomIce resets to mode=off")
         }
 
+        // AppLanguage wire values stay aligned with desktop `normalizeLangTag`.
+        expect(AppLanguage.normalize("zh-CN") == .zhHans && AppLanguage.normalize("en-US") == .english, "AppLanguage normalizes zh/en aliases")
+        expect(AppLanguage.normalize("fr") == .system && AppLanguage.normalize(nil) == .system, "AppLanguage unknown values follow system")
+        expect(AppLanguage.system.usesChinese(systemPreferred: ["zh-Hans-CN"]) && !AppLanguage.system.usesChinese(systemPreferred: ["en-US"]), "AppLanguage system follows first preferred language")
+        CoreL10n.install { $0 == "信令服务返回错误" ? "Signaling server returned an error" : $0 }
+        expect(SignalErrorFormatter.format(nil) == "Signaling server returned an error", "CoreL10n hook translates core error messages")
+        CoreL10n.reset()
+        expect(SignalErrorFormatter.format(nil) == "信令服务返回错误", "CoreL10n.reset restores default Chinese source strings")
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

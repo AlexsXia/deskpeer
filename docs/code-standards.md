@@ -45,7 +45,7 @@
   - `TestLegacyUIFilesDoNotBloat`：锁死 `session_controller.go`、`devices_view.go`、`components.go`、`quick_connect_view.go`、`home_view.go` 五个旧桌面 UI 文件行数上限；
   - `TestMobileN4DirectoriesCleanWhenPresent`：校验 Android `ui/n4` 与 iOS `UI/N4` 手写文件 `≤ 400` 行且 `styles` 目录外无硬编码十六进制色值。
 - **UI 渲染性能与无障碍红线**：远控高频指标（FPS / RTT / 丢帧）仅叶子节点局部刷新且不得覆盖持久化文件传输卡片（守卫 `L-010`）；无数据变化的心跳不触发列表重排或打断动画；主窗口不可见或隐藏至托盘时暂停纯视觉轮询；动效统一接入 `ReduceMotion` 降级契约。
-- 用户可见文案同步更新桌面端 `cmd/deskpeer/i18n.go` 与 Android `values/strings.xml`、`values-zh/strings.xml`（及对应多语言资源）。
+- 用户可见文案同步更新桌面端 `cmd/deskpeer/i18n.go` 与 Android `values/strings.xml`、`values-zh/strings.xml`（及对应多语言资源）；iOS N4 文案走 `L10n.t/f` 并同步 `ios/DeskPeerApp/Resources/en.lproj/Localizable.strings`（见 `LESSONS.md` L-048，由 `internal/repoguard/mobile_i18n_test.go` 守卫）。
 
 ## 6. 安全、隐私与 Cloudflare 红线
 

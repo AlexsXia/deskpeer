@@ -38,7 +38,7 @@ struct N4GuestCodeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
                 HStack {
-                    Text("远控码连接")
+                    Text(L10n.t("远控码连接"))
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.textPrimary)
                     Spacer()
@@ -48,12 +48,12 @@ struct N4GuestCodeView: View {
                         bg: n4.keycapStart
                     )
                 }
-                Text(connectMode == 0 ? "输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。" : "输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。")
+                Text(connectMode == 0 ? L10n.t("输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。") : L10n.t("输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。"))
                     .font(.system(size: N4TokensGen.textSm))
                     .foregroundStyle(n4.textSecondary)
 
                 N4HeroCard(padding: N4TokensGen.spaceS4) {
-                    N4SegmentedRow(items: ["人工确认", "无人值守 PIN"], selectedIndex: connectMode) { idx in
+                    N4SegmentedRow(items: [L10n.t("人工确认"), L10n.t("无人值守 PIN")], selectedIndex: connectMode) { idx in
                         withAnimation(N4Motion.soft(reduced: reducedMotion)) {
                             connectMode = idx
                         }
@@ -63,7 +63,7 @@ struct N4GuestCodeView: View {
                     codeSlotsRow
                     Spacer().frame(height: N4TokensGen.spaceS3)
 
-                    N4FieldBox(label: connectMode == 0 ? "目标 9 位远控码" : "目标 9 位固定设备码", focused: focusedField == .code) {
+                    N4FieldBox(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码"), focused: focusedField == .code) {
                         TextField("000-000-000", text: $digits)
                             .keyboardType(.numberPad)
                             .focused($focusedField, equals: .code)
@@ -74,12 +74,12 @@ struct N4GuestCodeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS2)
 
                     HStack(spacing: N4TokensGen.spaceS2) {
-                        N4SecondaryButton(title: "粘贴", icon: "doc.on.clipboard") {
+                        N4SecondaryButton(title: L10n.t("粘贴"), icon: "doc.on.clipboard") {
                             let raw = UIPasteboard.general.string ?? ""
                             let clean = RemoteCodeFormatter.normalize(raw)
                             if !clean.isEmpty { digits = clean }
                         }
-                        N4SecondaryButton(title: "清空", icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
+                        N4SecondaryButton(title: L10n.t("清空"), icon: "xmark.circle", disabled: digits.isEmpty && unattendedPin.isEmpty) {
                             digits = ""
                             unattendedPin = ""
                         }
@@ -88,14 +88,14 @@ struct N4GuestCodeView: View {
                     if connectMode == 1 {
                         VStack(spacing: 0) {
                             Spacer().frame(height: N4TokensGen.spaceS3)
-                            N4FieldBox(label: "6 位无人值守 PIN", focused: focusedField == .pin) {
+                            N4FieldBox(label: L10n.t("6 位无人值守 PIN"), focused: focusedField == .pin) {
                                 HStack {
                                     if showPin {
-                                        TextField("6 位数字 PIN", text: $unattendedPin)
+                                        TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
                                             .keyboardType(.numberPad)
                                             .focused($focusedField, equals: .pin)
                                     } else {
-                                        SecureField("6 位数字 PIN", text: $unattendedPin)
+                                        SecureField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
                                             .keyboardType(.numberPad)
                                             .focused($focusedField, equals: .pin)
                                     }
@@ -114,10 +114,10 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SegmentedRow(items: ["完整控制", "仅观看", "文件传输"], selectedIndex: permissionMode) { permissionMode = $0 }
+                    N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4ToggleRow(title: "强制使用 TURN 中继", isOn: $forceTurn)
+                    N4ToggleRow(title: L10n.t("强制使用 TURN 中继"), isOn: $forceTurn)
 
                     if let err = vm.errorMessage, !err.isEmpty {
                         Spacer().frame(height: N4TokensGen.spaceS2)
@@ -128,7 +128,7 @@ struct N4GuestCodeView: View {
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4PrimaryButton(
-                        title: connectMode == 0 ? "发起连接请求" : "PIN 免确认连接",
+                        title: connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接"),
                         icon: "arrow.right",
                         loading: vm.isBusy,
                         disabled: !canConnect
@@ -148,7 +148,7 @@ struct N4GuestCodeView: View {
 
                 if !vm.recentCodes.isEmpty {
                     N4RaisedCard(padding: N4TokensGen.spaceS4) {
-                        N4SectionLabel(text: "最近拨号记录")
+                        N4SectionLabel(text: L10n.t("最近拨号记录"))
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: N4TokensGen.spaceS2) {
                                 ForEach(vm.recentCodes, id: \.self) { recent in
@@ -175,7 +175,7 @@ struct N4GuestCodeView: View {
                     Image(systemName: "lock.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(n4.textMuted)
-                    Text(connectMode == 0 ? "临时远控码 10 分钟后自动失效，全程 DTLS-SRTP 端到端加密，不共享账号权限。" : "6 位 PIN 使用对方设备公钥端到端加密，服务器无法读取明文。")
+                    Text(connectMode == 0 ? L10n.t("临时远控码 10 分钟后自动失效，全程 DTLS-SRTP 端到端加密，不共享账号权限。") : L10n.t("6 位 PIN 使用对方设备公钥端到端加密，服务器无法读取明文。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textMuted)
                 }

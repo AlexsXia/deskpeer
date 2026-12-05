@@ -241,9 +241,9 @@ struct N4BottomBar: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusXl, style: .continuous)
         HStack(spacing: 4) {
-            item(title: isLoggedIn ? "设备" : "登录", icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle", tab: .devices)
-            item(title: "远控码", icon: "qrcode.viewfinder", tab: .guestCode)
-            item(title: "设置", icon: "gearshape", tab: .settings)
+            item(title: isLoggedIn ? L10n.t("设备") : L10n.t("登录"), icon: isLoggedIn ? "desktopcomputer" : "person.crop.circle", tab: .devices)
+            item(title: L10n.t("远控码"), icon: "qrcode.viewfinder", tab: .guestCode)
+            item(title: L10n.t("设置"), icon: "gearshape", tab: .settings)
         }
         .padding(5)
         .background(n4.heroGradient, in: shape)

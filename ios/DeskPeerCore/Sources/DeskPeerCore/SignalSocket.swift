@@ -57,7 +57,7 @@ public final class SignalSocket: NSObject, URLSessionWebSocketDelegate, @uncheck
                 guard let timedOutCont else { return }
                 task.cancel(with: .goingAway, reason: nil)
                 socket.finishAndInvalidate()
-                timedOutCont.resume(throwing: ApiException(status: 0, code: "ws_timeout", message: "信令服务器连接超时"))
+                timedOutCont.resume(throwing: ApiException(status: 0, code: "ws_timeout", message: CoreL10n.t("信令服务器连接超时")))
             }
             socket.withLock {
                 socket.openContinuation = cont
