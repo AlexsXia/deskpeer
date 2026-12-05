@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -24,7 +25,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import top.syngnat.deskpeer.BuildConfig
 import top.syngnat.deskpeer.service.UpdateDownloadService
@@ -73,8 +76,22 @@ data class UpdateUiState(
 class UpdateManager(context: Context) {
     private val appContext = context.applicationContext
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    // Dedicated HTTP/1.1 multi-connection client for parallel APK Range workers so
+    // each segment uses an independent TCP flow instead of sharing one HTTP/2 window,
+    // with a 20s read/stall timeout instead of hanging for 120s on dead sockets.
+    private val downloadClient = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
     private val json = Json { ignoreUnknownKeys = true }
     private val currentVersion = BuildConfig.ANDROID_VERSION_NAME.substringBefore('-')
@@ -377,46 +394,73 @@ class UpdateManager(context: Context) {
         }
     }
 
-    private suspend fun latestRelease(): GitHubRelease? = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=30")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
-            val body = response.body?.string() ?: throw IOException("empty release response")
-            json.decodeFromString<List<GitHubRelease>>(body)
-                .filter {
-                    !it.draft &&
-                        !it.prerelease &&
-                        it.tagName.startsWith("v") &&
-                        it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+    private suspend fun <T> executeWithRetry(
+        maxAttempts: Int = 3,
+        block: () -> T,
+    ): T {
+        var lastError: IOException? = null
+        val backoffs = longArrayOf(400L, 1000L)
+        for (attempt in 0 until maxAttempts) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateException) {
+                throw e
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt + 1 < maxAttempts) {
+                    delay(backoffs.getOrElse(attempt) { 1000L })
                 }
-                .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
-                .lastOrNull()
+            }
+        }
+        throw lastError ?: IOException("Update request failed")
+    }
+
+    private suspend fun latestRelease(): GitHubRelease? = withContext(Dispatchers.IO) {
+        executeWithRetry {
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases?per_page=30")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("GitHub release request failed: ${response.code}")
+                val body = response.body?.string() ?: throw IOException("empty release response")
+                json.decodeFromString<List<GitHubRelease>>(body)
+                    .filter {
+                        !it.draft &&
+                            !it.prerelease &&
+                            it.tagName.startsWith("v") &&
+                            it.assets.any { asset -> asset.name.endsWith("-universal.apk") }
+                    }
+                    .sortedWith { left, right -> compareUpdateVersions(left.version(), right.version()) }
+                    .lastOrNull()
+            }
         }
     }
 
     private suspend fun fetchChecksum(url: String, apkName: String): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
-            val text = response.body?.string() ?: throw IOException("empty checksum response")
-            val checksum = text.lineSequence()
-                .map { it.trim().split(Regex("\\s+"), limit = 2) }
-                .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
-                ?.first()
-                ?.lowercase(Locale.US)
-                ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
-            if (!SHA256_REGEX.matches(checksum)) {
-                throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+        executeWithRetry {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "DeskPeer-Android/${BuildConfig.ANDROID_VERSION_NAME}")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("checksum request failed: ${response.code}")
+                val text = response.body?.string() ?: throw IOException("empty checksum response")
+                val checksum = text.lineSequence()
+                    .map { it.trim().split(Regex("\\s+"), limit = 2) }
+                    .firstOrNull { it.size == 2 && it[1].trimStart('*') == apkName }
+                    ?.first()
+                    ?.lowercase(Locale.US)
+                    ?: throw UpdateException(UpdateError.CHECKSUM, "checksum entry missing")
+                if (!SHA256_REGEX.matches(checksum)) {
+                    throw UpdateException(UpdateError.CHECKSUM, "invalid checksum format")
+                }
+                checksum
             }
-            checksum
         }
     }
 
@@ -454,7 +498,7 @@ class UpdateManager(context: Context) {
         var lastProgress = -1
         try {
             ResumableFileDownloader.download(
-                client = client,
+                client = downloadClient,
                 url = update.apkUrl,
                 sha256 = update.sha256,
                 expectedSize = update.size,
@@ -464,6 +508,9 @@ class UpdateManager(context: Context) {
                 isCancelled = { cancelFlag.get() },
                 onCallStarted = { call ->
                     coordinator.registerCall(cancelFlag, call)
+                },
+                onCallFinished = { call ->
+                    coordinator.unregisterCall(cancelFlag, call)
                 },
                 onProgress = { received, total ->
                     if (total > 0L) {

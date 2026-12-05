@@ -1319,6 +1319,220 @@ struct DeskPeerCoreVerify {
         let emptyEtagData = try Data(contentsOf: emptyEtagURL)
         expect(emptyEtagData == sampleBytes && emptyEtagHeaders.ifRanges.first == lastModHeader, "empty etag falls back to non-empty Last-Modified in If-Range")
 
+        // 7l. Parallel multi-range IPA download, segmented resume, and progress-resetting retries
+        let parPayload: Data = {
+            var buf = [UInt8](repeating: 0, count: 256 * 1024)
+            for i in 0..<buf.count {
+                buf[i] = UInt8((i &* 41 &+ (i / 251) &+ 9) & 0xFF)
+            }
+            return Data(buf)
+        }()
+        let parSha = SHA256.hash(data: parPayload).map { String(format: "%02x", $0) }.joined()
+        let parDir = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-par-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parDir) }
+        final class ParallelProbeStats: @unchecked Sendable {
+            let lock = NSLock()
+            var rangeRequests = 0
+            var failMiddle = false
+            var resumedBytesServed = 0
+            var flakyRequests = 0
+        }
+        let parStats = ParallelProbeStats()
+        HardeningStubURLProtocol.handler = { req, proto, client in
+            let rangeHdr = req.value(forHTTPHeaderField: "Range")
+            if let rangeHdr, rangeHdr.hasPrefix("bytes=") {
+                let spec = String(rangeHdr.dropFirst(6))
+                let parts = spec.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+                let start = Int(parts[0]) ?? 0
+                let end = (parts.count > 1 && !parts[1].isEmpty) ? (Int(parts[1]) ?? (parPayload.count - 1)) : (parPayload.count - 1)
+                let shouldFail = parStats.lock.withLock { () -> Bool in
+                    parStats.rangeRequests += 1
+                    return parStats.failMiddle && start >= 64 * 1024 && start < 128 * 1024
+                }
+                if shouldFail {
+                    let resp = HTTPURLResponse(url: req.url!, statusCode: 502, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "0"])!
+                    client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client.urlProtocolDidFinishLoading(proto)
+                    return
+                }
+                let slice = Data(parPayload[start...end])
+                parStats.lock.withLock {
+                    if !parStats.failMiddle {
+                        parStats.resumedBytesServed += slice.count
+                    }
+                }
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Accept-Ranges": "bytes",
+                        "ETag": "\"ios-par-v1\"",
+                        "Content-Range": "bytes \(start)-\(end)/\(parPayload.count)",
+                        "Content-Length": "\(slice.count)"
+                    ]
+                )!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: slice)
+                client.urlProtocolDidFinishLoading(proto)
+            } else {
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Accept-Ranges": "bytes",
+                        "ETag": "\"ios-par-v1\"",
+                        "Content-Length": "\(parPayload.count)"
+                    ]
+                )!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                if parStats.lock.withLock({ parStats.failMiddle }) {
+                    client.urlProtocol(proto, didLoad: Data(parPayload.prefix(64 * 1024)))
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) {
+                        client.urlProtocol(proto, didLoad: Data(parPayload.dropFirst(64 * 1024)))
+                        client.urlProtocolDidFinishLoading(proto)
+                    }
+                } else {
+                    client.urlProtocol(proto, didLoad: parPayload)
+                    client.urlProtocolDidFinishLoading(proto)
+                }
+            }
+        }
+
+        let parRel = AppReleaseInfo(
+            version: "0.0.57",
+            tag: "v0.0.57",
+            ipaName: "parallel.ipa",
+            ipaUrl: URL(string: "https://example.com/parallel.ipa")!,
+            size: Int64(parPayload.count),
+            sha256: parSha
+        )
+        let parFile = try await hardChecker.downloadIpa(
+            parRel,
+            updatesDirectory: parDir,
+            maxAutoRetries: 0,
+            concurrency: 4,
+            parallelThresholdBytes: 64 * 1024,
+            chunkSizeBytes: 64 * 1024
+        ) { _ in }
+        expect(try Data(contentsOf: parFile) == parPayload, "parallel multi-range IPA matches exact payload and SHA-256")
+        expect(parStats.lock.withLock { parStats.rangeRequests } >= 3, "parallel IPA download issued concurrent Range requests")
+
+        // Segmented failure + resume only missing chunks
+        let segRel = AppReleaseInfo(
+            version: "0.0.57",
+            tag: "v0.0.57",
+            ipaName: "segmented.ipa",
+            ipaUrl: URL(string: "https://example.com/segmented.ipa")!,
+            size: Int64(parPayload.count),
+            sha256: parSha
+        )
+        parStats.lock.withLock {
+            parStats.failMiddle = true
+            parStats.resumedBytesServed = 0
+        }
+        var segFailed = false
+        do {
+            _ = try await hardChecker.downloadIpa(
+                segRel,
+                updatesDirectory: parDir,
+                maxAutoRetries: 0,
+                concurrency: 4,
+                parallelThresholdBytes: 64 * 1024,
+                chunkSizeBytes: 64 * 1024
+            ) { _ in }
+        } catch {
+            segFailed = true
+        }
+        expect(segFailed, "segmented download surfaces error when middle chunk fails with maxAutoRetries=0")
+        let segMetaURL = parDir.appendingPathComponent("segmented.ipa.part.meta")
+        let segMeta = try? JSONDecoder().decode(AppUpdateChecker.PartMeta.self, from: Data(contentsOf: segMetaURL))
+        expect(segMeta?.segmented == true && !(segMeta?.completedRanges ?? []).isEmpty, "segmented failure persists completedRanges metadata")
+
+        parStats.lock.withLock {
+            parStats.failMiddle = false
+            parStats.resumedBytesServed = 0
+        }
+        let segResumedFile = try await hardChecker.downloadIpa(
+            segRel,
+            updatesDirectory: parDir,
+            maxAutoRetries: 0,
+            concurrency: 4,
+            parallelThresholdBytes: 64 * 1024,
+            chunkSizeBytes: 64 * 1024
+        ) { _ in }
+        expect(try Data(contentsOf: segResumedFile) == parPayload, "segmented resume produces exact full IPA")
+        expect(parStats.lock.withLock { parStats.resumedBytesServed } < parPayload.count, "segmented resume downloads only missing bytes")
+
+        // Progress-resetting retries survive 5 drops with maxAutoRetries=2
+        let flakyPayload: Data = {
+            var buf = [UInt8](repeating: 0, count: 440 * 1024)
+            for i in 0..<buf.count {
+                buf[i] = UInt8((i &* 17 &+ (i / 131) &+ 5) & 0xFF)
+            }
+            return Data(buf)
+        }()
+        let flakySha = SHA256.hash(data: flakyPayload).map { String(format: "%02x", $0) }.joined()
+        let dropEvery = 80 * 1024
+        HardeningStubURLProtocol.handler = { req, proto, client in
+            parStats.lock.withLock { parStats.flakyRequests += 1 }
+            let start: Int
+            if let rng = req.value(forHTTPHeaderField: "Range"), rng.hasPrefix("bytes=") {
+                start = Int(rng.dropFirst(6).split(separator: "-", maxSplits: 1).first ?? "0") ?? 0
+            } else {
+                start = 0
+            }
+            let end = min(start + dropEvery, flakyPayload.count)
+            let slice = Data(flakyPayload[start..<end])
+            let resp: HTTPURLResponse
+            if start == 0 {
+                resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["ETag": "\"ios-flaky\"", "Content-Length": "\(flakyPayload.count)"]
+                )!
+            } else {
+                resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "ETag": "\"ios-flaky\"",
+                        "Content-Range": "bytes \(start)-\(flakyPayload.count - 1)/\(flakyPayload.count)",
+                        "Content-Length": "\(flakyPayload.count - start)"
+                    ]
+                )!
+            }
+            client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(proto, didLoad: slice)
+            if end < flakyPayload.count {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) {
+                    client.urlProtocol(proto, didFailWithError: URLError(.networkConnectionLost))
+                }
+            } else {
+                client.urlProtocolDidFinishLoading(proto)
+            }
+        }
+        let flakyRel = AppReleaseInfo(
+            version: "0.0.57",
+            tag: "v0.0.57",
+            ipaName: "flaky.ipa",
+            ipaUrl: URL(string: "https://example.com/flaky.ipa")!,
+            size: Int64(flakyPayload.count),
+            sha256: flakySha
+        )
+        let flakyFile = try await hardChecker.downloadIpa(
+            flakyRel,
+            updatesDirectory: parDir,
+            maxAutoRetries: 2,
+            retryBackoffMs: [5],
+            concurrency: 1
+        ) { _ in }
+        expect(try Data(contentsOf: flakyFile) == flakyPayload, "progress-resetting retries survive 5 mid-stream drops with maxAutoRetries=2")
+        expect(parStats.lock.withLock { parStats.flakyRequests } >= 6, "flaky download completed across >= 6 requests")
+
         let shaFile = FileManager.default.temporaryDirectory.appendingPathComponent("deskpeer-verify-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: shaFile) }
         try Data("hello".utf8).write(to: shaFile)

@@ -664,6 +664,7 @@ func (a *app) signOut() {
 	a.stopAccountSync()
 	a.stopManagedAgent()
 	a.clearSession()
+	a.clearWindowsServiceSession()
 	a.localAgent = localAgentState{}
 	a.devices = nil
 	a.devicePreviews = nil

@@ -14,6 +14,15 @@ func TestShouldDeferToWindowsService(t *testing.T) {
 	if !shouldDeferToWindowsService(true, true, nil) {
 		t.Fatal("expected defer=true when service running, config matches, and sync succeeded")
 	}
+	if !shouldPreserveExistingServiceSession(true, true) {
+		t.Fatal("shareOnly sync must preserve existing valid service-session.json")
+	}
+	if shouldPreserveExistingServiceSession(true, false) {
+		t.Fatal("shareOnly sync should proceed when no valid service-session.json exists")
+	}
+	if shouldPreserveExistingServiceSession(false, true) {
+		t.Fatal("signed-in sync must update service-session.json")
+	}
 	for _, tc := range []struct {
 		name    string
 		running bool

@@ -115,12 +115,28 @@ func renderPhaseFooter(c *ui.Context, tok styles.Tokens, st uibridge.UpdateState
 				Height:       36,
 				ReduceMotion: reduceMotion,
 			}, act.Update.Install)
-		case uibridge.UpdatePhaseDownloading, uibridge.UpdatePhaseChecking:
+		case uibridge.UpdatePhaseDownloading:
+			kit.KeycapButton(c, tok, act.Translate("Cancel download"), kit.ButtonOpts{
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, act.Update.Cancel)
+		case uibridge.UpdatePhaseChecking:
 			kit.KeycapButton(c, tok, act.Translate("Working…"), kit.ButtonOpts{
 				Height:       36,
 				Disabled:     true,
 				ReduceMotion: reduceMotion,
 			}, nil)
+		case uibridge.UpdatePhaseError:
+			kit.KeycapButton(c, tok, act.Translate("Download on GitHub"), kit.ButtonOpts{
+				Icon:         icons.Download,
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, act.Update.OpenURL)
+			kit.PrimaryButton(c, tok, act.Translate("Retry"), kit.ButtonOpts{
+				Icon:         icons.Refresh,
+				Height:       36,
+				ReduceMotion: reduceMotion,
+			}, act.Update.Retry)
 		default:
 			kit.KeycapButton(c, tok, act.Translate("Check now"), kit.ButtonOpts{
 				Icon:         icons.Refresh,

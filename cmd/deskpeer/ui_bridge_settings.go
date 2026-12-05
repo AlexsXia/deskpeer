@@ -382,8 +382,16 @@ func (a *app) buildN4UpdateState() uibridge.UpdateState {
 		}
 	}
 	progDetail := ""
-	if a.updates.total > 0 {
+	if a.updates.phase == updateInstalling {
+		progDetail = tr("Installing update…")
+	} else if a.updates.total > 0 {
 		progDetail = fmt.Sprintf("%.1f MB / %.1f MB", float64(a.updates.downloaded)/(1024*1024), float64(a.updates.total)/(1024*1024))
+		if a.updates.speed > 0 {
+			progDetail += " · " + updateRate(a.updates.speed)
+			if remaining := updateRemaining(a.updates.downloaded, a.updates.total, a.updates.speed); remaining != "" {
+				progDetail += " · " + remaining
+			}
+		}
 	}
 	return uibridge.UpdateState{
 		Open:             a.updates.open && !a.hostApprovalOpen,
@@ -406,7 +414,10 @@ func (a *app) buildN4UpdateActions() uibridge.UpdateActions {
 		Close:    func() { a.updates.open = false },
 		CheckNow: func() { a.checkForUpdates(true) },
 		Download: a.downloadUpdate,
+		Retry:    a.retryUpdate,
+		Cancel:   a.cancelUpdateDownload,
 		Install:  a.restartForUpdate,
+		OpenURL:  a.openUpdateReleasesPage,
 	}
 }
 

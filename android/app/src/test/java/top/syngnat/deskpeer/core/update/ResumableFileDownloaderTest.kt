@@ -804,4 +804,268 @@ class ResumableFileDownloaderTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun parallelDownloadUsesMultipleConnectionsAndBeatsSingleStream() = runBlocking {
+        val payload = samplePayload(256 * 1024)
+        val sha = sha256Hex(payload)
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+
+        fun writeThrottled(out: OutputStream, offset: Int, length: Int) {
+            var pos = offset
+            val end = offset + length
+            while (pos < end) {
+                val n = minOf(16 * 1024, end - pos)
+                out.write(payload, pos, n)
+                out.flush()
+                pos += n
+                Thread.sleep(15L)
+            }
+        }
+
+        MiniHttpServer { headers, out ->
+            val cur = inFlight.incrementAndGet()
+            maxInFlight.accumulateAndGet(cur, ::maxOf)
+            try {
+                val range = headers["range"]
+                if (range != null && range.startsWith("bytes=")) {
+                    val parts = range.removePrefix("bytes=").split("-")
+                    val start = parts[0].toInt()
+                    val end = if (parts.size > 1 && parts[1].isNotEmpty()) parts[1].toInt() else payload.size - 1
+                    val len = end - start + 1
+                    out.writeHttpResponse(
+                        statusLine = "206 Partial Content",
+                        headers = listOf(
+                            "Accept-Ranges" to "bytes",
+                            "ETag" to "\"par-apk-v1\"",
+                            "Content-Range" to "bytes $start-$end/${payload.size}",
+                            "Content-Length" to len.toString(),
+                        ),
+                    )
+                    writeThrottled(out, start, len)
+                } else {
+                    out.writeHttpResponse(
+                        statusLine = "200 OK",
+                        headers = listOf(
+                            "Accept-Ranges" to "bytes",
+                            "ETag" to "\"par-apk-v1\"",
+                            "Content-Length" to payload.size.toString(),
+                        ),
+                    )
+                    writeThrottled(out, 0, payload.size)
+                }
+            } finally {
+                inFlight.decrementAndGet()
+            }
+        }.use { server ->
+            val url = "http://127.0.0.1:${server.port}/par.apk"
+            val client = OkHttpClient()
+
+            val singlePart = File(tempFolder.root, "single.apk.part")
+            val t0 = System.nanoTime()
+            ResumableFileDownloader.download(
+                client = client,
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = singlePart,
+                metaFile = ResumableFileDownloader.metaFileFor(singlePart),
+                concurrency = 1,
+                maxAutoRetries = 0,
+            )
+            val singleMs = (System.nanoTime() - t0) / 1_000_000L
+            assertArrayEquals(payload, singlePart.readBytes())
+
+            maxInFlight.set(0)
+            val parPart = File(tempFolder.root, "parallel.apk.part")
+            val t1 = System.nanoTime()
+            ResumableFileDownloader.download(
+                client = client,
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = parPart,
+                metaFile = ResumableFileDownloader.metaFileFor(parPart),
+                concurrency = 4,
+                parallelThresholdBytes = 64L * 1024L,
+                chunkSizeBytes = 64L * 1024L,
+                maxAutoRetries = 0,
+            )
+            val parMs = (System.nanoTime() - t1) / 1_000_000L
+            assertArrayEquals(payload, parPart.readBytes())
+            assertTrue("expected >= 3 concurrent range connections, got ${maxInFlight.get()}", maxInFlight.get() >= 3)
+            assertTrue("expected parallel (${parMs}ms) faster than single (${singleMs}ms)", parMs < singleMs)
+        }
+    }
+
+    @Test
+    fun parallelDownloadPersistsSegmentsAndResumesOnlyMissing() = runBlocking {
+        val payload = samplePayload(256 * 1024)
+        val sha = sha256Hex(payload)
+        val failMiddle = AtomicInteger(1)
+        val resumedServed = AtomicLong(0L)
+        val middleHit = CountDownLatch(1)
+
+        MiniHttpServer { headers, out ->
+            val range = headers["range"]
+            if (range == null) {
+                out.writeHttpResponse(
+                    statusLine = "200 OK",
+                    headers = listOf(
+                        "Accept-Ranges" to "bytes",
+                        "ETag" to "\"seg-v1\"",
+                        "Content-Length" to payload.size.toString(),
+                    ),
+                    body = payload,
+                    offset = 0,
+                    length = 64 * 1024,
+                )
+                middleHit.await(2, TimeUnit.SECONDS)
+                runCatching {
+                    out.write(payload, 64 * 1024, payload.size - 64 * 1024)
+                    out.flush()
+                }
+                return@MiniHttpServer
+            }
+            val parts = range.removePrefix("bytes=").split("-")
+            val start = parts[0].toInt()
+            val end = if (parts.size > 1 && parts[1].isNotEmpty()) parts[1].toInt() else payload.size - 1
+            if (failMiddle.get() == 1 && start >= 64 * 1024 && start < 128 * 1024) {
+                middleHit.countDown()
+                out.writeHttpResponse(
+                    statusLine = "502 Bad Gateway",
+                    headers = listOf("Content-Length" to "0"),
+                )
+                return@MiniHttpServer
+            }
+            val len = end - start + 1
+            if (failMiddle.get() == 0) {
+                resumedServed.addAndGet(len.toLong())
+            }
+            out.writeHttpResponse(
+                statusLine = "206 Partial Content",
+                headers = listOf(
+                    "Accept-Ranges" to "bytes",
+                    "ETag" to "\"seg-v1\"",
+                    "Content-Range" to "bytes $start-$end/${payload.size}",
+                    "Content-Length" to len.toString(),
+                ),
+                body = payload,
+                offset = start,
+                length = len,
+            )
+        }.use { server ->
+            val url = "http://127.0.0.1:${server.port}/seg.apk"
+            val client = OkHttpClient()
+            val partFile = File(tempFolder.root, "seg.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+
+            try {
+                ResumableFileDownloader.download(
+                    client = client,
+                    url = url,
+                    sha256 = sha,
+                    expectedSize = payload.size.toLong(),
+                    userAgent = "DeskPeer-Test",
+                    partFile = partFile,
+                    metaFile = metaFile,
+                    concurrency = 4,
+                    parallelThresholdBytes = 64L * 1024L,
+                    chunkSizeBytes = 64L * 1024L,
+                    maxAutoRetries = 0,
+                )
+                fail("expected failure when middle chunk returns 502 with maxAutoRetries=0")
+            } catch (_: IOException) {
+            }
+
+            val partialProgress = ResumableFileDownloader.readResumableProgress(
+                partFile = partFile,
+                metaFile = metaFile,
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+            )
+            assertNotNull("expected partial segmented progress recorded", partialProgress)
+            assertTrue("expected partial progress in (0, 1), got $partialProgress", partialProgress!! > 0f && partialProgress < 1f)
+
+            failMiddle.set(0)
+            ResumableFileDownloader.download(
+                client = client,
+                url = url,
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                concurrency = 4,
+                parallelThresholdBytes = 64L * 1024L,
+                chunkSizeBytes = 64L * 1024L,
+                maxAutoRetries = 0,
+            )
+            assertArrayEquals(payload, partFile.readBytes())
+            assertTrue(
+                "expected segmented resume to fetch fewer than full bytes (${resumedServed.get()} < ${payload.size})",
+                resumedServed.get() < payload.size.toLong(),
+            )
+        }
+    }
+
+    @Test
+    fun singleStreamProgressResetsRetryBudgetAcrossManyDrops() = runBlocking {
+        val payload = samplePayload(440 * 1024)
+        val sha = sha256Hex(payload)
+        val dropEvery = 80 * 1024
+        val requests = AtomicInteger(0)
+
+        MiniHttpServer { headers, out ->
+            requests.incrementAndGet()
+            val start = headers["range"]?.removePrefix("bytes=")?.substringBefore("-")?.toIntOrNull() ?: 0
+            val end = minOf(start + dropEvery, payload.size)
+            val sendLen = end - start
+            if (start == 0) {
+                out.writeHttpResponse(
+                    statusLine = "200 OK",
+                    headers = listOf(
+                        "ETag" to "\"flaky-apk\"",
+                        "Content-Length" to payload.size.toString(),
+                    ),
+                    body = payload,
+                    offset = 0,
+                    length = sendLen,
+                )
+            } else {
+                out.writeHttpResponse(
+                    statusLine = "206 Partial Content",
+                    headers = listOf(
+                        "ETag" to "\"flaky-apk\"",
+                        "Content-Range" to "bytes $start-${payload.size - 1}/${payload.size}",
+                        "Content-Length" to (payload.size - start).toString(),
+                    ),
+                    body = payload,
+                    offset = start,
+                    length = sendLen,
+                )
+            }
+        }.use { server ->
+            val partFile = File(tempFolder.root, "flaky.apk.part")
+            val metaFile = ResumableFileDownloader.metaFileFor(partFile)
+            ResumableFileDownloader.download(
+                client = OkHttpClient(),
+                url = "http://127.0.0.1:${server.port}/flaky.apk",
+                sha256 = sha,
+                expectedSize = payload.size.toLong(),
+                userAgent = "DeskPeer-Test",
+                partFile = partFile,
+                metaFile = metaFile,
+                concurrency = 1,
+                maxAutoRetries = 2,
+                retryBackoffMs = listOf(5L),
+            )
+            assertArrayEquals(payload, partFile.readBytes())
+            assertTrue("expected >= 6 requests across 5 drops, got ${requests.get()}", requests.get() >= 6)
+        }
+    }
 }

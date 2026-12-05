@@ -345,3 +345,158 @@ func TestRefreshWithFallbackAdoptsSiblingServiceSession(t *testing.T) {
 		}
 	})
 }
+
+func TestRestoreSessionFallsBackToSiblingWhenUserSessionMissingOrStale(t *testing.T) {
+	t.Run("missing user session falls back to sibling service session", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing-session.json")
+		t.Setenv("DESKPEER_SESSION_PATH", path)
+		a := &app{
+			client: client.New("http://127.0.0.1"),
+			siblingSessionLoader: func() (sessionstore.Session, bool) {
+				return sessionstore.Session{
+					AccessToken:     "svc-access",
+					RefreshToken:    "svc-refresh",
+					AccessExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+				}, true
+			},
+		}
+		got, ok := a.loadInitialRestoreSession()
+		if !ok || got.RefreshToken != "svc-refresh" {
+			t.Fatalf("loadInitialRestoreSession = (%#v, %v), want svc-refresh", got, ok)
+		}
+	})
+
+	t.Run("startup prefers fresher sibling refresh token over revoked user session", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "session.json")
+		t.Setenv("DESKPEER_SESSION_PATH", path)
+		staleExp := time.Now().UTC().Add(-2 * time.Hour)
+		newerExp := time.Now().UTC().Add(-5 * time.Minute)
+		if err := sessionstore.SaveSession(path, sessionstore.Session{
+			AccessToken:     "stale-access",
+			RefreshToken:    "revoked-user-refresh",
+			AccessExpiresAt: staleExp,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var refreshCalls []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/auth/refresh":
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, "bad json", http.StatusBadRequest)
+					return
+				}
+				refreshCalls = append(refreshCalls, body["refresh_token"])
+				if body["refresh_token"] == "fresh-service-refresh" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"access_token":  "restored-access",
+						"refresh_token": "restored-refresh",
+						"expires_in":    900,
+					})
+					return
+				}
+				http.Error(w, `{"code":"invalid_refresh_token","message":"revoked"}`, http.StatusUnauthorized)
+			case "/api/v1/me":
+				if got := r.Header.Get("Authorization"); got != "Bearer restored-access" {
+					http.Error(w, "wrong access", http.StatusUnauthorized)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-42", "email": "owner@example.com"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		a := &app{
+			client: client.New(server.URL),
+			siblingSessionLoader: func() (sessionstore.Session, bool) {
+				return sessionstore.Session{
+					AccessToken:     "expired-svc-access",
+					RefreshToken:    "fresh-service-refresh",
+					AccessExpiresAt: newerExp,
+				}, true
+			},
+		}
+		saved, err := sessionstore.LoadSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err := a.restoreSavedSession(context.Background(), saved)
+		if err != nil {
+			t.Fatalf("restoreSavedSession failed: %v", err)
+		}
+		if user.ID != "user-42" {
+			t.Fatalf("user = %#v, want user-42", user)
+		}
+		if len(refreshCalls) != 1 || refreshCalls[0] != "fresh-service-refresh" {
+			t.Fatalf("refreshCalls = %v, want single call with fresh-service-refresh", refreshCalls)
+		}
+		stored, err := sessionstore.LoadSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.RefreshToken != "restored-refresh" {
+			t.Fatalf("stored user session = %#v, want restored-refresh synced back", stored)
+		}
+	})
+
+	t.Run("startup adopts unexpired sibling access token without rotating", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "session.json")
+		t.Setenv("DESKPEER_SESSION_PATH", path)
+		if err := sessionstore.SaveSession(path, sessionstore.Session{
+			AccessToken:     "expired-user-access",
+			RefreshToken:    "revoked-user-refresh",
+			AccessExpiresAt: time.Now().UTC().Add(-time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/auth/refresh":
+				t.Error("must not rotate refresh token when sibling access token is still valid")
+				http.Error(w, "unexpected refresh", http.StatusInternalServerError)
+			case "/api/v1/me":
+				if got := r.Header.Get("Authorization"); got != "Bearer valid-svc-access" {
+					http.Error(w, "wrong access", http.StatusUnauthorized)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-7", "email": "svc@example.com"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		a := &app{
+			client: client.New(server.URL),
+			siblingSessionLoader: func() (sessionstore.Session, bool) {
+				return sessionstore.Session{
+					AccessToken:     "valid-svc-access",
+					RefreshToken:    "valid-svc-refresh",
+					AccessExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+				}, true
+			},
+		}
+		saved, err := sessionstore.LoadSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		user, err := a.restoreSavedSession(context.Background(), saved)
+		if err != nil {
+			t.Fatalf("restoreSavedSession failed: %v", err)
+		}
+		if user.ID != "user-7" {
+			t.Fatalf("user = %#v, want user-7", user)
+		}
+		stored, err := sessionstore.LoadSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.RefreshToken != "valid-svc-refresh" || stored.AccessToken != "valid-svc-access" {
+			t.Fatalf("stored session = %#v, want valid-svc tokens synced back", stored)
+		}
+	})
+}

@@ -272,6 +272,17 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 				healedUserSID = targetSID
 				healSharedServiceDataDir(h.log, targetSID)
 			},
+			onSessionChanged: func() {
+				targetSID := strings.TrimSpace(h.config.OwnerSID)
+				if targetSID == "" {
+					targetSID = healedUserSID
+				}
+				if targetSID == "" {
+					targetSID = activeConsoleUserSID(windows.WTSGetActiveConsoleSessionId())
+				}
+				targetSID = resolveServiceDataOwnerSID(h.config.OwnerSID, targetSID)
+				healSharedServiceDataDir(h.log, targetSID)
+			},
 		}
 		runner.Run(ctx)
 		close(finished)

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,12 +21,20 @@ import (
 
 var errInsecureURL = errors.New("insecure update URL")
 
+// byteRange represents an inclusive byte interval [Start, End].
+type byteRange struct {
+	Start int64 `json:"s"`
+	End   int64 `json:"e"`
+}
+
 type partMeta struct {
-	URL          string `json:"url"`
-	ETag         string `json:"etag,omitempty"`
-	LastModified string `json:"last_modified,omitempty"`
-	TotalSize    int64  `json:"total_size,omitempty"`
-	UpdatedAt    int64  `json:"updated_at"`
+	URL             string      `json:"url"`
+	ETag            string      `json:"etag,omitempty"`
+	LastModified    string      `json:"last_modified,omitempty"`
+	TotalSize       int64       `json:"total_size,omitempty"`
+	Segmented       bool        `json:"segmented,omitempty"`
+	CompletedRanges []byteRange `json:"completed_ranges,omitempty"`
+	UpdatedAt       int64       `json:"updated_at"`
 }
 
 // DefaultCacheDir returns the OS cache directory used for partial update archives.
@@ -47,6 +56,8 @@ func (s *ResumableSource) PurgeAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.resumedBytes.Store(0)
+	s.downloadedBytes.Store(0)
+	s.totalBytes.Store(0)
 	entries, err := os.ReadDir(s.cacheDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -85,6 +96,21 @@ func (s *ResumableSource) inspectCacheLocked(rawURL, partPath, metaPath string) 
 		_ = os.Remove(partPath)
 		_ = os.Remove(metaPath)
 		return 0, partMeta{URL: rawURL}
+	}
+	if meta.Segmented {
+		if meta.TotalSize <= 0 || meta.TotalSize > s.maxBytes || info.Size() != meta.TotalSize {
+			_ = os.Remove(partPath)
+			_ = os.Remove(metaPath)
+			return 0, partMeta{URL: rawURL}
+		}
+		meta.CompletedRanges = normalizeRanges(meta.CompletedRanges, meta.TotalSize)
+		done := completedBytes(meta.CompletedRanges)
+		if done <= 0 {
+			_ = os.Remove(partPath)
+			_ = os.Remove(metaPath)
+			return 0, partMeta{URL: rawURL}
+		}
+		return done, meta
 	}
 	if meta.TotalSize > 0 && (meta.TotalSize > s.maxBytes || info.Size() > meta.TotalSize) {
 		_ = os.Remove(partPath)
@@ -195,11 +221,13 @@ func cacheKey(rawURL string) string {
 
 func mergeResponseMeta(rawURL string, h http.Header, total int64, prev partMeta) partMeta {
 	meta := partMeta{
-		URL:          rawURL,
-		ETag:         strings.TrimSpace(h.Get("ETag")),
-		LastModified: strings.TrimSpace(h.Get("Last-Modified")),
-		TotalSize:    total,
-		UpdatedAt:    time.Now().Unix(),
+		URL:             rawURL,
+		ETag:            strings.TrimSpace(h.Get("ETag")),
+		LastModified:    strings.TrimSpace(h.Get("Last-Modified")),
+		TotalSize:       total,
+		Segmented:       prev.Segmented,
+		CompletedRanges: append([]byteRange(nil), prev.CompletedRanges...),
+		UpdatedAt:       time.Now().Unix(),
 	}
 	if meta.ETag == "" {
 		meta.ETag = prev.ETag
@@ -250,6 +278,128 @@ func writeMeta(path string, m partMeta) error {
 		return err
 	}
 	return nil
+}
+
+// normalizeRanges filters invalid intervals, sorts by Start, and merges overlapping or adjacent intervals.
+func normalizeRanges(ranges []byteRange, totalSize int64) []byteRange {
+	if len(ranges) == 0 || totalSize <= 0 {
+		return nil
+	}
+	filtered := make([]byteRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r.Start < 0 || r.End < r.Start || r.Start >= totalSize {
+			continue
+		}
+		end := r.End
+		if end >= totalSize {
+			end = totalSize - 1
+		}
+		filtered = append(filtered, byteRange{Start: r.Start, End: end})
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].Start != filtered[j].Start {
+			return filtered[i].Start < filtered[j].Start
+		}
+		return filtered[i].End < filtered[j].End
+	})
+	merged := make([]byteRange, 0, len(filtered))
+	cur := filtered[0]
+	for i := 1; i < len(filtered); i++ {
+		next := filtered[i]
+		if next.Start <= cur.End+1 {
+			if next.End > cur.End {
+				cur.End = next.End
+			}
+			continue
+		}
+		merged = append(merged, cur)
+		cur = next
+	}
+	merged = append(merged, cur)
+	return merged
+}
+
+func mergeRange(existing []byteRange, add byteRange, totalSize int64) []byteRange {
+	if add.Start < 0 || add.End < add.Start || add.Start >= totalSize {
+		return existing
+	}
+	if add.End >= totalSize {
+		add.End = totalSize - 1
+	}
+	combined := make([]byteRange, 0, len(existing)+1)
+	combined = append(combined, existing...)
+	combined = append(combined, add)
+	return normalizeRanges(combined, totalSize)
+}
+
+func contiguousPrefix(normalized []byteRange) int64 {
+	if len(normalized) == 0 || normalized[0].Start != 0 {
+		return 0
+	}
+	return normalized[0].End + 1
+}
+
+func completedBytes(normalized []byteRange) int64 {
+	var total int64
+	for _, r := range normalized {
+		total += r.End - r.Start + 1
+	}
+	return total
+}
+
+func missingRanges(normalized []byteRange, totalSize int64) []byteRange {
+	if totalSize <= 0 {
+		return nil
+	}
+	var out []byteRange
+	var cursor int64
+	for _, r := range normalized {
+		if r.Start > cursor {
+			out = append(out, byteRange{Start: cursor, End: r.Start - 1})
+		}
+		if r.End+1 > cursor {
+			cursor = r.End + 1
+		}
+	}
+	if cursor < totalSize {
+		out = append(out, byteRange{Start: cursor, End: totalSize - 1})
+	}
+	return out
+}
+
+// planChunks splits missing intervals into work units, using smaller initial
+// chunks so the contiguous read prefix advances rapidly for streaming consumers.
+func planChunks(missing []byteRange, chunkSize int64) []byteRange {
+	if chunkSize <= 0 {
+		chunkSize = defaultChunkSize
+	}
+	earlyChunk := chunkSize / 2
+	if earlyChunk < minChunkSize {
+		earlyChunk = chunkSize
+	}
+	if earlyChunk > maxEarlyChunkSize {
+		earlyChunk = maxEarlyChunkSize
+	}
+	var chunks []byteRange
+	for _, gap := range missing {
+		pos := gap.Start
+		for pos <= gap.End {
+			size := chunkSize
+			if len(chunks) < 4 {
+				size = earlyChunk
+			}
+			end := pos + size - 1
+			if end > gap.End || end < pos {
+				end = gap.End
+			}
+			chunks = append(chunks, byteRange{Start: pos, End: end})
+			pos = end + 1
+		}
+	}
+	return chunks
 }
 
 // parseContentRange parses HTTP Content-Range headers such as:

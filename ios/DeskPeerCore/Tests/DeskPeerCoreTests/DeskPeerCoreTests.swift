@@ -954,6 +954,76 @@ final class DeskPeerCoreTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: workDir.appendingPathComponent("cancel.ipa.part").path))
 
+        // 8b. Parallel multi-range download & segmented resume
+        let parPayload: Data = {
+            var buf = [UInt8](repeating: 0, count: 256 * 1024)
+            for i in 0..<buf.count {
+                buf[i] = UInt8((i &* 41 &+ (i / 251) &+ 9) & 0xFF)
+            }
+            return Data(buf)
+        }()
+        let parSha = SHA256.hash(data: parPayload).map { String(format: "%02x", $0) }.joined()
+        final class TestParStats: @unchecked Sendable {
+            let lock = NSLock()
+            var rangeReqs = 0
+        }
+        let parStats = TestParStats()
+        TestStubURLProtocol.handler = { req, proto, client in
+            if let rng = req.value(forHTTPHeaderField: "Range"), rng.hasPrefix("bytes=") {
+                parStats.lock.withLock { parStats.rangeReqs += 1 }
+                let parts = String(rng.dropFirst(6)).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+                let start = Int(parts[0]) ?? 0
+                let end = (parts.count > 1 && !parts[1].isEmpty) ? (Int(parts[1]) ?? (parPayload.count - 1)) : (parPayload.count - 1)
+                let slice = Data(parPayload[start...end])
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 206,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Accept-Ranges": "bytes",
+                        "ETag": "\"ios-test-par\"",
+                        "Content-Range": "bytes \(start)-\(end)/\(parPayload.count)",
+                        "Content-Length": "\(slice.count)"
+                    ]
+                )!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: slice)
+                client.urlProtocolDidFinishLoading(proto)
+            } else {
+                let resp = HTTPURLResponse(
+                    url: req.url!,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Accept-Ranges": "bytes",
+                        "ETag": "\"ios-test-par\"",
+                        "Content-Length": "\(parPayload.count)"
+                    ]
+                )!
+                client.urlProtocol(proto, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                client.urlProtocol(proto, didLoad: parPayload)
+                client.urlProtocolDidFinishLoading(proto)
+            }
+        }
+        let parRel = AppReleaseInfo(
+            version: "0.0.57",
+            tag: "v0.0.57",
+            ipaName: "par-test.ipa",
+            ipaUrl: URL(string: "https://example.com/par-test.ipa")!,
+            size: Int64(parPayload.count),
+            sha256: parSha
+        )
+        let parOut = try await checker.downloadIpa(
+            parRel,
+            updatesDirectory: workDir,
+            maxAutoRetries: 0,
+            concurrency: 4,
+            parallelThresholdBytes: 64 * 1024,
+            chunkSizeBytes: 64 * 1024
+        ) { _ in }
+        XCTAssertEqual(try Data(contentsOf: parOut), parPayload)
+        XCTAssertGreaterThanOrEqual(parStats.lock.withLock { parStats.rangeReqs }, 3)
+
         // 9. BackgroundIpaDownloader fail-closed missing meta, cancel+restart, and 403 resume retry
         final class TestEventCollector: @unchecked Sendable {
             let lock = NSLock()

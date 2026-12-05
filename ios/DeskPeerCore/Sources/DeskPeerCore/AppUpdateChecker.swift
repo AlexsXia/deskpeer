@@ -359,6 +359,35 @@ public struct AppUpdateChecker: Sendable {
         return normalizedValidSha256(hex)
     }
 
+    private func dataWithRetry(for request: URLRequest, maxAttempts: Int = 3) async throws -> (Data, URLResponse) {
+        let backoffsMs: [UInt64] = [400, 1000]
+        var lastError: Error?
+        for attempt in 0..<max(1, maxAttempts) {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await urlSession.data(for: request)
+                if let http = response as? HTTPURLResponse,
+                   (http.statusCode == 408 || http.statusCode == 429 || (500...599).contains(http.statusCode)),
+                   attempt + 1 < maxAttempts {
+                    let delayMs = backoffsMs[min(attempt, backoffsMs.count - 1)]
+                    try await Task.sleep(nanoseconds: delayMs * 1_000_000)
+                    continue
+                }
+                return (data, response)
+            } catch {
+                if Self.isCancellationError(error) {
+                    throw error
+                }
+                lastError = error
+                if attempt + 1 < maxAttempts {
+                    let delayMs = backoffsMs[min(attempt, backoffsMs.count - 1)]
+                    try await Task.sleep(nanoseconds: delayMs * 1_000_000)
+                }
+            }
+        }
+        throw lastError ?? URLError(.cannotConnectToHost)
+    }
+
     public func checkForUpdate(
         currentVersion: String,
         locale: String = AppUpdateChecker.currentLocaleIdentifier()
@@ -375,7 +404,7 @@ public struct AppUpdateChecker: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await urlSession.data(for: req)
+            (data, response) = try await dataWithRetry(for: req)
         } catch {
             throw AppUpdateError.network("无法连接更新服务器：\(error.localizedDescription)")
         }
@@ -427,7 +456,7 @@ public struct AppUpdateChecker: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await urlSession.data(for: req)
+            (data, response) = try await dataWithRetry(for: req)
         } catch {
             throw AppUpdateError.network("获取更新校验和失败：\(error.localizedDescription)")
         }

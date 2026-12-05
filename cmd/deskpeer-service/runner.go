@@ -42,9 +42,10 @@ type sessionRunner struct {
 	pollInterval    time.Duration
 	restartDelay    time.Duration
 	yieldBackoff    time.Duration
-	configPath      string
-	agentPath       string
-	onActiveSession func(uint32)
+	configPath       string
+	agentPath        string
+	onActiveSession  func(uint32)
+	onSessionChanged func()
 }
 
 func fileFingerprint(path string) string {
@@ -167,6 +168,9 @@ func (r *sessionRunner) Run(ctx context.Context) {
 			} else if sessionFP != lastSessionFP {
 				wasSet := lastSessionFP != ""
 				lastSessionFP = sessionFP
+				if r.onSessionChanged != nil {
+					r.onSessionChanged()
+				}
 				// Never hard-kill a running healthy agent when service-session.json is
 				// rewritten during routine ~15m token refreshes. Only wake a stopped/
 				// backed-off agent immediately when fresh session credentials arrive.

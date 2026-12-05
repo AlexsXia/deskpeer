@@ -60,7 +60,15 @@ func (a *app) ensureUpdateSource() *updatecache.ResumableSource {
 	if src := a.updates.source.Load(); src != nil {
 		return src
 	}
-	src := updatecache.NewResumableSource(updatecache.Options{})
+	src := updatecache.NewResumableSource(updatecache.Options{
+		OnProgress: func(downloaded, total int64) {
+			seq := a.updates.activeSeq.Load()
+			if seq == 0 {
+				return
+			}
+			a.dispatchUpdateUI(func() { a.recordUpdateProgress(seq, downloaded, total) })
+		},
+	})
 	if a.updates.source.CompareAndSwap(nil, src) {
 		mygo.Updater.SetSource(src)
 		return src
@@ -321,6 +329,11 @@ func (a *app) recordUpdateProgress(seq uint64, downloaded, total int64) {
 	if a.updates.downloadSeq != seq || (a.updates.phase != updateDownloading && a.updates.phase != updateInstalling) {
 		return
 	}
+	// Parallel multi-range downloads report aggregate network progress ahead of
+	// mygo's sequential io.Copy reader; keep displayed progress monotonic.
+	if downloaded < a.updates.downloaded && (total <= 0 || a.updates.total <= 0 || total == a.updates.total) {
+		downloaded = a.updates.downloaded
+	}
 	now := time.Now()
 	if a.updates.startedAt.IsZero() {
 		a.updates.startedAt = now
@@ -362,6 +375,12 @@ func (a *app) retryUpdate() {
 		return
 	}
 	a.checkForUpdates(true)
+}
+
+func (a *app) openUpdateReleasesPage() {
+	go func() {
+		_ = mygo.Shell.OpenExternal("https://github.com/Syngnat/deskpeer/releases/latest")
+	}()
 }
 
 func (a *app) cancelUpdateDownload() {
