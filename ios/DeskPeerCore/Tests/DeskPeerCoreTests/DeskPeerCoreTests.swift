@@ -1918,4 +1918,162 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 160000))
         XCTAssertFalse(SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 800000))
     }
+
+    func testRemoteSessionPolicyTransientErrorsAndPrimaryMonitorSelection() {
+        let transientMsg = "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume..."
+        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg))
+        XCTAssertTrue(RemoteSessionPolicy.isTransientDesktopUnavailableError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg))
+        XCTAssertEqual(
+            RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg),
+            RemoteSessionPolicy.desktopUnavailableWarningText
+        )
+
+        // Legacy v0.0.55 agent sent transient warning under video_failed -> must not disconnect.
+        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: transientMsg))
+        XCTAssertTrue(RemoteSessionPolicy.isTransientDesktopUnavailableError(code: "video_failed", message: transientMsg))
+
+        // Real video failure stays fatal.
+        XCTAssertTrue(RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: "RTP screen video failed: encoder crashed"))
+        XCTAssertTrue(RemoteSessionPolicy.isFatalRemoteError(code: "screen_capture_failed", message: "capture failed"))
+        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required"))
+        XCTAssertEqual(
+            RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required"),
+            RemoteSessionPolicy.sasRequiresServiceWarningText
+        )
+
+        let display2Primary = [
+            MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),
+            MonitorInfo(id: 1, name: "Display 2", width: 2560, height: 1440, primary: true),
+        ]
+        XCTAssertEqual(
+            RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: nil, reportedMonitorId: 1),
+            MonitorSelectionResult(selectedId: 1, shouldRequestSelect: false)
+        )
+        XCTAssertEqual(
+            RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: nil, reportedMonitorId: nil),
+            MonitorSelectionResult(selectedId: 1, shouldRequestSelect: true)
+        )
+        XCTAssertEqual(
+            RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: 0, reportedMonitorId: 1),
+            MonitorSelectionResult(selectedId: 0, shouldRequestSelect: false)
+        )
+        XCTAssertEqual(
+            RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: 9, reportedMonitorId: 1),
+            MonitorSelectionResult(selectedId: 1, shouldRequestSelect: false)
+        )
+    }
+
+    func testHeadlessTerminalProtocolAndPolicy() throws {
+        XCTAssertEqual(Wire.channelTerminal, "terminal")
+        XCTAssertEqual(DataChannelLabels.terminal, "terminal")
+        XCTAssertEqual(Wire.controlTerminalMode, "terminal.mode")
+
+        let acceptHeadless = try Wire.decoder.decode(
+            SessionAcceptPayload.self,
+            from: Data(#"{"accepted":true,"headless":true}"#.utf8)
+        )
+        XCTAssertTrue(acceptHeadless.accepted)
+        XCTAssertTrue(acceptHeadless.headless)
+
+        let acceptLegacy = try Wire.decoder.decode(
+            SessionAcceptPayload.self,
+            from: Data(#"{"accepted":true,"video_codecs":["vp9"]}"#.utf8)
+        )
+        XCTAssertTrue(acceptLegacy.accepted)
+        XCTAssertFalse(acceptLegacy.headless)
+
+        let permsTerminal = try Wire.decoder.decode(
+            Permissions.self,
+            from: Data(#"{"clipboard":true,"files":true,"terminal":true}"#.utf8)
+        )
+        XCTAssertTrue(permsTerminal.terminal)
+        XCTAssertTrue(permsTerminal.files)
+        XCTAssertFalse(permsTerminal.screen)
+
+        let permsLegacy = try Wire.decoder.decode(
+            Permissions.self,
+            from: Data(#"{"screen":true,"mouse":true,"keyboard":true}"#.utf8)
+        )
+        XCTAssertFalse(permsLegacy.terminal)
+        XCTAssertTrue(permsLegacy.screen)
+
+        let msg = TerminalMessage(type: TerminalMessage.typeOpen, cols: 80, rows: 28)
+        let decoded = try Wire.decoder.decode(TerminalMessage.self, from: try Wire.encoder.encode(msg))
+        XCTAssertEqual(decoded, msg)
+
+        let clampedDefault = TerminalPolicy.clampSize(cols: 0, rows: -1)
+        XCTAssertEqual(clampedDefault.cols, 100)
+        XCTAssertEqual(clampedDefault.rows, 30)
+        let clampedMin = TerminalPolicy.clampSize(cols: 5, rows: 2)
+        XCTAssertEqual(clampedMin.cols, 20)
+        XCTAssertEqual(clampedMin.rows, 5)
+        let clampedMax = TerminalPolicy.clampSize(cols: 500, rows: 300)
+        XCTAssertEqual(clampedMax.cols, 300)
+        XCTAssertEqual(clampedMax.rows, 120)
+
+        let payload = Data("\u{1B}[32mhello\u{1B}[0m 中文\r\n".utf8)
+        let encoded = TerminalPolicy.encodeData(payload)
+        XCTAssertEqual(try TerminalPolicy.decodeData(encoded), payload)
+        XCTAssertEqual(TerminalPolicy.encodeData(Data()), "")
+        XCTAssertTrue(try TerminalPolicy.decodeData("").isEmpty)
+
+        let exactLimit = Data(repeating: 0x41, count: TerminalPolicy.maxChunkBytes)
+        XCTAssertEqual(try TerminalPolicy.decodeData(TerminalPolicy.encodeData(exactLimit)).count, TerminalPolicy.maxChunkBytes)
+
+        let overLimit = Data(repeating: 0x42, count: TerminalPolicy.maxChunkBytes + 1)
+        XCTAssertThrowsError(try TerminalPolicy.decodeData(TerminalPolicy.encodeData(overLimit))) { error in
+            XCTAssertEqual(error as? TerminalError, .payloadTooLarge(maxBytes: TerminalPolicy.maxChunkBytes))
+        }
+        XCTAssertThrowsError(try TerminalPolicy.decodeData("!!!invalid!!!")) { error in
+            XCTAssertEqual(error as? TerminalError, .invalidBase64)
+        }
+    }
+
+    func testTerminalScreenVT100AndUTF8Chunks() {
+        let screen = TerminalScreen(cols: 80, rows: 24)
+        screen.write(Data("\u{1B}]0;ops@prod\u{07}".utf8))
+        screen.write(Data("\u{1B}[32mhello\u{1B}[0m\u{1B}(B world\u{1B})0\r\n".utf8))
+        screen.write(Data("loading 10%\rloading 100%\r\n".utf8))
+        screen.write(Data("abx\u{08} \u{08}c\r\n".utf8))
+        screen.write(Data("a\tb\r\n".utf8))
+        let zh = [UInt8]("中文测试".utf8)
+        screen.write(Data(zh[0..<2]))
+        screen.write(Data(zh[2..<5]))
+        screen.write(Data(zh[5..<zh.count]))
+
+        let snap = screen.snapshot()
+        XCTAssertEqual(snap.title, "ops@prod")
+        let joined = snap.lines.joined(separator: "\n")
+        XCTAssertTrue(joined.contains("hello world"))
+        XCTAssertTrue(joined.contains("loading 100%"))
+        XCTAssertFalse(joined.contains("loading 10%"))
+        XCTAssertTrue(joined.contains("abc"))
+        XCTAssertTrue(joined.contains("a       b"))
+        XCTAssertTrue(joined.contains("中文测试"))
+        XCTAssertFalse(joined.contains("\u{1B}"))
+
+        screen.write(Data("\u{1B}]2;deploy@edge\u{1B}\\".utf8))
+        screen.write(Data("\u{1B}[2J\u{1B}[Hfresh".utf8))
+        let cleared = screen.snapshot()
+        XCTAssertEqual(cleared.title, "deploy@edge")
+        XCTAssertEqual(cleared.lines.last, "fresh")
+
+        screen.resize(cols: 40, rows: 10)
+        XCTAssertEqual(screen.snapshot().cols, 40)
+        XCTAssertEqual(screen.snapshot().rows, 10)
+
+        screen.clear()
+        XCTAssertEqual(screen.snapshot().lines, [""])
+
+        let scrollScreen = TerminalScreen(cols: 40, rows: 5)
+        var bulk = ""
+        for i in 1...2060 {
+            bulk += "L\(i)\r\n"
+        }
+        scrollScreen.write(Data(bulk.utf8))
+        let scrollSnap = scrollScreen.snapshot()
+        XCTAssertLessThanOrEqual(scrollSnap.lines.count, TerminalScreen.defaultMaxScrollback + 5)
+        XCTAssertTrue(scrollSnap.lines.contains("L2060"))
+        XCTAssertFalse(scrollSnap.lines.contains("L1"))
+    }
 }

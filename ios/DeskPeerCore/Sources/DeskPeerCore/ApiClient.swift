@@ -275,11 +275,43 @@ public actor ApiClient {
         )
     }
 
+    private struct MobilePreferencesUpdateBody: Encodable {
+        let themePreset: String
+        let colorMode: String
+        let language: String
+        let defaultCodec: String
+        let bitrateCapMbps: Int
+        let defaultTurn: Bool
+        let defaultAllowClipboard: Bool
+        let defaultAllowFiles: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case themePreset = "theme_preset"
+            case colorMode = "color_mode"
+            case language
+            case defaultCodec = "default_codec"
+            case bitrateCapMbps = "bitrate_cap_mbps"
+            case defaultTurn = "default_turn"
+            case defaultAllowClipboard = "default_allow_clipboard"
+            case defaultAllowFiles = "default_allow_files"
+        }
+    }
+
     public func updatePreferences(_ prefs: AccountPreferences) async throws -> PreferencesResponse {
-        try await request(
+        let body = MobilePreferencesUpdateBody(
+            themePreset: prefs.themePreset,
+            colorMode: prefs.colorMode,
+            language: prefs.language,
+            defaultCodec: prefs.defaultCodec,
+            bitrateCapMbps: prefs.bitrateCapMbps,
+            defaultTurn: prefs.defaultTurn,
+            defaultAllowClipboard: prefs.defaultAllowClipboard,
+            defaultAllowFiles: prefs.defaultAllowFiles
+        )
+        return try await request(
             method: "PUT",
             path: "/api/v1/account/preferences",
-            body: prefs,
+            body: body,
             authenticated: true
         )
     }

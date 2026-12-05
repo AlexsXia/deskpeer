@@ -2064,6 +2064,165 @@ struct DeskPeerCoreVerify {
             expect(!SessionMediaPolicy.sharpTextDisabledForRelay(isTurn: true, relayNodeMaxKbps: 800000), "Sharp Text unlocked on 1G TURN")
         }
 
+        // Non-fatal desktop_unavailable warnings & primary monitor default selection
+        do {
+            let transientMsg = "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume..."
+            expect(!RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg), "desktop_unavailable is non-fatal")
+            expect(RemoteSessionPolicy.isTransientDesktopUnavailableError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg), "desktop_unavailable classified transient")
+            expect(!RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: transientMsg), "legacy v0.0.55 video_failed transient warning does not disconnect")
+            expect(RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: "RTP screen video failed: encoder crashed"), "real video_failed remains fatal")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg) == RemoteSessionPolicy.desktopUnavailableWarningText, "desktop_unavailable localized")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required") == RemoteSessionPolicy.sasRequiresServiceWarningText, "SAS error localized")
+
+            let display2Primary = [
+                MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),
+                MonitorInfo(id: 1, name: "Display 2", width: 2560, height: 1440, primary: true),
+            ]
+            expect(
+                RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: nil, reportedMonitorId: 1) == MonitorSelectionResult(selectedId: 1, shouldRequestSelect: false),
+                "primary display 2 selected without extra select on new agent"
+            )
+            expect(
+                RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: nil, reportedMonitorId: nil) == MonitorSelectionResult(selectedId: 1, shouldRequestSelect: true),
+                "primary display 2 selected and requests switch on legacy agent"
+            )
+            expect(
+                RemoteSessionPolicy.resolveSelectedMonitor(monitors: display2Primary, currentSelected: 0, reportedMonitorId: 1) == MonitorSelectionResult(selectedId: 0, shouldRequestSelect: false),
+                "explicit display 1 selection preserved"
+            )
+        }
+
+        // Headless CLI terminal wire protocol & VT100/ANSI screen buffer
+        do {
+            expect(Wire.channelTerminal == "terminal" && DataChannelLabels.terminal == "terminal", "terminal DataChannel label matches wire spec")
+            expect(Wire.controlTerminalMode == "terminal.mode", "terminal.mode control label matches wire spec")
+
+            // SessionAcceptPayload.headless (present true / omitted -> false)
+            let acceptHeadless = try Wire.decoder.decode(
+                SessionAcceptPayload.self,
+                from: Data(#"{"accepted":true,"headless":true}"#.utf8)
+            )
+            expect(acceptHeadless.accepted && acceptHeadless.headless, "SessionAcceptPayload decodes headless=true")
+
+            let acceptLegacy = try Wire.decoder.decode(
+                SessionAcceptPayload.self,
+                from: Data(#"{"accepted":true,"video_codecs":["vp9"]}"#.utf8)
+            )
+            expect(acceptLegacy.accepted && !acceptLegacy.headless, "SessionAcceptPayload omits headless -> defaults false")
+
+            // Permissions.terminal (present true / omitted -> false)
+            let permsTerminal = try Wire.decoder.decode(
+                Permissions.self,
+                from: Data(#"{"clipboard":true,"files":true,"terminal":true}"#.utf8)
+            )
+            expect(permsTerminal.terminal && permsTerminal.files && permsTerminal.clipboard && !permsTerminal.screen, "Permissions decodes terminal=true")
+
+            let permsLegacy = try Wire.decoder.decode(
+                Permissions.self,
+                from: Data(#"{"screen":true,"mouse":true,"keyboard":true}"#.utf8)
+            )
+            expect(!permsLegacy.terminal && permsLegacy.screen, "Permissions omits terminal -> defaults false")
+
+            // TerminalMessage JSON round-trip & optional field defaults
+            let openMsg = TerminalMessage(type: TerminalMessage.typeOpen, cols: 80, rows: 28)
+            let openData = try Wire.encoder.encode(openMsg)
+            let decodedOpen = try Wire.decoder.decode(TerminalMessage.self, from: openData)
+            expect(decodedOpen == openMsg, "TerminalMessage open round-trip")
+
+            let readyMsg = try Wire.decoder.decode(
+                TerminalMessage.self,
+                from: Data(#"{"type":"ready","shell":"/bin/bash","cols":100,"rows":30}"#.utf8)
+            )
+            expect(readyMsg.type == "ready" && readyMsg.shell == "/bin/bash" && readyMsg.cols == 100 && readyMsg.rows == 30 && readyMsg.data == nil, "TerminalMessage ready decodes cleanly")
+
+            // TerminalPolicy.clampSize & Base64 round-trip / 64 KiB limit
+            let defSize = TerminalPolicy.clampSize(cols: 0, rows: -5)
+            expect(defSize.cols == 100 && defSize.rows == 30, "clampSize <=0 uses defaults 100x30")
+            let minSize = TerminalPolicy.clampSize(cols: 5, rows: 1)
+            expect(minSize.cols == 20 && minSize.rows == 5, "clampSize clamps minimums 20x5")
+            let maxSize = TerminalPolicy.clampSize(cols: 999, rows: 500)
+            expect(maxSize.cols == 300 && maxSize.rows == 120, "clampSize clamps maximums 300x120")
+
+            let sampleBytes = Data("\u{1B}[32mhello\u{1B}[0m 中文\r\n".utf8)
+            let encodedSample = TerminalPolicy.encodeData(sampleBytes)
+            let decodedSample = try TerminalPolicy.decodeData(encodedSample)
+            expect(decodedSample == sampleBytes, "TerminalPolicy Base64 round-trip preserves ANSI and UTF-8 bytes")
+            let emptyDecoded = try TerminalPolicy.decodeData("")
+            expect(TerminalPolicy.encodeData(Data()) == "" && emptyDecoded.isEmpty, "TerminalPolicy handles empty payload")
+
+            let exactLimit = Data(repeating: 0x41, count: TerminalPolicy.maxChunkBytes)
+            let decodedExact = try TerminalPolicy.decodeData(TerminalPolicy.encodeData(exactLimit))
+            expect(decodedExact.count == TerminalPolicy.maxChunkBytes, "TerminalPolicy accepts exact 64 KiB chunk")
+
+            let overLimit = Data(repeating: 0x42, count: TerminalPolicy.maxChunkBytes + 1)
+            var overLimitThrew = false
+            do {
+                _ = try TerminalPolicy.decodeData(TerminalPolicy.encodeData(overLimit))
+            } catch TerminalError.payloadTooLarge {
+                overLimitThrew = true
+            }
+            expect(overLimitThrew, "TerminalPolicy rejects >64 KiB chunk")
+
+            var invalidB64Threw = false
+            do {
+                _ = try TerminalPolicy.decodeData("!!!not-valid-base64!!!")
+            } catch TerminalError.invalidBase64 {
+                invalidB64Threw = true
+            }
+            expect(invalidB64Threw, "TerminalPolicy rejects malformed Base64")
+
+            // TerminalScreen: ANSI SGR strip, \r overwrite, \b backspace, \t tab, OSC BEL & ST title, split UTF-8, CSI 2J+H, scrollback cap
+            let screen = TerminalScreen(cols: 80, rows: 24)
+            screen.write(Data("\u{1B}]0;ops@prod\u{07}".utf8))
+            screen.write(Data("\u{1B}[32mhello\u{1B}[0m\u{1B}(B world\u{1B})0\r\n".utf8))
+            screen.write(Data("loading 10%\rloading 100%\r\n".utf8))
+            screen.write(Data("abx\u{08} \u{08}c\r\n".utf8))
+            screen.write(Data("a\tb\r\n".utf8))
+            let zh = [UInt8]("中文测试".utf8)
+            screen.write(Data(zh[0..<2]))
+            screen.write(Data(zh[2..<5]))
+            screen.write(Data(zh[5..<zh.count]))
+
+            let snap1 = screen.snapshot()
+            expect(snap1.title == "ops@prod", "OSC BEL sets title")
+            let joined1 = snap1.lines.joined(separator: "\n")
+            expect(joined1.contains("hello world"), "ANSI SGR stripped cleanly")
+            expect(joined1.contains("loading 100%") && !joined1.contains("loading 10%"), "carriage return overwrites line")
+            expect(joined1.contains("abc"), "backspace edits line")
+            expect(joined1.contains("a       b"), "tab expands to 8-col stop")
+            expect(joined1.contains("中文测试"), "UTF-8 split across chunks decodes intact")
+            expect(!joined1.contains("\u{1B}"), "no raw ESC leaked into snapshot")
+
+            // OSC ST terminator + CSI 2J + H clear
+            screen.write(Data("\u{1B}]2;deploy@edge\u{1B}\\".utf8))
+            screen.write(Data("\u{1B}[2J\u{1B}[Hfresh".utf8))
+            let snap2 = screen.snapshot()
+            expect(snap2.title == "deploy@edge", "OSC ST updates title")
+            expect(snap2.lines.last == "fresh", "CSI 2J + H clears screen and starts at origin")
+
+            // Cursor moves + erase line + resize + clear
+            screen.write(Data("\r\nline2\u{1B}[1A\u{1B}[3GXX\u{1B}[K".utf8))
+            let snap3 = screen.snapshot()
+            expect(snap3.lines.contains("frXX"), "CSI A/G/K cursor movement and line erase work")
+            screen.resize(cols: 40, rows: 10)
+            let snapResized = screen.snapshot()
+            expect(snapResized.cols == 40 && snapResized.rows == 10, "resize updates dimensions")
+            screen.clear()
+            let snapCleared = screen.snapshot()
+            expect(snapCleared.lines == [""] && snapCleared.cursorRow == 0 && snapCleared.cursorCol == 0, "clear resets grid and scrollback")
+
+            // Scrollback cap (max 2000 lines + visible grid)
+            let scrollScreen = TerminalScreen(cols: 40, rows: 5)
+            var bulk = ""
+            for i in 1...2060 {
+                bulk += "L\(i)\r\n"
+            }
+            scrollScreen.write(Data(bulk.utf8))
+            let scrollSnap = scrollScreen.snapshot()
+            expect(scrollSnap.lines.count <= TerminalScreen.defaultMaxScrollback + 5, "scrollback capped at 2000 lines plus visible rows")
+            expect(scrollSnap.lines.contains("L2060") && !scrollSnap.lines.contains("L1"), "oldest lines evicted beyond scrollback cap")
+        }
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

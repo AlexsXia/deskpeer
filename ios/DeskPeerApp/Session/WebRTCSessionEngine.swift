@@ -47,6 +47,14 @@ public struct SessionUiState: Equatable, Sendable {
     public var controlReady: Bool = false
     public var inputReady: Bool = false
     public var supportedSystemActions: Set<String> = []
+    public var headlessMode: Bool = false
+    public var terminalLines: [String] = []
+    public var terminalShell: String = ""
+    public var terminalTitle: String = ""
+    public var terminalReady: Bool = false
+    public var terminalExited: Bool = false
+    public var terminalExitCode: Int?
+    public var terminalError: String?
 }
 
 public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
@@ -57,11 +65,6 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private static let pointerMoveMinInterval: TimeInterval = 0.008
     private static let pointerBackpressureBytes: UInt64 = 16 * 1024
-    private static let fatalRemoteErrorCodes: Set<String> = [
-        "video_failed",
-        "screen_permission_required",
-        "screen_capture_failed",
-    ]
 
     public private(set) var state: SessionUiState {
         didSet {
@@ -99,6 +102,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var controlChannel: RTCDataChannel?
     private var inputChannel: RTCDataChannel?
     private var pointerChannel: RTCDataChannel?
+    private var terminalChannel: RTCDataChannel?
+
+    private let terminalScreen = TerminalScreen(cols: 80, rows: 28)
+    private var headlessMode: Bool = false
+    private var terminalOpenSent: Bool = false
+    private var terminalCols: Int = 80
+    private var terminalRows: Int = 28
+    private var terminalPublishScheduled: Bool = false
 
     private var localVideoCodecs: [VideoCodec] = []
     private var videoTransceivers: [(transceiver: RTCRtpTransceiver, codec: VideoCodec)] = []
@@ -180,7 +191,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         turnProbesFresh: Bool = false
     ) {
         _ = Self.factoryInitialized
-        let defaultPerms = requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true)
+        let defaultPerms = requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, terminal: true)
         self.api = api
         self.identity = identity
         self.target = target
@@ -325,11 +336,32 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         var next = state
         next.videoFrameSeen = true
         next.phase = .connected
+        if next.warning == RemoteSessionPolicy.desktopUnavailableWarningText {
+            next.warning = nil
+        }
         if size.width > 0 && size.height > 0 {
             next.frameWidth = Int(size.width)
             next.frameHeight = Int(size.height)
         }
         state = next
+    }
+
+    public func clearWarning() {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.state.warning != nil else { return }
+            var next = self.state
+            next.warning = nil
+            self.state = next
+        }
+    }
+
+    private func onVideoFrameResumedOnMain() {
+        guard !isClosed() else { return }
+        if state.warning == RemoteSessionPolicy.desktopUnavailableWarningText {
+            var next = state
+            next.warning = nil
+            state = next
+        }
     }
 
     private func onFirstFrameCheckGeneration(_ codec: VideoCodec, _ generation: UInt64) -> Bool {
@@ -398,6 +430,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             controlChannel = nil
             inputChannel = nil
             pointerChannel = nil
+            terminalChannel = nil
+            terminalOpenSent = false
+            terminalPublishScheduled = false
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
             pendingIceCandidates.removeAll()
@@ -449,6 +484,232 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             return
         }
         ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    public func sendTerminalText(_ text: String) {
+        guard !text.isEmpty else { return }
+        sendTerminalData(Data(text.utf8))
+    }
+
+    public func sendTerminalData(_ data: Data) {
+        guard !data.isEmpty else { return }
+        let (ch, cols, rows) = withStateLock { () -> (RTCDataChannel?, Int, Int) in
+            if closed { return (nil, terminalCols, terminalRows) }
+            return (terminalChannel, terminalCols, terminalRows)
+        }
+        guard let ch, ch.readyState == .open else { return }
+        let chunkLimit = min(16 * 1024, TerminalPolicy.maxChunkBytes)
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            let nextEnd = data.index(offset, offsetBy: chunkLimit, limitedBy: data.endIndex) ?? data.endIndex
+            let slice = Data(data[offset..<nextEnd])
+            let encoded = TerminalPolicy.encodeData(slice)
+            sendTerminalMessage(
+                TerminalMessage(type: TerminalMessage.typeInput, data: encoded, cols: cols, rows: rows),
+                on: ch
+            )
+            offset = nextEnd
+        }
+    }
+
+    public func resizeTerminal(cols: Int, rows: Int) {
+        let clamped = TerminalPolicy.clampSize(cols: cols, rows: rows)
+        let (changed, ch) = withStateLock { () -> (Bool, RTCDataChannel?) in
+            if closed { return (false, nil) }
+            if terminalCols == clamped.cols && terminalRows == clamped.rows {
+                return (false, nil)
+            }
+            terminalCols = clamped.cols
+            terminalRows = clamped.rows
+            return (true, terminalChannel)
+        }
+        guard changed else { return }
+        terminalScreen.resize(cols: clamped.cols, rows: clamped.rows)
+        scheduleTerminalSnapshotPublish()
+        if let ch, ch.readyState == .open {
+            sendTerminalMessage(
+                TerminalMessage(type: TerminalMessage.typeResize, cols: clamped.cols, rows: clamped.rows),
+                on: ch
+            )
+        }
+    }
+
+    public func clearTerminal() {
+        terminalScreen.clear()
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.terminalLines = []
+            self.state = next
+        }
+    }
+
+    public func restartTerminal() {
+        terminalScreen.clear()
+        let spec = withStateLock { () -> (RTCDataChannel?, Int, Int)? in
+            if closed { return nil }
+            terminalOpenSent = true
+            return (terminalChannel, terminalCols, terminalRows)
+        }
+        guard let (ch, cols, rows) = spec else { return }
+        DispatchQueue.main.async {
+            guard !self.isClosed() else { return }
+            var next = self.state
+            next.terminalLines = []
+            next.terminalExited = false
+            next.terminalExitCode = nil
+            next.terminalError = nil
+            next.terminalReady = false
+            self.state = next
+        }
+        if let ch, ch.readyState == .open {
+            sendTerminalMessage(
+                TerminalMessage(type: TerminalMessage.typeOpen, cols: cols, rows: rows),
+                on: ch
+            )
+        }
+    }
+
+    private func sendTerminalMessage(_ message: TerminalMessage, on channel: RTCDataChannel? = nil) {
+        let ch = channel ?? withStateLock { closed ? nil : terminalChannel }
+        guard let ch, ch.readyState == .open,
+              let data = try? Wire.encoder.encode(message) else {
+            return
+        }
+        ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+    }
+
+    private func maybeOpenTerminal() {
+        let openSpec = withStateLock { () -> (RTCDataChannel, Int, Int)? in
+            guard !closed, headlessMode, !terminalOpenSent,
+                  let ch = terminalChannel, ch.readyState == .open else {
+                return nil
+            }
+            terminalOpenSent = true
+            return (ch, terminalCols, terminalRows)
+        }
+        guard let (ch, cols, rows) = openSpec else { return }
+        sendTerminalMessage(
+            TerminalMessage(type: TerminalMessage.typeOpen, cols: cols, rows: rows),
+            on: ch
+        )
+    }
+
+    private func enableHeadlessModeOnMain(shellHint: String?) {
+        withStateLock {
+            headlessMode = true
+        }
+        videoWatchdog?.cancel()
+        videoWatchdog = nil
+        var next = state
+        next.headlessMode = true
+        if let hint = shellHint?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !hint.isEmpty,
+           next.terminalShell.isEmpty {
+            next.terminalShell = hint
+        }
+        state = next
+        maybeOpenTerminal()
+    }
+
+    private func scheduleTerminalSnapshotPublish() {
+        let shouldDispatch = withStateLock { () -> Bool in
+            if closed || terminalPublishScheduled { return false }
+            terminalPublishScheduled = true
+            return true
+        }
+        guard shouldDispatch else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(33)) { [weak self] in
+            guard let self else { return }
+            let isClosed = self.withStateLock { () -> Bool in
+                self.terminalPublishScheduled = false
+                return self.closed
+            }
+            guard !isClosed else { return }
+            let snap = self.terminalScreen.snapshot()
+            var next = self.state
+            next.terminalLines = snap.lines
+            if !snap.title.isEmpty {
+                next.terminalTitle = snap.title
+            }
+            if !next.terminalReady && !next.terminalExited {
+                next.terminalReady = true
+            }
+            self.state = next
+        }
+    }
+
+    private func handleTerminalBuffer(_ data: Data) {
+        guard let msg = try? Wire.decoder.decode(TerminalMessage.self, from: data) else {
+            return
+        }
+        let msgType = msg.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch msgType {
+        case TerminalMessage.typeReady:
+            if let c = msg.cols, let r = msg.rows, c > 0, r > 0 {
+                let clamped = TerminalPolicy.clampSize(cols: c, rows: r)
+                withStateLock {
+                    terminalCols = clamped.cols
+                    terminalRows = clamped.rows
+                }
+                terminalScreen.resize(cols: clamped.cols, rows: clamped.rows)
+            }
+            let shell = msg.shell?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let snap = terminalScreen.snapshot()
+            DispatchQueue.main.async {
+                guard !self.isClosed() else { return }
+                var next = self.state
+                next.headlessMode = true
+                next.terminalReady = true
+                next.terminalExited = false
+                next.terminalExitCode = nil
+                next.terminalError = nil
+                if !shell.isEmpty {
+                    next.terminalShell = shell
+                }
+                next.terminalLines = snap.lines
+                if !snap.title.isEmpty {
+                    next.terminalTitle = snap.title
+                }
+                self.state = next
+            }
+        case TerminalMessage.typeOutput:
+            guard let encoded = msg.data, !encoded.isEmpty,
+                  let raw = try? TerminalPolicy.decodeData(encoded),
+                  !raw.isEmpty else {
+                return
+            }
+            terminalScreen.write(raw)
+            scheduleTerminalSnapshotPublish()
+        case TerminalMessage.typeExit:
+            withStateLock {
+                terminalOpenSent = false
+            }
+            let snap = terminalScreen.snapshot()
+            let code = msg.code ?? 0
+            DispatchQueue.main.async {
+                guard !self.isClosed() else { return }
+                var next = self.state
+                next.terminalLines = snap.lines
+                if !snap.title.isEmpty {
+                    next.terminalTitle = snap.title
+                }
+                next.terminalReady = false
+                next.terminalExited = true
+                next.terminalExitCode = code
+                self.state = next
+            }
+        case TerminalMessage.typeError:
+            let errText = msg.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                guard !self.isClosed() else { return }
+                var next = self.state
+                next.terminalError = (errText?.isEmpty == false) ? errText : "远程终端发生错误"
+                self.state = next
+            }
+        default:
+            break
+        }
     }
 
     public func triggerSystemAction(_ action: String) {
@@ -755,6 +1016,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func sendVideoSettings(codecOverride: VideoCodec? = nil, resolutionOverride: ResolutionPreset? = nil) {
+        guard !state.headlessMode, !withStateLock({ headlessMode }) else { return }
         let currentFps = requestedFps
         let monitor = state.monitors.first { $0.id == state.selectedMonitor }
         let monitorW = monitor?.width ?? (state.frameWidth ?? 0)
@@ -1095,11 +1357,17 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let ptr = pc.dataChannel(forLabel: Wire.channelPointer, configuration: dcPointerCfg)
         ptr?.delegate = self
 
+        let dcTerminalCfg = RTCDataChannelConfiguration()
+        dcTerminalCfg.isOrdered = true
+        let term = pc.dataChannel(forLabel: DataChannelLabels.terminal, configuration: dcTerminalCfg)
+        term?.delegate = self
+
         withStateLock {
             self.peerConnection = pc
             self.controlChannel = ctrl
             self.inputChannel = inp
             self.pointerChannel = ptr
+            self.terminalChannel = term
         }
     }
 
@@ -1112,6 +1380,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 fail(payload?.reason ?? "对端拒绝了连接", canRetryWithTurn: false)
                 return
             }
+            let isHeadless = payload?.headless ?? false
             let alreadyStarted = withStateLock { () -> Bool in
                 requestTimeoutWorkItem?.cancel()
                 requestTimeoutWorkItem = nil
@@ -1120,6 +1389,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
                 negotiationStarted = true
                 latestPhase = .negotiating
+                if isHeadless {
+                    headlessMode = true
+                }
                 peerNatType = payload?.natType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 peerNatPortStep = payload?.natPortStep ?? 0
                 return false
@@ -1127,11 +1399,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             if alreadyStarted { return }
             updateState {
                 $0.phase = .negotiating
-                $0.statusDetail = "对端已同意，正在生成媒体协商…"
+                if isHeadless {
+                    $0.headlessMode = true
+                }
+                $0.statusDetail = isHeadless ? "对端已同意，正在建立命令行通道…" : "对端已同意，正在生成媒体协商…"
             }
             startNegotiationTimeout(seconds: 20)
             let agentCodecs = (payload?.videoCodecs ?? []).compactMap { VideoCodec.fromWire($0) }
-            try await beginOfferAfterAccept(agentCodecs: agentCodecs, myDeviceId: myDeviceId)
+            try await beginOfferAfterAccept(agentCodecs: agentCodecs, headless: isHeadless, myDeviceId: myDeviceId)
 
         case Wire.typeSessionReject:
             let payload = try? env.decodePayload(SessionAcceptPayload.self)
@@ -1249,61 +1524,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    private func beginOfferAfterAccept(agentCodecs: [VideoCodec], myDeviceId: String) async throws {
+    private func beginOfferAfterAccept(agentCodecs: [VideoCodec], headless: Bool, myDeviceId: String) async throws {
         let (pc, socket) = withStateLock { (peerConnection, signalSocket) }
         guard let pc, let socket else { return }
-        let remotePool = agentCodecs.isEmpty ? [.vp9, .vp8] : agentCodecs
-        let negotiated = VideoCodecNegotiation.negotiationOrder(local: localVideoCodecs, remote: remotePool)
-        guard !negotiated.isEmpty else {
-            fail("没有可用的 RTP 视频编码（AV1/VP9/VP8）。", canRetryWithTurn: false)
-            return
-        }
-
-        var transceivers: [(RTCRtpTransceiver, VideoCodec)] = []
-        var addedCodecs: [VideoCodec] = []
-        let recvInit = RTCRtpTransceiverInit()
-        recvInit.direction = .recvOnly
-        recvInit.streamIds = ["deskpeer"]
-        for codec in negotiated {
-            if let t = pc.addTransceiver(of: .video, init: recvInit) {
-                transceivers.append((t, codec))
-                addedCodecs.append(codec)
-            }
-        }
-        guard !addedCodecs.isEmpty else {
-            fail("初始化视频接收通道失败", canRetryWithTurn: false)
-            return
-        }
-        withStateLock {
-            self.videoTransceivers = transceivers
-        }
 
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        let rawOffer: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
-            pc.offer(for: constraints) { desc, err in
-                if let err { cont.resume(throwing: err) }
-                else if let desc { cont.resume(returning: desc) }
-                else { cont.resume(throwing: ApiException(status: 0, code: "offer_failed", message: "Offer is nil")) }
+        let chosenOffer: RTCSessionDescription
+
+        if headless {
+            withStateLock {
+                self.videoTransceivers = []
             }
-        }
-
-        let presentInOffer = VideoCodecNegotiation.codecsPresentInOfferSdp(rawOffer.sdp)
-        let effectiveAdded = addedCodecs.filter { presentInOffer.isEmpty || presentInOffer.contains($0) }
-        let codecsForOffer = effectiveAdded.isEmpty ? addedCodecs : effectiveAdded
-        let pinnedSdpString = VideoCodecNegotiation.pinVideoOfferSdp(sdp: rawOffer.sdp, codecs: codecsForOffer)
-        let pinnedDesc = RTCSessionDescription(type: .offer, sdp: pinnedSdpString)
-
-        var chosenOffer = pinnedDesc
-        var chosenCodecs = codecsForOffer
-        do {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                pc.setLocalDescription(pinnedDesc) { err in
+            let rawOffer: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+                pc.offer(for: constraints) { desc, err in
                     if let err { cont.resume(throwing: err) }
-                    else { cont.resume() }
+                    else if let desc { cont.resume(returning: desc) }
+                    else { cont.resume(throwing: ApiException(status: 0, code: "offer_failed", message: "Offer is nil")) }
                 }
             }
-        } catch {
-            // If libwebrtc rejects SDP rewriting for secondary m-lines, fall back to unmodified offer.
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 pc.setLocalDescription(rawOffer) { err in
                     if let err { cont.resume(throwing: err) }
@@ -1311,34 +1549,107 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
             }
             chosenOffer = rawOffer
-            let fallbackCodecs = VideoCodecNegotiation.firstCodecsPerVideoSection(sdp: rawOffer.sdp)
-                .filter { codecsForOffer.contains($0) }
-            if !fallbackCodecs.isEmpty {
-                let remaining = codecsForOffer.filter { !fallbackCodecs.contains($0) }
-                chosenCodecs = fallbackCodecs + remaining
-            } else if let autoFirst = VideoCodecNegotiation.automaticCodec(negotiated: codecsForOffer) {
-                chosenCodecs = [autoFirst] + codecsForOffer.filter { $0 != autoFirst }
+            DispatchQueue.main.async {
+                self.videoWatchdog?.cancel()
+                self.videoWatchdog = nil
+                self.activeVideoCodec = .auto
+                var next = self.state
+                next.phase = .negotiating
+                next.headlessMode = true
+                next.statusDetail = self.forceTurn ? "正在建立 TURN 命令行安全通道…" : "正在建立 WebRTC P2P 命令行通道…"
+                next.negotiatedVideoCodecs = []
+                next.videoCodec = .auto
+                self.state = next
             }
-        }
-
-        let initialCodec: VideoCodec?
-        if autoCodecRequested {
-            initialCodec = VideoCodecNegotiation.automaticCodec(negotiated: chosenCodecs)
-        } else if chosenCodecs.contains(preferredCodec) {
-            initialCodec = preferredCodec
         } else {
-            initialCodec = VideoCodecNegotiation.automaticCodec(negotiated: chosenCodecs)
-        }
-        let resolvedInitial = initialCodec ?? .auto
+            let remotePool = agentCodecs.isEmpty ? [.vp9, .vp8] : agentCodecs
+            let negotiated = VideoCodecNegotiation.negotiationOrder(local: localVideoCodecs, remote: remotePool)
+            guard !negotiated.isEmpty else {
+                fail("没有可用的 RTP 视频编码（AV1/VP9/VP8）。", canRetryWithTurn: false)
+                return
+            }
 
-        DispatchQueue.main.async {
-            self.activeVideoCodec = resolvedInitial
-            var next = self.state
-            next.phase = .negotiating
-            next.statusDetail = "正在建立 WebRTC P2P 加密通道…"
-            next.negotiatedVideoCodecs = chosenCodecs
-            next.videoCodec = resolvedInitial
-            self.state = next
+            var transceivers: [(RTCRtpTransceiver, VideoCodec)] = []
+            var addedCodecs: [VideoCodec] = []
+            let recvInit = RTCRtpTransceiverInit()
+            recvInit.direction = .recvOnly
+            recvInit.streamIds = ["deskpeer"]
+            for codec in negotiated {
+                if let t = pc.addTransceiver(of: .video, init: recvInit) {
+                    transceivers.append((t, codec))
+                    addedCodecs.append(codec)
+                }
+            }
+            guard !addedCodecs.isEmpty else {
+                fail("初始化视频接收通道失败", canRetryWithTurn: false)
+                return
+            }
+            withStateLock {
+                self.videoTransceivers = transceivers
+            }
+
+            let rawOffer: RTCSessionDescription = try await withCheckedThrowingContinuation { cont in
+                pc.offer(for: constraints) { desc, err in
+                    if let err { cont.resume(throwing: err) }
+                    else if let desc { cont.resume(returning: desc) }
+                    else { cont.resume(throwing: ApiException(status: 0, code: "offer_failed", message: "Offer is nil")) }
+                }
+            }
+
+            let presentInOffer = VideoCodecNegotiation.codecsPresentInOfferSdp(rawOffer.sdp)
+            let effectiveAdded = addedCodecs.filter { presentInOffer.isEmpty || presentInOffer.contains($0) }
+            let codecsForOffer = effectiveAdded.isEmpty ? addedCodecs : effectiveAdded
+            let pinnedSdpString = VideoCodecNegotiation.pinVideoOfferSdp(sdp: rawOffer.sdp, codecs: codecsForOffer)
+            let pinnedDesc = RTCSessionDescription(type: .offer, sdp: pinnedSdpString)
+
+            var selectedOffer = pinnedDesc
+            var chosenCodecs = codecsForOffer
+            do {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    pc.setLocalDescription(pinnedDesc) { err in
+                        if let err { cont.resume(throwing: err) }
+                        else { cont.resume() }
+                    }
+                }
+            } catch {
+                // If libwebrtc rejects SDP rewriting for secondary m-lines, fall back to unmodified offer.
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    pc.setLocalDescription(rawOffer) { err in
+                        if let err { cont.resume(throwing: err) }
+                        else { cont.resume() }
+                    }
+                }
+                selectedOffer = rawOffer
+                let fallbackCodecs = VideoCodecNegotiation.firstCodecsPerVideoSection(sdp: rawOffer.sdp)
+                    .filter { codecsForOffer.contains($0) }
+                if !fallbackCodecs.isEmpty {
+                    let remaining = codecsForOffer.filter { !fallbackCodecs.contains($0) }
+                    chosenCodecs = fallbackCodecs + remaining
+                } else if let autoFirst = VideoCodecNegotiation.automaticCodec(negotiated: codecsForOffer) {
+                    chosenCodecs = [autoFirst] + codecsForOffer.filter { $0 != autoFirst }
+                }
+            }
+            chosenOffer = selectedOffer
+
+            let initialCodec: VideoCodec?
+            if autoCodecRequested {
+                initialCodec = VideoCodecNegotiation.automaticCodec(negotiated: chosenCodecs)
+            } else if chosenCodecs.contains(preferredCodec) {
+                initialCodec = preferredCodec
+            } else {
+                initialCodec = VideoCodecNegotiation.automaticCodec(negotiated: chosenCodecs)
+            }
+            let resolvedInitial = initialCodec ?? .auto
+
+            DispatchQueue.main.async {
+                self.activeVideoCodec = resolvedInitial
+                var next = self.state
+                next.phase = .negotiating
+                next.statusDetail = "正在建立 WebRTC P2P 加密通道…"
+                next.negotiatedVideoCodecs = chosenCodecs
+                next.videoCodec = resolvedInitial
+                self.state = next
+            }
         }
 
         let outgoingOfferSdp = IceIpv6Policy.prioritizeAndFilterSdp(
@@ -1442,7 +1753,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func activateVideoCodecOnMain(_ codec: VideoCodec, forceNewGeneration: Bool = false) {
-        guard !isClosed() else { return }
+        guard !isClosed(), !state.headlessMode, !withStateLock({ headlessMode }) else { return }
         let shouldRearm = codec != activeVideoCodec ||
             forceNewGeneration ||
             (codec.isRtp && attachedVideoTrack == nil && videoWatchdog == nil)
@@ -1502,11 +1813,20 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         detachActiveFrameProxyOnMain()
         let generation = withStateLock { activeVideoGeneration }
         let codec = activeVideoCodec
-        let proxy = VideoFrameProxyRenderer(target: renderer, paused: isBackgrounded) { [weak self] size in
-            DispatchQueue.main.async {
-                self?.onFirstFrameObservedOnMain(codec: codec, generation: generation, size: size)
+        let proxy = VideoFrameProxyRenderer(
+            target: renderer,
+            paused: isBackgrounded,
+            onFirstFrame: { [weak self] size in
+                DispatchQueue.main.async {
+                    self?.onFirstFrameObservedOnMain(codec: codec, generation: generation, size: size)
+                }
+            },
+            onFrameResumed: { [weak self] in
+                DispatchQueue.main.async {
+                    self?.onVideoFrameResumedOnMain()
+                }
             }
-        }
+        )
         activeFrameProxy = proxy
         track.add(proxy)
     }
@@ -1514,6 +1834,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private func canArmVideoWatchdogOnMain() -> Bool {
         !isClosed() &&
             !isBackgrounded &&
+            !state.headlessMode &&
+            !withStateLock({ headlessMode }) &&
             activeVideoCodec.isRtp &&
             !state.videoFrameSeen &&
             state.phase == .connected &&
@@ -2002,15 +2324,29 @@ private final class NatProbeOnceBox: @unchecked Sendable {
 private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
     private weak var target: RTCMTLVideoView?
     private let onFirstFrame: (CGSize) -> Void
+    private let onFrameResumed: () -> Void
     private let lock = NSLock()
     private var paused: Bool
     private var notified = false
+    private var notifyResume = false
 
-    init(target: RTCMTLVideoView, paused: Bool, onFirstFrame: @escaping (CGSize) -> Void) {
+    init(
+        target: RTCMTLVideoView,
+        paused: Bool,
+        onFirstFrame: @escaping (CGSize) -> Void,
+        onFrameResumed: @escaping () -> Void = {}
+    ) {
         self.target = target
         self.paused = paused
         self.onFirstFrame = onFirstFrame
+        self.onFrameResumed = onFrameResumed
         super.init()
+    }
+
+    func notifyNextFrame() {
+        lock.lock()
+        notifyResume = true
+        lock.unlock()
     }
 
     func setPaused(_ paused: Bool) {
@@ -2028,19 +2364,29 @@ private final class VideoFrameProxyRenderer: NSObject, RTCVideoRenderer {
 
     func renderFrame(_ frame: RTCVideoFrame?) {
         var notifySize: CGSize?
+        var fireResumed = false
         lock.lock()
         if paused {
             lock.unlock()
             return
         }
-        if !notified, let frame {
-            notified = true
-            notifySize = CGSize(width: Int(frame.width), height: Int(frame.height))
+        if let frame {
+            if !notified {
+                notified = true
+                notifySize = CGSize(width: Int(frame.width), height: Int(frame.height))
+            }
+            if notifyResume {
+                notifyResume = false
+                fireResumed = true
+            }
         }
         target?.renderFrame(frame)
         lock.unlock()
         if let notifySize {
             onFirstFrame(notifySize)
+        }
+        if fireResumed {
+            onFrameResumed()
         }
     }
 }
@@ -2264,16 +2610,33 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             updateState { $0.controlReady = isOpen }
             if isOpen {
                 DispatchQueue.main.async {
-                    self.sendVideoSettings(codecOverride: self.state.selectedCodecPreference)
-                    self.maybeArmVideoWatchdogOnMain()
+                    guard !self.isClosed() else { return }
+                    if !self.state.headlessMode && !self.withStateLock({ self.headlessMode }) {
+                        self.sendVideoSettings(codecOverride: self.state.selectedCodecPreference)
+                        self.maybeArmVideoWatchdogOnMain()
+                    }
                 }
             }
         } else if dataChannel.label == Wire.channelInput {
             updateState { $0.inputReady = isOpen }
+        } else if dataChannel.label == DataChannelLabels.terminal {
+            if isOpen {
+                maybeOpenTerminal()
+            } else if dataChannel.readyState == .closed || dataChannel.readyState == .closing {
+                updateState {
+                    if !$0.terminalExited {
+                        $0.terminalReady = false
+                    }
+                }
+            }
         }
     }
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        if dataChannel.label == DataChannelLabels.terminal {
+            handleTerminalBuffer(buffer.data)
+            return
+        }
         guard dataChannel.label == Wire.channelControl,
               let msg = try? Wire.decoder.decode(ControlMessage.self, from: buffer.data) else {
             return
@@ -2284,14 +2647,16 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 let hadMonitors = !self.state.monitors.isEmpty
                 var next = self.state
                 next.monitors = monitors
-                if next.selectedMonitor == nil || !monitors.contains(where: { $0.id == next.selectedMonitor }) {
-                    // The agent captures monitors[0] until monitor.select arrives
-                    // (desktop and Android use the same default). Highlighting the
-                    // primary display instead made the UI show a monitor that was
-                    // not being captured and swallowed taps on it as "already selected".
-                    next.selectedMonitor = monitors.first?.id
-                }
+                let resolved = RemoteSessionPolicy.resolveSelectedMonitor(
+                    monitors: monitors,
+                    currentSelected: next.selectedMonitor,
+                    reportedMonitorId: msg.monitorId
+                )
+                next.selectedMonitor = resolved.selectedId
                 self.state = next
+                if resolved.shouldRequestSelect, let selectedId = resolved.selectedId {
+                    self.sendControl(ControlMessage(type: "monitor.select", monitorId: selectedId))
+                }
                 if !hadMonitors && self.state.controlReady {
                     self.sendVideoSettings()
                 }
@@ -2306,13 +2671,20 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 self.state = next
             }
             switch msg.type {
+            case Wire.controlTerminalMode:
+                if msg.enabled == true {
+                    self.enableHeadlessModeOnMain(shellHint: msg.message)
+                }
             case "video.status":
                 self.handleVideoStatusOnMain(msg)
             case "error":
-                let text = (msg.message?.isEmpty == false ? msg.message : nil) ?? "被控端返回错误"
-                if let code = msg.code, Self.fatalRemoteErrorCodes.contains(code) {
+                let text = RemoteSessionPolicy.localizedRemoteError(code: msg.code, message: msg.message)
+                if RemoteSessionPolicy.isFatalRemoteError(code: msg.code, message: msg.message) {
                     self.fail(text, canRetryWithTurn: false)
                 } else {
+                    if RemoteSessionPolicy.isTransientDesktopUnavailableError(code: msg.code, message: msg.message) {
+                        self.activeFrameProxy?.notifyNextFrame()
+                    }
                     var next = self.state
                     next.warning = text
                     self.state = next

@@ -306,20 +306,13 @@ struct N4SessionView: View {
                 )
             }
 
-            if showHint && !controlsVisible && !keyboardOpen {
-                VStack {
-                    Text("点击右侧悬浮球展开控制舱，或三指下滑切换工具栏")
-                        .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                        .foregroundStyle(n4.stageText)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(n4.stageSurface.opacity(0.9), in: Capsule())
-                        .overlay(Capsule().stroke(n4.stageBorder, lineWidth: 1))
-                        .padding(.top, 14)
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-            }
+            N4SessionWarningBanner(
+                warning: chrome.warning,
+                controlsVisible: controlsVisible,
+                showHint: showHint,
+                keyboardOpen: keyboardOpen,
+                onDismiss: { engine.clearWarning() }
+            )
 
             if videoZoom > TouchGestureMath.zoomSnapThreshold || controlsVisible {
                 VStack {

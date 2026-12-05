@@ -303,9 +303,9 @@ struct N4SessionLifecycleOverlay: View {
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.stageText)
                         .multilineTextAlignment(.center)
-                    Text(chrome.statusDetail)
+                    Text((chrome.warning?.isEmpty == false ? chrome.warning : nil) ?? chrome.statusDetail)
                         .font(.system(size: N4TokensGen.textSm))
-                        .foregroundStyle(n4.stageMuted)
+                        .foregroundStyle(chrome.warning?.isEmpty == false ? n4.warning : n4.stageMuted)
                         .multilineTextAlignment(.center)
                 } else {
                     let isErr = chrome.phase == .error

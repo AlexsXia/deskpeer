@@ -48,6 +48,7 @@ struct SessionChromeSnapshot: Equatable {
     var frameWidth: Int?
     var frameHeight: Int?
     var videoFrameSeen: Bool
+    var headlessMode: Bool
 
     init(from s: SessionUiState) {
         self.targetName = s.targetName
@@ -73,6 +74,7 @@ struct SessionChromeSnapshot: Equatable {
         self.frameWidth = s.frameWidth
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
+        self.headlessMode = s.headlessMode
     }
 }
 
@@ -120,6 +122,40 @@ final class SessionTelemetryStore: ObservableObject {
 }
 
 @MainActor
+final class SessionTerminalStore: ObservableObject {
+    @Published var headlessMode: Bool = false
+    @Published var lines: [String] = []
+    @Published var shell: String = ""
+    @Published var title: String = ""
+    @Published var ready: Bool = false
+    @Published var exited: Bool = false
+    @Published var exitCode: Int? = nil
+    @Published var error: String? = nil
+
+    func publish(_ state: SessionUiState?) {
+        guard let state else {
+            if headlessMode { headlessMode = false }
+            if !lines.isEmpty { lines = [] }
+            if !shell.isEmpty { shell = "" }
+            if !title.isEmpty { title = "" }
+            if ready { ready = false }
+            if exited { exited = false }
+            if exitCode != nil { exitCode = nil }
+            if error != nil { error = nil }
+            return
+        }
+        if headlessMode != state.headlessMode { headlessMode = state.headlessMode }
+        if lines != state.terminalLines { lines = state.terminalLines }
+        if shell != state.terminalShell { shell = state.terminalShell }
+        if title != state.terminalTitle { title = state.terminalTitle }
+        if ready != state.terminalReady { ready = state.terminalReady }
+        if exited != state.terminalExited { exited = state.terminalExited }
+        if exitCode != state.terminalExitCode { exitCode = state.terminalExitCode }
+        if error != state.terminalError { error = state.terminalError }
+    }
+}
+
+@MainActor
 final class AppViewModel: ObservableObject {
     @Published var isInitialized = false
     @Published var user: User?
@@ -158,6 +194,11 @@ final class AppViewModel: ObservableObject {
     let identity: GeneratedIdentity
     let sessionChromeStore = SessionChromeStore()
     let sessionTelemetry = SessionTelemetryStore()
+    let sessionTerminalStore = SessionTerminalStore()
+
+    var isHeadlessSession: Bool {
+        activeSessionState?.headlessMode == true || sessionChromeStore.chrome?.headlessMode == true
+    }
     private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
 
@@ -904,6 +945,7 @@ final class AppViewModel: ObservableObject {
         relayBitrateCapMbps = 0
         sessionChromeStore.publish(nil)
         sessionTelemetry.publish(nil)
+        sessionTerminalStore.publish(nil)
         if clearGuest {
             Task { await api.clearGuest() }
         }
@@ -949,6 +991,7 @@ final class AppViewModel: ObservableObject {
         activeSessionState = engine.state
         sessionChromeStore.publish(engine.state)
         sessionTelemetry.publish(engine.state)
+        sessionTerminalStore.publish(engine.state)
         let stream = engine.stateStream()
         sessionObserverTask = Task { [weak self] in
             guard let self else { return }
@@ -967,6 +1010,7 @@ final class AppViewModel: ObservableObject {
                     self.activeSessionState = retryBanner
                     self.sessionChromeStore.publish(retryBanner)
                     self.sessionTelemetry.publish(retryBanner)
+                    self.sessionTerminalStore.publish(retryBanner)
                     self.autoRetryTask?.cancel()
                     self.autoRetryTask = Task { @MainActor [weak self] in
                         guard let self, !Task.isCancelled else { return }
@@ -976,7 +1020,10 @@ final class AppViewModel: ObservableObject {
                 }
                 self.sessionChromeStore.publish(state)
                 self.sessionTelemetry.publish(state)
-                if self.themePreset != "n4" || self.activeSessionState?.phase != state.phase {
+                self.sessionTerminalStore.publish(state)
+                if self.themePreset != "n4" ||
+                    self.activeSessionState?.phase != state.phase ||
+                    self.activeSessionState?.headlessMode != state.headlessMode {
                     self.activeSessionState = state
                 }
             }

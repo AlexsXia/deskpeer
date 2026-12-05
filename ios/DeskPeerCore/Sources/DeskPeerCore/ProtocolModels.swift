@@ -30,6 +30,9 @@ public enum Wire {
     public static let channelFiles = "files"
     public static let channelAudioSystem = "audio-system"
     public static let channelAudioMic = "audio-mic"
+    public static let channelTerminal = "terminal"
+
+    public static let controlTerminalMode = "terminal.mode"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -50,6 +53,17 @@ public enum Wire {
         let dec = JSONDecoder()
         return dec
     }()
+}
+
+public enum DataChannelLabels {
+    public static let control = Wire.channelControl
+    public static let input = Wire.channelInput
+    public static let pointer = Wire.channelPointer
+    public static let clipboard = Wire.channelClipboard
+    public static let files = Wire.channelFiles
+    public static let audioSystem = Wire.channelAudioSystem
+    public static let audioMic = Wire.channelAudioMic
+    public static let terminal = Wire.channelTerminal
 }
 
 public struct Envelope: Codable, Sendable {
@@ -645,9 +659,10 @@ public struct Permissions: Codable, Equatable, Sendable {
     public var files: Bool
     public var audioSystem: Bool
     public var audioMic: Bool
+    public let terminal: Bool
 
     enum CodingKeys: String, CodingKey {
-        case screen, mouse, keyboard, clipboard, files
+        case screen, mouse, keyboard, clipboard, files, terminal
         case clipboardFiles = "clipboard_files"
         case audioSystem = "audio_system"
         case audioMic = "audio_mic"
@@ -661,7 +676,8 @@ public struct Permissions: Codable, Equatable, Sendable {
         clipboardFiles: Bool = false,
         files: Bool = false,
         audioSystem: Bool = false,
-        audioMic: Bool = false
+        audioMic: Bool = false,
+        terminal: Bool = false
     ) {
         self.screen = screen
         self.mouse = mouse
@@ -671,6 +687,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         self.files = files
         self.audioSystem = audioSystem
         self.audioMic = audioMic
+        self.terminal = terminal
     }
 
     public init(from decoder: Decoder) throws {
@@ -683,6 +700,7 @@ public struct Permissions: Codable, Equatable, Sendable {
         files = try c.decodeIfPresent(Bool.self, forKey: .files) ?? false
         audioSystem = try c.decodeIfPresent(Bool.self, forKey: .audioSystem) ?? false
         audioMic = try c.decodeIfPresent(Bool.self, forKey: .audioMic) ?? false
+        terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
     }
 }
 
@@ -769,9 +787,10 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var videoCodec: String?
     public var natType: String?
     public var natPortStep: Int?
+    public let headless: Bool
 
     enum CodingKeys: String, CodingKey {
-        case accepted, reason
+        case accepted, reason, headless
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
         case natType = "nat_type"
@@ -784,7 +803,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         videoCodecs: [String]? = nil,
         videoCodec: String? = nil,
         natType: String? = nil,
-        natPortStep: Int? = nil
+        natPortStep: Int? = nil,
+        headless: Bool = false
     ) {
         self.accepted = accepted
         self.reason = reason
@@ -792,6 +812,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         self.videoCodec = videoCodec
         self.natType = natType
         self.natPortStep = natPortStep
+        self.headless = headless
     }
 
     public init(from decoder: Decoder) throws {
@@ -802,6 +823,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
         natType = try c.decodeIfPresent(String.self, forKey: .natType)
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
+        headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
     }
 }
 
@@ -1100,5 +1122,120 @@ public struct InputEvent: Codable, Sendable {
         self.delta = delta
         self.deltaX = deltaX
         self.seq = seq
+    }
+}
+
+public struct TerminalMessage: Codable, Equatable, Sendable {
+    public static let typeOpen = "open"
+    public static let typeReady = "ready"
+    public static let typeInput = "input"
+    public static let typeOutput = "output"
+    public static let typeResize = "resize"
+    public static let typeClose = "close"
+    public static let typeExit = "exit"
+    public static let typeError = "error"
+
+    public let type: String
+    public let data: String?
+    public let cols: Int?
+    public let rows: Int?
+    public let code: Int?
+    public let shell: String?
+    public let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, data, cols, rows, code, shell, error
+    }
+
+    public init(
+        type: String,
+        data: String? = nil,
+        cols: Int? = nil,
+        rows: Int? = nil,
+        code: Int? = nil,
+        shell: String? = nil,
+        error: String? = nil
+    ) {
+        self.type = type
+        self.data = data
+        self.cols = cols
+        self.rows = rows
+        self.code = code
+        self.shell = shell
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        data = try c.decodeIfPresent(String.self, forKey: .data)
+        cols = try c.decodeIfPresent(Int.self, forKey: .cols)
+        rows = try c.decodeIfPresent(Int.self, forKey: .rows)
+        code = try c.decodeIfPresent(Int.self, forKey: .code)
+        shell = try c.decodeIfPresent(String.self, forKey: .shell)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+
+public enum TerminalError: Error, Equatable, Sendable {
+    case invalidBase64
+    case payloadTooLarge(maxBytes: Int)
+}
+
+public enum TerminalPolicy {
+    public static let defaultCols = 100
+    public static let defaultRows = 30
+    public static let minCols = 20
+    public static let maxCols = 300
+    public static let minRows = 5
+    public static let maxRows = 120
+    public static let maxChunkBytes = 64 * 1024
+
+    public static func clampSize(cols: Int, rows: Int) -> (cols: Int, rows: Int) {
+        let clampedCols: Int
+        if cols <= 0 {
+            clampedCols = defaultCols
+        } else if cols < minCols {
+            clampedCols = minCols
+        } else if cols > maxCols {
+            clampedCols = maxCols
+        } else {
+            clampedCols = cols
+        }
+        let clampedRows: Int
+        if rows <= 0 {
+            clampedRows = defaultRows
+        } else if rows < minRows {
+            clampedRows = minRows
+        } else if rows > maxRows {
+            clampedRows = maxRows
+        } else {
+            clampedRows = rows
+        }
+        return (clampedCols, clampedRows)
+    }
+
+    public static func encodeData(_ raw: Data) -> String {
+        if raw.isEmpty {
+            return ""
+        }
+        return raw.base64EncodedString()
+    }
+
+    public static func decodeData(_ encoded: String) throws -> Data {
+        if encoded.isEmpty {
+            return Data()
+        }
+        let estimatedDecoded = (encoded.utf8.count / 4) * 3
+        if estimatedDecoded > maxChunkBytes + 4 {
+            throw TerminalError.payloadTooLarge(maxBytes: maxChunkBytes)
+        }
+        guard let raw = Data(base64Encoded: encoded) else {
+            throw TerminalError.invalidBase64
+        }
+        if raw.count > maxChunkBytes {
+            throw TerminalError.payloadTooLarge(maxBytes: maxChunkBytes)
+        }
+        return raw
     }
 }
