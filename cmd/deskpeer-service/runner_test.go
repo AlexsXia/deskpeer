@@ -304,13 +304,15 @@ func TestSessionRunnerDoesNotKillRunningChildOnSessionRefresh(t *testing.T) {
 
 	source := &fakeSessionSource{id: 1, ok: true}
 	launcher := &fakeLauncher{launches: make(chan uint32, 8)}
+	var sessionChanged atomic.Int32
 	r := &sessionRunner{
-		source:       source,
-		launcher:     launcher,
-		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
-		pollInterval: 5 * time.Millisecond,
-		restartDelay: 25 * time.Millisecond,
-		configPath:   cfgPath,
+		source:           source,
+		launcher:         launcher,
+		log:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval:     5 * time.Millisecond,
+		restartDelay:     25 * time.Millisecond,
+		configPath:       cfgPath,
+		onSessionChanged: func() { sessionChanged.Add(1) },
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	finished := make(chan struct{})
@@ -325,8 +327,10 @@ func TestSessionRunnerDoesNotKillRunningChildOnSessionRefresh(t *testing.T) {
 
 	waitLaunch(t, launcher.launches, 1)
 	running := launcher.last()
+	beforeRefresh := sessionChanged.Load()
 
-	// Routine ~15m token refreshes rewrite service-session.json; healthy child must NOT be killed.
+	// Routine ~15m token refreshes rewrite service-session.json; healthy child must NOT be killed,
+	// while onSessionChanged must fire so DACLs stay healed.
 	if err := os.WriteFile(sessionPath, []byte(`{"refresh_token":"token-v2-refreshed-longer"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +341,9 @@ func TestSessionRunnerDoesNotKillRunningChildOnSessionRefresh(t *testing.T) {
 	}
 	if running.killed.Load() {
 		t.Fatal("running healthy child was killed when service-session.json refreshed")
+	}
+	if sessionChanged.Load() <= beforeRefresh {
+		t.Fatal("expected onSessionChanged callback to fire when service-session.json refreshed")
 	}
 }
 

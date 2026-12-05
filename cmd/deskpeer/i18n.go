@@ -173,6 +173,7 @@ var zhHansMessages = map[string]string{
 	"%d min remaining":             "剩余 %d 分钟",
 	"Almost done":                  "即将完成",
 	"Cancel download":              "取消下载",
+	"Download on GitHub":           "前往 GitHub 下载",
 	"Run in background":            "后台下载",
 	"Later":                        "稍后",
 	"Retry":                        "重试",

@@ -89,7 +89,10 @@ public final class BackgroundIpaDownloader: NSObject, URLSessionDownloadDelegate
             bg.sessionSendsLaunchEvents = true
             bg.isDiscretionary = false
             bg.allowsCellularAccess = true
+            bg.waitsForConnectivity = true
+            bg.timeoutIntervalForRequest = 25
             bg.timeoutIntervalForResource = 600
+            bg.httpMaximumConnectionsPerHost = 6
             config = bg
         }
         let created = URLSession(configuration: config, delegate: self, delegateQueue: nil)

@@ -13,6 +13,8 @@ func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
 	return sessionstore.Session{}, false
 }
 
+func (a *app) clearWindowsServiceSession() {}
+
 func (a *app) isWindowsServiceRunning() bool { return false }
 
 func (a *app) refreshWindowsServiceStatus() winlock.ServiceStatus {

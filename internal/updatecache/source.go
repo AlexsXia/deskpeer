@@ -2,10 +2,13 @@ package updatecache
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,19 +24,34 @@ import (
 const DefaultUpdatesRepo = "Syngnat/deskpeer-updates"
 
 const (
-	defaultStallTimeout   = 60 * time.Second
-	defaultHeaderTimeout  = 30 * time.Second
-	defaultMaxAutoRetries = 3
-	defaultUserAgent      = "mygo-updater"
-	defaultMaxUpdateBytes = int64(1 << 30) // 1 GiB hard cap
-	maxRedirects          = 10
-	maxSubRangeChunks     = 4096
+	defaultStallTimeout       = 15 * time.Second
+	defaultHeaderTimeout      = 15 * time.Second
+	defaultDialTimeout        = 12 * time.Second
+	defaultTLSHandshake       = 10 * time.Second
+	defaultProxyCacheTTL      = 60 * time.Second
+	defaultMaxAutoRetries     = 5
+	defaultMaxTotalRecoveries = 32
+	retryProgressResetBytes   = int64(64 << 10) // reset consecutive retry streak after 64 KiB of clean progress
+	defaultConcurrency        = 6
+	maxConcurrency            = 12
+	defaultParallelThreshold  = int64(2 << 20)  // 2 MiB: keep small files & tiny test payloads on zero-overhead single stream
+	defaultChunkSize          = int64(2 << 20)  // 2 MiB per parallel chunk
+	minChunkSize              = int64(32 << 10) // 32 KiB floor for custom test chunk sizes
+	maxEarlyChunkSize         = int64(1 << 20)  // 1 MiB for initial 4 chunks so contiguous prefix streams fast
+	diskBufferSize            = 256 << 10       // 256 KiB disk write / socket read buffer
+	defaultUserAgent          = "mygo-updater"
+	defaultMaxUpdateBytes     = int64(1 << 30) // 1 GiB hard cap
+	maxRedirects              = 10
+	maxSubRangeChunks         = 4096
+	progressThrottleInterval  = 100 * time.Millisecond
 )
 
 var defaultRetryBackoff = []time.Duration{
-	500 * time.Millisecond,
+	300 * time.Millisecond,
+	800 * time.Millisecond,
 	1500 * time.Millisecond,
 	3 * time.Second,
+	5 * time.Second,
 }
 
 // DownloadError wraps network, HTTP status, or stream I/O failures from Open
@@ -63,29 +81,42 @@ func (e *DownloadError) Unwrap() error {
 
 // Options configures a ResumableSource.
 type Options struct {
-	ManifestURL      string
-	CacheDir         string
-	Client           *http.Client
-	StallTimeout     time.Duration
-	MaxAutoRetries   int
-	DisableAutoRetry bool
-	RetryBackoff     []time.Duration
-	MaxBytes         int64
+	ManifestURL       string
+	CacheDir          string
+	Client            *http.Client
+	StallTimeout      time.Duration
+	MaxAutoRetries    int
+	DisableAutoRetry  bool
+	RetryBackoff      []time.Duration
+	MaxBytes          int64
+	Concurrency       int
+	ParallelThreshold int64
+	ChunkSize         int64
+	OnProgress        func(downloaded, total int64)
 }
 
 // ResumableSource implements mygo.UpdateSource with persistent .part caching,
-// HTTP Range/If-Range resumption, and bounded mid-stream reconnect retries.
+// HTTP Range/If-Range resumption, parallel multi-range downloading over dedicated
+// HTTP/1.1 connections, and progress-aware mid-stream reconnect retries.
 type ResumableSource struct {
-	manifestURL    string
-	cacheDir       string
-	client         *http.Client
-	stallTimeout   time.Duration
-	maxAutoRetries int
-	retryBackoff   []time.Duration
-	maxBytes       int64
+	manifestURL       string
+	cacheDir          string
+	client            *http.Client
+	stallTimeout      time.Duration
+	maxAutoRetries    int
+	maxTotalRecover   int
+	retryBackoff      []time.Duration
+	maxBytes          int64
+	concurrency       int
+	parallelThreshold int64
+	chunkSize         int64
+	onProgress        func(downloaded, total int64)
 
-	mu           sync.Mutex
-	resumedBytes atomic.Int64
+	mu              sync.Mutex
+	resumedBytes    atomic.Int64
+	downloadedBytes atomic.Int64
+	totalBytes      atomic.Int64
+	lastProgressNS  atomic.Int64
 }
 
 // DefaultManifestURL returns the GitHub Releases latest manifest URL for goos/goarch.
@@ -97,7 +128,7 @@ func DefaultManifestURL(repo, goos, goarch string) string {
 	return "https://github.com/" + repo + "/releases/latest/download/update-" + goos + "-" + goarch + ".json"
 }
 
-// NewResumableSource creates a resumable update source with safe defaults.
+// NewResumableSource creates a resumable update source with safe high-throughput defaults.
 func NewResumableSource(opts Options) *ResumableSource {
 	manifestURL := strings.TrimSpace(opts.ManifestURL)
 	if manifestURL == "" {
@@ -109,9 +140,7 @@ func NewResumableSource(opts Options) *ResumableSource {
 	}
 	var client *http.Client
 	if opts.Client == nil {
-		tr := netproxy.Transport().Clone()
-		tr.ResponseHeaderTimeout = defaultHeaderTimeout
-		client = &http.Client{Transport: tr}
+		client = &http.Client{Transport: newBulkDownloadTransport()}
 	} else {
 		cloned := *opts.Client
 		client = &cloned
@@ -144,6 +173,13 @@ func NewResumableSource(opts Options) *ResumableSource {
 	case opts.MaxAutoRetries == 0:
 		maxRetries = defaultMaxAutoRetries
 	}
+	maxTotalRecover := 0
+	if maxRetries > 0 {
+		maxTotalRecover = defaultMaxTotalRecoveries
+		if maxRetries > maxTotalRecover {
+			maxTotalRecover = maxRetries
+		}
+	}
 	backoff := opts.RetryBackoff
 	if len(backoff) == 0 {
 		backoff = defaultRetryBackoff
@@ -152,15 +188,137 @@ func NewResumableSource(opts Options) *ResumableSource {
 	if maxBytes <= 0 || maxBytes > defaultMaxUpdateBytes {
 		maxBytes = defaultMaxUpdateBytes
 	}
-	return &ResumableSource{
-		manifestURL:    manifestURL,
-		cacheDir:       cacheDir,
-		client:         client,
-		stallTimeout:   stallTimeout,
-		maxAutoRetries: maxRetries,
-		retryBackoff:   append([]time.Duration(nil), backoff...),
-		maxBytes:       maxBytes,
+	concurrency := opts.Concurrency
+	if concurrency <= 0 {
+		concurrency = defaultConcurrency
+	} else if concurrency > maxConcurrency {
+		concurrency = maxConcurrency
 	}
+	parallelThreshold := opts.ParallelThreshold
+	if parallelThreshold <= 0 {
+		parallelThreshold = defaultParallelThreshold
+	}
+	chunkSize := opts.ChunkSize
+	if chunkSize <= 0 {
+		chunkSize = defaultChunkSize
+	} else if chunkSize < minChunkSize {
+		chunkSize = minChunkSize
+	}
+	return &ResumableSource{
+		manifestURL:       manifestURL,
+		cacheDir:          cacheDir,
+		client:            client,
+		stallTimeout:      stallTimeout,
+		maxAutoRetries:    maxRetries,
+		maxTotalRecover:   maxTotalRecover,
+		retryBackoff:      append([]time.Duration(nil), backoff...),
+		maxBytes:          maxBytes,
+		concurrency:       concurrency,
+		parallelThreshold: parallelThreshold,
+		chunkSize:         chunkSize,
+		onProgress:        opts.OnProgress,
+	}
+}
+
+// newBulkDownloadTransport builds an HTTP/1.1-dedicated Transport so parallel
+// Range workers open independent TCP flows with 256 KiB read buffers instead of
+// multiplexing onto one HTTP/2 stream and contending on Go's HTTP/2 window,
+// while caching system proxy lookups for 60s to avoid Windows WPAD 5s stalls.
+func newBulkDownloadTransport() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:       defaultDialTimeout,
+		KeepAlive:     15 * time.Second,
+		FallbackDelay: 250 * time.Millisecond,
+	}
+	return &http.Transport{
+		Proxy:                 newCachedProxyFunc(netproxy.Proxy, defaultProxyCacheTTL),
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(string, *tls.Conn) http.RoundTripper),
+		MaxIdleConns:          maxConcurrency * 2,
+		MaxIdleConnsPerHost:   maxConcurrency,
+		MaxConnsPerHost:       maxConcurrency,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   defaultTLSHandshake,
+		ResponseHeaderTimeout: defaultHeaderTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+		ReadBufferSize:        diskBufferSize,
+		WriteBufferSize:       64 << 10,
+	}
+}
+
+type proxyCacheEntry struct {
+	proxy *url.URL
+	err   error
+	until time.Time
+}
+
+type proxyLookupFlight struct {
+	done  chan struct{}
+	entry proxyCacheEntry
+}
+
+func newCachedProxyFunc(base func(*http.Request) (*url.URL, error), ttl time.Duration) func(*http.Request) (*url.URL, error) {
+	if base == nil {
+		return nil
+	}
+	var mu sync.Mutex
+	entries := make(map[string]proxyCacheEntry)
+	inflight := make(map[string]*proxyLookupFlight)
+
+	return func(req *http.Request) (*url.URL, error) {
+		if req == nil || req.URL == nil {
+			return base(req)
+		}
+		if isLoopback(req.URL.Hostname()) {
+			return nil, nil
+		}
+		key := req.URL.Scheme + "://" + req.URL.Host
+		now := time.Now()
+
+		mu.Lock()
+		if e, ok := entries[key]; ok && now.Before(e.until) {
+			mu.Unlock()
+			return cloneURL(e.proxy), e.err
+		}
+		if f, ok := inflight[key]; ok {
+			mu.Unlock()
+			<-f.done
+			return cloneURL(f.entry.proxy), f.entry.err
+		}
+		f := &proxyLookupFlight{done: make(chan struct{})}
+		inflight[key] = f
+		mu.Unlock()
+
+		p, err := base(req)
+		entry := proxyCacheEntry{
+			proxy: cloneURL(p),
+			err:   err,
+			until: time.Now().Add(ttl),
+		}
+
+		mu.Lock()
+		if len(entries) >= 128 {
+			clear(entries)
+		}
+		if err == nil {
+			entries[key] = entry
+		}
+		f.entry = entry
+		delete(inflight, key)
+		close(f.done)
+		mu.Unlock()
+
+		return cloneURL(entry.proxy), entry.err
+	}
+}
+
+func cloneURL(u *url.URL) *url.URL {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
 }
 
 // ActiveResumedBytes returns the number of cached bytes reused at the start of
@@ -170,6 +328,54 @@ func (s *ResumableSource) ActiveResumedBytes() int64 {
 		return 0
 	}
 	return s.resumedBytes.Load()
+}
+
+// ActiveDownloadedBytes returns the latest aggregate downloaded and total byte
+// counts across all active connections (including resumed cache bytes).
+func (s *ResumableSource) ActiveDownloadedBytes() (downloaded, total int64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.downloadedBytes.Load(), s.totalBytes.Load()
+}
+
+func (s *ResumableSource) reportProgress(downloaded, total int64, force bool) {
+	if s == nil {
+		return
+	}
+	if total > 0 && downloaded > total {
+		downloaded = total
+	}
+	s.downloadedBytes.Store(downloaded)
+	if total > 0 {
+		s.totalBytes.Store(total)
+	}
+	if s.onProgress == nil {
+		return
+	}
+	now := time.Now().UnixNano()
+	if !force {
+		prev := s.lastProgressNS.Load()
+		if prev > 0 && now-prev < int64(progressThrottleInterval) {
+			return
+		}
+		if !s.lastProgressNS.CompareAndSwap(prev, now) {
+			return
+		}
+	} else {
+		s.lastProgressNS.Store(now)
+	}
+	s.onProgress(downloaded, total)
+}
+
+func (s *ResumableSource) shouldUseParallel(resp *http.Response, totalSize int64) bool {
+	if s.concurrency <= 1 || totalSize < s.parallelThreshold || totalSize <= 0 {
+		return false
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		return true
+	}
+	return strings.Contains(strings.ToLower(resp.Header.Get("Accept-Ranges")), "bytes")
 }
 
 // Manifest fetches the platform update manifest JSON stream with transient retries.
@@ -210,7 +416,8 @@ func (s *ResumableSource) Manifest(ctx context.Context, _ bool) (io.ReadCloser, 
 	return nil, &DownloadError{Op: "manifest", Err: lastErr}
 }
 
-// Open opens rawURL for reading, resuming from a verified .part cache if present.
+// Open opens rawURL for reading, resuming from a verified .part cache if present
+// and accelerating large Range-capable assets with parallel HTTP/1.1 workers.
 func (s *ResumableSource) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
 	if err := validateUpdateURL(rawURL); err != nil {
 		return nil, &DownloadError{Op: "open", Err: err}
@@ -228,15 +435,31 @@ func (s *ResumableSource) Open(ctx context.Context, rawURL string) (io.ReadClose
 	cachedSize, meta := s.inspectCacheLocked(rawURL, partPath, metaPath)
 	s.mu.Unlock()
 
+	s.downloadedBytes.Store(cachedSize)
+	s.totalBytes.Store(meta.TotalSize)
+
 	if cachedSize > 0 && meta.TotalSize > 0 && cachedSize == meta.TotalSize {
 		s.resumedBytes.Store(cachedSize)
-		if info, err := os.Lstat(partPath); err == nil && info.Mode().IsRegular() && info.Size() == cachedSize {
+		if info, err := os.Lstat(partPath); err == nil && info.Mode().IsRegular() && info.Size() == meta.TotalSize {
 			if f, err := os.Open(partPath); err == nil {
 				return &localPartReader{f: f}, nil
 			}
 		}
 		cachedSize = 0
+		meta = partMeta{URL: rawURL}
 		s.resumedBytes.Store(0)
+	}
+
+	if meta.Segmented && cachedSize > 0 && meta.TotalSize > 0 {
+		rc, fallbackFresh, err := s.openSegmentedResume(ctx, rawURL, partPath, metaPath, meta)
+		if err != nil {
+			return nil, err
+		}
+		if !fallbackFresh {
+			return rc, nil
+		}
+		cachedSize = 0
+		meta = partMeta{URL: rawURL}
 	}
 
 	return s.openWithRangeProbe(ctx, rawURL, partPath, metaPath, cachedSize, meta)
@@ -309,6 +532,16 @@ func (s *ResumableSource) openWithRangeProbe(
 				return nil, &DownloadError{Op: "open", Err: fmt.Errorf("update archive exceeds max allowed size (%d)", s.maxBytes)}
 			}
 			newMeta := mergeResponseMeta(rawURL, resp.Header, effectiveTotal, meta)
+			if s.shouldUseParallel(resp, newMeta.TotalSize) && newMeta.TotalSize-cachedSize > s.chunkSize/2 {
+				initialCompleted := []byteRange{{Start: 0, End: cachedSize - 1}}
+				pr, err := s.startParallelReader(ctx, rawURL, partPath, metaPath, newMeta, initialCompleted, resp, reqCancel, cachedSize, end, false)
+				if err != nil {
+					_ = resp.Body.Close()
+					reqCancel()
+					return nil, err
+				}
+				return pr, nil
+			}
 			_ = s.writeMeta(metaPath, newMeta)
 			s.resumedBytes.Store(cachedSize)
 			return &resumableReader{
@@ -334,20 +567,29 @@ func (s *ResumableSource) openWithRangeProbe(
 				return nil, &DownloadError{Op: "open", Err: fmt.Errorf("update archive exceeds max allowed size (%d)", s.maxBytes)}
 			}
 			s.removePartFiles(partPath, metaPath)
+			var total int64
+			if resp.ContentLength > 0 {
+				total = resp.ContentLength
+			}
+			newMeta := mergeResponseMeta(rawURL, resp.Header, total, partMeta{URL: rawURL})
+			if s.shouldUseParallel(resp, newMeta.TotalSize) {
+				pr, err := s.startParallelReader(ctx, rawURL, partPath, metaPath, newMeta, nil, resp, reqCancel, 0, newMeta.TotalSize-1, true)
+				if err != nil {
+					_ = resp.Body.Close()
+					reqCancel()
+					return nil, err
+				}
+				return pr, nil
+			}
 			f, err := os.OpenFile(partPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 			if err != nil {
 				_ = resp.Body.Close()
 				reqCancel()
 				return nil, &DownloadError{Op: "create part file", Err: err}
 			}
-			var total int64
-			if resp.ContentLength > 0 {
-				total = resp.ContentLength
-			}
-			newMeta := mergeResponseMeta(rawURL, resp.Header, total, partMeta{URL: rawURL})
 			_ = s.writeMeta(metaPath, newMeta)
 			s.resumedBytes.Store(0)
-			return &resumableReader{
+			r := &resumableReader{
 				ctx:        ctx,
 				src:        s,
 				rawURL:     rawURL,
@@ -360,7 +602,9 @@ func (s *ResumableSource) openWithRangeProbe(
 				appendFile: f,
 				respBody:   wrapStallReader(resp.Body, reqCancel, s.stallTimeout, true),
 				reqCancel:  reqCancel,
-			}, nil
+			}
+			r.initAppendBuf()
+			return r, nil
 
 		case http.StatusRequestedRangeNotSatisfiable:
 			contentRange := resp.Header.Get("Content-Range")
@@ -453,7 +697,7 @@ func (s *ResumableSource) doRequest(ctx context.Context, rawURL string, headers 
 
 func (s *ResumableSource) backoffDuration(attempt int) time.Duration {
 	if attempt < 0 || len(s.retryBackoff) == 0 {
-		return 500 * time.Millisecond
+		return 300 * time.Millisecond
 	}
 	if attempt >= len(s.retryBackoff) {
 		return s.retryBackoff[len(s.retryBackoff)-1]
@@ -462,7 +706,9 @@ func (s *ResumableSource) backoffDuration(attempt int) time.Duration {
 }
 
 func isRetryableStatus(code int) bool {
-	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusRequestTimeout ||
+		(code >= 500 && code <= 599)
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {

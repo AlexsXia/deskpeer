@@ -125,6 +125,7 @@ func writeRecord(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close session temp file: %w", err)
 	}
+	preserveExistingFileDACL(path, tmpName)
 	var renameErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		renameErr = os.Rename(tmpName, path)

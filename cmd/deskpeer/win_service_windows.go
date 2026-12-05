@@ -22,14 +22,31 @@ import (
 )
 
 func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {
-	if !a.isWindowsServiceRunning() {
-		return sessionstore.Session{}, false
-	}
+	// Read C:\ProgramData\DeskPeer\service-session.json even while DeskPeerService
+	// is START_PENDING, stopped, or mid-upgrade after an overwrite install: the
+	// service rotates the single-use refresh token every ~15 minutes, so this
+	// DPAPI-LocalMachine + owner-SID DACL file often holds the only valid token.
 	sess, err := sessionstore.LoadSession(winlock.ServiceSessionPath())
 	if err != nil || sess.RefreshToken == "" {
 		return sessionstore.Session{}, false
 	}
 	return sess, true
+}
+
+func (a *app) clearWindowsServiceSession() {
+	_ = sessionstore.Clear(winlock.ServiceSessionPath())
+	if !a.isWindowsServiceRunning() {
+		return
+	}
+	baseURL := ""
+	if c := a.apiClient(); c != nil {
+		baseURL = c.BaseURL()
+	}
+	go func() {
+		if err := a.syncWindowsServiceConfig(baseURL, true); err != nil {
+			log.Printf("clear windows service session config: %v", err)
+		}
+	}()
 }
 
 func windowsServiceConfigNeedsAccountSync(baseURL string) bool {
@@ -175,8 +192,10 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 		"DESKPEER_REPLACE_LOCK_MODE":          windowsServiceReplaceLockMode(shareOnly),
 	}
 	if shareOnly {
+		if existingSvcSess, err := sessionstore.LoadSession(winlock.ServiceSessionPath()); shouldPreserveExistingServiceSession(shareOnly, err == nil && existingSvcSess.RefreshToken != "") {
+			return nil
+		}
 		envMap["DESKPEER_SHARE_ONLY"] = "1"
-		_ = os.Remove(winlock.ServiceSessionPath())
 	} else if sess, err := sessionstore.LoadSession(sessionstore.DefaultPath()); err == nil && sess.RefreshToken != "" {
 		if saveErr := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), sess); saveErr != nil {
 			return fmt.Errorf("sync service session: %w", saveErr)

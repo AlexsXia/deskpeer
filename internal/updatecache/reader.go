@@ -1,6 +1,7 @@
 package updatecache
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -44,10 +45,28 @@ type resumableReader struct {
 	prefixRemaining int64
 	prefixFile      *os.File
 	appendFile      *os.File
+	appendBuf       *bufio.Writer
 	respBody        io.ReadCloser
 	reqCancel       context.CancelFunc
 	autoRetries     int
+	totalRecoveries int
+	bytesSinceRetry int64
 	closed          bool
+}
+
+func (r *resumableReader) initAppendBuf() {
+	if r.appendFile != nil && r.appendBuf == nil {
+		r.appendBuf = bufio.NewWriterSize(r.appendFile, diskBufferSize)
+	}
+}
+
+func (r *resumableReader) flushAppendFile(syncDisk bool) {
+	if r.appendBuf != nil {
+		_ = r.appendBuf.Flush()
+	}
+	if syncDisk && r.appendFile != nil {
+		_ = r.appendFile.Sync()
+	}
 }
 
 func (r *resumableReader) Read(p []byte) (int, error) {
@@ -127,10 +146,16 @@ func (r *resumableReader) Read(p []byte) (int, error) {
 					Err: fmt.Errorf("download exceeded byte limit (%d > %d)", nextOffset, limit),
 				}
 			}
-			if _, werr := r.appendFile.Write(p[:n]); werr != nil {
+			r.initAppendBuf()
+			if _, werr := r.appendBuf.Write(p[:n]); werr != nil {
 				return 0, &DownloadError{Op: "write part file", Err: werr}
 			}
 			r.offset = nextOffset
+			r.bytesSinceRetry += int64(n)
+			if r.bytesSinceRetry >= retryProgressResetBytes {
+				r.autoRetries = 0
+			}
+			r.src.reportProgress(r.offset, r.totalSize, false)
 		}
 
 		if err == nil {
@@ -138,9 +163,7 @@ func (r *resumableReader) Read(p []byte) (int, error) {
 		}
 		if errors.Is(err, io.EOF) {
 			if r.rangeEnd >= 0 && r.totalSize > 0 && r.offset == r.rangeEnd+1 && r.offset < r.totalSize {
-				if r.appendFile != nil {
-					_ = r.appendFile.Sync()
-				}
+				r.flushAppendFile(true)
 				r.subRangeChunks++
 				if r.subRangeChunks > maxSubRangeChunks {
 					r.closeActiveResponse()
@@ -167,17 +190,17 @@ func (r *resumableReader) Read(p []byte) (int, error) {
 			} else {
 				r.finishAppendFile()
 				r.closeActiveResponse()
+				r.src.reportProgress(r.offset, r.totalSize, true)
 				return n, io.EOF
 			}
 		}
 
 		if r.ctx.Err() != nil {
+			r.flushAppendFile(false)
 			return n, r.ctx.Err()
 		}
-		if r.appendFile != nil {
-			_ = r.appendFile.Sync()
-		}
-		if r.autoRetries >= r.src.maxAutoRetries {
+		r.flushAppendFile(true)
+		if !r.canAutoRetry() {
 			r.closeActiveResponse()
 			return n, &DownloadError{Op: "stream update", Err: err}
 		}
@@ -203,6 +226,13 @@ func (r *resumableReader) Read(p []byte) (int, error) {
 	}
 }
 
+func (r *resumableReader) canAutoRetry() bool {
+	if r.src.maxAutoRetries <= 0 {
+		return false
+	}
+	return r.autoRetries < r.src.maxAutoRetries && r.totalRecoveries < r.src.maxTotalRecover
+}
+
 func (r *resumableReader) openAppendFile() error {
 	if r.offset == 0 {
 		f, err := os.OpenFile(r.partPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -210,6 +240,7 @@ func (r *resumableReader) openAppendFile() error {
 			return &DownloadError{Op: "open part append", Err: err}
 		}
 		r.appendFile = f
+		r.appendBuf = bufio.NewWriterSize(f, diskBufferSize)
 		return nil
 	}
 	info, err := os.Lstat(r.partPath)
@@ -237,6 +268,7 @@ func (r *resumableReader) openAppendFile() error {
 		return &DownloadError{Op: "seek part file", Err: err}
 	}
 	r.appendFile = f
+	r.appendBuf = bufio.NewWriterSize(f, diskBufferSize)
 	return nil
 }
 
@@ -246,11 +278,13 @@ func (r *resumableReader) reconnect(immediateFirst bool) (eof bool, ok bool, las
 		if immediateFirst {
 			immediateFirst = false
 		} else {
-			if r.autoRetries >= r.src.maxAutoRetries {
+			if !r.canAutoRetry() {
 				return false, false, lastErr
 			}
 			delay := r.src.backoffDuration(r.autoRetries)
 			r.autoRetries++
+			r.totalRecoveries++
+			r.bytesSinceRetry = 0
 			if err := sleepWithContext(r.ctx, delay); err != nil {
 				return false, false, err
 			}
@@ -399,6 +433,10 @@ func (r *resumableReader) reconnect(immediateFirst bool) (eof bool, ok bool, las
 }
 
 func (r *resumableReader) finishAppendFile() {
+	if r.appendBuf != nil {
+		_ = r.appendBuf.Flush()
+		r.appendBuf = nil
+	}
 	if r.appendFile != nil {
 		_ = r.appendFile.Sync()
 		_ = r.appendFile.Close()
@@ -407,6 +445,10 @@ func (r *resumableReader) finishAppendFile() {
 }
 
 func (r *resumableReader) closeAppendFile() {
+	if r.appendBuf != nil {
+		_ = r.appendBuf.Flush()
+		r.appendBuf = nil
+	}
 	if r.appendFile != nil {
 		_ = r.appendFile.Close()
 		r.appendFile = nil
@@ -436,6 +478,12 @@ func (r *resumableReader) Close() error {
 		}
 		r.prefixFile = nil
 	}
+	if r.appendBuf != nil {
+		if err := r.appendBuf.Flush(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		r.appendBuf = nil
+	}
 	if r.appendFile != nil {
 		if err := r.appendFile.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -455,12 +503,17 @@ func (r *resumableReader) Close() error {
 	return firstErr
 }
 
+// stallReader enforces an inactivity deadline on body.Read without taking locks
+// or resetting timers on every Read call: Read updates an atomic timestamp, and
+// a periodic watchdog timer cancels the request if idle time reaches limit.
 type stallReader struct {
-	body    io.ReadCloser
-	cancel  context.CancelFunc
-	limit   time.Duration
-	stalled atomic.Bool
-	closed  atomic.Bool
+	body         io.ReadCloser
+	cancel       context.CancelFunc
+	limit        time.Duration
+	lastActivity atomic.Int64
+	armed        atomic.Bool
+	stalled      atomic.Bool
+	closed       atomic.Bool
 
 	mu    sync.Mutex
 	timer *time.Timer
@@ -476,30 +529,40 @@ func wrapStallReader(body io.ReadCloser, cancel context.CancelFunc, limit time.D
 		limit:  limit,
 	}
 	if armImmediately {
-		sr.armOrReset()
+		sr.ensureArmed()
 	}
 	return sr
 }
 
-func (s *stallReader) onStall() {
+func (s *stallReader) ensureArmed() {
+	now := time.Now().UnixNano()
+	s.lastActivity.Store(now)
+	if !s.armed.CompareAndSwap(false, true) {
+		return
+	}
+	s.mu.Lock()
+	if !s.closed.Load() {
+		s.timer = time.AfterFunc(s.limit, s.checkStall)
+	}
+	s.mu.Unlock()
+}
+
+func (s *stallReader) checkStall() {
 	if s.closed.Load() {
+		return
+	}
+	last := s.lastActivity.Load()
+	elapsed := time.Duration(time.Now().UnixNano() - last)
+	if remaining := s.limit - elapsed; remaining > 0 {
+		s.mu.Lock()
+		if !s.closed.Load() {
+			s.timer = time.AfterFunc(remaining, s.checkStall)
+		}
+		s.mu.Unlock()
 		return
 	}
 	s.stalled.Store(true)
 	s.cancel()
-}
-
-func (s *stallReader) armOrReset() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed.Load() {
-		return
-	}
-	if s.timer == nil {
-		s.timer = time.AfterFunc(s.limit, s.onStall)
-	} else {
-		s.timer.Reset(s.limit)
-	}
 }
 
 func (s *stallReader) stopTimer() {
@@ -511,14 +574,16 @@ func (s *stallReader) stopTimer() {
 }
 
 func (s *stallReader) Read(p []byte) (int, error) {
-	s.armOrReset()
+	if !s.armed.Load() {
+		s.ensureArmed()
+	}
 	n, err := s.body.Read(p)
 	if errors.Is(err, io.EOF) {
 		s.stopTimer()
 		return n, err
 	}
 	if n > 0 {
-		s.armOrReset()
+		s.lastActivity.Store(time.Now().UnixNano())
 	}
 	if err != nil && s.stalled.Load() {
 		return n, ErrDownloadStalled

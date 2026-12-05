@@ -398,3 +398,41 @@ func TestUpdateControllerCancelAndImmediateRestartSerializesInstallAndPurge(t *t
 		t.Fatalf("installCount = %d, want 2", installCount.Load())
 	}
 }
+
+func TestRecordUpdateProgressMonotonicAndN4StateShowsSpeedAndActions(t *testing.T) {
+	origLocale, origVersion, origIsDev := appLocale, appVersion, appIsDev
+	appLocale = func() string { return "en" }
+	appVersion = func() string { return "0.0.56" }
+	appIsDev = func() bool { return false }
+	t.Cleanup(func() {
+		appLocale = origLocale
+		appVersion = origVersion
+		appIsDev = origIsDev
+	})
+
+	a := &app{}
+	a.updates.downloadSeq = 3
+	a.updates.phase = updateDownloading
+
+	// Parallel network progress reports 6 MiB downloaded ahead of sequential copy (2 MiB).
+	a.recordUpdateProgress(3, 6*1024*1024, 26*1024*1024)
+	a.updates.sampledAt = a.updates.sampledAt.Add(-time.Second)
+	a.recordUpdateProgress(3, 12*1024*1024, 26*1024*1024)
+	// Stale lower sequential callback must NOT regress progress.
+	a.recordUpdateProgress(3, 4*1024*1024, 26*1024*1024)
+	if a.updates.downloaded != 12*1024*1024 {
+		t.Fatalf("downloaded regressed to %d, want %d", a.updates.downloaded, 12*1024*1024)
+	}
+	if a.updates.speed <= 0 {
+		t.Fatalf("expected positive speed, got %v", a.updates.speed)
+	}
+
+	st := a.buildN4UpdateState()
+	if !strings.Contains(st.ProgressDetail, "MB/s") {
+		t.Fatalf("N4 ProgressDetail = %q, want speed included", st.ProgressDetail)
+	}
+	acts := a.buildN4UpdateActions()
+	if acts.Retry == nil || acts.Cancel == nil || acts.OpenURL == nil {
+		t.Fatalf("expected N4 UpdateActions Retry/Cancel/OpenURL wired, got %+v", acts)
+	}
+}

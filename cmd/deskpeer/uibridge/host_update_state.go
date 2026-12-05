@@ -114,6 +114,8 @@ type UpdateActions struct {
 	Close      func()
 	CheckNow   func()
 	Download   func()
+	Retry      func()
+	Cancel     func()
 	Install    func()
 	OpenURL    func()
 	SetChannel func(string)
@@ -132,6 +134,12 @@ func (a UpdateActions) safe() UpdateActions {
 	}
 	if out.Download == nil {
 		out.Download = func() {}
+	}
+	if out.Retry == nil {
+		out.Retry = func() {}
+	}
+	if out.Cancel == nil {
+		out.Cancel = func() {}
 	}
 	if out.Install == nil {
 		out.Install = func() {}

@@ -18,6 +18,14 @@ func shouldDeferToWindowsService(serviceRunning, configMatches bool, syncErr err
 	return serviceRunning && configMatches && syncErr == nil
 }
 
+// shouldPreserveExistingServiceSession reports whether a share-only config sync
+// (for example after an unauthenticated startup or transient restore failure)
+// must avoid erasing an already valid service-session.json on disk. Only an
+// explicit user sign-out clears service-session.json first.
+func shouldPreserveExistingServiceSession(shareOnly, hasValidServiceSession bool) bool {
+	return shareOnly && hasValidServiceSession
+}
+
 // windowsServiceReplaceLockMode returns the DESKPEER_REPLACE_LOCK_MODE written
 // into service-agent.json. Anonymous share-only mode must NEVER use "force" so
 // it cannot preempt or kill a live signed-in user-mode agent.

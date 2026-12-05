@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Coordinates single-flight update download jobs, per-download cancellation flags,
- * active OkHttp call cancellation, and serialized idle cache cleanup.
+ * concurrent active OkHttp call cancellation, and serialized idle cache cleanup.
  */
 internal class UpdateDownloadCoordinator(
     private val scope: CoroutineScope,
@@ -19,7 +19,7 @@ internal class UpdateDownloadCoordinator(
 ) {
     private val controlLock = Any()
     private var activeDownloadJob: Job? = null
-    private var activeDownloadCall: Call? = null
+    private val activeDownloadCalls = linkedSetOf<Call>()
     private var activeCancelFlag: AtomicBoolean? = null
 
     fun activeJob(): Job? = synchronized(controlLock) { activeDownloadJob }
@@ -29,6 +29,7 @@ internal class UpdateDownloadCoordinator(
             if (activeDownloadJob?.isActive == true) return null
             val cancelFlag = AtomicBoolean(false)
             activeCancelFlag = cancelFlag
+            activeDownloadCalls.clear()
             val job = scope.launch {
                 val myJob = coroutineContext[Job]
                 try {
@@ -40,7 +41,7 @@ internal class UpdateDownloadCoordinator(
                         }
                         if (activeCancelFlag === cancelFlag) {
                             activeCancelFlag = null
-                            activeDownloadCall = null
+                            activeDownloadCalls.clear()
                         }
                     }
                 }
@@ -54,6 +55,7 @@ internal class UpdateDownloadCoordinator(
         val flag = AtomicBoolean(false)
         synchronized(controlLock) {
             activeCancelFlag = flag
+            activeDownloadCalls.clear()
         }
         return flag
     }
@@ -62,7 +64,7 @@ internal class UpdateDownloadCoordinator(
         synchronized(controlLock) {
             if (activeCancelFlag === flag) {
                 activeCancelFlag = null
-                activeDownloadCall = null
+                activeDownloadCalls.clear()
             }
         }
     }
@@ -70,10 +72,14 @@ internal class UpdateDownloadCoordinator(
     fun registerCall(cancelFlag: AtomicBoolean, call: Call?) {
         var cancelImmediately = false
         synchronized(controlLock) {
-            if (call != null && cancelFlag.get()) {
+            if (call == null) {
+                if (activeCancelFlag === cancelFlag) {
+                    activeDownloadCalls.clear()
+                }
+            } else if (cancelFlag.get()) {
                 cancelImmediately = true
             } else if (activeCancelFlag === cancelFlag) {
-                activeDownloadCall = call
+                activeDownloadCalls.add(call)
             }
         }
         if (cancelImmediately) {
@@ -81,20 +87,29 @@ internal class UpdateDownloadCoordinator(
         }
     }
 
+    fun unregisterCall(cancelFlag: AtomicBoolean, call: Call?) {
+        if (call == null) return
+        synchronized(controlLock) {
+            if (activeCancelFlag === cancelFlag) {
+                activeDownloadCalls.remove(call)
+            }
+        }
+    }
+
     fun cancelDownload(onIdleCleanup: (suspend () -> Unit)? = null) {
         val jobToCancel: Job?
-        val callToCancel: Call?
+        val callsToCancel: List<Call>
         val flagToCancel: AtomicBoolean?
         synchronized(controlLock) {
             jobToCancel = activeDownloadJob
-            callToCancel = activeDownloadCall
+            callsToCancel = activeDownloadCalls.toList()
             flagToCancel = activeCancelFlag
             activeDownloadJob = null
-            activeDownloadCall = null
+            activeDownloadCalls.clear()
             activeCancelFlag = null
         }
         flagToCancel?.set(true)
-        callToCancel?.cancel()
+        callsToCancel.forEach { it.cancel() }
         jobToCancel?.cancel()
         if (jobToCancel == null && onIdleCleanup != null) {
             scope.launch(Dispatchers.IO) {

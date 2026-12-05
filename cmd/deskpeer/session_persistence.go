@@ -90,7 +90,11 @@ func (a *app) loadSiblingSession() (sessionstore.Session, bool) {
 
 func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) error {
 	currentAccess, currentRefresh, _ := a.client.Session()
-	if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil {
+	var latest sessionstore.Session
+	hasLatest := false
+	if loaded, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil {
+		latest = loaded
+		hasLatest = true
 		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, latest, currentAccess); adoptErr != nil {
 			return adoptErr
 		} else if adopted {
@@ -100,6 +104,7 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 			refresh = latest.RefreshToken
 		}
 	}
+	var fallbackRefresh string
 	if sibling, ok := a.loadSiblingSession(); ok {
 		if adopted, adoptErr := a.tryAdoptDiskSession(ctx, sibling, currentAccess); adoptErr != nil {
 			return adoptErr
@@ -107,7 +112,9 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 			a.persistSession()
 			return nil
 		}
-		if refresh == currentRefresh && sibling.RefreshToken != "" && sibling.RefreshToken != currentRefresh {
+		siblingNewer := !hasLatest || sibling.AccessExpiresAt.After(latest.AccessExpiresAt)
+		if sibling.RefreshToken != "" && sibling.RefreshToken != refresh && (refresh == currentRefresh || (currentRefresh == "" && siblingNewer)) {
+			fallbackRefresh = refresh
 			refresh = sibling.RefreshToken
 		}
 	}
@@ -123,11 +130,14 @@ func (a *app) refreshWithFallbackLocked(ctx context.Context, refresh string) err
 			}
 		}
 		var candidates []sessionstore.Session
-		if latest, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil && latest.RefreshToken != "" {
-			candidates = append(candidates, latest)
+		if latestDisk, loadErr := sessionstore.LoadSession(sessionPath()); loadErr == nil && latestDisk.RefreshToken != "" {
+			candidates = append(candidates, latestDisk)
 		}
 		if sibling, ok := a.loadSiblingSession(); ok && sibling.RefreshToken != "" {
 			candidates = append(candidates, sibling)
+		}
+		if fallbackRefresh != "" {
+			candidates = append(candidates, sessionstore.Session{RefreshToken: fallbackRefresh})
 		}
 		for _, cand := range candidates {
 			if seen[cand.RefreshToken] {
@@ -178,12 +188,23 @@ func sleepSessionRetry(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (a *app) restoreSession() bool {
+func (a *app) loadInitialRestoreSession() (sessionstore.Session, bool) {
 	saved, err := sessionstore.LoadSession(sessionPath())
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("load session: %v", err)
-		}
+	if err == nil && saved.RefreshToken != "" {
+		return saved, true
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("load session: %v", err)
+	}
+	if sibling, ok := a.loadSiblingSession(); ok && sibling.RefreshToken != "" {
+		return sibling, true
+	}
+	return sessionstore.Session{}, false
+}
+
+func (a *app) restoreSession() bool {
+	saved, ok := a.loadInitialRestoreSession()
+	if !ok {
 		return false
 	}
 	a.update(func() {
@@ -215,6 +236,20 @@ func (a *app) restoreSavedSession(ctx context.Context, saved sessionstore.Sessio
 		a.client.SetSession(saved.AccessToken, saved.RefreshToken, saved.AccessExpiresAt)
 		user, err := a.client.Me(ctx)
 		if err == nil {
+			return user, nil
+		}
+		if !sessionInvalid(err) {
+			return client.User{}, err
+		}
+	}
+	if sibling, ok := a.loadSiblingSession(); ok &&
+		sibling.AccessToken != "" &&
+		sibling.AccessToken != saved.AccessToken &&
+		sibling.AccessExpiresAt.After(time.Now().Add(sessionAccessMargin)) {
+		a.client.SetSession(sibling.AccessToken, sibling.RefreshToken, sibling.AccessExpiresAt)
+		user, err := a.client.Me(ctx)
+		if err == nil {
+			a.persistSession()
 			return user, nil
 		}
 		if !sessionInvalid(err) {
