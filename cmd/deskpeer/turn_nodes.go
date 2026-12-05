@@ -1,0 +1,386 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+	"syngnat.top/deskpeer/internal/client"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+const turnProbeCacheTTL = 45 * time.Second
+
+// turnNodeChoice describes a TURN relay option shown in Settings and Session UI.
+type turnNodeChoice struct {
+	Host      string
+	Label     string
+	RTTMs     int
+	Reachable bool
+	Probed    bool
+	Transport string
+}
+
+func (a *app) preferredTURNNode() string {
+	return protocol.NormalizeTURNHost(a.localPrefs.PreferredTURNNode)
+}
+
+func (a *app) recordICECredentialsForTURN(creds client.ICECredentials) []client.TURNNode {
+	nodes := client.ExtractTURNNodes(creds)
+	if len(nodes) == 0 {
+		return nil
+	}
+	a.turnNodesMu.Lock()
+	a.turnNodes = nodes
+	a.turnNodesMu.Unlock()
+	return nodes
+}
+
+func (a *app) cachedTURNProbes() ([]client.TURNProbeResult, time.Time) {
+	a.turnNodesMu.RLock()
+	defer a.turnNodesMu.RUnlock()
+	if len(a.turnProbes) == 0 {
+		return nil, a.turnProbedAt
+	}
+	out := make([]client.TURNProbeResult, 0, len(a.turnProbes))
+	for _, r := range a.turnProbes {
+		out = append(out, r)
+	}
+	return out, a.turnProbedAt
+}
+
+func (a *app) storeTURNProbes(nodes []client.TURNNode, results []client.TURNProbeResult) {
+	a.turnNodesMu.Lock()
+	if len(nodes) > 0 {
+		a.turnNodes = nodes
+	}
+	if a.turnProbes == nil {
+		a.turnProbes = make(map[string]client.TURNProbeResult, len(results))
+	}
+	for _, r := range results {
+		if r.Host != "" {
+			a.turnProbes[r.Host] = r
+		}
+	}
+	a.turnProbedAt = time.Now()
+	a.turnNodesMu.Unlock()
+}
+
+// resolveTURNForSession caches discovered TURN nodes and, when TURN relay mode
+// is active, filters credentials to either the manually pinned node or the
+// lowest-RTT probed node in Auto mode.
+func (a *app) resolveTURNForSession(ctx context.Context, creds client.ICECredentials, forceRelay bool) (client.ICECredentials, string) {
+	nodes := a.recordICECredentialsForTURN(creds)
+	if len(nodes) == 0 {
+		return creds, ""
+	}
+	if !forceRelay {
+		if _, probedAt := a.cachedTURNProbes(); len(nodes) > 1 && time.Since(probedAt) > turnProbeCacheTTL {
+			go a.probeKnownTURNNodes(nodes)
+		}
+		return creds, ""
+	}
+
+	preferred := a.preferredTURNNode()
+	probes, probedAt := a.cachedTURNProbes()
+	if preferred == "" && len(nodes) > 1 && (len(probes) < len(nodes) || time.Since(probedAt) > turnProbeCacheTTL) {
+		probeCtx, cancel := context.WithTimeout(ctx, 950*time.Millisecond)
+		probes = client.ProbeTURNNodes(probeCtx, nodes)
+		cancel()
+		a.storeTURNProbes(nodes, probes)
+	}
+
+	selected, chosenHost := client.SelectTURNCredentials(creds, preferred, probes)
+	a.turnNodesMu.Lock()
+	a.turnActiveHost = chosenHost
+	a.turnNodesMu.Unlock()
+	return selected, chosenHost
+}
+
+func (a *app) probeKnownTURNNodes(nodes []client.TURNNode) {
+	if len(nodes) == 0 {
+		return
+	}
+	a.turnNodesMu.Lock()
+	if a.turnProbeBusy {
+		a.turnNodesMu.Unlock()
+		return
+	}
+	a.turnProbeBusy = true
+	a.turnNodesMu.Unlock()
+	defer func() {
+		a.turnNodesMu.Lock()
+		a.turnProbeBusy = false
+		a.turnNodesMu.Unlock()
+		a.update(func() {})
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	results := client.ProbeTURNNodes(ctx, nodes)
+	a.storeTURNProbes(nodes, results)
+}
+
+// refreshTURNNodesAsync fetches ICE credentials (if signed in) and probes all
+// configured TURN nodes concurrently so Settings and Session menus show live
+// latency without blocking the UI thread.
+func (a *app) refreshTURNNodesAsync(force bool) {
+	a.turnNodesMu.Lock()
+	if a.turnProbeBusy {
+		a.turnNodesMu.Unlock()
+		return
+	}
+	if !force && len(a.turnNodes) > 0 && time.Since(a.turnProbedAt) < turnProbeCacheTTL {
+		a.turnNodesMu.Unlock()
+		return
+	}
+	a.turnProbeBusy = true
+	a.turnNodesMu.Unlock()
+
+	sessionClient := a.sessionClient()
+	signedIn := a.user.ID != "" || a.guestMode
+	guestMode := a.guestMode
+	a.update(func() {})
+
+	go func() {
+		defer func() {
+			a.turnNodesMu.Lock()
+			a.turnProbeBusy = false
+			a.turnNodesMu.Unlock()
+			a.update(func() {})
+		}()
+
+		var nodes []client.TURNNode
+		if sessionClient != nil && signedIn {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			creds, err := sessionClient.ICE(ctx)
+			if err != nil && !guestMode && sessionInvalid(err) {
+				if refreshErr := a.refreshAccessToken(ctx); refreshErr == nil {
+					creds, err = sessionClient.ICE(ctx)
+				}
+			}
+			cancel()
+			if err == nil {
+				creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
+				creds = client.RepairFakeTurnDNS(creds)
+				nodes = client.ExtractTURNNodes(creds)
+			}
+		}
+		if len(nodes) == 0 {
+			a.turnNodesMu.RLock()
+			nodes = append([]client.TURNNode(nil), a.turnNodes...)
+			a.turnNodesMu.RUnlock()
+		}
+		if len(nodes) == 0 {
+			return
+		}
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
+		defer probeCancel()
+		results := client.ProbeTURNNodes(probeCtx, nodes)
+		a.storeTURNProbes(nodes, results)
+	}()
+}
+
+// turnNodeChoices returns the current TURN preference, discovered relay nodes
+// with probe latencies, the active session's TURN host (if any), and busy flag.
+func (a *app) turnNodeChoices() (preferred string, choices []turnNodeChoice, activeHost string, probing bool) {
+	preferred = a.preferredTURNNode()
+	a.turnNodesMu.RLock()
+	nodes := append([]client.TURNNode(nil), a.turnNodes...)
+	probes := make(map[string]client.TURNProbeResult, len(a.turnProbes))
+	for k, v := range a.turnProbes {
+		probes[k] = v
+	}
+	activeHost = a.turnActiveHost
+	probing = a.turnProbeBusy
+	a.turnNodesMu.RUnlock()
+
+	if a.session != nil && a.session.turnHost != "" {
+		activeHost = a.session.turnHost
+	}
+
+	seen := make(map[string]bool, len(nodes))
+	choices = make([]turnNodeChoice, 0, len(nodes)+1)
+	for _, n := range nodes {
+		seen[n.Host] = true
+		c := turnNodeChoice{
+			Host:  n.Host,
+			Label: n.DisplayName(),
+		}
+		if p, ok := probes[n.Host]; ok {
+			c.Probed = true
+			c.Reachable = p.Reachable
+			c.Transport = p.Transport
+			if p.Reachable && p.RTT > 0 {
+				c.RTTMs = int(p.RTT.Milliseconds())
+				if c.RTTMs < 1 {
+					c.RTTMs = 1
+				}
+			}
+		}
+		choices = append(choices, c)
+	}
+	if preferred != "" && !seen[preferred] {
+		choices = append(choices, turnNodeChoice{
+			Host:  preferred,
+			Label: preferred,
+		})
+	}
+	return preferred, choices, activeHost, probing
+}
+
+func formatTURNNodeChoiceLabel(c turnNodeChoice) string {
+	name := strings.TrimSpace(c.Label)
+	if name == "" {
+		name = c.Host
+	}
+	if !c.Probed {
+		return name
+	}
+	if !c.Reachable {
+		return fmt.Sprintf("%s (%s)", name, tr("Unavailable"))
+	}
+	return fmt.Sprintf("%s (%d ms)", name, c.RTTMs)
+}
+
+func (a *app) turnNodeDisplayName(host string) string {
+	norm := protocol.NormalizeTURNHost(host)
+	if norm == "" {
+		return tr("Auto (lowest latency)")
+	}
+	a.turnNodesMu.RLock()
+	defer a.turnNodesMu.RUnlock()
+	for _, n := range a.turnNodes {
+		if n.Host == norm {
+			return n.DisplayName()
+		}
+	}
+	return norm
+}
+
+func (a *app) turnNodeMaxKbps(host string) int {
+	norm := protocol.NormalizeTURNHost(host)
+	a.turnNodesMu.RLock()
+	nodes := append([]client.TURNNode(nil), a.turnNodes...)
+	a.turnNodesMu.RUnlock()
+	return client.TURNNodeMaxKbps(client.ICECredentials{TurnNodes: nodes}, norm)
+}
+
+func (cs *controllerSession) activeTURNBitrateCapKbps() int {
+	if cs == nil || !(cs.forceRelay || cs.videoRelayActive.Load()) {
+		return 0
+	}
+	if cs.app != nil {
+		if capKbps := cs.app.turnNodeMaxKbps(cs.turnHost); capKbps > 0 {
+			return capKbps
+		}
+		if capKbps := cs.app.turnNodeMaxKbps(cs.app.preferredTURNNode()); capKbps > 0 {
+			return capKbps
+		}
+	}
+	return 3200
+}
+
+func (cs *controllerSession) sharpTextDisabledForRelay() bool {
+	capKbps := cs.activeTURNBitrateCapKbps()
+	return capKbps > 0 && capKbps < 12000
+}
+
+// setPreferredTURNNode persists the selected TURN relay node ("" = Auto) and,
+// when requested during an active session, reconnects immediately over TURN.
+func (a *app) setPreferredTURNNode(host string, reconnectSession bool) {
+	norm := protocol.NormalizeTURNHost(host)
+	changed := a.localPrefs.PreferredTURNNode != norm
+	a.localPrefs.PreferredTURNNode = norm
+	_ = saveLocalPrefs(a.localPrefs)
+
+	if reconnectSession && a.session != nil {
+		cs := a.session
+		if cs.forceRelay && !changed && norm != "" && cs.turnHost == norm {
+			return
+		}
+		a.transportMode = 1
+		targetID := cs.targetID
+		pin := cs.unattendedPIN
+		guestMode := cs.guestMode
+		a.closeSession()
+		if guestMode {
+			a.startSession()
+		} else {
+			a.selected = targetID
+			a.startSessionWithAttempt(0, targetID, pin, "", pin != "")
+		}
+		return
+	}
+	a.showToast(fmt.Sprintf("%s: %s", tr("TURN relay node"), a.turnNodeDisplayName(norm)), badgeNeutral)
+}
+
+func (a *app) buildBridgeTURNNodes() (preferred string, items []uibridge.TURNNodeItem, activeLabel string, probing bool) {
+	preferred, choices, activeHost, probing := a.turnNodeChoices()
+	items = make([]uibridge.TURNNodeItem, 0, len(choices))
+	for _, ch := range choices {
+		label := strings.TrimSpace(ch.Label)
+		if label == "" {
+			label = ch.Host
+		}
+		if activeHost != "" && ch.Host == activeHost {
+			activeLabel = label
+		}
+		items = append(items, uibridge.TURNNodeItem{
+			Host:      ch.Host,
+			Label:     label,
+			RTTMs:     ch.RTTMs,
+			Reachable: ch.Reachable,
+			Probed:    ch.Probed,
+			Selected:  preferred != "" && preferred == ch.Host,
+			Active:    activeHost != "" && activeHost == ch.Host,
+		})
+	}
+	if activeLabel == "" && activeHost != "" {
+		activeLabel = activeHost
+	}
+	return preferred, items, activeLabel, probing
+}
+
+func (a *app) renderLegacyTURNNodeSelector(c *ui.Context, p palette, inSession bool) {
+	preferred, choices, _, probing := a.turnNodeChoices()
+	if inSession && len(choices) == 0 && (a.session == nil || !a.session.forceRelay) {
+		return
+	}
+	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			tText(c, "TURN relay node").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
+			ui.Box(c).Grow(1)
+			if probing {
+				pillBadge(c, p, tr("Probing…"), badgeNeutral)
+			}
+			secondaryButton(c, p, "Probe TURN nodes", refreshSVG, probing, func() {
+				a.refreshTURNNodesAsync(true)
+			}).Height(26)
+		})
+		ui.Row(c).WidthPercent(100).Wrap().Gap(6).Children(func() {
+			sessionToolButton(c, p, tr("Auto (lowest latency)"), preferred == "", false, false, func() {
+				a.setPreferredTURNNode("", inSession)
+			})
+			for _, ch := range choices {
+				node := ch
+				selected := preferred != "" && preferred == node.Host
+				sessionToolButton(c, p, formatTURNNodeChoiceLabel(node), selected, false, false, func() {
+					a.setPreferredTURNNode(node.Host, inSession)
+				})
+			}
+		})
+		if inSession {
+			tText(c, "Selecting a node reconnects this session via TURN.").FontSize(10).TextColor(p.TextMuted)
+		} else if len(choices) == 0 {
+			tText(c, "Sign in to discover available TURN relay nodes.").FontSize(10).TextColor(p.TextMuted)
+		} else {
+			tText(c, "Auto picks the lowest-latency reachable TURN server. Choose a node manually to pin relay traffic.").FontSize(10).TextColor(p.TextMuted)
+		}
+	})
+}

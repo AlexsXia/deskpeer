@@ -155,7 +155,13 @@ func resolveSwapCmdCtrl(mode, localOS, targetPlatform string) bool {
 	case crossOSKeyMapOff:
 		return false
 	default:
-		return strings.EqualFold(localOS, "darwin") && !strings.EqualFold(strings.TrimSpace(targetPlatform), "darwin")
+		localIsMac := strings.EqualFold(strings.TrimSpace(localOS), "darwin")
+		target := strings.TrimSpace(targetPlatform)
+		if target == "" {
+			return localIsMac
+		}
+		targetIsMac := strings.EqualFold(target, "darwin")
+		return localIsMac != targetIsMac
 	}
 }
 

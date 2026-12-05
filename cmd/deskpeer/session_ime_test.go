@@ -273,3 +273,72 @@ func TestSessionIMENonDeferredPostComposeNoDoubleASCII(t *testing.T) {
 		t.Fatalf("sent events = %#v, want %#v", *sent, want)
 	}
 }
+
+func TestWindowsToMacCrossOSCmdCtrlShortcutsAndSuperDedup(t *testing.T) {
+	// Windows controller (non-deferred text keys) controlling macOS with Auto swap enabled.
+	cs, _, sent := newTestIMESession(t, false)
+	cs.targetPlatform = "darwin"
+	cs.swapCmdCtrl = resolveSwapCmdCtrl(crossOSKeyMapAuto, "windows", "darwin")
+	if !cs.swapCmdCtrl {
+		t.Fatal("expected swapCmdCtrl = true for windows -> darwin in auto mode")
+	}
+
+	// Ctrl+C -> Cmd+C (SuperLeft + C)
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeControlLeft, Mods: ui.Ctrl})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Ctrl})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Ctrl})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeControlLeft})
+
+	// Win+C -> Control+C (ControlLeft + C), and any stray WM_CHAR("c") from Windows must be dropped.
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeSuperLeft, Mods: ui.Super})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Super})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputText, Text: "c"})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Key: ui.KeyC, Code: ui.CodeKeyC, Mods: ui.Super})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeSuperLeft})
+
+	want := []input.Event{
+		{Type: "key", Action: "down", Code: uint32(ui.CodeSuperLeft)},
+		{Type: "key", Action: "down", Code: uint32(ui.CodeKeyC)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeKeyC)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeSuperLeft)},
+		{Type: "key", Action: "down", Code: uint32(ui.CodeControlLeft)},
+		{Type: "key", Action: "down", Code: uint32(ui.CodeKeyC)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeKeyC)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeControlLeft)},
+	}
+	if !reflect.DeepEqual(*sent, want) {
+		t.Fatalf("windows->darwin swapped events = %#v, want %#v", *sent, want)
+	}
+
+	// Edit command ("copy") targeting darwin always emits super even when swapCmdCtrl is true.
+	*sent = nil
+	if !cs.handleEditCommand("copy") {
+		t.Fatal("handleEditCommand(copy) = false")
+	}
+	wantEdit := []input.Event{
+		{Type: "key", Action: "down", Key: "super"},
+		{Type: "key", Action: "down", Code: uint32(ui.CodeKeyC), Key: "c"},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeKeyC), Key: "c"},
+		{Type: "key", Action: "up", Key: "super"},
+	}
+	if !reflect.DeepEqual(*sent, wantEdit) {
+		t.Fatalf("edit command events = %#v, want %#v", *sent, wantEdit)
+	}
+
+	// Mac -> Windows with swapCmdCtrl keeps physical Control as Control (for terminal interrupts).
+	cs.targetPlatform = "windows"
+	*sent = nil
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeSuperLeft, Mods: ui.Super})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeSuperLeft})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyDown, Code: ui.CodeControlLeft, Mods: ui.Ctrl})
+	cs.handleInput(nil, ui.InputEvent{Kind: ui.InputKeyUp, Code: ui.CodeControlLeft})
+	wantMacToWin := []input.Event{
+		{Type: "key", Action: "down", Code: uint32(ui.CodeControlLeft)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeControlLeft)},
+		{Type: "key", Action: "down", Code: uint32(ui.CodeControlLeft)},
+		{Type: "key", Action: "up", Code: uint32(ui.CodeControlLeft)},
+	}
+	if !reflect.DeepEqual(*sent, wantMacToWin) {
+		t.Fatalf("darwin->windows events = %#v, want %#v", *sent, wantMacToWin)
+	}
+}

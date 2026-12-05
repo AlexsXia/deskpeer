@@ -48,9 +48,16 @@ type SessionState struct {
 	SelectedFPSIdx    int // 0=30, 1=60, 2=90, 3=120
 	Resolutions       []string
 	SelectedResIdx    int
-	ActiveCodec       string
-	CodecOptions      []string
-	SelectedCodecIdx  int
+	ActiveCodec             string
+	CodecOptions            []string
+	SelectedCodecIdx        int
+	EncoderSpeedOptions     []string
+	SelectedEncoderSpeedIdx int
+	ActiveEncoderSpeedLabel string
+	PreferredTURNNode       string
+	TURNNodes               []TURNNodeItem
+	TURNProbeBusy           bool
+	ActiveTURNLabel         string
 	BitrateMbps       int
 	BitrateAuto       bool
 	MinBitrateMbps    int
@@ -63,8 +70,10 @@ type SessionState struct {
 	MicEnabled        bool
 	MicSupported      bool
 	MicLabel          string
-	ClipboardSync     bool
-	PrivacyCurtain    bool
+	ClipboardSync      bool
+	SwapCmdCtrlVisible bool
+	SwapCmdCtrl        bool
+	PrivacyCurtain     bool
 	PrivacyAvail      bool
 	Monitors          []MonitorOption
 	OpenPopover       string // "", "display", "audio", "actions"
@@ -85,6 +94,9 @@ type SessionActions struct {
 	SetResolutionIdx    func(index int)
 	SetCodec            func(codec string)
 	SetCodecIdx         func(index int)
+	SetEncoderSpeedIdx  func(index int)
+	SelectTURNNode      func(host string)
+	RefreshTURNNodes    func()
 	ChangeBitrate       func(mbps int)
 	CommitBitrate       func(mbps int)
 	ResetBitrateAuto    func()
@@ -93,6 +105,7 @@ type SessionActions struct {
 	ToggleAudio         func(bool)
 	ToggleMic           func(bool)
 	ToggleClipboardSync func(bool)
+	ToggleSwapCmdCtrl   func(bool)
 	TogglePrivacy       func(bool)
 	SendShowAllWindows  func()
 	SendShowDesktop     func()
@@ -146,6 +159,15 @@ func (a SessionActions) Safe() SessionActions {
 	if out.SetCodecIdx == nil {
 		out.SetCodecIdx = func(int) {}
 	}
+	if out.SetEncoderSpeedIdx == nil {
+		out.SetEncoderSpeedIdx = func(int) {}
+	}
+	if out.SelectTURNNode == nil {
+		out.SelectTURNNode = func(string) {}
+	}
+	if out.RefreshTURNNodes == nil {
+		out.RefreshTURNNodes = func() {}
+	}
 	if out.ChangeBitrate == nil {
 		out.ChangeBitrate = func(int) {}
 	}
@@ -169,6 +191,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.ToggleClipboardSync == nil {
 		out.ToggleClipboardSync = func(bool) {}
+	}
+	if out.ToggleSwapCmdCtrl == nil {
+		out.ToggleSwapCmdCtrl = func(bool) {}
 	}
 	if out.TogglePrivacy == nil {
 		out.TogglePrivacy = func(bool) {}

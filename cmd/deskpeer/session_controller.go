@@ -50,9 +50,11 @@ type controllerSession struct {
 	targetPlatform  string
 	targetPublicKey string
 	guestMode       bool
-	forceRelay      bool
-	p2pOnly         bool
-	p2pRetryAttempt int
+	forceRelay          bool
+	p2pOnly             bool
+	turnHost            string
+	relayBitrateCapMbps int
+	p2pRetryAttempt     int
 	requestMode     string
 	unattendedPIN   string
 	userID          string
@@ -141,9 +143,12 @@ type controllerSession struct {
 	hasMeasuredFPS         atomic.Bool
 	showLocalCursor    bool
 	sharpText444       bool
+	encoderSpeed       string
 	remoteCursorHidden bool
 	remoteCursorShape  string
 	swapCmdCtrl        bool
+	sessionWinFocused  atomic.Bool
+	winKeyHook         *winKeyHook
 	requestTimer     *time.Timer
 	negotiationTimer *time.Timer
 	inputMu                sync.Mutex
@@ -383,9 +388,11 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				creds, err = sessionClient.ICE(ctx)
 			}
 		}
+		var chosenTURNHost string
 		if err == nil {
 			creds = client.OverrideTurnIP(creds, os.Getenv("DESKPEER_TURN_IP"))
 			creds = client.RepairFakeTurnDNS(creds)
+			creds, chosenTURNHost = a.resolveTURNForSession(ctx, creds, forceRelay)
 		}
 		if err != nil {
 			failIfCurrent(err)
@@ -459,10 +466,10 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			initialMonitor = requestedMonitor
 		}
 		cs := &controllerSession{
-			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
+			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
 			previewOwner: previewOwner,
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -553,6 +560,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		requestPayload.Transport = protocol.SessionTransportP2P
 		if forceRelay {
 			requestPayload.Transport = protocol.SessionTransportTURN
+			requestPayload.TURNHost = chosenTURNHost
 		}
 		if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 			requestPayload.NATType = localNAT.Type
@@ -612,6 +620,8 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			a.busy = false
 			a.status = "Session connecting"
 			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
+			cs.sessionWinFocused.Store(true)
+			cs.startWinKeyHook()
 			if existing := a.sessionWin.Load(); existing != nil {
 				existing.SetTitle("DeskPeer — " + device.Name)
 				existing.Update(func() {})
@@ -632,9 +642,14 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 						a.closeSession()
 					}
 				})
+				win.OnFocus(func() {
+					if cur := a.session; cur != nil {
+						cur.onSessionWindowFocus()
+					}
+				})
 				win.OnBlur(func() {
 					if cur := a.session; cur != nil {
-						cur.releaseAll()
+						cur.onSessionWindowBlur()
 					}
 				})
 				a.sessionWin.Store(win)
@@ -1504,12 +1519,9 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		return protocol.VideoSettings{}, false
 	}
 	preset := cs.resolutionPresets[cs.videoResolutionIndex]
-	maxBitrateKbps := 0
-	if cs.app != nil && cs.app.accountPrefs.BitrateCapMbps > 0 {
-		maxBitrateKbps = cs.app.accountPrefs.BitrateCapMbps * 1000
-	}
+	maxBitrateKbps := cs.effectiveSessionMaxBitrateKbps()
 	chroma := ""
-	if cs.sharpText444 && !cs.videoRelayActive.Load() {
+	if cs.sharpText444 && !cs.sharpTextDisabledForRelay() {
 		chroma = protocol.ChromaSubsampling444
 	}
 	return protocol.VideoSettings{
@@ -1520,6 +1532,7 @@ func (cs *controllerSession) currentVideoSettings() (protocol.VideoSettings, boo
 		MaxBitrateKbps:    maxBitrateKbps,
 		ChromaSubsampling: chroma,
 		HideRemoteCursor:  !cs.showLocalCursor,
+		EncoderSpeed:      protocol.NormalizeEncoderSpeed(cs.encoderSpeed),
 	}, true
 }
 
@@ -1657,7 +1670,7 @@ func localizeRemoteError(code protocol.ErrorCode, message string) string {
 			return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
 		}
 		return tr("Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window.")
-	case protocol.ErrorCodeFileTransfer:
+	case protocol.ErrorCodeFileTransfer, protocol.ErrorCodeInputSASService:
 		return tr(strings.TrimSpace(message))
 	default:
 		return strings.TrimSpace(message)
@@ -1918,7 +1931,7 @@ func hasNonASCII(text string) bool {
 
 func (cs *controllerSession) handleEditCommand(command string) bool {
 	mod := "ctrl"
-	if strings.EqualFold(cs.targetPlatform, "darwin") && !cs.swapCmdCtrl {
+	if strings.EqualFold(cs.targetPlatform, "darwin") {
 		mod = "super"
 	}
 	sendShortcut := func(mods []string, code uint32, key string) bool {
@@ -2850,6 +2863,7 @@ func (cs *controllerSession) close() {
 	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
+	cs.stopWinKeyHook()
 	cs.releaseAll()
 	cs.closeDone()
 	go func() {

@@ -160,7 +160,7 @@ func (a *app) settingsShortcutsPanel(c *ui.Context, p palette) {
 			if craftedSegmentedFull(c, p, &mapIdx, tr("Cross-OS Cmd ↔ Ctrl mapping"), "Auto", "Always on", "Off") {
 				a.setCrossOSKeyMap(crossOSKeyMapFromIndex(mapIdx))
 			}
-			tText(c, "Auto swaps Cmd and Ctrl when controlling Windows or Linux from macOS so Copy/Paste habits match.").
+			tText(c, "Auto swaps Cmd and Ctrl between macOS and Windows/Linux so Copy/Paste habits match.").
 				FontSize(10).TextColor(p.TextMuted).LineHeight(1.35)
 		})
 	})

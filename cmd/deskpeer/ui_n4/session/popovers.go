@@ -38,6 +38,9 @@ func renderOpenPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionStat
 				kit.KeycapButton(c, tok, "Ctrl + Alt + Del", kit.ButtonOpts{Icon: icons.Keyboard, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendCtrlAltDel)
 				kit.KeycapButton(c, tok, act.Translate("Lock remote screen"), kit.ButtonOpts{Icon: icons.Lock, FullWidth: true, Height: 34, Disabled: !st.KeyboardAllowed, ReduceMotion: reduceMotion}, act.SendLockScreen)
 				kit.ToggleRow(c, tok, act.Translate("Clipboard sync"), "", st.ClipboardSync, false, reduceMotion, act.ToggleClipboardSync)
+				if st.SwapCmdCtrlVisible {
+					kit.ToggleRow(c, tok, act.Translate("Cmd↔Ctrl"), act.Translate("Swap Command and Control keys across macOS and Windows/Linux."), st.SwapCmdCtrl, false, reduceMotion, act.ToggleSwapCmdCtrl)
+				}
 				if st.PrivacyAvail {
 					kit.ToggleRow(c, tok, act.Translate("Privacy curtain"), "", st.PrivacyCurtain, false, reduceMotion, act.TogglePrivacy)
 				}
@@ -88,6 +91,8 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		})
 	}
 
+	renderSessionEncoderSpeedSection(c, tok, st, act, reduceMotion)
+
 	renderSessionBitrateGroove(c, tok, st, act, reduceMotion)
 
 	sharpSub := act.Translate("Full-chroma VP9 for crisp text on P2P.")
@@ -95,6 +100,80 @@ func renderDisplayPopover(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		sharpSub = act.Translate("Disabled on TURN relay")
 	}
 	kit.ToggleRow(c, tok, act.Translate("Sharp Text (4:4:4)"), sharpSub, st.SharpText444 && !st.SharpTextDisabled, st.SharpTextDisabled, reduceMotion, act.ToggleSharpText444)
+
+	renderSessionTURNNodeSection(c, tok, st, act, reduceMotion)
+}
+
+func renderSessionEncoderSpeedSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
+	if len(st.EncoderSpeedOptions) == 0 {
+		return
+	}
+	ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, act.Translate("Encoder speed")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
+			ui.Box(c).Grow(1)
+			if st.SelectedEncoderSpeedIdx == 0 && st.ActiveEncoderSpeedLabel != "" {
+				kit.StatusPill(c, tok, act.Translate("Auto")+" · "+st.ActiveEncoderSpeedLabel, styles.ToneNeutral, false)
+			}
+		})
+		items := make([]kit.SegmentItem, len(st.EncoderSpeedOptions))
+		for i, name := range st.EncoderSpeedOptions {
+			items[i] = kit.SegmentItem{Label: name}
+		}
+		kit.SegmentedGroove(c, tok, items, st.SelectedEncoderSpeedIdx, true, false, reduceMotion, act.SetEncoderSpeedIdx)
+		ui.Text(c, act.Translate("Auto picks by the remote computer's CPU and steps down if encoding can't keep up.")).
+			FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary)
+	})
+}
+
+func renderSessionTURNNodeSection(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
+	if len(st.TURNNodes) == 0 && !st.ForceRelay {
+		return
+	}
+	kit.Groove(c, tok, 10, 12, 6, styles.RadiusMD, func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(6).Children(func() {
+			ui.Text(c, act.Translate("TURN relay node")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
+			ui.Box(c).Grow(1)
+			if st.TURNProbeBusy {
+				kit.StatusPill(c, tok, act.Translate("Probing…"), styles.ToneNeutral, false)
+			} else if st.ActiveTURNLabel != "" && st.ForceRelay {
+				kit.StatusPill(c, tok, st.ActiveTURNLabel, styles.ToneNeutral, false)
+			}
+			kit.IconKeycap(c, tok, icons.Refresh, act.Translate("Probe TURN nodes"), 24, true, false, reduceMotion, act.RefreshTURNNodes)
+		})
+
+		autoSelected := st.PreferredTURNNode == ""
+		kit.ListRow(c, tok, act.Translate("Auto (lowest latency)"), autoSelected, func() {
+			act.SelectTURNNode("")
+		}, func() {
+			ui.Text(c, act.Translate("Auto (lowest latency)")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
+			if autoSelected {
+				ui.Icon(c, icons.SVG(icons.Check)).Size(13, 13).TextColor(tok.ColorSuccess)
+			}
+		})
+
+		for _, item := range st.TURNNodes {
+			node := item
+			kit.ListRow(c, tok, node.Label, node.Selected, func() {
+				act.SelectTURNNode(node.Host)
+			}, func() {
+				ui.Text(c, node.Label).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine()
+				if node.Probed {
+					if node.Reachable {
+						kit.StatusPill(c, tok, fmt.Sprintf("%d ms", node.RTTMs), styles.ToneSuccess, false)
+					} else {
+						kit.StatusPill(c, tok, act.Translate("Unavailable"), styles.ToneDanger, false)
+					}
+				}
+				if node.Selected {
+					ui.Icon(c, icons.SVG(icons.Check)).Size(13, 13).TextColor(tok.ColorSuccess)
+				}
+			})
+		}
+
+		ui.Text(c, act.Translate("Selecting a node reconnects this session via TURN.")).
+			FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary)
+	})
 }
 
 func renderSessionBitrateGroove(c *ui.Context, tok styles.Tokens, st uibridge.SessionState, act uibridge.SessionActions, reduceMotion bool) {
@@ -103,10 +182,10 @@ func renderSessionBitrateGroove(c *ui.Context, tok styles.Tokens, st uibridge.Se
 	midVal := st.MidBitrateMbps
 	curVal := st.BitrateMbps
 	if minVal <= 0 {
-		minVal = 4
+		minVal = 1
 	}
 	if maxVal < minVal {
-		maxVal = 100
+		maxVal = max(minVal, 100)
 	}
 	if midVal < minVal || midVal > maxVal {
 		midVal = min(16, maxVal)
@@ -137,12 +216,23 @@ func renderSessionBitrateGroove(c *ui.Context, tok styles.Tokens, st uibridge.Se
 			label string
 			auto  bool
 		}
-		candidates := []preset{
-			{mbps: 0, label: act.Translate("Auto"), auto: true},
-			{mbps: min(maxVal, 8), label: "8M"},
-			{mbps: min(maxVal, 24), label: "24M"},
-			{mbps: min(maxVal, 50), label: "50M"},
-			{mbps: maxVal, label: fmt.Sprintf("%dM", maxVal)},
+		candidates := []preset{{mbps: 0, label: act.Translate("Auto"), auto: true}}
+		var steps []int
+		switch {
+		case maxVal <= 4:
+			for m := minVal; m <= maxVal; m++ {
+				steps = append(steps, m)
+			}
+		case maxVal <= 16:
+			steps = []int{4, 8, maxVal}
+		default:
+			steps = []int{8, 24, 50, maxVal}
+		}
+		for _, m := range steps {
+			if m < minVal || m > maxVal {
+				continue
+			}
+			candidates = append(candidates, preset{mbps: m, label: fmt.Sprintf("%dM", m)})
 		}
 		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
 			seen := map[int]bool{}

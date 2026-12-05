@@ -147,6 +147,7 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 				next.DefaultTurn = v
 			})
 		})
+		a.renderLegacyTURNNodeSelector(c, p, false)
 	})
 
 	// Card B: Window & Tray Behavior
