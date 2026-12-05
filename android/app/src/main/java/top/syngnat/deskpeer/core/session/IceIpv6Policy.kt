@@ -156,6 +156,16 @@ object IceIpv6Policy {
         return out.toString()
     }
 
+    /**
+     * Filters and prioritizes an incoming remote SDP (answer) from the host agent.
+     * In forced TURN mode (`p2pOnly = false`), the local PeerConnection already uses
+     * `IceTransportsType.RELAY`, so accepting non-relay remote candidates lets ICE
+     * establish a single-leg TURN path (controller-relay <-> agent-srflx) that halves
+     * TURN server bandwidth while keeping relay <-> relay as fallback.
+     */
+    fun prioritizeAndFilterRemoteSdp(sdp: String, p2pOnly: Boolean): String =
+        prioritizeAndFilterSdp(sdp = sdp, forceRelay = false, p2pOnly = p2pOnly)
+
     private fun isEmbeddedCandidateAllowed(candAttr: String, forceRelay: Boolean, p2pOnly: Boolean): Boolean {
         if (isFakeIpIceCandidate(candAttr) || isLoopbackOrUnspecifiedIceCandidate(candAttr) || isDisallowedIpv6Candidate(candAttr)) {
             return false

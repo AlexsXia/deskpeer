@@ -23,8 +23,10 @@ import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.DevicePatch
+import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.PresencePayload
+import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.model.payloadOf
@@ -36,12 +38,19 @@ import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
+import top.syngnat.deskpeer.core.session.P2P_DEFAULT_MAX_BITRATE_MBPS
+import top.syngnat.deskpeer.core.session.P2P_DEFAULT_MIN_BITRATE_MBPS
 import top.syngnat.deskpeer.core.session.SessionBackgroundPolicy
 import top.syngnat.deskpeer.core.session.SessionChromeState
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.SessionUiState
+import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.extractTurnNodes
+import top.syngnat.deskpeer.core.session.normalizeTurnHost
+import top.syngnat.deskpeer.core.session.probeTurnNodes
+import top.syngnat.deskpeer.core.session.resolveActiveTurnMaxKbps
 import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
@@ -50,6 +59,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class AppUiState(
     val booting: Boolean = true,
@@ -71,6 +81,11 @@ data class AppUiState(
     val hapticFeedback: Boolean = true,
     val biometricLock: Boolean = false,
     val defaultPointerMode: String = "direct_touch",
+    val preferredTurnNode: String = "",
+    val turnNodes: List<TurnNodeInfo> = emptyList(),
+    val turnProbes: Map<String, TurnNodeProbeResult> = emptyMap(),
+    val turnProbeBusy: Boolean = false,
+    val activeTurnHost: String = "",
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -97,6 +112,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             hapticFeedback = secureStore.hapticFeedback,
             biometricLock = secureStore.biometricLock,
             defaultPointerMode = secureStore.defaultPointerMode,
+            preferredTurnNode = secureStore.preferredTurnNode,
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState
@@ -163,6 +179,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var lastSignalPingSuccessMs: Long = 0L
     private val natWarmupInFlight = AtomicBoolean(false)
+    private var turnProbeJob: Job? = null
+    private val turnProbeInFlight = AtomicBoolean(false)
+    private val turnProbeGen = AtomicLong(0L)
+    @Volatile
+    private var lastTurnProbedAtMs: Long = 0L
 
     init {
         viewModelScope.launch {
@@ -389,6 +410,92 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         updateUi { it.copy(forceSoftwareDecode = enabled) }
     }
 
+    fun setEncoderSpeed(speed: top.syngnat.deskpeer.core.session.EncoderSpeed) {
+        preferences.edit().putString(top.syngnat.deskpeer.core.session.EncoderSpeed.PREF_KEY, speed.wireValue.orEmpty()).apply()
+        sessionEngine?.setQuality(encoderSpeed = speed)
+    }
+
+    fun setSessionBitrateCapMbps(mbps: Int) {
+        val engine = sessionEngine ?: return
+        val persistP2P = engine.setBitrateCapMbps(mbps)
+        if (persistP2P) {
+            val normalized = if (mbps <= 0) 0 else mbps.coerceIn(P2P_DEFAULT_MIN_BITRATE_MBPS, P2P_DEFAULT_MAX_BITRATE_MBPS)
+            updateAccountPreferences(_uiState.value.accountPreferences.copy(bitrateCapMbps = normalized))
+        }
+    }
+
+    fun refreshTurnNodes(force: Boolean = false) {
+        val snapshot = _uiState.value
+        val now = System.currentTimeMillis()
+        if (!force && snapshot.turnNodes.isNotEmpty() && (now - lastTurnProbedAtMs) < TURN_PROBE_CACHE_TTL_MS) {
+            return
+        }
+        if (!turnProbeInFlight.compareAndSet(false, true)) return
+        val gen = turnProbeGen.get()
+        updateUi { it.copy(turnProbeBusy = true) }
+        turnProbeJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val state = _uiState.value
+                var nodes = emptyList<TurnNodeInfo>()
+                if (state.loggedIn || state.guestMode) {
+                    val creds = runCatching { api.ice() }.getOrNull()
+                    if (creds != null) {
+                        nodes = extractTurnNodes(NatProbe.repairFakeIceCredentials(creds))
+                    }
+                }
+                if (nodes.isEmpty()) {
+                    nodes = _uiState.value.turnNodes
+                }
+                ensureActive()
+                if (turnProbeGen.get() != gen || nodes.isEmpty()) return@launch
+                updateUi { it.copy(turnNodes = nodes) }
+                val probes = probeTurnNodes(nodes, timeoutMs = 900)
+                ensureActive()
+                if (turnProbeGen.get() != gen) return@launch
+                val probeMap = LinkedHashMap<String, TurnNodeProbeResult>(probes.size)
+                for (probe in probes) {
+                    if (probe.host.isNotEmpty()) {
+                        probeMap[probe.host] = probe
+                    }
+                }
+                lastTurnProbedAtMs = System.currentTimeMillis()
+                updateUi { it.copy(turnNodes = nodes, turnProbes = probeMap) }
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                turnProbeInFlight.set(false)
+                if (turnProbeGen.get() == gen) {
+                    updateUi { it.copy(turnProbeBusy = false) }
+                }
+            }
+        }
+    }
+
+    fun selectTurnNode(host: String, reconnectActiveSession: Boolean = false) {
+        val normalized = normalizeTurnHost(host)
+        val previousPreferred = _uiState.value.preferredTurnNode
+        secureStore.setPreferredTurnNode(normalized)
+        updateUi { it.copy(preferredTurnNode = normalized) }
+
+        if (reconnectActiveSession) {
+            val engine = sessionEngine
+            val target = lastSessionTarget
+            if (engine != null && target != null) {
+                val activeHost = engine.state.value.activeTurnHost.ifEmpty { _uiState.value.activeTurnHost }
+                if (engine.isForceTurn && previousPreferred == normalized && normalized.isNotEmpty() && activeHost == normalized) {
+                    return
+                }
+                launchEngine(
+                    target = target,
+                    pin = lastSessionPin,
+                    guest = lastSessionGuest,
+                    forceTurnOverride = true,
+                    requestedPermissions = lastSessionPermissions,
+                )
+            }
+        }
+    }
+
     fun disconnectSession() {
         pendingGuestPin = null
         sessionEngine?.close()
@@ -408,11 +515,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionJob = null
         SessionForegroundService.stop(app)
         publishSessionState(null)
-        if (_uiState.value.guestMode) {
+        val wasGuest = _uiState.value.guestMode
+        if (wasGuest) {
             api.clearGuest()
-            updateUi {
-                it.copy(guestMode = false)
-            }
+        }
+        updateUi {
+            it.copy(
+                guestMode = if (wasGuest) false else it.guestMode,
+                activeTurnHost = "",
+            )
         }
         if (_uiState.value.loggedIn) {
             startAccountSyncLoop()
@@ -429,6 +540,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefsUpdateJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
+        turnProbeGen.incrementAndGet()
+        turnProbeJob?.cancel()
+        turnProbeJob = null
+        turnProbeInFlight.set(false)
+        lastTurnProbedAtMs = 0L
         sessionJob?.cancel()
         sessionJob = null
         viewModelScope.launch {
@@ -454,6 +570,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     busy = false,
                     error = null,
                     notice = null,
+                    turnNodes = emptyList(),
+                    turnProbes = emptyMap(),
+                    turnProbeBusy = false,
+                    activeTurnHost = "",
                 )
             }
             onDone()
@@ -480,6 +600,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefsUpdateJob = null
         deviceRefreshJob?.cancel()
         deviceRefreshJob = null
+        turnProbeGen.incrementAndGet()
+        turnProbeJob?.cancel()
+        turnProbeJob = null
+        turnProbeInFlight.set(false)
+        lastTurnProbedAtMs = 0L
         pendingGuestPin = null
         sessionEngine?.close()
         sessionEngine = null
@@ -514,6 +639,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     busy = false,
                     signalRttMs = null,
                     signalEdgePop = null,
+                    turnNodes = emptyList(),
+                    turnProbes = emptyMap(),
+                    turnProbeBusy = false,
+                    activeTurnHost = "",
                 )
             }
             pingSignaling(manual = true)
@@ -701,6 +830,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         pingSignaling()
         warmUpNatProbeAsync()
+        refreshTurnNodes(force = false)
         startDeviceRefreshLoop()
         startAccountSyncLoop()
     }
@@ -940,6 +1070,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         SessionForegroundService.start(app, target.name)
         val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec) ?: VideoCodec.AUTO
         val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
+        val initialEncoderSpeed = top.syngnat.deskpeer.core.session.EncoderSpeed.fromWire(
+            preferences.getString(top.syngnat.deskpeer.core.session.EncoderSpeed.PREF_KEY, null),
+        )
+        val turnSnapshot = _uiState.value
+        val effectiveForceTurn = forceTurnOverride ?: turnSnapshot.forceTurn
+        val initialTurnMaxKbps = if (effectiveForceTurn) {
+            resolveActiveTurnMaxKbps(
+                creds = IceCredentials(
+                    urls = emptyList(),
+                    username = "",
+                    credential = "",
+                    expiresAt = 0L,
+                    turnNodes = turnSnapshot.turnNodes,
+                ),
+                activeTurnHost = "",
+                preferredTurnNode = turnSnapshot.preferredTurnNode,
+            )
+        } else {
+            0
+        }
+        val turnProbesFresh = turnSnapshot.turnNodes.isNotEmpty() &&
+            (System.currentTimeMillis() - lastTurnProbedAtMs) < TURN_PROBE_CACHE_TTL_MS
         val engine = SessionEngine(
             context = app,
             api = api,
@@ -948,13 +1100,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             controllerName = controllerName(),
             pin = pin?.takeIf { it.isNotBlank() },
             guest = guest,
-            forceTurn = forceTurnOverride ?: _uiState.value.forceTurn,
-            forceSoftwareDecode = _uiState.value.forceSoftwareDecode,
+            forceTurn = effectiveForceTurn,
+            forceSoftwareDecode = turnSnapshot.forceSoftwareDecode,
             requestedPermissions = requestedPermissions,
             preferredCodec = preferredCodec,
             maxBitrateKbps = maxBitrateKbps,
+            initialEncoderSpeed = initialEncoderSpeed,
             initialStatusDetail = initialStatusDetail,
             forceNatRefresh = !resetRetry && !NatProbe.hasKnownCachedResult(),
+            preferredTurnNode = turnSnapshot.preferredTurnNode,
+            initialTurnMaxKbps = initialTurnMaxKbps,
+            cachedTurnProbes = turnSnapshot.turnProbes.values.toList(),
+            turnProbesFresh = turnProbesFresh,
+            onTurnNodesDiscovered = ::onSessionTurnNodesUpdated,
         )
         engine.setAppBackgrounded(!appInForeground)
         engine.onForegroundReconnectNeeded = {
@@ -1067,11 +1225,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun onSessionTurnNodesUpdated(
+        nodes: List<TurnNodeInfo>,
+        probes: List<TurnNodeProbeResult>?,
+        activeHost: String,
+    ) {
+        if (probes != null && probes.isNotEmpty()) {
+            lastTurnProbedAtMs = System.currentTimeMillis()
+        }
+        updateUi { st ->
+            val nextNodes = if (nodes.isNotEmpty()) nodes else st.turnNodes
+            val nextProbes = if (probes != null && probes.isNotEmpty()) {
+                val merged = LinkedHashMap(st.turnProbes)
+                for (probe in probes) {
+                    if (probe.host.isNotEmpty()) {
+                        merged[probe.host] = probe
+                    }
+                }
+                merged
+            } else {
+                st.turnProbes
+            }
+            st.copy(
+                turnNodes = nextNodes,
+                turnProbes = nextProbes,
+                activeTurnHost = activeHost,
+            )
+        }
+        if (probes == null && nodes.size > 1 &&
+            (System.currentTimeMillis() - lastTurnProbedAtMs) >= TURN_PROBE_CACHE_TTL_MS
+        ) {
+            refreshTurnNodes(force = false)
+        }
+    }
+
     override fun onCleared() {
         accountSyncJob?.cancel()
         deviceRefreshJob?.cancel()
+        turnProbeJob?.cancel()
         sessionEngine?.close()
         SessionForegroundService.stop(app)
         super.onCleared()
+    }
+
+    private companion object {
+        const val TURN_PROBE_CACHE_TTL_MS = 45_000L
     }
 }

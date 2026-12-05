@@ -59,6 +59,7 @@ import top.syngnat.deskpeer.core.model.SessionAcceptPayload
 import top.syngnat.deskpeer.core.model.SessionEndPayload
 import top.syngnat.deskpeer.core.model.SessionRequestPayload
 import top.syngnat.deskpeer.core.model.SignalPayload
+import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.model.VideoSettings
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.model.payloadOf
@@ -86,6 +87,7 @@ data class SessionQuality(
     val resolution: ResolutionPreset = ResolutionPreset.NATIVE,
     val codec: VideoCodec = VideoCodec.AUTO,
     val maxBitrateMbps: Int = 0,
+    val encoderSpeed: EncoderSpeed = EncoderSpeed.AUTO,
 )
 
 fun normalizeSessionBitrateCapMbps(mbps: Int): Int =
@@ -118,6 +120,10 @@ data class SessionUiState(
     val rttMs: Int? = null,
     val pathLabel: String = "",
     val quality: SessionQuality = SessionQuality(),
+    val activeEncoderSpeed: EncoderSpeed? = null,
+    val activeTurnHost: String = "",
+    val activeTurnMaxKbps: Int = 0,
+    val relayBitrateCapMbps: Int = 0,
     val controlReady: Boolean = false,
     val inputReady: Boolean = false,
     val supportedSystemActions: Set<String> = emptySet(),
@@ -172,8 +178,14 @@ class SessionEngine(
     private val requestedPermissions: Permissions? = null,
     private val preferredCodec: VideoCodec = VideoCodec.AUTO,
     private val maxBitrateKbps: Int = 0,
+    private val initialEncoderSpeed: EncoderSpeed = EncoderSpeed.AUTO,
     private val initialStatusDetail: String? = null,
     private val forceNatRefresh: Boolean = false,
+    private val preferredTurnNode: String = "",
+    private val initialTurnMaxKbps: Int = 0,
+    private val cachedTurnProbes: List<TurnNodeProbeResult> = emptyList(),
+    private val turnProbesFresh: Boolean = false,
+    private val onTurnNodesDiscovered: ((List<TurnNodeInfo>, List<TurnNodeProbeResult>?, String) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -194,10 +206,28 @@ class SessionEngine(
             quality = SessionQuality(
                 codec = preferredCodec,
                 maxBitrateMbps = if (maxBitrateKbps > 0) normalizeSessionBitrateCapMbps(maxBitrateKbps / 1000) else 0,
+                encoderSpeed = initialEncoderSpeed,
             ),
+            activeTurnMaxKbps = if (forceTurn) initialTurnMaxKbps else 0,
+            relayBitrateCapMbps = 0,
         ),
     )
     val state: StateFlow<SessionUiState> = stateFlow
+
+    /** Target host OS as reported by the device record ("windows" / "darwin" / "linux" / "unknown"). */
+    val targetPlatform: String get() = target.platform
+
+    /** Whether this session engine was started in TURN relay mode. */
+    val isForceTurn: Boolean get() = forceTurn
+
+    @Volatile
+    private var selectedTurnHost: String = ""
+
+    @Volatile
+    private var lastIceCredentials: IceCredentials? = null
+
+    @Volatile
+    private var lastSasRequestAtMs: Long = 0L
 
     @Volatile
     private var signal: SignalSocket? = null
@@ -334,7 +364,53 @@ class SessionEngine(
             localDeviceId = api.signalDeviceId()
             if (closed.get()) return
             val rawCreds = api.ice()
-            val creds = rawCreds.copy(urls = NatProbe.repairFakeIceUrls(rawCreds.urls))
+            val repairedCreds = NatProbe.repairFakeIceCredentials(rawCreds)
+            lastIceCredentials = repairedCreds
+            if (closed.get()) return
+            val discoveredNodes = extractTurnNodes(repairedCreds)
+            val creds: IceCredentials
+            if (forceTurn && discoveredNodes.isNotEmpty()) {
+                val pref = normalizeTurnHost(preferredTurnNode)
+                val effectiveManual = pref.isNotEmpty() && discoveredNodes.any { it.host == pref }
+                val needProbe = !effectiveManual && discoveredNodes.size > 1 &&
+                    (!turnProbesFresh || !hasProbeForAllTurnNodes(cachedTurnProbes, discoveredNodes))
+                val freshProbes = if (needProbe) probeTurnNodes(discoveredNodes, timeoutMs = 900) else null
+                if (closed.get()) return
+                val (selectedCreds, chosenHost) = selectTurnCredentials(
+                    creds = repairedCreds,
+                    preferredHost = pref,
+                    probes = freshProbes ?: cachedTurnProbes,
+                )
+                val turnMaxKbps = resolveActiveTurnMaxKbps(repairedCreds, chosenHost, pref)
+                creds = selectedCreds
+                selectedTurnHost = chosenHost
+                stateFlow.update {
+                    it.copy(
+                        activeTurnHost = chosenHost,
+                        activeTurnMaxKbps = turnMaxKbps,
+                        relayBitrateCapMbps = 0,
+                    )
+                }
+                onTurnNodesDiscovered?.invoke(discoveredNodes, freshProbes, chosenHost)
+            } else {
+                creds = repairedCreds
+                selectedTurnHost = ""
+                val turnMaxKbps = if (forceTurn) {
+                    resolveActiveTurnMaxKbps(repairedCreds, "", normalizeTurnHost(preferredTurnNode))
+                } else {
+                    0
+                }
+                stateFlow.update {
+                    it.copy(
+                        activeTurnHost = "",
+                        activeTurnMaxKbps = turnMaxKbps,
+                        relayBitrateCapMbps = 0,
+                    )
+                }
+                if (discoveredNodes.isNotEmpty()) {
+                    onTurnNodesDiscovered?.invoke(discoveredNodes, null, "")
+                }
+            }
             if (closed.get()) return
             val natDeferred = natWarmupScope.async {
                 if (forceTurn) NatProbeResult() else NatProbe.probeCached(creds.urls, forceRefresh = forceNatRefresh)
@@ -510,9 +586,11 @@ class SessionEngine(
         resolution: ResolutionPreset? = null,
         codec: VideoCodec? = null,
         maxBitrateMbps: Int? = null,
+        encoderSpeed: EncoderSpeed? = null,
     ) {
-        val current = stateFlow.value.quality
-        if (codec != null && codec != VideoCodec.AUTO && codec !in stateFlow.value.negotiatedVideoCodecs) {
+        val currentState = stateFlow.value
+        val current = currentState.quality
+        if (codec != null && codec != VideoCodec.AUTO && codec !in currentState.negotiatedVideoCodecs) {
             return
         }
         if (codec != null) {
@@ -522,18 +600,28 @@ class SessionEngine(
                 lastReportedVideoCodec = null
             }
         }
+        val bitrateUpdate = maxBitrateMbps?.let { requested ->
+            applySessionBitrateSelection(
+                requestedMbps = requested,
+                isTurn = forceTurn || currentState.pathLabel.equals("TURN", ignoreCase = true),
+                relayNodeMaxKbps = currentState.activeTurnMaxKbps,
+                currentP2pBitrateCapMbps = current.maxBitrateMbps,
+            )
+        }
         val next = current.copy(
             fps = fps?.let(::normalizeVideoFps) ?: current.fps,
             resolution = resolution ?: current.resolution,
             codec = codec ?: current.codec,
-            maxBitrateMbps = maxBitrateMbps?.let(::normalizeSessionBitrateCapMbps) ?: current.maxBitrateMbps,
+            maxBitrateMbps = bitrateUpdate?.p2pBitrateCapMbps ?: current.maxBitrateMbps,
+            encoderSpeed = encoderSpeed ?: current.encoderSpeed,
         )
+        val nextRelayBitrate = bitrateUpdate?.relayBitrateCapMbps ?: currentState.relayBitrateCapMbps
         if (codec != null) {
             stickyWarning = false
             stickyWarningMessage = null
-            stateFlow.update { it.copy(quality = next, warning = null) }
+            stateFlow.update { it.copy(quality = next, relayBitrateCapMbps = nextRelayBitrate, warning = null) }
         } else {
-            stateFlow.update { it.copy(quality = next) }
+            stateFlow.update { it.copy(quality = next, relayBitrateCapMbps = nextRelayBitrate) }
         }
         when (codec) {
             VideoCodec.AUTO -> {
@@ -559,6 +647,29 @@ class SessionEngine(
                 sendVideoSettings(codecOverride = codec)
             }
         }
+    }
+
+    /**
+     * Applies a bitrate cap selection (0 = Auto, >0 = manual Mbps) obeying per-TURN-node limits.
+     * Returns true if the caller should persist the value to P2P account preferences, or false
+     * when it was stored as a session-local low-bandwidth TURN override.
+     */
+    fun setBitrateCapMbps(mbps: Int): Boolean {
+        val currentState = stateFlow.value
+        val update = applySessionBitrateSelection(
+            requestedMbps = mbps,
+            isTurn = forceTurn || currentState.pathLabel.equals("TURN", ignoreCase = true),
+            relayNodeMaxKbps = currentState.activeTurnMaxKbps,
+            currentP2pBitrateCapMbps = currentState.quality.maxBitrateMbps,
+        )
+        stateFlow.update {
+            it.copy(
+                quality = it.quality.copy(maxBitrateMbps = update.p2pBitrateCapMbps),
+                relayBitrateCapMbps = update.relayBitrateCapMbps,
+            )
+        }
+        sendVideoSettings()
+        return update.persistP2PPreference
     }
 
     fun movePointerAbsolute(x: Double, y: Double) {
@@ -639,6 +750,9 @@ class SessionEngine(
 
     fun sendShortcut(modifiers: List<String>, key: String) {
         if (!canKeyboard()) return
+        if (isSecureAttentionShortcut(modifiers, key)) {
+            lastSasRequestAtMs = SystemClock.elapsedRealtime()
+        }
         modifiers.forEach { sendKeyEvent(it, down = true) }
         sendKeyEvent(key, down = true)
         sendKeyEvent(key, down = false)
@@ -828,9 +942,8 @@ class SessionEngine(
                             statusDetail = appContext.getString(R.string.session_status_remote_answer),
                         )
                     }
-                    val sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+                    val sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterRemoteSdp(
                         sdp = payload.sdp,
-                        forceRelay = forceTurn,
                         p2pOnly = !forceTurn,
                     )
                     connection.setRemoteDescription(
@@ -875,7 +988,7 @@ class SessionEngine(
             }
             Wire.TYPE_SIGNAL_ICE -> {
                 val payload = decode<IcePayload>(envelope) ?: return
-                if (!isIceCandidateAllowed(payload.candidate, forceTurn)) {
+                if (!isRemoteIceCandidateAllowed(payload.candidate, forceTurn)) {
                     Log.d("DeskPeerSession", "ignoring remote ICE candidate: ${payload.candidate}")
                     return
                 }
@@ -1434,6 +1547,7 @@ class SessionEngine(
             videoCodecs = videoCodecs,
             videoCodec = requestedCodec.wireValue,
             transport = if (forceTurn) "turn" else "p2p",
+            turnHost = if (forceTurn) selectedTurnHost.ifEmpty { null } else null,
             natType = hintType,
             natPortStep = hintStep,
             requestedPermissions = requestedPermissions,
@@ -1486,7 +1600,9 @@ class SessionEngine(
     }
 
     private fun remoteErrorMessage(message: ControlMessage): String {
-        remoteErrorStringRes(message.code)?.let { return appContext.getString(it) }
+        val sasAt = lastSasRequestAtMs
+        val sinceSas = if (sasAt > 0L) SystemClock.elapsedRealtime() - sasAt else null
+        remoteErrorStringRes(message.code, sinceSas)?.let { return appContext.getString(it) }
         return message.message?.takeIf { it.isNotBlank() }
             ?: appContext.getString(R.string.session_error_remote_generic)
     }
@@ -1525,6 +1641,13 @@ class SessionEngine(
             Log.w("DeskPeerSession", "auto video requested without a VP9/VP8 RTP codec")
             return
         }
+        val isTurnActive = forceTurn || state.pathLabel.equals("TURN", ignoreCase = true)
+        val effectiveBitrateKbps = resolveEffectiveMaxBitrateKbps(
+            isTurn = isTurnActive,
+            relayNodeMaxKbps = state.activeTurnMaxKbps,
+            p2pBitrateCapMbps = state.quality.maxBitrateMbps,
+            relayBitrateCapMbps = state.relayBitrateCapMbps,
+        )
         sendControl(
             ControlMessage(
                 type = "video.settings",
@@ -1533,7 +1656,8 @@ class SessionEngine(
                     width = width,
                     height = height,
                     codec = codec.wireValue,
-                    maxBitrateKbps = (state.quality.maxBitrateMbps * 1000).takeIf { it > 0 },
+                    maxBitrateKbps = effectiveBitrateKbps.takeIf { it > 0 },
+                    encoderSpeed = state.quality.encoderSpeed.wireValue,
                 ),
             ),
         )
@@ -1680,11 +1804,19 @@ class SessionEngine(
                             } else {
                                 parsed.pathLabel
                             }
+                            val resolvedTurnMaxKbps = if (resolvedPathLabel == "TURN" && stateFlow.value.activeTurnMaxKbps == 0) {
+                                lastIceCredentials?.let {
+                                    resolveActiveTurnMaxKbps(it, selectedTurnHost, preferredTurnNode)
+                                } ?: 0
+                            } else {
+                                stateFlow.value.activeTurnMaxKbps
+                            }
                             stateFlow.update {
                                 if (!videoStatsCurrent || activeVideoGeneration.get() != statsGen) {
                                     it.copy(
                                         rttMs = parsed.rttMs ?: it.rttMs,
                                         pathLabel = resolvedPathLabel,
+                                        activeTurnMaxKbps = if (resolvedPathLabel == "TURN" && it.activeTurnMaxKbps == 0) resolvedTurnMaxKbps else it.activeTurnMaxKbps,
                                     )
                                 } else {
                                     val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
@@ -1700,6 +1832,7 @@ class SessionEngine(
                                         decoderImplementation = decoderLabel ?: it.decoderImplementation,
                                         rttMs = parsed.rttMs ?: it.rttMs,
                                         pathLabel = resolvedPathLabel,
+                                        activeTurnMaxKbps = if (resolvedPathLabel == "TURN" && it.activeTurnMaxKbps == 0) resolvedTurnMaxKbps else it.activeTurnMaxKbps,
                                     )
                                 }
                             }
@@ -1785,6 +1918,7 @@ class SessionEngine(
             val base = it.copy(
                 negotiatedVideoCodecs = statusCodecs.ifEmpty { it.negotiatedVideoCodecs },
                 transport = reported?.transport ?: it.transport,
+                activeEncoderSpeed = EncoderSpeed.fromWireActive(message.video?.encoderSpeedActive),
             )
             VideoStatsPolicy.mergeVideoStatusMetrics(
                 current = base,

@@ -72,17 +72,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.MonitorInfo
+import top.syngnat.deskpeer.core.model.TurnNodeInfo
+import top.syngnat.deskpeer.core.session.EncoderSpeed
 import top.syngnat.deskpeer.core.session.InputMappings
 import top.syngnat.deskpeer.core.session.LiveInputAction
 import top.syngnat.deskpeer.core.session.PointerControlMode
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionEngine
 import top.syngnat.deskpeer.core.session.SessionQuality
+import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PrimaryActionButton
 import top.syngnat.deskpeer.ui.components.SectionLabel
 import top.syngnat.deskpeer.ui.components.SystemImeHost
+import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.theme.DeskPeer12TDarkPalette
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
@@ -137,16 +142,8 @@ fun InlineKeyboardBar(
             "PgDn" to "pagedown",
         )
     }
-    val quickShortcuts = remember {
-        listOf(
-            InputMappings.Shortcut("Ctrl+C", listOf("ctrl"), "c"),
-            InputMappings.Shortcut("Ctrl+V", listOf("ctrl"), "v"),
-            InputMappings.Shortcut("Ctrl+A", listOf("ctrl"), "a"),
-            InputMappings.Shortcut("Ctrl+Z", listOf("ctrl"), "z"),
-            InputMappings.Shortcut("Alt+Tab", listOf("alt"), "tab"),
-            InputMappings.Shortcut("Ctrl+Alt+Del", listOf("ctrl", "alt"), "delete"),
-        )
-    }
+    val quickShortcuts = remember(engine) { InputMappings.keyboardQuickShortcuts(engine.targetPlatform) }
+    val modifierChips = remember(engine) { InputMappings.modifierChips(engine.targetPlatform) }
 
     Column(
         modifier = modifier
@@ -160,6 +157,7 @@ fun InlineKeyboardBar(
         // Invisible native IME host directly connected to the user's configured default Android IME.
         SystemImeHost(
             hasActiveModifiers = { activeModifiers.isNotEmpty() },
+            modifiersLatched = activeModifiers.isNotEmpty(),
             onLiveAction = ::dispatchLiveAction,
             onSpecialKey = ::sendSpecialOrShortcut,
         )
@@ -179,7 +177,7 @@ fun InlineKeyboardBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                InputMappings.modifiers.forEach { (label, name) ->
+                modifierChips.forEach { (label, name) ->
                     val selected = name in activeModifiers
                     InlineKeyChip(label = label, selected = selected) {
                         activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
@@ -193,6 +191,7 @@ fun InlineKeyboardBar(
                 quickShortcuts.forEach { sc ->
                     InlineKeyChip(label = sc.label, selected = false) {
                         engine.sendShortcut(sc.modifiers, sc.key)
+                        activeModifiers = emptySet()
                     }
                 }
             }
@@ -311,7 +310,7 @@ fun KeyboardSheet(
                 SectionLabel(stringResource(R.string.keyboard_modifiers))
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    InputMappings.modifiers.forEach { (label, name) ->
+                    InputMappings.modifierChips(engine.targetPlatform).forEach { (label, name) ->
                         val selected = name in activeModifiers
                         SheetChip(label, selected) {
                             activeModifiers = if (selected) activeModifiers - name else activeModifiers + name
@@ -323,7 +322,7 @@ fun KeyboardSheet(
                 SectionLabel(stringResource(R.string.keyboard_shortcuts))
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    InputMappings.shortcuts.forEach { shortcut ->
+                    InputMappings.shortcuts(engine.targetPlatform).forEach { shortcut ->
                         SheetChip(shortcut.label, false) {
                             engine.sendShortcut(shortcut.modifiers, shortcut.key)
                         }
@@ -431,6 +430,7 @@ fun QualitySheet(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec = quality.codec,
+    activeEncoderSpeed: EncoderSpeed? = null,
     fps: Int? = null,
     frameWidth: Int? = null,
     frameHeight: Int? = null,
@@ -440,10 +440,21 @@ fun QualitySheet(
     framesDropped: Long? = null,
     pathLabel: String = "",
     rttMs: Int? = null,
+    preferredTurnNode: String = "",
+    turnNodes: List<TurnNodeInfo> = emptyList(),
+    turnProbes: Map<String, TurnNodeProbeResult> = emptyMap(),
+    turnProbeBusy: Boolean = false,
+    activeTurnHost: String = "",
+    activeTurnMaxKbps: Int = 0,
+    relayBitrateCapMbps: Int = 0,
+    isForceTurn: Boolean = false,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
+    onEncoderSpeed: (EncoderSpeed) -> Unit = {},
     onBitrateMbps: (Int) -> Unit = {},
+    onSelectTurnNode: (String) -> Unit = {},
+    onRefreshTurnNodes: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -584,18 +595,108 @@ fun QualitySheet(
                     ) { onCodec(VideoCodec.VP8) }
                 }
                 Spacer(Modifier.height(18.dp))
-                val initialBitrate = (if (quality.maxBitrateMbps > 0) quality.maxBitrateMbps else 16).coerceIn(4, 100).toFloat()
-                var bitrateSlider by remember { mutableFloatStateOf(initialBitrate) }
-                LaunchedEffect(quality.maxBitrateMbps) { bitrateSlider = initialBitrate }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionLabel(stringResource(R.string.quality_bitrate))
+                    SectionLabel(stringResource(R.string.quality_encoder_speed))
+                    if (quality.encoderSpeed == EncoderSpeed.AUTO && activeEncoderSpeed != null) {
+                        val activeLabel = when (activeEncoderSpeed) {
+                            EncoderSpeed.QUALITY -> stringResource(R.string.quality_encoder_speed_quality)
+                            EncoderSpeed.BALANCED -> stringResource(R.string.quality_encoder_speed_balanced)
+                            EncoderSpeed.FAST -> stringResource(R.string.quality_encoder_speed_fast)
+                            EncoderSpeed.AUTO -> stringResource(R.string.quality_encoder_speed_auto)
+                        }
+                        Spacer(Modifier.size(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(sp.accentSoft)
+                                .border(1.dp, sp.accentBorder, CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.quality_encoder_speed_auto_active, activeLabel),
+                                color = sp.stageAccent,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SheetChip(stringResource(R.string.quality_encoder_speed_auto), quality.encoderSpeed == EncoderSpeed.AUTO) {
+                        onEncoderSpeed(EncoderSpeed.AUTO)
+                    }
+                    SheetChip(stringResource(R.string.quality_encoder_speed_quality), quality.encoderSpeed == EncoderSpeed.QUALITY) {
+                        onEncoderSpeed(EncoderSpeed.QUALITY)
+                    }
+                    SheetChip(stringResource(R.string.quality_encoder_speed_balanced), quality.encoderSpeed == EncoderSpeed.BALANCED) {
+                        onEncoderSpeed(EncoderSpeed.BALANCED)
+                    }
+                    SheetChip(stringResource(R.string.quality_encoder_speed_fast), quality.encoderSpeed == EncoderSpeed.FAST) {
+                        onEncoderSpeed(EncoderSpeed.FAST)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.quality_encoder_speed_hint),
+                    color = sp.stageMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(18.dp))
+                val isTurnSession = isForceTurn || pathLabel.equals("TURN", ignoreCase = true)
+                val bitrateDisplay = resolveSessionBitrateDisplayState(
+                    isTurn = isTurnSession,
+                    relayNodeMaxKbps = activeTurnMaxKbps,
+                    p2pBitrateCapMbps = quality.maxBitrateMbps,
+                    relayBitrateCapMbps = relayBitrateCapMbps,
+                )
+                val bitrateRange = bitrateDisplay.range
+                val sliderMin = bitrateRange.minMbps.toFloat()
+                val sliderMax = bitrateRange.maxMbps.toFloat()
+                val initialBitrate = bitrateDisplay.selectedMbps.toFloat().coerceIn(sliderMin, sliderMax)
+                var bitrateSlider by remember(bitrateRange.minMbps, bitrateRange.maxMbps) { mutableFloatStateOf(initialBitrate) }
+                LaunchedEffect(bitrateDisplay.selectedMbps, bitrateRange.minMbps, bitrateRange.maxMbps) {
+                    bitrateSlider = initialBitrate
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SectionLabel(stringResource(R.string.quality_bitrate))
+                        bitrateRange.capLabel?.let { capLabel ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(sp.accentSoft)
+                                    .border(1.dp, sp.accentBorder, CircleShape)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    text = capLabel,
+                                    color = sp.stageAccent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = if (quality.maxBitrateMbps <= 0 && bitrateSlider.roundToInt() == 16) {
-                            stringResource(R.string.quality_bitrate_auto_value)
+                        text = if (bitrateDisplay.isAuto && bitrateSlider.roundToInt() == bitrateDisplay.selectedMbps) {
+                            stringResource(R.string.quality_bitrate_auto_value, bitrateRange.autoMbps)
                         } else {
                             stringResource(R.string.quality_bitrate_mbps, bitrateSlider.roundToInt())
                         },
@@ -603,28 +704,49 @@ fun QualitySheet(
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
-                Slider(
-                    value = bitrateSlider,
-                    onValueChange = { bitrateSlider = it },
-                    onValueChangeFinished = { onBitrateMbps(bitrateSlider.roundToInt().coerceIn(4, 100)) },
-                    valueRange = 4f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = sp.stageAccent,
-                        activeTrackColor = sp.stageAccent,
-                        inactiveTrackColor = sp.stageBorder,
-                    ),
-                )
+                if (bitrateRange.maxMbps > bitrateRange.minMbps) {
+                    Slider(
+                        value = bitrateSlider.coerceIn(sliderMin, sliderMax),
+                        onValueChange = { bitrateSlider = it },
+                        onValueChangeFinished = {
+                            onBitrateMbps(bitrateSlider.roundToInt().coerceIn(bitrateRange.minMbps, bitrateRange.maxMbps))
+                        },
+                        valueRange = sliderMin..sliderMax,
+                        colors = SliderDefaults.colors(
+                            thumbColor = sp.stageAccent,
+                            activeTrackColor = sp.stageAccent,
+                            inactiveTrackColor = sp.stageBorder,
+                        ),
+                    )
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SheetChip(stringResource(R.string.quality_bitrate_auto), quality.maxBitrateMbps <= 0) { onBitrateMbps(0) }
-                    listOf(8, 16, 24, 50).forEach { mbps ->
-                        SheetChip(stringResource(R.string.quality_bitrate_mbps, mbps), quality.maxBitrateMbps == mbps) {
+                    SheetChip(stringResource(R.string.quality_bitrate_auto), bitrateDisplay.isAuto) { onBitrateMbps(0) }
+                    bitrateRange.presets.forEach { mbps ->
+                        SheetChip(
+                            "${mbps}M",
+                            !bitrateDisplay.isAuto && bitrateDisplay.effectiveCapMbps == mbps,
+                        ) {
                             onBitrateMbps(mbps)
                         }
                     }
                 }
+                Spacer(Modifier.height(18.dp))
+                TurnNodeSelectorSection(
+                    preferredTurnNode = preferredTurnNode,
+                    turnNodes = turnNodes,
+                    turnProbes = turnProbes,
+                    turnProbeBusy = turnProbeBusy,
+                    activeTurnHost = activeTurnHost,
+                    inSession = true,
+                    isForceTurn = isForceTurn,
+                    onSelectTurnNode = onSelectTurnNode,
+                    onRefreshTurnNodes = onRefreshTurnNodes,
+                )
                 Spacer(Modifier.height(18.dp))
                 Text(stringResource(R.string.quality_hint), color = sp.stageMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(32.dp))

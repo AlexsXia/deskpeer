@@ -579,13 +579,9 @@ fun SessionScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ShortcutKeyPill("Esc") { engine.sendSpecialKey("escape") }
-                            ShortcutKeyPill("Tab") { engine.sendSpecialKey("tab") }
-                            ShortcutKeyPill("Ctrl+C") { engine.sendShortcut(listOf("ctrl"), "c") }
-                            ShortcutKeyPill("Ctrl+V") { engine.sendShortcut(listOf("ctrl"), "v") }
-                            ShortcutKeyPill("Alt+Tab") { engine.sendShortcut(listOf("alt"), "tab") }
-                            ShortcutKeyPill("Win") { engine.sendSpecialKey("win") }
-                            ShortcutKeyPill("Ctrl+Alt+Del") { engine.sendShortcut(listOf("ctrl", "alt"), "delete") }
+                            InputMappings.quickStrip(engine.targetPlatform).forEach { shortcut ->
+                                ShortcutKeyPill(shortcut.label) { engine.sendShortcut(shortcut.modifiers, shortcut.key) }
+                            }
                         }
                     }
                     SessionToolRail(
@@ -659,10 +655,12 @@ fun SessionScreen(
     }
     if (showQuality && engine != null) {
         val liveState by engine.state.collectAsStateWithLifecycle()
+        LaunchedEffect(Unit) { viewModel.refreshTurnNodes(force = false) }
         QualitySheet(
             quality = liveState.quality,
             availableCodecs = liveState.negotiatedVideoCodecs,
             activeCodec = liveState.videoCodec,
+            activeEncoderSpeed = liveState.activeEncoderSpeed,
             fps = liveState.fps,
             frameWidth = liveState.frameWidth,
             frameHeight = liveState.frameHeight,
@@ -672,6 +670,14 @@ fun SessionScreen(
             framesDropped = liveState.framesDropped,
             pathLabel = liveState.pathLabel,
             rttMs = liveState.rttMs,
+            preferredTurnNode = appUiState.preferredTurnNode,
+            turnNodes = appUiState.turnNodes,
+            turnProbes = appUiState.turnProbes,
+            turnProbeBusy = appUiState.turnProbeBusy,
+            activeTurnHost = liveState.activeTurnHost.ifEmpty { appUiState.activeTurnHost },
+            activeTurnMaxKbps = liveState.activeTurnMaxKbps,
+            relayBitrateCapMbps = liveState.relayBitrateCapMbps,
+            isForceTurn = engine.isForceTurn,
             onFps = { engine.setQuality(fps = it) },
             onResolution = { engine.setQuality(resolution = it) },
             onCodec = { codec ->
@@ -680,12 +686,13 @@ fun SessionScreen(
                     viewModel.uiState.value.accountPreferences.copy(defaultCodec = codec.wireValue),
                 )
             },
-            onBitrateMbps = { mbps ->
-                engine.setQuality(maxBitrateMbps = mbps)
-                viewModel.updateAccountPreferences(
-                    viewModel.uiState.value.accountPreferences.copy(bitrateCapMbps = mbps),
-                )
+            onEncoderSpeed = { speed -> viewModel.setEncoderSpeed(speed) },
+            onBitrateMbps = { mbps -> viewModel.setSessionBitrateCapMbps(mbps) },
+            onSelectTurnNode = { host ->
+                showQuality = false
+                viewModel.selectTurnNode(host, reconnectActiveSession = true)
             },
+            onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
             onDismiss = { showQuality = false },
         )
     }

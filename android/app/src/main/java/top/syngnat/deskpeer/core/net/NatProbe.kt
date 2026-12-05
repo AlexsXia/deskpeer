@@ -1,5 +1,8 @@
 package top.syngnat.deskpeer.core.net
 
+import top.syngnat.deskpeer.core.model.IceCredentials
+import top.syngnat.deskpeer.core.model.TurnNodeInfo
+import top.syngnat.deskpeer.core.session.normalizeTurnHost
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -561,6 +564,40 @@ object NatProbe {
         }
     }
 
+    fun repairFakeIceCredentials(creds: IceCredentials): IceCredentials {
+        return repairFakeIceCredentials(creds) { host ->
+            runCatching {
+                InetAddress.getAllByName(host)
+                    .filterIsInstance<Inet4Address>()
+                    .mapNotNull { it.hostAddress }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    internal fun repairFakeIceCredentials(
+        creds: IceCredentials,
+        lookup: (String) -> List<String>,
+    ): IceCredentials {
+        val allUrls = ArrayList<String>(creds.urls.size + creds.turnNodes.sumOf { it.urls.size })
+        allUrls.addAll(creds.urls)
+        creds.turnNodes.forEach { allUrls.addAll(it.urls) }
+        val replacements = computeFakeIceHostReplacements(allUrls, lookup)
+        if (replacements.isEmpty()) return creds
+        val rewrittenUrls = applyFakeIceHostReplacements(creds.urls, replacements)
+        val rewrittenNodes = creds.turnNodes.map { node ->
+            val mappedHost = replacements[node.host.trim()]?.let(::normalizeTurnHost)?.takeIf(String::isNotEmpty)
+                ?: replacements[normalizeTurnHost(node.host)]?.let(::normalizeTurnHost)?.takeIf(String::isNotEmpty)
+                ?: node.host
+            TurnNodeInfo(
+                host = mappedHost,
+                label = node.label,
+                urls = applyFakeIceHostReplacements(node.urls, replacements),
+                maxKbps = node.maxKbps,
+            )
+        }
+        return creds.copy(urls = rewrittenUrls, turnNodes = rewrittenNodes)
+    }
+
     fun repairFakeIceUrls(urls: List<String>): List<String> {
         return repairFakeIceUrls(urls) { host ->
             runCatching {
@@ -575,6 +612,17 @@ object NatProbe {
         urls: List<String>,
         lookup: (String) -> List<String>,
     ): List<String> {
+        val replacements = computeFakeIceHostReplacements(urls, lookup)
+        if (replacements.isEmpty()) {
+            return urls
+        }
+        return applyFakeIceHostReplacements(urls, replacements)
+    }
+
+    private fun computeFakeIceHostReplacements(
+        urls: List<String>,
+        lookup: (String) -> List<String>,
+    ): Map<String, String> {
         val replacements = HashMap<String, String>()
         val checked = HashSet<String>()
         for (raw in urls) {
@@ -592,9 +640,13 @@ object NatProbe {
                 replacements[host] = resolved
             }
         }
-        if (replacements.isEmpty()) {
-            return urls
-        }
+        return replacements
+    }
+
+    private fun applyFakeIceHostReplacements(
+        urls: List<String>,
+        replacements: Map<String, String>,
+    ): List<String> {
         return urls.map { raw ->
             val parsed = parsePlainIceUrl(raw) ?: return@map raw
             val replacement = replacements[parsed.host] ?: return@map raw

@@ -417,4 +417,46 @@ class VideoCodecNegotiationTest {
             ),
         )
     }
+
+    @Test fun singleLegTurnAcceptsRemoteDirectCandidatesWhileKeepingLocalRelayOnly() {
+        val remoteSrflx = "candidate:1 1 udp 1686052607 14.216.58.66 21287 typ srflx raddr 192.168.1.10 rport 50000"
+        val remoteHostV6 = "candidate:2 1 udp 2122260223 240e:3b0:1234::1 50020 typ host"
+        val remoteRelay = "candidate:3 1 udp 41885439 43.139.148.5 49500 typ relay"
+        val fakeIp = "candidate:4 1 udp 2122260223 198.18.0.5 50000 typ host"
+        val linkLocal = "candidate:5 1 udp 2122260223 fe80::1%wlan0 50001 typ host"
+
+        // Forced TURN remote trickle accepts srflx/host/relay while blocking Fake-IP and link-local.
+        assertTrue(isRemoteIceCandidateAllowed(remoteSrflx, forceTurn = true))
+        assertTrue(isRemoteIceCandidateAllowed(remoteHostV6, forceTurn = true))
+        assertTrue(isRemoteIceCandidateAllowed(remoteRelay, forceTurn = true))
+        assertFalse(isRemoteIceCandidateAllowed(fakeIp, forceTurn = true))
+        assertFalse(isRemoteIceCandidateAllowed(linkLocal, forceTurn = true))
+
+        // Forced TURN local filter still strictly rejects non-relay candidates.
+        assertFalse(isIceCandidateAllowed(remoteSrflx, forceTurn = true))
+        assertTrue(isIceCandidateAllowed(remoteRelay, forceTurn = true))
+
+        // P2P-only remote filter still rejects relay candidates.
+        assertFalse(isRemoteIceCandidateAllowed(remoteRelay, forceTurn = false))
+        assertTrue(isRemoteIceCandidateAllowed(remoteSrflx, forceTurn = false))
+
+        // Forced TURN remote SDP keeps remote srflx + relay while stripping disallowed IPs.
+        val answerSdp = listOf(
+            "v=0",
+            "a=$remoteSrflx",
+            "a=$remoteRelay",
+            "a=$fakeIp",
+            "a=$linkLocal",
+        ).joinToString("\r\n") + "\r\n"
+        val remoteFiltered = IceIpv6Policy.prioritizeAndFilterRemoteSdp(answerSdp, p2pOnly = false)
+        assertTrue(remoteFiltered.contains("14.216.58.66"))
+        assertTrue(remoteFiltered.contains("43.139.148.5"))
+        assertFalse(remoteFiltered.contains("198.18.0.5"))
+        assertFalse(remoteFiltered.contains("fe80::1"))
+
+        // Local Offer SDP in forced TURN keeps ONLY relay.
+        val localFiltered = IceIpv6Policy.prioritizeAndFilterSdp(answerSdp, forceRelay = true, p2pOnly = false)
+        assertFalse(localFiltered.contains("14.216.58.66"))
+        assertTrue(localFiltered.contains("43.139.148.5"))
+    }
 }

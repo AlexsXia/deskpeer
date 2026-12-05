@@ -274,6 +274,9 @@ private fun AppNavigation(
             composable(ROUTE_SETTINGS) {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+                LaunchedEffect(uiState.loggedIn) {
+                    viewModel.refreshTurnNodes(force = false)
+                }
                 if (useN4) {
                     N4SettingsScreen(
                         uiState = uiState,
@@ -282,6 +285,8 @@ private fun AppNavigation(
                         onSetForceTurn = viewModel::setForceTurn,
                         onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
                         onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
+                        onSelectTurnNode = { host -> viewModel.selectTurnNode(host, reconnectActiveSession = false) },
+                        onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,
@@ -305,6 +310,8 @@ private fun AppNavigation(
                         onSaveServer = { url -> viewModel.saveServerUrl(url) { } },
                         onSetForceTurn = viewModel::setForceTurn,
                         onSetForceSoftwareDecode = viewModel::setForceSoftwareDecode,
+                        onSelectTurnNode = { host -> viewModel.selectTurnNode(host, reconnectActiveSession = false) },
+                        onRefreshTurnNodes = { viewModel.refreshTurnNodes(force = true) },
                         onUpdatePreferences = viewModel::updateAccountPreferences,
                         onUpdateTouchSettings = viewModel::updateTouchSettings,
                         onApproveQrLogin = viewModel::approveQrLogin,

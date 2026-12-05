@@ -34,11 +34,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.TurnNodeInfo
+import top.syngnat.deskpeer.core.session.EncoderSpeed
 import top.syngnat.deskpeer.core.session.ResolutionPreset
 import top.syngnat.deskpeer.core.session.SessionQuality
+import top.syngnat.deskpeer.core.session.TurnNodeProbeResult
 import top.syngnat.deskpeer.core.session.VideoCodec
+import top.syngnat.deskpeer.core.session.resolveSessionBitrateDisplayState
 import top.syngnat.deskpeer.ui.n4.kit.N4Slider
 import top.syngnat.deskpeer.ui.n4.kit.N4StageChip
+import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -47,6 +52,7 @@ fun N4QualityDrawerContent(
     quality: SessionQuality,
     availableCodecs: List<VideoCodec>,
     activeCodec: VideoCodec,
+    activeEncoderSpeed: EncoderSpeed? = null,
     fps: Int?,
     frameWidth: Int?,
     frameHeight: Int?,
@@ -56,10 +62,21 @@ fun N4QualityDrawerContent(
     framesDropped: Long?,
     pathLabel: String,
     rttMs: Int?,
+    preferredTurnNode: String = "",
+    turnNodes: List<TurnNodeInfo> = emptyList(),
+    turnProbes: Map<String, TurnNodeProbeResult> = emptyMap(),
+    turnProbeBusy: Boolean = false,
+    activeTurnHost: String = "",
+    activeTurnMaxKbps: Int = 0,
+    relayBitrateCapMbps: Int = 0,
+    isForceTurn: Boolean = false,
     onFps: (Int) -> Unit,
     onResolution: (ResolutionPreset) -> Unit,
     onCodec: (VideoCodec) -> Unit,
+    onEncoderSpeed: (EncoderSpeed) -> Unit = {},
     onBitrateMbps: (Int) -> Unit,
+    onSelectTurnNode: (String) -> Unit = {},
+    onRefreshTurnNodes: () -> Unit = {},
     onRetryWithTurn: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
@@ -121,9 +138,31 @@ fun N4QualityDrawerContent(
             }
         }
 
+        N4EncoderSpeedBlock(
+            selected = quality.encoderSpeed,
+            active = activeEncoderSpeed,
+            onEncoderSpeed = onEncoderSpeed,
+        )
+
+        val isTurnSession = isForceTurn || pathLabel.equals("TURN", ignoreCase = true)
         N4BitrateControlBlock(
             bitrateCapMbps = quality.maxBitrateMbps,
+            relayBitrateCapMbps = relayBitrateCapMbps,
+            isTurn = isTurnSession,
+            relayNodeMaxKbps = activeTurnMaxKbps,
             onBitrateMbps = onBitrateMbps,
+        )
+
+        N4TurnNodeSelector(
+            preferredTurnNode = preferredTurnNode,
+            turnNodes = turnNodes,
+            turnProbes = turnProbes,
+            turnProbeBusy = turnProbeBusy,
+            activeTurnHost = activeTurnHost,
+            onStage = true,
+            isForceTurn = isForceTurn,
+            onSelectTurnNode = onSelectTurnNode,
+            onRefreshTurnNodes = onRefreshTurnNodes,
         )
 
         HorizontalDivider(color = n4.stageBorder)
@@ -147,37 +186,97 @@ fun N4QualityDrawerContent(
 }
 
 @Composable
+private fun N4EncoderSpeedBlock(
+    selected: EncoderSpeed,
+    active: EncoderSpeed?,
+    onEncoderSpeed: (EncoderSpeed) -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.quality_encoder_speed), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
+        if (selected == EncoderSpeed.AUTO && active != null) {
+            val activeLabel = when (active) {
+                EncoderSpeed.QUALITY -> stringResource(R.string.quality_encoder_speed_quality)
+                EncoderSpeed.BALANCED -> stringResource(R.string.quality_encoder_speed_balanced)
+                EncoderSpeed.FAST -> stringResource(R.string.quality_encoder_speed_fast)
+                EncoderSpeed.AUTO -> stringResource(R.string.quality_encoder_speed_auto)
+            }
+            Text(
+                stringResource(R.string.quality_encoder_speed_auto_active, activeLabel),
+                color = n4.stageAccent,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+        N4StageChip(stringResource(R.string.quality_encoder_speed_auto), selected == EncoderSpeed.AUTO, { onEncoderSpeed(EncoderSpeed.AUTO) }, Modifier.weight(1f))
+        N4StageChip(stringResource(R.string.quality_encoder_speed_quality), selected == EncoderSpeed.QUALITY, { onEncoderSpeed(EncoderSpeed.QUALITY) }, Modifier.weight(1f))
+        N4StageChip(stringResource(R.string.quality_encoder_speed_balanced), selected == EncoderSpeed.BALANCED, { onEncoderSpeed(EncoderSpeed.BALANCED) }, Modifier.weight(1f))
+        N4StageChip(stringResource(R.string.quality_encoder_speed_fast), selected == EncoderSpeed.FAST, { onEncoderSpeed(EncoderSpeed.FAST) }, Modifier.weight(1f))
+    }
+    Text(stringResource(R.string.quality_encoder_speed_hint), color = n4.stageMuted, fontSize = N4TokensGen.TextXs)
+}
+
+@Composable
 private fun N4BitrateControlBlock(
     bitrateCapMbps: Int,
+    relayBitrateCapMbps: Int,
+    isTurn: Boolean,
+    relayNodeMaxKbps: Int,
     onBitrateMbps: (Int) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
-    val initialSlider = (if (bitrateCapMbps > 0) bitrateCapMbps else 16).coerceIn(4, 100).toFloat()
-    var sliderValue by remember { mutableFloatStateOf(initialSlider) }
-    LaunchedEffect(bitrateCapMbps) { sliderValue = initialSlider }
-    val displayValue = if (bitrateCapMbps <= 0 && sliderValue.roundToInt() == 16) {
-        stringResource(R.string.quality_bitrate_auto_value)
+    val display = resolveSessionBitrateDisplayState(
+        isTurn = isTurn,
+        relayNodeMaxKbps = relayNodeMaxKbps,
+        p2pBitrateCapMbps = bitrateCapMbps,
+        relayBitrateCapMbps = relayBitrateCapMbps,
+    )
+    val range = display.range
+    val sliderMin = range.minMbps.toFloat()
+    val sliderMax = range.maxMbps.toFloat()
+    val initialSlider = display.selectedMbps.toFloat().coerceIn(sliderMin, sliderMax)
+    var sliderValue by remember(range.minMbps, range.maxMbps) { mutableFloatStateOf(initialSlider) }
+    LaunchedEffect(display.selectedMbps, range.minMbps, range.maxMbps) { sliderValue = initialSlider }
+    val displayValue = if (display.isAuto && sliderValue.roundToInt() == display.selectedMbps) {
+        stringResource(R.string.quality_bitrate_auto_value, range.autoMbps)
     } else {
         stringResource(R.string.quality_bitrate_mbps, sliderValue.roundToInt())
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(R.string.quality_bitrate), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+        ) {
+            Text(stringResource(R.string.quality_bitrate), color = n4.stageMuted, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.SemiBold)
+            range.capLabel?.let { capLabel ->
+                N4StatusPill(
+                    text = capLabel,
+                    fg = n4.stageAccent,
+                    bg = n4.stageAccent.copy(alpha = 0.16f),
+                )
+            }
+        }
         Text(displayValue, color = n4.stageAccent, fontSize = N4TokensGen.TextXs, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold)
     }
-    N4Slider(
-        value = sliderValue,
-        onValueChange = { sliderValue = it },
-        onValueChangeFinished = { onBitrateMbps(sliderValue.roundToInt().coerceIn(4, 100)) },
-        valueRange = 4f..100f,
-        midValue = 16f,
-        step = 1f,
-        onStage = true,
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
-        N4StageChip(stringResource(R.string.quality_bitrate_auto), bitrateCapMbps <= 0, { onBitrateMbps(0) }, Modifier.weight(1f))
-        listOf(8, 16, 24, 50).forEach { mbps ->
-            N4StageChip("${mbps}M", bitrateCapMbps == mbps, { onBitrateMbps(mbps) }, Modifier.weight(1f))
+    if (range.maxMbps > range.minMbps) {
+        N4Slider(
+            value = sliderValue.coerceIn(sliderMin, sliderMax),
+            onValueChange = { sliderValue = it },
+            onValueChangeFinished = { onBitrateMbps(sliderValue.roundToInt().coerceIn(range.minMbps, range.maxMbps)) },
+            valueRange = sliderMin..sliderMax,
+            midValue = range.autoMbps.toFloat().coerceIn(sliderMin, sliderMax),
+            step = 1f,
+            onStage = true,
+        )
+    }
+    val chipGap = if (range.presets.size >= 4) N4TokensGen.SpaceS1 else N4TokensGen.SpaceS2
+    Row(horizontalArrangement = Arrangement.spacedBy(chipGap)) {
+        N4StageChip(stringResource(R.string.quality_bitrate_auto), display.isAuto, { onBitrateMbps(0) }, Modifier.weight(1f))
+        range.presets.forEach { mbps ->
+            N4StageChip("${mbps}M", !display.isAuto && display.effectiveCapMbps == mbps, { onBitrateMbps(mbps) }, Modifier.weight(1f))
         }
     }
 }

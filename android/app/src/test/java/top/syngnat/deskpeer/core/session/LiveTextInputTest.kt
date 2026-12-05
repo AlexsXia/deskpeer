@@ -107,4 +107,57 @@ class LiveTextInputTest {
         assertEquals("c", shortcut.shortcutKey)
         assertTrue(shortcut.consumeModifiers)
     }
+
+    @Test fun composingSingleLetterWithLatchedModifierFiresShortcutImmediately() {
+        // Gboard / Pinyin IMEs deliver "c" via setComposingText, never commitText.
+        val action = LiveTextInput.processChange(text = "C", isComposing = true, hasActiveModifiers = true)
+        assertEquals("", action.nextText)
+        assertNull(action.textToSend)
+        assertEquals("c", action.shortcutKey)
+        assertTrue(action.consumeModifiers)
+    }
+
+    @Test fun composingMultiCharacterTextStillDefersWithLatchedModifier() {
+        val action = LiveTextInput.processChange(text = "ni", isComposing = true, hasActiveModifiers = true)
+        assertEquals("ni", action.nextText)
+        assertNull(action.shortcutKey)
+        assertFalse(action.consumeModifiers)
+    }
+
+    @Test fun punctuationAndSpaceWithLatchedModifierBecomeShortcuts() {
+        val slash = LiveTextInput.processChange(text = "/", isComposing = false, hasActiveModifiers = true)
+        assertEquals("/", slash.shortcutKey)
+        assertNull(slash.textToSend)
+        assertTrue(slash.consumeModifiers)
+
+        val space = LiveTextInput.processChange(text = " ", isComposing = false, hasActiveModifiers = true)
+        assertEquals("space", space.shortcutKey)
+        assertNull(space.textToSend)
+
+        val plain = LiveTextInput.processChange(text = "/", isComposing = false, hasActiveModifiers = false)
+        assertEquals("/", plain.textToSend)
+        assertNull(plain.shortcutKey)
+    }
+
+    @Test fun imeConnectionFiresShortcutFromComposingTextWhenModifiersLatched() {
+        val state = ImeConnectionState()
+        val action = state.onSetComposingText("c", hasActiveModifiers = true)
+        assertEquals("c", action?.shortcutKey)
+        assertTrue(action?.consumeModifiers == true)
+        assertFalse(state.isComposing())
+        assertNull(state.onFinishComposingText(hasActiveModifiers = false))
+
+        val plain = ImeConnectionState()
+        assertNull(plain.onSetComposingText("c", hasActiveModifiers = false))
+        assertTrue(plain.isComposing())
+    }
+
+    @Test fun imeInputTypeDisablesCompositionWhileModifiersLatched() {
+        val latched = RemoteImeInputPolicy.inputType(modifiersLatched = true)
+        val normal = RemoteImeInputPolicy.inputType(modifiersLatched = false)
+        assertEquals(android.text.InputType.TYPE_CLASS_TEXT, normal)
+        assertEquals(android.text.InputType.TYPE_CLASS_TEXT, latched and android.text.InputType.TYPE_MASK_CLASS)
+        assertTrue(latched and android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD != 0)
+        assertTrue(latched and android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
+    }
 }

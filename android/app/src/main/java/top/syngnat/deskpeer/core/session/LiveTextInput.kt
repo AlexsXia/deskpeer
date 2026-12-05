@@ -18,18 +18,18 @@ object LiveTextInput {
         isComposing: Boolean,
         hasActiveModifiers: Boolean,
     ): LiveInputAction {
+        // A latched modifier + one printable ASCII char is a shortcut even while the
+        // IME is still composing (Gboard / Pinyin deliver "c" via setComposingText).
+        if (hasActiveModifiers) {
+            shortcutKeyFor(text)?.let { key ->
+                return LiveInputAction(nextText = "", shortcutKey = key, consumeModifiers = true)
+            }
+        }
         if (isComposing) {
             return LiveInputAction(nextText = text)
         }
         if (text.isEmpty()) {
             return LiveInputAction(nextText = "")
-        }
-        if (hasActiveModifiers && text.length == 1 && text[0].code in 32..126 && text[0].isLetterOrDigit()) {
-            return LiveInputAction(
-                nextText = "",
-                shortcutKey = text.lowercase(),
-                consumeModifiers = true,
-            )
         }
         if (text == "\n" || text == "\r\n") {
             return LiveInputAction(nextText = "", sendEnter = true)
@@ -43,6 +43,17 @@ object LiveTextInput {
             )
         }
         return LiveInputAction(nextText = "", textToSend = text)
+    }
+
+    /** Wire key for a single printable ASCII character typed while modifiers are latched. */
+    private fun shortcutKeyFor(text: String): String? {
+        if (text.length != 1) return null
+        val ch = text[0]
+        return when {
+            ch == ' ' -> "space"
+            ch.code in 33..126 -> ch.lowercaseChar().toString()
+            else -> null
+        }
     }
 
     fun processSubmit(
@@ -70,8 +81,22 @@ class ImeConnectionState {
 
     fun isComposing(): Boolean = composingText.isNotEmpty()
 
-    fun onSetComposingText(text: CharSequence?) {
-        composingText = text?.toString().orEmpty()
+    /**
+     * Records composing text. Returns a shortcut action (and drops the
+     * composition) when modifiers are latched and the IME composes a single
+     * printable character, because many IMEs never commit it.
+     */
+    fun onSetComposingText(text: CharSequence?, hasActiveModifiers: Boolean = false): LiveInputAction? {
+        val raw = text?.toString().orEmpty()
+        if (hasActiveModifiers && raw.isNotEmpty()) {
+            val action = LiveTextInput.processChange(text = raw, isComposing = true, hasActiveModifiers = true)
+            if (action.shortcutKey != null) {
+                composingText = ""
+                return action
+            }
+        }
+        composingText = raw
+        return null
     }
 
     fun onCommitText(text: CharSequence?, hasActiveModifiers: Boolean): LiveInputAction {
@@ -107,4 +132,19 @@ class ImeConnectionState {
     fun reset() {
         composingText = ""
     }
+}
+
+object RemoteImeInputPolicy {
+    /**
+     * While modifiers are latched, ask the IME for a non-composing, suggestion-free
+     * Latin layout so the next key is committed as a raw character (shortcut).
+     */
+    fun inputType(modifiersLatched: Boolean): Int =
+        if (modifiersLatched) {
+            android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        } else {
+            android.text.InputType.TYPE_CLASS_TEXT
+        }
 }
