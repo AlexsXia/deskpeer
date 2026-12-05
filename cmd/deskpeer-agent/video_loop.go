@@ -8,7 +8,7 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-const transientDesktopUnavailableMessage = "Remote desktop is temporarily unavailable (UAC or lock screen). Waiting to resume..."
+const transientDesktopUnavailableMessage = "Remote desktop video is temporarily unavailable while capture reconfigures. Waiting to resume..."
 
 func transientCaptureWarningError() (protocol.ErrorCode, string) {
 	return protocol.ErrorCodeDesktopUnavailable, transientDesktopUnavailableMessage

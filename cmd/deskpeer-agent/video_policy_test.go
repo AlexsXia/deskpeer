@@ -66,6 +66,53 @@ func TestVideoFrameSizeForCodecCaps4K(t *testing.T) {
 	}
 }
 
+func TestLockedDarwinCapturePolicy(t *testing.T) {
+	tests := []struct {
+		name    string
+		locked  bool
+		backend string
+		want    bool
+	}{
+		{"unlocked", false, "", false},
+		{"locked auto", true, "", true},
+		{"locked sck override", true, "sck", false},
+		{"locked avfoundation override", true, "avfoundation", false},
+		{"locked explicit locked", true, "locked", true},
+	}
+	for _, tt := range tests {
+		if got := shouldUseLockedDarwinCapture(tt.locked, tt.backend); got != tt.want {
+			t.Errorf("%s: shouldUseLockedDarwinCapture(%v, %q) = %v, want %v", tt.name, tt.locked, tt.backend, got, tt.want)
+		}
+	}
+}
+
+func TestLockedDarwinCaptureHonorsNativeDisable(t *testing.T) {
+	if shouldTryLockedDarwinCapture(true, "", false) {
+		t.Fatal("locked capture must not run after native capture was disabled")
+	}
+	if !shouldTryLockedDarwinCapture(true, "", true) {
+		t.Fatal("locked capture should run when native capture is allowed")
+	}
+}
+
+func TestLockedDarwinCaptureFPS(t *testing.T) {
+	tests := []struct {
+		requested int
+		want      int
+	}{
+		{0, 15},
+		{5, 5},
+		{15, 15},
+		{30, 15},
+		{120, 15},
+	}
+	for _, tt := range tests {
+		if got := lockedDarwinCaptureFPS(tt.requested); got != tt.want {
+			t.Errorf("lockedDarwinCaptureFPS(%d) = %d, want %d", tt.requested, got, tt.want)
+		}
+	}
+}
+
 func TestVideoBitrateYieldsToFiles(t *testing.T) {
 	if got := videoBitrate(1920, 1080, false, true); got != 4_000_000 {
 		t.Fatalf("file transfer P2P bitrate = %d, want 4 Mbps", got)
