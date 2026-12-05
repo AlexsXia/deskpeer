@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.0.57
+
+### 中文
+
+- 新增账号级自定义 STUN/TURN 中继支持与全套文档重构（Server / Agent / Desktop / Android / iOS，覆盖 Legacy 与 N4）：
+  - 支持「官方 Signal + 自建 STUN/TURN」与「自建 Signal + 账号级自建 STUN/TURN」两种模式，提供「合并模式（与官方节点共同自动测速择优）」和「仅自建模式」；
+  - 服务端新增 `GET/PUT/DELETE /api/v1/ice/custom`，密钥以 AES-256-GCM 绑定账号 AAD 加密落库且接口永不回传明文，并在合并模式下为各节点独立签发凭证；Go / Android / iOS 三端按节点凭证拆分 WebRTC `ICEServer`，并在设置页提供表单校验、节点增删改与一键保存测速；
+  - 新增仅部署中继的 `deploy/docker/docker-compose.turn-only.yml`，全面重构中英文 `README`、`docs/self-hosting`、`docs/agent` 与 `deploy/docker/README`。
+- 全面优化视频帧率稳定性与编解码码控（Windows / macOS / Linux Agent 与 Desktop 控制端）：
+  - 统一所有原始采集管道（macOS ScreenCaptureKit、Windows DXGI，含 `libvpx-vp9` / `libvpx` / `libsvtav1` / 硬件 AV1）按标称 `1/fps` 单调无漂移节拍出帧，彻底消除 VP9/VP8 静帧 500 ms 塌陷至 2 fps 的问题；
+  - Windows DXGI 推流期间启用 `winmm.dll!timeBeginPeriod(1)` 1 ms 定时器精度并引入三缓冲异步管道写入器，解决 15.625 ms 时钟量化与大帧同步写管道把 60 fps 砍半至 ~31.7 fps 的瓶颈；
+  - `libsvtav1` 开启 `rtc=1`（TURN 2.8M 关键帧 349–753 KB 降至 35 KB，提速 ~18%）；放宽 `libvpx-vp9` / `libvpx` `qmax` 并新增 `-overshoot-pct 15`、`-max-intra-rate`、`-static-thresh 1` 与 250 ms VBV 缓冲（关键帧缩减 4×–5×，60 fps 静帧仅 ~32 kbps）；
+  - Agent 将 RTP 发包平滑从 FFmpeg `stdout` 读流解耦到异步队列，桌面控制端将 1 秒状态栏 FPS 刷新合并入帧回调减少主线程重排。
+- 修复 Windows 10 企业版/LTSC 2019（1809 / Build 17763，`disablecad=0`）与 Windows 11 的系统服务 `Ctrl+Alt+Del`、自动解锁、断开锁屏与隐私黑屏问题：
+  - 新增 `LocalSystem` 专用 Session 0 控制命名管道（`\\.\pipe\DeskPeerServiceControl`），由 `deskpeer-service.exe` 在 Session 0 原生代执行 `SendSAS` 与跨会话锁屏（含 `WTSDisconnectSession` 兜底及 `WTSSessionInfoEx` 双重校验）；
+  - 修复 `LocalSystem` 托管 Agent 日志固定落盘（`C:\ProgramData\DeskPeer\service-agent.log`）与单实例锁系统态优先权，解决服务升级后反复 `exit_code=3` 互踢；
+  - 修复 Windows 10/11 自动解锁：`DisableCAD=0` 自动先发 Session 0 SAS 越过按 `Ctrl+Alt+Del` 界面、改用非零鼠标位移唤醒屏幕、补齐 25 ms 按键时序与焦点就绪等待，并通过标准 ASCII VK + Caps Lock 补偿规避键盘布局/IME 丢字；
+  - 隐私黑屏新增三层防护：桌面端设置页拒绝低于 Win10 2004（Build 19041）的主机开启、Windows Agent 在 `gdigrab` 下禁开黑屏，DXGI 实时检测 `ProtectedContentMaskedOut` 与全黑帧并自动熔断关闭恢复画面。
+- 全端在线更新升级多连接分段并发下载并修复 Windows 覆盖安装重登（Desktop / Android / iOS）：
+  - 桌面端启用 6 路、Android/iOS 启用 4 路独立 HTTP/1.1 分段并发下载与断点续传，支持 60 秒代理 singleflight 缓存、15–20 秒短停滞探测、按有效下载进度重置重试预算及 CDN 过期签名自动回源刷新；消除 iOS 逐字节异步读取开销，桌面端 N4 更新抽屉新增速率/ETA、取消与失败重试/GitHub 入口；
+  - 修复 Windows `LocalSystem` 轮换 `service-session.json` 时原子替换剥离交互用户 DACL、启动恢复受 `START_PENDING` 门禁阻断及未登录态误删有效服务会话导致的覆盖安装重登问题。
+
+### English
+
+- Add account-scoped custom STUN/TURN relay support and overhaul bilingual documentation across Server, Agent, Desktop, Android, and iOS (Legacy and N4 UIs):
+  - Support both "Official Signal + self-hosted STUN/TURN" and "Self-hosted Signal + per-account custom STUN/TURN" in either Merge mode (auto-probed alongside official relays) or Custom-Only mode;
+  - Add `GET/PUT/DELETE /api/v1/ice/custom` with per-user AES-256-GCM AAD-bound secret encryption, masked API responses, and per-node signed credentials in Merge mode; split WebRTC `ICEServer` entries per credential across Go, Android, and iOS and add custom ICE management + save-and-probe UIs on all clients;
+  - Add `deploy/docker/docker-compose.turn-only.yml` and restructure bilingual `README`, `docs/self-hosting`, `docs/agent`, and `deploy/docker/README`.
+- Overhaul streaming frame-rate stability and encoder rate control across Windows, macOS, and Linux agents plus the Desktop receiver:
+  - Pace all raw-pipe encoders (macOS ScreenCaptureKit & Windows DXGI across `libvpx-vp9`, `libvpx`, `libsvtav1`, and hardware AV1) at steady nominal `1/fps` with a drift-free monotonic `rawFramePacer` and `-fps_mode passthrough`, eliminating VP9/VP8 idle collapses to 2 fps;
+  - Enable `winmm.dll!timeBeginPeriod(1)` and a triple-buffered `asyncRawPipeWriter` in Windows DXGI capture, lifting 60 fps delivery from ~31.7 fps (under 15.625 ms timer quantization + synchronous pipe writes) to steady 60 fps;
+  - Enable SVT-AV1 `rtc=1` (cutting 2.8 Mbps TURN keyframes from 349–753 KB to 35 KB with ~18% faster encoding) and retune `libvpx-vp9`/`libvpx` (`qmax`, `-overshoot-pct 15`, `-max-intra-rate`, `-static-thresh 1`, 250 ms VBV, 3 s GOP) to cut keyframe spikes 4×–5× while keeping static 60 fps at ~32 kbps;
+  - Decouple RTP packet pacing from FFmpeg stdout reading via a bounded async queue and coalesce Desktop's 1-second FPS status text update into existing frame UI updates.
+- Fix Windows 10 Enterprise / LTSC 2019 (1809, Build 17763, `disablecad=0`) and Windows 11 `Ctrl+Alt+Del`, auto-unlock, auto-lock on disconnect, and privacy curtain:
+  - Add a `LocalSystem`-only Session-0 named pipe (`\\.\pipe\DeskPeerServiceControl`) so `deskpeer-service.exe` executes `SendSAS` and cross-session locking (with `WTSDisconnectSession` fallback and `WTSSessionInfoEx` verification) directly in Session 0;
+  - Route `LocalSystem` agent diagnostics to a protected `C:\ProgramData\DeskPeer\service-agent.log` and give signed-in `LocalSystem` agents instance-lock priority to stop `exit_code=3` loops after service restarts;
+  - Fix Win10/11 auto-unlock with Session-0 SAS when `DisableCAD == 0`, non-zero mouse wake nudges, 25 ms key holds, LogonUI focus waits, and canonical ASCII VK + Caps Lock compensation;
+  - Enforce 3-layer privacy curtain safety: reject unsupported hosts (< Build 19041) in Desktop settings, disallow `gdigrab` curtains in Agent, and trip a live DXGI black-frame / `ProtectedContentMaskedOut` circuit breaker that disables the curtain and notifies viewers.
+- Upgrade in-app updaters to multi-connection HTTP/1.1 segmented downloads and fix Windows reinstall re-login across Desktop, Android, and iOS:
+  - Add 6-way (Desktop) and 4-way (Android/iOS) HTTP/1.1 segmented concurrent downloads with persistent range resume, 60 s singleflight proxy caching, 15–20 s stall detection, progress-based retry resets, expired CDN signature re-resolution, and streaming `URLSessionDataDelegate` reads on iOS; update Desktop N4 updater drawer with speed/ETA, cancel, retry, and GitHub fallback links;
+  - Preserve existing DACLs during Windows `sessionstore` atomic renames with service-side ACL healing, allow reading `service-session.json` while `DeskPeerService` is `START_PENDING`, and stop startup guest-mode sync from deleting valid persisted service sessions.
+
 ## 0.0.56
 
 ### 中文
