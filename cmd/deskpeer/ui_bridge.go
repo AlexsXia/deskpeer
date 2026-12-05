@@ -132,7 +132,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 
 	transportLbl := tr("P2P Direct")
 	if a.transportMode == 1 {
-		transportLbl = tr("ONIE TURN Manual")
+		transportLbl = tr("TURN Manual")
 	}
 
 	return uibridge.AppState{

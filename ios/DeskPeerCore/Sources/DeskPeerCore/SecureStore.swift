@@ -29,6 +29,8 @@ public protocol SecureStoreProtocol: Sendable {
     func setPreferredCodec(_ codec: String)
     func encoderSpeed() -> String
     func setEncoderSpeed(_ speed: String)
+    func decoderMode(defaultMode: DecoderMode) -> DecoderMode
+    func setDecoderMode(_ mode: DecoderMode)
     func colorMode(defaultMode: String) -> String
     func setColorMode(_ mode: String)
     func themePreset(defaultPreset: String) -> String
@@ -54,6 +56,7 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
     private var recentCodesValue: [String] = []
     private var codecValue: String?
     private var encoderSpeedValue: String = ""
+    private var decoderModeValue: DecoderMode?
     private var colorModeValue: String?
     private var themePresetValue: String?
     private var turnValue: Bool = false
@@ -148,6 +151,16 @@ public final class InMemorySecureStore: SecureStoreProtocol, @unchecked Sendable
         encoderSpeedValue = speed
     }
 
+    public func decoderMode(defaultMode: DecoderMode) -> DecoderMode {
+        lock.lock(); defer { lock.unlock() }
+        return decoderModeValue ?? defaultMode
+    }
+
+    public func setDecoderMode(_ mode: DecoderMode) {
+        lock.lock(); defer { lock.unlock() }
+        decoderModeValue = mode
+    }
+
     public func colorMode(defaultMode: String) -> String {
         lock.lock(); defer { lock.unlock() }
         return colorModeValue ?? defaultMode
@@ -231,6 +244,7 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
         static let recentCodes = "deskpeer.recent_codes"
         static let preferredCodec = "deskpeer.preferred_codec"
         static let encoderSpeed = "deskpeer.encoder_speed"
+        static let decoderMode = "deskpeer.decoder_mode"
         static let colorMode = "deskpeer.color_mode"
         static let themePreset = "deskpeer.theme_preset"
         static let defaultTurn = "deskpeer.default_turn"
@@ -331,6 +345,14 @@ public final class KeychainSecureStore: SecureStoreProtocol, @unchecked Sendable
 
     public func setEncoderSpeed(_ speed: String) {
         defaults.set(speed, forKey: Keys.encoderSpeed)
+    }
+
+    public func decoderMode(defaultMode: DecoderMode) -> DecoderMode {
+        DecoderMode.fromPref(defaults.string(forKey: Keys.decoderMode) ?? defaultMode.rawValue)
+    }
+
+    public func setDecoderMode(_ mode: DecoderMode) {
+        defaults.set(mode.rawValue, forKey: Keys.decoderMode)
     }
 
     public func colorMode(defaultMode: String) -> String {

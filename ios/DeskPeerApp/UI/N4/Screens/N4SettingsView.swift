@@ -133,6 +133,26 @@ struct N4SettingsView: View {
                         onSelect: { host in vm.selectTurnNode(host, reconnectSession: false) },
                         onRefresh: { Task { await vm.refreshTurnNodes(force: true) } }
                     )
+                    Spacer().frame(height: N4TokensGen.spaceS3)
+                    Text("解码方式")
+                        .font(.system(size: N4TokensGen.textSm, weight: .semibold))
+                        .foregroundStyle(n4.textPrimary)
+                    Text("硬件模式只协商本机真实枚举到 VideoToolbox 硬解且 profile 受支持的 AV1/VP9；VP8 始终为软件解码。若当前码流 profile/分辨率不支持，请切回自动或软件。")
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.textMuted)
+                    Spacer().frame(height: N4TokensGen.spaceS2)
+                    let decoderModes = vm.decoderModeChoices
+                    N4SegmentedRow(
+                        items: decoderModes.map(decoderModeLabel),
+                        selectedIndex: decoderModes.firstIndex(of: vm.decoderMode) ?? 0
+                    ) { idx in
+                        vm.setDecoderMode(decoderModes[idx])
+                    }
+                    if vm.hardwareDecodeCodecs.isEmpty {
+                        Text("本机未枚举到 AV1/VP9 硬件解码器，仅显示自动与软件。")
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.textMuted)
+                    }
                     Spacer().frame(height: N4TokensGen.spaceS2)
                     N4ToggleRow(
                         title: "触感振动反馈",
@@ -236,5 +256,13 @@ struct N4SettingsView: View {
                 UpdatePromptSheet(release: release)
             }
         }
+    }
+}
+
+private func decoderModeLabel(_ mode: DecoderMode) -> String {
+    switch mode {
+    case .auto: return "自动"
+    case .hardware: return "硬件"
+    case .software: return "软件"
     }
 }

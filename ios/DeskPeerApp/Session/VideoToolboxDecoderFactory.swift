@@ -15,42 +15,72 @@ private let vtVideoDecoderBadDataErr: OSStatus = -12909
 private let vtVideoDecoderMalfunctionErr: OSStatus = -12911
 private let maxConsecutiveVTSessionResets = 3
 
-/// Hardware-first `RTCVideoDecoderFactory` that uses Apple VideoToolbox for
-/// VP9 and AV1 (iOS 17+) when the device chipset reports hardware decode
-/// support, and falls back seamlessly to WebRTC's software decoders otherwise.
+/// `RTCVideoDecoderFactory` with three explicit modes:
+/// - auto: hardware-first and seamless software fallback
+/// - hardware: only codecs with a real VideoToolbox hardware decoder
+/// - software: WebRTC's CPU decoders only
 final class DeskPeerVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
+    private let mode: DecoderMode
     private let baseFactory = RTCDefaultVideoDecoderFactory()
 
+    init(mode: DecoderMode = .auto) {
+        self.mode = mode
+        super.init()
+    }
+
+    static func hardwareSupportedCodecs() -> Set<VideoCodec> {
+        let base = RTCDefaultVideoDecoderFactory()
+        let codecs: [VideoCodec] = base.supportedCodecs().compactMap { info -> VideoCodec? in
+            guard hardwareKind(info) != nil else { return nil }
+            return VideoCodec.fromRtpName(info.name)
+        }
+        return Set(codecs)
+    }
+
     func supportedCodecs() -> [RTCVideoCodecInfo] {
-        baseFactory.supportedCodecs()
+        let supported = baseFactory.supportedCodecs()
+        guard mode == .hardware else { return supported }
+        return supported.filter { Self.hardwareKind($0) != nil }
     }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
-        let fallback = baseFactory.createDecoder(info)
-        let upper = info.name.uppercased()
-
-        if upper == "AV1" {
-            if #available(iOS 17.0, *), VTIsHardwareDecodeSupported(vtCodecTypeAV1) {
-                let primary = VideoToolboxStreamDecoder(kind: .av1)
-                return fallback.map { DeskPeerFallbackVideoDecoder(primary: primary, fallback: $0) } ?? primary
-            }
-            return fallback
+        switch mode {
+        case .software:
+            return baseFactory.createDecoder(info)
+        case .hardware:
+            return Self.makeHardwareDecoder(info)
+        case .auto:
+            let fallback = baseFactory.createDecoder(info)
+            guard let primary = Self.makeHardwareDecoder(info) else { return fallback }
+            return fallback.map { DeskPeerFallbackVideoDecoder(primary: primary, fallback: $0) } ?? primary
         }
+    }
 
-        if upper == "VP9" {
-            let profile = info.parameters["profile-id"]
+    private static func makeHardwareDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
+        guard let kind = hardwareKind(info) else { return nil }
+        return VideoToolboxStreamDecoder(kind: kind)
+    }
+
+    private static func hardwareKind(_ info: RTCVideoCodecInfo) -> VideoToolboxCodecKind? {
+        switch info.name.uppercased() {
+        case "AV1":
+            let profile = info.parameters["profile"] ?? info.parameters["profile-id"]
+            let isMainProfile = (profile == nil || profile == "0")
+            if isMainProfile, #available(iOS 17.0, *), VTIsHardwareDecodeSupported(vtCodecTypeAV1) {
+                return .av1
+            }
+        case "VP9":
+            let profile = info.parameters["profile-id"] ?? info.parameters["profile"]
             let isProfileZero = (profile == nil || profile == "0")
             if isProfileZero && VTIsHardwareDecodeSupported(vtCodecTypeVP9) {
-                let primary = VideoToolboxStreamDecoder(kind: .vp9)
-                return fallback.map { DeskPeerFallbackVideoDecoder(primary: primary, fallback: $0) } ?? primary
+                return .vp9
             }
-            return fallback
+        default:
+            break
         }
-
-        return fallback
+        return nil
     }
 }
-
 private enum VideoToolboxCodecKind {
     case av1
     case vp9

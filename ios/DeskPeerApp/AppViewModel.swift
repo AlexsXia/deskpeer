@@ -170,6 +170,8 @@ final class AppViewModel: ObservableObject {
     @Published var themePreset: String
     @Published var colorMode: String
     @Published var preferredCodec: String
+    @Published var decoderMode: DecoderMode
+    let hardwareDecodeCodecs: Set<VideoCodec>
     @Published var bitrateCapMbps: Int = 0
     @Published var encoderSpeed: EncoderSpeed = .auto
     @Published var defaultTurn: Bool
@@ -239,6 +241,10 @@ final class AppViewModel: ObservableObject {
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
         self.defaultPointerMode = store.defaultPointerMode()
+        let hardwareCodecs = DeskPeerVideoDecoderFactory.hardwareSupportedCodecs()
+        self.hardwareDecodeCodecs = hardwareCodecs
+        let storedDecoderMode = store.decoderMode(defaultMode: .auto)
+        self.decoderMode = storedDecoderMode == .hardware && hardwareCodecs.isEmpty ? .auto : storedDecoderMode
         BackgroundIpaDownloader.shared.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleBackgroundDownloadEvent(event)
@@ -253,6 +259,10 @@ final class AppViewModel: ObservableObject {
 
     deinit {
         networkPathObserver.stop()
+    }
+
+    var decoderModeChoices: [DecoderMode] {
+        DecoderMode.allCases.filter { $0 != .hardware || !hardwareDecodeCodecs.isEmpty }
     }
 
     var palette: DeskPeerPalette {
@@ -638,6 +648,12 @@ final class AppViewModel: ObservableObject {
         await syncPreferences()
     }
 
+    func setDecoderMode(_ mode: DecoderMode) {
+        if mode == .hardware && hardwareDecodeCodecs.isEmpty { return }
+        decoderMode = mode
+        store.setDecoderMode(mode)
+    }
+
     var displayTurnNodes: [TurnNodeInfo] {
         var list = turnNodes
         let pref = TurnNodeSelector.normalizeHost(preferredTurnNode)
@@ -939,6 +955,7 @@ final class AppViewModel: ObservableObject {
                 pin: cleanPin,
                 guest: false,
                 forceTurn: effectiveForceTurn,
+                decoderMode: decoderMode,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,
@@ -1003,6 +1020,7 @@ final class AppViewModel: ObservableObject {
                 pin: effectivePin,
                 guest: true,
                 forceTurn: forceTurn,
+                decoderMode: decoderMode,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
                 initialEncoderSpeed: encoderSpeed,

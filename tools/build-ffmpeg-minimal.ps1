@@ -69,11 +69,12 @@ $configureLines = @(
     '  --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect \',
     '  --disable-static --enable-shared --disable-ffplay --disable-ffprobe \',
     '  --pkg-config-flags=--static \',
-    '  --enable-libvpx --enable-libsvtav1 --enable-libdav1d \',
+    '  --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-d3d11va \',
     '  --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le \',
     '  --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le \',
     '  --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 \',
-    '  --enable-filter=scale,format,buffer,buffersink,aresample \',
+    '  --enable-hwaccel=av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 \',
+    '  --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload \',
     '  --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma \',
     '  > configure-minimal.log 2>&1 || { tail -100 configure-minimal.log; exit 1; }',
     'make -j"$2" > make-minimal.log 2>&1 || { tail -160 make-minimal.log; exit 1; }',
@@ -144,7 +145,7 @@ $buildLines = @(
     "Source archive SHA-256: $sourceSHA256",
     'License: LGPL-2.1-or-later',
     'Toolchain: MSYS2 UCRT64, libvpx + SVT-AV1 + dav1d',
-    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 --enable-filter=scale,format,buffer,buffersink,aresample --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
+    'Configure: --disable-everything --disable-doc --disable-debug --disable-network --disable-autodetect --disable-static --enable-shared --disable-ffplay --disable-ffprobe --enable-libvpx --enable-libsvtav1 --enable-libdav1d --enable-d3d11va --enable-indev=gdigrab --enable-encoder=libsvtav1,libvpx_vp8,libvpx_vp9,wrapped_avframe,pcm_s16le --enable-decoder=rawvideo,libdav1d,vp8,vp9,av1,bmp,pcm_s16le --enable-demuxer=rawvideo,ivf,obu,s16le --enable-muxer=ivf,yuv4mpegpipe,s16le --enable-parser=vp8,vp9,av1 --enable-hwaccel=av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 --enable-filter=scale,format,buffer,buffersink,aresample,hwdownload --enable-protocol=pipe,file --disable-iconv --disable-zlib --disable-bzlib --disable-lzma'
 )
 [System.IO.File]::WriteAllText((Join-Path $stage 'BUILD.txt'), (($buildLines -join "`n") + "`n"), $utf8)
 
@@ -158,6 +159,8 @@ $checks = @(
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'libdav1d' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp9' },
     [pscustomobject]@{ Args = @('-decoders'); Pattern = 'vp8' },
+    [pscustomobject]@{ Args = @('-hwaccels'); Pattern = 'd3d11va' },
+    [pscustomobject]@{ Args = @('-filters'); Pattern = 'hwdownload' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'ivf' },
     [pscustomobject]@{ Args = @('-muxers'); Pattern = 'yuv4mpegpipe' }
 )

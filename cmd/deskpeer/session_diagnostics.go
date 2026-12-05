@@ -158,7 +158,7 @@ func (cs *controllerSession) diagnosticsMarkdownReport() string {
 	}
 	mode := "P2P Direct"
 	if cs.forceRelay || snap.RelayActive {
-		mode = "ONIE TURN Relay"
+		mode = "TURN Relay"
 	}
 	targetName := cs.targetName
 	if targetName == "" {

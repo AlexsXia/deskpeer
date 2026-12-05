@@ -40,6 +40,7 @@ import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
+import top.syngnat.deskpeer.core.session.DecoderMode
 import top.syngnat.deskpeer.core.session.P2P_DEFAULT_MAX_BITRATE_MBPS
 import top.syngnat.deskpeer.core.session.P2P_DEFAULT_MIN_BITRATE_MBPS
 import top.syngnat.deskpeer.core.session.SessionBackgroundPolicy
@@ -57,6 +58,7 @@ import top.syngnat.deskpeer.core.session.toChromeState
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.service.SessionForegroundService
 import top.syngnat.deskpeer.service.SessionServiceBus
+import org.webrtc.HardwareVideoDecodeCapabilities
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -74,7 +76,8 @@ data class AppUiState(
     val notice: String? = null,
     val serverUrl: String = "",
     val forceTurn: Boolean = false,
-    val forceSoftwareDecode: Boolean = false,
+    val decoderMode: DecoderMode = DecoderMode.AUTO,
+    val hardwareDecodeCodecs: Set<VideoCodec> = emptySet(),
     val accountPreferences: AccountPreferences = AccountPreferences(),
     val signalRttMs: Long? = null,
     val signalEdgePop: String? = null,
@@ -101,6 +104,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val api = container.api
     private val identity = container.identity
     private val preferences = app.getSharedPreferences("deskpeer_preferences_v1", Context.MODE_PRIVATE)
+    private val hardwareDecodeCodecs: Set<VideoCodec> = runCatching {
+        HardwareVideoDecodeCapabilities.supportedCodecs()
+            .mapNotNull { VideoCodec.fromRtpName(it) }
+            .toSet()
+    }.getOrDefault(emptySet())
+    private val initialDecoderMode: DecoderMode = DecoderMode.fromPref(
+        preferences.getString("decoder_mode", null),
+        preferences.getBoolean("force_software_decode", false),
+    ).let { if (it == DecoderMode.HARDWARE && hardwareDecodeCodecs.isEmpty()) DecoderMode.AUTO else it }
 
     private val initialAccountPrefs = secureStore.loadAccountPreferences()
 
@@ -111,7 +123,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         AppUiState(
             serverUrl = api.currentBaseUrl(),
             forceTurn = preferences.getBoolean("force_turn", initialAccountPrefs.defaultTurn),
-            forceSoftwareDecode = preferences.getBoolean("force_software_decode", false),
+            decoderMode = initialDecoderMode,
+            hardwareDecodeCodecs = hardwareDecodeCodecs,
             accountPreferences = initialAccountPrefs,
             recentGuestCodes = secureStore.loadRecentGuestCodes(),
             trackpadSensitivity = secureStore.trackpadSensitivity,
@@ -412,9 +425,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         updateUi { it.copy(forceTurn = enabled) }
     }
 
-    fun setForceSoftwareDecode(enabled: Boolean) {
-        preferences.edit().putBoolean("force_software_decode", enabled).apply()
-        updateUi { it.copy(forceSoftwareDecode = enabled) }
+    fun setDecoderMode(mode: DecoderMode) {
+        if (mode == DecoderMode.HARDWARE && hardwareDecodeCodecs.isEmpty()) return
+        preferences.edit()
+            .putString("decoder_mode", mode.prefValue)
+            .putBoolean("force_software_decode", mode == DecoderMode.SOFTWARE)
+            .apply()
+        updateUi { it.copy(decoderMode = mode) }
     }
 
     fun setEncoderSpeed(speed: top.syngnat.deskpeer.core.session.EncoderSpeed) {
@@ -1268,7 +1285,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             pin = pin?.takeIf { it.isNotBlank() },
             guest = guest,
             forceTurn = effectiveForceTurn,
-            forceSoftwareDecode = turnSnapshot.forceSoftwareDecode,
+            decoderMode = turnSnapshot.decoderMode,
             requestedPermissions = requestedPermissions,
             preferredCodec = preferredCodec,
             maxBitrateKbps = maxBitrateKbps,

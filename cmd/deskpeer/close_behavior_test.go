@@ -569,6 +569,10 @@ func TestStopManagedAgentTerminatesChildIgnoringSIGTERMWhenParentExitsFast(t *te
 }
 
 func TestStopManagedAgentAndWaitClearsGuestCodeWithoutActiveCmd(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	isWindowsServiceRunningFn = func(*app) bool { return false }
+	t.Cleanup(func() { isWindowsServiceRunningFn = prevRunning })
+
 	dir := t.TempDir()
 	guestCodePath := filepath.Join(dir, "managed-guest-code.json")
 	statePath := filepath.Join(dir, "host-session.json")

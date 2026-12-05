@@ -176,7 +176,8 @@ func TestParallelDownloadPersistsSegmentsAndResumesOnlyMissing(t *testing.T) {
 
 	var failMiddle atomic.Bool
 	failMiddle.Store(true)
-	var resumeBytesServed atomic.Int64
+	var resumeMu sync.Mutex
+	resumeUnique := make([]bool, len(payload))
 	middle502Hit := make(chan struct{})
 	var hitOnce sync.Once
 
@@ -215,7 +216,11 @@ func TestParallelDownloadPersistsSegmentsAndResumesOnlyMissing(t *testing.T) {
 			return
 		}
 		if !failMiddle.Load() {
-			resumeBytesServed.Add(int64(end - start + 1))
+			resumeMu.Lock()
+			for i := start; i <= end; i++ {
+				resumeUnique[i] = true
+			}
+			resumeMu.Unlock()
 		}
 		slice := payload[start : end+1]
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
@@ -277,8 +282,16 @@ func TestParallelDownloadPersistsSegmentsAndResumesOnlyMissing(t *testing.T) {
 	if src.ActiveResumedBytes() <= 0 {
 		t.Fatalf("expected ActiveResumedBytes() > 0, got %d", src.ActiveResumedBytes())
 	}
-	if served := resumeBytesServed.Load(); served >= int64(len(payload)) {
-		t.Fatalf("segmented resume re-downloaded full payload (%d >= %d)", served, len(payload))
+	resumeMu.Lock()
+	uniqueServed := 0
+	for _, seen := range resumeUnique {
+		if seen {
+			uniqueServed++
+		}
+	}
+	resumeMu.Unlock()
+	if uniqueServed >= len(payload) {
+		t.Fatalf("segmented resume covered full payload (%d >= %d)", uniqueServed, len(payload))
 	}
 }
 

@@ -55,6 +55,8 @@ type SessionState struct {
 	EncoderSpeedOptions     []string
 	SelectedEncoderSpeedIdx int
 	ActiveEncoderSpeedLabel string
+	DecoderOptions          []string
+	SelectedDecoderIdx      int
 	PreferredTURNNode       string
 	TURNNodes               []TURNNodeItem
 	TURNProbeBusy           bool
@@ -97,6 +99,7 @@ type SessionActions struct {
 	SetCodec            func(codec string)
 	SetCodecIdx         func(index int)
 	SetEncoderSpeedIdx  func(index int)
+	SetDecoderIdx       func(index int)
 	SelectTURNNode      func(host string)
 	RefreshTURNNodes    func()
 	ChangeBitrate       func(mbps int)
@@ -164,6 +167,9 @@ func (a SessionActions) Safe() SessionActions {
 	}
 	if out.SetEncoderSpeedIdx == nil {
 		out.SetEncoderSpeedIdx = func(int) {}
+	}
+	if out.SetDecoderIdx == nil {
+		out.SetDecoderIdx = func(int) {}
 	}
 	if out.SelectTURNNode == nil {
 		out.SelectTURNNode = func(string) {}

@@ -78,7 +78,7 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 			dot = p.Warning
 		}
 		btn := ui.ButtonBase(c).
-			Label(tr("ONIE TURN Relay")).
+			Label(tr("TURN Relay")).
 			Height(23).
 			Padding(0, 9).
 			Radius(999).
@@ -245,9 +245,9 @@ func (a *app) opticalCorridor(c *ui.Context, p palette, width float32) {
 
 		// Compact Mid/Lower Route Telemetry Pill & TURN Switch
 		ui.Column(c).WidthPercent(100).Padding(0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
-			statusPillLabel := tr("ONIE TURN · Off")
+			statusPillLabel := tr("TURN · Off")
 			if turnOn {
-				statusPillLabel = tr("ONIE TURN · On")
+				statusPillLabel = tr("TURN · On")
 			}
 			var routeLabel string
 			var routeBG, routeFG, routeBorder ui.Color

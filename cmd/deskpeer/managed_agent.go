@@ -234,9 +234,11 @@ func (a *app) newManagedAgentCommandWithReplaceMode(executable, baseURL string, 
 
 var (
 	isWindowsServiceRunningFn  = func(a *app) bool { return a.isWindowsServiceRunning() }
-	syncWindowsServiceConfigFn = func(a *app, baseURL string, shareOnly bool) error { return a.syncWindowsServiceConfig(baseURL, shareOnly) }
-	managedAgentRespawnDelay   = 2 * time.Second
-	managedAgentRespawnFn      func(a *app, mode string)
+	syncWindowsServiceConfigFn = func(a *app, baseURL string, shareOnly bool) error {
+		return a.syncWindowsServiceConfig(baseURL, shareOnly)
+	}
+	managedAgentRespawnDelay = 2 * time.Second
+	managedAgentRespawnFn    func(a *app, mode string)
 )
 
 func (a *app) startManagedAgent() {
@@ -489,7 +491,7 @@ func (a *app) stopManagedAgent() {
 		a.managed.prevDone = done
 	}
 	a.managed.mu.Unlock()
-	if cmd == nil && a.isWindowsServiceRunning() {
+	if cmd == nil && isWindowsServiceRunningFn(a) {
 		return
 	}
 	_ = hostsession.ClearState(hostsession.StatePath())
@@ -521,7 +523,7 @@ func (a *app) stopManagedAgentAndWait() {
 		case <-time.After(2 * time.Second):
 		}
 	}
-	if !a.isWindowsServiceRunning() {
+	if !isWindowsServiceRunningFn(a) {
 		_ = hostsession.ClearState(hostsession.StatePath())
 		_ = hostsession.ClearApproval(hostsession.ApprovalStatePath())
 		_ = hostsession.ClearApprovalCommand(hostsession.ApprovalCommandPath())

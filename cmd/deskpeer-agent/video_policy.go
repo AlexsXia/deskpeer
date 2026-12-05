@@ -46,6 +46,37 @@ func effectiveVideoFPSWithRelayCap(codec protocol.VideoCodec, requested, width, 
 	return requested
 }
 
+const lockedDarwinCaptureMaxFPS = 15
+
+// lockedDarwinCaptureFPS caps fresh lock-screen frames. The encoder pump still
+// repeats the latest frame at the requested nominal FPS, so the UI remains
+// responsive without asking CGDisplayCreateImage to copy a 4K frame 60 times
+// per second.
+func lockedDarwinCaptureFPS(requested int) int {
+	if requested <= 0 {
+		return lockedDarwinCaptureMaxFPS
+	}
+	return min(requested, lockedDarwinCaptureMaxFPS)
+}
+
+// shouldUseLockedDarwinCapture selects the lock-screen-safe capture path unless
+// the operator explicitly forced ScreenCaptureKit or AVFoundation.
+func shouldUseLockedDarwinCapture(screenLocked bool, backendEnv string) bool {
+	if !screenLocked {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(backendEnv)) {
+	case "avfoundation", "sck":
+		return false
+	default:
+		return true
+	}
+}
+
+func shouldTryLockedDarwinCapture(screenLocked bool, backendEnv string, allowNativeCapture bool) bool {
+	return allowNativeCapture && shouldUseLockedDarwinCapture(screenLocked, backendEnv)
+}
+
 const (
 	minVideoBitrateScale  = 2
 	minVideoBitrateBps    = 1_000_000

@@ -118,10 +118,10 @@ func (a *app) settingsMediaPanel(c *ui.Context, p palette) {
 }
 
 func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
-	// Card A: Signaling, STUN & ONIE TURN
+	// Card A: Signaling, STUN & TURN
 	elevatedCard(c, p, 16, 18, 12, func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Children(func() {
-			tText(c, "Signaling, STUN & ONIE TURN").FontSize(13).FontWeight(700).TextColor(p.Text)
+			tText(c, "Signaling, STUN & TURN").FontSize(13).FontWeight(700).TextColor(p.Text)
 			ui.Box(c).Grow(1)
 			if a.signalOnline && a.signalRTTMs > 0 {
 				pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
@@ -141,7 +141,7 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 			}).Height(33)
 		})
 		turnDefault := a.accountPrefs.DefaultTurn
-		compactToggleRow(c, p, "ONIE TURN Relay", "P2P direct by default; TURN is only enabled manually.", &turnDefault, func(v bool) {
+		compactToggleRow(c, p, "TURN Relay", "P2P direct by default; TURN is only enabled manually.", &turnDefault, func(v bool) {
 			a.persistSettingsChange(func(next *client.AccountPreferences) {
 				next.DefaultTurn = v
 			})

@@ -1,6 +1,6 @@
 # Android 手机控制端
 
-状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测和多轨预协商已实现。Android 自动模式优先 VP8 以兼容更多硬件解码器，VP9/AV1 可显式选择；视频失败最多回退 VP8，VP8 再失败就显示错误，不再回退 JPEG。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
+状态：控制端代码、单元测试、lint、Debug APK、模拟器截图、本地签名 Release APK 已完成；VP9/VP8/AV1 能力探测和多轨预协商已实现。设置页提供自动/硬件/软件三态，硬件模式只协商本机 `MediaCodec` 真正标记为硬件加速且支持 DeskPeer 所用 profile 的 codec，自动模式才允许失败后软回退。尚未在实体 Android 手机上完成 VP9/VP8 1080p 温度、弱网和长时间稳定性验收。
 
 ## 能力范围
 
@@ -9,7 +9,7 @@ Android 客户端只作为控制端使用，用来控制运行 DeskPeer Agent �
 - 账号登录、设备列表、同账号设备在线状态和免确认直连。
 - 免登录 9 位远控码；目标电脑仍必须本地确认。
 - 账号设备的 6 位无人值守 PIN；加密在手机本地完成，服务端无法读取 PIN。
-- VP9/VP8/AV1 RTP 解码显示；自动模式优先 VP8，VP9/AV1 失败时回退 VP8，VP8 失败时显示明确视频错误。首帧 watchdog 只认 `SurfaceViewRenderer.onFirstFrameRendered()`，不再把“解码器产帧”误判为“屏幕已显示”。
+- VP9/VP8/AV1 RTP 解码显示；自动/硬件/软件三态由 `DecoderMode` 持久化。硬件模式使用 `LowLatencyHardwareOnlyVideoDecoderFactory`，其 supported codecs 来自 `MediaCodec.isHardwareAccelerated` 且要求 VP8 Main / VP9 Profile 0 / AV1 Main8 profile；若本机没有满足条件的硬解 codec，设置页不显示硬件选项。首帧 watchdog 只认 `SurfaceViewRenderer.onFirstFrameRendered()`，不再把“解码器产帧”误判为“屏幕已显示”。
 - 直接触控和虚拟触控板双模式、左/右键、滚轮、软键盘、组合键、多显示器和 720p/1080p/原生画质切换。
 - 前台会话服务、通知栏断开按钮、横屏沉浸会话。
 

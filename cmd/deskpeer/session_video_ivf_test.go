@@ -98,6 +98,15 @@ func TestVideoDecoderArgsUsePassthroughMode(t *testing.T) {
 	if strings.Contains(vp9, "libdav1d") {
 		t.Fatalf("videoDecoderArgsForCodec(VP9, true) unexpectedly contains libdav1d: %s", vp9)
 	}
+	hw := strings.Join(videoDecoderArgsForCodecWithHardware(protocol.VideoCodecAV1, true, "d3d11va"), " ")
+	for _, want := range []string{"-hwaccel d3d11va", "-hwaccel_output_format d3d11", "-c:v av1", "hwdownload,format=nv12,format=yuv420p"} {
+		if !strings.Contains(hw, want) {
+			t.Fatalf("hardware AV1 args missing %q: %s", want, hw)
+		}
+	}
+	if strings.Contains(hw, "libdav1d") {
+		t.Fatalf("hardware AV1 args unexpectedly use libdav1d: %s", hw)
+	}
 }
 
 func TestVideoDecoderDoesNotDuplicateFramesWith90kIVFTimebase(t *testing.T) {

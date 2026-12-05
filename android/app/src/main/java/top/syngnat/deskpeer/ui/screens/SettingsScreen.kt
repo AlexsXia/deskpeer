@@ -63,6 +63,7 @@ import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.CustomIceCard
+import top.syngnat.deskpeer.ui.components.DecoderModeSelector
 import top.syngnat.deskpeer.ui.components.DeskPeerMark
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PaperBackground
@@ -77,6 +78,7 @@ import top.syngnat.deskpeer.ui.components.TurnNodeSelectorSection
 import top.syngnat.deskpeer.ui.components.UpdateDialog
 import top.syngnat.deskpeer.ui.components.updateErrorText
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
+import top.syngnat.deskpeer.core.session.DecoderMode
 import kotlin.math.roundToInt
 
 // SettingsScreen implements A05: 12T Account Theme Preset Sync, Desktop QR Login Approver, Touch/Security & Updater.
@@ -86,7 +88,7 @@ fun SettingsScreen(
     onBack: (() -> Unit)? = null,
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
-    onSetForceSoftwareDecode: (Boolean) -> Unit,
+    onSetDecoderMode: (DecoderMode) -> Unit,
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
     onSaveCustomIce: (CustomIceRequest) -> Unit = {},
@@ -400,15 +402,7 @@ fun SettingsScreen(
                     onRefreshTurnNodes = onRefreshTurnNodes,
                 )
                 Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.settings_software_decode), color = p.textPrimary, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_software_decode_hint), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Spacer(Modifier.size(14.dp))
-                    Switch(checked = uiState.forceSoftwareDecode, onCheckedChange = onSetForceSoftwareDecode)
-                }
+                DecoderModeSelector(uiState = uiState, onSelect = onSetDecoderMode)
             }
 
             if (uiState.loggedIn) {

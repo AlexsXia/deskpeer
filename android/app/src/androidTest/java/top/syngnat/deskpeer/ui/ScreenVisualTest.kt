@@ -92,7 +92,7 @@ class ScreenVisualTest {
                     onBack = {},
                     onSaveServer = {},
                     onSetForceTurn = {},
-                    onSetForceSoftwareDecode = {},
+                    onSetDecoderMode = {},
                     onSignOut = {},
                 )
             }

@@ -101,6 +101,8 @@ type controllerSession struct {
 	videoSettings          protocol.VideoSettings
 	videoDecoderStarted    bool
 	videoDecoderCodec      protocol.VideoCodec
+	videoDecoderMode       string
+	videoDecoderHardware   string
 	videoDecoderTransport  string
 	videoDecoderWidth      int
 	videoDecoderHeight     int
@@ -109,6 +111,7 @@ type controllerSession struct {
 	videoDecoderFailures   atomic.Int32
 	videoLastFailureAt     atomic.Int64
 	videoFallbackPending   atomic.Bool
+	hardwareDecodeBlocked  map[protocol.VideoCodec]bool
 	videoDecoderDone       chan struct{}
 	videoFrames            chan *decodedVideoFrame
 	videoFree              chan []byte
@@ -144,6 +147,7 @@ type controllerSession struct {
 	showLocalCursor    bool
 	sharpText444       bool
 	encoderSpeed       string
+	decoderMode        string
 	remoteCursorHidden bool
 	remoteCursorShape  string
 	swapCmdCtrl        bool
@@ -472,7 +476,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
 			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
-			previewOwner: previewOwner,
+			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
 		cs.audioMicOn.Store(false)

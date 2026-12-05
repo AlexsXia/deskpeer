@@ -1,7 +1,9 @@
 # 实现状态与验收记录
 
-更新时间：2026-12-01
-环境：Windows 11 客户端 + ONIE（Ubuntu 26.04，4 vCPU / 8 GiB，越南胡志明，公网 23.132.252.108）
+更新时间：2026-12-05
+环境：Windows 11 客户端 + 腾讯云广州控制面（`43.139.148.5`）+ 两个广州 TURN 节点 + Google HK TURN 节点（`35.215.173.32`）
+
+> 历史章节中的 ONIE 指 2026-12-05 前旧控制面；当前生产已迁移到广州，并启用两个广州 TURN + 一个 Google HK TURN。
 
 ## 1. 结论
 
@@ -17,9 +19,10 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 
 当前已完成的本地证据：
 
-- Windows 随包 FFmpeg 已换成 libvpx 运行时：`libvpx-vp9`、`libvpx`、VP8/VP9/AV1 解码、IVF 容器；归档 SHA-256 为 `e0bcb4418de81144aac96b1327901f1032dee176c4f90cbbe4c6b7182349f3c3`。
-- `go test ./...` 通过；Pion 多 m-line 协商测试覆盖 VP9 单轨、VP9+VP8 双轨、VP8 RTP 回环。
+- Windows 随包 FFmpeg 已换成 UCRT64 运行时：`libvpx` 1.17.0、SVT-AV1 4.3.1、dav1d 1.5.5，包含 VP8/VP9/AV1 解码、IVF 容器、`d3d11va`、`av1_d3d11va*`、`vp9_d3d11va*` 和 `hwdownload`；归档 SHA-256 为 `92247cfbecb85d0f5a38276a9b84eadfb2f1aedea324465f077b4f47301a8b0e`。
+- 硬件解码相关 Go 测试、`go vet`、Pion 多 m-line 协商测试（VP9 单轨、VP9+VP8 双轨、VP8 RTP 回环）通过；2026-12-05 完整 `go test ./...` 与 `go vet ./...` 已通过。
 - 本机 FFmpeg 已验证 VP9/VP8 编码 → IVF → FFmpeg 解码；VP9 与 AV1 的 IVF 帧经 Pion payloader/depayloader 和 `ivfwriter` 重建后仍可解码。
+- 2026-12-05 在 Intel Iris Xe + NVIDIA RTX 3060 的 Windows 本机验证：随包 `ffmpeg -h decoder=av1/vp9` 均报告 `d3d11va`，AV1、VP9 均完成真实 D3D11VA → Y4M 解码且退出码为 0；VP8 不报告 D3D11VA 硬解，因此桌面 UI 不显示硬件选项。Android 设置页按 `MediaCodec.isHardwareAccelerated` 与 VP8 Main / VP9 Profile 0 / AV1 Main8 profile 决定是否显示硬件模式；iOS 按 `VTIsHardwareDecodeSupported` 与 VP9 Profile 0 / AV1 Main 门控，VP8 始终软件解码；Windows Hardware 解码失败会显式切回 Auto。Android `testDebugUnitTest` 与 `lintDebug` 已通过，iOS 构建与真机硬解仍需 CI Gate/真机验证。
 - 尚未完成两台真实设备之间的 VP9/VP8 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟、丢包恢复和 Android 真机温度验收。
 - 连接路径已做低风险预热：Agent 在发送 accept 后预取本会话 ICE 凭证；控制端复用已注册的 controller device ID，点击时不再重复 `ListDevices`；REST 空闲连接保持 5 分钟；自然回落时 relay 候选提名等待从 Pion 默认 2 秒降为 1 秒（`DESKPEER_RELAY_ACCEPTANCE_MS` 可覆盖）。P2P/TURN 首帧 p50/p95 仍需双机复测，不能据此宣称已经达到 UU 的速度。
 
@@ -28,12 +31,12 @@ Windows 核心会话闭环已打通并通过两条真实传输路径验收：
 - `deskpeer-server.service`：active。
 - `coturn.service`：active。
 - 公网 `https://signal.syngnat.top:8443/healthz`：HTTP 200。
-- Cloudflare DNS：2026-11-28 用 `cf` CLI 复核，`signal`、`turn`、`stun` 均为 A 记录、指向 `23.132.252.108`、`proxied=false`。
+- Cloudflare DNS：2026-12-05 用 `cf` CLI 复核，`signal` 指向广州 `43.139.148.5`，`turn`/`stun` 指向 Google HK `35.215.173.32`，三条均为 A 记录且 `proxied=false`。
 - 证书：Let's Encrypt，SAN 包含 `signal`、`turn`、`stun`，有效期至 2027-02-26；2026-11-28 `certbot renew --dry-run` 成功。
 - UFW：8443/tcp、3478/udp、3478/tcp、5349/tcp、50000-60000/udp 已放行。
 - `turnutils_uclient`：完成 relay allocation、channel bind，双方各发送/接收 300 字节，丢包 0。
 - 10 路 TURN 并发：5 个 `turnutils_uclient` 进程各 2 个 client，10 个 allocation 全部成功，每进程双向 6000 字节，丢包 0。
-- 通过公网向 3478/udp 和 relay 端口发送探针，ONIE 的 tcpdump 收到全部数据，确认 1:1 NAT 的 relay 端口段可达。
+- 2026-12-05 当前节点复测：Google HK Standard 公网 IP 的 3478/udp、3478/tcp、5349/tcp 可达；STUN 返回公网映射，TURN allocation 的中继地址为新公网 IP；TURN TLS 证书校验通过。
 
 ### TURN 配额根因修复
 
@@ -307,7 +310,7 @@ Windows 服务预检已实测：`deskpeer-service check --agent <exe> --config <
 
 macOS 真机后端必须在 macOS + CGO 环境构建；本 Windows 环境只验证了 `CGO_ENABLED=0` 的构建骨架，不能视为 macOS 真机通过。
 
-Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`、`capture` 测试二进制复制到 ONIE（Ubuntu 26.04）执行，全部通过；其中 `TestCaptureWaylandUsesGrim`、Wayland 显示器回退和跨屏坐标映射测试通过。`capture` 的真实桌面 E2E 因服务器无图形会话按预期跳过。
+Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`、`capture` 测试二进制复制到远程 Linux 服务器（Ubuntu 26.04）执行，全部通过；其中 `TestCaptureWaylandUsesGrim`、Wayland 显示器回退和跨屏坐标映射测试通过。`capture` 的真实桌面 E2E 因服务器无图形会话按预期跳过。
 
 本轮完整签名 `mygo build` 产物：
 
@@ -344,7 +347,7 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 |---|---|---|
 | 账号/设备 | 已实现并实测 | 登录、设备注册、会话目标设备 |
 | 单客户端托管 Agent | 已实现并本地 E2E | 不登录也以匿名 share target 生成远控码；登录后另注册账号 target；杀客户端后 5 秒内回收 |
-| 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的 ONIE 端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
+| 无人值守 | 6 位 PIN 已实现；单测通过 | PIN 的广州控制面端到端复测待补；旧的密码长度版本已实测正确、错误和关闭状态 |
 | P2P 优先 | 已实现；trickle ICE 改造构建通过 | 旧版实测 `srflx ↔ host`；现在 SDP 不再等待完整候选收集，早到 ICE 会缓存，双机首帧/重连复测待补 |
 | TURN 兜底 | 已实现并实测 | `relay ↔ relay`；11.4 分钟纯中继会话，跨过 10 分钟 TURN 凭据刷新点并经受控制面重启 |
 | 屏幕 | VP9/VP8 RTP 本机闭环通过；双机待验收 | 默认 VP9，VP8 兼容回退，AV1 仅在双方能力支持且显式选择时启用；VP9/AV1 失败最多降 VP8，VP8 再失败停止并报错，不回退 JPEG；Windows/macOS 使用 libvpx 软件编码，最高 60fps、1080p 约 16Mbps，4K 先降到 1440p/30；RTP 30ms 重排、PLI、RTCP 自适应码率、文件传输限码率和 Y4M 16MP 上限已实现；双机 P2P/TURN 1080p 帧率、清晰度、丢包恢复和延迟待复测 |
@@ -374,14 +377,14 @@ Linux 平台纯逻辑测试已把交叉编译的 `input`、`audio`、`clipboard`
 - Attended（有人值守）本地确认弹窗：Windows MessageBox 已通过原生 Yes/No 自动点击；Linux zenity、macOS osascript 的真实桌面交互仍待逐平台人工验收。
 - Windows/macOS VP9/VP8 RTP 本机编码/解码闭环已通过；两台真实设备的 P2P/TURN 1080p 首帧、持续帧率、清晰度、输入延迟和丢包恢复仍未完成。
 - VP9 4:4:4 文字模式、Opus RTP、AEC/NS/AGC 仍是后续工作。JPEG 屏幕回退路径已删除；120/240fps 仍是请求档位，VP9/VP8 当前有效上限为 60fps。
-- Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在 ONIE 执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
+- Linux/macOS 平台后端已实现代码：Linux 已交叉构建并在远程 Linux 服务器执行纯逻辑测试（含 Wayland grim 回退和裁剪测试）；macOS ScreenCaptureKit/CGEvent/AVFoundation FFmpeg 仍待 Mac 上 CGO 编译和真机验收。Linux Wayland ydotool、wl-clipboard/xclip、parec/paplay 的真实桌面行为也待真机。验收步骤见 [平台后端](platforms.md)。
 - Authenticode 代码签名和 SmartScreen 体验尚未完成；NSIS 安装包可构建但未签名。应用更新包使用独立的 Ed25519 签名，不等于 Windows Authenticode。
 - 长会话稳定性已完成 75.5 分钟 P2P 连续媒体（75 次采样全部正常、Agent PID 未变、29,712 帧、约 6.0 GB 画面、523,671 个音频包），以及 11.4 分钟纯 TURN + 控制面重启测试；未继续跑满 2 小时。断网恢复和 10 路 DeskPeer 全媒体 TURN 压测仍未完成（10 路 coturn allocation/双向小包已通过）。
 
 ## 9. 运维注意
 
 - Cloudflare 只为 `syngnat.top` DNS-01 签发提供 DNS Edit Token，需在 2027-11-28 前轮换。
-- TURN relay 会消耗 ONIE 月流量，部署侧必须以 P2P 成功率作为主要指标。
+- TURN relay 会消耗各节点的月度流量，部署侧必须以 P2P 成功率作为主要指标。
 - TURN 的 `turns:` 仍依赖域名证书，不能用 `DESKPEER_TURN_IP` 替换为 IP。
 
 ## 10. 发布与在线更新

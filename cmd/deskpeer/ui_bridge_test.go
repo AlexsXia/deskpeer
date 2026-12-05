@@ -343,7 +343,7 @@ func TestN4ViewRendersCleanlyLightAndDark(t *testing.T) {
 				CodecLabel:  "VP9",
 				Resolution:  "2560x1440",
 				PathLabel:   "P2P",
-				DecodeMode:  "Hardware / Adaptive",
+				DecodeMode:  "Software (FFmpeg)",
 				RTTHistory:  []float64{12, 14, 15, 13, 18, 14, 13, 12, 16, 14, 13, 14},
 			},
 			FileTransfer: uibridge.FileTransferCardState{

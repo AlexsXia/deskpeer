@@ -88,6 +88,15 @@ func startVideoCaptureWithRelayCap(
 	chroma444, hideCursor, allowNativeCapture bool,
 	stderr io.Writer,
 ) (captureProcess, string, error) {
+	screenLocked := capture.ScreenLocked()
+	backendEnv := os.Getenv("DESKPEER_CAPTURE_BACKEND")
+	if shouldTryLockedDarwinCapture(screenLocked, backendEnv, allowNativeCapture) {
+		if proc, backend, lockedErr := startDarwinLockedCapture(ctx, logger, ffmpegPath, codec, encoder, speed, monitor, width, height, fps, relay, fileActive, scale, maxBitrateKbps, relayNodeMaxKbps, chroma444, stderr); lockedErr == nil {
+			return proc, backend, nil
+		} else if logger != nil {
+			logger.Warn("locked-screen display capture unavailable; trying ScreenCaptureKit", "err", lockedErr)
+		}
+	}
 	if allowNativeCapture && shouldUseScreenCaptureKitStream() {
 		var (
 			stream *capture.DisplayStream
@@ -132,7 +141,7 @@ func startVideoCaptureWithRelayCap(
 			keepaliveInterval := sckKeepaliveInterval(encoder, fps)
 			pumpCtx, pumpCancel := context.WithCancel(ctx)
 			proc, encErr := startRawPipeEncoder(pumpCtx, ffmpegPath, args, stderr, "", func(stdin io.WriteCloser) error {
-				return pumpDarwinSCKFrames(pumpCtx, stream, keepaliveInterval, stdin)
+				return pumpDarwinFrames(pumpCtx, stream, keepaliveInterval, stdin, screenLocked)
 			}, func() {
 				pumpCancel()
 				_ = stream.Close()
@@ -155,45 +164,4 @@ func startVideoCaptureWithRelayCap(
 		return nil, "", err
 	}
 	return proc, "avfoundation", nil
-}
-
-func pumpDarwinSCKFrames(ctx context.Context, stream *capture.DisplayStream, keepaliveInterval time.Duration, stdin io.WriteCloser) error {
-	buf := make([]byte, stream.FrameSize())
-	if keepaliveInterval <= 0 {
-		keepaliveInterval = time.Second / 60
-	}
-	pacer := newRawFramePacer(keepaliveInterval)
-	maxReadTimeoutMs := min(100, max(int(keepaliveInterval/time.Millisecond), 16))
-	pendingFresh := false
-
-	for ctx.Err() == nil {
-		now := time.Now()
-		readTimeoutMs := pacer.readTimeoutMs(now, maxReadTimeoutMs)
-		if readTimeoutMs < 1 {
-			readTimeoutMs = 1
-		}
-		got, err := stream.ReadFrame(buf, readTimeoutMs)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		if got {
-			pendingFresh = true
-		}
-		emitNow := time.Now()
-		if !pacer.shouldEmit(emitNow, pendingFresh) {
-			continue
-		}
-		if _, werr := stdin.Write(buf); werr != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return werr
-		}
-		pendingFresh = false
-		pacer.markEmitted(emitNow)
-	}
-	return nil
 }

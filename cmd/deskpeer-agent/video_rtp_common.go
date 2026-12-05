@@ -60,7 +60,7 @@ func (s *liveSession) disableVideoEncoder(name string) {
 
 func isNativeCaptureBackend(backend string) bool {
 	switch backend {
-	case "dxgi", "sck", "wayland-pipewire":
+	case "dxgi", "sck", "cgdisplay", "wayland-pipewire":
 		return true
 	default:
 		return false

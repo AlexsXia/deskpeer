@@ -18,8 +18,10 @@ func TestVideoFirstFrameTimeoutForBackend(t *testing.T) {
 	}{
 		{protocol.VideoCodecAV1, "sck", 6 * time.Second},
 		{protocol.VideoCodecAV1, "dxgi", 6 * time.Second},
+		{protocol.VideoCodecAV1, "cgdisplay", 6 * time.Second},
 		{protocol.VideoCodecAV1, "wayland-pipewire", 6 * time.Second},
 		{protocol.VideoCodecVP9, "sck", 5 * time.Second},
+		{protocol.VideoCodecVP9, "cgdisplay", 5 * time.Second},
 		{protocol.VideoCodecVP8, "dxgi", 5 * time.Second},
 		{protocol.VideoCodecAV1, "avfoundation", 15 * time.Second},
 		{protocol.VideoCodecAV1, "gdigrab", 15 * time.Second},

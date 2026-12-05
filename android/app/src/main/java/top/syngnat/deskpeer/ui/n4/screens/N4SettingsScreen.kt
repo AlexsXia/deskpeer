@@ -36,6 +36,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AccountPreferences
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.net.ApiClient
+import top.syngnat.deskpeer.core.session.DecoderMode
 import top.syngnat.deskpeer.core.update.UpdateUiState
 import top.syngnat.deskpeer.ui.components.QrScannerDialog
 import top.syngnat.deskpeer.ui.components.UpdateDialog
@@ -56,7 +57,7 @@ import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 /**
  * M01-4 & M07-2: N4 Ceramic Light / Dark Settings screen.
  * Includes themePreset (N4 / 12T / Classic) + colorMode sync, defaultPointerMode,
- * trackpad sensitivity, TURN, sw-decode, biometric lock,
+ * trackpad sensitivity, TURN, decoder mode, biometric lock,
  * Desktop QR login approval, server RTT/URL, and in-app APK updater.
  */
 @Composable
@@ -65,7 +66,7 @@ fun N4SettingsScreen(
     updateState: UpdateUiState,
     onSaveServer: (String) -> Unit,
     onSetForceTurn: (Boolean) -> Unit,
-    onSetForceSoftwareDecode: (Boolean) -> Unit,
+    onSetDecoderMode: (DecoderMode) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
     onSelectTurnNode: (String) -> Unit = {},
     onRefreshTurnNodes: () -> Unit = {},
@@ -257,12 +258,8 @@ fun N4SettingsScreen(
                     onRefreshTurnNodes = onRefreshTurnNodes,
                 )
                 Spacer(Modifier.height(N4TokensGen.SpaceS2))
-                N4ToggleRow(
-                    title = stringResource(R.string.settings_software_decode),
-                    subtitle = stringResource(R.string.settings_software_decode_hint),
-                    checked = uiState.forceSoftwareDecode,
-                    onCheckedChange = onSetForceSoftwareDecode,
-                )
+                N4DecoderModeSection(uiState = uiState, onSelect = onSetDecoderMode)
+                Spacer(Modifier.height(N4TokensGen.SpaceS2))
                 N4ToggleRow(
                     title = stringResource(R.string.settings_haptic_feedback),
                     subtitle = stringResource(R.string.settings_haptic_feedback_hint),

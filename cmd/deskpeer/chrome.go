@@ -115,7 +115,7 @@ func (a *app) bottomTelemetryBar(c *ui.Context, p palette) {
 		transportTag := tr("P2P Direct")
 		transportFG := p.Success
 		if a.transportMode == 1 {
-			transportTag = tr("ONIE TURN Manual")
+			transportTag = tr("TURN Manual")
 			transportFG = p.Warning
 		}
 		ui.Text(c, transportTag).FontSize(10).FontWeight(600).TextColor(transportFG).Shrink(0)

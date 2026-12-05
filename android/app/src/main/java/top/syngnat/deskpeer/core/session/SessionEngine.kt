@@ -27,6 +27,7 @@ import org.webrtc.DataChannel
 import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.LowLatencyDefaultVideoDecoderFactory
+import org.webrtc.LowLatencyHardwareOnlyVideoDecoderFactory
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
@@ -185,7 +186,7 @@ class SessionEngine(
     private val pin: String?,
     private val guest: Boolean,
     private val forceTurn: Boolean = false,
-    private val forceSoftwareDecode: Boolean = false,
+    private val decoderMode: DecoderMode = DecoderMode.AUTO,
     private val requestedPermissions: Permissions? = null,
     private val preferredCodec: VideoCodec = VideoCodec.AUTO,
     private val maxBitrateKbps: Int = 0,
@@ -469,14 +470,14 @@ class SessionEngine(
             if (closed.get()) return
 
             runWebRtc {
-                createPeer(creds, useSoftwareDecode = forceSoftwareDecode)
+                createPeer(creds, mode = decoderMode)
                 probeVideoCapabilities()
-                if (localVideoCodecs.isEmpty() && !forceSoftwareDecode) {
+                if (localVideoCodecs.isEmpty() && decoderMode == DecoderMode.AUTO) {
                     Log.w(
                         "DeskPeerSession",
                         "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
                     )
-                    recreatePeerOnWebRtcThread(creds, useSoftwareDecode = true)
+                    recreatePeerOnWebRtcThread(creds, mode = DecoderMode.SOFTWARE)
                     probeVideoCapabilities()
                 }
             }
@@ -1219,7 +1220,7 @@ class SessionEngine(
         }
     }
 
-    private fun recreatePeerOnWebRtcThread(creds: IceCredentials, useSoftwareDecode: Boolean) {
+    private fun recreatePeerOnWebRtcThread(creds: IceCredentials, mode: DecoderMode) {
         channels.values.forEach { channel ->
             runCatching { channel.unregisterObserver() }
             runCatching { channel.close() }
@@ -1239,16 +1240,16 @@ class SessionEngine(
         peer = null
         runCatching { factory?.dispose() }
         factory = null
-        createPeer(creds, useSoftwareDecode = useSoftwareDecode)
+        createPeer(creds, mode = mode)
     }
 
-    private fun createPeer(creds: IceCredentials, useSoftwareDecode: Boolean = forceSoftwareDecode) {
+    private fun createPeer(creds: IceCredentials, mode: DecoderMode = decoderMode) {
         WebRtcRuntime.initialize(appContext)
         val egl = eglBase ?: EglBase.create().also { eglBase = it }
-        val decoderFactory = if (useSoftwareDecode) {
-            SoftwareVideoDecoderFactory()
-        } else {
-            LowLatencyDefaultVideoDecoderFactory(egl.eglBaseContext)
+        val decoderFactory = when (mode) {
+            DecoderMode.SOFTWARE -> SoftwareVideoDecoderFactory()
+            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory(egl.eglBaseContext)
+            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory(egl.eglBaseContext)
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())

@@ -81,6 +81,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let pin: String?
     private let guest: Bool
     private let forceTurn: Bool
+    private let decoderMode: DecoderMode
     private let forceNatRefresh: Bool
     private let preferredCodec: VideoCodec
     private var savedP2PBitrateCapMbps: Int
@@ -180,6 +181,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         pin: String?,
         guest: Bool,
         forceTurn: Bool,
+        decoderMode: DecoderMode = .auto,
         preferredCodec: VideoCodec,
         maxBitrateKbps: Int = 0,
         initialEncoderSpeed: EncoderSpeed = .auto,
@@ -200,6 +202,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.pin = pin
         self.guest = guest
         self.forceTurn = forceTurn
+        self.decoderMode = decoderMode
         self.forceNatRefresh = forceNatRefresh
         self.preferredCodec = preferredCodec
         let initialBitrateMbps = maxBitrateKbps > 0 ? SessionMediaPolicy.normalizeBitrateCapMbps(maxBitrateKbps / 1000) : 0
@@ -1305,9 +1308,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func setupPeerConnectionFactoryAndConnection(ice: IceCredentials) {
         let encoderFactory = RTCDefaultVideoEncoderFactory()
-        let decoderFactory = DeskPeerVideoDecoderFactory()
+        let decoderFactory = DeskPeerVideoDecoderFactory(mode: decoderMode)
         let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
         let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
+        if ordered.isEmpty && decoderMode == .hardware {
+            fail("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。", canRetryWithTurn: false)
+            return
+        }
         self.localVideoCodecs = ordered.isEmpty ? [.vp9, .vp8] : ordered
 
         let factory = RTCPeerConnectionFactory(encoderFactory: encoderFactory, decoderFactory: decoderFactory)
@@ -1738,7 +1745,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             } else if self.forceTurn {
                 message = "TURN 中继建连超时，请检查信令与中继服务状态"
             } else {
-                message = "P2P 直连超时，可尝试手动启用 ONIE TURN" + self.p2pDiagSuffix()
+                message = "P2P 直连超时，可尝试手动启用 TURN" + self.p2pDiagSuffix()
             }
             self.fail(message, canRetryWithTurn: hasAnswer && !self.forceTurn)
         }
@@ -2436,7 +2443,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             return
         }
         if newState == .failed {
-            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
+            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 TURN" + p2pDiagSuffix())
             let shouldGrace = withStateLock { !forceTurn && !everConnected }
             if shouldGrace {
                 handleP2PIceFailure(msg)
@@ -2466,7 +2473,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             }
             updateState {
                 $0.phase = .connected
-                $0.statusDetail = self.forceTurn ? "ONIE TURN 中继已连接" : "WebRTC P2P 已直连"
+                $0.statusDetail = self.forceTurn ? "TURN 中继已连接" : "WebRTC P2P 已直连"
                 if $0.warning == "网络连接暂时中断，正在等待自动恢复…" || $0.warning == "后台保持中，返回后将自动恢复…" {
                     $0.warning = nil
                 }
@@ -2501,7 +2508,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 if stillNotConnected {
                     let msg = self.forceTurn
                         ? "TURN 中继连接中断"
-                        : ("P2P 直连已中断，可尝试重新连接或启用 ONIE TURN" + self.p2pDiagSuffix())
+                        : ("P2P 直连已中断，可尝试重新连接或启用 TURN" + self.p2pDiagSuffix())
                     self.fail(msg, canRetryWithTurn: !self.forceTurn)
                 }
             }
@@ -2530,7 +2537,7 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
                 }
                 return
             }
-            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 ONIE TURN" + p2pDiagSuffix())
+            let msg = forceTurn ? "TURN 中继建连失败" : ("P2P 直连失败，可尝试手动启用 TURN" + p2pDiagSuffix())
             let shouldGrace = withStateLock { !forceTurn && !everConnected }
             if shouldGrace {
                 handleP2PIceFailure(msg)

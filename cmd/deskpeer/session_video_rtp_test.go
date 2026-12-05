@@ -216,7 +216,7 @@ func TestVideoReorderTimeoutP2PAndRelay(t *testing.T) {
 	if got := videoReorderTimeoutForRTT(false, 500*time.Millisecond); got != 260*time.Millisecond {
 		t.Fatalf("videoReorderTimeoutForRTT(false, 500ms) = %s, want 260ms", got)
 	}
-	// High-RTT relay (e.g. 110ms ONIE TURN) expands enough for a 2nd NACK attempt.
+	// High-RTT relay (e.g. 110ms TURN) expands enough for a 2nd NACK attempt.
 	if got := videoReorderTimeoutForRTT(true, 110*time.Millisecond); got != 270*time.Millisecond {
 		t.Fatalf("videoReorderTimeoutForRTT(true, 110ms) = %s, want 270ms", got)
 	}
