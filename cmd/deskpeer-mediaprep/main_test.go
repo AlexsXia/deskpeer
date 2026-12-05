@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +25,29 @@ func TestBundledMinimalArchive(t *testing.T) {
 	}
 }
 
+func TestFFmpegSourceNoticeMentionsBundledLibraries(t *testing.T) {
+	notice := ffmpegSourceNotice("runtime.zip", defaultArchiveSHA256)
+	for _, want := range []string{
+		"libvpx/tree/v1.17.0",
+		"SVT-AV1/-/tree/v4.3.1",
+		"dav1d/-/tree/1.5.5",
+		"SVT-AV1-LICENSE.md",
+		"DAV1D-LICENSE.txt",
+	} {
+		if !strings.Contains(notice, want) {
+			t.Fatalf("FFmpeg source notice missing %q:\n%s", want, notice)
+		}
+	}
+}
+
+func TestFFmpegMarkerTracksSourceNoticeContent(t *testing.T) {
+	first := ffmpegMarker("archive-sha", "source-v1")
+	second := ffmpegMarker("archive-sha", "source-v2")
+	if first == second {
+		t.Fatal("marker must change when the source notice changes")
+	}
+}
+
 func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 	dir := t.TempDir()
 	archivePath := filepath.Join(dir, "ffmpeg.zip")
@@ -39,6 +63,8 @@ func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 		"ffmpeg-build/LICENSE.txt":               "LGPL",
 		"ffmpeg-build/FFMPEG-LICENSE.md":         "license",
 		"ffmpeg-build/LIBVPX-LICENSE.txt":        "BSD",
+		"ffmpeg-build/SVT-AV1-LICENSE.md":        "BSD-3-Clause-Clear",
+		"ffmpeg-build/DAV1D-LICENSE.txt":         "BSD-2-Clause",
 		"ffmpeg-build/libwinpthread-COPYING.txt": "license",
 		"ffmpeg-build/BUILD.txt":                 "build",
 	}
@@ -64,7 +90,7 @@ func TestExtractFFmpegCopiesRuntimeAndLicense(t *testing.T) {
 	if err := extractFFmpeg(archivePath, destination); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt", "FFMPEG-LICENSE.md", "LIBVPX-LICENSE.txt", "libwinpthread-COPYING.txt", "BUILD.txt"} {
+	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt", "FFMPEG-LICENSE.md", "LIBVPX-LICENSE.txt", "SVT-AV1-LICENSE.md", "DAV1D-LICENSE.txt", "libwinpthread-COPYING.txt", "BUILD.txt"} {
 		if _, err := os.Stat(filepath.Join(destination, name)); err != nil {
 			t.Errorf("%s was not extracted: %v", name, err)
 		}
@@ -87,6 +113,8 @@ func TestExtractFFmpegAcceptsWindowsZipPaths(t *testing.T) {
 		`bin\avcodec-62.dll`:        "codec",
 		`LICENSE.txt`:               "LGPL",
 		`LIBVPX-LICENSE.txt`:        "BSD",
+		`SVT-AV1-LICENSE.md`:        "BSD-3-Clause-Clear",
+		`DAV1D-LICENSE.txt`:         "BSD-2-Clause",
 		`libwinpthread-COPYING.txt`: "license",
 	} {
 		entry, err := writer.Create(name)
@@ -110,7 +138,7 @@ func TestExtractFFmpegAcceptsWindowsZipPaths(t *testing.T) {
 	if err := extractFFmpeg(archivePath, destination); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt"} {
+	for _, name := range []string{"ffmpeg.exe", "avcodec-62.dll", "LICENSE.txt", "LIBVPX-LICENSE.txt", "SVT-AV1-LICENSE.md", "DAV1D-LICENSE.txt", "libwinpthread-COPYING.txt"} {
 		if _, err := os.Stat(filepath.Join(destination, name)); err != nil {
 			t.Errorf("%s was not extracted: %v", name, err)
 		}

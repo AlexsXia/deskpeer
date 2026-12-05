@@ -20,7 +20,7 @@ import (
 const (
 	defaultArchiveName   = "deskpeer-ffmpeg-8.1.4-win64-lgpl-shared-minimal.zip"
 	defaultArchivePath   = "third_party/ffmpeg/" + defaultArchiveName
-	defaultArchiveSHA256 = "e0bcb4418de81144aac96b1327901f1032dee176c4f90cbbe4c6b7182349f3c3"
+	defaultArchiveSHA256 = "92247cfbecb85d0f5a38276a9b84eadfb2f1aedea324465f077b4f47301a8b0e"
 	markerName           = ".deskpeer-media"
 )
 
@@ -68,8 +68,10 @@ func prepare(ctx context.Context, dest, archive, archiveURL, expected string) er
 	if sum != expected {
 		return fmt.Errorf("FFmpeg archive SHA-256 is %s, want %s", sum, expected)
 	}
+	source := ffmpegSourceNotice(archive, expected)
+	marker := ffmpegMarker(expected, source)
 	executable := filepath.Join(dest, "ffmpeg.exe")
-	if marker, err := os.ReadFile(filepath.Join(dest, markerName)); err == nil && strings.TrimSpace(string(marker)) == expected {
+	if existing, err := os.ReadFile(filepath.Join(dest, markerName)); err == nil && string(existing) == marker {
 		if info, err := os.Stat(executable); err == nil && !info.IsDir() {
 			return nil
 		}
@@ -90,10 +92,9 @@ func prepare(ctx context.Context, dest, archive, archiveURL, expected string) er
 	if err := extractFFmpeg(archive, temp); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(temp, markerName), []byte(expected+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(temp, markerName), []byte(marker), 0o644); err != nil {
 		return fmt.Errorf("write FFmpeg marker: %w", err)
 	}
-	source := fmt.Sprintf("DeskPeer FFmpeg runtime with libvpx\nArchive: %s\nSHA-256: %s\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/8524289d26289716f667e3386378a02c69272332\nlibvpx source: https://github.com/webmproject/libvpx/tree/v1.15.0\nBuild profile: third_party/ffmpeg/README.md\nFFmpeg license: LGPL-2.1-or-later; see LICENSE.txt\nlibvpx license: BSD; see LIBVPX-LICENSE.txt\nlibwinpthread license: libwinpthread-COPYING.txt\n", archive, expected)
 	if err := os.WriteFile(filepath.Join(temp, "SOURCE.txt"), []byte(source), 0o644); err != nil {
 		return fmt.Errorf("write FFmpeg source notice: %w", err)
 	}
@@ -111,6 +112,15 @@ func prepare(ctx context.Context, dest, archive, archiveURL, expected string) er
 	temp = ""
 	fmt.Println("FFmpeg LGPL runtime ready:", dest)
 	return nil
+}
+
+func ffmpegMarker(expected, source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return expected + "\n" + hex.EncodeToString(sum[:]) + "\n"
+}
+
+func ffmpegSourceNotice(archive, expected string) string {
+	return fmt.Sprintf("DeskPeer FFmpeg runtime with libvpx, SVT-AV1 and dav1d\nArchive: %s\nSHA-256: %s\nFFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/8524289d26289716f667e3386378a02c69272332\nlibvpx source: https://github.com/webmproject/libvpx/tree/v1.17.0\nSVT-AV1 source: https://gitlab.com/AOMediaCodec/SVT-AV1/-/tree/v4.3.1\ndav1d source: https://code.videolan.org/videolan/dav1d/-/tree/1.5.5\nBuild profile: third_party/ffmpeg/README.md\nFFmpeg license: LGPL-2.1-or-later; see LICENSE.txt\nlibvpx license: BSD-3-Clause; see LIBVPX-LICENSE.txt\nSVT-AV1 license: BSD-3-Clause-Clear; see SVT-AV1-LICENSE.md\ndav1d license: BSD-2-Clause; see DAV1D-LICENSE.txt\nlibwinpthread license: libwinpthread-COPYING.txt\n", archive, expected)
 }
 
 func download(ctx context.Context, url, destination string) error {
@@ -185,6 +195,9 @@ func extractFFmpeg(archivePath, destination string) error {
 	dlls := 0
 	license := false
 	libvpxLicense := false
+	svtLicense := false
+	dav1dLicense := false
+	libwinpthreadLicense := false
 	for _, entry := range archive.File {
 		if entry.FileInfo().IsDir() {
 			continue
@@ -221,6 +234,15 @@ func extractFFmpeg(archivePath, destination string) error {
 			if strings.EqualFold(base, "LIBVPX-LICENSE.txt") {
 				libvpxLicense = true
 			}
+			if strings.EqualFold(base, "SVT-AV1-LICENSE.md") || strings.EqualFold(base, "SVT-AV1-LICENSE.txt") {
+				svtLicense = true
+			}
+			if strings.EqualFold(base, "DAV1D-LICENSE.txt") {
+				dav1dLicense = true
+			}
+			if strings.EqualFold(base, "libwinpthread-COPYING.txt") {
+				libwinpthreadLicense = true
+			}
 		}
 	}
 	if dlls == 0 {
@@ -231,6 +253,15 @@ func extractFFmpeg(archivePath, destination string) error {
 	}
 	if !libvpxLicense {
 		return errors.New("FFmpeg archive has no LIBVPX-LICENSE.txt")
+	}
+	if !svtLicense {
+		return errors.New("FFmpeg archive has no SVT-AV1 license")
+	}
+	if !dav1dLicense {
+		return errors.New("FFmpeg archive has no DAV1D-LICENSE.txt")
+	}
+	if !libwinpthreadLicense {
+		return errors.New("FFmpeg archive has no libwinpthread-COPYING.txt")
 	}
 	return nil
 }
