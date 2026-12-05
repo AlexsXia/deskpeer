@@ -257,8 +257,35 @@ jobs:
             ${{ runner.temp }}/deskpeer-ffmpeg-win64-minimal.zip.sha256
           if-no-files-found: error
 
+  windows-vdd:
+    needs: verify
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      WINDOWS_VDD_CERT_BASE64: ${{ secrets.WINDOWS_VDD_CERT_BASE64 }}
+      WINDOWS_VDD_CERT_PASSWORD: ${{ secrets.WINDOWS_VDD_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - name: Build DeskPeer Virtual Display Driver (MS-PL, IddCx 1.2)
+        shell: pwsh
+        run: |
+          $outZip = Join-Path $env:RUNNER_TEMP 'deskpeer-vdd-win64.zip'
+          & .\tools\build-windows-vdd.ps1 -Platform x64 -Configuration Release -OutputZip $outZip
+      - uses: actions/upload-artifact@v6
+        with:
+          name: deskpeer-vdd-win64
+          path: |
+            ${{ runner.temp }}/deskpeer-vdd-win64.zip
+            ${{ runner.temp }}/deskpeer-vdd-win64.zip.sha256
+          if-no-files-found: error
+
   windows:
-    needs: [verify, windows-media]
+    needs: [verify, windows-media, windows-vdd]
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -277,6 +304,10 @@ jobs:
         with:
           name: deskpeer-ffmpeg-win64
           path: ${{ runner.temp }}/windows-ffmpeg
+      - uses: actions/download-artifact@v7
+        with:
+          name: deskpeer-vdd-win64
+          path: ${{ runner.temp }}/windows-vdd
       - name: Test and vet
         run: |
           go test ./internal/... ./cmd/deskpeer ./cmd/deskpeer-server ./cmd/deskpeer-agent ./cmd/deskpeer-service
@@ -286,7 +317,9 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'windows-ffmpeg\deskpeer-ffmpeg-win64-minimal.zip'
           $sha = ((Get-Content -LiteralPath ($zip + '.sha256') -TotalCount 1).Trim().Split()[0])
-          go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha
+          $vddZip = Join-Path $env:RUNNER_TEMP 'windows-vdd\deskpeer-vdd-win64.zip'
+          $vddSha = ((Get-Content -LiteralPath ($vddZip + '.sha256') -TotalCount 1).Trim().Split()[0])
+          go run ./cmd/deskpeer-buildprep -targets windows/amd64,windows/arm64 -windows-ffmpeg-archive $zip -windows-ffmpeg-sha256 $sha -windows-vdd-archive $vddZip -windows-vdd-sha256 $vddSha
       - name: Build signed Windows assets
         run: go tool mygo build -platform windows/amd64,windows/arm64 -skip-build-command
       - name: Verify Windows architecture payloads
@@ -303,6 +336,9 @@ jobs:
             go version -m "build/windows-$arch/DeskPeer.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-agent.exe" | grep -F "GOARCH=$arch"
             go version -m "build/windows-$arch/deskpeer-service.exe" | grep -F "GOARCH=$arch"
+          done
+          for vdd_file in DeskPeerIddDriver.dll DeskPeerIddDriver.inf DeskPeerIddDriver.cat DeskPeerIddDriver.cer LICENSE.MS-PL.txt NOTICE.md; do
+            test -f "build/windows-amd64/vdd/$vdd_file"
           done
           for arch in amd64 arm64; do
             ffmpeg="build/windows-$arch/ffmpeg/ffmpeg.exe"
@@ -322,6 +358,14 @@ jobs:
             grep -Fx "deskpeer-agent.exe" "$contents"
             grep -Fx "deskpeer-service.exe" "$contents"
             grep -Fx "ffmpeg/ffmpeg.exe" "$contents"
+            if [ "$arch" = "amd64" ]; then
+              grep -Fx "vdd/DeskPeerIddDriver.dll" "$contents"
+              grep -Fx "vdd/DeskPeerIddDriver.inf" "$contents"
+              grep -Fx "vdd/DeskPeerIddDriver.cat" "$contents"
+              grep -Fx "vdd/DeskPeerIddDriver.cer" "$contents"
+              grep -Fx "vdd/LICENSE.MS-PL.txt" "$contents"
+              grep -Fx "vdd/NOTICE.md" "$contents"
+            fi
             unpacked="$(mktemp -d)"
             tar -xzf "$archive" -C "$unpacked" ffmpeg/
             "$unpacked/ffmpeg/ffmpeg.exe" -hide_banner -encoders | grep -F "libsvtav1"

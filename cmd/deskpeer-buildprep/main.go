@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,12 +23,14 @@ func main() {
 	linuxFFmpegRoot := flag.String("linux-ffmpeg-root", strings.TrimSpace(os.Getenv("DESKPEER_LINUX_FFMPEG_ROOT")), "directory containing per-architecture Linux FFmpeg runtimes to embed in resources/linux-<arch>/ffmpeg")
 	windowsFFmpegArchive := flag.String("windows-ffmpeg-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_ARCHIVE")), "optional Windows FFmpeg zip archive passed to deskpeer-mediaprep")
 	windowsFFmpegSHA256 := flag.String("windows-ffmpeg-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_FFMPEG_SHA256")), "optional SHA-256 checksum for -windows-ffmpeg-archive")
+	windowsVDDArchive := flag.String("windows-vdd-archive", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_ARCHIVE")), "optional Windows Virtual Display Driver (DeskPeerIddDriver) zip archive to embed in resources/windows-amd64/vdd")
+	windowsVDDSHA256 := flag.String("windows-vdd-sha256", strings.TrimSpace(os.Getenv("DESKPEER_WINDOWS_VDD_SHA256")), "optional SHA-256 checksum for -windows-vdd-archive")
 	flag.Parse()
 	targets, err := buildTargets(runtime.GOOS, runtime.GOARCH, *rawTargets)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := prepareTargets(targets, *macOSFFmpegRoot, *linuxFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256); err != nil {
+	if err := prepareTargets(targets, *macOSFFmpegRoot, *linuxFFmpegRoot, *windowsFFmpegArchive, *windowsFFmpegSHA256, *windowsVDDArchive, *windowsVDDSHA256); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -63,7 +68,7 @@ func buildTargets(hostOS, hostArch, raw string) ([]buildTarget, error) {
 	return targets, nil
 }
 
-func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, windowsFFmpegArchive, windowsFFmpegSHA256 string) error {
+func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, windowsFFmpegArchive, windowsFFmpegSHA256, windowsVDDArchive, windowsVDDSHA256 string) error {
 	windowsMedia := false
 	for _, target := range targets {
 		if target.goos == "windows" && !windowsMedia {
@@ -85,6 +90,11 @@ func prepareTargets(targets []buildTarget, macOSFFmpegRoot, linuxFFmpegRoot, win
 		if target.goos == "windows" {
 			if err := buildWindowsService(target.goarch); err != nil {
 				return err
+			}
+			if target.goarch == "amd64" && strings.TrimSpace(windowsVDDArchive) != "" {
+				if err := installWindowsVDD("amd64", windowsVDDArchive, windowsVDDSHA256); err != nil {
+					return err
+				}
 			}
 		}
 		if target.goos == "darwin" && strings.TrimSpace(macOSFFmpegRoot) != "" {
@@ -129,6 +139,91 @@ func installPlatformFFmpeg(platform, goarch, root, target string) error {
 		return err
 	}
 	fmt.Printf("%s FFmpeg runtime ready: %s\n", platform, target)
+	return nil
+}
+
+func installWindowsVDD(goarch, archivePath, expectedSHA256 string) error {
+	archivePath = strings.TrimSpace(archivePath)
+	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if archivePath == "" {
+		return nil
+	}
+	if expectedSHA256 != "" {
+		f, err := os.Open(archivePath)
+		if err != nil {
+			return fmt.Errorf("open Windows VDD archive: %w", err)
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		_ = f.Close()
+		if copyErr != nil {
+			return fmt.Errorf("hash Windows VDD archive: %w", copyErr)
+		}
+		actual := hex.EncodeToString(h.Sum(nil))
+		if actual != expectedSHA256 {
+			return fmt.Errorf("Windows VDD archive sha256 mismatch: got %s, want %s", actual, expectedSHA256)
+		}
+	}
+
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		return fmt.Errorf("open Windows VDD zip %s: %w", archivePath, err)
+	}
+	defer zr.Close()
+
+	targetDir := filepath.Join("resources", "windows-"+goarch, "vdd")
+	if err := os.RemoveAll(targetDir); err != nil {
+		return fmt.Errorf("clear Windows VDD target dir: %w", err)
+	}
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return fmt.Errorf("create Windows VDD target dir: %w", err)
+	}
+
+	required := map[string]bool{
+		"DeskPeerIddDriver.dll": false,
+		"DeskPeerIddDriver.inf": false,
+		"DeskPeerIddDriver.cat": false,
+		"DeskPeerIddDriver.cer": false,
+		"LICENSE.MS-PL.txt":     false,
+		"NOTICE.md":             false,
+	}
+	for _, entry := range zr.File {
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(strings.ReplaceAll(entry.Name, "\\", "/"))
+		if base == "." || base == "/" || base == ".." || strings.Contains(entry.Name, "..") {
+			return fmt.Errorf("unsafe entry in Windows VDD archive: %q", entry.Name)
+		}
+		rc, err := entry.Open()
+		if err != nil {
+			return fmt.Errorf("read %s from Windows VDD archive: %w", entry.Name, err)
+		}
+		dstPath := filepath.Join(targetDir, base)
+		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			_ = rc.Close()
+			return fmt.Errorf("create %s: %w", dstPath, err)
+		}
+		_, copyErr := io.Copy(out, rc)
+		_ = rc.Close()
+		closeErr := out.Close()
+		if copyErr != nil {
+			return fmt.Errorf("extract %s: %w", base, copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close %s: %w", base, closeErr)
+		}
+		if _, ok := required[base]; ok {
+			required[base] = true
+		}
+	}
+	for name, ok := range required {
+		if !ok {
+			return fmt.Errorf("Windows VDD archive %s is missing required file %s", archivePath, name)
+		}
+	}
+	fmt.Println("Windows Virtual Display Driver ready:", targetDir)
 	return nil
 }
 

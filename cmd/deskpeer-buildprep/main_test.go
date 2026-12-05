@@ -1,6 +1,9 @@
 package main
 
 import (
+	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -209,5 +212,67 @@ func TestInstallLinuxFFmpeg(t *testing.T) {
 	}
 	if err := installLinuxFFmpeg("arm64", filepath.Join(root, "ffmpeg-runtime")); err == nil {
 		t.Fatal("expected error when Linux arm64 ffmpeg is missing")
+	}
+}
+
+func TestInstallWindowsVDDExtractsAndVerifiesChecksum(t *testing.T) {
+	root := t.TempDir()
+	original, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(original) })
+
+	zipPath := filepath.Join(root, "deskpeer-vdd-win64.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	files := map[string]string{
+		"DeskPeerIddDriver.dll": "dll-bytes",
+		"DeskPeerIddDriver.inf": "inf-bytes",
+		"DeskPeerIddDriver.cat": "cat-bytes",
+		"DeskPeerIddDriver.cer": "cer-bytes",
+		"LICENSE.MS-PL.txt":     "MS-PL",
+		"NOTICE.md":             "notice",
+	}
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rawZip, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(rawZip)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	if err := installWindowsVDD("amd64", zipPath, "deadbeef"); err == nil {
+		t.Fatal("expected sha256 mismatch error")
+	}
+	if err := installWindowsVDD("amd64", zipPath, wantSHA); err != nil {
+		t.Fatalf("installWindowsVDD: %v", err)
+	}
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join("resources", "windows-amd64", "vdd", name))
+		if err != nil || string(got) != want {
+			t.Fatalf("extracted %s = (%q, %v), want %q", name, got, err, want)
+		}
 	}
 }

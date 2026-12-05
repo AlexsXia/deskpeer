@@ -36,6 +36,7 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/unattended"
+	"syngnat.top/deskpeer/internal/vdd"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -213,6 +214,8 @@ type app struct {
 	unlockCredErr          string
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
+	winVDDStatus           vdd.Status
+	winVDDBusy             bool
 	macInstallPromptOpen   bool
 	macInstallBusy         bool
 	macInstallError        string

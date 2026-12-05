@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,7 +20,11 @@ import (
 
 const hostSessionNotificationID = "deskpeer-host-session"
 
-var privacyCurtainSupported = privacycurtain.Supported
+var (
+	privacyCurtainSupported = privacycurtain.Supported
+	privacyCurtainUsesVDD   = privacycurtain.UsesVirtualDisplay
+	privacyCurtainNeedsVDD  = privacycurtain.NeedsVirtualDisplayDriver
+)
 
 func (a *app) watchHostSession() {
 	lastActive := false
@@ -99,6 +104,7 @@ func (a *app) loadLocalHostPolicy() {
 	}
 	a.unlockCredConfigured = winlock.HasCredential(winlock.CredentialPath())
 	a.winServiceStatus = a.refreshWindowsServiceStatus()
+	a.winVDDStatus = a.refreshWindowsVDDStatus()
 }
 
 func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
@@ -108,7 +114,11 @@ func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
 			policy.PrivacyCurtain = false
 			_ = hostsession.SavePolicy(hostsession.PolicyPath(), policy)
 		}
-		a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		if privacyCurtainNeedsVDD() {
+			a.showToast(tr("Install DeskPeer Virtual Display Driver below to enable privacy blackout on Windows 10 1803-1909 / LTSC 2019"), badgeDanger)
+		} else {
+			a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		}
 		return
 	}
 	policy, err := hostsession.LoadPolicy(hostsession.PolicyPath())
@@ -130,7 +140,11 @@ func (a *app) setPersistentHostPrivacyCurtain(enable bool) {
 		_ = hostsession.EnqueueSetPrivacyCurtain(hostsession.CommandQueueDir(hostsession.CommandPath()), "", false)
 	}
 	if enable {
-		a.showToast(tr("Host privacy screen enabled"), badgeSuccess)
+		if runtime.GOOS == "windows" && privacyCurtainUsesVDD() && a.winServiceStatus != winlock.ServiceRunning {
+			a.showToast(tr("Host privacy screen enabled — please also enable DeskPeer System Service below for virtual display mode"), badgeAccent)
+		} else {
+			a.showToast(tr("Host privacy screen enabled"), badgeSuccess)
+		}
 	} else {
 		a.showToast(tr("Host privacy screen disabled"), badgeNeutral)
 	}
@@ -281,7 +295,11 @@ func (a *app) toggleHostInputPause(pause bool) {
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
 	if enable && !privacyCurtainSupported() {
-		a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		if privacyCurtainNeedsVDD() {
+			a.showToast(tr("Install DeskPeer Virtual Display Driver below to enable privacy blackout on Windows 10 1803-1909 / LTSC 2019"), badgeDanger)
+		} else {
+			a.showToast(tr("Host privacy blackout requires Windows 10 2004 (Build 19041) or newer"), badgeDanger)
+		}
 		return
 	}
 	if !a.hostSessionActive || a.hostSession.SessionID == "" {

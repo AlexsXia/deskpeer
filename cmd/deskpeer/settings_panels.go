@@ -248,8 +248,14 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 		curtainSupported := privacyCurtainSupported()
 		curtainOn := a.hostPrivacyCurtain && curtainSupported
 		curtainDesc := "Cover local screens in pure black while controlled; remote view and input stay normal (Ctrl+Alt+P to exit locally)."
-		if !curtainSupported {
-			curtainDesc = "Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported)."
+		if privacyCurtainUsesVDD() {
+			curtainDesc = "Uses DeskPeer Virtual Display Driver to disconnect physical monitors while streaming (requires System Service; Ctrl+Alt+P to exit)."
+		} else if !curtainSupported {
+			if privacyCurtainNeedsVDD() {
+				curtainDesc = "Windows 10 < 2004 (e.g. LTSC 2019 / 1809) requires installing DeskPeer Virtual Display Driver and System Service below."
+			} else {
+				curtainDesc = "Unsupported on this OS build. Requires Windows 10 2004 (Build 19041)+, macOS, or Linux X11 (Windows 10 1809/LTSC 2019 and Linux Wayland are not supported)."
+			}
 		}
 		compactToggleRow(c, p, "Host privacy blackout screen", curtainDesc, &curtainOn, func(v bool) {
 			a.setPersistentHostPrivacyCurtain(v)
@@ -297,6 +303,29 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 				secondaryButton(c, p, "Uninstall Service", nil, a.winServiceBusy, a.uninstallWindowsService).Height(31).PaddingX(12)
 			}
 		})
+
+		if a.winVDDStatus.SupportedOS {
+			vddLabel := "Not installed"
+			vddTone := badgeNeutral
+			if a.winVDDStatus.Installed {
+				vddLabel = "Installed"
+				vddTone = badgeSuccess
+			} else if !a.winVDDStatus.Bundled {
+				vddLabel = "Unavailable"
+			}
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+				tText(c, "Virtual Display Driver (Privacy Blackout)").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+				pillBadge(c, p, tr(vddLabel), vddTone)
+			})
+			tText(c, "Open-source MS-PL IddCx 1.2 driver enabling hardware-level privacy blackout on Windows 10 1809 / LTSC 2019 and newer.").FontSize(11).TextColor(p.TextMuted)
+			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+				if !a.winVDDStatus.Installed {
+					primaryButton(c, p, "Install driver", shieldSVG, a.winVDDBusy || !a.winVDDStatus.Bundled, a.installWindowsVDD).Grow(1).Height(31)
+				} else {
+					secondaryButton(c, p, "Uninstall", nil, a.winVDDBusy, a.uninstallWindowsVDD).Height(31).PaddingX(14)
+				}
+			})
+		}
 
 		autoUnlockOn := a.hostAutoUnlock
 		compactToggleRow(c, p, "Auto-unlock Windows lock screen",

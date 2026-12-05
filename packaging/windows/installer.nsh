@@ -173,5 +173,10 @@ skip_deskpeer_service_start:
   nsExec::ExecToStack 'sc.exe delete DeskPeerService'
   Pop $0
   Pop $0
+  IfFileExists "$INSTDIR\deskpeer-service.exe" 0 skip_vdd_uninstall
+  nsExec::ExecToStack '"$INSTDIR\deskpeer-service.exe" vdd-uninstall'
+  Pop $0
+  Pop $0
+skip_vdd_uninstall:
   Delete "$SMPROGRAMS\Uninstall DeskPeer.lnk"
 !macroend

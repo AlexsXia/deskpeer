@@ -33,7 +33,14 @@ func rawFrameObserverFromContext(ctx context.Context) rawFrameObserver {
 // DXGI Desktop Duplication; falling back to legacy GDI BitBlt ("gdigrab") can
 // capture the blackout window as solid black on Windows 10 and driver quirks.
 func captureBackendSupportsPrivacyCurtain(goos, backend string) bool {
-	if goos != "windows" {
+	return captureBackendSupportsPrivacyCurtainWithMode(goos, backend, false)
+}
+
+// captureBackendSupportsPrivacyCurtainWithMode extends captureBackendSupportsPrivacyCurtain
+// for virtual-display privacy mode (DeskPeerIddDriver), where physical monitors
+// are disconnected in hardware/CCD rather than overlaid by a DWM window.
+func captureBackendSupportsPrivacyCurtainWithMode(goos, backend string, usesVDD bool) bool {
+	if goos != "windows" || usesVDD {
 		return true
 	}
 	switch strings.ToLower(strings.TrimSpace(backend)) {
@@ -45,11 +52,13 @@ func captureBackendSupportsPrivacyCurtain(goos, backend string) bool {
 }
 
 type curtainBlackFrameGuard struct {
-	seenNonBlack atomic.Bool
+	seenNonBlack    atomic.Bool
+	topologyChanged atomic.Bool
 
 	mu         sync.Mutex
 	blackCount int
 	blackSince time.Time
+	graceUntil time.Time
 	tripped    bool
 }
 
@@ -58,9 +67,18 @@ func (g *curtainBlackFrameGuard) shouldSample(curtainActive bool) bool {
 }
 
 func (g *curtainBlackFrameGuard) resetForEnable() {
+	g.resetForEnableWithGrace(time.Time{}, 0)
+}
+
+func (g *curtainBlackFrameGuard) resetForEnableWithGrace(now time.Time, grace time.Duration) {
 	g.mu.Lock()
 	g.blackCount = 0
 	g.blackSince = time.Time{}
+	if grace > 0 && !now.IsZero() {
+		g.graceUntil = now.Add(grace)
+	} else {
+		g.graceUntil = time.Time{}
+	}
 	g.tripped = false
 	g.mu.Unlock()
 }
@@ -74,6 +92,7 @@ func (g *curtainBlackFrameGuard) observe(now time.Time, curtainActive, isBlack, 
 		g.mu.Lock()
 		g.blackCount = 0
 		g.blackSince = time.Time{}
+		g.graceUntil = time.Time{}
 		g.mu.Unlock()
 		return false, ""
 	}
@@ -84,6 +103,9 @@ func (g *curtainBlackFrameGuard) observe(now time.Time, curtainActive, isBlack, 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.tripped {
+		return false, ""
+	}
+	if !g.graceUntil.IsZero() && now.Before(g.graceUntil) {
 		return false, ""
 	}
 	g.blackCount++

@@ -568,3 +568,51 @@ func TestLegacyDefaultServerURLAutoMigration(t *testing.T) {
 		t.Fatalf("legacy server URL still present on disk: %s", string(rawDisk))
 	}
 }
+
+func TestPrivacyCurtainNeedsVDDGuidesLTSC2019AndUnlocksWhenInstalled(t *testing.T) {
+	setupSettingsTestLocale(t, "en")
+	prevSupported := privacyCurtainSupported
+	prevNeedsVDD := privacyCurtainNeedsVDD
+	prevUsesVDD := privacyCurtainUsesVDD
+	t.Cleanup(func() {
+		privacyCurtainSupported = prevSupported
+		privacyCurtainNeedsVDD = prevNeedsVDD
+		privacyCurtainUsesVDD = prevUsesVDD
+	})
+
+	dir := t.TempDir()
+	policyPath := filepath.Join(dir, "host-policy.json")
+	t.Setenv("DESKPEER_HOST_POLICY_PATH", policyPath)
+
+	// Simulate Win10 LTSC 2019 (1809) before VDD install.
+	privacyCurtainSupported = func() bool { return false }
+	privacyCurtainNeedsVDD = func() bool { return true }
+	privacyCurtainUsesVDD = func() bool { return false }
+
+	a := newSettingsTestApp(appearanceDark)
+	st := a.buildN4SettingsState()
+	if st.PrivacyCurtainSupported || !st.PrivacyCurtainNeedsVDD || st.PrivacyCurtainUsesVDD {
+		t.Fatalf("unexpected pre-VDD state: supported=%v needsVDD=%v usesVDD=%v", st.PrivacyCurtainSupported, st.PrivacyCurtainNeedsVDD, st.PrivacyCurtainUsesVDD)
+	}
+	a.setPersistentHostPrivacyCurtain(true)
+	if !strings.Contains(a.toastText, "Virtual Display Driver") {
+		t.Fatalf("expected VDD install guidance toast, got %q", a.toastText)
+	}
+	if a.hostPrivacyCurtain {
+		t.Fatal("hostPrivacyCurtain must remain false before VDD is installed")
+	}
+
+	// Simulate Win10 LTSC 2019 after DeskPeerIddDriver installation.
+	privacyCurtainSupported = func() bool { return true }
+	privacyCurtainNeedsVDD = func() bool { return false }
+	privacyCurtainUsesVDD = func() bool { return true }
+
+	a.setPersistentHostPrivacyCurtain(true)
+	if !a.hostPrivacyCurtain {
+		t.Fatal("hostPrivacyCurtain should succeed once VDD is installed")
+	}
+	st = a.buildN4SettingsState()
+	if !st.PrivacyCurtainSupported || st.PrivacyCurtainNeedsVDD || !st.PrivacyCurtainUsesVDD || !st.PrivacyCurtainDefault {
+		t.Fatalf("unexpected post-VDD state: supported=%v needsVDD=%v usesVDD=%v default=%v", st.PrivacyCurtainSupported, st.PrivacyCurtainNeedsVDD, st.PrivacyCurtainUsesVDD, st.PrivacyCurtainDefault)
+	}
+}

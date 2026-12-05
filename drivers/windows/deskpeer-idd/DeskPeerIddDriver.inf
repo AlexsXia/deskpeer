@@ -1,0 +1,79 @@
+;
+; DeskPeerIddDriver.inf
+; Licensed under the Microsoft Public License (MS-PL).
+;
+
+[Version]
+PnpLockDown=1
+Signature="$Windows NT$"
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Class = Display
+ClassVer = 2.0
+Provider=%ManufacturerName%
+CatalogFile=DeskPeerIddDriver.cat
+DriverVer=01/01/2026,1.0.0.0
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$.10.0...17134
+
+[Standard.NT$ARCH$.10.0...17134]
+%DeviceName%=DeskPeerDevice_Install, Root\DeskPeerIddDriver
+%DeviceName%=DeskPeerDevice_Install, DeskPeerIddDriver
+
+[SourceDisksFiles]
+DeskPeerIddDriver.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+; =================== UMDF Device ==================================
+
+[DeskPeerDevice_Install.NT]
+CopyFiles=UMDriverCopy
+
+[DeskPeerDevice_Install.NT.hw]
+AddReg = DeskPeerDevice_HardwareDeviceSettings
+
+[DeskPeerDevice_HardwareDeviceSettings]
+HKR,, "UpperFilters",  %REG_MULTI_SZ%, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "DeskPeerIddDriverGroup"
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;UD)"
+
+[DeskPeerDevice_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[DeskPeerDevice_Install.NT.Wdf]
+UmdfService=DeskPeerIddDriver,DeskPeerIddDriver_Install
+UmdfServiceOrder=DeskPeerIddDriver
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[DeskPeerIddDriver_Install]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%13%\DeskPeerIddDriver.dll
+UmdfExtensions = IddCx0102
+
+[WUDFRD_ServiceInstall]
+DisplayName = %WudfRdDisplayName%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[DestinationDirs]
+UMDriverCopy=13
+
+[UMDriverCopy]
+DeskPeerIddDriver.dll
+
+; =================== Strings ======================================
+
+[Strings]
+ManufacturerName="DeskPeer"
+DiskName = "DeskPeer Virtual Display Driver Installation Disk"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+DeviceName="DeskPeer Virtual Display Adapter"
+
+REG_MULTI_SZ  = 0x00010000
+REG_SZ        = 0x00000000
+REG_EXPAND_SZ = 0x00020000
+REG_DWORD     = 0x00010001
