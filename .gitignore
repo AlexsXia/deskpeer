@@ -18,6 +18,8 @@ Thumbs.db
 /*.exe
 /resources/windows-amd64/deskpeer-agent.exe
 /resources/windows-arm64/deskpeer-agent.exe
+/resources/windows-amd64/deskpeer-service.exe
+/resources/windows-arm64/deskpeer-service.exe
 /resources/darwin-*/deskpeer-agent
 /resources/darwin-*/DeskPeerAgent.app
 /resources/linux-*/deskpeer-agent
