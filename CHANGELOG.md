@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.0.55
+
+### 中文
+
+- 全面优化帧率稳定性、720p/1080p 清晰度与 90/120 FPS 适配：Agent 新增按目标码率整形的 RTP 发包平滑器、编码器重启 3 秒冷静期、乘性降/升丢包自适应、重配置防抖合并与 ~0.3 bpp 质量上限，消除关键帧突发丢包与反复重启；有效帧率夹紧被采集显示器真实刷新率（含 macOS ProMotion 兜底），SVT-AV1 与硬件 AV1 原始采集管道按标称帧率补帧，显著提升 1080p 静态/低动态画面清晰度；修复分辨率与刷新率相同的双显示器切换时未重启采集的问题。
+- 新增多 TURN 节点自动择优/手动切换与动态节点带宽限速（Server / Agent / Desktop / Android / iOS，覆盖 N4 与旧版界面）：服务端支持 `DESKPEER_TURN_LABELS` 与 `DESKPEER_TURN_MAX_KBPS`（`1000–1000000` kbps，支持 1 Mbps–1 Gbps），下发 `turn_nodes`；三端控制端支持并发 UDP STUN/TCP 测速、自动最低延迟择优与手动锁定节点，并优先单跳中继减半服务器负载；Agent 的中继码率上限、帧率上限（`<8M` 30 fps / `<16M` 60 fps / `≥16M` 120 fps）、Sharp Text 4:4:4（`≥12M` 开放）、文件传输限流与发包整形，以及三端控制界面码率滑块、预设挡位和 `TURN ≤ X Mbps` 徽标均随当前 TURN 节点动态伸缩，窄带节点（≤ 4 Mbps）临时调节不会覆盖 P2P 持久化码率偏好。
+- 新增软编速度档自动按性能选档与手动切换（Desktop / Agent / Android / iOS）：默认按被控端 CPU 核数/架构与像素率自动选档（`libsvtav1` preset 8/9/10，高配/低像素率启用屏幕内容工具），持续编码落后时自动降档；三端控制会话菜单新增「自动 / 清晰 / 均衡 / 极速」切换并展示实时生效档位。
+- 修复跨平台快捷键与移动端控制体验：桌面端双向支持 Windows/Linux ↔ macOS 自动 `Cmd↔Ctrl` 互换，新增零 CGO Windows 低级键盘钩子（`WH_KEYBOARD_LL`）在活跃会话窗口内捕获 `Win+C/V/Z/A/Space/Tab` 等组合键并去重 `WM_CHAR`，在 Legacy/N4 动作菜单暴露 `Cmd↔Ctrl` 开关，同时修复 macOS `CGEvent` 修饰键发送 `kCGEventFlagsChanged` 与无条件标志位归零；Android 与 iOS（Legacy + N4）快捷键条/修饰键统一按远端平台（`targetPlatform`）动态生成，修复 Android 锁定修饰键下拼音/Gboard 组字无法触发快捷键，Windows 非 `LocalSystem` 服务态下执行 `Ctrl+Alt+Del` 回报明确错误提示。
+
+### English
+
+- Stabilize streaming frame rate, 720p/1080p sharpness, and 90/120 FPS behavior: add target-bitrate RTP packet pacing, a 3-second post-restart RTCP/PLI settle window, multiplicative loss adaptation, debounced video reconfiguration, and a ~0.3 bpp quality ceiling in `deskpeer-agent`; clamp effective FPS to the captured monitor's real refresh rate (including macOS ProMotion fallback), feed nominal-rate keepalive frames to SVT-AV1 and hardware AV1 raw pipelines for crisp 1080p text, and restart capture when switching between identical-mode dual monitors.
+- Add multi-TURN relay node selection (Auto lowest-RTT / Manual pin) and dynamic per-node bandwidth scaling across Server, Agent, Desktop, Android, and iOS (both N4 and legacy UIs): advertise `turn_nodes` with `DESKPEER_TURN_LABELS` and `DESKPEER_TURN_MAX_KBPS` (`1,000–1,000,000` kbps, scaling from 1 Mbps up to 1 Gbps), prefer single-leg relay to halve TURN bandwidth load, dynamically scale Agent bitrate/FPS/Sharp Text 4:4:4/file-transfer caps and RTP pacing to the active TURN node, and adapt controller bitrate sliders, presets, and `TURN ≤ X Mbps` badges without clobbering saved P2P preferences on low-bandwidth (`<= 4 Mbps`) nodes.
+- Add automatic performance-based software encoder speed selection with manual override (`Auto / Quality / Balanced / Fast`) across Desktop, Agent, Android, and iOS, mapping to `libsvtav1` presets 8/9/10 with runtime throughput step-down and active-speed telemetry.
+- Fix cross-OS shortcuts and mobile input: enable bidirectional `Windows/Linux <-> macOS` automatic `Cmd<->Ctrl` swapping, add a zero-CGO Windows `WH_KEYBOARD_LL` hook to capture `Win` chords while the remote session window is active and focused (with `WM_CHAR` deduplication and Legacy/N4 `Cmd<->Ctrl` toggles), fix macOS `CGEvent` modifier `FlagsChanged` and explicit flag clearing, drive Android/iOS (Legacy + N4) shortcut strips and modifier chips from `targetPlatform`, trigger locked-modifier shortcuts during Android IME composition, and surface clear Windows SAS errors when the LocalSystem service is unavailable.
+
 ## 0.0.54
 
 ### 中文
