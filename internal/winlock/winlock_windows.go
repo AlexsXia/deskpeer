@@ -16,6 +16,7 @@ import (
 
 	"github.com/lxn/win"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
@@ -29,6 +30,7 @@ const (
 	mapVKToVSC         = 0
 	esSystemRequired   = 0x00000001
 	esDisplayRequired  = 0x00000002
+	wtsSessionInfoEx   = 25
 )
 
 var (
@@ -46,11 +48,41 @@ var (
 	procSendInput                = user32.NewProc("SendInput")
 	procMapVirtualKeyW           = user32.NewProc("MapVirtualKeyW")
 	procVkKeyScanW               = user32.NewProc("VkKeyScanW")
+	procGetKeyState              = user32.NewProc("GetKeyState")
 	procSetThreadExecutionState  = kernel32.NewProc("SetThreadExecutionState")
 	procShellExecuteExW          = shell32.NewProc("ShellExecuteExW")
 	procWTSQueryUserToken        = wtsapi32.NewProc("WTSQueryUserToken")
+	procWTSQuerySessionInfoW     = wtsapi32.NewProc("WTSQuerySessionInformationW")
+	procWTSFreeMemory            = wtsapi32.NewProc("WTSFreeMemory")
+	procWTSDisconnectSession     = wtsapi32.NewProc("WTSDisconnectSession")
 	procGetUserProfileDirectoryW = userenv.NewProc("GetUserProfileDirectoryW")
 )
+
+type wtsInfoExLevel1W struct {
+	SessionId               uint32
+	SessionState            uint32
+	SessionFlags            int32
+	WinStationName          [33]uint16
+	UserName                [21]uint16
+	DomainName              [17]uint16
+	_                       [2]byte
+	LogonTime               int64
+	ConnectTime             int64
+	DisconnectTime          int64
+	LastInputTime           int64
+	CurrentTime             int64
+	IncomingBytes           uint32
+	OutgoingBytes           uint32
+	IncomingFrames          uint32
+	OutgoingFrames          uint32
+	IncomingCompressedBytes uint32
+	OutgoingCompressedBytes uint32
+}
+
+type wtsInfoExW struct {
+	Level uint32
+	Data  wtsInfoExLevel1W
+}
 
 type shellExecuteInfoW struct {
 	CbSize         uint32
@@ -284,21 +316,95 @@ func ActiveInputDesktopName() (string, error) {
 	return windows.UTF16ToString(buf[:]), nil
 }
 
+// IsConsoleSessionLocked queries WTSSessionInfoEx for sessionID so both
+// Session 0 services and Session 1 agents can reliably tell whether the active
+// interactive console session is locked across Windows 10 and Windows 11.
+func IsConsoleSessionLocked(sessionID uint32) (locked bool, known bool) {
+	if sessionID == 0 || sessionID == 0xFFFFFFFF {
+		return false, false
+	}
+	var info *wtsInfoExW
+	var bytesReturned uint32
+	ok, _, _ := procWTSQuerySessionInfoW.Call(
+		0, // WTS_CURRENT_SERVER_HANDLE
+		uintptr(sessionID),
+		wtsSessionInfoEx,
+		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Pointer(&bytesReturned)),
+	)
+	if ok == 0 || info == nil {
+		return false, false
+	}
+	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(info)))
+	if uintptr(bytesReturned) < unsafe.Sizeof(wtsInfoExW{}) {
+		return false, false
+	}
+	if info.Level != 1 || info.Data.SessionId != sessionID {
+		return false, false
+	}
+	var major, minor uint32 = 10, 0
+	if ver := windows.RtlGetVersion(); ver != nil {
+		major, minor = ver.MajorVersion, ver.MinorVersion
+	}
+	return wtsSessionFlagsLocked(major, minor, info.Data.SessionState, info.Data.SessionFlags)
+}
+
+// DisconnectConsoleSession disconnects the given console session straight to
+// the Winlogon lock screen without logging out or closing user apps.
+func DisconnectConsoleSession(sessionID uint32) error {
+	if sessionID == 0 || sessionID == 0xFFFFFFFF {
+		return errors.New("no active console session to disconnect")
+	}
+	ok, _, callErr := procWTSDisconnectSession.Call(0, uintptr(sessionID), 0)
+	if ok == 0 {
+		return fmt.Errorf("WTSDisconnectSession(session %d): %w", sessionID, callErr)
+	}
+	return nil
+}
+
 func IsSessionLocked() bool {
 	name, err := ActiveInputDesktopName()
 	if errors.Is(err, ErrSecureDesktopDenied) {
 		return true
 	}
+	if err == nil && strings.EqualFold(name, "Winlogon") {
+		return true
+	}
+	if locked, known := IsConsoleSessionLocked(windows.WTSGetActiveConsoleSessionId()); known {
+		return locked
+	}
+	return false
+}
+
+func isCADRequiredOnSystem() bool {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, registry.QUERY_VALUE)
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(name, "Winlogon")
+	defer key.Close()
+	val, _, err := key.GetIntegerValue("DisableCAD")
+	if err != nil {
+		return false
+	}
+	return requiresCADForUnlock(uint32(val), true)
 }
 
 func UnlockLockScreen(secret string) error {
+	return UnlockLockScreenWithLog(secret, nil)
+}
+
+func UnlockLockScreenWithLog(secret string, logf func(msg string, args ...any)) error {
 	if err := ValidateCredential(secret); err != nil {
 		return err
 	}
+	logStep := func(msg string, args ...any) {
+		if logf != nil {
+			logf(msg, args...)
+		}
+	}
+	cadRequired := isCADRequiredOnSystem()
+	logStep("unlock starting", "cad_required", cadRequired, "secret_len", len([]rune(secret)))
+
 	// Run Winlogon desktop attachment on a dedicated goroutine so that once
 	// SetThreadDesktop modifies the OS thread's desktop, we keep the thread
 	// locked on exit and Go terminates it instead of returning a Winlogon-bound
@@ -335,52 +441,82 @@ func UnlockLockScreen(secret string) error {
 		desktopAttached = true
 
 		name, _ := ActiveInputDesktopName()
-		if !strings.EqualFold(name, "Winlogon") {
+		if !strings.EqualFold(name, "Winlogon") && !IsSessionLocked() {
+			logStep("unlock aborted: session not locked", "desktop", name)
 			resCh <- ErrNotLocked
 			return
 		}
-
-		resCh <- attemptUnlockOnWinlogon(secret)
+		logStep("attached to lock desktop", "desktop", name, "cad_required", cadRequired)
+		resCh <- attemptUnlockOnWinlogon(secret, cadRequired, logStep)
 	}()
 	return <-resCh
 }
 
-func attemptUnlockOnWinlogon(secret string) error {
+func isCapsLockActive() bool {
+	state, _, _ := procGetKeyState.Call(uintptr(win.VK_CAPITAL))
+	return (state & 1) != 0
+}
+
+func attemptUnlockOnWinlogon(secret string, cadRequired bool, logStep func(msg string, args ...any)) error {
 	runes := []rune(secret)
 	defer clear(runes)
 
-	// Up to 2 attempts: if the physical display was asleep, the first key/mouse
-	// wake can turn on the monitor without dismissing the lock screen curtain.
+	// Up to 2 attempts:
+	// - Attempt 0: wakes display, sends Session-0 SAS if DisableCAD==0 (else VK_SPACE),
+	//   waits for LockApp->LogonUI credential box focus, clears stale text, and enters
+	//   the credential using canonical VK+scancodes.
+	// - Attempt 1: dismisses any error/OK prompt (Enter/Esc), triggers Session-0 SAS as
+	//   a fallback wake even when DisableCAD!=0, waits longer, and retries once.
 	for attempt := 0; attempt < 2; attempt++ {
 		if !IsSessionLocked() {
 			return nil
 		}
 		wakeDisplayForUnlock()
-		// Dismiss the Windows lock screen curtain so LogonUI focuses the PIN/password box.
-		if err := sendVK(win.VK_SPACE); err != nil {
-			return err
+
+		if attempt > 0 {
+			_ = sendVK(win.VK_RETURN)
+			time.Sleep(150 * time.Millisecond)
+			_ = sendVK(win.VK_ESCAPE)
+			time.Sleep(450 * time.Millisecond)
 		}
-		time.Sleep(900 * time.Millisecond)
+
+		if shouldSendSASOnUnlockAttempt(cadRequired, attempt) {
+			handled, sasErr := SendSASViaService()
+			logStep("unlock requested SAS via service", "attempt", attempt, "handled", handled, "err", sasErr)
+			if !handled || sasErr != nil {
+				_ = sendVK(win.VK_SPACE)
+			}
+			time.Sleep(1500 * time.Millisecond)
+		} else {
+			if err := sendVK(win.VK_SPACE); err != nil {
+				return err
+			}
+			time.Sleep(1300 * time.Millisecond)
+		}
+
 		if !IsSessionLocked() {
 			return nil
 		}
 		// Clear any stray space or stale text in case the password/PIN box was
 		// already focused before VK_SPACE was sent.
 		_ = sendClearInputBox()
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
 
+		capsOn := isCapsLockActive()
+		logStep("typing unlock credential", "attempt", attempt, "caps_lock", capsOn)
 		for _, r := range runes {
-			if err := sendCredentialRune(r); err != nil {
+			if err := sendCredentialRune(r, capsOn); err != nil {
 				return err
 			}
-			time.Sleep(30 * time.Millisecond)
+			time.Sleep(35 * time.Millisecond)
 		}
 
 		// Windows Hello numeric PINs auto-submit on the last digit. Wait briefly
 		// and check whether the session already unlocked before pressing Enter so
 		// we avoid firing a stray Return key into the newly unlocked desktop.
-		time.Sleep(450 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		if !IsSessionLocked() {
+			logStep("unlock succeeded via auto-submit", "attempt", attempt)
 			return nil
 		}
 		if err := sendVK(win.VK_RETURN); err != nil {
@@ -389,15 +525,18 @@ func attemptUnlockOnWinlogon(secret string) error {
 
 		waitWindow := 3500 * time.Millisecond
 		if attempt == 0 {
-			waitWindow = 2500 * time.Millisecond
+			waitWindow = 2800 * time.Millisecond
 		}
 		deadline := time.Now().Add(waitWindow)
 		for time.Now().Before(deadline) {
 			time.Sleep(250 * time.Millisecond)
 			if !IsSessionLocked() {
+				logStep("unlock succeeded after Enter", "attempt", attempt)
 				return nil
 			}
 		}
+		deskAfter, _ := ActiveInputDesktopName()
+		logStep("session still locked after attempt", "attempt", attempt, "desktop", deskAfter)
 	}
 	return errors.New("Windows session remained locked after entering credential")
 }
@@ -406,8 +545,14 @@ func wakeDisplayForUnlock() {
 	_, _, _ = procSetThreadExecutionState.Call(esDisplayRequired | esSystemRequired)
 	var move win.MOUSE_INPUT
 	move.Type = win.INPUT_MOUSE
+	move.Mi.Dx = 4
+	move.Mi.Dy = 0
 	move.Mi.DwFlags = win.MOUSEEVENTF_MOVE
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&move)), unsafe.Sizeof(move))
+	time.Sleep(30 * time.Millisecond)
+	move.Mi.Dx = -4
+	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&move)), unsafe.Sizeof(move))
+	time.Sleep(80 * time.Millisecond)
 }
 
 func scanCodeForVK(vk uint16) uint16 {
@@ -436,6 +581,7 @@ func sendVK(vk uint16) error {
 	if err := sendVKEvent(vk, false); err != nil {
 		return err
 	}
+	time.Sleep(25 * time.Millisecond)
 	return sendVKEvent(vk, true)
 }
 
@@ -445,17 +591,33 @@ func sendClearInputBox() error {
 	if err := sendVKEvent(win.VK_CONTROL, false); err != nil {
 		return err
 	}
+	time.Sleep(20 * time.Millisecond)
 	_ = sendVK('A')
+	time.Sleep(20 * time.Millisecond)
 	_ = sendVKEvent(win.VK_CONTROL, true)
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(40 * time.Millisecond)
 	return sendVK(win.VK_BACK)
 }
 
-func sendCredentialRune(r rune) error {
-	// Prefer real VK + hardware scan codes for ASCII characters (including
-	// Windows Hello 0-9 PIN digits and standard passwords), because LogonUI /
-	// Windows Hello XAML PasswordBox can drop KEYEVENTF_UNICODE (VK_PACKET)
-	// events on Win10/11.
+func sendCredentialRune(r rune, capsLockOn bool) error {
+	// 1. Direct canonical VK + hardware scan code for ASCII digits and Latin
+	//    letters (independent of LocalSystem thread keyboard layout / IME, and
+	//    compensated for Caps Lock state).
+	if vk, needShift, ok := asciiDirectVK(r, capsLockOn); ok {
+		if needShift {
+			if err := sendVKEvent(win.VK_SHIFT, false); err != nil {
+				return err
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		err := sendVK(vk)
+		if needShift {
+			time.Sleep(15 * time.Millisecond)
+			_ = sendVKEvent(win.VK_SHIFT, true)
+		}
+		return err
+	}
+	// 2. ASCII punctuation via VkKeyScanW + hardware scan code.
 	if r >= 0x20 && r <= 0x7E {
 		raw, _, _ := procVkKeyScanW.Call(uintptr(uint16(r)))
 		mapped := int16(raw)
@@ -468,15 +630,18 @@ func sendCredentialRune(r rune) error {
 					if err := sendVKEvent(win.VK_SHIFT, false); err != nil {
 						return err
 					}
+					time.Sleep(15 * time.Millisecond)
 				}
 				err := sendVK(vk)
 				if needShift {
+					time.Sleep(15 * time.Millisecond)
 					_ = sendVKEvent(win.VK_SHIFT, true)
 				}
 				return err
 			}
 		}
 	}
+	// 3. Fallback for non-ASCII / symbols not directly mapped on current layout.
 	units := utf16.Encode([]rune{r})
 	defer clear(units)
 	for _, code := range units {

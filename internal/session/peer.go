@@ -214,20 +214,76 @@ func NewWithOptions(creds client.ICECredentials, options Options) (*Peer, error)
 func buildICEServers(creds client.ICECredentials, options Options) []webrtc.ICEServer {
 	urls := filterICEURLs(creds.URLs, options)
 	var stunURLs, turnURLs []string
+	turnURLSet := make(map[string]struct{}, len(urls))
 	for _, raw := range urls {
 		value := strings.ToLower(strings.TrimSpace(raw))
 		if strings.HasPrefix(value, "turn:") || strings.HasPrefix(value, "turns:") {
 			turnURLs = append(turnURLs, raw)
+			turnURLSet[raw] = struct{}{}
 		} else if strings.HasPrefix(value, "stun:") || strings.HasPrefix(value, "stuns:") {
 			stunURLs = append(stunURLs, raw)
 		}
 	}
-	servers := make([]webrtc.ICEServer, 0, 2)
+	servers := make([]webrtc.ICEServer, 0, len(creds.TurnNodes)+2)
 	if len(stunURLs) > 0 {
 		servers = append(servers, webrtc.ICEServer{URLs: stunURLs})
 	}
-	if len(turnURLs) > 0 {
+	if len(turnURLs) == 0 {
+		return servers
+	}
+
+	hasPerNodeCreds := false
+	for _, node := range creds.TurnNodes {
+		if node.Username != "" || node.Credential != "" {
+			hasPerNodeCreds = true
+			break
+		}
+	}
+	if !hasPerNodeCreds {
 		server := webrtc.ICEServer{URLs: turnURLs}
+		if creds.Username != "" {
+			server.Username = creds.Username
+			server.Credential = creds.Credential
+		}
+		servers = append(servers, server)
+		return servers
+	}
+
+	covered := make(map[string]struct{}, len(turnURLs))
+	for _, node := range creds.TurnNodes {
+		nodeURLs := make([]string, 0, len(node.URLs))
+		for _, raw := range node.URLs {
+			if _, ok := turnURLSet[raw]; !ok {
+				continue
+			}
+			if _, dup := covered[raw]; dup {
+				continue
+			}
+			covered[raw] = struct{}{}
+			nodeURLs = append(nodeURLs, raw)
+		}
+		if len(nodeURLs) == 0 {
+			continue
+		}
+		u, c := node.Username, node.Credential
+		if u == "" && c == "" {
+			u, c = creds.Username, creds.Credential
+		}
+		server := webrtc.ICEServer{URLs: nodeURLs}
+		if u != "" {
+			server.Username = u
+			server.Credential = c
+		}
+		servers = append(servers, server)
+	}
+	remaining := make([]string, 0, len(turnURLs))
+	for _, raw := range turnURLs {
+		if _, ok := covered[raw]; !ok {
+			remaining = append(remaining, raw)
+		}
+	}
+	if len(remaining) > 0 {
+		server := webrtc.ICEServer{URLs: remaining}
 		if creds.Username != "" {
 			server.Username = creds.Username
 			server.Credential = creds.Credential

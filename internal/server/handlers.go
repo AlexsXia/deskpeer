@@ -701,10 +701,13 @@ func (s *Server) handleDeleteDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 type iceTURNNode struct {
-	Host    string   `json:"host"`
-	Label   string   `json:"label,omitempty"`
-	URLs    []string `json:"urls"`
-	MaxKbps int      `json:"max_kbps,omitempty"`
+	Host       string   `json:"host"`
+	Label      string   `json:"label,omitempty"`
+	URLs       []string `json:"urls"`
+	MaxKbps    int      `json:"max_kbps,omitempty"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+	Custom     bool     `json:"custom,omitempty"`
 }
 
 type iceResponse struct {
@@ -722,14 +725,7 @@ func (s *Server) handleICE(w http.ResponseWriter, r *http.Request) {
 	}
 	user, _ := userFromContext(r.Context())
 	now := time.Now().UTC()
-	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, user.ID, s.cfg.TURNTTL, now)
-	writeJSON(w, http.StatusOK, iceResponse{
-		URLs:       s.iceURLs(),
-		TurnNodes:  s.turnNodes(),
-		Username:   username,
-		Credential: credential,
-		ExpiresAt:  now.Add(s.cfg.TURNTTL).Unix(),
-	})
+	writeJSON(w, http.StatusOK, s.buildICEResponseForUser(r.Context(), user.ID, user.ID, s.cfg.TURNTTL, now))
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

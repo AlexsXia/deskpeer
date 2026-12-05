@@ -36,11 +36,23 @@ func ActiveConsoleUserHomeDir() (string, error) {
 	return "", ErrUnsupported
 }
 
+func IsConsoleSessionLocked(_ uint32) (bool, bool) {
+	return false, false
+}
+
+func DisconnectConsoleSession(_ uint32) error {
+	return ErrUnsupported
+}
+
 func IsSessionLocked() bool {
 	return false
 }
 
 func UnlockLockScreen(secret string) error {
+	return ErrUnsupported
+}
+
+func UnlockLockScreenWithLog(secret string, _ func(msg string, args ...any)) error {
 	return ErrUnsupported
 }
 

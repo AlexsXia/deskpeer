@@ -247,6 +247,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PATCH /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleUpdateDevice)))
 	mux.Handle("DELETE /api/v1/devices/{id}", s.requireUser(http.HandlerFunc(s.handleDeleteDevice)))
 	mux.Handle("GET /api/v1/ice", s.requireUser(http.HandlerFunc(s.handleICE)))
+	mux.Handle("GET /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleGetCustomICE)))
+	mux.Handle("PUT /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleUpdateCustomICE)))
+	mux.Handle("DELETE /api/v1/ice/custom", s.requireUser(http.HandlerFunc(s.handleDeleteCustomICE)))
 	mux.Handle("GET /ws", s.requireUser(http.HandlerFunc(s.handleWebSocket)))
 	return withSecurityHeaders(mux)
 }

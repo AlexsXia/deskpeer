@@ -124,65 +124,84 @@ func runAsConsoleUser(primary windows.Token, environment *uint16, exePath, cmdLi
 }
 
 func lockActiveConsoleSessionAsUser() error {
+	// Prefer delegating console lock to Session 0 DeskPeerService, which runs
+	// with the real SCM service token and falls back cleanly from native
+	// LockWorkStation -> rundll32 -> WTSDisconnectSession.
+	if handled, svcErr := winlock.LockSessionViaService(); handled {
+		if svcErr == nil {
+			return nil
+		}
+		// Fall through to local attempts if Session 0 returned an error.
+	}
 	enableLockPrivileges()
 
 	sessionID := windows.WTSGetActiveConsoleSessionId()
 	if sessionID == 0 || sessionID == 0xFFFFFFFF {
 		return nil
 	}
+	var firstErr error
 	var userToken windows.Token
 	ok, _, callErr := procWTSQueryToken.Call(uintptr(sessionID), uintptr(unsafe.Pointer(&userToken)))
-	if ok == 0 || userToken == 0 {
-		return fmt.Errorf("WTSQueryUserToken(session %d): %w", sessionID, callErr)
-	}
-	defer userToken.Close()
-
-	var primary windows.Token
-	if err := windows.DuplicateTokenEx(userToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); err != nil {
-		return fmt.Errorf("duplicate user token: %w", err)
-	}
-	defer primary.Close()
-
-	var environment *uint16
-	if err := windows.CreateEnvironmentBlock(&environment, primary, false); err != nil {
-		return fmt.Errorf("create user environment block: %w", err)
-	}
-	defer windows.DestroyEnvironmentBlock(environment)
-
-	var firstErr error
-	// Strategy 1: invoke our own native `deskpeer-agent lock-screen` subcommand
-	// inside the interactive user session so LockWorkStation() runs directly
-	// without rundll32.exe signature-mismatch quirks.
-	if exe, err := os.Executable(); err == nil && exe != "" {
-		base := strings.ToLower(filepath.Base(exe))
-		if strings.HasPrefix(base, "deskpeer-agent") {
-			if runErr := runAsConsoleUser(primary, environment, exe, `"`+exe+`" lock-screen`); runErr != nil {
-				firstErr = fmt.Errorf("agent lock-screen helper (session %d): %w", sessionID, runErr)
-			} else if waitUntilSessionLocked(1500 * time.Millisecond) {
-				return nil
+	if ok != 0 && userToken != 0 {
+		defer userToken.Close()
+		var primary windows.Token
+		if dupErr := windows.DuplicateTokenEx(userToken, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenPrimary, &primary); dupErr == nil {
+			defer primary.Close()
+			var environment *uint16
+			if envErr := windows.CreateEnvironmentBlock(&environment, primary, false); envErr == nil {
+				defer windows.DestroyEnvironmentBlock(environment)
+				// Strategy 1: invoke our own native `deskpeer-agent lock-screen` subcommand
+				// inside the interactive user session so LockWorkStation() runs directly
+				// without rundll32.exe signature-mismatch quirks.
+				if exe, err := os.Executable(); err == nil && exe != "" {
+					base := strings.ToLower(filepath.Base(exe))
+					if strings.HasPrefix(base, "deskpeer-agent") {
+						if runErr := runAsConsoleUser(primary, environment, exe, `"`+exe+`" lock-screen`); runErr != nil {
+							firstErr = fmt.Errorf("agent lock-screen helper (session %d): %w", sessionID, runErr)
+						} else if waitUntilSessionLocked(1500 * time.Millisecond) {
+							return nil
+						} else {
+							firstErr = fmt.Errorf("agent lock-screen helper exited 0 but session %d remained unlocked", sessionID)
+						}
+					}
+				}
+				// Strategy 2: fallback to rundll32.exe user32.dll,LockWorkStation.
+				sysDir, err := windows.GetSystemDirectory()
+				if err != nil || sysDir == "" {
+					sysDir = `C:\Windows\System32`
+				}
+				rundllPath := filepath.Join(sysDir, "rundll32.exe")
+				if runErr := runAsConsoleUser(primary, environment, rundllPath, `"`+rundllPath+`" user32.dll,LockWorkStation`); runErr != nil {
+					if firstErr != nil {
+						firstErr = fmt.Errorf("%v; rundll32 failed: %w", firstErr, runErr)
+					} else {
+						firstErr = fmt.Errorf("launch LockWorkStation in session %d: %w", sessionID, runErr)
+					}
+				} else if waitUntilSessionLocked(1500 * time.Millisecond) {
+					return nil
+				} else if firstErr == nil {
+					firstErr = fmt.Errorf("rundll32 completed but session %d remained unlocked", sessionID)
+				}
 			} else {
-				firstErr = fmt.Errorf("agent lock-screen helper exited 0 but session %d remained unlocked", sessionID)
+				firstErr = fmt.Errorf("create user environment block: %w", envErr)
 			}
+		} else {
+			firstErr = fmt.Errorf("duplicate user token: %w", dupErr)
 		}
+	} else {
+		firstErr = fmt.Errorf("WTSQueryUserToken(session %d): %w", sessionID, callErr)
 	}
 
-	// Strategy 2: fallback to rundll32.exe user32.dll,LockWorkStation.
-	sysDir, err := windows.GetSystemDirectory()
-	if err != nil || sysDir == "" {
-		sysDir = `C:\Windows\System32`
-	}
-	rundllPath := filepath.Join(sysDir, "rundll32.exe")
-	if runErr := runAsConsoleUser(primary, environment, rundllPath, `"`+rundllPath+`" user32.dll,LockWorkStation`); runErr != nil {
-		if firstErr != nil {
-			return fmt.Errorf("%v; fallback rundll32 failed: %w", firstErr, runErr)
+	// Strategy 3: WTSDisconnectSession disconnects the console session to the
+	// Winlogon lock screen without closing apps (works on hardened Win10 LTSC).
+	if discErr := winlock.DisconnectConsoleSession(sessionID); discErr == nil {
+		if waitUntilSessionLocked(1500 * time.Millisecond) {
+			return nil
 		}
-		return fmt.Errorf("launch LockWorkStation in session %d: %w", sessionID, runErr)
-	}
-	if waitUntilSessionLocked(1500 * time.Millisecond) {
 		return nil
+	} else if firstErr != nil {
+		return fmt.Errorf("%v; WTSDisconnectSession failed: %w", firstErr, discErr)
+	} else {
+		return discErr
 	}
-	if firstErr != nil {
-		return fmt.Errorf("%v; fallback rundll32 also left session %d unlocked", firstErr, sessionID)
-	}
-	return fmt.Errorf("LockWorkStation helper completed but session %d remained unlocked", sessionID)
 }

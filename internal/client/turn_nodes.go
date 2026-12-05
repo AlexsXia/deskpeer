@@ -57,14 +57,24 @@ func ExtractTURNNodes(creds ICECredentials) []TURNNode {
 				if out[idx].MaxKbps == 0 && node.MaxKbps > 0 {
 					out[idx].MaxKbps = node.MaxKbps
 				}
+				if out[idx].Username == "" && node.Username != "" {
+					out[idx].Username = node.Username
+					out[idx].Credential = node.Credential
+				}
+				if node.Custom {
+					out[idx].Custom = true
+				}
 				continue
 			}
 			seen[host] = len(out)
 			out = append(out, TURNNode{
-				Host:    host,
-				Label:   strings.TrimSpace(node.Label),
-				URLs:    urls,
-				MaxKbps: node.MaxKbps,
+				Host:       host,
+				Label:      strings.TrimSpace(node.Label),
+				URLs:       urls,
+				MaxKbps:    node.MaxKbps,
+				Username:   node.Username,
+				Credential: node.Credential,
+				Custom:     node.Custom,
 			})
 		}
 		if len(out) > 0 {
@@ -317,6 +327,10 @@ func SelectTURNCredentials(creds ICECredentials, preferredHost string, probes []
 		for _, node := range creds.TurnNodes {
 			if normalizeTURNNodeHost(node.Host) == targetHost {
 				out.TurnNodes = []TURNNode{node}
+				if node.Username != "" {
+					out.Username = node.Username
+					out.Credential = node.Credential
+				}
 				break
 			}
 		}

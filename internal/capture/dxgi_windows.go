@@ -157,10 +157,17 @@ type DXGIDisplayStream struct {
 	pointerY    int
 	pointerVis  bool
 	hasPointer  bool
-	reqCh       chan *dxgiReadReq
-	closeCh     chan struct{}
-	workerDone  chan struct{}
-	closed      atomic.Bool
+	reqCh              chan *dxgiReadReq
+	closeCh            chan struct{}
+	workerDone         chan struct{}
+	closed             atomic.Bool
+	lastFrameMaskedOut atomic.Bool
+}
+
+// ProtectedContentMaskedOut reports whether the most recently acquired DXGI
+// desktop frame indicated DWM masked out protected/affinity content as black.
+func (s *DXGIDisplayStream) ProtectedContentMaskedOut() bool {
+	return s != nil && s.lastFrameMaskedOut.Load()
 }
 
 // StartDXGIDisplayStream initializes D3D11 + IDXGIOutputDuplication for monitor
@@ -565,6 +572,7 @@ func (s *DXGIDisplayStream) readFrameOnWorker(out []byte, timeoutMs uint32) (boo
 	if !s.hasFrame {
 		return false, nil
 	}
+	s.lastFrameMaskedOut.Store(frameInfo.ProtectedContentMaskedOut != 0)
 	copy(out, s.lastBGRA)
 	if !s.hideCursor && s.pointerVis && s.hasPointer {
 		compositeDXGIPointer(out, s.Width, s.Height, s.pointerX, s.pointerY, s.pointerInfo, s.pointerBuf)

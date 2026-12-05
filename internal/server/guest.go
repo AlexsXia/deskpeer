@@ -404,14 +404,7 @@ func (s *Server) handleGuestICE(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	username, credential := auth.TURNCredentials(s.cfg.TURNSecret, member.deviceID, ttl, now)
-	writeJSON(w, http.StatusOK, iceResponse{
-		URLs:       s.iceURLs(),
-		TurnNodes:  s.turnNodes(),
-		Username:   username,
-		Credential: credential,
-		ExpiresAt:  now.Add(ttl).Unix(),
-	})
+	writeJSON(w, http.StatusOK, s.buildICEResponseForUser(r.Context(), member.pair.targetUserID, member.deviceID, ttl, now))
 }
 
 func (s *Server) handleGuestWebSocket(w http.ResponseWriter, r *http.Request) {

@@ -17,6 +17,7 @@ type Config struct {
 	TLSCert              string
 	TLSKey               string
 	TURNSecret           string
+	DataKey              string
 	STUNURLs             []string
 	STUNListenAddrs      []string
 	STUNAltListen        string
@@ -41,6 +42,7 @@ func Load() (Config, error) {
 		TLSCert:              envString("DESKPEER_TLS_CERT", ""),
 		TLSKey:               envString("DESKPEER_TLS_KEY", ""),
 		TURNSecret:           envString("DESKPEER_TURN_SECRET", ""),
+		DataKey:              envString("DESKPEER_DATA_KEY", ""),
 		STUNURLs:             splitList(envString("DESKPEER_STUN_URLS", "stun:stun.syngnat.top:3478")),
 		STUNListenAddrs:      splitList(envString("DESKPEER_STUN_LISTEN", "")),
 		STUNAltListen:        envString("DESKPEER_STUN_ALT_LISTEN", ""),
@@ -84,6 +86,15 @@ func Load() (Config, error) {
 
 func (c Config) TLSConfigured() bool {
 	return c.TLSCert != "" && c.TLSKey != ""
+}
+
+// EffectiveDataKey returns the secret material used to derive encryption keys
+// for encrypted-at-rest account records such as custom STUN/TURN secrets.
+func (c Config) EffectiveDataKey() string {
+	if strings.TrimSpace(c.DataKey) != "" {
+		return c.DataKey
+	}
+	return c.TURNSecret
 }
 
 // EffectiveSTUNListenAddrs returns deduplicated non-empty UDP STUN listen addresses
