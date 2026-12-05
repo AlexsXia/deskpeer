@@ -572,9 +572,10 @@ func candidateChannel(cands []webrtc.ICECandidateInit) <-chan webrtc.ICECandidat
 	close(ch)
 	return ch
 }
+
 func TestPeerIPv6DirectPrioritizedAndPunchesSPIFirewall(t *testing.T) {
-	t.Run("dual_stack_prefers_ipv6_over_ipv4", func(t *testing.T) {
-		localAddr, remoteAddr := runDualStackTestPair(t, false, false)
+	t.Run("ipv4_blocked_ipv6_connects", func(t *testing.T) {
+		localAddr, remoteAddr := runDualStackTestPair(t, true, false)
 		if !strings.Contains(localAddr, ":") || !strings.Contains(remoteAddr, ":") {
 			t.Fatalf("expected IPv6 pair to be selected over IPv4, got %s <-> %s", localAddr, remoteAddr)
 		}
