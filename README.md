@@ -20,9 +20,9 @@
 
 DeskPeer is a self-hosted, P2P-first remote desktop suite built for low latency, clear trust boundaries, and full control over your own signaling and relay infrastructure.
 
-- **Native UI everywhere (no WebView)**: Desktop uses **Go + [MyGo](https://github.com/egoist/mygo)**, Android uses **Jetpack Compose + WebRTC**, and iOS uses **SwiftUI + WebRTC + Metal**.
-- **P2P-first connectivity**: Screen, audio, clipboard, file transfer, and input run directly peer-to-peer over WebRTC by default, falling back to self-hosted `coturn` TURN relay only when explicitly chosen or retried.
-- **No-account or same-account control**: Share a computer temporarily via a 9-digit **Remote Code** with local approval, or sign in across devices for instant trusted connections, 6-digit unattended PINs, Wake-on-LAN, and live preference sync.
+- **Native N4 UI everywhere (no WebView)**: Desktop uses **Go + [MyGo](https://github.com/egoist/mygo)**, Android uses **Jetpack Compose + WebRTC**, and iOS uses **SwiftUI + WebRTC + Metal**, sharing unified `ui-spec` Ceramic design tokens with legacy UI fallback.
+- **P2P-first + smart multi-TURN relay**: Screen, audio, clipboard, file transfer, and input run directly peer-to-peer over WebRTC by default (IPv6-first), falling back to self-hosted multi-node `coturn` relays (auto lowest-RTT selection or manual pinning, preferring single-leg relay to halve server load) only when chosen or retried.
+- **Temporary code, permanent device code, or account sign-in**: Share a computer temporarily via a rotating 9-digit **Remote Code** with local approval, connect cross-account via a target's permanent 9-digit **Device Code** + 6-digit unattended PIN, or sign in across devices for instant trusted connections, Wake-on-LAN, and live preference sync.
 
 ## Contents
 
@@ -31,7 +31,7 @@ DeskPeer is a self-hosted, P2P-first remote desktop suite built for low latency,
 - [Download and quick start](#download-and-quick-start)
 - [Core workflows](#core-workflows)
 - [Architecture](#architecture)
-- [Self-hosted control plane](#self-hosted-control-plane)
+- [Self-hosted control plane & STUN / TURN](#self-hosted-control-plane--stun--turn)
 - [Development and verification](#development-and-verification)
 - [FAQ](#faq)
 - [Documentation](#documentation)
@@ -39,12 +39,13 @@ DeskPeer is a self-hosted, P2P-first remote desktop suite built for low latency,
 
 ## Highlights
 
-- **Cross-network NAT traversal**: Dual-port STUN NAT topology & stride probing (`internal/natprobe`), UPnP / NAT-PMP / PCP port mapping (`internal/natmap`), predictive multi-wave UDP hole punching (`internal/session/natpunch.go`), IPv6/NAT64 probing, and one silent P2P auto-retry before offering manual TURN relay.
-- **Low-latency 60 FPS video (`AV1 → VP9 → VP8`)**: Hardware/software capture and real-time RTP streaming up to `2560×1440` with bundled minimal static FFmpeg (`SVT-AV1`, `dav1d`, `libvpx`), adaptive bitrate caps, and runtime codec switching.
-- **Cross-platform Privacy Blackout Curtain**: Hide the controlled screen locally on **Windows** (capture-excluded overlay), **macOS** (CoreGraphics Gamma LUT), and **Linux X11** (XRandR CRTC Gamma LUT), with local emergency restore shortcuts (`Ctrl+Alt+P` on Windows/Linux, `Control+Option+P` on macOS) and automatic restore on disconnect or exit.
-- **Windows Lock Screen, UAC & Trusted Auto-Unlock**: `DeskPeerService` runs in `LocalSystem` with console desktop switching (`winsta0\Winlogon` ↔ `winsta0\Default`), `SendSAS` (`Ctrl+Alt+Del`), and DPAPI-protected local sign-in credential storage for seamless same-account unlock.
-- **Mobile controllers designed for real work**: Drag-anywhere edge-snapping floating dock, direct touch & virtual trackpad modes, pinch-zoom & pan, two-finger scroll, physical/system IME bridge, and 3-finger gestures on both Android and iOS.
-- **Clipboard, files & signed updates**: Bidirectional text/PNG clipboard, Windows file clipboard (up to 32 files / 2 GiB), explicit file transfer, and Ed25519-signed in-app updates with localized bilingual release notes.
+- **IPv6-first P2P & Multi-WAN NAT traversal**: Dual-port STUN NAT topology & stride probing (`internal/natprobe`), UPnP / NAT-PMP / PCP port mapping (`internal/natmap`), global unicast IPv6 prioritization with SPI pinhole probing, multi-WAN symmetric-NAT birthday hole punching (`internal/session/natpunch.go`), and automatic retry before offering TURN relay.
+- **Stable 2K 30–120 FPS video (`AV1 → VP9 → VP8`)**: Real-time RTP streaming up to `2560×1440` and 30/60/90/120 FPS (clamped to the target monitor's real refresh rate, with iOS ProMotion 120 FPS unlocked), bundled minimal static FFmpeg (`SVT-AV1`, `dav1d`, `libvpx`), target-bitrate RTP packet pacing, post-restart settle window, automatic performance-based software encoder speed selection with manual override, and live in-session bitrate, codec, and Sharp Text 4:4:4 controls.
+- **Multi-TURN node probing & dynamic relay bandwidth scaling (`1 Mbps–1 Gbps`)**: Advertise heterogeneous `coturn` nodes via `DESKPEER_TURN_LABELS` and `DESKPEER_TURN_MAX_KBPS`; clients concurrently probe RTTs (auto lowest-latency or manual pin) and prefer single-leg relay; Agent bitrate/FPS/4:4:4/pacing and UI bitrate sliders scale dynamically per node (protecting 3M/4M relays without clobbering P2P preferences while unlocking full 100 Mbps / 120 FPS on 200M/1G relays).
+- **Cross-OS shortcuts & system actions**: Bidirectional automatic `Cmd↔Ctrl` swapping across Windows/Linux ↔ macOS (with a zero-CGO Windows `WH_KEYBOARD_LL` Win-key hook and in-session toggle), target-OS-aware shortcut strips & modifier chips on Android and iOS, and one-click **Show All Windows** / **Show Desktop** actions across all clients.
+- **Pure-CLI Linux Headless Terminal + File Mode**: On Linux servers without X11 or Wayland, standalone `deskpeer-agent` packages (`linux/amd64` & `linux/arm64`) automatically switch into video-free interactive PTY shell + file-transfer mode over the WebRTC `terminal` DataChannel across Desktop, Android, and iOS — or launch a virtual X11 desktop on demand with the bundled `deskpeer-xvfb.sh`.
+- **Privacy blackout curtain & Windows lock-screen / UAC control**: Hide the controlled screen locally on Windows (capture-excluded overlay), macOS (CoreGraphics Gamma LUT), and Linux X11 (XRandR Gamma LUT) with emergency restore hotkeys (`Ctrl+Alt+P` / `Control+Option+P`); `DeskPeerService` (`LocalSystem`) tracks desktop switches (`winsta0\Winlogon` ↔ `winsta0\Default`), injects `SendSAS` (`Ctrl+Alt+Del`), and supports DPAPI-protected same-account auto-unlock.
+- **Mobile ergonomics & resumable signed updates**: Drag-anywhere floating dock, direct touch & virtual trackpad, pinch-zoom/pan, two-finger scroll, system IME bridge, 3-finger gestures, and background keep-alive/auto-reconnect on Android & iOS; bidirectional clipboard/file transfer and resumable Ed25519-signed updates with localized release notes.
 
 ## Platform support
 
@@ -52,10 +53,10 @@ DeskPeer is a self-hosted, P2P-first remote desktop suite built for low latency,
 |---|---|---|---|
 | **Windows 10/11** | Controller & Target | `amd64`, `arm64` (`.exe` installer) | Includes managed Agent, Windows Service (`LocalSystem`), and minimal LGPL FFmpeg runtime |
 | **macOS 13+** | Controller & Target | `arm64`, `amd64` (`.dmg`) | Fixed self-signed certificate (not notarized); bundled static minimal FFmpeg |
-| **Linux (X11)** | Controller & Target | `amd64` (`.deb`, `.rpm`) | X11 screen capture (`x11grab`) & XRandR privacy curtain; Wayland support see [Platforms](docs/platforms.md) |
+| **Linux (X11 / Wayland / Headless CLI)** | Controller & Target | Desktop bundles `amd64` (`.deb`, `.rpm`); standalone Agent `amd64`, `arm64` (`deskpeer-agent-*.tar.gz`) | X11 (`xcbgrab`/XRandR) & Wayland (Portal/PipeWire); headless servers run standalone `deskpeer-agent` in automatic CLI terminal + file mode (or virtual X11 via `deskpeer-xvfb.sh`), see [Agent Guide](docs/agent.en.md) |
 | **Android 8.0+** | Controller | `arm64-v8a`, `universal` (`.apk`) | Hardware-accelerated `TextureViewRenderer` (`EglRenderer`), self-signed APK |
 | **iOS 16.0+** | Controller | `arm64` (unsigned `.ipa`) | SwiftUI + Metal renderer; install via AltStore, SideStore, or TrollStore |
-| **Server** | Self-hosted Control Plane | Linux / macOS / Windows (`amd64`, `arm64` `.zip`) | Accounts, device directory, WebSocket signaling, QR login, and ephemeral TURN credentials |
+| **Server** | Self-hosted Control Plane | Linux / macOS / Windows (`amd64`, `arm64` `.zip`) & multi-arch Docker (`ghcr.io/syngnat/deskpeer-server`) | Accounts, device directory, WebSocket signaling, QR login, and ephemeral TURN credentials; includes `docker-compose.yml` (`deskpeer-server` + `coturn`) |
 
 ## Download and quick start
 
@@ -99,18 +100,27 @@ Download the latest unified release from [GitHub Releases](https://github.com/Sy
 
 Read [Architecture](docs/architecture.md) before changing protocol, security, media, or deployment behavior.
 
-## Self-hosted control plane
+## Self-hosted control plane & STUN / TURN
+
+Clients only need a single **Signal server URL** (e.g. `https://signal.example.com` or an IP-only `https://203.0.113.10`). STUN/TURN URLs, display labels, 12-hour ephemeral credentials, and per-node bandwidth caps are served automatically by `deskpeer-server` via `/api/v1/ice`.
+
+> As of `v0.0.55`, mixing the official Signal server with separate user-owned STUN/TURN servers is not yet supported — to use your own TURN relays, deploy the lightweight `deskpeer-server` (~20 MB RAM single binary) alongside `coturn`.
 
 Run a development control plane locally with:
 
 ```sh
-go run ./cmd/deskpeer-server serve
+DESKPEER_DEV=1 go run ./cmd/deskpeer-server serve
 ```
 
-For production Linux + `coturn` + TLS + `systemd` setup, see the [ONIE deployment guide](deploy/onie/README.md) and [Agent operation guide](docs/agent.en.md).
+Production deployment supports **Docker Compose** ([deploy/docker/README.md](deploy/docker/README.md), using official multi-arch `ghcr.io/syngnat/deskpeer-server` + `coturn`) or native `systemd`; for complete setup (`server.env`, `coturn`, Nginx, multi-TURN pools, and dynamic `1 Mbps–1 Gbps` caps), read the **[Self-Hosting Guide (Signal / STUN / TURN)](docs/self-hosting.en.md)**, plus the [ONIE automated deployment reference](deploy/onie/README.md) and [Agent operation guide](docs/agent.en.md).
 
-- Keep Cloudflare `signal`, `turn`, and `stun` DNS records **DNS-only (grey cloud)** — never proxy TURN/STUN through Cloudflare.
-- Keep private keys, databases, TURN secrets, keystore files, and Cloudflare tokens out of the repository and logs.
+### DNS & networking notes
+
+- **General DNS rule (all providers)**: `stun` and `turn` must resolve directly to the server's public IP via standard `A`/`AAAA` records — **never route STUN/TURN through an HTTP CDN, WAF, or L7 proxy**. `signal` (HTTPS + WebSocket) can resolve directly or sit behind a WebSocket-capable reverse proxy/CDN with client IP forwarding.
+- **Standard direct DNS (Alibaba Cloud DNS, Tencent Cloud DNSPod, Route 53, etc.)**: Direct resolution is the default — create plain `A` records for `signal`, `stun`, and `turn` (do not bind a CDN to `stun`/`turn`). If `signal` sits behind Nginx/SLB/CLB, enable WebSocket upgrades and configure `DESKPEER_TRUSTED_PROXIES`.
+- **Cloudflare DNS**: Keep `turn` and `stun` **DNS-only (grey cloud)**; `signal` can stay grey-cloud direct, or enable orange-cloud proxy / Cloudflare for SaaS after setting `DESKPEER_TRUST_CF_PROXY=1` on `deskpeer-server` with **SSL/TLS: Full (strict)** and **WebSockets: On**.
+- **Public IP only (no domain)**: **Fully supported across Windows, macOS, Linux, Android, and iOS.** Because production clients require publicly trusted HTTPS, issue a free **Let's Encrypt IP certificate** (`certbot >= 5.x` with `--preferred-profile shortlived --ip-address <PUBLIC_IP>`) behind Nginx for `https://<PUBLIC_IP>` and put the raw IP directly in `DESKPEER_STUN_URLS` / `DESKPEER_TURN_URLS`. See the [IP-only deployment walkthrough](docs/self-hosting.en.md#4-scenario-2-public-ip-only--no-domain-required).
+- **Security & firewall**: Keep private keys, SQLite databases, `DESKPEER_TURN_SECRET`, keystore files, and cloud tokens out of Git and logs; open `3478/udp,tcp` and the configured `coturn` relay UDP range (e.g. `49000-49500/udp`) on every TURN host.
 
 ## Development and verification
 
@@ -190,7 +200,8 @@ See [Current implementation and acceptance](docs/implementation-status.md).
 - [Android controller](docs/android.md)
 - [macOS and Linux platforms](docs/platforms.md)
 - [Agent operation and deployment](docs/agent.en.md)
-- [ONIE server & TURN deployment](deploy/onie/README.md)
+- [Self-hosting guide (Signal / STUN / TURN / IP-only)](docs/self-hosting.en.md) · [Docker Compose stack](deploy/docker/README.md)
+- [ONIE server & TURN reference](deploy/onie/README.md)
 - [Release and in-app updates](docs/release.md)
 - [Repository standards](docs/code-standards.md) · [Engineering rules](AGENTS.md) · [Lessons ledger](LESSONS.md) · [Branch protection](docs/branch-protection.md)
 - [Third-party components and licenses](THIRD_PARTY_NOTICES.md)

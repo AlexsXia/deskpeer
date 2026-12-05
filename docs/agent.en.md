@@ -22,9 +22,37 @@ Default state and log files in managed mode (under `%APPDATA%\DeskPeer\` on Wind
 
 When verifying client or Agent startup changes, confirm that logs contain `share target ready` / `device ready` followed by `agent online`.
 
-## Standalone Agent
+## Standalone Agent (Including Headless Linux CLI Terminal + File Mode)
 
-For headless hosts, servers, or diagnostics, run `deskpeer-agent` (`deskpeer-agent.exe` on Windows) directly with a control-plane URL and credentials:
+Releases publish standalone Linux Agent tarballs `deskpeer-agent-<ver>-linux-amd64.tar.gz` and `deskpeer-agent-<ver>-linux-arm64.tar.gz` bundling `deskpeer-agent`, static `ffmpeg`, `install.sh`, `deskpeer-agent.service`, and the optional `deskpeer-xvfb.sh` virtual desktop launcher.
+
+### Quick start on headless Linux servers
+
+```sh
+tar -xzf deskpeer-agent-<ver>-linux-amd64.tar.gz
+cd deskpeer-agent-<ver>-linux-amd64
+sudo bash install.sh
+
+# 1. Sign in & enroll (saves protected session + prints permanent 9-digit Device Code; no plaintext password saved)
+deskpeer-agent login --url https://signal.example.com --email user@example.com --device-name Prod-Server
+
+# 2. Optional: configure a 6-digit unattended PIN for cross-account access via Device Code
+echo "123456" | deskpeer-agent unattended set
+
+# 3. Inspect Device Code, session state, and detected display mode (x11 / wayland / headless)
+deskpeer-agent status
+
+# 4. Run (auto-switches to pure CLI PTY terminal + file transfer mode when no X11/Wayland display exists)
+deskpeer-agent
+# Or install user autostart: deskpeer-agent autostart install
+# Or launch a virtual X11 desktop instead: deskpeer-xvfb.sh
+```
+
+How to connect:
+- **Same-account trusted access**: Sign in on Desktop, Android, or iOS and click the host under **My devices** to open an interactive PTY terminal and transfer files over P2P or TURN.
+- **Cross-account / guest access**: Enter the host's permanent **9-digit Device Code + 6-digit unattended PIN** from any controller.
+
+You can also run with environment variables or a credentials file:
 
 ```sh
 DESKPEER_URL=https://signal.syngnat.top:8443

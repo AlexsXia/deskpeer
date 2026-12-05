@@ -1,0 +1,38 @@
+services:
+  deskpeer-server:
+    image: ghcr.io/syngnat/deskpeer-server:latest
+    # To build locally from this repository instead of pulling GHCR, uncomment:
+    # build:
+    #   context: ../..
+    #   dockerfile: Dockerfile
+    container_name: deskpeer-server
+    restart: unless-stopped
+    env_file:
+      - ./server.env
+    ports:
+      # Option A (default): reverse proxy on host (Nginx / Caddy) forwards HTTPS+WS to 127.0.0.1:8080
+      - "127.0.0.1:8080:8080"
+      # Option B: direct TLS on deskpeer-server without reverse proxy (also set DESKPEER_LISTEN=0.0.0.0:8443)
+      # - "8443:8443"
+      # Optional built-in alternate UDP STUN port for dual-port symmetric NAT detection
+      - "3479:3479/udp"
+    volumes:
+      - deskpeer_data:/var/lib/deskpeer
+      # Uncomment if using Option B (direct TLS on deskpeer-server):
+      # - ./tls:/etc/deskpeer/tls:ro
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    container_name: deskpeer-coturn
+    restart: unless-stopped
+    # Host networking is strongly recommended for coturn so the 49000-49500/udp
+    # relay range avoids Docker userland-proxy NAT and high per-port memory usage.
+    network_mode: host
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+      # Uncomment if enabling turns:// on port 5349:
+      # - ./tls:/etc/coturn/certs:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]
+
+volumes:
+  deskpeer_data:

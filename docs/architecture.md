@@ -260,7 +260,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 ## 7. 媒体与数据通道
 
-屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 优先使用纯 Go DXGI Desktop Duplication 采集并通过 raw pipe 喂给 FFmpeg（系统权限或桌面不可用时回退 `gdigrab`），macOS 优先使用 ScreenCaptureKit 连续流（回退 `avfoundation`），Linux X11 使用带 SHM 的 `xcbgrab`、Wayland 会话优先通过 `xdg-desktop-portal` + PipeWire 流采集；编码器优先级依次为硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）→ `libsvtav1`、`libvpx-vp9`（true CBR）、`libvpx`（true CBR + `-slices 4`），输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
+屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 优先使用纯 Go DXGI Desktop Duplication 采集并通过 raw pipe 喂给 FFmpeg（含 `LocalSystem` 独立线程附着 `Default`/`Winlogon` 桌面；不可用时回退 `gdigrab`），macOS 优先使用 ScreenCaptureKit 连续流（回退 `avfoundation`），Linux X11 使用带 SHM 的 `xcbgrab`、Wayland 会话优先通过 `xdg-desktop-portal` + PipeWire 流采集；编码器优先级依次为硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）→ `libsvtav1`、`libvpx-vp9`（true CBR）、`libvpx`（true CBR + `-slices 4`），输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
 
 控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径默认 60 fps（可选 90/120，但不超过被采集显示器刷新率；最高到 1440p），默认 1080p 约 12 Mbps、1440p 约 16 Mbps，4K 编码前先降到 1440p/30；TURN 路径不硬限 720p 分辨率（与 P2P 共享 1440p 编码上限），码率、帧率与 4:4:4 随所选节点的 `turn_nodes[i].max_kbps` 动态伸缩（1 Mbps–1 Gbps，未下发时回退默认 3.2 Mbps，可用 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖）：例如 3M 节点（`2400`）自动 2.1M / 上限 2.4M / 30 fps、4M 节点（`3200`）自动 2.8M / 上限 3.2M / 30 fps、20M 节点（`16000`）开放 4–16M / 60–120 fps 与 Sharp Text 4:4:4、200M/1G 节点开放完整 100 Mbps / 120 fps / 4:4:4；桌面、Android 与 iOS 三端码率滑块、预设挡位和 `TURN ≤ X Mbps` 徽标均同步跟随当前节点，低带宽（≤ 4 Mbps）节点改动不会覆盖用户已保存的 P2P 码率偏好。TURN 模式下控制端仅使用本地 relay 候选并接受 Agent 远端直连候选以优先建立单跳中继（`controller-relay ↔ agent-srflx`），不可达时自动回退双跳中继。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 2 秒；控制端使用随 RTT 伸缩的 RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，按 7.2 节的乘性降/乘性升与编码器重启冷静期调节码率；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 按节点带宽 `9/16` 比例限流（1–4 Mbps）。
 
@@ -283,7 +283,8 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `files` | DataChannel reliable | 双向文件、剪贴板文件批次的元数据、分块和校验 |
 | `audio-system` | DataChannel PCM16 | 被控端系统声音，当前实现 |
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、会话权限结果、状态和错误 |
+| `terminal` | DataChannel reliable | 无桌面（Headless CLI）Linux 被控端交互式 PTY 终端（JSON + Base64 字节流 + 窗口缩放），与 `files` 协同工作，跳过视频采集 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -316,7 +317,7 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
-| Windows 10 22H2/11 | DXGI Desktop Duplication + raw pipe（桌面不可用/SYSTEM 会话自动回退 FFmpeg `gdigrab`） | WASAPI loopback | SendInput |
+| Windows 10 22H2/11 | DXGI Desktop Duplication + raw pipe（独立线程附着当前输入桌面支持 `Default`/`Winlogon`，不可用时自动回退 FFmpeg `gdigrab`） | WASAPI loopback | SendInput |
 | macOS 13+ | ScreenCaptureKit 连续流（回退 `avfoundation`） + `libvpx-vp9`/`libvpx`/`libsvtav1` | AVFoundation/BlackHole | CGEvent |
 | Ubuntu 24.04 X11 | FFmpeg `x11grab` / `xcbgrab` (SHM) + XShm 单帧兜底 | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire (`gst-launch-1.0`)，不可用时回退 `x11grab` | PipeWire monitor | RemoteDesktop portal |
@@ -357,7 +358,7 @@ type Frame struct {
 
 ### 8.2 多显示器
 
-- Agent 枚举显示器：稳定 ID、名称、分辨率、刷新率、缩放、主屏标记。控制端选屏时按该显示器刷新率和原生尺寸恢复默认视频档位。
+- Agent 枚举显示器：稳定 ID、名称、分辨率、刷新率、缩放、主屏标记。未显式指定显示器时，Agent 与三端控制端默认打开主屏幕（`Primary == true`，无主屏标记时回退首屏），控制端选屏时按该显示器刷新率和原生尺寸恢复默认视频档位。
 - 控制端按显示器切换，同一时刻只传一路画面；切换时重建采集和编码器。
 - “所有屏幕拼接成一张画布”放到后续版本，不作为 Windows 首版门槛。
 
