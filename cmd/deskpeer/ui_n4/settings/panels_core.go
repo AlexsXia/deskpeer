@@ -161,7 +161,7 @@ func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 		})
 
 		kit.ToggleRow(c, tok,
-			act.Translate("Default to ONIE TURN relay"),
+			act.Translate("Default to TURN relay"),
 			act.Translate("Bypass strict symmetric NAT or corporate firewalls when direct P2P fails."),
 			s.DefaultTurn, false, reduceMotion, act.Settings.SetDefaultTurn,
 		)

@@ -1,6 +1,6 @@
 # DeskPeer iOS 控制端
 
-原生 SwiftUI + WebRTC (Metal 渲染) iOS 控制端，与桌面端 / Android 控制端共用同一套信令协议、Ed25519/X25519 加密认证与 P2P-first / 手动 ONIE TURN 媒体通道。
+原生 SwiftUI + WebRTC (Metal 渲染) iOS 控制端，与桌面端 / Android 控制端共用同一套信令协议、Ed25519/X25519 加密认证与 P2P-first / 手动 TURN 媒体通道。
 
 ## 自签安装（无需开发者付费证书）
 

@@ -4,14 +4,14 @@
 
 DeskPeer 采用“控制面集中、媒体面去中心化”的架构：
 
-- 控制面部署在 ONIE（越南胡志明，4 vCPU / 8 GiB / 145 GB），负责账号、设备、在线状态、会话协商和 TURN 临时凭证。
+- 控制面部署在腾讯云广州（`43.139.148.5`），负责账号、设备、在线状态、会话协商和 TURN 临时凭证。
 - 屏幕、声音、键鼠、剪贴板和文件优先通过 WebRTC P2P 直连。
-- 直连失败时才使用 ONIE 上的 coturn 转发；TURN 不解析媒体内容。
+- 直连失败时才使用多个 coturn 节点转发；当前 STUN/TURN 为两个广州节点加一个 Google HK 节点，TURN 不解析媒体内容。
 - Windows 桌面端使用 Go + MyGo 原生 UI，Android 控制端使用 Jetpack Compose；两端都不使用 WebView。
 - Android 手机只作为控制端，通过账号设备列表或免登录远控码控制桌面 Agent。
 - Windows 10 22H2 / Windows 11 是首个发布平台；Android 8.0+ 手机控制端已实现 v1；macOS 13+ 与 Ubuntu 24.04 先完成 Agent 实现和 CI 构建，真机验收后再宣布支持。
 
-ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和手动 TURN 中继，不适合让所有会话长期绕行越南。P2P 成功率是本项目最重要的运行指标之一。
+当前生产控制面位于广州，TURN/STUN 节点为 `43.139.148.5`、`129.204.155.85` 与 Google HK `35.215.173.32`。P2P 成功率仍是本项目最重要的运行指标之一。
 
 > 当前 Windows 实现、P2P/TURN 实测证据和未完成项见 [实现状态](implementation-status.md)。本节其余部分同时描述当前实现与后续设计目标。
 
@@ -39,11 +39,11 @@ ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和
 
 ```text
                          Cloudflare DNS
-                 signal / turn / stun -> ONIE
+              signal -> Guangzhou; turn / stun -> TURN nodes
                               |
                               v
                  +----------------------------+
-                 | ONIE 23.132.252.108        |
+                 | Tencent Guangzhou 43.139.148.5 |
                  |                            |
                  |  deskpeer-server :8443     |
                  |    - REST / WebSocket      |
@@ -66,13 +66,13 @@ ONIE 到中国大陆的实测 RTT 约 106–115 ms。它适合作为控制面和
        +-------------+                   +-------------+
 ```
 
-控制信令走 TLS WebSocket；媒体走 WebRTC RTP/SRTP；键鼠、剪贴板和文件走 WebRTC DataChannel。TURN 只在 ICE 无法建立直连时参与。
+控制信令走 TLS WebSocket；媒体走 WebRTC RTP/SRTP；键鼠、剪贴板和文件走 WebRTC DataChannel。TURN 只在 ICE 无法建立直连时参与。当前中继节点为广州 `43.139.148.5`、广州 `129.204.155.85` 与 Google HK `35.215.173.32`。
 
 ## 4. 组件
 
 ### 4.1 `deskpeer-server`
 
-Go 单进程控制面，部署在 ONIE：
+Go 单进程控制面，部署在腾讯云广州 `43.139.148.5`：
 
 - `:8443/tcp` 提供 REST API 和 WebSocket。
 - SQLite WAL 数据库，默认存放于 `/var/lib/deskpeer/deskpeer.db`。
@@ -99,11 +99,11 @@ Go 单进程控制面，部署在 ONIE：
 - TURN over TLS：`5349/tcp`
 - 中继端口：`50000-60000/udp`
 - 通过 `use-auth-secret` 使用 `deskpeer-server` 生成的短期凭证
-- 配置 `external-ip=23.132.252.108/10.1.1.122`，适配 ONIE 的 1:1 NAT
+- 每个节点按自身公网/内网地址配置 `external-ip=<公网 IP>/<内网 IP>`；Google HK 当前为 `35.215.173.32/10.170.0.2`
 - 禁用 CLI、组播、TLS 1.0/1.1，并限制私有网段作为 peer
 - 证书与 `signal.syngnat.top` 共用 Let's Encrypt SAN 证书
 
-`443/tcp` 继续由 sing-box 使用，`4444/tcp` 继续由 portspoof 使用；DeskPeer 不占用这两个端口。
+Google HK 节点只承载 coturn；广州控制面同时承载 `deskpeer-server`、nginx 与 coturn。各节点只需要放行 `22/8443/3478/5349` 和 TURN relay 端口。
 
 ### 4.3 桌面应用
 
@@ -135,7 +135,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 ### 4.5 Android 控制端
 
 - 工程位于 `android/`，Kotlin + Jetpack Compose，包名 `top.syngnat.deskpeer`，最低 Android 8.0（API 26）。
-- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/VP9/VP8 RTP；自动模式按 AV1 → VP9 → VP8 优先级自动选择并回退。`SurfaceViewRenderer` 优先硬件解码、失败时软件解码；VP8 再失败会显示明确视频错误，不再回退 JPEG。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。解码器和渲染器必须共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。
+- 使用 `io.github.webrtc-sdk:android:150.7871.09` 接收 AV1/VP9/VP8 RTP；自动模式按 AV1 → VP9 → VP8 优先级自动选择并回退。设置页提供自动/硬件/软件三态：硬件模式使用只包含 `MediaCodec.isHardwareAccelerated` 且支持 DeskPeer 所用 profile 的硬解工厂，绝不回退 CPU；自动模式才允许硬解失败后软件回退。`SurfaceViewRenderer` 与解码器共用同一个 `EglBase` share group，否则硬件解码的 OES 纹理无法显示。首帧 watchdog 只认 `onFirstFrameRendered`，避免解码帧到达但 Surface 未显示时仍被误判为成功。
 - REST 负责登录、令牌刷新、设备、ICE 和远控码；WebSocket 使用 `/ws` 或 `/ws/guest`，子协议 `deskpeer.v1`。
 - DataChannel 与桌面对齐：`control`、`input`、`clipboard`、`files`、`audio-system`、`audio-mic`；屏幕只走 RTP。
 - refresh token、控制器设备 ID 和 Ed25519/X25519 私钥使用 Android Keystore AES-GCM 加密后持久化；不保存密码。
@@ -267,7 +267,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。AV1 编码失败时 Agent 先把 `video.status.codec` 切到 VP9（无 VP9 时切 VP8），VP9 失败再切 VP8；VP8 再失败时发送明确的视频错误并停止编码，不再建立 JPEG 屏幕通道。控制端解码器连续失败后通过 `video.fallback.codec` 请求下一档编码（AV1 → VP9 → VP8），收到新的 `video.status` 后切换解码器；VP8 解码也失败时停止视频并显示错误。
 
-Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-later shared runtime，包含 libvpx VP8/VP9 编码、VP8/VP9/AV1 解码和 IVF 容器；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。H.264 不再协商、编码或解码。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
+Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-later shared runtime，包含 libvpx VP8/VP9 编码、libsvtav1 AV1 编码、libdav1d AV1 解码、原生 VP8/VP9 解码、IVF 容器和 D3D11VA 硬解组件；`cmd/deskpeer-mediaprep` 在构建时从仓库内归档准备 `ffmpeg.exe`、必要 DLL 和许可证，普通用户不需要另装 FFmpeg。H.264 不再协商、编码或解码。当前实际通道、限制与本地验收证据见 [实现状态](implementation-status.md)。
 
 ### 7.1 WebRTC 通道
 
@@ -303,6 +303,7 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 - P2P 有效帧率最高 120 fps，但始终不超过被采集显示器的刷新率（60Hz 屏上选 90/120 实际按 60 编码；macOS ProMotion 屏用 `CVDisplayLink` 名义刷新率兜底）；源为 4K 时编码前先缩到 1440p/30。TURN 不再硬限 1280×720 分辨率（最高仍遵循 1440p 编码上限），其码率上限、帧率上限（`< 8M` 限 30 fps、`< 16M` 限 60 fps、`≥ 16M` 开放 120 fps）及 Sharp Text 4:4:4（`≥ 12M` 开放）随所选 TURN 节点的 `max_kbps`（`DESKPEER_TURN_MAX_KBPS`，支持 `1000–1000000` kbps）动态调节；未下发时回退默认 3.2 Mbps 上限 / 2.8 Mbps 自动目标（适配 4 Mbps 服务器并留出协议开销与关键帧余量，可通过 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖），200M/1G 等高带宽中继节点可无缝开放至完整 P2P 100 Mbps 上限。P2P 默认码率约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps；用户「码率上限」只作上限，P2P 与高带宽 TURN 的实际目标均不超过约 0.3 bpp 的质量天花板（1080p60 ≈ 37 Mbps、1440p60 ≈ 66 Mbps）。
 - 软件编码速度档位（`video.settings.encoder_speed`：`""`/`"auto"`、`"quality"`、`"balanced"`、`"fast"`，默认自动；Agent 在 `video.status.video.encoder_speed_active` 回报实际档位）：`libsvtav1` 映射至 `-preset 8/9/10`（8 启用屏幕内容工具、清晰度 +2 dB 且体积省 ~28%），`libvpx-vp9` 映射至 `-cpu-used 7/8/8`，`libvpx` 映射至 `-cpu-used 8/10/12`。自动模式按被控端 CPU 核数/架构与像素率选档，并在恒定帧率软编连续两个 3 秒窗口吞吐低于目标帧率 75% 时自动降档；三端控制会话菜单（Legacy + N4）均提供手动切换并本地持久化。
 - 原生采集（DXGI / ScreenCaptureKit）只在画面变化时出帧；对按标称帧率码控的编码器（`libsvtav1` 与硬件 AV1），pump 每个帧间隔重复上一帧，使编码器真实输入帧率等于 `fps-num`，避免静态/低动态画面码率被摊薄而发糊；libvpx 使用墙钟时间戳并保持 500 ms 保活。
+- macOS 锁定/解锁会使 ScreenCaptureKit 会话失效。Agent 每 250 ms 检查 `CGSSessionScreenIsLocked`，锁屏态改用 `CGDisplayCreateImage` 兼容抓帧（最高 15 fps 新鲜帧；编码器仍按目标 FPS 补帧），解锁后重建 ScreenCaptureKit；`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 可强制旧路径。该路径不依赖 root helper 或 Apple 的 Persistent Content Capture entitlement。
 - RTP 发包整形（`cmd/deskpeer-agent/video_pacing.go`）：P2P 及高带宽 TURN（目标码率 > 6 Mbps）按目标码率 2 倍整形（关键帧最多摊到约 4 个帧间隔，60fps ≤ 90 ms）；低带宽 TURN（目标码率 ≤ 6 Mbps，如 3M/4M 节点）按目标码率 1.1 倍紧致整形（关键帧窗口上限 350 ms），确保叠加 ~10% 协议头后不击穿窄带中继队列。
 - TURN 单跳中继：控制器请求 `transport=turn` 时仅本地启用 `ICETransportPolicyRelay`（`ForceRelay: true`）并允许接受远端直连候选（`srflx`/`host`/`relay`），Agent 侧仅在显式设置 `DESKPEER_FORCE_TURN` 时强制本地 relay-only，常规 TURN 会话允许同时收集直连与 relay 候选，使 ICE 优先走单跳 `controller-relay ↔ agent-srflx`（节省一半 TURN 带宽与端口开销），受限网络或旧端自动回退双跳 `relay ↔ relay`。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
@@ -319,7 +320,7 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 | 平台 | 画面 | 系统声音 | 输入 |
 |---|---|---|---|
 | Windows 10 22H2/11 | DXGI Desktop Duplication + raw pipe（独立线程附着当前输入桌面支持 `Default`/`Winlogon`，不可用时自动回退 FFmpeg `gdigrab`） | WASAPI loopback | SendInput |
-| macOS 13+ | ScreenCaptureKit 连续流（回退 `avfoundation`） + `libvpx-vp9`/`libvpx`/`libsvtav1` | AVFoundation/BlackHole | CGEvent |
+| macOS 13+ | ScreenCaptureKit 连续流；锁屏时 `CGDisplayCreateImage` 兼容抓帧（15 fps 新鲜帧 + 目标 FPS 补帧），解锁后重建 SCK；回退 `avfoundation` + `libvpx-vp9`/`libvpx`/`libsvtav1` | AVFoundation/BlackHole | CGEvent |
 | Ubuntu 24.04 X11 | FFmpeg `x11grab` / `xcbgrab` (SHM) + XShm 单帧兜底 | PulseAudio/PipeWire monitor | XTest |
 | Ubuntu 24.04 Wayland | xdg-desktop-portal ScreenCast + PipeWire (`gst-launch-1.0`)，不可用时回退 `x11grab` | PipeWire monitor | RemoteDesktop portal |
 
@@ -342,10 +343,11 @@ type Frame struct {
 
 ### 7.4 解码与显示
 
-- Windows 控制端把 VP9/VP8/AV1 RTP 交给 Pion `ivfwriter` 重建 IVF，再交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。
+- Windows 控制端把 VP9/VP8/AV1 RTP 交给 Pion `ivfwriter` 重建 IVF，再交给随包的 FFmpeg 解码；FFmpeg 输出 Y4M/I420，控制端解析帧后调用 `ui.Bitmap.UpdateYUV`，由 GPU 做颜色转换和缩放。硬解路径使用 FFmpeg 为该 codec 实际报告的 `Supported hardware devices`（Windows 为 D3D11VA，macOS 为 VideoToolbox，Linux 为 VAAPI/Vulkan），并先 `hwdownload` 回 NV12 再交给 MyGo。
 - `UpdateYUV` 直接引用 YUV 平面，MyGo 会一直读到下一次更新。显示循环因此延迟一帧回收：当前帧上传成功后，才把上一帧归还复用池，避免花屏、撕裂或错误复用。
 - 解码线程只保留最新一帧，视频队列满时丢弃旧帧并回收缓冲，不把网络抖动累积成延迟。
 - 编码器因分辨率、显示器、帧率或 codec 变化而重启时，控制端停止并重建对应解码器；Y4M 解析仍接受新的 header，但不会把同一条解码器的旧尺寸继续用于新画面。
+- 三端都提供“自动 / 硬件 / 软件”解码模式，但“硬件”只在真实后端枚举到当前 codec 的硬解能力时出现：Windows 解析随包 FFmpeg 的 `Supported hardware devices` 并实测 D3D11VA 解码；Android 使用 `MediaCodec.isHardwareAccelerated` 并校验 VP8 Main / VP9 Profile 0 / AV1 Main8；iOS 使用 `VTIsHardwareDecodeSupported` 并校验 VP9 Profile 0 / AV1 Main。VP8 在 Windows D3D11VA 与 iOS VideoToolbox 上没有硬解，因此不显示硬件选项。Windows 在 Hardware 模式实际解码失败或当前 codec 无硬解时会显式把会话切回 Auto 并持久化；Android/iOS 的 Hardware 保持严格并在 UI 明确提示切回 Auto 或 Software。任何平台都不会在 Hardware 标签下偷偷走 CPU；Auto 模式才允许无缝软件回退。质量面板的“当前解码器”展示实际实现而非固定文案。
 - 音频目前仍由独立的 DataChannel 接收并用 WinMM 播放；RTCP Sender Report 的 A/V 同步属于 Opus/RTP 后续目标，当前不宣称已实现。
 
 ## 8. 核心功能
@@ -435,11 +437,11 @@ Cloudflare DNS：
 
 | 记录 | 类型 | 值 | 代理 |
 |---|---|---|---|
-| `signal.syngnat.top` | A / CNAME | `23.132.252.108`（或 CF 优选边缘入口） | 可开启橙云（需服务端开启 `DESKPEER_TRUST_CF_PROXY=1`、`SSL/TLS` 设为 `Full (strict)` 且开启 `WebSockets`） |
-| `turn.syngnat.top` | A | `23.132.252.108` | 关闭（必须灰云） |
-| `stun.syngnat.top` | A | `23.132.252.108` | 关闭（必须灰云） |
+| `signal.syngnat.top` | A | `43.139.148.5` | 关闭（DNS-only；服务端 `DESKPEER_TRUST_CF_PROXY=0`） |
+| `turn.syngnat.top` | A | `35.215.173.32` | 关闭（必须灰云） |
+| `stun.syngnat.top` | A | `35.215.173.32` | 关闭（必须灰云） |
 
-`turn` 和 `stun` 必须灰云，Cloudflare 普通代理不转发 TURN 的 UDP。`signal` 在服务端启用 `DESKPEER_TRUST_CF_PROXY=1`（仅信任官方 Cloudflare IP 段携带的 `CF-Connecting-IP`）后可开启橙云或配合 Cloudflare for SaaS 做边缘优选，改善弱网跨国信令丢包与延迟；同时客户端 `RepairFakeTurnDNS` 只从 `stun.`/`turn.` 检索真实 IP，不回退到可能已代理的 `signal.`。
+`signal`、`turn`、`stun` 当前全部为 DNS-only。`turn`/`stun` 指向 Google HK；服务端 `DESKPEER_STUN_URLS`、`DESKPEER_TURN_URLS` 还直接下发两个广州节点。Cloudflare 普通代理不能转发 TURN UDP，因此 `turn`/`stun` 必须保持灰云；`signal` 只有在服务端启用 `DESKPEER_TRUST_CF_PROXY=1` 时才允许开启橙云。
 
 ### 10.2 证书
 
@@ -458,7 +460,7 @@ Cloudflare DNS：
 
 ### 10.3 端口
 
-在 ONIE 上还必须同步更新 `onie-agent` 的 Portspoof 白名单。`/usr/local/sbin/portspoof-firewall.py` 会把不在 `/etc/portspoof/firewall.json` 的 TCP 端口重定向到 `4444`，公网会收到伪 Apache 横幅；部署脚本必须把 `8443`、`3478`、`5349` 写入 `preserve_ports` 并重新应用规则。
+旧 ONIE 部署的 Portspoof 白名单只作为历史兼容保留；广州与 Google HK 节点不再依赖 Portspoof。
 
 在 UFW 和供应商防火墙同时放行：
 
@@ -470,8 +472,8 @@ Cloudflare DNS：
 保留：
 
 - `22/tcp`：SSH
-- `443/tcp`：sing-box AnyTLS
-- `4444/tcp`：portspoof
+- `443/tcp`：旧 ONIE 节点的 sing-box AnyTLS（新节点不使用）
+- `4444/tcp`：旧 ONIE 节点的 portspoof（新节点不使用）
 
 ### 10.4 coturn 关键配置
 
@@ -480,7 +482,7 @@ listening-port=3478
 tls-listening-port=5349
 listening-ip=10.1.1.122
 relay-ip=10.1.1.122
-external-ip=23.132.252.108/10.1.1.122
+external-ip=<public-ip>/<private-ip>
 min-port=50000
 max-port=60000
 realm=syngnat.top
@@ -502,11 +504,11 @@ fingerprint
 
 ## 11. 容量与延迟
 
-ONIE 实测资源：
+当前生产节点：
 
-- 4 vCPU，约 7.7 GiB 可用内存，145 GB 磁盘。
-- 中国大陆到 ONIE ICMP 约 106–115 ms。
-- 当前机器还承载 sing-box、CrowdSec、portspoof 和 Komari。
+- 控制面：腾讯云广州 `43.139.148.5`，运行 `deskpeer-server`、nginx 与 coturn。
+- TURN：广州 `43.139.148.5`（应用层上限 3.2 Mbps）、广州 `129.204.155.85`（2.4 Mbps）、Google HK `35.215.173.32`（8 Mbps）。
+- Google HK：`e2-micro`，1 vCPU / 约 964 MiB RAM / 10 GB 磁盘，Standard 网络层级。
 
 容量估算：
 
@@ -521,7 +523,7 @@ ONIE 实测资源：
 - TURN 会话占比
 - 每会话 RTT、丢包、抖动
 - 编码耗时和丢帧
-- ONIE 出站流量
+- TURN 节点出站流量
 
 ## 12. 构建与发布
 
@@ -538,10 +540,12 @@ ONIE 实测资源：
 ### 12.2 依赖边界
 
 - Pion WebRTC：传输、ICE、DTLS、DataChannel、RTP。
-- FFmpeg 8.1 LGPL-2.1-or-later 最小运行时：Windows 使用 shared build，macOS 使用静态链接 libvpx 的 single binary；包含屏幕采集、libvpx VP8/VP9 编码、VP8/VP9/AV1 解码和 IVF 容器所需组件。以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
+- FFmpeg 8.1 LGPL-2.1-or-later 最小运行时：Windows 使用 shared build，macOS 使用静态链接 libvpx/SVT-AV1/dav1d 的 single binary；包含屏幕采集、libvpx VP8/VP9 编码、libsvtav1 AV1 编码、libdav1d AV1 解码、原生 VP8/VP9 解码和 IVF 容器所需组件。以独立进程运行，运行文件、构建配置和 LGPL 许可证随安装包分发。
 - `cmd/deskpeer-mediaprep`：校验仓库内最小 FFmpeg 归档的 SHA-256，只提取 `ffmpeg.exe`、必要 DLL、许可证与构建说明；常规构建不需要联网或另装 FFmpeg。重新生成方法见 `third_party/ffmpeg/README.md`。
 - `cmd/deskpeer-buildprep -macos-ffmpeg-root`：把对应架构的 macOS minimal FFmpeg 复制进 `DeskPeerAgent.app/Contents/Resources/ffmpeg/`；主程序通过同一嵌套路径查找，确保控制器和 Agent 使用完全相同的媒体运行时。
 - libvpx：VP9/VP8 编码依赖，静态链接进 FFmpeg 运行时。
+- SVT-AV1：AV1 软件编码依赖，静态链接进 FFmpeg 运行时。
+- dav1d：AV1 软件解码依赖，静态链接进 FFmpeg 运行时。
 - libopus：未来 Opus 音频的依赖。
 - `webrtc-audio-processing`：未来 AEC/NS/AGC 的依赖。
 - 不使用 libx264，不静态链接 GPL 组件。
@@ -579,7 +583,7 @@ ONIE 实测资源：
 
 - 从公网验证 `turn.syngnat.top:3478` 和 `5349`。
 - `trickle-ice` 能拿到 relay candidate。
-- 关闭 P2P 后实际媒体经 ONIE 转发。
+- 关闭 P2P 后实际媒体经选中 TURN 节点转发。
 - 10 路 8 Mbps 中继压测，记录 CPU、内存、丢包和流量。
 - sing-box、portspoof、SSH 不受影响。
 
@@ -596,7 +600,7 @@ ONIE 实测资源：
 | M1 | 控制面、SQLite、设备注册、WebSocket、coturn、两机 P2P 视频 |
 | M2 | Windows 键鼠、系统声音、麦克风、多显示器 |
 | M3 | Windows 剪贴板、文件传输、无人值守、服务助手、UAC |
-| M4 | ONIE 部署、Cloudflare DNS、证书、TURN 压测 |
+| M4 | 广州控制面部署、Cloudflare DNS、证书、多节点 TURN 压测 |
 | M5 | Windows 安装包、签名、2 小时稳定性验收、首个发布 |
 | M6 | macOS/Linux 后端与 CI；Mac 真机到位后验收 |
 | M7 | 自动更新、审计完善、性能优化 |
@@ -615,16 +619,16 @@ ONIE 实测资源：
 - VP9/VP8 的本机编码、RTP 回环、IVF 重建和 FFmpeg 解码已通过；真实双机 P2P/TURN 的 1080p30/60 首帧、帧率、清晰度、输入延迟和丢包恢复仍需验收。
 - Windows 采集默认优先使用 DXGI Desktop Duplication；SYSTEM 权限/UAC 安全桌面场景下会回退 `gdigrab`，多 GPU/HDR 与真实 Windows 帧率提升仍需真机验收。
 - VP9 4:4:4 文字增强模式仍未默认启用；默认锁定 profile 0（4:2:0），4:4:4 需要单独验证。
-- ONIE 流量套餐未知；TURN 全量中继可能很快耗尽月度流量。
+- 各 TURN 节点流量套餐与带宽上限不同；Google HK 当前应用层上限 8 Mbps。TURN 全量中继可能很快耗尽月度流量。
 - Cloudflare 代理不能承载 TURN；DNS 记录必须保持灰云。
 - 没有 Windows 代码签名证书时，SmartScreen 会拦截安装包。
-- Cloudflare DNS-01 使用一年期、限定 `syngnat.top` DNS Edit 的专用 Token，保存在 ONIE 的 `/etc/letsencrypt/cloudflare.ini`（0600）；需在 2027-11-28 前轮换。
+- Cloudflare DNS-01 使用一年期、限定 `syngnat.top` DNS Edit 的专用 Token，保存在广州控制面的 `/etc/letsencrypt/cloudflare.ini`（0600）；需在 2027-11-28 前轮换。
 
 ## 16. 默认决策
 
 - 产品名：DeskPeer；仓库名：`deskpeer`。
 - 主域名：`syngnat.top`。
-- 控制面：ONIE 单机。
+- 控制面：腾讯云广州单机（`43.139.148.5`）。
 - 数据库：SQLite WAL。
 - 信令：JSON over WebSocket。
 - 媒体：Pion WebRTC + FFmpeg，默认 P2P 直连，TURN 仅手动选择。

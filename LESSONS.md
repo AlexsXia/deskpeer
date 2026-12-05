@@ -411,3 +411,26 @@
 - **证据**：2026-12-05 用户确认采用方案 1 并完成全量对抗 CR 与修复。新增跨平台单测与契约守卫：`internal/vdd/vdd_test.go`（OS/架构门禁、IOCTL 编解码、证书 EKU/CN 校验、`pnputil` 退出码与 EN/UTF-8/GBK 解析）、`internal/vdd/vdd_windows_test.go`（Win32 ABI 结构体尺寸）、`internal/privacycurtain/vdd_lifecycle_test.go`（`-race` 覆盖在途 `Disable`、并发 `Enable`、热键回滚与 `Escape`）、`internal/privacycurtain/windows_layout_test.go`、`cmd/deskpeer-agent/host_session_test.go`（CCD 宽限期与锁屏自动解锁延后策略）、`cmd/deskpeer/settings_view_test.go`、`cmd/deskpeer-buildprep/main_test.go` 与 `internal/repoguard/workflow_contract_test.go`（`TestWindowsVirtualDisplayDriverContracts`）。
 - **Seen**：1×（2026-12-05）
 - **正确做法**：凡涉及 Windows 驱动与显示拓扑变更，必须用 `repoguard` 锁定最低 IddCx 版本、SDDL（保留 `UD`、禁用 `BU/AU/WD`）与无重复宏定义，提权安装严禁信任外部目录或未校 EKU 的根证书，异步硬件开关必须以单调代际号防在途取消竞态，并通过 GitHub Actions `windows-2022` WDK 门禁完成真实 C++ 驱动编译与 `.cat` 签名校验。
+### L-045 跨平台 HID 键位表必须覆盖完整小键盘区间，不能只映射主键区
+
+- **规则**：Windows/macOS/Linux 的 HID 键码转换表必须覆盖 `0x53–0x67` 小键盘区间（NumLock/Clear、`/ * - + Enter 1–9 0 . =`），并用表驱动单测逐键锁定；错误信息同时保留 HID code，便于从用户截图直接定位。
+- **原因**：Windows 控制端 `ui.KeyCode` 使用 USB HID usage。macOS `hidMacKeycodes` 只包含主键区，锁屏密码框按小键盘数字 1 时 `hidToMacKeycode(0x59)` 返回 false，Agent 直接报 `unsupported macOS key "" or HID code 0x59`，无法完成解锁；同类漏映射会让远端登录/密码输入在特定键盘布局下失效。
+- **证据**：2026-12-05 用户截图报错 `Input injection failed: unsupported macOS key "" or HID code 0x59`；`TestMacKeypadMappings` 在旧映射上对 `0x53–0x67` 全部失败，补齐后通过（`go test -count=1 ./internal/input`）。
+- **Seen**：1×（2026-12-05）
+- **正确做法**：新增/调整键盘后端时，以 USB HID Keyboard/Keypad usage 表为真源，按 MyGo `CodeNumpad*` 常量逐项对照 macOS `kVK_ANSI_Keypad*` / Linux `KEY_KP*`，至少覆盖数字、Enter、四则运算、decimal/equal 与 Clear；测试必须从用户报错的具体 HID code 开始。
+
+### L-046 macOS 锁定/解锁会使 ScreenCaptureKit 会话失效，不能只靠补帧维持锁屏画面
+
+- **规则**：macOS Agent 必须每 250 ms 读取当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态切换到 `CGDisplayCreateImage` 兼容抓帧（最高 15 fps 新鲜帧），编码器继续按目标 FPS 补帧，解锁后重建 ScreenCaptureKit。`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 必须保留为人工强制旧路径。
+- **原因**：ScreenCaptureKit 的显示流在 macOS 锁定/解锁时可能被系统失效；原有 `rawFramePacer` 只能重复最后一帧，无法让密码框、解锁动画或锁屏状态变化获得新像素，用户看到的就是“FPS 极低/画面冻住”，而解锁后重建采集又突然恢复正常。单纯调编码器 FPS、码率或关键帧不会修复这个问题。
+- **证据**：2026-12-05 用户反馈 Windows 控制 Mac 锁屏时 FPS 极低、输入密码解锁后恢复；新增 `TestLockedDarwinCapturePolicy` / `TestLockedDarwinCaptureFPS` 锁定后端选择与 15 fps 上限，`internal/capture` 锁屏采集使用 `CGDisplayCreateImage`，并保留 SCK/AVFoundation 强制覆盖。
+- **Seen**：1×（2026-12-05）
+- **正确做法**：macOS 锁屏/解锁必须在真机上验证：锁屏后新鲜帧可见、密码点更新、解锁后 SCK 重建、`cgdisplay` 回退失败时不会形成重启风暴；没有 Mac 真机结果时只能声明“代码已实现，待真机验收”，不能宣称锁屏流畅已修复。
+
+### L-047 硬解/软解开关与诊断标签必须由真实解码后端能力驱动，禁止用固定文案冒充“硬件加速”
+
+- **规则**：桌面诊断不得硬编码 `Hardware / Adaptive`；必须显示实际后端（当前桌面端为 `Software (FFmpeg)`）。只有 Android `MediaCodec.isHardwareAccelerated`、iOS `VTIsHardwareDecodeSupported`，或桌面明确枚举并接通硬件解码器时，UI 才可显示“硬解”或提供硬/软切换。编码格式（AV1/VP9/VP8）是否协商与是否硬解是两件事，不能用 codec 支持表推断硬解支持。
+- **原因**：用户要求硬/软能力必须真实；旧桌面端固定显示 `Hardware / Adaptive`，但实际 `videoDecoderArgsForCodec` 只走 FFmpeg 软件解码，容易让用户误以为存在硬件解码开关；真正的硬件路径必须能从解码器枚举、实际实现名和回退链得到证据。
+- **证据**：2026-12-05 用户指出“软解硬解 是这些编码格式真的支持硬解才能加 不是加个假的开关在那里”；`ui_bridge_session.go` 原硬编码 `Hardware / Adaptive`，已改为 `Software (FFmpeg)`；Android/iOS 路径分别由 `MediaCodec` 硬件枚举与 `VTIsHardwareDecodeSupported` 门控。
+- **Seen**：1×（2026-12-05）
+- **正确做法**：新增硬解开关前先枚举并实测可用硬件解码器（含 profile/分辨率/色彩格式），无真实实现时只显示实际软件后端或隐藏开关；把 `inbound-rtp.decoderImplementation`、FFmpeg `-decoders` 或平台 VT/MediaCodec 查询作为唯一证据。

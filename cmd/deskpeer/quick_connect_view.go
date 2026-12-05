@@ -632,13 +632,13 @@ func (a *app) quickCodeOpticalBridge(c *ui.Context, p palette, width float32) {
 				ui.Text(c, "WebRTC P2P").FontSize(10).FontWeight(700).TextColor(p.Success)
 				ui.Text(c, "DTLS 1.3 · X25519").FontSize(9).TextColor(p.TextMuted)
 			})
-			turnLbl := tr("ONIE TURN · Off")
+			turnLbl := tr("TURN · Off")
 			turnBG := p.NeutralBadgeBG
 			turnFG := p.TextMuted
 			turnBorder := p.NeutralBadgeBorder
 			turnDot := p.TextMuted
 			if turnOn {
-				turnLbl = tr("ONIE TURN · On")
+				turnLbl = tr("TURN · On")
 				turnBG = p.WarningSoft
 				turnFG = p.Warning
 				turnBorder = p.WarningBorder

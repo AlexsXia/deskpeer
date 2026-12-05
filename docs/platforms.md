@@ -1,6 +1,6 @@
 # macOS 与 Linux 平台后端
 
-状态：代码已实现；Linux 已通过交叉构建和 ONIE 纯逻辑测试。macOS 的 CGO 后端已在 Apple Silicon Mac 上编译，ScreenCaptureKit/AVFoundation 采集、CGEvent 输入和权限诊断已做本机验证；真实跨机 P2P/TURN 会话仍在验收。Windows 仍是唯一完成完整真实端到端会话验收的平台。仓库 CI 会在 `macos-latest` 上以 CGO 编译 macOS 后端，并在 `ubuntu-latest` 上执行纯逻辑测试。
+状态：代码已实现；Linux 已通过交叉构建和 远程 Linux 纯逻辑测试。macOS 的 CGO 后端已在 Apple Silicon Mac 上编译，ScreenCaptureKit/AVFoundation 采集、CGEvent 输入和权限诊断已做本机验证；锁屏兼容抓帧已实现但尚未完成锁屏/解锁真机验收，真实跨机 P2P/TURN 会话仍在验收。Windows 仍是唯一完成完整真实端到端会话验收的平台。仓库 CI 会在 `macos-latest` 上以 CGO 编译 macOS 后端，并在 `ubuntu-latest` 上执行纯逻辑测试。
 
 ## Linux
 
@@ -125,7 +125,7 @@ brew install ffmpeg
 
 首次运行需在“系统设置 -> 隐私与安全性”授予：
 
-- 屏幕录制：ScreenCaptureKit 截图。
+- 屏幕录制：ScreenCaptureKit 连续流；锁屏时回退 `CGDisplayCreateImage`。
 - 辅助功能：CGEvent 键鼠注入。
 - 麦克风：麦克风采集。
 
@@ -162,13 +162,20 @@ DESKPEER_DARWIN_SYSTEM_AUDIO_INPUT=2
 - 文本：系统自带 `pbcopy` / `pbpaste`。
 - PNG：通过系统自带 `osascript` 写入/读取 `«class PNGf»`。
 
+### 锁屏采集
+
+- 默认 `ScreenCaptureKit` 连续流在 macOS 锁定/解锁时可能被系统失效。Agent 每 250 ms 检查当前 Quartz 会话的 `CGSSessionScreenIsLocked`；锁屏态自动切到 `CGDisplayCreateImage` 兼容抓帧，最高 15 fps 新鲜帧，编码器仍按会话目标 FPS 补帧，解锁后重建 ScreenCaptureKit。
+- 该回退不安装 root LaunchDaemon，也不需要 Apple 的 `com.apple.developer.persistent-content-capture` entitlement；它仍使用同一套 Screen Recording TCC 授权。
+- 强制旧路径可设置 `DESKPEER_CAPTURE_BACKEND=sck`（始终 ScreenCaptureKit）或 `DESKPEER_CAPTURE_BACKEND=avfoundation`。若锁屏兼容抓帧返回空图，会继续尝试 ScreenCaptureKit/AVFoundation 回退，并把失败留给现有首帧/瞬态恢复逻辑。
+- **待真机验收**：macOS 锁屏/解锁切换、15 fps 新鲜帧实际可见性、编码器补帧、解锁后 SCK 重建和输入/密码框更新。
+
 ### 登录自启
 
 `deskpeer-agent autostart install --config <path>` 写入 `~/Library/LaunchAgents/top.syngnat.deskpeer.agent.plist`，通过 `launchctl bootstrap gui/$UID` 加载。真实登录启动待 Mac 真机验收。
 
 ## 真机验收清单
 
-- macOS：ScreenCaptureKit 画面、CGEvent 鼠标/键盘/Unicode、三处隐私权限、麦克风和 BlackHole 系统声音、pbcopy/pbpaste PNG、固定开发签名后的 TCC 复授权、`DeskPeerAgent.app` helper 签名与 entitlements、真实跨机 P2P/TURN 会话。
+- macOS：ScreenCaptureKit 画面、锁屏 `CGDisplayCreateImage` 兼容抓帧与解锁重建、CGEvent 鼠标/键盘/Unicode、三处隐私权限、麦克风和 BlackHole 系统声音、pbcopy/pbpaste PNG、固定开发签名后的 TCC 复授权、`DeskPeerAgent.app` helper 签名与 entitlements、真实跨机 P2P/TURN 会话。
 - Linux X11：Xinerama 双屏、XTEST 鼠标/键盘、xclip 文本和 PNG、PulseAudio monitor 系统声音。
 - Linux Wayland：grim 或 gnome-screenshot/spectacle 截图、ydotool/ydotoold 输入、wl-clipboard、显式屏幕尺寸。
 - 两端均需补：断网重连、2 小时稳定性、真实文件传输和 P2P/TURN 双路径。

@@ -39,7 +39,7 @@ var settingsCategoryList = []settingsCategoryMeta{
 	{settingsCatAppearance, "Appearance & Language", "Configure account theme preset, color mode, and display language.", settingsSVG},
 	{settingsCatMedia, "Video & Channels", "Configure pre-connect channels and display defaults. Codec and bitrate are adjusted in the session menu.", monitorSVG},
 	{settingsCatShortcuts, "Shortcuts & Keyboard", "Customize remote session hotkeys, cross-OS key mapping, and local interception.", keyboardSVG},
-	{settingsCatNetwork, "Network & Window", "Configure signaling server, ONIE TURN relay policy, and tray close behavior.", serverSVG},
+	{settingsCatNetwork, "Network & Window", "Configure signaling server, TURN relay policy, and tray close behavior.", serverSVG},
 	{settingsCatSecurity, "Security & Host", "Manage node identity key, unattended PIN, privacy blackout, and startup options.", shieldSVG},
 	{settingsCatMacPermissions, "macOS permissions", "Check and authorize Screen Recording, Accessibility, Input Monitoring, and Full Disk Access.", shieldSVG},
 }

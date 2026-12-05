@@ -71,7 +71,7 @@ import top.syngnat.deskpeer.ui.components.StatusPill
 import top.syngnat.deskpeer.ui.components.TopBackBar
 import top.syngnat.deskpeer.ui.theme.LocalDeskPeerPalette
 
-// GuestCodeScreen implements A03 (Controller-only 12T 3x3 optical code display + native numeric inputs + ONIE TURN + Recent Dial History).
+// GuestCodeScreen implements A03 (Controller-only 12T 3x3 optical code display + native numeric inputs + TURN + Recent Dial History).
 @Composable
 fun GuestCodeScreen(
     uiState: AppUiState,
@@ -246,7 +246,7 @@ fun GuestCodeScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                // Permission Mode & Manual ONIE TURN Toggle
+                // Permission Mode & Manual TURN Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
