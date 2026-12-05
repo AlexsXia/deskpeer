@@ -131,6 +131,10 @@ struct SessionView: View {
                 requestedFps: state.requestedFps,
                 resolutionPreset: state.resolutionPreset,
                 bitrateCapMbps: state.bitrateCapMbps,
+                relayBitrateCapMbps: state.relayBitrateCapMbps,
+                activeTurnMaxKbps: vm.resolvedActiveTurnMaxKbps(fallback: state.activeTurnMaxKbps),
+                selectedEncoderSpeed: state.encoderSpeed,
+                activeEncoderSpeed: state.activeEncoderSpeed,
                 pathLabel: state.pathLabel,
                 rttMs: state.rttMs,
                 width: state.frameWidth,
@@ -141,6 +145,11 @@ struct SessionView: View {
                 framesDecoded: state.framesDecoded,
                 framesDropped: state.framesDropped,
                 canRetryWithTurn: state.canRetryWithTurn,
+                preferredTurnNode: vm.preferredTurnNode,
+                turnNodes: vm.displayTurnNodes,
+                turnProbes: vm.turnProbes,
+                turnProbeBusy: vm.turnProbeBusy,
+                activeTurnHost: vm.activeTurnHost,
                 onSelectFps: { fps in
                     engine.selectFps(fps)
                 },
@@ -151,14 +160,29 @@ struct SessionView: View {
                     engine.selectCodec(codec)
                     Task { await vm.setPreferredCodec(codec.wireValue) }
                 },
+                onSelectEncoderSpeed: { speed in
+                    engine.selectEncoderSpeed(speed)
+                    vm.setEncoderSpeed(speed)
+                },
                 onSelectBitrateMbps: { mbps in
                     engine.selectBitrateCapMbps(mbps)
-                    Task { await vm.setBitrateCapMbps(mbps) }
+                    Task { await vm.applySessionBitrateCapMbps(mbps) }
                 },
                 onRetryWithTurn: {
                     showQuality = false
                     keyboardOpen = false
                     Task { await vm.retrySessionWithTurn() }
+                },
+                onSelectTurnNode: { host in
+                    showQuality = false
+                    keyboardOpen = false
+                    vm.selectTurnNode(host, reconnectSession: true)
+                },
+                onRefreshTurnNodes: {
+                    Task { await vm.refreshTurnNodes(force: true) }
+                },
+                onAppearRefreshTurnNodes: {
+                    Task { await vm.refreshTurnNodes(force: false) }
                 }
             )
             .environment(\.deskPeerPalette, p)

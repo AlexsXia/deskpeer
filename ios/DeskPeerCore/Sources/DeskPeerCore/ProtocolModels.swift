@@ -493,22 +493,63 @@ public struct DeviceListResponse: Codable, Sendable {
     }
 }
 
-public struct IceCredentials: Codable, Sendable {
+public struct TurnNodeInfo: Codable, Equatable, Sendable {
+    public let host: String
+    public let label: String?
+    public let urls: [String]
+    public let maxKbps: Int
+
+    enum CodingKeys: String, CodingKey {
+        case host, label, urls
+        case maxKbps = "max_kbps"
+    }
+
+    public init(host: String, label: String? = nil, urls: [String], maxKbps: Int = 0) {
+        self.host = host
+        self.label = label
+        self.urls = urls
+        self.maxKbps = maxKbps
+    }
+
+    public var displayName: String {
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmedLabel.isEmpty ? host : trimmedLabel
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+        label = try c.decodeIfPresent(String.self, forKey: .label)
+        urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
+        maxKbps = try c.decodeIfPresent(Int.self, forKey: .maxKbps) ?? 0
+    }
+}
+
+public struct IceCredentials: Codable, Equatable, Sendable {
     public var urls: [String]
     public var username: String
     public var credential: String
     public var expiresAt: Int64
+    public let turnNodes: [TurnNodeInfo]?
 
     enum CodingKeys: String, CodingKey {
         case urls, username, credential
         case expiresAt = "expires_at"
+        case turnNodes = "turn_nodes"
     }
 
-    public init(urls: [String], username: String = "", credential: String = "", expiresAt: Int64 = 0) {
+    public init(
+        urls: [String],
+        username: String = "",
+        credential: String = "",
+        expiresAt: Int64 = 0,
+        turnNodes: [TurnNodeInfo]? = nil
+    ) {
         self.urls = urls
         self.username = username
         self.credential = credential
         self.expiresAt = expiresAt
+        self.turnNodes = turnNodes
     }
 
     public init(from decoder: Decoder) throws {
@@ -517,6 +558,7 @@ public struct IceCredentials: Codable, Sendable {
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         credential = try c.decodeIfPresent(String.self, forKey: .credential) ?? ""
         expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt) ?? 0
+        turnNodes = try c.decodeIfPresent([TurnNodeInfo].self, forKey: .turnNodes)
     }
 }
 
@@ -651,6 +693,7 @@ public struct SessionRequestPayload: Codable, Sendable {
     public var videoCodecs: [String]?
     public var videoCodec: String?
     public var transport: String?
+    public let turnHost: String?
     public var natType: String?
     public var natPortStep: Int?
     public var requestedPermissions: Permissions?
@@ -660,6 +703,7 @@ public struct SessionRequestPayload: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case mode, unattended, capabilities, transport
+        case turnHost = "turn_host"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
         case natType = "nat_type"
@@ -677,6 +721,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         videoCodecs: [String]? = nil,
         videoCodec: String? = nil,
         transport: String? = nil,
+        turnHost: String? = nil,
         natType: String? = nil,
         natPortStep: Int? = nil,
         requestedPermissions: Permissions? = nil,
@@ -690,6 +735,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         self.videoCodecs = videoCodecs
         self.videoCodec = videoCodec
         self.transport = transport
+        self.turnHost = turnHost
         self.natType = natType
         self.natPortStep = natPortStep
         self.requestedPermissions = requestedPermissions
@@ -706,6 +752,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
         videoCodec = try c.decodeIfPresent(String.self, forKey: .videoCodec)
         transport = try c.decodeIfPresent(String.self, forKey: .transport)
+        turnHost = try c.decodeIfPresent(String.self, forKey: .turnHost)
         natType = try c.decodeIfPresent(String.self, forKey: .natType)
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         requestedPermissions = try c.decodeIfPresent(Permissions.self, forKey: .requestedPermissions)
@@ -898,18 +945,32 @@ public struct VideoSettings: Codable, Sendable {
     public var height: Int
     public var codec: String?
     public var maxBitrateKbps: Int?
+    public var encoderSpeed: String?
+    public var encoderSpeedActive: String?
 
     enum CodingKeys: String, CodingKey {
         case fps, width, height, codec
         case maxBitrateKbps = "max_bitrate_kbps"
+        case encoderSpeed = "encoder_speed"
+        case encoderSpeedActive = "encoder_speed_active"
     }
 
-    public init(fps: Int, width: Int, height: Int, codec: String? = nil, maxBitrateKbps: Int? = nil) {
+    public init(
+        fps: Int,
+        width: Int,
+        height: Int,
+        codec: String? = nil,
+        maxBitrateKbps: Int? = nil,
+        encoderSpeed: String? = nil,
+        encoderSpeedActive: String? = nil
+    ) {
         self.fps = fps
         self.width = width
         self.height = height
         self.codec = codec
         self.maxBitrateKbps = maxBitrateKbps
+        self.encoderSpeed = encoderSpeed
+        self.encoderSpeedActive = encoderSpeedActive
     }
 
     public init(from decoder: Decoder) throws {
@@ -919,6 +980,8 @@ public struct VideoSettings: Codable, Sendable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         codec = try c.decodeIfPresent(String.self, forKey: .codec)
         maxBitrateKbps = try c.decodeIfPresent(Int.self, forKey: .maxBitrateKbps)
+        encoderSpeed = try c.decodeIfPresent(String.self, forKey: .encoderSpeed)
+        encoderSpeedActive = try c.decodeIfPresent(String.self, forKey: .encoderSpeedActive)
     }
 }
 

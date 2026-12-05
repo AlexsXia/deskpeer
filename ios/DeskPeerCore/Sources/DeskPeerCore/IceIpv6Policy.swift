@@ -176,6 +176,15 @@ public enum IceIpv6Policy {
         return out
     }
 
+    /// Filters an incoming remote SDP (answer) from the host agent.
+    /// In forced TURN mode (`p2pOnly = false`), the local peer uses `.relay`
+    /// transport policy, so accepting remote host/srflx candidates lets ICE use
+    /// a single-leg TURN path (controller-relay <-> agent-srflx) while keeping
+    /// relay <-> relay as fallback.
+    public static func prioritizeAndFilterRemoteSdp(sdp: String, p2pOnly: Bool) -> String {
+        prioritizeAndFilterSdp(sdp: sdp, forceRelay: false, p2pOnly: p2pOnly)
+    }
+
     private static func isEmbeddedCandidateAllowed(_ candAttr: String, forceRelay: Bool, p2pOnly: Bool) -> Bool {
         if VideoCodecNegotiation.isFakeIpIceCandidate(candAttr) ||
             VideoCodecNegotiation.isLoopbackOrUnspecifiedIceCandidate(candAttr) ||

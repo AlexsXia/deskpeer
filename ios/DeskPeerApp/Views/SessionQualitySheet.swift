@@ -8,6 +8,10 @@ struct SessionQualitySheet: View {
     let requestedFps: Int
     let resolutionPreset: ResolutionPreset
     let bitrateCapMbps: Int
+    var relayBitrateCapMbps: Int = 0
+    var activeTurnMaxKbps: Int = 0
+    let selectedEncoderSpeed: EncoderSpeed
+    let activeEncoderSpeed: EncoderSpeed?
     let pathLabel: String
     let rttMs: Int?
     let width: Int?
@@ -18,11 +22,20 @@ struct SessionQualitySheet: View {
     let framesDecoded: Int64?
     let framesDropped: Int64?
     let canRetryWithTurn: Bool
+    var preferredTurnNode: String = ""
+    var turnNodes: [TurnNodeInfo] = []
+    var turnProbes: [String: TurnNodeProbeResult] = [:]
+    var turnProbeBusy: Bool = false
+    var activeTurnHost: String = ""
     let onSelectFps: (Int) -> Void
     let onSelectResolution: (ResolutionPreset) -> Void
     let onSelectCodec: (VideoCodec) -> Void
+    let onSelectEncoderSpeed: (EncoderSpeed) -> Void
     let onSelectBitrateMbps: (Int) -> Void
     let onRetryWithTurn: () -> Void
+    var onSelectTurnNode: (String) -> Void = { _ in }
+    var onRefreshTurnNodes: () -> Void = {}
+    var onAppearRefreshTurnNodes: () -> Void = {}
 
     @State private var bitrateSlider: Double = 16
 
@@ -110,9 +123,26 @@ struct SessionQualitySheet: View {
                             }
                         }
 
+                        encoderSpeedSection
+
                         bitrateSection
 
-                        if canRetryWithTurn && !pathLabel.uppercased().contains("TURN") {
+                        if !turnNodes.isEmpty || isTurnPath {
+                            TurnNodeSelectorView(
+                                preferredHost: preferredTurnNode,
+                                nodes: turnNodes,
+                                probes: turnProbes,
+                                probeBusy: turnProbeBusy,
+                                activeHost: activeTurnHost,
+                                isTurnActive: isTurnPath,
+                                isSignedIn: true,
+                                inSession: true,
+                                onSelect: onSelectTurnNode,
+                                onRefresh: onRefreshTurnNodes
+                            )
+                        }
+
+                        if canRetryWithTurn && !isTurnPath {
                             Button(action: onRetryWithTurn) {
                                 HStack {
                                     Image(systemName: "arrow.triangle.2.circlepath")
@@ -143,38 +173,108 @@ struct SessionQualitySheet: View {
         }
         .preferredColorScheme(.dark)
         .presentationDetents([.medium, .large])
-        .onAppear { syncBitrateSlider(bitrateCapMbps) }
-        .onChange(of: bitrateCapMbps) { syncBitrateSlider($0) }
+        .onAppear {
+            syncBitrateSlider()
+            onAppearRefreshTurnNodes()
+        }
+        .onChange(of: effectiveSelectedBitrateMbps) { _ in syncBitrateSlider() }
+        .onChange(of: bitrateRange) { _ in syncBitrateSlider() }
+    }
+
+    private var encoderSpeedSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                sectionHeading("编码速度")
+                Spacer()
+                if selectedEncoderSpeed == .auto, let active = activeEncoderSpeed {
+                    Text("自动 · \(active.label)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(p.stageAccent)
+                }
+            }
+            HStack(spacing: 8) {
+                ForEach(EncoderSpeed.allCases, id: \.rawValue) { speed in
+                    choiceChip(
+                        title: speed.label,
+                        selected: selectedEncoderSpeed == speed
+                    ) {
+                        onSelectEncoderSpeed(speed)
+                    }
+                }
+            }
+            Text("自动按被控端 CPU 性能选择，编码跟不上时自动降档。")
+                .font(.caption)
+                .foregroundColor(p.stageMuted)
+        }
+    }
+
+    private var bitrateRange: SessionBitrateRange {
+        SessionMediaPolicy.bitrateRange(isTurn: isTurnPath, relayNodeMaxKbps: activeTurnMaxKbps)
+    }
+
+    private var effectiveSelectedBitrateMbps: Int {
+        let range = bitrateRange
+        if range.isLowBandwidthRelay {
+            return SessionMediaPolicy.normalizeBitrateCapMbps(relayBitrateCapMbps, range: range)
+        }
+        return SessionMediaPolicy.normalizeBitrateCapMbps(bitrateCapMbps, range: range)
     }
 
     private var bitrateSection: some View {
-        let rounded = Int(bitrateSlider.rounded())
-        let valueLabel = (bitrateCapMbps <= 0 && rounded == 16) ? "自动（16 Mbps）" : "\(rounded) Mbps"
+        let range = bitrateRange
+        let selectedMbps = effectiveSelectedBitrateMbps
+        let isAuto = selectedMbps <= 0
+        let rounded = min(max(Int(bitrateSlider.rounded()), range.minMbps), range.maxMbps)
+        let valueLabel = (isAuto && rounded == range.autoMbps)
+            ? "自动（\(range.autoMbps) Mbps）"
+            : "\(rounded) Mbps"
+        let clampedBinding = Binding<Double>(
+            get: { min(max(bitrateSlider, Double(range.minMbps)), Double(range.maxMbps)) },
+            set: { bitrateSlider = $0 }
+        )
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 sectionHeading("码率上限")
-                Spacer()
+                if let capLabel = range.capLabel {
+                    Text(capLabel)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundColor(p.stageText)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(p.stageSurface)
+                                .overlay(Capsule().stroke(p.stageBorder, lineWidth: 1))
+                        )
+                }
+                Spacer(minLength: 4)
                 Text(valueLabel)
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundColor(p.stageAccent)
+                    .lineLimit(1)
             }
-            Slider(
-                value: $bitrateSlider,
-                in: 4...100,
-                step: 1,
-                onEditingChanged: { editing in
-                    if !editing {
-                        onSelectBitrateMbps(SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded())))
+            if range.maxMbps > range.minMbps {
+                Slider(
+                    value: clampedBinding,
+                    in: Double(range.minMbps)...Double(range.maxMbps),
+                    step: 1,
+                    onEditingChanged: { editing in
+                        if !editing {
+                            onSelectBitrateMbps(
+                                SessionMediaPolicy.normalizeBitrateCapMbps(Int(bitrateSlider.rounded()), range: range)
+                            )
+                        }
                     }
-                }
-            )
-            .tint(p.stageAccent)
+                )
+                .tint(p.stageAccent)
+            }
             HStack(spacing: 8) {
-                choiceChip(title: "自动", selected: bitrateCapMbps <= 0) {
+                choiceChip(title: "自动", selected: isAuto) {
                     onSelectBitrateMbps(0)
                 }
-                ForEach([8, 16, 24, 50], id: \.self) { mbps in
-                    choiceChip(title: "\(mbps)M", selected: bitrateCapMbps == mbps) {
+                ForEach(range.presets, id: \.self) { mbps in
+                    choiceChip(title: "\(mbps)M", selected: !isAuto && selectedMbps == mbps) {
                         onSelectBitrateMbps(mbps)
                     }
                 }
@@ -182,8 +282,10 @@ struct SessionQualitySheet: View {
         }
     }
 
-    private func syncBitrateSlider(_ capMbps: Int) {
-        bitrateSlider = Double(capMbps > 0 ? min(max(capMbps, 4), 100) : 16)
+    private func syncBitrateSlider() {
+        let range = bitrateRange
+        let selected = effectiveSelectedBitrateMbps
+        bitrateSlider = Double(selected > 0 ? selected : range.autoMbps)
     }
 
     private var diagnosticsCard: some View {
@@ -198,7 +300,7 @@ struct SessionQualitySheet: View {
             )
             diagnosticRow(
                 label: "当前编码与链路",
-                value: "\(activeCodec.hudLabel) · \(pathLabel.isEmpty ? "P2P" : pathLabel)" + (rttMs.map { " (\($0)ms)" } ?? "")
+                value: "\(activeCodec.hudLabel) · \(pathSummary)" + (rttMs.map { " (\($0)ms)" } ?? "")
             )
             diagnosticRow(
                 label: "当前解码器",
@@ -220,6 +322,19 @@ struct SessionQualitySheet: View {
                         .stroke(p.stageBorder, lineWidth: 1)
                 )
         )
+    }
+
+    private var isTurnPath: Bool {
+        pathLabel.uppercased().contains("TURN")
+    }
+
+    private var pathSummary: String {
+        let base = pathLabel.isEmpty ? "P2P" : pathLabel
+        guard isTurnPath else { return base }
+        let normActive = TurnNodeSelector.normalizeHost(activeTurnHost)
+        guard !normActive.isEmpty else { return base }
+        let label = turnNodes.first(where: { $0.host == normActive })?.displayName ?? normActive
+        return "\(base) · \(label)"
     }
 
     private var streamSummary: String {

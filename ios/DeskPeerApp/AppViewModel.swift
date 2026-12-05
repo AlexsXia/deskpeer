@@ -41,6 +41,10 @@ struct SessionChromeSnapshot: Equatable {
     var requestedFps: Int
     var resolutionPreset: ResolutionPreset
     var bitrateCapMbps: Int
+    var relayBitrateCapMbps: Int
+    var activeTurnMaxKbps: Int
+    var encoderSpeed: EncoderSpeed
+    var activeEncoderSpeed: EncoderSpeed?
     var frameWidth: Int?
     var frameHeight: Int?
     var videoFrameSeen: Bool
@@ -62,6 +66,10 @@ struct SessionChromeSnapshot: Equatable {
         self.requestedFps = s.requestedFps
         self.resolutionPreset = s.resolutionPreset
         self.bitrateCapMbps = s.bitrateCapMbps
+        self.relayBitrateCapMbps = s.relayBitrateCapMbps
+        self.activeTurnMaxKbps = s.activeTurnMaxKbps
+        self.encoderSpeed = s.encoderSpeed
+        self.activeEncoderSpeed = s.activeEncoderSpeed
         self.frameWidth = s.frameWidth
         self.frameHeight = s.frameHeight
         self.videoFrameSeen = s.videoFrameSeen
@@ -127,7 +135,15 @@ final class AppViewModel: ObservableObject {
     @Published var colorMode: String
     @Published var preferredCodec: String
     @Published var bitrateCapMbps: Int = 0
+    @Published var encoderSpeed: EncoderSpeed = .auto
     @Published var defaultTurn: Bool
+    @Published var preferredTurnNode: String
+    @Published var turnNodes: [TurnNodeInfo] = []
+    @Published var turnProbes: [String: TurnNodeProbeResult] = [:]
+    @Published var turnProbeBusy: Bool = false
+    @Published var activeTurnHost: String = ""
+    @Published var activeTurnMaxKbps: Int = 0
+    @Published var relayBitrateCapMbps: Int = 0
     @Published var trackpadSensitivity: Double
     @Published var hapticFeedback: Bool
     @Published var defaultPointerMode: String
@@ -144,6 +160,11 @@ final class AppViewModel: ObservableObject {
     let sessionTelemetry = SessionTelemetryStore()
     private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
+
+    private static let turnProbeCacheTTL: TimeInterval = 45.0
+    private var turnProbedAtUptime: TimeInterval = 0
+    private var turnProbeTask: Task<Void, Never>?
+    private var turnProbeGeneration: UInt64 = 0
 
     private var refreshTask: Task<Void, Never>?
     private var accountSyncTask: Task<Void, Never>?
@@ -167,7 +188,9 @@ final class AppViewModel: ObservableObject {
         self.themePreset = store.themePreset(defaultPreset: "12t")
         self.colorMode = store.colorMode(defaultMode: "dark")
         self.preferredCodec = store.preferredCodec(defaultCodec: "auto")
+        self.encoderSpeed = EncoderSpeed.fromWire(store.encoderSpeed())
         self.defaultTurn = store.defaultTurn()
+        self.preferredTurnNode = store.preferredTurnNode()
         self.trackpadSensitivity = store.trackpadSensitivity()
         self.hapticFeedback = store.hapticFeedback()
         self.defaultPointerMode = store.defaultPointerMode()
@@ -176,7 +199,11 @@ final class AppViewModel: ObservableObject {
                 self?.handleBackgroundDownloadEvent(event)
             }
         }
-        networkPathObserver.start()
+        networkPathObserver.start { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.turnProbedAtUptime = 0
+            }
+        }
     }
 
     deinit {
@@ -325,6 +352,9 @@ final class AppViewModel: ObservableObject {
                 self.user = restored
                 try? await ensureControllerRegistered()
                 await refreshDevicesAndPreferences()
+                Task { @MainActor [weak self] in
+                    await self?.refreshTurnNodes(force: false)
+                }
                 startAutoRefresh()
                 startAccountSyncLoop()
             }
@@ -370,6 +400,7 @@ final class AppViewModel: ObservableObject {
                 devices = []
                 registeredControllerId = nil
                 lastAccountPrefs = AccountPreferences()
+                resetTurnNodeCache()
             }
             try await api.configure(baseUrl: normalized)
             serverURL = await api.currentBaseUrl()
@@ -397,6 +428,9 @@ final class AppViewModel: ObservableObject {
             self.user = signedUser
             try await ensureControllerRegistered()
             await refreshDevicesAndPreferences()
+            Task { @MainActor [weak self] in
+                await self?.refreshTurnNodes(force: false)
+            }
             startAutoRefresh()
             startAccountSyncLoop()
         } catch let apiError as ApiException where apiError.code == "weak_password" {
@@ -419,6 +453,7 @@ final class AppViewModel: ObservableObject {
         devices = []
         registeredControllerId = nil
         lastAccountPrefs = AccountPreferences()
+        resetTurnNodeCache()
         showToast("已退出账号")
     }
 
@@ -442,6 +477,11 @@ final class AppViewModel: ObservableObject {
             devices = filterVisibleDevices(list, controllerId: selfId)
             if let prefs = try? await api.getPreferences().preferences {
                 applyAccountPreferences(prefs)
+            }
+            if turnNodes.isEmpty {
+                Task { @MainActor [weak self] in
+                    await self?.refreshTurnNodes(force: false)
+                }
             }
         } catch {
             errorMessage = friendlyError(error)
@@ -506,10 +546,202 @@ final class AppViewModel: ObservableObject {
         await syncPreferences()
     }
 
+    func resolvedActiveTurnMaxKbps(fallback: Int = 0) -> Int {
+        if fallback > 0 { return fallback }
+        if activeTurnMaxKbps > 0 { return activeTurnMaxKbps }
+        let creds = IceCredentials(urls: [], turnNodes: turnNodes)
+        if !activeTurnHost.isEmpty {
+            let cap = TurnNodeSelector.nodeMaxKbps(in: creds, host: activeTurnHost)
+            if cap > 0 { return cap }
+        }
+        if !preferredTurnNode.isEmpty {
+            let cap = TurnNodeSelector.nodeMaxKbps(in: creds, host: preferredTurnNode)
+            if cap > 0 { return cap }
+        }
+        return TurnNodeSelector.nodeMaxKbps(in: creds, host: "")
+    }
+
+    func applySessionBitrateCapMbps(_ mbps: Int) async {
+        let isTurn = activeSessionEngine != nil &&
+            (lastSessionForceTurn || sessionTelemetry.pathLabel.uppercased().contains("TURN"))
+        let turnMaxKbps = isTurn
+            ? resolvedActiveTurnMaxKbps(fallback: activeSessionState?.activeTurnMaxKbps ?? 0)
+            : 0
+        let range = SessionMediaPolicy.bitrateRange(isTurn: isTurn, relayNodeMaxKbps: turnMaxKbps)
+        let normalized = SessionMediaPolicy.normalizeBitrateCapMbps(mbps, range: range)
+        if range.isLowBandwidthRelay {
+            relayBitrateCapMbps = normalized
+            return
+        }
+        relayBitrateCapMbps = 0
+        bitrateCapMbps = normalized
+        await syncPreferences()
+    }
+
+    func setEncoderSpeed(_ speed: EncoderSpeed) {
+        encoderSpeed = speed
+        store.setEncoderSpeed(speed.wireValue ?? "")
+    }
+
     func setDefaultTurn(_ enabled: Bool) async {
         defaultTurn = enabled
         store.setDefaultTurn(enabled)
         await syncPreferences()
+    }
+
+    var displayTurnNodes: [TurnNodeInfo] {
+        var list = turnNodes
+        let pref = TurnNodeSelector.normalizeHost(preferredTurnNode)
+        if !pref.isEmpty && !list.contains(where: { $0.host == pref }) {
+            list.append(TurnNodeInfo(host: pref, label: nil, urls: []))
+        }
+        return list
+    }
+
+    func turnNodeDisplayName(_ host: String) -> String {
+        let norm = TurnNodeSelector.normalizeHost(host)
+        if norm.isEmpty {
+            return "自动选择（最低延迟）"
+        }
+        if let match = turnNodes.first(where: { $0.host == norm }) {
+            return match.displayName
+        }
+        return norm
+    }
+
+    func refreshTurnNodes(force: Bool = false) async {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && !turnNodes.isEmpty && turnProbedAtUptime > 0 && (now - turnProbedAtUptime) < Self.turnProbeCacheTTL {
+            return
+        }
+        if turnProbeBusy {
+            if !force {
+                return
+            }
+            turnProbeTask?.cancel()
+            turnProbeTask = nil
+        }
+        turnProbeGeneration &+= 1
+        let gen = turnProbeGeneration
+        turnProbeBusy = true
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.turnProbeGeneration == gen {
+                    self.turnProbeBusy = false
+                    self.turnProbeTask = nil
+                }
+            }
+            var nodes: [TurnNodeInfo] = []
+            let hasGuest = await self.api.hasGuestSession()
+            if self.user != nil || hasGuest {
+                if let rawIce = try? await self.api.ice() {
+                    let repaired = NatProbe.repairFakeIceCredentials(rawIce)
+                    nodes = TurnNodeSelector.extractNodes(from: repaired)
+                }
+            }
+            if nodes.isEmpty {
+                nodes = self.turnNodes
+            }
+            guard !nodes.isEmpty, !Task.isCancelled else {
+                return
+            }
+            self.turnNodes = nodes
+            let results = await TurnNodeProber.probeNodes(nodes, timeoutSeconds: 1.2)
+            guard !Task.isCancelled, self.turnProbeGeneration == gen else { return }
+            self.recordTurnProbeResults(nodes: nodes, results: results)
+        }
+        turnProbeTask = task
+        await task.value
+    }
+
+    func selectTurnNode(_ host: String, reconnectSession: Bool) {
+        let normalized = TurnNodeSelector.normalizeHost(host)
+        let changed = preferredTurnNode != normalized
+        preferredTurnNode = normalized
+        store.setPreferredTurnNode(normalized)
+
+        if reconnectSession, activeSessionEngine != nil, let target = lastSessionTarget {
+            if lastSessionForceTurn && !changed && !normalized.isEmpty && activeTurnHost == normalized {
+                return
+            }
+            p2pAutoRetryCount = 0
+            let nodeLabel = turnNodeDisplayName(normalized)
+            let statusMsg = normalized.isEmpty
+                ? "正在切换为自动选择 TURN 中继重连…"
+                : "正在切换至 \(nodeLabel) TURN 中继重连…"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch target {
+                case .device(let device, let pin, let permissions):
+                    await self.connectToDevice(
+                        device,
+                        pin: pin,
+                        forceTurn: true,
+                        permissions: permissions,
+                        isAutoRetry: false,
+                        initialStatusDetail: statusMsg
+                    )
+                case .guest(let code, let pin, let permissions):
+                    await self.connectGuestCode(
+                        code,
+                        pin: pin,
+                        requireUnattended: false,
+                        forceTurn: true,
+                        permissions: permissions,
+                        initialStatusDetail: statusMsg
+                    )
+                }
+            }
+            return
+        }
+        showToast("TURN 中继节点：\(turnNodeDisplayName(normalized))")
+    }
+
+    private func recordTurnProbeResults(nodes: [TurnNodeInfo], results: [TurnNodeProbeResult]) {
+        if !nodes.isEmpty {
+            turnNodes = nodes
+        }
+        var updated = turnProbes
+        for res in results {
+            let host = TurnNodeSelector.normalizeHost(res.host)
+            if !host.isEmpty {
+                updated[host] = res
+            }
+        }
+        turnProbes = updated
+        turnProbedAtUptime = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func recordDiscoveredTurnNodes(_ nodes: [TurnNodeInfo]) {
+        guard !nodes.isEmpty else { return }
+        turnNodes = nodes
+        let now = ProcessInfo.processInfo.systemUptime
+        if nodes.count > 1 && (turnProbedAtUptime == 0 || (now - turnProbedAtUptime) >= Self.turnProbeCacheTTL) && !turnProbeBusy {
+            Task { @MainActor [weak self] in
+                await self?.refreshTurnNodes(force: false)
+            }
+        }
+    }
+
+    private func resetTurnNodeCache() {
+        turnProbeGeneration &+= 1
+        turnProbeTask?.cancel()
+        turnProbeTask = nil
+        turnProbeBusy = false
+        turnNodes = []
+        turnProbes = [:]
+        turnProbedAtUptime = 0
+        activeTurnHost = ""
+        activeTurnMaxKbps = 0
+        relayBitrateCapMbps = 0
+    }
+
+    private func turnProbeSnapshot() -> (probes: [TurnNodeProbeResult], fresh: Bool) {
+        let fresh = turnProbedAtUptime > 0 &&
+            (ProcessInfo.processInfo.systemUptime - turnProbedAtUptime) < Self.turnProbeCacheTTL
+        return (Array(turnProbes.values), fresh)
     }
 
     func setTrackpadSensitivity(_ value: Double) {
@@ -556,6 +788,7 @@ final class AppViewModel: ObservableObject {
             let effectiveForceTurn = forceTurn ?? defaultTurn
             lastSessionTarget = .device(target: target, pin: cleanPin, permissions: permissions)
             lastSessionForceTurn = effectiveForceTurn
+            let probeState = turnProbeSnapshot()
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
@@ -567,9 +800,13 @@ final class AppViewModel: ObservableObject {
                 forceTurn: effectiveForceTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
+                initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 forceNatRefresh: isAutoRetry,
-                initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil)
+                initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? "P2P 直连受阻，正在自动重试一次…" : nil),
+                preferredTurnNode: preferredTurnNode,
+                cachedTurnProbes: probeState.probes,
+                turnProbesFresh: probeState.fresh
             )
             attachSession(engine, isGuest: false, resetAutoRetry: !isAutoRetry)
         } catch {
@@ -616,6 +853,7 @@ final class AppViewModel: ObservableObject {
             recentCodes = store.loadRecentCodes()
             lastSessionTarget = .guest(code: normalized, pin: effectivePin, permissions: permissions)
             lastSessionForceTurn = forceTurn
+            let probeState = turnProbeSnapshot()
             let engine = WebRTCSessionEngine(
                 api: api,
                 identity: identity,
@@ -626,8 +864,12 @@ final class AppViewModel: ObservableObject {
                 forceTurn: forceTurn,
                 preferredCodec: VideoCodec.fromWire(preferredCodec) ?? .auto,
                 maxBitrateKbps: bitrateCapMbps > 0 ? bitrateCapMbps * 1000 : 0,
+                initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
-                initialStatusDetail: initialStatusDetail
+                initialStatusDetail: initialStatusDetail,
+                preferredTurnNode: preferredTurnNode,
+                cachedTurnProbes: probeState.probes,
+                turnProbesFresh: probeState.fresh
             )
             attachSession(engine, isGuest: true, resetAutoRetry: true)
         } catch {
@@ -657,6 +899,9 @@ final class AppViewModel: ObservableObject {
         activeSessionEngine?.close()
         activeSessionEngine = nil
         activeSessionState = nil
+        activeTurnHost = ""
+        activeTurnMaxKbps = 0
+        relayBitrateCapMbps = 0
         sessionChromeStore.publish(nil)
         sessionTelemetry.publish(nil)
         if clearGuest {
@@ -684,6 +929,20 @@ final class AppViewModel: ObservableObject {
             Task { @MainActor [weak self, weak engine] in
                 guard let self, let engine, self.activeSessionEngine === engine else { return }
                 await self.handleForegroundReconnectIfNeeded(engine: engine)
+            }
+        }
+        engine.onTurnResolved = { [weak self, weak engine] nodes, freshProbes, chosenHost, resolvedMaxKbps in
+            Task { @MainActor [weak self, weak engine] in
+                guard let self else { return }
+                if let freshProbes {
+                    self.recordTurnProbeResults(nodes: nodes, results: freshProbes)
+                } else if !nodes.isEmpty {
+                    self.recordDiscoveredTurnNodes(nodes)
+                }
+                if let engine, self.activeSessionEngine === engine {
+                    self.activeTurnHost = chosenHost
+                    self.activeTurnMaxKbps = resolvedMaxKbps
+                }
             }
         }
         activeSessionEngine = engine

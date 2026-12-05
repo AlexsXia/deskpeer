@@ -14,6 +14,7 @@ struct N4SessionView: View {
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
     let onCodecChange: (VideoCodec) -> Void
+    let onEncoderSpeedChange: (EncoderSpeed) -> Void
     let onBitrateChange: (Int) -> Void
     let onRetryWithTurn: () -> Void
     let onDisconnect: () -> Void
@@ -55,6 +56,7 @@ struct N4SessionView: View {
         onSensitivityChange: @escaping (Double) -> Void,
         onHapticsChange: @escaping (Bool) -> Void,
         onCodecChange: @escaping (VideoCodec) -> Void = { _ in },
+        onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
         onBitrateChange: @escaping (Int) -> Void = { _ in },
         onRetryWithTurn: @escaping () -> Void,
         onDisconnect: @escaping () -> Void
@@ -68,6 +70,7 @@ struct N4SessionView: View {
         self.onSensitivityChange = onSensitivityChange
         self.onHapticsChange = onHapticsChange
         self.onCodecChange = onCodecChange
+        self.onEncoderSpeedChange = onEncoderSpeedChange
         self.onBitrateChange = onBitrateChange
         self.onRetryWithTurn = onRetryWithTurn
         self.onDisconnect = onDisconnect
@@ -139,6 +142,7 @@ struct N4SessionView: View {
                 onFps: { engine.selectFps($0) },
                 onResolution: { engine.selectResolution($0) },
                 onCodec: { codec in engine.selectCodec(codec); onCodecChange(codec) },
+                onEncoderSpeed: { speed in engine.selectEncoderSpeed(speed); onEncoderSpeedChange(speed) },
                 onBitrateMbps: { mbps in engine.selectBitrateCapMbps(mbps); onBitrateChange(mbps) },
                 onRetryWithTurn: {
                     activeDrawer = .none
@@ -341,7 +345,7 @@ struct N4SessionView: View {
                     Spacer()
                     VStack(spacing: 6) {
                         if chrome.permissions.keyboard {
-                            N4SessionShortcutStrip(onSendKey: sendKey, onSendShortcut: sendShortcut)
+                            N4SessionShortcutStrip(targetPlatform: chrome.targetPlatform, onSendShortcut: sendShortcut)
                         }
                         N4SessionToolRail(
                             chrome: chrome,

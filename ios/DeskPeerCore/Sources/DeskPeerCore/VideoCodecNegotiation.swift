@@ -395,6 +395,18 @@ public enum VideoCodecNegotiation {
         return forceTurn ? isRelay : !isRelay
     }
 
+    /// Filters an incoming remote trickle ICE candidate. When `forceTurn` is true,
+    /// local gathering is `.relay` only, so remote host/srflx/relay candidates
+    /// are accepted to allow single-leg TURN (local relay <-> remote srflx) with
+    /// relay <-> relay as fallback.
+    public static func isRemoteIceCandidateAllowed(_ candidate: String, forceTurn: Bool) -> Bool {
+        if isFakeIpIceCandidate(candidate) || isLoopbackOrUnspecifiedIceCandidate(candidate) || IceIpv6Policy.isDisallowedIpv6Candidate(candidate) {
+            return false
+        }
+        let isRelay = candidate.lowercased().contains(" typ relay")
+        return forceTurn ? true : !isRelay
+    }
+
     public static func isFakeIpIceCandidate(_ candidate: String) -> Bool {
         let tokens = candidate.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: { $0.isWhitespace })
         guard tokens.count > 4 else { return false }

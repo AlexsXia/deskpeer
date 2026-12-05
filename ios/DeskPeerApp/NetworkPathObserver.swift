@@ -4,12 +4,12 @@ import Network
 
 /// Observes system network path transitions (Wi-Fi <-> cellular, VPN toggle, link loss)
 /// and invalidates cached NAT probe results so subsequent P2P negotiations re-probe.
-final class NetworkPathObserver {
+final class NetworkPathObserver: @unchecked Sendable {
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "top.syngnat.deskpeer.network-path-observer")
     private var lastSignature: String?
 
-    func start() {
+    func start(onPathChanged: (@Sendable () -> Void)? = nil) {
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let signature = Self.pathSignature(path)
@@ -17,6 +17,7 @@ final class NetworkPathObserver {
                 if prev != signature {
                     self.lastSignature = signature
                     NatProbe.shared.invalidate()
+                    onPathChanged?()
                 }
             } else {
                 self.lastSignature = signature

@@ -855,11 +855,41 @@ public final class NatProbe: @unchecked Sendable {
         return false
     }
 
+    public static func repairFakeIceCredentials(_ creds: IceCredentials) -> IceCredentials {
+        return repairFakeIceCredentials(creds, lookup: resolveIPv4Strings)
+    }
+
+    public static func repairFakeIceCredentials(_ creds: IceCredentials, lookup: (String) -> [String]) -> IceCredentials {
+        let nodeUrls = creds.turnNodes?.flatMap(\.urls) ?? []
+        let replacements = fakeIceHostReplacements(urls: creds.urls + nodeUrls, lookup: lookup)
+        guard !replacements.isEmpty else { return creds }
+        let repairedUrls = creds.urls.map { rewritePlainIceUrl($0, replacements: replacements) }
+        let repairedNodes: [TurnNodeInfo]? = creds.turnNodes?.map { node in
+            let normHost = TurnNodeSelector.normalizeHost(node.host)
+            let newHost = replacements[node.host] ?? replacements[normHost] ?? node.host
+            let newUrls = node.urls.map { rewritePlainIceUrl($0, replacements: replacements) }
+            return TurnNodeInfo(host: newHost, label: node.label, urls: newUrls, maxKbps: node.maxKbps)
+        }
+        return IceCredentials(
+            urls: repairedUrls,
+            username: creds.username,
+            credential: creds.credential,
+            expiresAt: creds.expiresAt,
+            turnNodes: repairedNodes
+        )
+    }
+
     public static func repairFakeIceUrls(_ urls: [String]) -> [String] {
         return repairFakeIceUrls(urls, lookup: resolveIPv4Strings)
     }
 
     public static func repairFakeIceUrls(_ urls: [String], lookup: (String) -> [String]) -> [String] {
+        let replacements = fakeIceHostReplacements(urls: urls, lookup: lookup)
+        guard !replacements.isEmpty else { return urls }
+        return urls.map { rewritePlainIceUrl($0, replacements: replacements) }
+    }
+
+    private static func fakeIceHostReplacements(urls: [String], lookup: (String) -> [String]) -> [String: String] {
         var replacements: [String: String] = [:]
         var checked: Set<String> = []
         for raw in urls {
@@ -874,15 +904,18 @@ public final class NatProbe: @unchecked Sendable {
             }
             if let real = resolveSiblingRealIPv4(host: host, lookup: lookup) {
                 replacements[host] = real
+                replacements[host.lowercased()] = real
             }
         }
-        guard !replacements.isEmpty else { return urls }
-        return urls.map { raw in
-            guard let parsed = parsePlainIceUrl(raw), let replacement = replacements[parsed.host] else {
-                return raw
-            }
-            return "\(parsed.scheme)\(replacement):\(parsed.port)\(parsed.query)"
+        return replacements
+    }
+
+    private static func rewritePlainIceUrl(_ raw: String, replacements: [String: String]) -> String {
+        guard let parsed = parsePlainIceUrl(raw),
+              let replacement = replacements[parsed.host] ?? replacements[parsed.host.lowercased()] else {
+            return raw
         }
+        return "\(parsed.scheme)\(replacement):\(parsed.port)\(parsed.query)"
     }
 
     private struct PlainIceUrl {

@@ -30,6 +30,10 @@ public struct SessionUiState: Equatable, Sendable {
     public var requestedFps: Int = 60
     public var resolutionPreset: ResolutionPreset = .native
     public var bitrateCapMbps: Int = 0
+    public var relayBitrateCapMbps: Int = 0
+    public var activeTurnMaxKbps: Int = 0
+    public var encoderSpeed: EncoderSpeed = .auto
+    public var activeEncoderSpeed: EncoderSpeed?
     public var fps: Int?
     public var frameWidth: Int?
     public var frameHeight: Int?
@@ -76,10 +80,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private let forceTurn: Bool
     private let forceNatRefresh: Bool
     private let preferredCodec: VideoCodec
-    private var maxBitrateKbps: Int
+    private var savedP2PBitrateCapMbps: Int
+    private var relayBitrateCapMbps: Int = 0
+    private var activeTurnMaxKbps: Int = 0
     private let initialStatusDetail: String?
     private let requestedPermissions: Permissions
     private var requestedFps: Int = 60
+    private let preferredTurnNode: String
+    private let cachedTurnProbes: [TurnNodeProbeResult]
+    private let turnProbesFresh: Bool
 
     private let sessionId = Wire.newId()
     private let stateLock = NSLock()
@@ -125,6 +134,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var backgroundPolicy = SessionBackgroundPolicy()
     private var backgroundCoordinator: SessionBackgroundCoordinator?
     public var onForegroundReconnectNeeded: (@Sendable () -> Void)?
+    public var onTurnResolved: (@Sendable ([TurnNodeInfo], [TurnNodeProbeResult]?, String, Int) -> Void)?
     private var offerSent = false
     private var remoteDescriptionSet = false
     private var remoteDescriptionSetAtUptime: TimeInterval = 0
@@ -161,9 +171,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         forceTurn: Bool,
         preferredCodec: VideoCodec,
         maxBitrateKbps: Int = 0,
+        initialEncoderSpeed: EncoderSpeed = .auto,
         requestedPermissions: Permissions? = nil,
         forceNatRefresh: Bool = false,
-        initialStatusDetail: String? = nil
+        initialStatusDetail: String? = nil,
+        preferredTurnNode: String = "",
+        cachedTurnProbes: [TurnNodeProbeResult] = [],
+        turnProbesFresh: Bool = false
     ) {
         _ = Self.factoryInitialized
         let defaultPerms = requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true)
@@ -178,8 +192,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.forceNatRefresh = forceNatRefresh
         self.preferredCodec = preferredCodec
         let initialBitrateMbps = maxBitrateKbps > 0 ? SessionMediaPolicy.normalizeBitrateCapMbps(maxBitrateKbps / 1000) : 0
-        self.maxBitrateKbps = initialBitrateMbps > 0 ? initialBitrateMbps * 1000 : 0
+        self.savedP2PBitrateCapMbps = initialBitrateMbps
         self.initialStatusDetail = initialStatusDetail
+        self.preferredTurnNode = TurnNodeSelector.normalizeHost(preferredTurnNode)
+        self.cachedTurnProbes = cachedTurnProbes
+        self.turnProbesFresh = turnProbesFresh
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
         self.state = SessionUiState(
@@ -190,6 +207,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             selectedCodecPreference: preferredCodec,
             videoCodec: preferredCodec,
             bitrateCapMbps: initialBitrateMbps,
+            encoderSpeed: initialEncoderSpeed,
             pathLabel: forceTurn ? "TURN" : "P2P"
         )
         super.init()
@@ -354,6 +372,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let coord = backgroundCoordinator
             backgroundCoordinator = nil
             onForegroundReconnectNeeded = nil
+            onTurnResolved = nil
             requestTimeoutWorkItem?.cancel()
             requestTimeoutWorkItem = nil
             negotiationTimeoutWorkItem?.cancel()
@@ -692,12 +711,43 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
+    private func currentBitrateRange() -> SessionBitrateRange {
+        let isTurn = forceTurn || state.pathLabel.uppercased().contains("TURN")
+        let turnCap = withStateLock { activeTurnMaxKbps }
+        return SessionMediaPolicy.bitrateRange(
+            isTurn: isTurn,
+            relayNodeMaxKbps: turnCap > 0 ? turnCap : state.activeTurnMaxKbps
+        )
+    }
+
     public func selectBitrateCapMbps(_ mbps: Int) {
-        let normalized = SessionMediaPolicy.normalizeBitrateCapMbps(mbps)
         DispatchQueue.main.async {
-            guard !self.isClosed(), self.state.bitrateCapMbps != normalized else { return }
-            self.maxBitrateKbps = normalized > 0 ? normalized * 1000 : 0
-            self.updateState { $0.bitrateCapMbps = normalized }
+            guard !self.isClosed() else { return }
+            let range = self.currentBitrateRange()
+            let normalized = SessionMediaPolicy.normalizeBitrateCapMbps(mbps, range: range)
+            if range.isLowBandwidthRelay {
+                guard self.relayBitrateCapMbps != normalized else { return }
+                self.relayBitrateCapMbps = normalized
+                self.updateState { $0.relayBitrateCapMbps = normalized }
+            } else {
+                guard self.savedP2PBitrateCapMbps != normalized || self.relayBitrateCapMbps != 0 else { return }
+                self.savedP2PBitrateCapMbps = normalized
+                self.relayBitrateCapMbps = 0
+                self.updateState {
+                    $0.bitrateCapMbps = normalized
+                    $0.relayBitrateCapMbps = 0
+                }
+            }
+            if self.state.controlReady {
+                self.sendVideoSettings()
+            }
+        }
+    }
+
+    public func selectEncoderSpeed(_ speed: EncoderSpeed) {
+        DispatchQueue.main.async {
+            guard !self.isClosed(), self.state.encoderSpeed != speed else { return }
+            self.updateState { $0.encoderSpeed = speed }
             if self.state.controlReady {
                 self.sendVideoSettings()
             }
@@ -717,6 +767,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             dims = (0, 0)
         }
         let selected = codecOverride ?? state.selectedCodecPreference
+        let bitrateRange = currentBitrateRange()
+        let effectiveMaxKbps = SessionMediaPolicy.effectiveMaxBitrateKbps(
+            savedP2PCapMbps: savedP2PBitrateCapMbps,
+            relayBitrateCapMbps: relayBitrateCapMbps,
+            range: bitrateRange
+        )
         sendControl(
             ControlMessage(
                 type: "video.settings",
@@ -725,7 +781,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     width: dims.width,
                     height: dims.height,
                     codec: selected.wireValue,
-                    maxBitrateKbps: maxBitrateKbps > 0 ? maxBitrateKbps : nil
+                    maxBitrateKbps: effectiveMaxKbps > 0 ? effectiveMaxKbps : nil,
+                    encoderSpeed: state.encoderSpeed.wireValue
                 )
             )
         )
@@ -782,8 +839,55 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             async let iceReq = api.ice()
             async let tokenReq = api.signalToken()
             let rawIce = try await iceReq
-            let repairedUrls = NatProbe.repairFakeIceUrls(rawIce.urls)
-            let ice = IceCredentials(urls: repairedUrls, username: rawIce.username, credential: rawIce.credential, expiresAt: rawIce.expiresAt)
+            let repairedIce = NatProbe.repairFakeIceCredentials(rawIce)
+            let discoveredTurnNodes = TurnNodeSelector.extractNodes(from: repairedIce)
+            var ice = repairedIce
+            var chosenTurnHost = ""
+            var resolvedTurnMaxKbps = 0
+            var freshTurnProbes: [TurnNodeProbeResult]? = nil
+            if forceTurn && !discoveredTurnNodes.isEmpty {
+                let prefMatched = !preferredTurnNode.isEmpty &&
+                    discoveredTurnNodes.contains(where: { $0.host == preferredTurnNode })
+                var probes = cachedTurnProbes
+                if !prefMatched && discoveredTurnNodes.count > 1 && (!turnProbesFresh || probes.count < discoveredTurnNodes.count) {
+                    updateState {
+                        $0.statusDetail = self.initialStatusDetail ?? "正在探测最优 TURN 中继节点…"
+                    }
+                    let measured = await TurnNodeProber.probeNodes(
+                        discoveredTurnNodes,
+                        timeoutSeconds: TurnNodeProber.defaultTimeoutSeconds
+                    )
+                    probes = measured
+                    freshTurnProbes = measured
+                }
+                let (selectedIce, selectedHost) = TurnNodeSelector.selectCredentials(
+                    repairedIce,
+                    preferredHost: preferredTurnNode,
+                    probes: probes
+                )
+                ice = selectedIce
+                chosenTurnHost = selectedHost
+                let byChosen = !chosenTurnHost.isEmpty
+                    ? TurnNodeSelector.nodeMaxKbps(in: repairedIce, host: chosenTurnHost)
+                    : 0
+                let byPreferred = (byChosen == 0 && !preferredTurnNode.isEmpty)
+                    ? TurnNodeSelector.nodeMaxKbps(in: repairedIce, host: preferredTurnNode)
+                    : 0
+                let byFallback = (byChosen == 0 && byPreferred == 0)
+                    ? TurnNodeSelector.nodeMaxKbps(in: repairedIce, host: "")
+                    : 0
+                resolvedTurnMaxKbps = byChosen > 0 ? byChosen : (byPreferred > 0 ? byPreferred : byFallback)
+            }
+            withStateLock {
+                self.activeTurnMaxKbps = resolvedTurnMaxKbps
+            }
+            updateState {
+                $0.activeTurnMaxKbps = resolvedTurnMaxKbps
+            }
+            if let turnCallback = withStateLock({ onTurnResolved }),
+               (!discoveredTurnNodes.isEmpty || freshTurnProbes != nil || !chosenTurnHost.isEmpty || resolvedTurnMaxKbps > 0) {
+                turnCallback(discoveredTurnNodes, freshTurnProbes, chosenTurnHost, resolvedTurnMaxKbps)
+            }
             let refreshNat = forceNatRefresh
             let natTask: Task<NatProbeResult, Never>? = forceTurn ? nil : Task {
                 await NatProbe.shared.probeCached(iceUrls: ice.urls, timeoutMs: 2200, forceRefresh: refreshNat)
@@ -864,6 +968,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     videoCodecs: reqCodecs,
                     videoCodec: preferredCodec == .auto ? nil : preferredCodec.wireValue,
                     transport: forceTurn ? "turn" : "p2p",
+                    turnHost: (forceTurn && !chosenTurnHost.isEmpty) ? chosenTurnHost : nil,
                     natType: natHintType,
                     natPortStep: natHintStep,
                     requestedPermissions: requestedPermissions,
@@ -1056,9 +1161,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     return
                 }
             }
-            let sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterSdp(
+            let sanitizedAnswerSdp = IceIpv6Policy.prioritizeAndFilterRemoteSdp(
                 sdp: payload.sdp,
-                forceRelay: forceTurn,
                 p2pOnly: !forceTurn
             )
             let sdp = RTCSessionDescription(type: .answer, sdp: sanitizedAnswerSdp)
@@ -1093,7 +1197,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             }
             let trimmedCandidate = payload.candidate.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedCandidate.isEmpty,
-                  VideoCodecNegotiation.isIceCandidateAllowed(trimmedCandidate, forceTurn: forceTurn) else {
+                  VideoCodecNegotiation.isRemoteIceCandidateAllowed(trimmedCandidate, forceTurn: forceTurn) else {
                 return
             }
             let prioritizedSdp = IceIpv6Policy.prioritizeIceCandidateSdp(trimmedCandidate)
@@ -1493,6 +1597,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if v.width > 0 { next.frameWidth = v.width }
                 if v.height > 0 { next.frameHeight = v.height }
             }
+            next.activeEncoderSpeed = EncoderSpeed.fromWireActive(v.encoderSpeedActive)
         }
         state = next
 
@@ -2180,7 +2285,11 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 var next = self.state
                 next.monitors = monitors
                 if next.selectedMonitor == nil || !monitors.contains(where: { $0.id == next.selectedMonitor }) {
-                    next.selectedMonitor = monitors.first(where: { $0.primary == true })?.id ?? monitors.first?.id
+                    // The agent captures monitors[0] until monitor.select arrives
+                    // (desktop and Android use the same default). Highlighting the
+                    // primary display instead made the UI show a monitor that was
+                    // not being captured and swallowed taps on it as "already selected".
+                    next.selectedMonitor = monitors.first?.id
                 }
                 self.state = next
                 if !hadMonitors && self.state.controlReady {

@@ -120,6 +120,20 @@ struct N4SettingsView: View {
                         title: "默认强制使用 TURN 中继",
                         isOn: Binding(get: { vm.defaultTurn }, set: { val in Task { await vm.setDefaultTurn(val) } })
                     )
+                    Spacer().frame(height: N4TokensGen.spaceS2)
+                    N4TurnNodeSelector(
+                        preferredHost: vm.preferredTurnNode,
+                        nodes: vm.displayTurnNodes,
+                        probes: vm.turnProbes,
+                        probeBusy: vm.turnProbeBusy,
+                        activeHost: vm.activeTurnHost,
+                        isTurnActive: false,
+                        isSignedIn: vm.user != nil,
+                        inSession: false,
+                        onSelect: { host in vm.selectTurnNode(host, reconnectSession: false) },
+                        onRefresh: { Task { await vm.refreshTurnNodes(force: true) } }
+                    )
+                    Spacer().frame(height: N4TokensGen.spaceS2)
                     N4ToggleRow(
                         title: "触感振动反馈",
                         isOn: Binding(get: { vm.hapticFeedback }, set: { vm.setHapticFeedback($0) })
@@ -198,7 +212,10 @@ struct N4SettingsView: View {
             .padding(.vertical, N4TokensGen.spaceS3)
         }
         .background(n4.canvasBg.ignoresSafeArea())
-        .onAppear { serverInput = ApiClient.editableServerURL(vm.serverURL) }
+        .onAppear {
+            serverInput = ApiClient.editableServerURL(vm.serverURL)
+            Task { await vm.refreshTurnNodes(force: false) }
+        }
         .sheet(isPresented: $showQrSheet) {
             QrScannerSheet { payload in
                 Task { await vm.approveQr(codeOrUri: payload) }
