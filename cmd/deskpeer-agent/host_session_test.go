@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/unattended"
 )
 
@@ -590,5 +591,79 @@ func TestShouldDeferPrivacyCurtainForAutoUnlockOnLockedVDDHost(t *testing.T) {
 	}
 	if shouldDeferPrivacyCurtainForAutoUnlock(policy, false, "guest-1", true, true) {
 		t.Fatal("untrusted/guest session without auto-unlock eligibility must not defer")
+	}
+}
+
+func TestHostPresenceSessionKindAndAgentOnlyControlNoOps(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-session.json")
+	curtain := &fakeCurtain{}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &agent{
+		hostStatePath: statePath,
+		curtain:       curtain,
+		log:           logger,
+	}
+
+	desktopSess := &liveSession{
+		id:           "sess-desktop",
+		controllerID: "ctrl-1",
+		agent:        a,
+		permissions:  protocol.DefaultAttendedPermissions(),
+		done:         make(chan struct{}),
+	}
+	a.current = desktopSess
+	desktopSess.hostStartedAt.Store(time.Now().UTC().Unix())
+	desktopSess.publishHostPresence()
+	gotDesktop, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDesktop.SessionKind != protocol.SessionKindDesktop || gotDesktop.IsAgentCLI() {
+		t.Fatalf("desktop state SessionKind = %q, IsAgentCLI = %v, want desktop/false", gotDesktop.SessionKind, gotDesktop.IsAgentCLI())
+	}
+
+	agentSess := &liveSession{
+		id:           "sess-agent",
+		controllerID: "ctrl-1",
+		agent:        a,
+		agentOnly:    true,
+		permissions:  protocol.AgentOnlyPermissions(),
+		done:         make(chan struct{}),
+	}
+	a.current = agentSess
+	agentSess.hostStartedAt.Store(time.Now().UTC().Unix())
+	agentSess.publishHostPresence()
+	gotAgent, err := hostsession.LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAgent.SessionKind != protocol.SessionKindAgent || !gotAgent.IsAgentCLI() {
+		t.Fatalf("agent state SessionKind = %q, IsAgentCLI = %v, want agent/true", gotAgent.SessionKind, gotAgent.IsAgentCLI())
+	}
+
+	// Host desktop-only controls MUST be strict no-ops when current.agentOnly == true.
+	a.setHostInputPaused(agentSess.id, true)
+	a.setHostPrivacyCurtain(agentSess.id, true)
+	a.setHostLocalPriority(agentSess.id, true)
+	a.updateHostPermissions(agentSess.id, protocol.AllPermissions())
+
+	if agentSess.paused.Load() {
+		t.Fatal("setHostInputPaused mutated paused state on agentOnly session")
+	}
+	if agentSess.privacyCurtain.Load() || curtain.Active() || curtain.enableCalls != 0 {
+		t.Fatalf("setHostPrivacyCurtain mutated curtain on agentOnly session: flag=%v active=%v calls=%d", agentSess.privacyCurtain.Load(), curtain.Active(), curtain.enableCalls)
+	}
+	if agentSess.localPriority.Load() {
+		t.Fatal("setHostLocalPriority mutated localPriority on agentOnly session")
+	}
+	if perms := agentSess.currentPermissions(); perms != protocol.AgentOnlyPermissions() {
+		t.Fatalf("updateHostPermissions mutated agentOnly permissions to %#v", perms)
+	}
+	agentSess.auditMu.Lock()
+	auditCount := len(agentSess.auditEvents)
+	agentSess.auditMu.Unlock()
+	if auditCount != 0 {
+		t.Fatalf("agentOnly control no-ops unexpectedly added %d audit events", auditCount)
 	}
 }

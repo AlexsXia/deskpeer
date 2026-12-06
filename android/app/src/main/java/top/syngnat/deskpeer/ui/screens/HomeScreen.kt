@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -65,6 +66,7 @@ import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.MobileTab
 import top.syngnat.deskpeer.ui.components.BrandLockup
@@ -90,7 +92,7 @@ fun HomeScreen(
     onSetForceTurn: (Boolean) -> Unit = {},
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShowNotice: (String) -> Unit = {},
-    onConnect: (Device, String?) -> Unit,
+    onConnect: (Device, String?, String) -> Unit,
     showBottomBar: Boolean = true,
     applyBottomInsets: Boolean = true,
 ) {
@@ -313,9 +315,9 @@ fun HomeScreen(
             onSetForceTurn = onSetForceTurn,
             sheetState = sheetState,
             onDismiss = { selectedDevice = null },
-            onConnect = { selected, pin ->
+            onConnect = { selected, pin, sessionKind ->
                 selectedDevice = null
-                onConnect(selected, pin)
+                onConnect(selected, pin, sessionKind)
             },
         )
     }
@@ -498,9 +500,11 @@ private fun ConnectionSheet(
     onSetForceTurn: (Boolean) -> Unit,
     sheetState: SheetState,
     onDismiss: () -> Unit,
-    onConnect: (Device, String?) -> Unit,
+    onConnect: (Device, String?, String) -> Unit,
 ) {
     val p = LocalDeskPeerPalette.current
+    var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    val isAgentCli = sessionKind == SessionKind.AGENT
     var pinMode by remember(device.id) { mutableStateOf(false) }
     var pin by remember(device.id) { mutableStateOf("") }
     var pinError by remember(device.id) { mutableStateOf<String?>(null) }
@@ -534,7 +538,44 @@ private fun ConnectionSheet(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+            SectionLabel(stringResource(R.string.session_kind_label), Modifier.padding(bottom = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SessionKindChip(
+                    label = stringResource(R.string.session_kind_desktop),
+                    selected = !isAgentCli,
+                    modifier = Modifier.weight(1f),
+                ) { sessionKind = SessionKind.DESKTOP }
+                SessionKindChip(
+                    label = stringResource(R.string.session_kind_agent),
+                    selected = isAgentCli,
+                    modifier = Modifier.weight(1f),
+                ) { sessionKind = SessionKind.AGENT }
+            }
+            if (isAgentCli) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.surfaceAlt)
+                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        stringResource(R.string.session_kind_agent_hint),
+                        color = p.textSecondary,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -554,17 +595,17 @@ private fun ConnectionSheet(
             }
             Spacer(Modifier.height(12.dp))
             ConnectionOption(
-                Icons.Outlined.Computer,
+                if (isAgentCli) Icons.Outlined.Terminal else Icons.Outlined.Computer,
                 stringResource(R.string.direct_option_title),
                 stringResource(R.string.direct_option_body),
-                stringResource(R.string.connect_direct),
-            ) { onConnect(device, null) }
+                stringResource(if (isAgentCli) R.string.connect_agent_cli else R.string.connect_direct),
+            ) { onConnect(device, null, sessionKind) }
             Spacer(Modifier.height(10.dp))
             ConnectionOption(
                 Icons.Outlined.Password,
                 stringResource(R.string.unattended_option_title),
                 stringResource(R.string.unattended_option_body),
-                stringResource(R.string.connect_unattended),
+                stringResource(if (isAgentCli) R.string.connect_agent_cli_unattended else R.string.connect_unattended),
                 selected = pinMode,
             ) { pinMode = true }
             if (pinMode) {
@@ -581,14 +622,38 @@ private fun ConnectionSheet(
                 Text(stringResource(R.string.helper_unattended_pin), color = p.textMuted, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
                 PrimaryActionButton(
-                    stringResource(R.string.connect_unattended),
+                    stringResource(if (isAgentCli) R.string.connect_agent_cli_unattended else R.string.connect_unattended),
                     onClick = {
-                        if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin)
+                        if (pin.length != 6) pinError = "pin_length" else onConnect(device, pin, sessionKind)
                     },
                 )
             }
             Spacer(Modifier.height(28.dp))
         }
+    }
+}
+
+@Composable
+private fun SessionKindChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val p = LocalDeskPeerPalette.current
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = 40.dp)
+            .clip(CircleShape)
+            .background(if (selected) p.accentSoft else p.surfaceAlt)
+            .border(1.dp, if (selected) p.accentBorder else p.border, CircleShape)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) p.accent else p.textSecondary,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

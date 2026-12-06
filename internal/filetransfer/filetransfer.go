@@ -15,8 +15,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+var ErrClipboardFilesDisabled = errors.New("clipboard file transfers are disabled")
 
 const (
 	ChunkSize                  = 60 << 10
@@ -27,6 +30,7 @@ const (
 	MaxClipboardBatchBytes     = int64(2 << 30)
 	maxActiveTransfers         = 16
 	maxPendingClipboardBatches = 16
+	maxRejectedClipboardIDs    = 256
 	PurposeClipboard           = "clipboard"
 
 	frameManifest byte = 1
@@ -373,11 +377,24 @@ type receiverBatch struct {
 }
 
 type Receiver struct {
-	mu         sync.Mutex
-	baseDir    string
-	files      map[string]*incoming
-	batches    map[string]*receiverBatch
-	batchOrder []string
+	mu                  sync.Mutex
+	baseDir             string
+	files               map[string]*incoming
+	batches             map[string]*receiverBatch
+	batchOrder          []string
+	rejectedClipboard   map[string]struct{}
+	rejectedOrder       []string
+	allowClipboardFiles atomic.Bool
+}
+
+// SetAllowClipboardFiles controls whether PurposeClipboard file batches are
+// accepted by the receiver. Receivers default to false (fail-closed) so
+// background clipboard-file auto-uploads require explicit opt-in.
+func (r *Receiver) SetAllowClipboardFiles(allow bool) {
+	if r == nil {
+		return
+	}
+	r.allowClipboardFiles.Store(allow)
 }
 
 func NewReceiver(baseDir string) (*Receiver, error) {
@@ -409,7 +426,41 @@ func (r *Receiver) Close() error {
 		}
 		delete(r.files, id)
 	}
+	clear(r.rejectedClipboard)
+	r.rejectedOrder = nil
 	return errors.Join(errs...)
+}
+
+func (r *Receiver) recordRejectedClipboardID(id string) {
+	if len(id) != 32 {
+		return
+	}
+	if r.rejectedClipboard == nil {
+		r.rejectedClipboard = make(map[string]struct{})
+	}
+	if _, exists := r.rejectedClipboard[id]; exists {
+		return
+	}
+	for len(r.rejectedClipboard) >= maxRejectedClipboardIDs && len(r.rejectedOrder) > 0 {
+		oldest := r.rejectedOrder[0]
+		r.rejectedOrder = r.rejectedOrder[1:]
+		delete(r.rejectedClipboard, oldest)
+	}
+	r.rejectedClipboard[id] = struct{}{}
+	r.rejectedOrder = append(r.rejectedOrder, id)
+}
+
+func (r *Receiver) evictRejectedClipboardID(id string) {
+	if _, exists := r.rejectedClipboard[id]; !exists {
+		return
+	}
+	delete(r.rejectedClipboard, id)
+	for i, existing := range r.rejectedOrder {
+		if existing == id {
+			r.rejectedOrder = append(r.rejectedOrder[:i], r.rejectedOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 func (r *Receiver) Handle(data []byte) (Event, error) {
@@ -433,6 +484,10 @@ func (r *Receiver) Handle(data []byte) (Event, error) {
 }
 
 func (r *Receiver) start(manifest Manifest) (Event, error) {
+	if manifest.Purpose == PurposeClipboard && !r.allowClipboardFiles.Load() {
+		r.recordRejectedClipboardID(manifest.ID)
+		return Event{}, ErrClipboardFilesDisabled
+	}
 	if err := validateManifest(manifest); err != nil {
 		return Event{}, err
 	}
@@ -496,6 +551,9 @@ func (r *Receiver) cleanupIncoming(id string, state *incoming) {
 }
 
 func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error) {
+	if _, rejected := r.rejectedClipboard[id]; rejected {
+		return Event{}, ErrClipboardFilesDisabled
+	}
 	state, ok := r.files[id]
 	if !ok {
 		return Event{}, errors.New("unknown file id")
@@ -517,6 +575,10 @@ func (r *Receiver) chunk(id string, offset int64, payload []byte) (Event, error)
 }
 
 func (r *Receiver) complete(complete Complete) (Event, error) {
+	if _, rejected := r.rejectedClipboard[complete.ID]; rejected {
+		r.evictRejectedClipboardID(complete.ID)
+		return Event{}, ErrClipboardFilesDisabled
+	}
 	state, ok := r.files[complete.ID]
 	if !ok {
 		return Event{}, errors.New("unknown file id")
@@ -550,6 +612,10 @@ func (r *Receiver) complete(complete Complete) (Event, error) {
 }
 
 func (r *Receiver) cancel(cancel Cancel) (Event, error) {
+	if _, rejected := r.rejectedClipboard[cancel.ID]; rejected {
+		r.evictRejectedClipboardID(cancel.ID)
+		return Event{}, ErrClipboardFilesDisabled
+	}
 	state, ok := r.files[cancel.ID]
 	if !ok {
 		return Event{}, nil

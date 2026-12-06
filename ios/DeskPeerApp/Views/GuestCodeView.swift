@@ -15,6 +15,7 @@ struct GuestCodeView: View {
     @FocusState private var focusedField: Field?
     @State private var digits = ""
     @State private var connectMode = 0 // 0=人工确认, 1=无人值守（固定设备码 + PIN）
+    @State private var sessionKind: SessionKind = .desktop
     @State private var unattendedPin = ""
     @State private var showPin = false
     @State private var permMode = 0 // 0=full, 1=view, 2=files
@@ -189,9 +190,26 @@ struct GuestCodeView: View {
                     Spacer().frame(height: 14)
 
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "完整控制", selected: permMode == 0, filledAccent: false) { permMode = 0 }
-                        OptionPillChip(label: "仅观看", selected: permMode == 1, filledAccent: false) { permMode = 1 }
-                        OptionPillChip(label: "文件传输", selected: permMode == 2, filledAccent: false) { permMode = 2 }
+                        OptionPillChip(label: "远程桌面", selected: sessionKind == .desktop, filledAccent: true) {
+                            sessionKind = .desktop
+                        }
+                        OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
+                            sessionKind = .agent
+                        }
+                    }
+
+                    if sessionKind == .desktop {
+                        Spacer().frame(height: 10)
+                        HStack(spacing: 8) {
+                            OptionPillChip(label: "完整控制", selected: permMode == 0, filledAccent: false) { permMode = 0 }
+                            OptionPillChip(label: "仅观看", selected: permMode == 1, filledAccent: false) { permMode = 1 }
+                            OptionPillChip(label: "文件传输", selected: permMode == 2, filledAccent: false) { permMode = 2 }
+                        }
+                    } else {
+                        Spacer().frame(height: 6)
+                        Text("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。")
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
                     }
 
                     Spacer().frame(height: 10)
@@ -230,8 +248,8 @@ struct GuestCodeView: View {
                     Spacer().frame(height: 14)
 
                     PrimaryActionButton(
-                        title: connectMode == 0 ? "发起连接（需对方同意）" : "免确认直接连接",
-                        icon: "arrow.right",
+                        title: sessionKind == .agent ? "连接 Agent CLI" : (connectMode == 0 ? "发起连接（需对方同意）" : "免确认直接连接"),
+                        icon: sessionKind == .agent ? "terminal" : "arrow.right",
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
                     ) {
@@ -242,7 +260,8 @@ struct GuestCodeView: View {
                                 pin: connectMode == 1 ? unattendedPin : "",
                                 requireUnattended: connectMode == 1,
                                 forceTurn: forceTurn,
-                                permissions: selectedPermissions
+                                permissions: sessionKind == .agent ? Permissions.agentOnly() : selectedPermissions,
+                                sessionKind: sessionKind
                             )
                         }
                     }

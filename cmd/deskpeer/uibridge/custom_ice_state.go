@@ -14,6 +14,7 @@ type CustomTURNNodeItem struct {
 type CustomICEState struct {
 	SignedIn      bool
 	Mode          int // 0=off, 1=custom_only, 2=merge
+	SavedMode     int // last loaded/saved server mode
 	STUNInput     string
 	Nodes         []CustomTURNNodeItem
 	DraftHost     string

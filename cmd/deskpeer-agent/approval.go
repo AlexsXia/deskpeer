@@ -31,13 +31,19 @@ type pendingApproval struct {
 	ice                   []protocol.Envelope
 }
 
+func isViewOnlyPermissions(p protocol.Permissions) bool {
+	return p.Screen && !p.AgentCLI &&
+		!p.Mouse && !p.Keyboard && !p.Clipboard && !p.ClipboardFiles &&
+		!p.Files && !p.AudioSystem && !p.AudioMic && !p.Terminal
+}
+
 func intersectPermissions(base protocol.Permissions, requested *protocol.Permissions) protocol.Permissions {
-	b := base.Normalized()
+	b := sanitizeClipboardFilesPermission(base.Normalized())
 	b.Screen = true
 	if requested == nil {
 		return b
 	}
-	r := requested.Normalized()
+	r := sanitizeClipboardFilesPermission(requested.Normalized())
 	return protocol.Permissions{
 		Screen:         true,
 		Mouse:          b.Mouse && r.Mouse,
@@ -202,15 +208,22 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		a.approvalSession = ""
 		a.approvalCancel = nil
 	}
+	viewOnlyRejected := false
 	if pending != nil {
 		if decision.Allowed && askErr == nil && ctx.Err() == nil {
-			pending.approved = true
-			if pending.sessionKind == protocol.SessionKindAgent {
-				pending.permissions = protocol.AgentOnlyPermissions()
+			if pending.sessionKind == protocol.SessionKindAgent && isViewOnlyPermissions(decision.Permissions) {
+				viewOnlyRejected = true
+				delete(a.pending, env.SessionID)
+				pending = nil
 			} else {
-				pending.permissions = decision.Normalized().Permissions
+				pending.approved = true
+				if pending.sessionKind == protocol.SessionKindAgent {
+					pending.permissions = protocol.AgentOnlyPermissions()
+				} else {
+					pending.permissions = sanitizeClipboardFilesPermission(decision.Normalized().Permissions)
+				}
+				pending.expiresAt = time.Now().Add(30 * time.Second)
 			}
-			pending.expiresAt = time.Now().Add(30 * time.Second)
 		} else {
 			delete(a.pending, env.SessionID)
 			pending = nil
@@ -240,7 +253,9 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	}
 	if !approved {
 		reason := "The remote user declined the session."
-		if askErr != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if viewOnlyRejected {
+			reason = "View-only approval is not supported for Agent CLI sessions."
+		} else if askErr != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			reason = "Remote approval timed out or is unavailable."
 		}
 		a.sendReject(env, reason)
@@ -294,7 +309,10 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 	trusted := !strings.HasPrefix(env.DeviceID, "guest-")
 	if sessionKind == protocol.SessionKindAgent {
 		perms = protocol.AgentOnlyPermissions()
-		trusted = false
+		// Preserve owner trust only for same-account SessionModeTrusted so
+		// owner root management works, while never elevating locally-trusted
+		// attended controllers and keeping auto-unlock disabled for agentOnly.
+		trusted = trusted && mode == protocol.SessionModeTrusted
 	}
 	monitorIdx := -1
 	if req.MonitorIndex != nil {
@@ -363,7 +381,7 @@ func (a *agent) peekPendingForOffer(sessionID, controllerID string) (string, pro
 	if kind == protocol.SessionKindAgent {
 		return kind, protocol.AgentOnlyPermissions(), true
 	}
-	return kind, pending.permissions.OrAllWhenEmpty(), true
+	return kind, sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty()), true
 }
 
 func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.Permissions {
@@ -376,7 +394,7 @@ func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.
 	if pending.sessionKind == protocol.SessionKindAgent {
 		return protocol.AgentOnlyPermissions()
 	}
-	return pending.permissions.OrAllWhenEmpty()
+	return sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 }
 
 func (a *agent) peekPendingMonitor(sessionID, controllerID string) int {
@@ -543,7 +561,7 @@ func (a *agent) takePendingForOffer(sessionID, controllerID string) ([]protocol.
 	if pending.sessionKind == protocol.SessionKindAgent {
 		permissions = protocol.AgentOnlyPermissions()
 	} else {
-		permissions = pending.permissions.OrAllWhenEmpty()
+		permissions = sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 	}
 	delete(a.pending, sessionID)
 	return append([]protocol.Envelope(nil), pending.ice...), permissions

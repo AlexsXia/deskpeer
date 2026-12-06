@@ -10,6 +10,7 @@ import (
 
 	"syngnat.top/deskpeer/internal/consent"
 	"syngnat.top/deskpeer/internal/hostsession"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type uiApprovalPrompter struct {
@@ -45,6 +46,7 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 	now := time.Now()
 	state := hostsession.ApprovalState{
 		SessionID:             strings.TrimSpace(request.SessionID),
+		SessionKind:           protocol.NormalizeSessionKind(request.SessionKind),
 		ControllerID:          strings.TrimSpace(request.ControllerID),
 		ControllerName:        strings.TrimSpace(request.ControllerName),
 		ControllerOS:          strings.TrimSpace(request.ControllerOS),
@@ -84,6 +86,16 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 			}
 			switch command.Action {
 			case hostsession.ActionAllow:
+				if request.IsAgentCLI() {
+					if command.Permissions.Screen && !command.Permissions.AgentCLI {
+						return consent.Decision{Allowed: false}, nil
+					}
+					return consent.Decision{
+						Allowed:         true,
+						Permissions:     protocol.AgentOnlyPermissions(),
+						TrustController: false,
+					}, nil
+				}
 				return consent.Decision{
 					Allowed:         true,
 					Permissions:     command.Permissions.OrAllWhenEmpty(),

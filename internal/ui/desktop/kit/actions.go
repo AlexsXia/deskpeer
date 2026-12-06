@@ -12,6 +12,8 @@ import (
 
 // ButtonOpts customizes tactile button height, icon, disabled, and full-width behavior.
 type ButtonOpts struct {
+	Key          string
+	Tooltip      string
 	Icon         icons.Name
 	TrailingIcon icons.Name
 	Height       float32
@@ -31,6 +33,9 @@ func PrimaryButton(c *ui.Context, tok styles.Tokens, label string, opts ButtonOp
 	if r <= 0 {
 		r = styles.RadiusSM
 	}
+	if opts.Key != "" {
+		c.Key(opts.Key)
+	}
 	btn := ui.ButtonBase(c).
 		Label(label).
 		Height(h).
@@ -39,6 +44,9 @@ func PrimaryButton(c *ui.Context, tok styles.Tokens, label string, opts ButtonOp
 		Radius(r).
 		Center().
 		Disabled(opts.Disabled)
+	if opts.Tooltip != "" {
+		btn.Tooltip(opts.Tooltip)
+	}
 	if opts.FullWidth {
 		btn.WidthPercent(100)
 	} else {
@@ -75,6 +83,9 @@ func KeycapButton(c *ui.Context, tok styles.Tokens, label string, opts ButtonOpt
 	if r <= 0 {
 		r = styles.RadiusSM
 	}
+	if opts.Key != "" {
+		c.Key(opts.Key)
+	}
 	btn := ui.ButtonBase(c).
 		Label(label).
 		Height(h).
@@ -83,6 +94,9 @@ func KeycapButton(c *ui.Context, tok styles.Tokens, label string, opts ButtonOpt
 		Radius(r).
 		Center().
 		Disabled(opts.Disabled)
+	if opts.Tooltip != "" {
+		btn.Tooltip(opts.Tooltip)
+	}
 	if opts.FullWidth {
 		btn.WidthPercent(100)
 	} else {
@@ -122,6 +136,9 @@ func DangerButton(c *ui.Context, tok styles.Tokens, label string, solid bool, op
 		r = styles.RadiusSM
 	}
 	tp := styles.ResolveTone(tok, styles.ToneDanger)
+	if opts.Key != "" {
+		c.Key(opts.Key)
+	}
 	btn := ui.ButtonBase(c).
 		Label(label).
 		Height(h).
@@ -130,6 +147,9 @@ func DangerButton(c *ui.Context, tok styles.Tokens, label string, solid bool, op
 		Radius(r).
 		Center().
 		Disabled(opts.Disabled)
+	if opts.Tooltip != "" {
+		btn.Tooltip(opts.Tooltip)
+	}
 	if opts.FullWidth {
 		btn.WidthPercent(100)
 	} else {

@@ -3,24 +3,24 @@ package top.syngnat.deskpeer.ui.n4.screens
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOff
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +54,8 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.AgentSessionState
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
+import top.syngnat.deskpeer.ui.n4.kit.N4SecondaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4StatusPill
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -102,15 +104,17 @@ fun N4AgentSessionScreen(
         viewModel.showNotice(copiedLabel)
     }
 
+    fun openPickerTab(tab: Int) {
+        pickerInitialTab = tab.coerceIn(0, 2)
+        showPicker = true
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(n4.stageBg)) {
         N4AgentTopBar(
             sessionState = sessionState,
             agentState = agentState,
             isForceTurn = engine.isForceTurn,
-            onOpenPicker = { tab ->
-                pickerInitialTab = tab
-                showPicker = true
-            },
+            onOpenPicker = ::openPickerTab,
             onSwitchMode = viewModel::switchAgentMode,
             onNewChat = viewModel::newAgentConversation,
             onExit = onExit,
@@ -118,54 +122,106 @@ fun N4AgentSessionScreen(
         HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
 
         sessionState.warning?.takeIf { it.isNotBlank() }?.let { warnText ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(n4.warning.copy(alpha = 0.16f))
-                    .clickable(onClick = engine::clearWarning)
-                    .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = n4.warning, modifier = Modifier.size(15.dp))
-                Text(
-                    text = warnText,
-                    color = n4.stageText,
-                    fontSize = N4TokensGen.TextXs,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(Icons.Outlined.Close, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(15.dp))
-            }
+            N4AgentBannerRow(
+                text = warnText,
+                icon = Icons.Outlined.ErrorOutline,
+                tint = n4.warning,
+                bg = n4.warning.copy(alpha = 0.16f),
+                dismissible = true,
+                onClick = engine::clearWarning,
+            )
+            HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        }
+
+        if (agentState.catalogLoaded && agentState.allowedRoots.isEmpty()) {
+            N4AgentBannerRow(
+                text = stringResource(R.string.agent_no_roots_banner),
+                icon = Icons.Outlined.FolderOff,
+                tint = n4.warning,
+                bg = n4.warning.copy(alpha = 0.16f),
+                dismissible = false,
+                onClick = { openPickerTab(1) },
+            )
+            HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        } else if (agentState.catalogLoaded && agentState.agents.isNotEmpty() && !agentState.hasSelectableAgent) {
+            N4AgentBannerRow(
+                text = stringResource(R.string.agent_no_selectable_agent_banner),
+                icon = Icons.Outlined.ErrorOutline,
+                tint = n4.warning,
+                bg = n4.warning.copy(alpha = 0.16f),
+                dismissible = false,
+                onClick = { openPickerTab(0) },
+            )
             HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
         }
 
         agentState.error?.takeIf { it.isNotBlank() }?.let { errText ->
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(n4.stageDanger.copy(alpha = 0.16f))
-                    .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
-            ) {
-                Text(errText, color = n4.stageDanger, fontSize = N4TokensGen.TextXs, fontWeight = FontWeight.Medium)
-            }
+            N4AgentBannerRow(
+                text = errText,
+                icon = Icons.Outlined.ErrorOutline,
+                tint = n4.stageDanger,
+                bg = n4.stageDanger.copy(alpha = 0.16f),
+                dismissible = true,
+                onClick = viewModel::clearAgentError,
+            )
+            HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
         }
 
         when {
             !agentState.catalogLoaded -> {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3)) {
-                        CircularProgressIndicator(color = n4.stageAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                        Text(stringResource(R.string.agent_loading_catalog), color = n4.stageMuted, fontSize = N4TokensGen.TextSm)
+                Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(N4TokensGen.SpaceS5), contentAlignment = Alignment.Center) {
+                    val catalogErr = agentState.catalogError?.takeIf { it.isNotBlank() }
+                    if (catalogErr != null && !agentState.catalogLoading) {
+                        Column(
+                            modifier = Modifier.widthIn(max = 340.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3),
+                        ) {
+                            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = n4.stageDanger, modifier = Modifier.size(34.dp))
+                            Text(
+                                text = stringResource(R.string.agent_catalog_load_failed),
+                                color = n4.stageText,
+                                fontSize = N4TokensGen.TextMd,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = catalogErr,
+                                color = n4.stageMuted,
+                                fontSize = N4TokensGen.TextSm,
+                                textAlign = TextAlign.Center,
+                            )
+                            N4PrimaryButton(
+                                text = stringResource(R.string.agent_catalog_retry),
+                                icon = Icons.Outlined.Refresh,
+                                onClick = { viewModel.refreshAgentCatalog() },
+                            )
+                        }
+                    } else {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS3)) {
+                            CircularProgressIndicator(color = n4.stageAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                            Text(stringResource(R.string.agent_loading_catalog), color = n4.stageMuted, fontSize = N4TokensGen.TextSm)
+                        }
                     }
                 }
             }
             agentState.agents.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(N4TokensGen.SpaceS5), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+                    Column(
+                        modifier = Modifier.widthIn(max = 340.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                    ) {
                         Icon(Icons.Outlined.Terminal, contentDescription = null, tint = n4.stageMuted, modifier = Modifier.size(34.dp))
                         Text(stringResource(R.string.agent_no_agents_title), color = n4.stageText, fontSize = N4TokensGen.TextMd, fontWeight = FontWeight.SemiBold)
                         Text(stringResource(R.string.agent_no_agents_body), color = n4.stageMuted, fontSize = N4TokensGen.TextSm, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(N4TokensGen.SpaceS2))
+                        N4SecondaryButton(
+                            text = stringResource(R.string.agent_refresh_catalog),
+                            icon = Icons.Outlined.Refresh,
+                            enabled = !agentState.catalogLoading,
+                            onClick = { viewModel.refreshAgentCatalog() },
+                        )
                     }
                 }
             }
@@ -204,12 +260,11 @@ fun N4AgentSessionScreen(
                         }
                     },
                     isRunning = agentState.isRunning,
-                    canSend = agentState.selectedAgentId.isNotBlank() && agentState.selectedAgent?.available != false,
+                    canSend = agentState.canSend,
                     onSend = {
                         val toSend = prompt.trim()
-                        if (toSend.isNotEmpty()) {
+                        if (toSend.isNotEmpty() && viewModel.sendAgentPrompt(toSend)) {
                             prompt = ""
-                            viewModel.sendAgentPrompt(toSend)
                         }
                     },
                     onStop = viewModel::cancelAgentRun,
@@ -223,11 +278,14 @@ fun N4AgentSessionScreen(
             state = agentState,
             initialTab = pickerInitialTab,
             onSelectAgent = viewModel::selectAgent,
+            onRefreshCatalog = { viewModel.refreshAgentCatalog() },
             onListDirs = viewModel::listAgentDirs,
             onSelectWorkspace = viewModel::selectAgentWorkspace,
+            onAddRoot = { viewModel.addAgentRoot(it) },
             onOpenConversation = viewModel::openAgentConversation,
             onNewConversation = viewModel::newAgentConversation,
             onRefreshHistory = viewModel::refreshAgentHistory,
+            onClearError = viewModel::clearAgentError,
             onDismiss = { showPicker = false },
         )
     }
@@ -241,21 +299,26 @@ private fun N4AgentChatBody(
 ) {
     val n4 = LocalN4Palette.current
     val listState = rememberLazyListState()
+    val defaultLabel = stringResource(R.string.agent_default_label)
     val agentLabel = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
-        ?: agentState.selectedAgentId.ifBlank { "Agent" }
+        ?: agentState.selectedAgentId.ifBlank { defaultLabel }
 
     val atBottom by remember {
         derivedStateOf {
             val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+            val total = info.totalItemsCount
+            if (total == 0) return@derivedStateOf true
+            val lastVisible = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
+            lastVisible.index >= total - 1 ||
+                (lastVisible.index == total - 2 && lastVisible.offset + lastVisible.size <= info.viewportEndOffset + 96)
         }
     }
     val lastMsg = agentState.messages.lastOrNull()
-    val scrollSignal = "${agentState.messages.size}:${lastMsg?.text?.length ?: 0}:${lastMsg?.tools?.size ?: 0}:${lastMsg?.thinking?.length ?: 0}"
+    val lastToolOutLen = lastMsg?.tools?.sumOf { it.output.length } ?: 0
+    val scrollSignal = "${agentState.messages.size}:${lastMsg?.text?.length ?: 0}:${lastMsg?.tools?.size ?: 0}:$lastToolOutLen:${lastMsg?.thinking?.length ?: 0}:${lastMsg?.streaming}"
     LaunchedEffect(scrollSignal) {
-        if (agentState.messages.isNotEmpty() && atBottom) {
-            listState.animateScrollToItem(agentState.messages.lastIndex)
+        if (agentState.messages.isNotEmpty() && atBottom && !listState.isScrollInProgress) {
+            listState.scrollToItem(agentState.messages.size)
         }
     }
 
@@ -303,6 +366,9 @@ private fun N4AgentChatBody(
                 agentLabel = agentLabel,
                 onCopyText = onCopyText,
             )
+        }
+        item(key = "__agent_chat_bottom_anchor__") {
+            Spacer(Modifier.height(1.dp))
         }
     }
 }

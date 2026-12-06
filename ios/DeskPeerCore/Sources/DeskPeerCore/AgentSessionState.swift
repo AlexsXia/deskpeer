@@ -54,6 +54,8 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
     public var outputTokens: Int
     public var exitCode: Int?
     public var error: String?
+    public var agentId: String
+    public var agentName: String
 
     public init(
         id: String,
@@ -69,7 +71,9 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         inputTokens: Int = 0,
         outputTokens: Int = 0,
         exitCode: Int? = nil,
-        error: String? = nil
+        error: String? = nil,
+        agentId: String = "",
+        agentName: String = ""
     ) {
         self.id = id
         self.runId = runId
@@ -85,6 +89,8 @@ public struct AgentChatMessage: Identifiable, Equatable, Sendable {
         self.outputTokens = outputTokens
         self.exitCode = exitCode
         self.error = error
+        self.agentId = agentId
+        self.agentName = agentName
     }
 }
 
@@ -109,6 +115,8 @@ public struct AgentSessionState: Equatable, Sendable {
     public var catalogLoaded: Bool
     public var agents: [AgentDescriptor]
     public var allowedRoots: [String]
+    public var discoveredWorkspaces: [AgentDiscoveredWorkspace]
+    public var canManageRoots: Bool
     public var recentSessions: [AgentHistoryItem]
     public var selectedAgentId: String
     public var selectedCwd: String
@@ -117,6 +125,9 @@ public struct AgentSessionState: Equatable, Sendable {
     public var interactionMode: AgentInteractionMode
     public var dirsByPath: [String: [AgentDirEntry]]
     public var browsingDir: String
+    public var isLoadingDirs: Bool
+    public var isRefreshingCatalog: Bool
+    public var addingRootPath: String?
     public var messages: [AgentChatMessage]
     public var activeRunId: String?
     public var discardedRunIds: Set<String>
@@ -134,6 +145,8 @@ public struct AgentSessionState: Equatable, Sendable {
         catalogLoaded: Bool = false,
         agents: [AgentDescriptor] = [],
         allowedRoots: [String] = [],
+        discoveredWorkspaces: [AgentDiscoveredWorkspace] = [],
+        canManageRoots: Bool = false,
         recentSessions: [AgentHistoryItem] = [],
         selectedAgentId: String = "",
         selectedCwd: String = "",
@@ -142,6 +155,9 @@ public struct AgentSessionState: Equatable, Sendable {
         interactionMode: AgentInteractionMode = .chat,
         dirsByPath: [String: [AgentDirEntry]] = [:],
         browsingDir: String = "",
+        isLoadingDirs: Bool = false,
+        isRefreshingCatalog: Bool = false,
+        addingRootPath: String? = nil,
         messages: [AgentChatMessage] = [],
         activeRunId: String? = nil,
         discardedRunIds: Set<String> = [],
@@ -158,6 +174,8 @@ public struct AgentSessionState: Equatable, Sendable {
         self.catalogLoaded = catalogLoaded
         self.agents = agents
         self.allowedRoots = allowedRoots
+        self.discoveredWorkspaces = discoveredWorkspaces
+        self.canManageRoots = canManageRoots
         self.recentSessions = recentSessions
         self.selectedAgentId = selectedAgentId
         self.selectedCwd = selectedCwd
@@ -166,6 +184,9 @@ public struct AgentSessionState: Equatable, Sendable {
         self.interactionMode = interactionMode
         self.dirsByPath = dirsByPath
         self.browsingDir = browsingDir
+        self.isLoadingDirs = isLoadingDirs
+        self.isRefreshingCatalog = isRefreshingCatalog
+        self.addingRootPath = addingRootPath
         self.messages = messages
         self.activeRunId = activeRunId
         self.discardedRunIds = discardedRunIds
@@ -186,12 +207,22 @@ public struct AgentSessionState: Equatable, Sendable {
         agents.first { $0.id == selectedAgentId }
     }
 
+    public var hasSelectableAgent: Bool {
+        selectedAgent?.isSelectable == true
+    }
+
     public var canUseChat: Bool {
-        selectedAgent?.supportsStream ?? true
+        guard let agent = selectedAgent, agent.isSelectable else { return false }
+        return agent.supportsStream
     }
 
     public var canUsePty: Bool {
-        selectedAgent?.supportsPty ?? true
+        guard let agent = selectedAgent, agent.isSelectable else { return false }
+        return agent.supportsPty
+    }
+
+    public var canSendPrompt: Bool {
+        hasSelectableAgent && !selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isRunning
     }
 
     public var currentDirEntries: [AgentDirEntry] {
@@ -201,6 +232,12 @@ public struct AgentSessionState: Equatable, Sendable {
 }
 
 public enum AgentStreamReducer {
+    public static let maxToolOutputBytes = 64 * 1024
+    public static let maxThinkingBytes = 128 * 1024
+    public static let maxMessageTextBytes = 512 * 1024
+    private static let truncationPrefix = "…(truncated)\n"
+    private static let truncationSuffix = "\n…(truncated)"
+
     public static func reduce(state: AgentSessionState, message: AgentMessage) -> AgentSessionState {
         var next = state
         let msgType = message.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -210,8 +247,12 @@ public enum AgentStreamReducer {
             if let catalog = message.catalog {
                 applyCatalog(catalog, to: &next)
             }
+            next.isRefreshingCatalog = false
+            next.addingRootPath = nil
+            next.errorBanner = nil
 
         case AgentMessage.typeDirs:
+            next.isLoadingDirs = false
             let dirKey = (message.cwd?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? next.browsingDir
             if !dirKey.isEmpty {
                 next.dirsByPath[dirKey] = message.dirs ?? []
@@ -233,6 +274,7 @@ public enum AgentStreamReducer {
             next.ptyExited = false
             next.ptyExitCode = nil
             next.ptyError = nil
+            next.errorBanner = nil
             if let cid = message.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines), !cid.isEmpty {
                 next.conversationId = cid
             }
@@ -243,23 +285,29 @@ public enum AgentStreamReducer {
             next.ptyExitCode = message.exitCode ?? 0
 
         case AgentMessage.typeError:
-            if let rid = message.runId, !rid.isEmpty, next.discardedRunIds.contains(rid) {
+            let rawRunId = message.runId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !rawRunId.isEmpty && next.discardedRunIds.contains(rawRunId) {
                 return next
             }
             let errText = message.error?.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolved = (errText?.isEmpty == false) ? errText! : CoreL10n.t("远程 Agent CLI 发生错误")
+            next.isLoadingDirs = false
+            next.isRefreshingCatalog = false
+            next.addingRootPath = nil
             next.errorBanner = resolved
-            if next.interactionMode == .pty {
+            if !rawRunId.isEmpty {
+                next.discardedRunIds.insert(rawRunId)
+                if let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rawRunId }) {
+                    next.messages[idx].isStreaming = false
+                    next.messages[idx].statusText = ""
+                    next.messages[idx].error = resolved
+                    finishRunningTools(in: &next.messages[idx], failed: true)
+                }
+                if next.activeRunId == rawRunId {
+                    next.activeRunId = nil
+                }
+            } else if next.interactionMode == .pty {
                 next.ptyError = resolved
-            }
-            let targetRunId = (message.runId?.isEmpty == false ? message.runId : next.activeRunId)
-            if let rid = targetRunId, let idx = next.messages.lastIndex(where: { $0.role == .assistant && $0.runId == rid }) {
-                next.messages[idx].isStreaming = false
-                next.messages[idx].error = resolved
-                finishRunningTools(in: &next.messages[idx], failed: true)
-            }
-            if targetRunId != nil && next.activeRunId == targetRunId {
-                next.activeRunId = nil
             }
 
         default:
@@ -272,6 +320,8 @@ public enum AgentStreamReducer {
     public static func appendUserPrompt(state: AgentSessionState, runId: String, prompt: String) -> AgentSessionState {
         var next = state
         next.discardedRunIds.remove(runId)
+        let aid = state.selectedAgentId
+        let aname = resolvedAgentDisplayName(in: state, agentId: aid)
         let userMsg = AgentChatMessage(
             id: "\(runId)-user",
             runId: runId,
@@ -284,7 +334,9 @@ public enum AgentStreamReducer {
             runId: runId,
             role: .assistant,
             text: "",
-            isStreaming: true
+            isStreaming: true,
+            agentId: aid,
+            agentName: aname
         )
         next.messages.append(userMsg)
         next.messages.append(assistantMsg)
@@ -300,6 +352,18 @@ public enum AgentStreamReducer {
         if let error, !error.isEmpty {
             next.errorBanner = error
         }
+        return next
+    }
+
+    public static func prepareForReconnect(state: AgentSessionState) -> AgentSessionState {
+        var next = state
+        discardActiveRunInPlace(&next, messageError: nil)
+        clearPtyStateInPlace(&next)
+        next.ptyGeneration &+= 1
+        next.isLoadingDirs = false
+        next.isRefreshingCatalog = false
+        next.addingRootPath = nil
+        next.errorBanner = nil
         return next
     }
 
@@ -326,6 +390,10 @@ public enum AgentStreamReducer {
         var next = state
         let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return next }
+        if let target = next.agents.first(where: { $0.id == trimmed }), !target.isSelectable {
+            return next
+        }
+        let previousMode = next.interactionMode
         let changed = (next.selectedAgentId != trimmed)
         next.selectedAgentId = trimmed
         if let agent = next.agents.first(where: { $0.id == trimmed }) {
@@ -333,6 +401,9 @@ public enum AgentStreamReducer {
                 next.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? "")
             }
             enforceInteractionMode(for: agent, state: &next)
+        }
+        if previousMode == .pty && next.interactionMode == .chat {
+            clearPtyStateInPlace(&next)
         }
         if changed {
             discardActiveRunInPlace(&next, messageError: nil)
@@ -364,10 +435,25 @@ public enum AgentStreamReducer {
 
     public static func openHistory(state: AgentSessionState, item: AgentHistoryItem) -> AgentSessionState {
         var next = state
+        let targetAgentId = item.agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !targetAgentId.isEmpty && !next.agents.isEmpty {
+            guard let agent = next.agents.first(where: { $0.id == targetAgentId }), agent.isSelectable else {
+                let existing = next.agents.first(where: { $0.id == targetAgentId })
+                let display = (existing?.name.isEmpty == false) ? existing!.name : targetAgentId
+                let reason = existing?.statusReason.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !reason.isEmpty {
+                    next.errorBanner = CoreL10n.f("Agent %@ 当前不可用：%@", display, reason)
+                } else {
+                    next.errorBanner = CoreL10n.f("Agent %@ 当前不可用，无法打开该历史会话。", display)
+                }
+                return next
+            }
+        }
+        let previousMode = next.interactionMode
         discardActiveRunInPlace(&next, messageError: nil)
-        if !item.agentId.isEmpty {
-            next.selectedAgentId = item.agentId
-            if let agent = next.agents.first(where: { $0.id == item.agentId }) {
+        if !targetAgentId.isEmpty {
+            next.selectedAgentId = targetAgentId
+            if let agent = next.agents.first(where: { $0.id == targetAgentId }) {
                 if !agent.defaultMode.isEmpty {
                     next.selectedMode = agent.defaultMode
                 } else {
@@ -375,6 +461,9 @@ public enum AgentStreamReducer {
                 }
                 enforceInteractionMode(for: agent, state: &next)
             }
+        }
+        if previousMode == .pty && next.interactionMode == .chat {
+            clearPtyStateInPlace(&next)
         }
         if !item.cwd.isEmpty {
             next.selectedCwd = item.cwd
@@ -401,11 +490,31 @@ public enum AgentStreamReducer {
 
     // MARK: - Private Reducers
 
+    private static func resolvedAgentDisplayName(in state: AgentSessionState, agentId: String) -> String {
+        if let agent = state.agents.first(where: { $0.id == agentId }), !agent.name.isEmpty {
+            return agent.name
+        }
+        return agentId
+    }
+
+    private static func clearPtyStateInPlace(_ state: inout AgentSessionState) {
+        state.ptyReady = false
+        state.ptyExited = false
+        state.ptyExitCode = nil
+        state.ptyError = nil
+        state.ptyLines = []
+        state.ptyTitle = ""
+    }
+
     private static func enforceInteractionMode(for agent: AgentDescriptor, state: inout AgentSessionState) {
+        let previous = state.interactionMode
         if !agent.supportsStream && agent.supportsPty {
             state.interactionMode = .pty
         } else if agent.supportsStream && !agent.supportsPty {
             state.interactionMode = .chat
+        }
+        if previous == .pty && state.interactionMode == .chat {
+            clearPtyStateInPlace(&state)
         }
     }
 
@@ -424,23 +533,26 @@ public enum AgentStreamReducer {
     }
 
     private static func applyCatalog(_ catalog: AgentCatalog, to state: inout AgentSessionState) {
+        let pendingRoot = state.addingRootPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         state.catalogLoaded = true
         state.agents = catalog.agents
         state.allowedRoots = catalog.allowedRoots
+        state.discoveredWorkspaces = catalog.discoveredWorkspaces
+        state.canManageRoots = catalog.canManageRoots
         if !catalog.recentSessions.isEmpty || state.recentSessions.isEmpty {
             state.recentSessions = catalog.recentSessions
         }
 
         let currentValid = !state.selectedAgentId.isEmpty &&
-            catalog.agents.contains(where: { $0.id == state.selectedAgentId })
+            catalog.agents.contains(where: { $0.id == state.selectedAgentId && $0.isSelectable })
         if !currentValid {
             if !catalog.defaultAgentId.isEmpty,
-               catalog.agents.contains(where: { $0.id == catalog.defaultAgentId }) {
+               catalog.agents.contains(where: { $0.id == catalog.defaultAgentId && $0.isSelectable }) {
                 state.selectedAgentId = catalog.defaultAgentId
-            } else if let firstAvailable = catalog.agents.first(where: { $0.available }) {
-                state.selectedAgentId = firstAvailable.id
-            } else if let first = catalog.agents.first {
-                state.selectedAgentId = first.id
+            } else if let firstSelectable = catalog.agents.first(where: { $0.isSelectable }) {
+                state.selectedAgentId = firstSelectable.id
+            } else {
+                state.selectedAgentId = ""
             }
         }
 
@@ -449,17 +561,35 @@ public enum AgentStreamReducer {
                 state.selectedMode = !agent.defaultMode.isEmpty ? agent.defaultMode : (agent.modes.first ?? "")
             }
             enforceInteractionMode(for: agent, state: &state)
+        } else if state.interactionMode == .pty {
+            state.interactionMode = .chat
+            clearPtyStateInPlace(&state)
         }
 
-        if state.selectedCwd.isEmpty {
-            if !catalog.defaultCwd.isEmpty {
-                state.selectedCwd = catalog.defaultCwd
-            } else if let firstRoot = catalog.allowedRoots.first {
-                state.selectedCwd = firstRoot
+        if catalog.allowedRoots.isEmpty {
+            state.selectedCwd = ""
+            state.browsingDir = ""
+        } else {
+            if !pendingRoot.isEmpty &&
+                catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(pendingRoot, withinRoot: $0) }) {
+                state.selectedCwd = pendingRoot
+                state.browsingDir = pendingRoot
+            } else {
+                let currentCwdValid = !state.selectedCwd.isEmpty &&
+                    catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(state.selectedCwd, withinRoot: $0) })
+                if !currentCwdValid {
+                    if !catalog.defaultCwd.isEmpty &&
+                        catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(catalog.defaultCwd, withinRoot: $0) }) {
+                        state.selectedCwd = catalog.defaultCwd
+                    } else if let firstRoot = catalog.allowedRoots.first {
+                        state.selectedCwd = firstRoot
+                    }
+                }
+                if state.browsingDir.isEmpty ||
+                    !catalog.allowedRoots.contains(where: { AgentPathHelper.isPath(state.browsingDir, withinRoot: $0) }) {
+                    state.browsingDir = state.selectedCwd
+                }
             }
-        }
-        if state.browsingDir.isEmpty {
-            state.browsingDir = state.selectedCwd
         }
     }
 
@@ -483,12 +613,16 @@ public enum AgentStreamReducer {
         if let existing = state.messages.lastIndex(where: { $0.role == .assistant && $0.runId == resolvedRunId }) {
             msgIndex = existing
         } else {
+            let aid = state.selectedAgentId
+            let aname = resolvedAgentDisplayName(in: state, agentId: aid)
             state.messages.append(
                 AgentChatMessage(
                     id: resolvedRunId,
                     runId: resolvedRunId,
                     role: .assistant,
-                    isStreaming: true
+                    isStreaming: true,
+                    agentId: aid,
+                    agentName: aname
                 )
             )
             msgIndex = state.messages.count - 1
@@ -508,21 +642,22 @@ public enum AgentStreamReducer {
             }
 
         case AgentStreamEvent.kindThinkingDelta:
-            state.messages[msgIndex].thinking.append(ev.text)
+            appendCappedHead(&state.messages[msgIndex].thinking, delta: ev.text, maxBytes: maxThinkingBytes)
 
         case AgentStreamEvent.kindTextDelta:
-            state.messages[msgIndex].text.append(ev.text)
+            appendCappedHead(&state.messages[msgIndex].text, delta: ev.text, maxBytes: maxMessageTextBytes)
 
         case AgentStreamEvent.kindToolStart:
             let tid = ev.toolId.isEmpty ? "tool-\(state.messages[msgIndex].tools.count + 1)" : ev.toolId
             let tname = ev.toolName.isEmpty ? "tool" : ev.toolName
+            let initialOutput = ev.toolOutput.isEmpty ? "" : clampUTF8Tail(ev.toolOutput, maxBytes: maxToolOutputBytes)
             if let existingTool = state.messages[msgIndex].tools.firstIndex(where: { $0.id == tid }) {
                 state.messages[msgIndex].tools[existingTool].name = tname
                 if !ev.toolSummary.isEmpty {
                     state.messages[msgIndex].tools[existingTool].summary = ev.toolSummary
                 }
-                if !ev.toolOutput.isEmpty {
-                    state.messages[msgIndex].tools[existingTool].output = ev.toolOutput
+                if !initialOutput.isEmpty {
+                    state.messages[msgIndex].tools[existingTool].output = initialOutput
                 }
                 state.messages[msgIndex].tools[existingTool].status = .running
             } else {
@@ -531,7 +666,7 @@ public enum AgentStreamReducer {
                         id: tid,
                         name: tname,
                         summary: ev.toolSummary,
-                        output: ev.toolOutput,
+                        output: initialOutput,
                         status: .running
                     )
                 )
@@ -544,7 +679,12 @@ public enum AgentStreamReducer {
                     state.messages[msgIndex].tools[idx].summary = ev.toolSummary
                 }
                 if !delta.isEmpty {
-                    state.messages[msgIndex].tools[idx].output.append(delta)
+                    state.messages[msgIndex].tools[idx].output = mergeToolOutput(
+                        existing: state.messages[msgIndex].tools[idx].output,
+                        incoming: delta,
+                        dedupeSuffix: false,
+                        maxBytes: maxToolOutputBytes
+                    )
                 }
             } else {
                 let tid = ev.toolId.isEmpty ? "tool-\(state.messages[msgIndex].tools.count + 1)" : ev.toolId
@@ -553,7 +693,7 @@ public enum AgentStreamReducer {
                         id: tid,
                         name: ev.toolName.isEmpty ? "tool" : ev.toolName,
                         summary: ev.toolSummary,
-                        output: delta,
+                        output: clampUTF8Tail(delta, maxBytes: maxToolOutputBytes),
                         status: .running
                     )
                 )
@@ -570,12 +710,12 @@ public enum AgentStreamReducer {
                     state.messages[msgIndex].tools[idx].summary = ev.toolSummary
                 }
                 if !finalOut.isEmpty {
-                    if state.messages[msgIndex].tools[idx].output.isEmpty {
-                        state.messages[msgIndex].tools[idx].output = finalOut
-                    } else if state.messages[msgIndex].tools[idx].output != finalOut &&
-                              !state.messages[msgIndex].tools[idx].output.hasSuffix(finalOut) {
-                        state.messages[msgIndex].tools[idx].output.append("\n" + finalOut)
-                    }
+                    state.messages[msgIndex].tools[idx].output = mergeToolOutput(
+                        existing: state.messages[msgIndex].tools[idx].output,
+                        incoming: finalOut,
+                        dedupeSuffix: true,
+                        maxBytes: maxToolOutputBytes
+                    )
                 }
                 state.messages[msgIndex].tools[idx].status = finalStatus
             } else {
@@ -585,7 +725,7 @@ public enum AgentStreamReducer {
                         id: tid,
                         name: ev.toolName.isEmpty ? "tool" : ev.toolName,
                         summary: ev.toolSummary,
-                        output: finalOut,
+                        output: clampUTF8Tail(finalOut, maxBytes: maxToolOutputBytes),
                         status: finalStatus
                     )
                 )
@@ -624,6 +764,7 @@ public enum AgentStreamReducer {
 
         case AgentStreamEvent.kindError:
             let errText = !ev.error.isEmpty ? ev.error : (!ev.text.isEmpty ? ev.text : CoreL10n.t("远程 Agent CLI 执行失败"))
+            state.discardedRunIds.insert(resolvedRunId)
             state.messages[msgIndex].isStreaming = false
             state.messages[msgIndex].statusText = ""
             state.messages[msgIndex].error = errText
@@ -639,10 +780,94 @@ public enum AgentStreamReducer {
     }
 
     private static func findToolIndex(in tools: [AgentToolItem], toolId: String) -> Int? {
-        if !toolId.isEmpty, let exact = tools.lastIndex(where: { $0.id == toolId }) {
-            return exact
+        if !toolId.isEmpty {
+            return tools.lastIndex(where: { $0.id == toolId })
         }
         return tools.lastIndex(where: { $0.status == .running })
+    }
+
+    private static func mergeToolOutput(
+        existing: String,
+        incoming: String,
+        dedupeSuffix: Bool,
+        maxBytes: Int
+    ) -> String {
+        guard !incoming.isEmpty else { return existing }
+        let wasTruncated = existing.hasPrefix(truncationPrefix)
+        let rawExisting = wasTruncated ? String(existing.dropFirst(truncationPrefix.count)) : existing
+        let combined: String
+        if rawExisting.isEmpty {
+            combined = incoming
+        } else if !wasTruncated && incoming.utf8.count > rawExisting.utf8.count && incoming.hasPrefix(rawExisting) {
+            combined = incoming
+        } else if dedupeSuffix && (rawExisting == incoming || rawExisting.hasSuffix(incoming)) {
+            combined = rawExisting
+        } else if wasTruncated && incoming.utf8.count > rawExisting.utf8.count && incoming.contains(rawExisting) {
+            combined = incoming
+        } else {
+            combined = rawExisting + incoming
+        }
+        if !wasTruncated && combined.utf8.count <= maxBytes {
+            return combined
+        }
+        return clampUTF8Tail(combined, maxBytes: maxBytes, forceMarker: wasTruncated)
+    }
+
+    private static func clampUTF8Tail(_ text: String, maxBytes: Int, forceMarker: Bool = false) -> String {
+        guard maxBytes > 0 else { return "" }
+        let utf8 = text.utf8
+        if !forceMarker && utf8.count <= maxBytes {
+            return text
+        }
+        let marker = truncationPrefix
+        let markerBytes = marker.utf8.count
+        let budget = max(0, maxBytes - markerBytes)
+        if budget == 0 {
+            return clampUTF8Prefix(marker, maxBytes: maxBytes)
+        }
+        if utf8.count <= budget {
+            return marker + text
+        }
+        let dropCount = utf8.count - budget
+        var idx = utf8.index(utf8.startIndex, offsetBy: dropCount)
+        while idx < utf8.endIndex && idx.samePosition(in: text) == nil {
+            idx = utf8.index(after: idx)
+        }
+        if let charIdx = idx.samePosition(in: text) {
+            return marker + String(text[charIdx...])
+        }
+        return marker
+    }
+
+    private static func appendCappedHead(_ current: inout String, delta: String, maxBytes: Int) {
+        guard !delta.isEmpty, maxBytes > 0 else { return }
+        if current.hasSuffix(truncationSuffix) && current.utf8.count >= maxBytes - truncationSuffix.utf8.count {
+            return
+        }
+        let combined = current + delta
+        if combined.utf8.count <= maxBytes {
+            current = combined
+            return
+        }
+        let suffix = truncationSuffix
+        let budget = max(0, maxBytes - suffix.utf8.count)
+        current = clampUTF8Prefix(combined, maxBytes: budget) + suffix
+    }
+
+    private static func clampUTF8Prefix(_ text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        let utf8 = text.utf8
+        if utf8.count <= maxBytes {
+            return text
+        }
+        var idx = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        while idx > utf8.startIndex && idx.samePosition(in: text) == nil {
+            idx = utf8.index(before: idx)
+        }
+        if let charIdx = idx.samePosition(in: text) {
+            return String(text[..<charIdx])
+        }
+        return ""
     }
 
     private static func finishRunningTools(in message: inout AgentChatMessage, failed: Bool) {
@@ -734,8 +959,8 @@ public enum AgentPathHelper {
         let normRoot = isWindows ? root.replacingOccurrences(of: "/", with: "\\").lowercased() : root
         if normPath == normRoot { return true }
         let sep = isWindows ? "\\" : "/"
-        if normRoot == sep {
-            return normPath.hasPrefix(sep)
+        if normRoot.hasSuffix(sep) {
+            return normPath.hasPrefix(normRoot)
         }
         return normPath.hasPrefix(normRoot + sep)
     }

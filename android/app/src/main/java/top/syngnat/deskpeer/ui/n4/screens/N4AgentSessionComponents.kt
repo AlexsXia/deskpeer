@@ -107,6 +107,7 @@ private fun N4AgentAssistantCard(
     val n4 = LocalN4Palette.current
     val shape = RoundedCornerShape(N4TokensGen.RadiusLg)
     val blocks = remember(message.text) { parseAgentMarkdownBlocks(message.text) }
+    val resolvedAgentLabel = message.agentName.ifBlank { message.agentId.ifBlank { agentLabel } }
 
     Column(
         modifier = Modifier
@@ -120,21 +121,21 @@ private fun N4AgentAssistantCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
-                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(if (message.streaming) n4.stageAccent else n4.stageMuted))
                 Text(
-                    text = agentLabel,
+                    text = resolvedAgentLabel,
                     color = n4.stageText,
                     fontSize = N4TokensGen.TextXs,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (message.model.isNotBlank()) {
                     Text(
@@ -144,11 +145,16 @@ private fun N4AgentAssistantCard(
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             }
             if (message.streaming) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.widthIn(max = 156.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
                     CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = n4.stageAccent)
                     Text(
                         text = message.statusText.ifBlank { stringResource(R.string.agent_streaming_label) },

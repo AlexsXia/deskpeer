@@ -203,6 +203,7 @@ class SessionEngine(
     private val initialTurnMaxKbps: Int = 0,
     private val cachedTurnProbes: List<TurnNodeProbeResult> = emptyList(),
     private val turnProbesFresh: Boolean = false,
+    private val initialAgentSnapshot: AgentSessionSnapshot? = null,
     private val onTurnNodesDiscovered: ((List<TurnNodeInfo>, List<TurnNodeProbeResult>?, String) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
@@ -351,9 +352,13 @@ class SessionEngine(
         isChannelOpen = { !closed.get() && agentChannelOpen && agentChannel != null },
         sendRaw = ::sendAgentRaw,
         postDelayedMain = { delayMs, block -> mainHandler.postDelayed(block, delayMs) },
+        initialSnapshot = initialAgentSnapshot,
         genericErrorMessage = { appContext.getString(R.string.agent_error_generic) },
         channelClosedErrorMessage = { appContext.getString(R.string.agent_error_channel_closed) },
         promptTooLargeErrorMessage = { appContext.getString(R.string.agent_error_prompt_too_large) },
+        workspaceRequiredErrorMessage = { appContext.getString(R.string.agent_error_workspace_required) },
+        agentUnavailableErrorMessage = { appContext.getString(R.string.agent_error_agent_unavailable) },
+        resolveErrorCode = { code -> agentErrorStringRes(code)?.let { appContext.getString(it) } },
     )
     val agentState: StateFlow<AgentSessionState>
         get() = agentController.state
@@ -910,17 +915,22 @@ class SessionEngine(
     fun selectAgentMode(mode: String) = agentController.selectAgentMode(mode)
     fun selectAgentWorkspace(cwd: String) = agentController.selectAgentWorkspace(cwd)
     fun listAgentDirs(cwd: String) = agentController.listAgentDirs(cwd)
+    fun refreshAgentCatalog(): Boolean = agentController.refreshCatalog()
+    fun addAgentRoot(path: String): Boolean = agentController.addAgentRoot(path)
+    fun clearAgentError() = agentController.clearError()
     fun refreshAgentHistory() = agentController.refreshHistory()
-    fun sendAgentPrompt(prompt: String) = agentController.sendAgentPrompt(prompt)
+    fun sendAgentPrompt(prompt: String): Boolean = agentController.sendAgentPrompt(prompt)
     fun cancelAgentRun() = agentController.cancelAgentRun()
     fun switchAgentMode(mode: AgentInteractionMode) = agentController.switchAgentMode(mode)
-    fun openAgentConversation(item: AgentHistoryItem) = agentController.openAgentConversation(item)
+    fun openAgentConversation(item: AgentHistoryItem): Boolean = agentController.openAgentConversation(item)
     fun newAgentConversation() = agentController.newAgentConversation()
-    fun sendAgentPtyText(text: String) = agentController.sendAgentPtyText(text)
-    fun sendAgentPtyBytes(bytes: ByteArray) = agentController.sendAgentPtyBytes(bytes)
+    fun sendAgentPtyText(text: String): Boolean = agentController.sendAgentPtyText(text)
+    fun sendAgentPtyBytes(bytes: ByteArray): Boolean = agentController.sendAgentPtyBytes(bytes)
     fun resizeAgentPty(cols: Int, rows: Int) = agentController.resizeAgentPty(cols, rows)
     fun clearAgentPty() = agentController.clearAgentPty()
     fun restartAgentPty() = agentController.restartAgentPty()
+    fun exportAgentSnapshot(): AgentSessionSnapshot? =
+        if (agentMode) agentController.exportSnapshot() else null
 
     fun close(userInitiated: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return
@@ -1015,6 +1025,7 @@ class SessionEngine(
                 terminalChannel = null
                 agentChannel = null
                 agentChannelOpen = false
+                agentController.onChannelClosed()
                 synchronized(lock) { terminalOpenSent = false }
                 pointerReady = false
                 inputBufferedAmount = 0L
@@ -1431,6 +1442,8 @@ class SessionEngine(
                         agentChannelOpen = open
                         if (open) {
                             agentController.onChannelOpen()
+                        } else {
+                            agentController.onChannelClosed()
                         }
                     }
                 }
@@ -1441,7 +1454,17 @@ class SessionEngine(
                 when (label) {
                     Wire.CHANNEL_CONTROL -> handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
                     Wire.CHANNEL_TERMINAL -> if (!agentMode) handleTerminalMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
-                    Wire.CHANNEL_AGENT -> agentController.handleRawMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
+                    Wire.CHANNEL_AGENT -> {
+                        val bytes = copyBytesWithLimit(buffer.data, Wire.AGENT_MAX_MESSAGE_BYTES)
+                        if (bytes != null) {
+                            agentController.handleRawMessage(String(bytes, Charsets.UTF_8))
+                        } else {
+                            Log.w(
+                                "DeskPeerSession",
+                                "dropping oversized agent frame (${buffer.data.remaining()} bytes > ${Wire.AGENT_MAX_MESSAGE_BYTES})",
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1871,15 +1894,30 @@ class SessionEngine(
         if (closed.get() || !agentChannelOpen || agentChannel == null || payload.size > Wire.AGENT_MAX_MESSAGE_BYTES) {
             return false
         }
-        postWebRtc {
-            val channel = agentChannel ?: return@postWebRtc
-            if (channel.state() == DataChannel.State.OPEN) {
-                channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
-            } else {
-                agentChannelOpen = false
+        return try {
+            webrtcExecutor.execute {
+                if (closed.get()) return@execute
+                val channel = agentChannel
+                val isOpen = channel != null && runCatching { channel.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                val sent = if (isOpen) {
+                    runCatching { channel!!.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false)) }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!sent) {
+                    val stillOpen = channel != null && runCatching { channel.state() == DataChannel.State.OPEN }.getOrDefault(false)
+                    if (!stillOpen) {
+                        agentChannelOpen = false
+                    }
+                    agentController.onSendFailed(payload, channelClosed = !stillOpen)
+                }
             }
+            true
+        } catch (_: RejectedExecutionException) {
+            agentChannelOpen = false
+            agentController.onChannelClosed()
+            false
         }
-        return true
     }
 
     private fun enableHeadlessMode(shellHint: String? = null) {
@@ -2527,16 +2565,26 @@ class SessionEngine(
             }
             return
         }
-        val peerConnected = latestPeerState == PeerConnection.PeerConnectionState.CONNECTED ||
-            latestIceState == PeerConnection.IceConnectionState.CONNECTED ||
-            latestIceState == PeerConnection.IceConnectionState.COMPLETED
+        val peerConnected = (
+            latestPeerState == PeerConnection.PeerConnectionState.CONNECTED ||
+                latestIceState == PeerConnection.IceConnectionState.CONNECTED ||
+                latestIceState == PeerConnection.IceConnectionState.COMPLETED
+            ) && (!agentMode || agentChannel == null || agentChannelOpen)
         val action = synchronized(lock) {
             backgroundPolicy.onEnterForeground(peerConnected)
         }
         when (action) {
             ForegroundResumeAction.NONE -> Unit
             ForegroundResumeAction.RESUME_IN_PLACE -> {
-                if (agentMode || headlessMode) return
+                if (agentMode) {
+                    if (agentChannelOpen && agentChannel != null) {
+                        agentController.onChannelOpen()
+                    } else {
+                        agentController.onChannelClosed()
+                    }
+                    return
+                }
+                if (headlessMode) return
                 postWebRtc {
                     runCatching { activeVideoTrack?.setEnabled(true) }
                 }
@@ -3053,6 +3101,15 @@ class SessionEngine(
     private fun copyBytes(source: ByteBuffer): ByteArray {
         val duplicate = source.duplicate()
         val bytes = ByteArray(duplicate.remaining())
+        duplicate.get(bytes)
+        return bytes
+    }
+
+    private fun copyBytesWithLimit(source: ByteBuffer, maxBytes: Int): ByteArray? {
+        val duplicate = source.duplicate()
+        val size = duplicate.remaining()
+        if (size < 0 || size > maxBytes) return null
+        val bytes = ByteArray(size)
         duplicate.get(bytes)
         return bytes
     }

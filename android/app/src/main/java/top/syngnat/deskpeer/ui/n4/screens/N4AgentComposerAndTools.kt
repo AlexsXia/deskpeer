@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,28 +96,33 @@ internal fun N4AgentToolCallCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val displayToolName = tool.name.ifBlank { stringResource(R.string.agent_tool_fallback) }
             Icon(Icons.Outlined.Build, contentDescription = null, tint = badgeFg, modifier = Modifier.size(14.dp))
-            Text(
-                text = tool.name,
-                color = n4.stageText,
-                fontSize = N4TokensGen.TextXs,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (tool.summary.isNotBlank()) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = tool.summary,
-                    color = n4.stageMuted,
+                    text = displayToolName,
+                    color = n4.stageText,
                     fontSize = N4TokensGen.TextXs,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = if (tool.summary.isNotBlank()) Modifier.widthIn(max = 140.dp) else Modifier,
                 )
-            } else {
-                Spacer(Modifier.weight(1f))
+                if (tool.summary.isNotBlank()) {
+                    Text(
+                        text = tool.summary,
+                        color = n4.stageMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
             N4StatusPill(badgeLabel, badgeFg, badgeFg.copy(alpha = 0.16f))
             Icon(

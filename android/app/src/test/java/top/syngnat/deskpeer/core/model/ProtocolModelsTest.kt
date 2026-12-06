@@ -318,4 +318,58 @@ class ProtocolModelsTest {
         }
         assertTrue("expected decodePtyData to reject >42 KiB chunk", threw)
     }
+
+    @Test fun agentCliAdditiveWireFieldsDecodeOmittedAndPresentValues() {
+        assertEquals("add_root", Wire.AGENT_MSG_ADD_ROOT)
+
+        // Omitted additive fields default safely for older hosts
+        val legacyCatalog = Wire.json.decodeFromString<AgentMessage>(
+            """{"type":"catalog","catalog":{"agents":[{"id":"claude","name":"Claude","available":true}],"allowed_roots":["/work"],"recent_sessions":[{"agent_id":"claude","cwd":"/work","conversation_id":"c1"}]}}""",
+        ).catalog!!
+        assertFalse(legacyCatalog.agents[0].disabled)
+        assertEquals("", legacyCatalog.agents[0].statusReason)
+        assertTrue(legacyCatalog.agents[0].isSelectable)
+        assertTrue(legacyCatalog.discoveredWorkspaces.isEmpty())
+        assertFalse(legacyCatalog.canManageRoots)
+        assertEquals("", legacyCatalog.recentSessions[0].source)
+
+        // Present additive fields decode cleanly
+        val richCatalog = Wire.json.decodeFromString<AgentMessage>(
+            """{"type":"catalog","catalog":{"agents":[{"id":"codex","name":"Codex","available":true,"disabled":true,"status_reason":"Disabled in host settings"},{"id":"broken","name":"Broken","available":false,"status_reason":"Binary check failed"}],"allowed_roots":["/work"],"discovered_workspaces":[{"path":"/work/app","agent_ids":["claude","codex"],"allowed":true,"session_count":4,"last_used_at":1796520000},{"path":"/other/repo","agent_ids":["claude"],"allowed":false,"session_count":2,"last_used_at":1796510000}],"can_manage_roots":true,"recent_sessions":[{"agent_id":"codex","cwd":"/work/app","conversation_id":"c2","source":"native"}]}}""",
+        ).catalog!!
+        assertTrue(richCatalog.agents[0].disabled)
+        assertEquals("Disabled in host settings", richCatalog.agents[0].statusReason)
+        assertFalse(richCatalog.agents[0].isSelectable)
+        assertFalse(richCatalog.agents[1].isSelectable)
+        assertEquals("Binary check failed", richCatalog.agents[1].statusReason)
+        assertTrue(richCatalog.canManageRoots)
+        assertEquals(2, richCatalog.discoveredWorkspaces.size)
+        assertEquals("/work/app", richCatalog.discoveredWorkspaces[0].path)
+        assertEquals(listOf("claude", "codex"), richCatalog.discoveredWorkspaces[0].agentIds)
+        assertTrue(richCatalog.discoveredWorkspaces[0].allowed)
+        assertEquals(4, richCatalog.discoveredWorkspaces[0].sessionCount)
+        assertEquals(1796520000L, richCatalog.discoveredWorkspaces[0].lastUsedAt)
+        assertFalse(richCatalog.discoveredWorkspaces[1].allowed)
+        assertEquals("native", richCatalog.recentSessions[0].source)
+
+        // Refresh flag omitted when null, serialized when true
+        val plainCatalogReq = Wire.json.encodeToString(
+            AgentMessage.serializer(),
+            AgentMessage(type = Wire.AGENT_MSG_CATALOG, requestId = "r1"),
+        )
+        assertFalse(plainCatalogReq.contains("\"refresh\""))
+
+        val refreshCatalogReq = Wire.json.encodeToString(
+            AgentMessage.serializer(),
+            AgentMessage(type = Wire.AGENT_MSG_CATALOG, requestId = "r2", refresh = true),
+        )
+        assertTrue(refreshCatalogReq.contains("\"refresh\":true"))
+
+        val addRootReq = Wire.json.encodeToString(
+            AgentMessage.serializer(),
+            AgentMessage(type = Wire.AGENT_MSG_ADD_ROOT, requestId = "r3", cwd = "/other/repo"),
+        )
+        assertTrue(addRootReq.contains("\"type\":\"add_root\""))
+        assertTrue(addRootReq.contains("\"cwd\":\"/other/repo\""))
+    }
 }

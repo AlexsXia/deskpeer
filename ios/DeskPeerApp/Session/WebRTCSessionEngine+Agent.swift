@@ -3,8 +3,44 @@ import Foundation
 import WebRTC
 
 extension WebRTCSessionEngine {
-    public func requestAgentCatalog() {
-        _ = sendAgentMessage(AgentMessage(type: AgentMessage.typeCatalog, requestId: Wire.newId()))
+    public func requestAgentCatalog(refresh: Bool = false) {
+        updateState {
+            $0.agentState.isRefreshingCatalog = true
+            if refresh || !$0.agentState.catalogLoaded {
+                $0.agentState.errorBanner = nil
+            }
+        }
+        let msg = AgentMessage(
+            type: AgentMessage.typeCatalog,
+            requestId: Wire.newId(),
+            refresh: refresh ? true : nil
+        )
+        if case .failure(let err) = sendAgentMessage(msg) {
+            updateState {
+                $0.agentState.isRefreshingCatalog = false
+                $0.agentState.errorBanner = err.localizedMessage
+            }
+        }
+    }
+
+    public func addAgentRoot(_ cwd: String) {
+        let trimmed = cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateState {
+            $0.agentState.addingRootPath = trimmed
+            $0.agentState.errorBanner = nil
+        }
+        let msg = AgentMessage(
+            type: AgentMessage.typeAddRoot,
+            requestId: Wire.newId(),
+            cwd: trimmed
+        )
+        if case .failure(let err) = sendAgentMessage(msg) {
+            updateState {
+                $0.agentState.addingRootPath = nil
+                $0.agentState.errorBanner = err.localizedMessage
+            }
+        }
     }
 
     public func listAgentDirs(cwd: String) {
@@ -12,6 +48,7 @@ extension WebRTCSessionEngine {
         guard !trimmed.isEmpty else { return }
         updateState {
             $0.agentState.browsingDir = trimmed
+            $0.agentState.isLoadingDirs = true
             $0.agentState.errorBanner = nil
         }
         if case .failure(let err) = sendAgentMessage(
@@ -22,6 +59,7 @@ extension WebRTCSessionEngine {
             )
         ) {
             updateState {
+                $0.agentState.isLoadingDirs = false
                 $0.agentState.errorBanner = err.localizedMessage
             }
         }
@@ -30,14 +68,10 @@ extension WebRTCSessionEngine {
     public func requestAgentHistory() {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
-            let agentId = self.state.agentState.selectedAgentId
-            let cwd = self.state.agentState.selectedCwd
             _ = self.sendAgentMessage(
                 AgentMessage(
                     type: AgentMessage.typeHistoryList,
-                    requestId: Wire.newId(),
-                    agentId: agentId.isEmpty ? nil : agentId,
-                    cwd: cwd.isEmpty ? nil : cwd
+                    requestId: Wire.newId()
                 )
             )
         }
@@ -46,21 +80,27 @@ extension WebRTCSessionEngine {
     public func selectAgent(_ agentId: String) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            if let target = self.state.agentState.agents.first(where: { $0.id == trimmed }),
+               !target.isSelectable {
+                return
+            }
             let previousMode = self.state.agentState.interactionMode
             let previousAgent = self.state.agentState.selectedAgentId
-            let trimmed = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && previousAgent != trimmed,
+            if previousAgent != trimmed,
                let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
                 _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
             }
-            let nextAgentState = AgentStreamReducer.selectAgent(state: self.state.agentState, agentId: agentId)
+            let nextAgentState = AgentStreamReducer.selectAgent(state: self.state.agentState, agentId: trimmed)
             var next = self.state
             next.agentState = nextAgentState
             self.state = next
 
             if previousMode == .pty && nextAgentState.interactionMode == .chat {
                 self.closeAgentPtyChannelOnMain()
-            } else if nextAgentState.interactionMode == .pty && (previousMode != .pty || previousAgent != nextAgentState.selectedAgentId) {
+            } else if nextAgentState.interactionMode == .pty &&
+                (previousMode != .pty || previousAgent != nextAgentState.selectedAgentId) {
                 self.reopenAgentPtyOnMain()
             }
         }
@@ -95,34 +135,40 @@ extension WebRTCSessionEngine {
         }
     }
 
-    public func sendAgentPrompt(_ rawPrompt: String) {
+    @MainActor
+    @discardableResult
+    public func sendAgentPrompt(_ rawPrompt: String) -> Bool {
         let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
-        DispatchQueue.main.async {
-            guard !self.isClosed() else { return }
-            let current = self.state.agentState
-            guard !current.selectedAgentId.isEmpty else { return }
-            let runId = Wire.newId()
-            let msg = AgentMessage(
-                type: AgentMessage.typeRun,
-                requestId: Wire.newId(),
-                runId: runId,
-                agentId: current.selectedAgentId,
-                cwd: current.selectedCwd.isEmpty ? nil : current.selectedCwd,
-                prompt: prompt,
-                conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
-                mode: current.selectedMode.isEmpty ? nil : current.selectedMode
-            )
-            switch self.sendAgentMessage(msg) {
-            case .success:
-                var next = self.state
-                next.agentState = AgentStreamReducer.appendUserPrompt(state: current, runId: runId, prompt: prompt)
-                self.state = next
-            case .failure(let err):
-                var next = self.state
-                next.agentState.errorBanner = err.localizedMessage
-                self.state = next
-            }
+        guard !prompt.isEmpty, !isClosed() else { return false }
+        let current = state.agentState
+        let cwd = current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !current.isRunning,
+              current.hasSelectableAgent,
+              !cwd.isEmpty else {
+            return false
+        }
+        let runId = Wire.newId()
+        let msg = AgentMessage(
+            type: AgentMessage.typeRun,
+            requestId: Wire.newId(),
+            runId: runId,
+            agentId: current.selectedAgentId,
+            cwd: cwd,
+            prompt: prompt,
+            conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
+            mode: current.selectedMode.isEmpty ? nil : current.selectedMode
+        )
+        switch sendAgentMessage(msg) {
+        case .success:
+            var next = state
+            next.agentState = AgentStreamReducer.appendUserPrompt(state: current, runId: runId, prompt: prompt)
+            state = next
+            return true
+        case .failure(let err):
+            var next = state
+            next.agentState.errorBanner = err.localizedMessage
+            state = next
+            return false
         }
     }
 
@@ -155,13 +201,16 @@ extension WebRTCSessionEngine {
             guard !self.isClosed() else { return }
             let current = self.state.agentState
             if current.interactionMode == mode {
-                if mode == .pty && !current.ptyReady && !self.withStateLock({ self.agentPtyOpenSent }) {
+                if mode == .pty && !current.ptyReady &&
+                    !self.withStateLock({ self.agentPtyOpening || self.agentPtyReady }) {
                     self.reopenAgentPtyOnMain()
                 }
                 return
             }
             if mode == .chat && !current.canUseChat { return }
-            if mode == .pty && !current.canUsePty { return }
+            if mode == .pty && (!current.canUsePty || current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                return
+            }
 
             if mode == .pty {
                 if let activeRun = current.activeRunId, !activeRun.isEmpty {
@@ -179,7 +228,11 @@ extension WebRTCSessionEngine {
                 next.agentState.interactionMode = .chat
                 next.agentState.ptyReady = false
                 next.agentState.ptyExited = false
+                next.agentState.ptyExitCode = nil
                 next.agentState.ptyError = nil
+                next.agentState.ptyLines = []
+                next.agentState.ptyTitle = ""
+                next.agentState.errorBanner = nil
                 self.state = next
             }
         }
@@ -188,6 +241,16 @@ extension WebRTCSessionEngine {
     public func openAgentHistory(_ item: AgentHistoryItem) {
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
+            let targetAgentId = item.agentId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !targetAgentId.isEmpty && !self.state.agentState.agents.isEmpty {
+                let existing = self.state.agentState.agents.first(where: { $0.id == targetAgentId })
+                if existing == nil || existing?.isSelectable != true {
+                    var next = self.state
+                    next.agentState = AgentStreamReducer.openHistory(state: next.agentState, item: item)
+                    self.state = next
+                    return
+                }
+            }
             let previousMode = self.state.agentState.interactionMode
             if let activeRun = self.state.agentState.activeRunId, !activeRun.isEmpty {
                 _ = self.sendAgentMessage(AgentMessage(type: AgentMessage.typeCancel, requestId: Wire.newId(), runId: activeRun))
@@ -225,7 +288,10 @@ extension WebRTCSessionEngine {
 
     public func sendAgentPtyBytes(_ data: Data) {
         guard !data.isEmpty else { return }
-        let ch = withStateLock { closed ? nil : agentChannel }
+        let ch = withStateLock { () -> RTCDataChannel? in
+            guard !closed, agentPtyReady, !agentPtyOpening else { return nil }
+            return agentChannel
+        }
         guard let ch, ch.readyState == .open else { return }
         let chunkLimit = min(16 * 1024, AgentPolicy.maxPtyChunk)
         var offset = data.startIndex
@@ -243,24 +309,21 @@ extension WebRTCSessionEngine {
 
     public func resizeAgentPty(cols: Int, rows: Int) {
         let clamped = TerminalPolicy.clampSize(cols: cols, rows: rows)
-        let (changed, ch, ptyOpen, gen) = withStateLock { () -> (Bool, RTCDataChannel?, Bool, UInt64) in
-            if closed { return (false, nil, false, agentPtyGeneration) }
+        let (changed, canSendResize, gen) = withStateLock { () -> (Bool, Bool, UInt64) in
+            if closed { return (false, false, agentPtyGeneration) }
+            agentPtyHasMeasuredViewport = true
             if agentPtyCols == clamped.cols && agentPtyRows == clamped.rows {
-                return (false, nil, false, agentPtyGeneration)
+                return (false, false, agentPtyGeneration)
             }
             agentPtyCols = clamped.cols
             agentPtyRows = clamped.rows
-            return (true, agentChannel, agentPtyOpenSent, agentPtyGeneration)
+            return (true, agentPtyReady && !agentPtyOpening, agentPtyGeneration)
         }
         guard changed else { return }
         agentTerminalScreen.resize(cols: clamped.cols, rows: clamped.rows)
         scheduleAgentPtySnapshotPublish(markReady: false, expectedGeneration: gen)
-        if ptyOpen, let ch, ch.readyState == .open {
-            _ = sendAgentMessage(
-                AgentMessage(type: AgentMessage.typePtyResize, cols: clamped.cols, rows: clamped.rows),
-                on: ch
-            )
-        }
+        guard canSendResize else { return }
+        scheduleDebouncedPtyResize(expectedGeneration: gen)
     }
 
     public func clearAgentPty() {
@@ -269,6 +332,7 @@ extension WebRTCSessionEngine {
             guard !self.isClosed() else { return }
             var next = self.state
             next.agentState.ptyLines = []
+            next.agentState.ptyTitle = ""
             self.state = next
         }
     }
@@ -302,16 +366,26 @@ extension WebRTCSessionEngine {
             return ch
         }
         if let ch = chToRequest {
-            if case .failure = sendAgentMessage(AgentMessage(type: AgentMessage.typeCatalog, requestId: Wire.newId()), on: ch) {
+            if case .failure(let err) = sendAgentMessage(
+                AgentMessage(type: AgentMessage.typeCatalog, requestId: Wire.newId()),
+                on: ch
+            ) {
                 withStateLock {
                     agentCatalogRequested = false
+                }
+                updateState {
+                    $0.agentState.isRefreshingCatalog = false
+                    $0.agentState.errorBanner = err.localizedMessage
                 }
             }
         }
         DispatchQueue.main.async {
             guard !self.isClosed() else { return }
             let st = self.state.agentState
-            if st.interactionMode == .pty && !st.selectedAgentId.isEmpty && !self.withStateLock({ self.agentPtyOpenSent }) {
+            if st.interactionMode == .pty &&
+                st.hasSelectableAgent &&
+                !st.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                !self.withStateLock({ self.agentPtyOpening || self.agentPtyReady }) {
                 self.reopenAgentPtyOnMain()
             }
         }
@@ -336,38 +410,115 @@ extension WebRTCSessionEngine {
             return
         }
         let msgType = msg.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let msgReqId = msg.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let capturedGen = withStateLock { agentPtyGeneration }
+
         if msgType == AgentMessage.typePtyOutput {
             guard let encoded = msg.data, !encoded.isEmpty,
                   let raw = try? AgentPolicy.decodePtyData(encoded),
                   !raw.isEmpty else {
                 return
             }
-            if withStateLock({ closed || agentPtyGeneration != capturedGen }) {
-                return
+            let canAcceptOutput = withStateLock {
+                !closed && agentPtyGeneration == capturedGen && agentPtyReady && !agentPtyOpening
             }
+            guard canAcceptOutput else { return }
             agentTerminalScreen.write(raw)
-            scheduleAgentPtySnapshotPublish(markReady: true, expectedGeneration: capturedGen)
+            scheduleAgentPtySnapshotPublish(markReady: false, expectedGeneration: capturedGen)
             return
         }
 
-        if msgType == AgentMessage.typePtyReady, let c = msg.cols, let r = msg.rows, c > 0, r > 0 {
-            let clamped = TerminalPolicy.clampSize(cols: c, rows: r)
-            let genMatches = withStateLock { () -> Bool in
+        var followUpResize: (ch: RTCDataChannel, cols: Int, rows: Int)? = nil
+        var isNonPtyRequestError = false
+
+        if msgType == AgentMessage.typePtyReady {
+            let result = withStateLock { () -> (accepted: Bool, screenSize: (Int, Int)?, resize: (RTCDataChannel, Int, Int)?) in
+                guard !closed, agentPtyGeneration == capturedGen else {
+                    return (false, nil, nil)
+                }
+                if !msgReqId.isEmpty {
+                    guard agentPtyActiveRequestId == msgReqId else {
+                        return (false, nil, nil)
+                    }
+                } else if !agentPtyOpening && agentPtyActiveRequestId == nil {
+                    return (false, nil, nil)
+                }
+                agentPtyOpening = false
+                agentPtyReady = true
+                agentPtyOpenSent = true
+                agentPtyResizeWorkItem?.cancel()
+                agentPtyResizeWorkItem = nil
+
+                if agentPtyHasMeasuredViewport {
+                    let localCols = agentPtyCols
+                    let localRows = agentPtyRows
+                    var pendingResize: (RTCDataChannel, Int, Int)? = nil
+                    if let c = msg.cols, let r = msg.rows, c > 0, r > 0 {
+                        let readySize = TerminalPolicy.clampSize(cols: c, rows: r)
+                        if (readySize.cols != localCols || readySize.rows != localRows),
+                           let ch = agentChannel, ch.readyState == .open {
+                            pendingResize = (ch, localCols, localRows)
+                        }
+                    }
+                    return (true, (localCols, localRows), pendingResize)
+                } else if let c = msg.cols, let r = msg.rows, c > 0, r > 0 {
+                    let readySize = TerminalPolicy.clampSize(cols: c, rows: r)
+                    agentPtyCols = readySize.cols
+                    agentPtyRows = readySize.rows
+                    return (true, (readySize.cols, readySize.rows), nil)
+                }
+                return (true, nil, nil)
+            }
+            guard result.accepted else { return }
+            if let size = result.screenSize {
+                agentTerminalScreen.resize(cols: size.0, rows: size.1)
+            }
+            followUpResize = result.resize
+        } else if msgType == AgentMessage.typePtyExit {
+            let accepted = withStateLock { () -> Bool in
                 guard !closed, agentPtyGeneration == capturedGen else { return false }
-                agentPtyCols = clamped.cols
-                agentPtyRows = clamped.rows
+                if !msgReqId.isEmpty {
+                    guard agentPtyActiveRequestId == msgReqId else { return false }
+                } else if !agentPtyOpening && !agentPtyReady && agentPtyActiveRequestId == nil {
+                    return false
+                }
+                agentPtyOpenSent = false
+                agentPtyOpening = false
+                agentPtyReady = false
+                agentPtyActiveRequestId = nil
+                agentPtyResizeWorkItem?.cancel()
+                agentPtyResizeWorkItem = nil
                 return true
             }
-            if genMatches {
-                agentTerminalScreen.resize(cols: clamped.cols, rows: clamped.rows)
-            }
-        } else if msgType == AgentMessage.typePtyExit {
-            withStateLock {
-                if agentPtyGeneration == capturedGen {
+            guard accepted else { return }
+        } else if msgType == AgentMessage.typeError {
+            isNonPtyRequestError = withStateLock { () -> Bool in
+                let activeReq = agentPtyActiveRequestId
+                let runIdEmpty = (msg.runId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                let matchesPtyReq = (!msgReqId.isEmpty && activeReq == msgReqId)
+                let errCode = msg.errorCode?.lowercased() ?? ""
+                let isPtyCode = errCode.contains("pty")
+                let isPtyFailure = matchesPtyReq ||
+                    (agentPtyOpening && msgReqId.isEmpty && runIdEmpty) ||
+                    (isPtyCode && (activeReq == nil || msgReqId.isEmpty || activeReq == msgReqId))
+                if isPtyFailure {
                     agentPtyOpenSent = false
+                    agentPtyOpening = false
+                    agentPtyReady = false
+                    agentPtyActiveRequestId = nil
+                    agentPtyResizeWorkItem?.cancel()
+                    agentPtyResizeWorkItem = nil
+                    return false
                 }
+                return !msgReqId.isEmpty && activeReq != nil && msgReqId != activeReq
             }
+        }
+
+        if let resize = followUpResize {
+            _ = sendAgentMessage(
+                AgentMessage(type: AgentMessage.typePtyResize, cols: resize.cols, rows: resize.rows),
+                on: resize.ch
+            )
         }
 
         let isPtyLifecycle = (msgType == AgentMessage.typePtyReady || msgType == AgentMessage.typePtyExit)
@@ -380,7 +531,12 @@ extension WebRTCSessionEngine {
                 guard currentGen == capturedGen else { return }
             }
             let previousMode = self.state.agentState.interactionMode
+            let previousPtyError = self.state.agentState.ptyError
+            let wasPtyReady = self.state.agentState.ptyReady
             var reduced = AgentStreamReducer.reduce(state: self.state.agentState, message: msg)
+            if msgType == AgentMessage.typeError && isNonPtyRequestError && wasPtyReady {
+                reduced.ptyError = previousPtyError
+            }
             if let snap {
                 reduced = AgentStreamReducer.applyPtySnapshot(
                     state: reduced,
@@ -396,65 +552,116 @@ extension WebRTCSessionEngine {
             next.agentState = reduced
             self.state = next
 
-            // Auto-open PTY if catalog selected a PTY-only agent on initial load.
-            if msgType == AgentMessage.typeCatalog &&
-                reduced.interactionMode == .pty &&
-                (previousMode != .pty || !self.withStateLock({ self.agentPtyOpenSent })) {
-                self.reopenAgentPtyOnMain()
+            if msgType == AgentMessage.typeCatalog {
+                if previousMode == .pty && reduced.interactionMode == .chat {
+                    self.closeAgentPtyChannelOnMain()
+                } else if reduced.interactionMode == .pty &&
+                    reduced.hasSelectableAgent &&
+                    !reduced.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    (previousMode != .pty || !self.withStateLock({ self.agentPtyOpening || self.agentPtyReady })) {
+                    self.reopenAgentPtyOnMain()
+                }
             }
         }
     }
 
+    private func scheduleDebouncedPtyResize(expectedGeneration: UInt64) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let target = self.withStateLock { () -> (RTCDataChannel, Int, Int)? in
+                guard !self.closed,
+                      self.agentPtyGeneration == expectedGeneration,
+                      self.agentPtyReady,
+                      !self.agentPtyOpening,
+                      let ch = self.agentChannel,
+                      ch.readyState == .open else {
+                    return nil
+                }
+                self.agentPtyResizeWorkItem = nil
+                return (ch, self.agentPtyCols, self.agentPtyRows)
+            }
+            guard let target else { return }
+            _ = self.sendAgentMessage(
+                AgentMessage(type: AgentMessage.typePtyResize, cols: target.1, rows: target.2),
+                on: target.0
+            )
+        }
+        withStateLock {
+            agentPtyResizeWorkItem?.cancel()
+            agentPtyResizeWorkItem = work
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: work)
+    }
+
     private func closeAgentPtyChannelOnMain() {
-        let (wasOpen, ch, nextGen) = withStateLock { () -> (Bool, RTCDataChannel?, UInt64) in
-            let open = agentPtyOpenSent
+        let (wasActive, ch, nextGen) = withStateLock { () -> (Bool, RTCDataChannel?, UInt64) in
+            let active = agentPtyOpenSent || agentPtyOpening || agentPtyReady
             agentPtyOpenSent = false
+            agentPtyOpening = false
+            agentPtyReady = false
+            agentPtyActiveRequestId = nil
             agentPtyPendingReady = false
             agentPtyPublishScheduled = false
+            agentPtyResizeWorkItem?.cancel()
+            agentPtyResizeWorkItem = nil
             agentPtyGeneration &+= 1
-            return (open, closed ? nil : agentChannel, agentPtyGeneration)
+            return (active, closed ? nil : agentChannel, agentPtyGeneration)
         }
         var next = state
         next.agentState.ptyGeneration = nextGen
         state = next
-        if wasOpen, let ch, ch.readyState == .open {
+        if wasActive, let ch, ch.readyState == .open {
             _ = sendAgentMessage(AgentMessage(type: AgentMessage.typePtyClose, requestId: Wire.newId()), on: ch)
         }
     }
 
     private func reopenAgentPtyOnMain() {
         let current = state.agentState
-        guard !current.selectedAgentId.isEmpty else { return }
+        let cwd = current.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.hasSelectableAgent, !cwd.isEmpty else { return }
         closeAgentPtyChannelOnMain()
         agentTerminalScreen.clear()
 
+        let reqId = Wire.newId()
         let (ch, cols, rows, nextGen) = withStateLock { () -> (RTCDataChannel?, Int, Int, UInt64) in
             agentPtyGeneration &+= 1
             agentPtyPendingReady = false
             agentPtyPublishScheduled = false
+            agentPtyResizeWorkItem?.cancel()
+            agentPtyResizeWorkItem = nil
             let gen = agentPtyGeneration
             guard !closed, let ch = agentChannel, ch.readyState == .open else {
+                agentPtyOpenSent = false
+                agentPtyOpening = false
+                agentPtyReady = false
+                agentPtyActiveRequestId = nil
                 return (nil, agentPtyCols, agentPtyRows, gen)
             }
             agentPtyOpenSent = true
+            agentPtyOpening = true
+            agentPtyReady = false
+            agentPtyActiveRequestId = reqId
             return (ch, agentPtyCols, agentPtyRows, gen)
         }
         var next = state
         next.agentState.ptyGeneration = nextGen
         next.agentState.ptyLines = []
+        next.agentState.ptyTitle = ""
         next.agentState.ptyReady = false
         next.agentState.ptyExited = false
         next.agentState.ptyExitCode = nil
         next.agentState.ptyError = nil
+        next.agentState.errorBanner = nil
         state = next
 
         guard let ch else { return }
         let msg = AgentMessage(
             type: AgentMessage.typePtyOpen,
-            requestId: Wire.newId(),
+            requestId: reqId,
             agentId: current.selectedAgentId,
-            cwd: current.selectedCwd.isEmpty ? nil : current.selectedCwd,
+            cwd: cwd,
             conversationId: current.conversationId.isEmpty ? nil : current.conversationId,
+            mode: current.selectedMode.isEmpty ? nil : current.selectedMode,
             cols: cols,
             rows: rows
         )
@@ -462,6 +669,9 @@ extension WebRTCSessionEngine {
             withStateLock {
                 if agentPtyGeneration == nextGen {
                     agentPtyOpenSent = false
+                    agentPtyOpening = false
+                    agentPtyReady = false
+                    agentPtyActiveRequestId = nil
                 }
             }
             var failed = state
@@ -518,7 +728,7 @@ extension WebRTCSessionEngine {
         guard data.count <= AgentPolicy.maxMessageBytes else {
             return .failure(.payloadTooLarge(maxBytes: AgentPolicy.maxMessageBytes))
         }
-        ch.sendData(RTCDataBuffer(data: data, isBinary: false))
-        return .success(())
+        let sent = ch.sendData(RTCDataBuffer(data: data, isBinary: false))
+        return sent ? .success(()) : .failure(.channelNotOpen)
     }
 }

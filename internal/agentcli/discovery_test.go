@@ -6,7 +6,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -92,6 +95,20 @@ func TestExtraSearchDirsUnixNVMSemverAndWindows(t *testing.T) {
 	}
 
 	unixDirs := extraSearchDirsFor("darwin", home, "", "")
+	unixJoined := strings.Join(unixDirs, "|")
+	for _, needle := range []string{
+		"fnm", "mise", ".asdf", "pnpm", ".yarn", ".nodenv",
+		filepath.Join(home, "bin"),
+		filepath.Join(home, "go", "bin"),
+		filepath.Join(home, ".gemini", "antigravity", "bin"),
+		filepath.Join(home, "Library", "Application Support", "Antigravity", "bin"),
+		filepath.Join(home, ".antigravity", "antigravity", "bin"),
+		"/Applications/Codex.app/Contents/Resources",
+	} {
+		if !strings.Contains(unixJoined, needle) {
+			t.Fatalf("darwin extra dirs missing %q: %v", needle, unixDirs)
+		}
+	}
 	var nvmOrder []string
 	for _, d := range unixDirs {
 		if strings.Contains(d, ".nvm") {
@@ -110,14 +127,14 @@ func TestExtraSearchDirsUnixNVMSemverAndWindows(t *testing.T) {
 
 	winDirs := extraSearchDirsFor("windows", `C:\Users\Alice`, `C:\Users\Alice\AppData\Local`, `C:\Users\Alice\AppData\Roaming`)
 	joined := strings.Join(winDirs, "|")
-	for _, needle := range []string{"Programs", "npm", ".local", ".cargo"} {
+	for _, needle := range []string{"Programs", "npm", ".local", ".cargo", "scoop", "fnm", "pnpm"} {
 		if !strings.Contains(joined, needle) {
 			t.Fatalf("windows extra dirs missing %q: %v", needle, winDirs)
 		}
 	}
 }
 
-func TestBuildCatalogFiltersDisabledAndRevokedHistory(t *testing.T) {
+func TestBuildCatalogIncludesAllAgentsAndProtectsDefaultsAndWorkspaces(t *testing.T) {
 	allowed := t.TempDir()
 	revoked := t.TempDir()
 	p := DefaultPolicy()
@@ -125,23 +142,54 @@ func TestBuildCatalogFiltersDisabledAndRevokedHistory(t *testing.T) {
 	p.AllowedRoots = []string{allowed}
 
 	detected := []DetectedAgent{
-		{ID: KindAgy, Name: "Antigravity CLI", Kind: KindAgy, BinaryPath: "/bin/agy", Available: true, Enabled: true, SupportsStream: true, SupportsPTY: true, Modes: []string{"accept-edits", "plan", "auto"}, DefaultMode: "accept-edits"},
 		{ID: KindCodex, Name: "OpenAI Codex CLI", Kind: KindCodex, BinaryPath: "/bin/codex", Available: true, Enabled: false, SupportsStream: true, SupportsPTY: true},
+		{ID: KindClaude, Name: "Claude Code CLI", Kind: KindClaude, Available: false, Enabled: false, StatusReason: "Binary check failed: Missing optional dep", SupportsStream: true, SupportsPTY: true},
+		{ID: KindAgy, Name: "Antigravity CLI", Kind: KindAgy, BinaryPath: "/bin/agy", Available: true, Enabled: true, SupportsStream: true, SupportsPTY: true, Modes: []string{"accept-edits", "plan", "auto"}, DefaultMode: "accept-edits"},
 	}
 	history := []protocol.AgentHistoryItem{
 		{AgentID: KindAgy, Cwd: allowed, ConversationID: "c-valid", Title: "valid"},
 		{AgentID: KindAgy, Cwd: revoked, ConversationID: "c-revoked", Title: "revoked"},
 	}
+	discovered := []protocol.AgentDiscoveredWorkspace{
+		{Path: allowed, AgentIDs: []string{KindAgy}, Allowed: true, SessionCount: 2, LastUsedAt: 200},
+		{Path: revoked, AgentIDs: []string{KindClaude}, Allowed: false, SessionCount: 5, LastUsedAt: 300},
+	}
 
-	cat := BuildCatalog(p, detected, history)
-	if len(cat.Agents) != 1 || cat.Agents[0].ID != KindAgy {
-		t.Fatalf("catalog agents = %+v, want only agy", cat.Agents)
+	cat := BuildCatalogWithWorkspaces(p, detected, history, discovered, false, true)
+	if len(cat.Agents) != 3 {
+		t.Fatalf("catalog agents len = %d, want 3: %+v", len(cat.Agents), cat.Agents)
+	}
+	// Ordering: enabled+available first (agy), disabled-installed next (codex), unavailable last (claude).
+	if cat.Agents[0].ID != KindAgy || !cat.Agents[0].Available || cat.Agents[0].Disabled || cat.Agents[0].StatusReason != "" {
+		t.Fatalf("unexpected agents[0]: %+v", cat.Agents[0])
+	}
+	if cat.Agents[1].ID != KindCodex || !cat.Agents[1].Available || !cat.Agents[1].Disabled || cat.Agents[1].StatusReason != "Disabled in host settings" {
+		t.Fatalf("unexpected agents[1]: %+v", cat.Agents[1])
+	}
+	if cat.Agents[2].ID != KindClaude || cat.Agents[2].Available || cat.Agents[2].Disabled || !strings.Contains(cat.Agents[2].StatusReason, "Binary check failed") {
+		t.Fatalf("unexpected agents[2]: %+v", cat.Agents[2])
 	}
 	if cat.DefaultAgentID != KindAgy || cat.DefaultCwd == "" {
 		t.Fatalf("catalog defaults missing: %+v", cat)
 	}
 	if len(cat.RecentSessions) != 1 || cat.RecentSessions[0].ConversationID != "c-valid" {
 		t.Fatalf("catalog history should exclude revoked dir: %+v", cat.RecentSessions)
+	}
+	// Guest mode (includeUnallowed=false) MUST hide unallowed paths and force CanManageRoots=false.
+	if cat.CanManageRoots || len(cat.DiscoveredWorkspaces) != 1 || cat.DiscoveredWorkspaces[0].Path != allowed {
+		t.Fatalf("guest catalog leaked unallowed workspaces or manage flag: %+v", cat)
+	}
+
+	// Owner mode (includeUnallowed=true, canManageRoots=true) exposes both workspaces and management.
+	ownerCat := BuildCatalogWithWorkspaces(p, detected, history, discovered, true, true)
+	if !ownerCat.CanManageRoots || len(ownerCat.DiscoveredWorkspaces) != 2 {
+		t.Fatalf("owner catalog unexpected: %+v", ownerCat)
+	}
+
+	// When NO agent is enabled+available, DefaultAgentID MUST remain empty.
+	noneSelectable := BuildCatalog(p, detected[:2], history)
+	if noneSelectable.DefaultAgentID != "" {
+		t.Fatalf("DefaultAgentID = %q when no agent is enabled+available, want empty", noneSelectable.DefaultAgentID)
 	}
 }
 
@@ -260,5 +308,136 @@ func TestDetectionCacheKeyCoversAllEditableFields(t *testing.T) {
 		if detectionCacheKey(cp) == baseKey {
 			t.Fatalf("detectionCacheKey ignored change to %s", m.name)
 		}
+	}
+}
+
+func TestDetectBuiltInMarksBrokenBinaryUnavailableAndFallsThroughToWorkingCandidate(t *testing.T) {
+	badDir := t.TempDir()
+	goodDir := t.TempDir()
+	badCodex := createFakeExecutable(t, badDir, "codex")
+	goodCodex := createFakeExecutable(t, goodDir, "codex")
+
+	brokenStderr := "file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:108\n" +
+		"  throw new Error(\n        ^\n\n" +
+		"Error: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex\n" +
+		"    at findCodexExecutable (file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:108:9)\n" +
+		"Node.js v22.15.1\n"
+
+	// 1. Only broken binary exists -> Available MUST be false with clean StatusReason (no stack trace noise).
+	onlyBroken := detectWithSearchDirs(context.Background(), DefaultPolicy(), []string{badDir}, func(_ context.Context, binPath string) (string, bool) {
+		if binPath == badCodex {
+			return sanitizeProbeFailure(brokenStderr, "", nil, nil), false
+		}
+		return "", false
+	})
+	var codexOnly DetectedAgent
+	for _, a := range onlyBroken {
+		if a.ID == KindCodex {
+			codexOnly = a
+		}
+	}
+	if codexOnly.Available || codexOnly.Enabled {
+		t.Fatalf("broken codex must NOT be marked Available or Enabled: %+v", codexOnly)
+	}
+	if !strings.Contains(codexOnly.StatusReason, "Binary check failed:") ||
+		!strings.Contains(codexOnly.StatusReason, "Missing optional dependency @openai/codex-darwin-arm64") {
+		t.Fatalf("unexpected broken codex StatusReason: %q", codexOnly.StatusReason)
+	}
+	if strings.Contains(codexOnly.StatusReason, "at findCodexExecutable") || strings.Contains(codexOnly.StatusReason, "\n") {
+		t.Fatalf("StatusReason leaked stack trace or newline: %q", codexOnly.StatusReason)
+	}
+
+	// 2. Broken first candidate + working second candidate -> falls through and selects working candidate.
+	both := detectWithSearchDirs(context.Background(), DefaultPolicy(), []string{badDir, goodDir}, func(_ context.Context, binPath string) (string, bool) {
+		switch binPath {
+		case badCodex:
+			return sanitizeProbeFailure(brokenStderr, "", nil, nil), false
+		case goodCodex:
+			return "codex-cli 0.45.0", true
+		default:
+			return "", false
+		}
+	})
+	var codexGood DetectedAgent
+	for _, a := range both {
+		if a.ID == KindCodex {
+			codexGood = a
+		}
+	}
+	if !codexGood.Available || !codexGood.Enabled || codexGood.BinaryPath != goodCodex || codexGood.Version != "codex-cli 0.45.0" || codexGood.StatusReason != "" {
+		t.Fatalf("expected fallthrough to working codex candidate, got %+v", codexGood)
+	}
+}
+
+func TestDetectCachedSingleflightCoalescesAndInvalidates(t *testing.T) {
+	ClearDetectionCache()
+	origFn := detectWithPolicyFn
+	t.Cleanup(func() {
+		detectWithPolicyFn = origFn
+		ClearDetectionCache()
+	})
+
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	firstStarted := make(chan struct{}, 1)
+	detectWithPolicyFn = func(_ context.Context, _ Policy) []DetectedAgent {
+		n := calls.Add(1)
+		if n == 1 {
+			select {
+			case firstStarted <- struct{}{}:
+			default:
+			}
+			<-gate
+		}
+		return []DetectedAgent{{
+			ID: KindAgy, Name: "Antigravity CLI", Kind: KindAgy,
+			BinaryPath: "/bin/agy", Version: "1.0.0", Available: true, Enabled: true,
+		}}
+	}
+
+	p := DefaultPolicy()
+	const workers = 6
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			res := DetectCached(context.Background(), p, false)
+			if len(res) != 1 || res[0].ID != KindAgy {
+				t.Errorf("unexpected coalesced detect result: %+v", res)
+			}
+		}()
+	}
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for singleflight scan start")
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent DetectCached scans = %d, want 1 (singleflight coalesced)", got)
+	}
+
+	// Cache hit should NOT rescan.
+	_ = DetectCached(context.Background(), p, false)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("cached DetectCached rescanned unexpectedly: calls=%d", got)
+	}
+
+	// InvalidateDetectCache forces the next DetectCached to rescan.
+	InvalidateDetectCache()
+	_ = DetectCached(context.Background(), p, false)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("calls after InvalidateDetectCache = %d, want 2", got)
+	}
+
+	// forceRefresh=true also forces a fresh scan.
+	_ = DetectCached(context.Background(), p, true)
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("calls after forceRefresh = %d, want 3", got)
 	}
 }

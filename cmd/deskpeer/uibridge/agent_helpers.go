@@ -1,6 +1,11 @@
 package uibridge
 
-import "strings"
+import (
+	"math"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // MarkdownSegment represents either a prose paragraph block or a fenced code block.
 type MarkdownSegment struct {
@@ -163,4 +168,87 @@ func isPathEqualOrUnder(path, root, sep string, winStyle bool) bool {
 		return len(path) > len(prefix) && strings.EqualFold(path[:len(prefix)], prefix)
 	}
 	return strings.HasPrefix(path, prefix)
+}
+
+// IsPathWithinAnyRoot reports whether path equals or sits strictly under at least
+// one directory in allowedRoots, supporting both POSIX and Windows remote paths.
+func IsPathWithinAnyRoot(path string, allowedRoots []string) bool {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" || len(allowedRoots) == 0 {
+		return false
+	}
+	winStyle := isWindowsPath(trimmed)
+	normPath := normalizeRemotePath(trimmed, winStyle)
+	if normPath == "" {
+		return false
+	}
+	for _, r := range allowedRoots {
+		rWin := isWindowsPath(r) || winStyle
+		sep := "/"
+		if rWin {
+			sep = `\`
+		}
+		nr := normalizeRemotePath(r, rWin)
+		np := normalizeRemotePath(trimmed, rWin)
+		if nr != "" && np != "" && isPathEqualOrUnder(np, nr, sep, rWin) {
+			return true
+		}
+	}
+	return false
+}
+
+// ShortPathLabel returns a compact display name for a remote POSIX or Windows path.
+func ShortPathLabel(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return ""
+	}
+	winStyle := isWindowsPath(trimmed)
+	norm := normalizeRemotePath(trimmed, winStyle)
+	if norm == "/" || (winStyle && len(norm) <= 3 && strings.HasSuffix(norm, `:\`)) {
+		return norm
+	}
+	sep := "/"
+	if winStyle {
+		sep = `\`
+	}
+	if idx := strings.LastIndex(norm, sep); idx >= 0 && idx+1 < len(norm) {
+		return norm[idx+1:]
+	}
+	return norm
+}
+
+// EstimateAgentPtySize estimates terminal cols and rows from a scroll container's bounds.
+func EstimateAgentPtySize(bounds ui.Rect, padX, padY, fontSize, lineHeight float32) (cols, rows int, ok bool) {
+	innerW := bounds.W - 2*padX
+	innerH := bounds.H - 2*padY
+	if innerW < 40 || innerH < 24 || fontSize <= 0 || lineHeight <= 0 {
+		return 0, 0, false
+	}
+	charW := fontSize * 0.61
+	lineH := fontSize * lineHeight
+	cols = int(innerW / charW)
+	rows = int(innerH / lineH)
+	if cols < 20 {
+		cols = 20
+	} else if cols > 300 {
+		cols = 300
+	}
+	if rows < 8 {
+		rows = 8
+	} else if rows > 120 {
+		rows = 120
+	}
+	return cols, rows, true
+}
+
+// ApplyAutoScroll pins scroll to bottom when new output arrives and the user is near the bottom
+// (or when force is true, e.g., right after submitting a prompt).
+func ApplyAutoScroll(scroll *ui.ScrollState, follow, force bool) {
+	if scroll == nil {
+		return
+	}
+	if force || (follow && (scroll.MaxY <= 0 || scroll.Y >= scroll.MaxY-32)) {
+		scroll.Y = math.MaxFloat32
+	}
 }

@@ -215,6 +215,16 @@ func normalizePolicy(p Policy) Policy {
 			}
 			a.DefaultMode = strings.TrimSpace(a.DefaultMode)
 			a.DefaultModel = strings.TrimSpace(a.DefaultModel)
+			if len(a.ExtraArgs) > 0 {
+				cleanExtra := make([]string, 0, len(a.ExtraArgs))
+				for _, arg := range a.ExtraArgs {
+					if strings.ContainsRune(arg, 0) {
+						continue
+					}
+					cleanExtra = append(cleanExtra, arg)
+				}
+				a.ExtraArgs = cleanExtra
+			}
 			if idx, ok := seen[a.ID]; ok {
 				agents[idx] = a
 			} else {
@@ -280,6 +290,78 @@ func (p *Policy) SetAgentEnabled(id string, enabled bool) error {
 	return nil
 }
 
+// UpsertAgentOverride validates and updates (or creates) host-local overrides
+// (Enabled, BinaryPath, DefaultMode, DefaultModel, ExtraArgs, Name) for a
+// built-in Agent CLI without affecting custom CLI entries.
+func (p *Policy) UpsertAgentOverride(cfg AgentConfig) error {
+	id := strings.ToLower(strings.TrimSpace(cfg.ID))
+	if !isBuiltInKind(id) {
+		return fmt.Errorf("unknown built-in agent %q", cfg.ID)
+	}
+	binPath := strings.TrimSpace(cfg.BinaryPath)
+	if binPath != "" {
+		if strings.ContainsRune(binPath, 0) {
+			return errors.New("agent binary_path contains invalid NUL byte")
+		}
+		if strings.HasPrefix(binPath, "~") {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				if binPath == "~" {
+					binPath = home
+				} else if strings.HasPrefix(binPath, "~/") || strings.HasPrefix(binPath, `~\`) {
+					binPath = filepath.Join(home, binPath[2:])
+				}
+			}
+		}
+		if !filepath.IsAbs(binPath) {
+			return errors.New("agent binary_path must be an absolute path")
+		}
+		binPath = filepath.Clean(binPath)
+	}
+	mode := strings.TrimSpace(cfg.DefaultMode)
+	if mode != "" {
+		var err error
+		switch id {
+		case KindAgy:
+			mode, err = validateAgyMode(mode)
+		case KindClaude:
+			mode, err = validateClaudeMode(mode)
+		case KindCodex:
+			mode, err = validateCodexMode(mode)
+		default:
+			mode, err = validateSafeToken("default_mode", mode, 128)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	model, err := validateSafeToken("default_model", cfg.DefaultModel, 128)
+	if err != nil {
+		return err
+	}
+	extra, err := validateExtraArgs(cfg.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	next := AgentConfig{
+		ID:           id,
+		Name:         strings.TrimSpace(cfg.Name),
+		Kind:         id,
+		Enabled:      cfg.Enabled,
+		BinaryPath:   binPath,
+		DefaultMode:  mode,
+		DefaultModel: model,
+		ExtraArgs:    extra,
+	}
+	for i := range p.Agents {
+		if strings.ToLower(strings.TrimSpace(p.Agents[i].ID)) == id {
+			p.Agents[i] = next
+			return nil
+		}
+	}
+	p.Agents = append(p.Agents, next)
+	return nil
+}
+
 // UpsertCustomAgent validates and adds or updates a custom CLI entry.
 func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
 	cfg.ID = strings.ToLower(strings.TrimSpace(cfg.ID))
@@ -330,6 +412,17 @@ func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
 			return errors.New("pty_args contains invalid NUL byte")
 		}
 	}
+	extra, err := validateExtraArgs(cfg.ExtraArgs)
+	if err != nil {
+		return err
+	}
+	model, err := validateSafeToken("default_model", cfg.DefaultModel, 128)
+	if err != nil {
+		return err
+	}
+	cfg.DefaultModel = model
+	cfg.DefaultMode = strings.TrimSpace(cfg.DefaultMode)
+	cfg.ExtraArgs = extra
 	cfg.Kind = KindCustom
 	for i := range p.Agents {
 		if strings.ToLower(strings.TrimSpace(p.Agents[i].ID)) == cfg.ID {

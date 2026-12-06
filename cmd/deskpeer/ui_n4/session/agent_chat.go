@@ -30,7 +30,11 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			if agentTitle == "" {
 				agentTitle = act.Translate("Agent CLI")
 			}
-			kit.StatusPill(c, tok, agentTitle, styles.ToneAccent, ag.Running)
+			agentTone := styles.ToneAccent
+			if hasOpt && !opt.Selectable() {
+				agentTone = styles.ToneNeutral
+			}
+			kit.StatusPill(c, tok, agentTitle, agentTone, ag.Running)
 			cwd := strings.TrimSpace(ag.CurrentCwd)
 			if cwd == "" {
 				cwd = act.Translate("No workspace selected")
@@ -52,21 +56,62 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			}, aAct.NewChat)
 		})
 
+		if ag.CatalogLoaded && !hasSelectableAgent(ag.Agents) {
+			kit.Banner(c, tok, icons.Alert,
+				act.Translate("No enabled Agent CLIs available"),
+				formatUnavailableAgentsSummary(ag.Agents, act.Translate),
+				styles.ToneWarning,
+				func() {
+					kit.KeycapButton(c, tok, act.Translate("Refresh"), kit.ButtonOpts{
+						Icon:         icons.Refresh,
+						Height:       28,
+						ReduceMotion: reduceMotion,
+					}, aAct.RefreshCatalog)
+				},
+			)
+		}
+
+		if ag.CatalogLoaded && len(ag.AllowedRoots) == 0 {
+			emptyDesc := act.Translate("Add at least one workspace directory in DeskPeer Settings on the remote host.")
+			emptyBtn := act.Translate("Select workspace")
+			if ag.CanManageRoots {
+				emptyDesc = act.Translate("Authorize a discovered workspace or add one in DeskPeer Settings on the remote host.")
+				emptyBtn = act.Translate("Authorize workspace")
+			}
+			kit.Banner(c, tok, icons.Alert,
+				act.Translate("No allowed directories on host"),
+				emptyDesc,
+				styles.ToneWarning,
+				func() {
+					kit.KeycapButton(c, tok, emptyBtn, kit.ButtonOpts{
+						Icon:         icons.Folder,
+						Height:       28,
+						ReduceMotion: reduceMotion,
+					}, aAct.ToggleDirPicker)
+				},
+			)
+		}
+
 		if ag.ErrorText != "" {
 			kit.Banner(c, tok, icons.ShieldAlert, ag.ErrorText, "", styles.ToneDanger, nil)
 		} else if ag.StatusBanner != "" {
 			kit.Banner(c, tok, icons.Info, ag.StatusBanner, "", styles.ToneNeutral, nil)
 		}
 
-		// Scrollable chat timeline
-		ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
+		// Scrollable chat timeline with bottom-pinned auto-scroll
+		uibridge.ApplyAutoScroll(ag.ChatScroll, ag.ChatScrollFollow, ag.ChatForceToBottom)
+		chatScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0)
+		if ag.ChatScroll != nil {
+			chatScroll.TrackScroll(ag.ChatScroll)
+		}
+		chatScroll.Children(func() {
 			ui.Column(c).WidthPercent(100).Padding(4, 4, 10, 4).Gap(12).Children(func() {
 				if len(ag.Messages) == 0 {
 					renderAgentChatEmpty(c, tok, ag, opt, hasOpt, act)
 					return
 				}
 				for _, m := range ag.Messages {
-					renderAgentMessage(c, tok, m, opt, hasOpt, act, reduceMotion)
+					renderAgentMessage(c, tok, m, act, reduceMotion)
 				}
 			})
 		})
@@ -78,9 +123,13 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 func renderAgentChatEmpty(c *ui.Context, tok styles.Tokens, ag uibridge.AgentSessionState, opt uibridge.AgentOption, hasOpt bool, act uibridge.SessionActions) {
 	ui.Column(c).WidthPercent(100).Padding(24, 16).AlignItems(ui.Center).Children(func() {
 		kit.Card(c, tok, 22, 24, 10, func() {
-			title := act.Translate("Remote Agent CLI ready")
-			if hasOpt && opt.Name != "" {
-				title = fmt.Sprintf("%s · %s", opt.Name, act.Translate("Ready"))
+			title := act.Translate("Remote Agent CLI")
+			if hasOpt && opt.Selectable() && ag.CurrentCwd != "" {
+				if opt.Name != "" {
+					title = fmt.Sprintf("%s · %s", opt.Name, act.Translate("Ready"))
+				} else {
+					title = act.Translate("Remote Agent CLI ready")
+				}
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, icons.SVG(icons.Cpu)).Size(18, 18).TextColor(tok.ColorTextPrimary)
@@ -102,8 +151,6 @@ func renderAgentMessage(
 	c *ui.Context,
 	tok styles.Tokens,
 	msg uibridge.AgentChatMessageState,
-	opt uibridge.AgentOption,
-	hasOpt bool,
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
@@ -121,9 +168,12 @@ func renderAgentMessage(
 	ui.Row(c).Key("msg-"+msg.ID).WidthPercent(100).Justify(ui.Start).Children(func() {
 		kit.Card(c, tok, 14, 16, 10, func() {
 			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-				agentName := act.Translate("Agent")
-				if hasOpt && opt.Name != "" {
-					agentName = opt.Name
+				agentName := strings.TrimSpace(msg.AgentName)
+				if agentName == "" {
+					agentName = strings.TrimSpace(msg.AgentID)
+				}
+				if agentName == "" {
+					agentName = act.Translate("Agent")
 				}
 				ui.Icon(c, icons.SVG(icons.Cpu)).Size(14, 14).TextColor(tok.ColorTextSecondary)
 				ui.Text(c, agentName).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
@@ -146,13 +196,30 @@ func renderAgentMessage(
 				renderThinkingBlock(c, tok, msg, act, reduceMotion)
 			}
 
-			for _, tc := range msg.Tools {
-				renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+			if len(msg.Blocks) > 0 {
+				toolMap := make(map[string]uibridge.AgentToolCardState, len(msg.Tools))
+				for _, tc := range msg.Tools {
+					toolMap[tc.ID] = tc
+				}
+				for _, blk := range msg.Blocks {
+					if blk.Kind == "tool" {
+						if tc, ok := toolMap[blk.ToolID]; ok {
+							renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+						}
+					} else if strings.TrimSpace(blk.Text) != "" {
+						renderAgentTextSegments(c, tok, blk.Text, act, reduceMotion)
+					}
+				}
+			} else {
+				for _, tc := range msg.Tools {
+					renderAgentToolCard(c, tok, msg.ID, tc, act, reduceMotion)
+				}
+				if strings.TrimSpace(msg.Text) != "" {
+					renderAgentTextSegments(c, tok, msg.Text, act, reduceMotion)
+				}
 			}
 
-			if strings.TrimSpace(msg.Text) != "" {
-				renderAgentTextSegments(c, tok, msg.Text, act, reduceMotion)
-			} else if msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
+			if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
 				status := msg.StatusText
 				if status == "" {
 					status = act.Translate("Waiting for agent output…")
@@ -181,6 +248,7 @@ func renderAgentComposer(
 	reduceMotion bool,
 ) {
 	aAct := act.Agent
+	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
 	kit.Card(c, tok, 12, 14, 10, func() {
 		if hasOpt && len(opt.Modes) > 0 {
 			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -188,12 +256,13 @@ func renderAgentComposer(
 				for _, m := range opt.Modes {
 					modeVal := m
 					active := ag.SelectedMode == modeVal
+					btnKey := "agent-mode-" + modeVal
 					if active {
-						kit.PrimaryButton(c, tok, modeVal, kit.ButtonOpts{Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+						kit.PrimaryButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
 							aAct.SelectMode(modeVal)
 						})
 					} else {
-						kit.KeycapButton(c, tok, modeVal, kit.ButtonOpts{Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
+						kit.KeycapButton(c, tok, modeVal, kit.ButtonOpts{Key: btnKey, Height: 24, Radius: styles.RadiusPill, ReduceMotion: reduceMotion}, func() {
 							aAct.SelectMode(modeVal)
 						})
 					}
@@ -213,7 +282,22 @@ func renderAgentComposer(
 					FocusRing(false).
 					FontSize(styles.TextBase).
 					TextColor(tok.ColorTextPrimary).
-					PlaceholderColor(tok.ColorTextMuted)
+					PlaceholderColor(tok.ColorTextMuted).
+					OnTextKey(func(k ui.TextKey) bool {
+						if k.Key != ui.KeyEnter {
+							return false
+						}
+						if k.Mods != 0 && k.Mods != ui.Ctrl && k.Mods != ui.Super {
+							return false
+						}
+						if ag.Running || !agentReadyToSend || strings.TrimSpace(k.Text()) == "" {
+							return true
+						}
+						if aAct.SubmitDraft(k.Text()) {
+							k.SetText("")
+						}
+						return true
+					})
 				if ta.Changed() {
 					aAct.ChangeDraft(draft)
 				}
@@ -225,7 +309,7 @@ func renderAgentComposer(
 					ReduceMotion: reduceMotion,
 				}, aAct.CancelRun)
 			} else {
-				canSend := strings.TrimSpace(ag.Draft) != "" && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
+				canSend := strings.TrimSpace(draft) != "" && agentReadyToSend
 				kit.PrimaryButton(c, tok, act.Translate("Send"), kit.ButtonOpts{
 					Icon:         icons.ArrowRight,
 					Height:       38,

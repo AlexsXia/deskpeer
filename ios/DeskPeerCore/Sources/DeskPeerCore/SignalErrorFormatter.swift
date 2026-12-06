@@ -30,6 +30,21 @@ public enum SignalErrorFormatter {
         if lower.contains("remote device authentication expired") {
             return CoreL10n.t("目标设备登录凭证已过期，请在目标电脑上重新登录 DeskPeer 后再连接。")
         }
+        if lower.contains("remote agent cli mode is not enabled") ||
+            lower.contains("agent cli mode is disabled") {
+            return CoreL10n.t("目标设备尚未开启远程 Agent CLI 模式，请在电脑端“设置 → 安全与托管”中开启后重试。")
+        }
+        if lower.contains("external guest access to agent cli is disabled") ||
+            lower.contains("external guest agent cli access is disabled") {
+            return CoreL10n.t("目标设备已禁止外部访客访问远程 Agent CLI，请登录同一账号或在电脑端开启访客权限。")
+        }
+        if lower.contains("no enabled and available agent clis") ||
+            lower.contains("no enabled agent clis available") {
+            return CoreL10n.t("目标设备暂无已启用且可用的 Agent CLI，请在电脑端检查 CLI 安装与白名单配置。")
+        }
+        if lower.contains("agent cli policy could not be loaded") {
+            return CoreL10n.t("无法加载目标设备的 Agent CLI 策略配置，请检查电脑端配置后重试。")
+        }
         return trimmed
     }
 }

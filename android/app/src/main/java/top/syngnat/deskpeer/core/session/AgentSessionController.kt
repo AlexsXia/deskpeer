@@ -16,42 +16,80 @@ internal class AgentSessionController(
     private val isChannelOpen: () -> Boolean = { !isClosed() },
     private val sendRaw: (ByteArray) -> Boolean,
     private val postDelayedMain: (Long, () -> Unit) -> Unit,
+    initialSnapshot: AgentSessionSnapshot? = null,
     private val genericErrorMessage: () -> String = { "Agent CLI error." },
     private val channelClosedErrorMessage: () -> String = { "Agent channel is not ready." },
     private val promptTooLargeErrorMessage: () -> String = { "Message exceeds the single-frame limit (58 KB)." },
+    private val workspaceRequiredErrorMessage: () -> String = { "Select an allowed workspace directory first." },
+    private val agentUnavailableErrorMessage: () -> String = { "Selected Agent CLI is not available." },
+    private val resolveErrorCode: (String?) -> String? = { null },
 ) {
     private val lock = Any()
-    private val stateFlow = MutableStateFlow(AgentSessionState())
+    private val stateFlow = MutableStateFlow(AgentStreamReducer.fromSnapshot(initialSnapshot))
     val state: StateFlow<AgentSessionState> = stateFlow
 
     private val terminalScreen = TerminalScreen(initialCols = 80, initialRows = 28)
     private var ptyCols = 80
     private var ptyRows = 28
+    private var ptyOpenedCols = 80
+    private var ptyOpenedRows = 28
     private var ptyOpenActive = false
+    private var ptyOpening = false
+    private var ptyReady = false
+    private var activePtyRequestId: String? = null
     private var ptyGeneration = 0L
     private var ptyPublishScheduledGen = -1L
+
     private var catalogRequested = false
+    private var pendingCatalogRequestId: String? = null
+    private var pendingListDirsRequestId: String? = null
+    private var pendingAddRootRequestId: String? = null
+    private var pendingAddRootPath: String? = null
+
+    fun exportSnapshot(): AgentSessionSnapshot = AgentStreamReducer.toSnapshot(stateFlow.value)
+
+    fun clearError() {
+        stateFlow.update { it.copy(error = null) }
+    }
 
     fun onChannelOpen() {
         if (isClosed() || !isChannelOpen()) return
-        val shouldRequestCatalog = synchronized(lock) {
+        val catalogReqId = synchronized(lock) {
             if (!stateFlow.value.catalogLoaded && !catalogRequested) {
+                val id = Wire.newId()
                 catalogRequested = true
-                true
+                pendingCatalogRequestId = id
+                id
             } else {
-                false
+                null
             }
         }
-        if (shouldRequestCatalog) {
-            val sent = sendMessage(AgentMessage(type = Wire.AGENT_MSG_CATALOG, requestId = Wire.newId()))
+        if (catalogReqId != null) {
+            stateFlow.update { it.copy(catalogLoading = true, catalogError = null) }
+            val sent = sendMessage(AgentMessage(type = Wire.AGENT_MSG_CATALOG, requestId = catalogReqId))
             if (!sent) {
-                synchronized(lock) { catalogRequested = false }
+                synchronized(lock) {
+                    if (pendingCatalogRequestId == catalogReqId) {
+                        catalogRequested = false
+                        pendingCatalogRequestId = null
+                    }
+                }
+                val err = channelClosedErrorMessage()
+                stateFlow.update {
+                    it.copy(
+                        catalogLoading = false,
+                        catalogError = if (!it.catalogLoaded) err else it.catalogError,
+                        error = err,
+                    )
+                }
             }
         }
         val cur = stateFlow.value
         val shouldOpenPty = synchronized(lock) {
-            cur.interactionMode == AgentInteractionMode.PTY &&
-                cur.selectedAgentId.isNotBlank() &&
+            cur.catalogLoaded &&
+                cur.interactionMode == AgentInteractionMode.PTY &&
+                cur.hasSelectableAgent &&
+                cur.selectedCwd.isNotBlank() &&
                 !ptyOpenActive
         }
         if (shouldOpenPty) {
@@ -59,8 +97,188 @@ internal class AgentSessionController(
         }
     }
 
+    fun onChannelClosed() {
+        synchronized(lock) {
+            ptyOpenActive = false
+            ptyOpening = false
+            ptyReady = false
+            activePtyRequestId = null
+            ptyGeneration++
+            ptyPublishScheduledGen = -1L
+            catalogRequested = false
+            pendingCatalogRequestId = null
+            pendingListDirsRequestId = null
+            pendingAddRootRequestId = null
+            pendingAddRootPath = null
+        }
+        stateFlow.update {
+            it.copy(
+                ptyOpening = false,
+                ptyReady = false,
+                dirsLoading = false,
+                catalogLoading = false,
+                addingRootPath = null,
+            )
+        }
+    }
+
+    fun onSendFailed(payload: ByteArray, channelClosed: Boolean) {
+        if (channelClosed) {
+            onChannelClosed()
+        }
+        val err = channelClosedErrorMessage()
+        val msg = runCatching {
+            Wire.json.decodeFromString<AgentMessage>(String(payload, Charsets.UTF_8))
+        }.getOrNull()
+        when (msg?.type?.trim()?.lowercase()) {
+            Wire.AGENT_MSG_RUN -> {
+                val failedRunId = msg.runId
+                stateFlow.update { curState ->
+                    curState.copy(
+                        messages = if (!failedRunId.isNullOrBlank()) {
+                            curState.messages.filterNot { it.runId == failedRunId }
+                        } else {
+                            curState.messages
+                        },
+                        activeRunId = if (curState.activeRunId == failedRunId) null else curState.activeRunId,
+                        error = err,
+                    )
+                }
+            }
+            Wire.AGENT_MSG_CATALOG -> {
+                synchronized(lock) {
+                    if (msg.requestId == null || msg.requestId == pendingCatalogRequestId) {
+                        catalogRequested = false
+                        pendingCatalogRequestId = null
+                    }
+                }
+                stateFlow.update {
+                    it.copy(
+                        catalogLoading = false,
+                        catalogError = if (!it.catalogLoaded) err else it.catalogError,
+                        error = err,
+                    )
+                }
+            }
+            Wire.AGENT_MSG_LIST_DIRS -> {
+                synchronized(lock) {
+                    if (msg.requestId == null || msg.requestId == pendingListDirsRequestId) {
+                        pendingListDirsRequestId = null
+                    }
+                }
+                stateFlow.update { it.copy(dirsLoading = false, error = err) }
+            }
+            Wire.AGENT_MSG_ADD_ROOT -> {
+                synchronized(lock) {
+                    if (msg.requestId == null || msg.requestId == pendingAddRootRequestId) {
+                        pendingAddRootRequestId = null
+                        pendingAddRootPath = null
+                    }
+                }
+                stateFlow.update { it.copy(addingRootPath = null, error = err) }
+            }
+            Wire.AGENT_MSG_PTY_OPEN -> {
+                synchronized(lock) {
+                    if (msg.requestId == null || msg.requestId == activePtyRequestId) {
+                        ptyOpenActive = false
+                        ptyOpening = false
+                        ptyReady = false
+                        activePtyRequestId = null
+                        ptyGeneration++
+                        ptyPublishScheduledGen = -1L
+                    }
+                }
+                stateFlow.update { it.copy(ptyOpening = false, ptyReady = false, error = err) }
+            }
+            else -> {
+                stateFlow.update { it.copy(error = err) }
+            }
+        }
+    }
+
+    fun refreshCatalog(): Boolean {
+        if (isClosed()) return false
+        if (!isChannelOpen()) {
+            val err = channelClosedErrorMessage()
+            stateFlow.update {
+                it.copy(
+                    catalogLoading = false,
+                    catalogError = if (!it.catalogLoaded) err else it.catalogError,
+                    error = err,
+                )
+            }
+            return false
+        }
+        val reqId = Wire.newId()
+        synchronized(lock) {
+            catalogRequested = true
+            pendingCatalogRequestId = reqId
+        }
+        stateFlow.update { it.copy(catalogLoading = true, catalogError = null, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CATALOG,
+                requestId = reqId,
+                refresh = true,
+            ),
+        )
+        if (!sent) {
+            synchronized(lock) {
+                if (pendingCatalogRequestId == reqId) {
+                    catalogRequested = false
+                    pendingCatalogRequestId = null
+                }
+            }
+            val err = channelClosedErrorMessage()
+            stateFlow.update {
+                it.copy(
+                    catalogLoading = false,
+                    catalogError = if (!it.catalogLoaded) err else it.catalogError,
+                    error = err,
+                )
+            }
+            return false
+        }
+        return true
+    }
+
+    fun addAgentRoot(path: String): Boolean {
+        if (isClosed()) return false
+        val trimmed = path.trim()
+        if (trimmed.isEmpty() || !stateFlow.value.canManageRoots) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(addingRootPath = null, error = channelClosedErrorMessage()) }
+            return false
+        }
+        val reqId = Wire.newId()
+        synchronized(lock) {
+            pendingAddRootRequestId = reqId
+            pendingAddRootPath = trimmed
+        }
+        stateFlow.update { it.copy(addingRootPath = trimmed, error = null) }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_ADD_ROOT,
+                requestId = reqId,
+                cwd = trimmed,
+            ),
+        )
+        if (!sent) {
+            synchronized(lock) {
+                if (pendingAddRootRequestId == reqId) {
+                    pendingAddRootRequestId = null
+                    pendingAddRootPath = null
+                }
+            }
+            stateFlow.update { it.copy(addingRootPath = null, error = channelClosedErrorMessage()) }
+            return false
+        }
+        return true
+    }
+
     fun handleRawMessage(raw: String) {
         if (isClosed()) return
+        if (raw.toByteArray(Charsets.UTF_8).size > Wire.AGENT_MAX_MESSAGE_BYTES) return
         val msg = runCatching {
             Wire.json.decodeFromString<AgentMessage>(raw)
         }.getOrNull() ?: return
@@ -69,43 +287,130 @@ internal class AgentSessionController(
             Wire.AGENT_MSG_PTY_OUTPUT -> {
                 val bytes = runCatching { AgentMessage.decodePtyData(msg.data) }.getOrNull() ?: return
                 if (bytes.isEmpty()) return
-                val gen = synchronized(lock) { if (ptyOpenActive) ptyGeneration else -1L }
+                val gen = synchronized(lock) {
+                    if (ptyOpenActive && ptyReady && !ptyOpening) ptyGeneration else -1L
+                }
                 if (gen < 0L) return
                 terminalScreen.write(bytes)
                 schedulePtySnapshotPublish(gen)
             }
             Wire.AGENT_MSG_PTY_READY -> {
-                val active = synchronized(lock) { ptyOpenActive }
-                if (!active) return
-                stateFlow.update { AgentStreamReducer.reduce(it, msg, genericErrorMessage()) }
+                val deferredResize: Pair<Int, Int>? = synchronized(lock) {
+                    if (!ptyOpenActive) return
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    if (incomingReq != null && activePtyRequestId != null && incomingReq != activePtyRequestId) {
+                        return
+                    }
+                    ptyOpening = false
+                    ptyReady = true
+                    val readyCols = msg.cols?.takeIf { it > 0 } ?: ptyOpenedCols
+                    val readyRows = msg.rows?.takeIf { it > 0 } ?: ptyOpenedRows
+                    if (ptyCols != readyCols || ptyRows != readyRows) {
+                        ptyCols to ptyRows
+                    } else {
+                        null
+                    }
+                }
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+                if (deferredResize != null && isChannelOpen()) {
+                    sendMessage(
+                        AgentMessage(
+                            type = Wire.AGENT_MSG_PTY_RESIZE,
+                            cols = deferredResize.first,
+                            rows = deferredResize.second,
+                        ),
+                    )
+                }
             }
             Wire.AGENT_MSG_PTY_EXIT -> {
-                val wasActive = synchronized(lock) {
+                val accepted = synchronized(lock) {
                     if (!ptyOpenActive) {
                         false
                     } else {
-                        ptyOpenActive = false
-                        ptyGeneration++
-                        ptyPublishScheduledGen = -1L
-                        true
+                        val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                        if (incomingReq != null && activePtyRequestId != null && incomingReq != activePtyRequestId) {
+                            false
+                        } else {
+                            ptyOpenActive = false
+                            ptyOpening = false
+                            ptyReady = false
+                            activePtyRequestId = null
+                            ptyGeneration++
+                            ptyPublishScheduledGen = -1L
+                            true
+                        }
                     }
                 }
-                if (!wasActive) return
+                if (!accepted) return
                 val snap = terminalScreen.snapshot()
                 stateFlow.update { cur ->
-                    AgentStreamReducer.reduce(cur, msg, genericErrorMessage()).copy(
+                    AgentStreamReducer.reduce(cur, msg, genericErrorMessage(), resolveErrorCode).copy(
                         ptyLines = snap.lines,
                         ptyTitle = snap.title,
                     )
                 }
             }
             Wire.AGENT_MSG_CATALOG -> {
-                val next = stateFlow.updateAndGet { AgentStreamReducer.reduce(it, msg, genericErrorMessage()) }
-                if (next.interactionMode == AgentInteractionMode.PTY && next.selectedAgentId.isNotBlank()) {
-                    val shouldOpen = synchronized(lock) { !ptyOpenActive }
-                    if (shouldOpen && isChannelOpen()) {
-                        openPtyInternal(next)
+                val addedRoot = synchronized(lock) {
+                    catalogRequested = false
+                    pendingCatalogRequestId = null
+                    val pendingPath = pendingAddRootPath
+                    val pendingReq = pendingAddRootRequestId
+                    val roots = msg.catalog?.allowedRoots.orEmpty()
+                    val matched = pendingPath != null && (
+                        (!msg.requestId.isNullOrBlank() && msg.requestId == pendingReq) ||
+                            isPathWithinAnyRoot(pendingPath, roots)
+                        )
+                    if (matched) {
+                        pendingAddRootRequestId = null
+                        pendingAddRootPath = null
+                        pendingPath
+                    } else {
+                        null
                     }
+                }
+                val prev = stateFlow.value
+                val next = stateFlow.updateAndGet {
+                    AgentStreamReducer.reduce(
+                        state = it,
+                        message = msg,
+                        defaultErrorMessage = genericErrorMessage(),
+                        resolveErrorCode = resolveErrorCode,
+                        preferredAddedRoot = addedRoot,
+                    )
+                }
+                if (next.interactionMode == AgentInteractionMode.PTY) {
+                    val contextChanged = (prev.selectedAgentId.isNotBlank() && prev.selectedAgentId != next.selectedAgentId) ||
+                        (prev.selectedCwd.isNotBlank() && !pathsEqual(prev.selectedCwd, next.selectedCwd))
+                    if (contextChanged) {
+                        resetAndClosePtyState()
+                    }
+                    if (next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
+                        val shouldOpen = synchronized(lock) { !ptyOpenActive }
+                        if (shouldOpen && isChannelOpen()) {
+                            openPtyInternal(next)
+                        }
+                    }
+                }
+            }
+            Wire.AGENT_MSG_DIRS -> {
+                val accepted = synchronized(lock) {
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    val expectedReq = pendingListDirsRequestId
+                    if (expectedReq != null && incomingReq != null && incomingReq != expectedReq) {
+                        false
+                    } else {
+                        if (expectedReq != null && (incomingReq == null || incomingReq == expectedReq)) {
+                            pendingListDirsRequestId = null
+                        }
+                        true
+                    }
+                }
+                if (!accepted) return
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
             }
             Wire.AGENT_MSG_EVENT -> {
@@ -114,13 +419,50 @@ internal class AgentSessionController(
                 val ignored = incomingRunId != null &&
                     (incomingRunId in prev.discardedRunIds || (prev.activeRunId != null && incomingRunId != prev.activeRunId))
                 if (ignored) return
-                stateFlow.update { AgentStreamReducer.reduce(it, msg, genericErrorMessage()) }
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
                 if (msg.event?.kind?.trim()?.lowercase() == Wire.AGENT_EVENT_TURN_DONE) {
                     refreshHistory()
                 }
             }
+            Wire.AGENT_MSG_ERROR -> {
+                synchronized(lock) {
+                    val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                    val isRunLess = msg.runId.isNullOrBlank()
+                    val matchesPty = (incomingReq != null && incomingReq == activePtyRequestId) ||
+                        (ptyOpening && isRunLess && incomingReq == null) ||
+                        msg.errorCode.equals("pty_not_active", ignoreCase = true)
+                    if (matchesPty) {
+                        ptyOpenActive = false
+                        ptyOpening = false
+                        ptyReady = false
+                        activePtyRequestId = null
+                        ptyGeneration++
+                        ptyPublishScheduledGen = -1L
+                    }
+                    if (isRunLess) {
+                        if (incomingReq == null || incomingReq == pendingListDirsRequestId) {
+                            pendingListDirsRequestId = null
+                        }
+                        if (incomingReq == null || incomingReq == pendingCatalogRequestId) {
+                            catalogRequested = false
+                            pendingCatalogRequestId = null
+                        }
+                        if (incomingReq == null || incomingReq == pendingAddRootRequestId) {
+                            pendingAddRootRequestId = null
+                            pendingAddRootPath = null
+                        }
+                    }
+                }
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+            }
             else -> {
-                stateFlow.update { AgentStreamReducer.reduce(it, msg, genericErrorMessage()) }
+                stateFlow.update {
+                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
             }
         }
     }
@@ -129,21 +471,31 @@ internal class AgentSessionController(
         if (isClosed()) return
         val prev = stateFlow.value
         val target = prev.agents.firstOrNull { it.id == agentId } ?: return
+        if (!target.isSelectable) {
+            stateFlow.update {
+                it.copy(error = target.statusReason.ifBlank { agentUnavailableErrorMessage() })
+            }
+            return
+        }
         val changed = target.id != prev.selectedAgentId
         if (changed && prev.isRunning) {
             cancelAgentRun()
         }
-        val wasPty = synchronized(lock) { ptyOpenActive }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectAgent(it, agentId) }
-        if (changed && wasPty) {
-            closePtyInternal()
-            terminalScreen.reset()
-            stateFlow.update { it.copy(ptyLines = emptyList(), ptyTitle = "", ptyReady = false, ptyExited = false, ptyExitCode = null) }
+        val shouldResetPty = changed && (
+            synchronized(lock) { ptyOpenActive } ||
+                prev.interactionMode == AgentInteractionMode.PTY ||
+                next.interactionMode == AgentInteractionMode.PTY ||
+                prev.ptyExited ||
+                prev.ptyLines.isNotEmpty()
+            )
+        if (shouldResetPty) {
+            resetAndClosePtyState()
         }
-        if (next.interactionMode == AgentInteractionMode.PTY && next.selectedAgentId.isNotBlank()) {
+        if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             val needOpen = synchronized(lock) { !ptyOpenActive }
             if (needOpen) {
-                terminalScreen.reset()
+                resetPtyVisualState()
                 openPtyInternal(next)
             }
         }
@@ -159,16 +511,16 @@ internal class AgentSessionController(
         val prev = stateFlow.value
         val trimmed = cwd.trim()
         if (trimmed.isEmpty()) return
-        val changed = trimmed != prev.selectedCwd
+        val changed = !pathsEqual(trimmed, prev.selectedCwd)
         if (changed && prev.isRunning) {
             cancelAgentRun()
         }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectWorkspace(it, trimmed) }
-        if (changed && next.interactionMode == AgentInteractionMode.PTY && next.selectedAgentId.isNotBlank()) {
-            closePtyInternal()
-            terminalScreen.reset()
-            stateFlow.update { it.copy(ptyLines = emptyList(), ptyTitle = "", ptyReady = false, ptyExited = false, ptyExitCode = null) }
-            openPtyInternal(next)
+        if (changed && (next.interactionMode == AgentInteractionMode.PTY || synchronized(lock) { ptyOpenActive } || prev.ptyExited)) {
+            resetAndClosePtyState()
+            if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
+                openPtyInternal(next)
+            }
         }
     }
 
@@ -185,15 +537,22 @@ internal class AgentSessionController(
                 }
             }
         }
+        val reqId = Wire.newId()
+        synchronized(lock) {
+            pendingListDirsRequestId = reqId
+        }
         stateFlow.update { AgentStreamReducer.onRequestListDirs(it, target) }
         val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_LIST_DIRS,
-                requestId = Wire.newId(),
+                requestId = reqId,
                 cwd = target.ifEmpty { null },
             ),
         )
         if (!sent) {
+            synchronized(lock) {
+                if (pendingListDirsRequestId == reqId) pendingListDirsRequestId = null
+            }
             stateFlow.update { it.copy(dirsLoading = false, error = channelClosedErrorMessage()) }
         }
     }
@@ -208,19 +567,30 @@ internal class AgentSessionController(
         )
     }
 
-    fun sendAgentPrompt(prompt: String) {
-        if (isClosed()) return
+    fun sendAgentPrompt(prompt: String): Boolean {
+        if (isClosed()) return false
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return false
         val cur = stateFlow.value
-        if (cur.isRunning || cur.selectedAgentId.isBlank()) return
+        if (cur.isRunning) return false
+        val selected = cur.selectedAgent
+        if (selected == null || !selected.isSelectable) {
+            stateFlow.update {
+                it.copy(error = selected?.statusReason?.ifBlank { null } ?: agentUnavailableErrorMessage())
+            }
+            return false
+        }
+        if (cur.selectedCwd.isBlank()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+            return false
+        }
         val runId = Wire.newId()
         val msg = AgentMessage(
             type = Wire.AGENT_MSG_RUN,
             requestId = Wire.newId(),
             runId = runId,
-            agentId = cur.selectedAgentId,
-            cwd = cur.selectedCwd.ifEmpty { null },
+            agentId = selected.id,
+            cwd = cur.selectedCwd,
             prompt = trimmed,
             conversationId = cur.conversationId.ifEmpty { null },
             mode = cur.selectedMode.ifEmpty { null },
@@ -228,29 +598,40 @@ internal class AgentSessionController(
         val payload = encodeChecked(msg)
         if (payload == null) {
             stateFlow.update { it.copy(error = promptTooLargeErrorMessage()) }
-            return
+            return false
         }
         if (!isChannelOpen()) {
             stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
-            return
+            return false
         }
         stateFlow.update { AgentStreamReducer.onPromptSubmitted(it, runId, trimmed) }
         if (!sendRaw(payload)) {
-            stateFlow.update { cur.copy(error = channelClosedErrorMessage()) }
+            stateFlow.update { curState ->
+                curState.copy(
+                    messages = curState.messages.filterNot { it.runId == runId },
+                    activeRunId = if (curState.activeRunId == runId) null else curState.activeRunId,
+                    error = channelClosedErrorMessage(),
+                )
+            }
+            return false
         }
+        return true
     }
 
     fun cancelAgentRun() {
         if (isClosed()) return
         val activeRun = stateFlow.value.activeRunId ?: return
         stateFlow.update { AgentStreamReducer.onCancelRequested(it) }
-        sendMessage(
+        val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_CANCEL,
                 requestId = Wire.newId(),
                 runId = activeRun,
             ),
         )
+        if (!sent && !isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+        }
     }
 
     fun switchAgentMode(mode: AgentInteractionMode) {
@@ -260,9 +641,12 @@ internal class AgentSessionController(
         if (mode == AgentInteractionMode.PTY && !prev.supportsPty) return
 
         if (prev.interactionMode == mode) {
-            if (mode == AgentInteractionMode.PTY && prev.selectedAgentId.isNotBlank()) {
+            if (mode == AgentInteractionMode.PTY && prev.hasSelectableAgent && prev.selectedCwd.isNotBlank()) {
                 val shouldOpen = synchronized(lock) { !ptyOpenActive }
-                if (shouldOpen) openPtyInternal(prev)
+                if (shouldOpen) {
+                    resetPtyVisualState()
+                    openPtyInternal(prev)
+                }
             }
             return
         }
@@ -278,7 +662,7 @@ internal class AgentSessionController(
                     ptyTitle = "",
                 )
             }
-            if (next.selectedAgentId.isNotBlank()) {
+            if (next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
                 openPtyInternal(next)
             }
         } else {
@@ -288,22 +672,39 @@ internal class AgentSessionController(
         }
     }
 
-    fun openAgentConversation(item: AgentHistoryItem) {
-        if (isClosed()) return
-        if (stateFlow.value.isRunning) {
+    fun openAgentConversation(item: AgentHistoryItem): Boolean {
+        if (isClosed()) return false
+        val prev = stateFlow.value
+        val targetAgent = if (item.agentId.isNotBlank()) {
+            prev.agents.firstOrNull { it.id == item.agentId }
+        } else {
+            prev.selectedAgent
+        }
+        if (targetAgent == null || !targetAgent.isSelectable) {
+            stateFlow.update {
+                AgentStreamReducer.onOpenConversation(it, item, agentUnavailableErrorMessage())
+            }
+            return false
+        }
+        if (prev.isRunning) {
             cancelAgentRun()
         }
         closePtyInternal()
         terminalScreen.reset()
         val next = stateFlow.updateAndGet {
-            AgentStreamReducer.onOpenConversation(it, item).copy(
+            AgentStreamReducer.onOpenConversation(it, item, agentUnavailableErrorMessage()).copy(
                 ptyLines = emptyList(),
                 ptyTitle = "",
+                ptyOpening = false,
+                ptyReady = false,
+                ptyExited = false,
+                ptyExitCode = null,
             )
         }
-        if (next.interactionMode == AgentInteractionMode.PTY && next.selectedAgentId.isNotBlank()) {
+        if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             openPtyInternal(next)
         }
+        return true
     }
 
     fun newAgentConversation() {
@@ -319,53 +720,59 @@ internal class AgentSessionController(
                 ptyTitle = "",
             )
         }
-        if (next.interactionMode == AgentInteractionMode.PTY && next.selectedAgentId.isNotBlank()) {
+        if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             openPtyInternal(next)
         }
     }
 
-    fun sendAgentPtyText(text: String) {
-        if (text.isEmpty()) return
-        sendAgentPtyBytes(text.toByteArray(Charsets.UTF_8))
+    fun sendAgentPtyText(text: String): Boolean {
+        if (text.isEmpty()) return false
+        return sendAgentPtyBytes(text.toByteArray(Charsets.UTF_8))
     }
 
-    fun sendAgentPtyBytes(bytes: ByteArray) {
-        if (isClosed() || bytes.isEmpty()) return
+    fun sendAgentPtyBytes(bytes: ByteArray): Boolean {
+        if (isClosed() || bytes.isEmpty()) return false
+        val ready = synchronized(lock) { ptyOpenActive && ptyReady && !ptyOpening }
+        if (!ready) return false
         if (!isChannelOpen()) {
             stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
-            return
+            return false
         }
         var offset = 0
         val maxStep = min(16 * 1024, Wire.AGENT_MAX_PTY_CHUNK)
         while (offset < bytes.size) {
             val end = min(bytes.size, offset + maxStep)
             val slice = bytes.copyOfRange(offset, end)
-            sendMessage(
+            val sent = sendMessage(
                 AgentMessage(
                     type = Wire.AGENT_MSG_PTY_INPUT,
                     data = AgentMessage.encodePtyData(slice),
                 ),
             )
+            if (!sent) {
+                stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+                return false
+            }
             offset = end
         }
+        return true
     }
 
     fun resizeAgentPty(cols: Int, rows: Int) {
         val (clampedCols, clampedRows) = TerminalMessage.clampSize(cols, rows)
-        val (changed, isOpen) = synchronized(lock) {
-            if (ptyCols == clampedCols && ptyRows == clampedRows) {
-                false to ptyOpenActive
-            } else {
+        val (changed, isReady) = synchronized(lock) {
+            val dimsChanged = ptyCols != clampedCols || ptyRows != clampedRows
+            if (dimsChanged) {
                 ptyCols = clampedCols
                 ptyRows = clampedRows
-                true to ptyOpenActive
             }
+            dimsChanged to (ptyOpenActive && ptyReady && !ptyOpening)
         }
         if (!changed) return
         terminalScreen.resize(clampedCols, clampedRows)
         val snap = terminalScreen.snapshot()
-        stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap, markReady = false) }
-        if (isOpen && isChannelOpen()) {
+        stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap) }
+        if (isReady && isChannelOpen()) {
             sendMessage(
                 AgentMessage(
                     type = Wire.AGENT_MSG_PTY_RESIZE,
@@ -379,25 +786,21 @@ internal class AgentSessionController(
     fun clearAgentPty() {
         terminalScreen.clear()
         val snap = terminalScreen.snapshot()
-        stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap, markReady = false) }
+        stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap) }
     }
 
     fun restartAgentPty() {
         if (isClosed()) return
-        closePtyInternal()
-        terminalScreen.reset()
-        val cur = stateFlow.updateAndGet {
-            it.copy(
-                ptyReady = false,
-                ptyExited = false,
-                ptyExitCode = null,
-                ptyLines = emptyList(),
-                ptyTitle = "",
-                error = null,
-            )
-        }
-        if (cur.selectedAgentId.isNotBlank()) {
+        resetAndClosePtyState()
+        val cur = stateFlow.value
+        if (cur.hasSelectableAgent && cur.selectedCwd.isNotBlank()) {
             openPtyInternal(cur)
+        } else if (cur.selectedCwd.isBlank()) {
+            stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
+        } else {
+            stateFlow.update {
+                it.copy(error = cur.selectedAgent?.statusReason?.ifBlank { null } ?: agentUnavailableErrorMessage())
+            }
         }
     }
 
@@ -405,6 +808,9 @@ internal class AgentSessionController(
         val wasOpen = synchronized(lock) {
             val active = ptyOpenActive
             ptyOpenActive = false
+            ptyOpening = false
+            ptyReady = false
+            activePtyRequestId = null
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             active
@@ -413,25 +819,60 @@ internal class AgentSessionController(
         return encodeChecked(AgentMessage(type = Wire.AGENT_MSG_PTY_CLOSE))
     }
 
+    private fun resetAndClosePtyState() {
+        closePtyInternal()
+        resetPtyVisualState()
+    }
+
+    private fun resetPtyVisualState() {
+        terminalScreen.reset()
+        stateFlow.update {
+            it.copy(
+                ptyOpening = false,
+                ptyReady = false,
+                ptyExited = false,
+                ptyExitCode = null,
+                ptyLines = emptyList(),
+                ptyTitle = "",
+                error = null,
+            )
+        }
+    }
+
     private fun openPtyInternal(cur: AgentSessionState) {
-        val agentId = cur.selectedAgentId.trim()
-        if (agentId.isEmpty() || isClosed()) return
+        val selected = cur.selectedAgent
+        if (selected == null || !selected.isSelectable || cur.selectedCwd.isBlank() || isClosed()) return
         if (!isChannelOpen()) {
-            stateFlow.update { it.copy(ptyReady = false, error = channelClosedErrorMessage()) }
+            stateFlow.update { it.copy(ptyOpening = false, ptyReady = false, error = channelClosedErrorMessage()) }
             return
         }
+        val reqId = Wire.newId()
         val (cols, rows, gen) = synchronized(lock) {
             ptyOpenActive = true
+            ptyOpening = true
+            ptyReady = false
+            activePtyRequestId = reqId
+            ptyOpenedCols = ptyCols
+            ptyOpenedRows = ptyRows
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             Triple(ptyCols, ptyRows, ptyGeneration)
         }
+        stateFlow.update {
+            it.copy(
+                ptyOpening = true,
+                ptyReady = false,
+                ptyExited = false,
+                ptyExitCode = null,
+                error = null,
+            )
+        }
         val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_PTY_OPEN,
-                requestId = Wire.newId(),
-                agentId = agentId,
-                cwd = cur.selectedCwd.ifEmpty { null },
+                requestId = reqId,
+                agentId = selected.id,
+                cwd = cur.selectedCwd,
                 conversationId = cur.conversationId.ifEmpty { null },
                 mode = cur.selectedMode.ifEmpty { null },
                 cols = cols,
@@ -442,11 +883,14 @@ internal class AgentSessionController(
             synchronized(lock) {
                 if (ptyGeneration == gen) {
                     ptyOpenActive = false
+                    ptyOpening = false
+                    ptyReady = false
+                    activePtyRequestId = null
                     ptyGeneration++
                     ptyPublishScheduledGen = -1L
                 }
             }
-            stateFlow.update { it.copy(ptyReady = false, error = channelClosedErrorMessage()) }
+            stateFlow.update { it.copy(ptyOpening = false, ptyReady = false, error = channelClosedErrorMessage()) }
         }
     }
 
@@ -454,6 +898,9 @@ internal class AgentSessionController(
         val wasOpen = synchronized(lock) {
             val active = ptyOpenActive
             ptyOpenActive = false
+            ptyOpening = false
+            ptyReady = false
+            activePtyRequestId = null
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             active
@@ -465,7 +912,7 @@ internal class AgentSessionController(
 
     private fun schedulePtySnapshotPublish(gen: Long) {
         val shouldSchedule = synchronized(lock) {
-            if (!ptyOpenActive || ptyGeneration != gen || ptyPublishScheduledGen == gen) {
+            if (!ptyOpenActive || !ptyReady || ptyOpening || ptyGeneration != gen || ptyPublishScheduledGen == gen) {
                 false
             } else {
                 ptyPublishScheduledGen = gen
@@ -478,11 +925,11 @@ internal class AgentSessionController(
                 if (ptyPublishScheduledGen == gen) {
                     ptyPublishScheduledGen = -1L
                 }
-                ptyOpenActive && ptyGeneration == gen
+                ptyOpenActive && ptyReady && !ptyOpening && ptyGeneration == gen
             }
             if (!stillCurrent || isClosed()) return@postDelayedMain
             val snap = terminalScreen.snapshot()
-            stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap, markReady = true) }
+            stateFlow.update { AgentStreamReducer.onPtySnapshot(it, snap) }
         }
     }
 

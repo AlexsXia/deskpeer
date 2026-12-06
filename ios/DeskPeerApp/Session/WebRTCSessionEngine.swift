@@ -119,11 +119,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var terminalRows: Int = 28
     private var terminalPublishScheduled: Bool = false
     var agentPtyOpenSent: Bool = false
+    var agentPtyOpening: Bool = false
+    var agentPtyReady: Bool = false
+    var agentPtyActiveRequestId: String? = nil
+    var agentPtyHasMeasuredViewport: Bool = false
     var agentPtyCols: Int = 80
     var agentPtyRows: Int = 28
     var agentPtyGeneration: UInt64 = 0
     var agentPtyPendingReady: Bool = false
     var agentPtyPublishScheduled: Bool = false
+    var agentPtyResizeWorkItem: DispatchWorkItem?
     var agentCatalogRequested: Bool = false
 
     private var localVideoCodecs: [VideoCodec] = []
@@ -201,6 +206,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         initialEncoderSpeed: EncoderSpeed = .auto,
         requestedPermissions: Permissions? = nil,
         sessionKind: SessionKind = .desktop,
+        initialAgentState: AgentSessionState? = nil,
         forceNatRefresh: Bool = false,
         initialStatusDetail: String? = nil,
         preferredTurnNode: String = "",
@@ -212,6 +218,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let defaultPerms = isAgent
             ? Permissions.agentOnly()
             : (requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, terminal: true))
+        let restoredAgentState: AgentSessionState = {
+            if isAgent, let initialAgentState {
+                return AgentStreamReducer.prepareForReconnect(state: initialAgentState)
+            }
+            return AgentSessionState()
+        }()
         self.api = api
         self.identity = identity
         self.target = target
@@ -234,6 +246,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.sessionKind = sessionKind
         self.headlessMode = isAgent
         self.agentModeFlag = isAgent
+        self.agentPtyGeneration = restoredAgentState.ptyGeneration
         self.state = SessionUiState(
             targetName: target.name,
             targetPlatform: target.platform,
@@ -246,7 +259,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             pathLabel: forceTurn ? "TURN" : "P2P",
             headlessMode: isAgent,
             sessionKind: sessionKind,
-            agentMode: isAgent
+            agentMode: isAgent,
+            agentState: restoredAgentState
         )
         super.init()
     }
@@ -462,9 +476,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             terminalOpenSent = false
             terminalPublishScheduled = false
             agentPtyOpenSent = false
+            agentPtyOpening = false
+            agentPtyReady = false
+            agentPtyActiveRequestId = nil
             agentPtyGeneration &+= 1
             agentPtyPendingReady = false
             agentPtyPublishScheduled = false
+            agentPtyResizeWorkItem?.cancel()
+            agentPtyResizeWorkItem = nil
             agentCatalogRequested = false
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
@@ -1440,7 +1459,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         case Wire.typeSessionAccept:
             let payload = try env.decodePayload(SessionAcceptPayload.self)
             guard payload?.accepted == true else {
-                fail(payload?.reason ?? L10n.t("对端拒绝了连接"), canRetryWithTurn: false)
+                let rawReason = payload?.reason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let msg = rawReason.isEmpty ? L10n.t("对端拒绝了连接") : SignalErrorFormatter.format(rawReason)
+                fail(msg, canRetryWithTurn: false)
                 return
             }
             if sessionKind == .agent && payload?.isAgentSession != true {
@@ -1637,7 +1658,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 var next = self.state
                 next.phase = .negotiating
                 next.headlessMode = true
-                if self.agentModeFlag {
+                let isAgentMode = self.withStateLock { self.agentModeFlag }
+                if isAgentMode {
                     next.agentMode = true
                     next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN Agent CLI 安全通道…") : L10n.t("正在建立 WebRTC P2P Agent CLI 通道…")
                 } else {
@@ -2729,7 +2751,28 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             if isOpen {
                 onAgentChannelOpen()
             } else if dataChannel.readyState == .closed || dataChannel.readyState == .closing {
+                let nextGen = withStateLock { () -> UInt64 in
+                    agentPtyOpenSent = false
+                    agentPtyOpening = false
+                    agentPtyReady = false
+                    agentPtyActiveRequestId = nil
+                    agentPtyPendingReady = false
+                    agentPtyPublishScheduled = false
+                    agentPtyResizeWorkItem?.cancel()
+                    agentPtyResizeWorkItem = nil
+                    agentPtyGeneration &+= 1
+                    agentCatalogRequested = false
+                    return agentPtyGeneration
+                }
+                let disconnectedErr = L10n.t("Agent 通道已断开")
                 updateState {
+                    $0.agentState.ptyGeneration = nextGen
+                    $0.agentState.isLoadingDirs = false
+                    $0.agentState.isRefreshingCatalog = false
+                    $0.agentState.addingRootPath = nil
+                    if $0.agentState.activeRunId != nil {
+                        $0.agentState = AgentStreamReducer.discardActiveRun(state: $0.agentState, error: disconnectedErr)
+                    }
                     if !$0.agentState.ptyExited {
                         $0.agentState.ptyReady = false
                     }

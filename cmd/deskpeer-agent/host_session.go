@@ -188,7 +188,7 @@ func (a *agent) setHostInputPaused(sessionID string, paused bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	current.paused.Store(paused)
@@ -204,7 +204,7 @@ func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	a.applyPrivacyCurtain(current, enabled, false)
@@ -403,7 +403,7 @@ func (a *agent) handleLocalPrivacyCurtainEscape(sessionID string) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	current.privacyCurtain.Store(false)
@@ -443,7 +443,7 @@ func (a *agent) setHostLocalPriority(sessionID string, enabled bool) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	current.localPriority.Store(enabled)
@@ -462,7 +462,7 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
-	normalized := perms.Normalized()
+	normalized := sanitizeClipboardFilesPermission(perms.Normalized())
 	normalized.Screen = true
 	current.permsMu.Lock()
 	prev := current.permissions
@@ -475,7 +475,7 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	if normalized.Clipboard && !prev.Clipboard {
 		current.clipboardOnce.Do(current.startClipboard)
 	}
-	if !normalized.Files || !normalized.ClipboardFiles {
+	if !normalized.Clipboard || !normalized.Files || !normalized.ClipboardFiles {
 		current.cancelClipboardFiles()
 	}
 	if normalized.AudioSystem && !prev.AudioSystem {
@@ -525,9 +525,14 @@ func (s *liveSession) publishHostPresence() {
 		lastReceived = &copied
 	}
 	s.auditMu.Unlock()
+	sessionKind := protocol.SessionKindDesktop
+	if s.agentOnly {
+		sessionKind = protocol.SessionKindAgent
+	}
 	state := hostsession.State{
 		Active:                true,
 		SessionID:             s.id,
+		SessionKind:           sessionKind,
 		ControllerID:          s.controllerID,
 		ControllerName:        s.controllerName,
 		ControllerEmail:       s.controllerEmail,

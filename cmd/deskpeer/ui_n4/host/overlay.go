@@ -16,33 +16,43 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	if !st.Active {
 		return
 	}
-	title := fmt.Sprintf("%s · %s · %s", act.Translate("Remote session active"), st.ControllerName, st.ElapsedLabel)
+	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
-	if st.Paused {
+	if st.IsAgentCLI {
+		titlePrefix = act.Translate("Remote Agent CLI active")
+		sub = act.Translate("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+	} else if st.Paused {
 		sub = act.Translate("Remote mouse & keyboard input paused")
 	}
+	title := fmt.Sprintf("%s · %s · %s", titlePrefix, st.ControllerName, st.ElapsedLabel)
 
 	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(0, 20, 4, 20).Shrink(0).Children(func() {
 		ui.Box(c).WidthPercent(100).MaxWidth(1160).Children(func() {
-			kit.Banner(c, tok, icons.ShieldAlert, title, sub, styles.ToneDanger, func() {
+			bannerIcon := icons.ShieldAlert
+			if st.IsAgentCLI {
+				bannerIcon = icons.Terminal
+			}
+			kit.Banner(c, tok, bannerIcon, title, sub, styles.ToneDanger, func() {
 				if st.TransportLabel != "" {
 					kit.StatusPill(c, tok, st.TransportLabel, styles.ToneNeutral, false)
 				}
-				pauseLbl := act.Translate("Pause input")
-				if st.Paused {
-					pauseLbl = act.Translate("Resume input")
+				if !st.IsAgentCLI {
+					pauseLbl := act.Translate("Pause input")
+					if st.Paused {
+						pauseLbl = act.Translate("Resume input")
+					}
+					kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
+						Height:       30,
+						Disabled:     st.Disconnecting,
+						ReduceMotion: reduceMotion,
+					}, act.Host.TogglePause)
+					kit.KeycapButton(c, tok, act.Translate("Send file…"), kit.ButtonOpts{
+						Icon:         icons.FileUpload,
+						Height:       30,
+						Disabled:     st.Disconnecting,
+						ReduceMotion: reduceMotion,
+					}, act.Host.SendFile)
 				}
-				kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
-					Height:       30,
-					Disabled:     st.Disconnecting,
-					ReduceMotion: reduceMotion,
-				}, act.Host.TogglePause)
-				kit.KeycapButton(c, tok, act.Translate("Send file…"), kit.ButtonOpts{
-					Icon:         icons.FileUpload,
-					Height:       30,
-					Disabled:     st.Disconnecting,
-					ReduceMotion: reduceMotion,
-				}, act.Host.SendFile)
 				kit.DangerButton(c, tok, st.DisconnectLabel, true, kit.ButtonOpts{
 					Height:       30,
 					Disabled:     st.Disconnecting,
@@ -66,40 +76,50 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 			ui.Row(c).Grow(1).MinWidth(0).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
 				badge := ui.Column(c).Width(36).Height(36).Radius(styles.RadiusPill).Center().Shrink(0)
 				tp := styles.ResolveTone(tok, styles.ToneDanger)
+				ic := icons.Shield
+				if st.IsAgentCLI {
+					ic = icons.Terminal
+				}
 				badge.Background(tp.BG).Border(1, tp.Border).Children(func() {
-					ui.Icon(c, icons.SVG(icons.Shield)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tp.FG)
+					ui.Icon(c, icons.SVG(ic)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tp.FG)
 				})
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Text(c, act.Translate("Being controlled")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+					overlayTitle := act.Translate("Being controlled")
+					if st.IsAgentCLI {
+						overlayTitle = act.Translate("Remote Agent CLI active")
+					}
+					ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
 					ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
 				})
 			})
 
-			pauseLbl := act.Translate("Pause")
-			if st.Paused {
-				pauseLbl = act.Translate("Resume")
-			}
-			kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
-				Height:       32,
-				Disabled:     st.Disconnecting,
-				ReduceMotion: reduceMotion,
-			}, act.Host.TogglePause)
-			kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
-				Icon:         icons.FileUpload,
-				Height:       32,
-				Disabled:     st.Disconnecting,
-				ReduceMotion: reduceMotion,
-			}, act.Host.SendFile)
+			if !st.IsAgentCLI {
+				pauseLbl := act.Translate("Pause")
+				if st.Paused {
+					pauseLbl = act.Translate("Resume")
+				}
+				kit.KeycapButton(c, tok, pauseLbl, kit.ButtonOpts{
+					Height:       32,
+					Disabled:     st.Disconnecting,
+					ReduceMotion: reduceMotion,
+				}, act.Host.TogglePause)
+				kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
+					Icon:         icons.FileUpload,
+					Height:       32,
+					Disabled:     st.Disconnecting,
+					ReduceMotion: reduceMotion,
+				}, act.Host.SendFile)
 
-			shieldLbl := act.Translate("Shield")
-			if st.ShieldExpanded {
-				shieldLbl = act.Translate("Collapse")
+				shieldLbl := act.Translate("Shield")
+				if st.ShieldExpanded {
+					shieldLbl = act.Translate("Collapse")
+				}
+				kit.KeycapButton(c, tok, shieldLbl, kit.ButtonOpts{
+					Icon:         icons.Shield,
+					Height:       32,
+					ReduceMotion: reduceMotion,
+				}, act.Host.ToggleShieldExpand)
 			}
-			kit.KeycapButton(c, tok, shieldLbl, kit.ButtonOpts{
-				Icon:         icons.Shield,
-				Height:       32,
-				ReduceMotion: reduceMotion,
-			}, act.Host.ToggleShieldExpand)
 
 			kit.DangerButton(c, tok, st.DisconnectLabel, true, kit.ButtonOpts{
 				Height:       32,
@@ -108,7 +128,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 			}, act.Host.Disconnect)
 		})
 
-		if st.ShieldExpanded {
+		if !st.IsAgentCLI && st.ShieldExpanded {
 			kit.Divider(c, tok)
 			ui.Column(c).WidthPercent(100).Grow(1).Padding(12, 14).Gap(8).Children(func() {
 				if st.PrivacySupported {

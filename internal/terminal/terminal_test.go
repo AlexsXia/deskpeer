@@ -397,3 +397,71 @@ func TestVTScreenInsertDeleteLinesCharsVPAAndControlStrings(t *testing.T) {
 		t.Fatalf("row 1 after DCS/APC/Kitty CSI = %q, want %q", lines[1], "CLEAN")
 	}
 }
+
+func TestVTScreenCJKDoubleWidthLayoutAndWrapping(t *testing.T) {
+	// 1. Mixed ASCII + Chinese cursor tracking and clean rendering (no stray NUL markers).
+	scr := NewScreen(20, 6)
+	scr.Write([]byte("Hi中文OK"))
+	lines, curRow, curCol, _, _, _ := scr.Snapshot()
+	if len(lines) != 1 || lines[0] != "Hi中文OK" {
+		t.Fatalf("lines = %#v, want [\"Hi中文OK\"]", lines)
+	}
+	if strings.ContainsRune(lines[0], 0) {
+		t.Fatalf("rendered line leaked wideContinuation NUL: %q", lines[0])
+	}
+	// 'H'(1) + 'i'(1) + '中'(2) + '文'(2) + 'O'(1) + 'K'(1) = 8 columns.
+	if curRow != 0 || curCol != 8 {
+		t.Fatalf("cursor = (%d,%d), want (0,8)", curRow, curCol)
+	}
+
+	// 2. Wrapping at cols-1 (col 19): double-width rune cannot split across lines;
+	// it must wrap cleanly to row 1 col 0 and leave col 19 blank.
+	scr.Clear()
+	scr.Write([]byte(strings.Repeat("a", 19) + "中B"))
+	lines, curRow, curCol, _, _, _ = scr.Snapshot()
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 wrapped lines, got %#v", lines)
+	}
+	if lines[0] != strings.Repeat("a", 19) {
+		t.Fatalf("row 0 = %q, want 19 'a's", lines[0])
+	}
+	if lines[1] != "中B" {
+		t.Fatalf("row 1 = %q, want \"中B\"", lines[1])
+	}
+	if curRow != 1 || curCol != 3 {
+		t.Fatalf("wrapped cursor = (%d,%d), want (1,3)", curRow, curCol)
+	}
+
+	// 3. Overwriting either half of a CJK rune clears the orphaned sibling cell cleanly.
+	scr.Clear()
+	scr.Write([]byte("中文AB"))
+	// Overwrite right half of '中' (1-based col 2 -> index 1) with 'X' -> " X文AB".
+	scr.Write([]byte("\x1b[1;2HX"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != " X文AB" {
+		t.Fatalf("overwrite right half = %q, want %q", lines[0], " X文AB")
+	}
+	// Overwrite left half of '文' (1-based col 3 -> index 2) with 'Y' -> " XY AB".
+	scr.Write([]byte("\x1b[1;3HY"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != " XY AB" {
+		t.Fatalf("overwrite left half = %q, want %q", lines[0], " XY AB")
+	}
+
+	// 4. Wide emoji occupies 2 cells while narrow TUI box-drawing/check symbols occupy 1 cell.
+	scr.Clear()
+	scr.Write([]byte("🚀─✓"))
+	lines, _, curCol, _, _, _ = scr.Snapshot()
+	if lines[0] != "🚀─✓" || curCol != 4 {
+		t.Fatalf("emoji+symbols line=%q curCol=%d, want \"🚀─✓\" curCol=4", lines[0], curCol)
+	}
+
+	// 5. Narrowing Resize across a wide glyph clears the cut cell cleanly.
+	scr = NewScreen(24, 6)
+	scr.Write([]byte(strings.Repeat("a", 19) + "中Z"))
+	scr.Resize(20, 6) // col 19 was left half of '中', col 20 was continuation
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != strings.Repeat("a", 19) {
+		t.Fatalf("resized split wide glyph = %q, want 19 'a's", lines[0])
+	}
+}

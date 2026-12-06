@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -75,6 +74,21 @@ func renderAgentCLICard(c *ui.Context, tok styles.Tokens, s uibridge.SettingsSta
 			ag.AllowExternalGuest, !ag.Enabled, reduceMotion, aAct.SetAllowExternalGuest,
 		)
 
+		if ag.Enabled && len(ag.AllowedRoots) == 0 {
+			kit.Banner(c, tok, icons.Alert,
+				act.Translate("Workspace directory required"),
+				act.Translate("Remote Agent CLI is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting."),
+				styles.ToneWarning,
+				func() {
+					kit.KeycapButton(c, tok, act.Translate("Add directory"), kit.ButtonOpts{
+						Icon:         icons.Folder,
+						Height:       28,
+						ReduceMotion: reduceMotion,
+					}, aAct.PickAllowedDir)
+				},
+			)
+		}
+
 		kit.Divider(c, tok)
 		renderAgentCLIList(c, tok, ag, act, aAct, reduceMotion)
 
@@ -126,156 +140,76 @@ func renderAgentCLIList(
 	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 		for _, entry := range ag.Agents {
 			item := entry
-			kit.GrooveRow(c, tok, 10, 12, 10, styles.RadiusSM, func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
-						if item.Detected {
-							verLbl := act.Translate("Detected")
-							if strings.TrimSpace(item.Version) != "" {
-								verLbl = strings.TrimSpace(item.Version)
+			editing := ag.EditingAgentID == item.ID
+			ui.Column(c).Key("n4-agent-row-"+item.ID).WidthPercent(100).Gap(6).Children(func() {
+				kit.GrooveRow(c, tok, 10, 12, 10, styles.RadiusSM, func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, item.Name).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
+							if item.Detected {
+								verLbl := act.Translate("Detected")
+								if strings.TrimSpace(item.Version) != "" {
+									verLbl = strings.TrimSpace(item.Version)
+								}
+								kit.StatusPill(c, tok, verLbl, styles.ToneSuccess, true)
+							} else {
+								kit.StatusPill(c, tok, act.Translate("Not found"), styles.ToneNeutral, false)
 							}
-							kit.StatusPill(c, tok, verLbl, styles.ToneSuccess, true)
-						} else {
-							kit.StatusPill(c, tok, act.Translate("Not found"), styles.ToneNeutral, false)
+							if item.Custom {
+								kit.StatusPill(c, tok, act.Translate("Custom"), styles.ToneAccent, false)
+							}
+							if item.Enabled {
+								kit.StatusPill(c, tok, act.Translate("Enabled"), styles.ToneSuccess, false)
+							}
+						})
+						pathText := strings.TrimSpace(item.BinaryPath)
+						if pathText == "" {
+							pathText = strings.TrimSpace(item.ConfiguredBinaryPath)
 						}
-						if item.Custom {
-							kit.StatusPill(c, tok, act.Translate("Custom"), styles.ToneAccent, false)
+						if !item.Detected && strings.TrimSpace(item.StatusReason) != "" {
+							if pathText != "" {
+								pathText += " · " + strings.TrimSpace(item.StatusReason)
+							} else {
+								pathText = strings.TrimSpace(item.StatusReason)
+							}
+						} else if pathText == "" {
+							pathText = act.Translate("Not detected in PATH")
 						}
-						if item.Enabled {
-							kit.StatusPill(c, tok, act.Translate("Enabled"), styles.ToneSuccess, false)
+						if item.DefaultModel != "" {
+							pathText += " · " + item.DefaultModel
 						}
+						ui.Text(c, pathText).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 					})
-					pathText := strings.TrimSpace(item.BinaryPath)
-					if pathText == "" {
-						pathText = act.Translate("Not detected in PATH")
+
+					cfgLbl := act.Translate("Configure")
+					if editing {
+						cfgLbl = act.Translate("Cancel")
 					}
-					ui.Text(c, pathText).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
+					kit.KeycapButton(c, tok, cfgLbl, kit.ButtonOpts{
+						Key:          "cfg-btn-" + item.ID,
+						Icon:         icons.Sliders,
+						Height:       28,
+						ReduceMotion: reduceMotion,
+					}, func() {
+						aAct.StartEditAgent(item.ID)
+					})
+					if item.Custom {
+						kit.IconKeycap(c, tok, icons.Trash, act.Translate("Remove"), 28, false, false, reduceMotion, func() {
+							aAct.RemoveCustomAgent(item.ID)
+						})
+					}
+					disableToggle := !item.Detected && !item.Enabled && !item.Custom
+					kit.ToggleSwitch(c, tok, item.Name, item.Enabled, disableToggle, reduceMotion, func(on bool) {
+						aAct.ToggleAgent(item.ID, on)
+					})
 				})
 
-				if item.Custom {
-					kit.IconKeycap(c, tok, icons.Trash, act.Translate("Remove"), 28, false, false, reduceMotion, func() {
-						aAct.RemoveCustomAgent(item.ID)
+				if editing {
+					editWrap := ui.Box(c).WidthPercent(100)
+					motion.ApplyCollapseTransition(editWrap, "agent-cli-edit-"+item.ID, reduceMotion).Children(func() {
+						renderAgentConfigEditor(c, tok, ag, item, act, aAct, reduceMotion)
 					})
 				}
-				disableToggle := !item.Detected && !item.Enabled && !item.Custom
-				kit.ToggleSwitch(c, tok, item.Name, item.Enabled, disableToggle, reduceMotion, func(on bool) {
-					aAct.ToggleAgent(item.ID, on)
-				})
-			})
-		}
-	})
-}
-
-func renderAgentCustomForm(
-	c *ui.Context,
-	tok styles.Tokens,
-	ag uibridge.AgentCLISettingsState,
-	act uibridge.Actions,
-	aAct uibridge.AgentCLISettingsActions,
-	reduceMotion bool,
-) {
-	kit.Groove(c, tok, 12, 14, 10, styles.RadiusMD, func() {
-		ui.Text(c, act.Translate("Add custom Agent CLI")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
-		ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-			kit.TextField(c, tok, ag.DraftName, kit.TextFieldOpts{
-				Label:       act.Translate("Display name"),
-				Placeholder: "My Custom CLI",
-				Height:      36,
-				OnChange:    aAct.SetDraftName,
-			}).Grow(1)
-			kit.TextField(c, tok, ag.DraftBinary, kit.TextFieldOpts{
-				Label:       act.Translate("Binary path"),
-				Placeholder: "/usr/local/bin/my-agent",
-				Icon:        icons.Cpu,
-				Height:      36,
-				OnChange:    aAct.SetDraftBinary,
-			}).Grow(2)
-		})
-
-		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, act.Translate("Execution mode")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextSecondary)
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("PTY only")},
-				{Label: act.Translate("Prompt flag")},
-			}, ag.DraftMode, false, true, reduceMotion, aAct.SetDraftMode)
-		})
-
-		if ag.DraftMode == 1 {
-			kit.TextField(c, tok, ag.DraftPromptArgs, kit.TextFieldOpts{
-				Label:       act.Translate("Prompt arguments"),
-				Placeholder: "-p {{prompt}} --output-format stream-json",
-				Height:      36,
-				OnChange:    aAct.SetDraftPromptArgs,
-			})
-		}
-
-		kit.TextField(c, tok, ag.DraftPtyArgs, kit.TextFieldOpts{
-			Label:       act.Translate("PTY arguments (optional)"),
-			Placeholder: "--interactive",
-			Height:      36,
-			OnChange:    aAct.SetDraftPtyArgs,
-		})
-
-		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
-			kit.KeycapButton(c, tok, act.Translate("Cancel"), kit.ButtonOpts{
-				Height:       32,
-				ReduceMotion: reduceMotion,
-			}, func() {
-				aAct.SetAddFormOpen(false)
-			})
-			kit.PrimaryButton(c, tok, act.Translate("Add CLI"), kit.ButtonOpts{
-				Icon:         icons.Plus,
-				Height:       32,
-				Disabled:     strings.TrimSpace(ag.DraftName) == "" || strings.TrimSpace(ag.DraftBinary) == "",
-				ReduceMotion: reduceMotion,
-			}, aAct.AddCustomAgent)
-		})
-	})
-}
-
-func renderAgentAllowedRoots(
-	c *ui.Context,
-	tok styles.Tokens,
-	ag uibridge.AgentCLISettingsState,
-	act uibridge.Actions,
-	aAct uibridge.AgentCLISettingsActions,
-	reduceMotion bool,
-) {
-	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, act.Translate("Allowed Workspace Directories")).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary)
-			ui.Text(c, fmt.Sprintf("%s (%d)", act.Translate("Remote Agent CLIs may only run inside these folders."), len(ag.AllowedRoots))).
-				FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
-		})
-		kit.KeycapButton(c, tok, act.Translate("Add directory"), kit.ButtonOpts{
-			Icon:         icons.Folder,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, aAct.PickAllowedDir)
-	})
-
-	if len(ag.AllowedRoots) == 0 {
-		kit.Banner(c, tok, icons.Alert,
-			act.Translate("No workspace directories added yet"),
-			act.Translate("Add at least one folder before running remote Agent CLIs. Home and root directories are never exposed automatically."),
-			styles.ToneWarning, nil,
-		)
-		return
-	}
-
-	ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
-		for _, rootPath := range ag.AllowedRoots {
-			dir := rootPath
-			kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusSM, func() {
-				ui.Icon(c, icons.SVG(icons.Folder)).Size(float32(icons.SizeSM), float32(icons.SizeSM)).TextColor(tok.ColorTextSecondary).Shrink(0)
-				ui.Text(c, dir).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
-				kit.KeycapButton(c, tok, act.Translate("Remove"), kit.ButtonOpts{
-					Height:       26,
-					ReduceMotion: reduceMotion,
-				}, func() {
-					aAct.RemoveAllowedDir(dir)
-				})
 			})
 		}
 	})

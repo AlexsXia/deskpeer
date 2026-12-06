@@ -2870,4 +2870,319 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertNil(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace", withinRoots: ["C:\\Users\\dev\\WorkSpace"]))
     }
 
+    func testAgentCliWireContractExtensionsAndOmitemptySafety() throws {
+        // 1. Omitted fields decode with safe defaults (Go omitempty compatibility)
+        let minimalAgent = try Wire.decoder.decode(AgentDescriptor.self, from: Data(#"{"id":"claude","name":"Claude Code","available":true}"#.utf8))
+        XCTAssertFalse(minimalAgent.disabled)
+        XCTAssertEqual(minimalAgent.statusReason, "")
+        XCTAssertTrue(minimalAgent.isSelectable)
+
+        let disabledAgent = try Wire.decoder.decode(
+            AgentDescriptor.self,
+            from: Data(#"{"id":"codex","name":"Codex","available":true,"disabled":true,"status_reason":"Disabled in host settings"}"#.utf8)
+        )
+        XCTAssertTrue(disabledAgent.disabled)
+        XCTAssertEqual(disabledAgent.statusReason, "Disabled in host settings")
+        XCTAssertFalse(disabledAgent.isSelectable)
+
+        let unavailableAgent = AgentDescriptor(id: "gemini", name: "Gemini", available: false, disabled: false, statusReason: "Not found in PATH")
+        XCTAssertFalse(unavailableAgent.isSelectable)
+
+        // 2. AgentDiscoveredWorkspace empty & full JSON decoding
+        let emptyWs = try Wire.decoder.decode(AgentDiscoveredWorkspace.self, from: Data("{}".utf8))
+        XCTAssertEqual(emptyWs.path, "")
+        XCTAssertEqual(emptyWs.agentIds, [])
+        XCTAssertFalse(emptyWs.allowed)
+        XCTAssertEqual(emptyWs.sessionCount, 0)
+        XCTAssertEqual(emptyWs.lastUsedAt, 0)
+
+        let fullCatalogJson = Data("""
+        {
+          "agents": [{"id":"claude","name":"Claude Code","available":true,"supports_stream":true,"supports_pty":true}],
+          "allowed_roots": ["/workspace"],
+          "default_agent_id": "claude",
+          "default_cwd": "/workspace",
+          "discovered_workspaces": [
+            {"path":"/workspace/repo","agent_ids":["claude","codex"],"allowed":true,"session_count":4,"last_used_at":1765001234},
+            {"path":"/Users/dev/unallowed","agent_ids":["claude"]}
+          ],
+          "can_manage_roots": true,
+          "recent_sessions": [
+            {"agent_id":"claude","cwd":"/workspace","conversation_id":"c1","title":"Native chat","source":"native"},
+            {"agent_id":"claude","cwd":"/workspace","conversation_id":"c2","title":"Legacy item"}
+          ]
+        }
+        """.utf8)
+        let cat = try Wire.decoder.decode(AgentCatalog.self, from: fullCatalogJson)
+        XCTAssertTrue(cat.canManageRoots)
+        XCTAssertEqual(cat.discoveredWorkspaces.count, 2)
+        XCTAssertEqual(cat.discoveredWorkspaces[0].id, "/workspace/repo")
+        XCTAssertEqual(cat.discoveredWorkspaces[0].agentIds, ["claude", "codex"])
+        XCTAssertTrue(cat.discoveredWorkspaces[0].allowed)
+        XCTAssertEqual(cat.discoveredWorkspaces[0].sessionCount, 4)
+        XCTAssertEqual(cat.discoveredWorkspaces[0].lastUsedAt, 1765001234)
+        XCTAssertFalse(cat.discoveredWorkspaces[1].allowed)
+        XCTAssertEqual(cat.recentSessions[0].source, "native")
+        XCTAssertEqual(cat.recentSessions[1].source, "")
+
+        let bareCatalog = try Wire.decoder.decode(AgentCatalog.self, from: Data("{}".utf8))
+        XCTAssertEqual(bareCatalog.discoveredWorkspaces, [])
+        XCTAssertFalse(bareCatalog.canManageRoots)
+
+        // 3. AgentMessage typeAddRoot & refresh round-trip
+        XCTAssertEqual(AgentMessage.typeAddRoot, "add_root")
+        let refreshMsg = AgentMessage(type: AgentMessage.typeCatalog, requestId: "req-1", refresh: true)
+        let refreshWire = try Wire.encoder.encode(refreshMsg)
+        XCTAssertTrue((String(data: refreshWire, encoding: .utf8) ?? "").contains("\"refresh\":true"))
+        let decodedRefresh = try Wire.decoder.decode(AgentMessage.self, from: refreshWire)
+        XCTAssertEqual(decodedRefresh.refresh, true)
+
+        let addRootMsg = AgentMessage(type: AgentMessage.typeAddRoot, requestId: "req-2", cwd: "/Users/dev/repo")
+        let decodedAddRoot = try Wire.decoder.decode(AgentMessage.self, from: try Wire.encoder.encode(addRootMsg))
+        XCTAssertEqual(decodedAddRoot.type, "add_root")
+        XCTAssertEqual(decodedAddRoot.cwd, "/Users/dev/repo")
+        XCTAssertNil(decodedAddRoot.refresh)
+    }
+
+    func testAgentPathHelperDriveRootsAndBoundarySafety() {
+        XCTAssertTrue(AgentPathHelper.isPath("C:\\workspace", withinRoot: "C:\\"))
+        XCTAssertTrue(AgentPathHelper.isPath("C:/workspace/sub", withinRoot: "C:\\"))
+        XCTAssertTrue(AgentPathHelper.isPath("c:\\", withinRoot: "C:\\"))
+        XCTAssertFalse(AgentPathHelper.isPath("D:\\workspace", withinRoot: "C:\\"))
+        XCTAssertFalse(AgentPathHelper.isPath("C:\\work2", withinRoot: "C:\\work"))
+        XCTAssertTrue(AgentPathHelper.isPath("C:\\work\\sub", withinRoot: "C:\\work"))
+
+        XCTAssertTrue(AgentPathHelper.isPath("/Users/dev/app", withinRoot: "/"))
+        XCTAssertTrue(AgentPathHelper.isPath("/", withinRoot: "/"))
+        XCTAssertFalse(AgentPathHelper.isPath("/workspace2", withinRoot: "/workspace"))
+        XCTAssertTrue(AgentPathHelper.isPath("/workspace/sub", withinRoot: "/workspace"))
+    }
+
+    func testAgentReducerRunlessErrorTrailingTurnDoneParallelToolsOutputCapAndAgentLabels() {
+        // Initial empty state: no selectable agent -> canUseChat/canUsePty/canSendPrompt must all be false
+        let emptyState = AgentSessionState()
+        XCTAssertFalse(emptyState.hasSelectableAgent)
+        XCTAssertFalse(emptyState.canUseChat)
+        XCTAssertFalse(emptyState.canUsePty)
+        XCTAssertFalse(emptyState.canSendPrompt)
+
+        var state = AgentStreamReducer.reduce(
+            state: emptyState,
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [
+                        AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "codex", name: "OpenAI Codex", available: true, supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "disabled-cli", name: "Disabled CLI", available: true, disabled: true, statusReason: "Disabled in host settings", supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "ptyonly", name: "PTY Only", available: true, supportsStream: false, supportsPty: true),
+                        AgentDescriptor(id: "chatonly", name: "Chat Only", available: true, supportsStream: true, supportsPty: false),
+                    ],
+                    allowedRoots: ["/workspace"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/workspace"
+                )
+            )
+        )
+        XCTAssertTrue(state.hasSelectableAgent)
+        XCTAssertTrue(state.canUseChat)
+        XCTAssertTrue(state.canUsePty)
+        XCTAssertTrue(state.canSendPrompt)
+
+        // 1. Selecting disabled agent is rejected; opening history for disabled agent sets errorBanner without wiping state
+        let beforeDisabled = state
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "disabled-cli")
+        XCTAssertEqual(state.selectedAgentId, beforeDisabled.selectedAgentId)
+
+        state = AgentStreamReducer.openHistory(
+            state: state,
+            item: AgentHistoryItem(agentId: "disabled-cli", cwd: "/workspace", conversationId: "c-dis", title: "Old")
+        )
+        XCTAssertEqual(state.selectedAgentId, "claude")
+        XCTAssertTrue(state.errorBanner?.contains("Disabled in host settings") == true)
+
+        // 2. Run-less typeError does NOT kill activeRunId or streaming assistant message
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-live", prompt: "Analyze repo")
+        XCTAssertEqual(state.messages.last?.agentId, "claude")
+        XCTAssertEqual(state.messages.last?.agentName, "Claude Code")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "bash")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeError, error: "list_dirs failed"
+        ))
+        XCTAssertEqual(state.errorBanner, "list_dirs failed")
+        XCTAssertEqual(state.activeRunId, "r-live")
+        XCTAssertEqual(state.messages.last?.isStreaming, true)
+        XCTAssertNil(state.messages.last?.error)
+        XCTAssertEqual(state.messages.last?.tools.first?.status, .running)
+
+        // 3. Parallel tools: unknown non-empty toolId creates a separate tool instead of hijacking running t1
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t2", toolName: "grep", toolOutput: "match-1")
+        ))
+        XCTAssertEqual(state.messages.last?.tools.count, 2)
+        XCTAssertEqual(state.messages.last?.tools[0].id, "t1")
+        XCTAssertEqual(state.messages.last?.tools[0].output, "")
+        XCTAssertEqual(state.messages.last?.tools[0].status, .running)
+        XCTAssertEqual(state.messages.last?.tools[1].id, "t2")
+        XCTAssertEqual(state.messages.last?.tools[1].output, "match-1")
+
+        // Cumulative update deduplication & split chunks without spurious "\n"
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t2", toolOutput: "match-1\nmatch-2")
+        ))
+        XCTAssertEqual(state.messages.last?.tools[1].output, "match-1\nmatch-2")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t2", toolOutput: "match-1\nmatch-2\ndone", toolSuccess: true)
+        ))
+        XCTAssertEqual(state.messages.last?.tools[1].output, "match-1\nmatch-2\ndone")
+        XCTAssertEqual(state.messages.last?.tools[1].status, .succeeded)
+        XCTAssertEqual(state.messages.last?.tools[0].status, .running)
+
+        // Empty toolId falls back to last running tool (t1); split chunks join without inserting "\n"
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "", toolOutput: "hel")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t1", toolOutput: "lo", toolSuccess: true)
+        ))
+        XCTAssertEqual(state.messages.last?.tools[0].output, "hello")
+
+        // Repeated identical streaming chunks on kindToolUpdate (e.g. "." or "ok\n") must NOT be dropped
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-dots", toolName: "test")
+        ))
+        for _ in 0..<3 {
+            state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+                type: AgentMessage.typeEvent, runId: "r-live",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-dots", toolOutput: ".")
+            ))
+        }
+        XCTAssertEqual(state.messages.last?.tools.first(where: { $0.id == "t-dots" })?.output, "...")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-ok", toolName: "test")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-ok", toolOutput: "ok\n")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-ok", toolOutput: "ok\n")
+        ))
+        XCTAssertEqual(state.messages.last?.tools.first(where: { $0.id == "t-ok" })?.output, "ok\nok\n")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t-ok", toolOutput: "ok\nok\n", toolSuccess: true)
+        ))
+        XCTAssertEqual(state.messages.last?.tools.first(where: { $0.id == "t-ok" })?.output, "ok\nok\n")
+
+        // 4. 64 KiB cap on tool output (including multi-byte UTF-8)
+        let bigChunk = String(repeating: "日志输出0123456789\n", count: 4000) // > 90 KiB UTF-8
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-big", toolName: "shell", toolOutput: bigChunk)
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-big", toolOutput: "TAIL_MARKER")
+        ))
+        let bigOut = state.messages.last?.tools.first(where: { $0.id == "t-big" })?.output ?? ""
+        XCTAssertLessThanOrEqual(bigOut.utf8.count, AgentStreamReducer.maxToolOutputBytes)
+        XCTAssertTrue(bigOut.hasSuffix("TAIL_MARKER"))
+
+        let hugeThinking = String(repeating: "思考过程ABCD", count: 12000)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: hugeThinking)
+        ))
+        XCTAssertLessThanOrEqual(state.messages.last?.thinking.utf8.count ?? 0, AgentStreamReducer.maxThinkingBytes)
+
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)
+        ))
+
+        // 5. Per-message agentName is preserved after switching agents; prepareForReconnect keeps chat/agent
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "codex")
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-codex", prompt: "Second task")
+        let firstAssistant = state.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })
+        let secondAssistant = state.messages.first(where: { $0.runId == "r-codex" && $0.role == .assistant })
+        XCTAssertEqual(firstAssistant?.agentName, "Claude Code")
+        XCTAssertEqual(secondAssistant?.agentName, "OpenAI Codex")
+
+        let reconnected = AgentStreamReducer.prepareForReconnect(state: state)
+        XCTAssertEqual(reconnected.messages.count, state.messages.count)
+        XCTAssertEqual(reconnected.selectedAgentId, "codex")
+        XCTAssertNil(reconnected.activeRunId)
+
+        // 6. kindError adds runId to discardedRunIds so trailing turn_done after New Chat never creates ghost messages
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-codex",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindError, error: "CLI crashed")
+        ))
+        XCTAssertTrue(state.discardedRunIds.contains("r-codex"))
+        XCTAssertNil(state.activeRunId)
+        state = AgentStreamReducer.startNewConversation(state: state)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-codex",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "ghost-conv", exitCode: 1)
+        ))
+        XCTAssertTrue(state.messages.isEmpty)
+        XCTAssertEqual(state.conversationId, "")
+
+        // 7. pty_ready clears both ptyError and errorBanner; switching PTY-only -> Chat-only clears pty* state; add_root auto-selects root
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "ptyonly")
+        XCTAssertEqual(state.interactionMode, .pty)
+        state.ptyError = "open failed"
+        state.errorBanner = "open failed"
+        state.ptyTitle = "old-shell"
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "p1"))
+        XCTAssertTrue(state.ptyReady)
+        XCTAssertNil(state.ptyError)
+        XCTAssertNil(state.errorBanner)
+
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "chatonly")
+        XCTAssertEqual(state.interactionMode, .chat)
+        XCTAssertFalse(state.ptyReady)
+        XCTAssertEqual(state.ptyTitle, "")
+        XCTAssertTrue(state.ptyLines.isEmpty)
+        XCTAssertNil(state.ptyError)
+
+        state.addingRootPath = "/new-repo"
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeCatalog,
+            catalog: AgentCatalog(
+                agents: [AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)],
+                allowedRoots: ["/workspace", "/new-repo"],
+                defaultAgentId: "claude",
+                defaultCwd: "/workspace"
+            )
+        ))
+        XCTAssertEqual(state.selectedCwd, "/new-repo")
+        XCTAssertNil(state.addingRootPath)
+
+        // 8. TerminalScreen.clear() clears OSC title too
+        let screen = TerminalScreen(cols: 40, rows: 10)
+        screen.write(Data("\u{1B}]2;claude-pty\u{07}hello".utf8))
+        XCTAssertEqual(screen.snapshot().title, "claude-pty")
+        screen.clear()
+        XCTAssertEqual(screen.snapshot().title, "")
+
+        // 9. SignalErrorFormatter localizes Agent CLI host rejections
+        XCTAssertTrue(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"))
+        XCTAssertTrue(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"))
+        XCTAssertTrue(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"))
+        XCTAssertTrue(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"))
+    }
+
 }

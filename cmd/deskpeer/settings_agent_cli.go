@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/agentcli"
+	"syngnat.top/deskpeer/internal/protocol"
 )
 
 type agentCLISettingsState struct {
@@ -21,20 +21,28 @@ type agentCLISettingsState struct {
 	detectedOnce    bool
 	redetectPending bool
 	redetectForce   bool
-	policy          agentcli.Policy
-	detected        []agentcli.DetectedAgent
+	policy               agentcli.Policy
+	detected             []agentcli.DetectedAgent
+	discoveredWorkspaces []protocol.AgentDiscoveredWorkspace
 
-	addFormOpen     bool
-	draftName       string
-	draftBinary     string
-	draftMode       int // 0=pty_only, 1=prompt_flag
-	draftPromptArgs string
-	draftPtyArgs    string
-	statusText      string
-	errText         string
+	draftRootPath    string
+	addFormOpen      bool
+	draftName        string
+	draftBinary      string
+	draftMode        int // 0=pty_only, 1=prompt_flag
+	draftPromptArgs  string
+	draftPtyArgs     string
+	editingAgentID   string
+	editBinaryPath   string
+	editDefaultModel string
+	editExtraArgs    string
+	statusText       string
+	errText          string
 
-	detectFn  func(context.Context, agentcli.Policy, bool) []agentcli.DetectedAgent
-	pickDirFn func() ([]string, error)
+	detectFn             func(context.Context, agentcli.Policy, bool) []agentcli.DetectedAgent
+	discoverWorkspacesFn func(agentcli.Policy) []protocol.AgentDiscoveredWorkspace
+	pickDirFn            func() ([]string, error)
+	pickFileFn           func() ([]string, error)
 }
 
 func (a *app) ensureAgentCLISettingsState() *agentCLISettingsState {
@@ -58,7 +66,15 @@ func (a *app) loadAgentCLISettings() {
 		st.errText = readableError(err)
 	}
 	st.loaded = true
+	discoverFn := st.discoverWorkspacesFn
+	polSnapshot := st.policy
 	st.mu.Unlock()
+	if discoverFn != nil {
+		foundWS := discoverFn(polSnapshot)
+		st.mu.Lock()
+		st.discoveredWorkspaces = foundWS
+		st.mu.Unlock()
+	}
 }
 
 func (a *app) ensureAgentCLISettingsLoaded() *agentCLISettingsState {
@@ -92,18 +108,27 @@ func (a *app) detectAgentCLIsAsync(force bool) {
 	st.redetectForce = false
 	pol := st.policy
 	detectFn := st.detectFn
+	discoverFn := st.discoverWorkspacesFn
 	st.mu.Unlock()
 
 	if detectFn == nil {
 		detectFn = agentcli.DetectCached
 	}
+	if discoverFn == nil {
+		discoverFn = agentcli.DiscoverNativeWorkspaces
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
 		found := detectFn(ctx, pol, force)
+		workspaces := discoverFn(pol)
 		a.update(func() {
 			st.mu.Lock()
 			st.detected = found
+			for i := range workspaces {
+				workspaces[i].Allowed = uibridge.IsPathWithinAnyRoot(workspaces[i].Path, st.policy.AllowedRoots)
+			}
+			st.discoveredWorkspaces = workspaces
 			st.detecting = false
 			st.detectedOnce = true
 			pending := st.redetectPending
@@ -152,12 +177,17 @@ func (a *app) mutateAgentCLIPolicy(mutate func(*agentcli.Policy) error, statusMs
 	for i := range st.detected {
 		if cfg, ok := next.FindAgentConfig(st.detected[i].ID); ok {
 			st.detected[i].Enabled = cfg.Enabled
+			st.detected[i].DefaultModel = cfg.DefaultModel
+			st.detected[i].ExtraArgs = append([]string(nil), cfg.ExtraArgs...)
 		}
+	}
+	for i := range st.discoveredWorkspaces {
+		st.discoveredWorkspaces[i].Allowed = uibridge.IsPathWithinAnyRoot(st.discoveredWorkspaces[i].Path, next.AllowedRoots)
 	}
 	st.mu.Unlock()
 
 	if reDetect {
-		agentcli.ClearDetectionCache()
+		agentcli.InvalidateDetectCache()
 		a.detectAgentCLIsAsync(true)
 	}
 }
@@ -200,6 +230,139 @@ func (a *app) removeCustomAgentCLI(id string) {
 		}
 		return nil
 	}, tr("Custom Agent CLI removed."), true)
+}
+
+func (a *app) startEditAgentCLI(id string) {
+	st := a.ensureAgentCLISettingsLoaded()
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" {
+		return
+	}
+	st.mu.Lock()
+	if st.editingAgentID == id {
+		st.editingAgentID = ""
+		st.errText = ""
+		st.mu.Unlock()
+		return
+	}
+	st.addFormOpen = false
+	st.editingAgentID = id
+	st.editBinaryPath = ""
+	st.editDefaultModel = ""
+	st.editExtraArgs = ""
+	if cfg, ok := st.policy.FindAgentConfig(id); ok {
+		st.editBinaryPath = cfg.BinaryPath
+		st.editDefaultModel = cfg.DefaultModel
+		st.editExtraArgs = joinArgvTokens(cfg.ExtraArgs)
+	} else {
+		for _, d := range st.detected {
+			if strings.EqualFold(d.ID, id) {
+				st.editDefaultModel = d.DefaultModel
+				st.editExtraArgs = joinArgvTokens(d.ExtraArgs)
+				break
+			}
+		}
+	}
+	st.errText = ""
+	st.mu.Unlock()
+}
+
+func (a *app) cancelEditAgentCLI() {
+	st := a.ensureAgentCLISettingsState()
+	st.mu.Lock()
+	st.editingAgentID = ""
+	st.errText = ""
+	st.mu.Unlock()
+}
+
+func (a *app) saveAgentCLIConfig() {
+	st := a.ensureAgentCLISettingsLoaded()
+	st.mu.Lock()
+	id := strings.ToLower(strings.TrimSpace(st.editingAgentID))
+	bin := strings.TrimSpace(st.editBinaryPath)
+	model := strings.TrimSpace(st.editDefaultModel)
+	extraRaw := st.editExtraArgs
+	detectedEnabled := false
+	for _, d := range st.detected {
+		if strings.EqualFold(d.ID, id) {
+			detectedEnabled = d.Enabled
+			break
+		}
+	}
+	st.mu.Unlock()
+
+	if id == "" {
+		return
+	}
+	extraArgs := splitArgvTokens(extraRaw)
+
+	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
+		if existing, ok := p.FindAgentConfig(id); ok && existing.Kind == agentcli.KindCustom {
+			existing.BinaryPath = bin
+			existing.DefaultModel = model
+			existing.ExtraArgs = extraArgs
+			return p.UpsertCustomAgent(existing)
+		}
+		override := agentcli.AgentConfig{
+			ID:           id,
+			Kind:         id,
+			Enabled:      detectedEnabled,
+			BinaryPath:   bin,
+			DefaultModel: model,
+			ExtraArgs:    extraArgs,
+		}
+		if existing, ok := p.FindAgentConfig(id); ok {
+			override.Name = existing.Name
+			override.Enabled = existing.Enabled
+			override.DefaultMode = existing.DefaultMode
+		}
+		return p.UpsertAgentOverride(override)
+	}, tr("Agent CLI configuration saved."), true)
+
+	st.mu.Lock()
+	if st.errText == "" {
+		st.editingAgentID = ""
+	}
+	st.mu.Unlock()
+}
+
+func (a *app) pickAgentBinaryFile(apply func(string)) {
+	st := a.ensureAgentCLISettingsState()
+	st.mu.Lock()
+	picker := st.pickFileFn
+	st.mu.Unlock()
+	if picker == nil {
+		parent := a.win
+		picker = func() ([]string, error) {
+			return mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent: parent,
+				Title:  tr("Select Agent CLI executable"),
+			})
+		}
+	}
+	go func() {
+		paths, err := picker()
+		if err != nil {
+			a.update(func() {
+				st.mu.Lock()
+				st.errText = readableError(err)
+				st.mu.Unlock()
+			})
+			return
+		}
+		if len(paths) == 0 {
+			return
+		}
+		chosen := strings.TrimSpace(paths[0])
+		if chosen == "" {
+			return
+		}
+		a.update(func() {
+			if apply != nil {
+				apply(chosen)
+			}
+		})
+	}()
 }
 
 func (a *app) addCustomAgentCLI() {
@@ -284,6 +447,22 @@ func (a *app) pickAllowedAgentDir() {
 	}()
 }
 
+func (a *app) addDraftAllowedAgentDir() {
+	st := a.ensureAgentCLISettingsLoaded()
+	st.mu.Lock()
+	dir := strings.TrimSpace(st.draftRootPath)
+	st.mu.Unlock()
+	if dir == "" {
+		return
+	}
+	a.addAllowedAgentDir(dir)
+	st.mu.Lock()
+	if st.errText == "" {
+		st.draftRootPath = ""
+	}
+	st.mu.Unlock()
+}
+
 func (a *app) addAllowedAgentDir(dir string) {
 	a.mutateAgentCLIPolicy(func(p *agentcli.Policy) error {
 		_, err := p.AddAllowedRoot(dir)
@@ -296,6 +475,21 @@ func (a *app) removeAllowedAgentDir(dir string) {
 		p.RemoveAllowedRoot(dir)
 		return nil
 	}, tr("Allowed workspace directory removed."), false)
+}
+
+func joinArgvTokens(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if strings.ContainsAny(a, " \t\n\"'") {
+			parts = append(parts, `"`+strings.ReplaceAll(a, `"`, `\"`)+`"`)
+		} else {
+			parts = append(parts, a)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func splitArgvTokens(raw string) []string {
@@ -351,32 +545,64 @@ func (a *app) buildBridgeAgentCLISettingsState() uibridge.AgentCLISettingsState 
 
 	items := make([]uibridge.AgentCLISettingsItem, 0, len(st.detected))
 	for _, d := range st.detected {
+		cfgBin := ""
+		defModel := d.DefaultModel
+		extraArgs := d.ExtraArgs
+		if cfg, ok := st.policy.FindAgentConfig(d.ID); ok {
+			cfgBin = cfg.BinaryPath
+			if cfg.DefaultModel != "" {
+				defModel = cfg.DefaultModel
+			}
+			if len(cfg.ExtraArgs) > 0 {
+				extraArgs = cfg.ExtraArgs
+			}
+		}
 		items = append(items, uibridge.AgentCLISettingsItem{
-			ID:             d.ID,
-			Name:           d.Name,
-			Kind:           d.Kind,
-			BinaryPath:     d.BinaryPath,
-			Version:        d.Version,
-			Detected:       d.Available,
-			Enabled:        d.Enabled,
-			Custom:         d.Custom,
-			SupportsStream: d.SupportsStream,
-			SupportsPty:    d.SupportsPTY,
-			Mode:           d.CustomMode,
+			ID:                   d.ID,
+			Name:                 d.Name,
+			Kind:                 d.Kind,
+			BinaryPath:           d.BinaryPath,
+			ConfiguredBinaryPath: cfgBin,
+			DefaultModel:         defModel,
+			ExtraArgs:            joinArgvTokens(extraArgs),
+			Version:              d.Version,
+			Detected:             d.Available,
+			Enabled:              d.Enabled,
+			Custom:               d.Custom,
+			SupportsStream:       d.SupportsStream,
+			SupportsPty:          d.SupportsPTY,
+			Mode:                 d.CustomMode,
+			StatusReason:         d.StatusReason,
+		})
+	}
+	discovered := make([]uibridge.AgentDiscoveredWorkspaceOption, 0, len(st.discoveredWorkspaces))
+	for _, ws := range st.discoveredWorkspaces {
+		discovered = append(discovered, uibridge.AgentDiscoveredWorkspaceOption{
+			Path:         ws.Path,
+			AgentIDs:     append([]string(nil), ws.AgentIDs...),
+			Allowed:      ws.Allowed,
+			SessionCount: ws.SessionCount,
+			LastUsedAt:   ws.LastUsedAt,
 		})
 	}
 	return uibridge.AgentCLISettingsState{
-		Enabled:            st.policy.Enabled,
-		AllowExternalGuest: st.policy.AllowExternalGuest,
-		Detecting:          st.detecting,
-		Agents:             items,
-		AllowedRoots:       append([]string(nil), st.policy.AllowedRoots...),
+		Enabled:              st.policy.Enabled,
+		AllowExternalGuest:   st.policy.AllowExternalGuest,
+		Detecting:            st.detecting,
+		Agents:               items,
+		AllowedRoots:         append([]string(nil), st.policy.AllowedRoots...),
+		DiscoveredWorkspaces: discovered,
+		DraftRootPath:      st.draftRootPath,
 		AddFormOpen:        st.addFormOpen,
 		DraftName:          st.draftName,
 		DraftBinary:        st.draftBinary,
 		DraftMode:          st.draftMode,
 		DraftPromptArgs:    st.draftPromptArgs,
 		DraftPtyArgs:       st.draftPtyArgs,
+		EditingAgentID:     st.editingAgentID,
+		EditBinaryPath:     st.editBinaryPath,
+		EditDefaultModel:   st.editDefaultModel,
+		EditExtraArgs:      st.editExtraArgs,
 		Status:             st.statusText,
 		Error:              st.errText,
 	}
@@ -390,9 +616,37 @@ func (a *app) buildBridgeAgentCLISettingsActions() uibridge.AgentCLISettingsActi
 		Redetect:              func() { a.detectAgentCLIsAsync(true) },
 		ToggleAgent:           a.toggleAgentCLIEntry,
 		RemoveCustomAgent:     a.removeCustomAgentCLI,
+		StartEditAgent:        a.startEditAgentCLI,
+		CancelEditAgent:       a.cancelEditAgentCLI,
+		SetEditBinaryPath: func(v string) {
+			st.mu.Lock()
+			st.editBinaryPath = v
+			st.mu.Unlock()
+		},
+		PickEditBinaryPath: func() {
+			a.pickAgentBinaryFile(func(path string) {
+				st.mu.Lock()
+				st.editBinaryPath = path
+				st.mu.Unlock()
+			})
+		},
+		SetEditDefaultModel: func(v string) {
+			st.mu.Lock()
+			st.editDefaultModel = v
+			st.mu.Unlock()
+		},
+		SetEditExtraArgs: func(v string) {
+			st.mu.Lock()
+			st.editExtraArgs = v
+			st.mu.Unlock()
+		},
+		SaveAgentConfig: a.saveAgentCLIConfig,
 		SetAddFormOpen: func(open bool) {
 			st.mu.Lock()
 			st.addFormOpen = open
+			if open {
+				st.editingAgentID = ""
+			}
 			st.errText = ""
 			st.mu.Unlock()
 		},
@@ -405,6 +659,13 @@ func (a *app) buildBridgeAgentCLISettingsActions() uibridge.AgentCLISettingsActi
 			st.mu.Lock()
 			st.draftBinary = v
 			st.mu.Unlock()
+		},
+		PickDraftBinary: func() {
+			a.pickAgentBinaryFile(func(path string) {
+				st.mu.Lock()
+				st.draftBinary = path
+				st.mu.Unlock()
+			})
 		},
 		SetDraftMode: func(m int) {
 			st.mu.Lock()
@@ -421,163 +682,15 @@ func (a *app) buildBridgeAgentCLISettingsActions() uibridge.AgentCLISettingsActi
 			st.draftPtyArgs = v
 			st.mu.Unlock()
 		},
-		AddCustomAgent:   a.addCustomAgentCLI,
-		PickAllowedDir:   a.pickAllowedAgentDir,
-		RemoveAllowedDir: a.removeAllowedAgentDir,
+		AddCustomAgent: a.addCustomAgentCLI,
+		PickAllowedDir: a.pickAllowedAgentDir,
+		SetDraftRootPath: func(v string) {
+			st.mu.Lock()
+			st.draftRootPath = v
+			st.mu.Unlock()
+		},
+		AddDraftRootPath:  a.addDraftAllowedAgentDir,
+		AddAllowedDirPath: a.addAllowedAgentDir,
+		RemoveAllowedDir:  a.removeAllowedAgentDir,
 	}
-}
-
-func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
-	s := a.buildBridgeAgentCLISettingsState()
-	act := a.buildBridgeAgentCLISettingsActions()
-
-	elevatedCard(c, p, 16, 18, 12, func() {
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			tText(c, "Remote Agent CLI").FontSize(13).FontWeight(700).TextColor(p.Text)
-			ui.Box(c).Grow(1)
-			if s.Enabled {
-				ringStatusBadge(c, p, "Enabled", true)
-			} else {
-				ringStatusBadge(c, p, "Disabled", false)
-			}
-			detLbl := "Re-detect"
-			if s.Detecting {
-				detLbl = "Detecting…"
-			}
-			secondaryButton(c, p, detLbl, refreshSVG, s.Detecting, act.Redetect).Height(26)
-		})
-
-		tText(c, "Allow whitelisted AI coding CLIs to run remotely with zero screen streaming and strict workspace boundaries.").
-			FontSize(10.5).TextColor(p.TextMuted)
-
-		if s.Error != "" {
-			ui.Text(c, s.Error).FontSize(11).TextColor(p.Danger)
-		} else if s.Status != "" {
-			ui.Text(c, s.Status).FontSize(11).TextColor(p.Success)
-		}
-
-		enabled := s.Enabled
-		compactToggleRow(c, p, "Enable Remote Agent CLI",
-			"Accept agent-only connections without screen capture, mouse/keyboard injection, or unrestricted shell access.",
-			&enabled, act.SetEnabled)
-
-		allowGuest := s.AllowExternalGuest
-		compactToggleRow(c, p, "Allow external guest access",
-			"When off, only trusted devices signed into your account or locally approved requests can run Agent CLIs.",
-			&allowGuest, func(on bool) {
-				if s.Enabled {
-					act.SetAllowExternalGuest(on)
-				}
-			})
-
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-		// Whitelisted Agent CLIs
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			tText(c, "Whitelisted Agent CLIs").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
-			addLbl := "Add custom CLI"
-			if s.AddFormOpen {
-				addLbl = "Cancel"
-			}
-			secondaryButton(c, p, addLbl, nil, false, func() { act.SetAddFormOpen(!s.AddFormOpen) }).Height(26)
-		})
-
-		if s.AddFormOpen {
-			a.renderLegacyAgentCustomForm(c, p, s, act)
-		}
-
-		for _, entry := range s.Agents {
-			item := entry
-			ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, item.Name).FontSize(11.5).FontWeight(650).TextColor(p.Text)
-						if item.Detected {
-							ver := tr("Detected")
-							if strings.TrimSpace(item.Version) != "" {
-								ver = item.Version
-							}
-							pillBadge(c, p, ver, badgeSuccess)
-						} else {
-							pillBadge(c, p, tr("Not found"), badgeNeutral)
-						}
-						if item.Custom {
-							pillBadge(c, p, tr("Custom"), badgeAccent)
-						}
-					})
-					pathStr := item.BinaryPath
-					if pathStr == "" {
-						pathStr = tr("Not detected in PATH")
-					}
-					ui.Text(c, pathStr).Font("monospace").FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-				})
-				if item.Custom {
-					secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveCustomAgent(item.ID) }).Height(24)
-				}
-				en := item.Enabled
-				tToggle(c, &en, item.Name)
-				if en != item.Enabled && (item.Detected || item.Custom || !en) {
-					act.ToggleAgent(item.ID, en)
-				}
-			})
-		}
-
-		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
-
-		// Allowed Workspace Directories
-		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
-			tText(c, "Allowed Workspace Directories").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
-			secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
-		})
-		if len(s.AllowedRoots) == 0 {
-			tText(c, "Add at least one folder before running remote Agent CLIs. Home and root directories are never exposed automatically.").
-				FontSize(10.5).TextColor(p.Warning)
-		} else {
-			for _, rootPath := range s.AllowedRoots {
-				dir := rootPath
-				ui.Row(c).WidthPercent(100).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, dir).Font("monospace").FontSize(10.5).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
-					secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveAllowedDir(dir) }).Height(24)
-				})
-			}
-		}
-	})
-}
-
-func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
-	name := s.DraftName
-	bin := s.DraftBinary
-	mode := s.DraftMode
-	pArgs := s.DraftPromptArgs
-	ptyArgs := s.DraftPtyArgs
-
-	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
-		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-			textInputField(c, p, &name, textInputOptions{
-				Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
-				OnChange: func() { act.SetDraftName(name) },
-			}).Grow(1)
-			textInputField(c, p, &bin, textInputOptions{
-				Label: "Binary path", Placeholder: "/usr/local/bin/my-agent", Height: 30,
-				OnChange: func() { act.SetDraftBinary(bin) },
-			}).Grow(2)
-		})
-		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
-			act.SetDraftMode(mode)
-		}
-		if mode == 1 {
-			textInputField(c, p, &pArgs, textInputOptions{
-				Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
-				OnChange: func() { act.SetDraftPromptArgs(pArgs) },
-			})
-		}
-		textInputField(c, p, &ptyArgs, textInputOptions{
-			Label: "PTY arguments (optional)", Placeholder: "--interactive", Height: 30,
-			OnChange: func() { act.SetDraftPtyArgs(ptyArgs) },
-		})
-		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
-			secondaryButton(c, p, "Cancel", nil, false, func() { act.SetAddFormOpen(false) }).Height(28)
-			primaryButton(c, p, "Add CLI", nil, strings.TrimSpace(name) == "" || strings.TrimSpace(bin) == "", act.AddCustomAgent).Height(28)
-		})
-	})
 }

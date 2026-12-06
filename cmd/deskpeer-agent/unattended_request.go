@@ -47,6 +47,7 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 	} else if payload.RequestedPermissions != nil {
 		perms = payload.RequestedPermissions.OrAllWhenEmpty()
 	}
+	perms = sanitizeClipboardFilesPermission(perms)
 	// Insert pending approval metadata BEFORE calling gate.Approve so a
 	// pipelined signal.offer arriving concurrently on controlQueue can never
 	// pass gate.Consume and observe missing pending metadata.
@@ -63,7 +64,7 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		sessionKind:     sessionKind,
 		monitorIndex:    monitorIdx,
 		permissions:     perms,
-		trusted:         !external && !agentOnly,
+		trusted:         !external,
 		approved:        true,
 		expiresAt:       time.Now().Add(30 * time.Second),
 	}

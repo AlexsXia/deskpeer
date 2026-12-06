@@ -1,101 +1,6 @@
 package uibridge
 
-// AgentCLISettingsItem represents one built-in or custom Agent CLI on this host.
-type AgentCLISettingsItem struct {
-	ID             string
-	Name           string
-	Kind           string
-	BinaryPath     string
-	Version        string
-	Detected       bool
-	Enabled        bool
-	Custom         bool
-	SupportsStream bool
-	SupportsPty    bool
-	Mode           string
-}
-
-// AgentCLISettingsState holds the host-side Remote Agent CLI policy & discovery UI snapshot.
-type AgentCLISettingsState struct {
-	Enabled            bool
-	AllowExternalGuest bool
-	Detecting          bool
-	Agents             []AgentCLISettingsItem
-	AllowedRoots       []string
-	AddFormOpen        bool
-	DraftName          string
-	DraftBinary        string
-	DraftMode          int // 0=pty_only, 1=prompt_flag
-	DraftPromptArgs    string
-	DraftPtyArgs       string
-	Status             string
-	Error              string
-}
-
-// AgentCLISettingsActions exposes callbacks for the host Remote Agent CLI settings card.
-type AgentCLISettingsActions struct {
-	SetEnabled            func(bool)
-	SetAllowExternalGuest func(bool)
-	Redetect              func()
-	ToggleAgent           func(id string, on bool)
-	RemoveCustomAgent     func(id string)
-	SetAddFormOpen        func(bool)
-	SetDraftName          func(string)
-	SetDraftBinary        func(string)
-	SetDraftMode          func(int)
-	SetDraftPromptArgs    func(string)
-	SetDraftPtyArgs       func(string)
-	AddCustomAgent        func()
-	PickAllowedDir        func()
-	RemoveAllowedDir      func(path string)
-}
-
-func (a AgentCLISettingsActions) safe() AgentCLISettingsActions {
-	out := a
-	if out.SetEnabled == nil {
-		out.SetEnabled = func(bool) {}
-	}
-	if out.SetAllowExternalGuest == nil {
-		out.SetAllowExternalGuest = func(bool) {}
-	}
-	if out.Redetect == nil {
-		out.Redetect = func() {}
-	}
-	if out.ToggleAgent == nil {
-		out.ToggleAgent = func(string, bool) {}
-	}
-	if out.RemoveCustomAgent == nil {
-		out.RemoveCustomAgent = func(string) {}
-	}
-	if out.SetAddFormOpen == nil {
-		out.SetAddFormOpen = func(bool) {}
-	}
-	if out.SetDraftName == nil {
-		out.SetDraftName = func(string) {}
-	}
-	if out.SetDraftBinary == nil {
-		out.SetDraftBinary = func(string) {}
-	}
-	if out.SetDraftMode == nil {
-		out.SetDraftMode = func(int) {}
-	}
-	if out.SetDraftPromptArgs == nil {
-		out.SetDraftPromptArgs = func(string) {}
-	}
-	if out.SetDraftPtyArgs == nil {
-		out.SetDraftPtyArgs = func(string) {}
-	}
-	if out.AddCustomAgent == nil {
-		out.AddCustomAgent = func() {}
-	}
-	if out.PickAllowedDir == nil {
-		out.PickAllowedDir = func() {}
-	}
-	if out.RemoveAllowedDir == nil {
-		out.RemoveAllowedDir = func(string) {}
-	}
-	return out
-}
+import "github.com/egoist/mygo/ui"
 
 // AgentOption describes one whitelisted remote Agent CLI selectable in a session.
 type AgentOption struct {
@@ -104,10 +9,17 @@ type AgentOption struct {
 	Kind           string
 	Version        string
 	Available      bool
+	Disabled       bool
+	StatusReason   string
 	SupportsStream bool
 	SupportsPty    bool
 	Modes          []string
 	DefaultMode    string
+}
+
+// Selectable reports whether this agent can currently be invoked on the host.
+func (o AgentOption) Selectable() bool {
+	return o.Available && !o.Disabled
 }
 
 // AgentDirItem represents an allowed root or immediate subdirectory returned by the host.
@@ -124,6 +36,7 @@ type AgentHistoryOption struct {
 	ConversationID string
 	Title          string
 	UpdatedLabel   string
+	Source         string // "deskpeer" or "native"
 }
 
 // AgentToolCardState describes a single tool call inside an assistant turn.
@@ -136,14 +49,24 @@ type AgentToolCardState struct {
 	Expanded bool
 }
 
+// AgentMessageBlock preserves the chronological interleaved order of text and tool blocks.
+type AgentMessageBlock struct {
+	Kind   string // "text" or "tool"
+	Text   string
+	ToolID string
+}
+
 // AgentChatMessageState describes one user or assistant message in the chat timeline.
 type AgentChatMessageState struct {
 	ID               string
 	Role             string // "user" or "assistant"
+	AgentID          string
+	AgentName        string
 	Text             string
 	Thinking         string
 	ThinkingExpanded bool
 	Tools            []AgentToolCardState
+	Blocks           []AgentMessageBlock
 	Streaming        bool
 	Model            string
 	StatusText       string
@@ -155,25 +78,29 @@ type AgentChatMessageState struct {
 
 // AgentSessionState carries the read-only snapshot for a dual-mode Remote Agent CLI session.
 type AgentSessionState struct {
-	Active          bool
-	Ready           bool
-	ViewMode        int // 0=chat stream, 1=raw CLI PTY
-	Agents          []AgentOption
-	SelectedAgentID string
-	SelectedMode    string
-	AllowedRoots    []string
-	CurrentCwd      string
-	BrowseDir       string
-	DirEntries      []AgentDirItem
-	DirPickerOpen   bool
-	HistoryOpen     bool
-	ConversationID  string
-	RecentSessions  []AgentHistoryOption
-	Messages        []AgentChatMessageState
-	Draft           string
-	Running         bool
-	StatusBanner    string
-	ErrorText       string
+	Active               bool
+	Ready                bool
+	CatalogLoaded        bool
+	ViewMode             int // 0=chat stream, 1=raw CLI PTY
+	Agents               []AgentOption
+	SelectedAgentID      string
+	SelectedMode         string
+	AllowedRoots         []string
+	DiscoveredWorkspaces []AgentDiscoveredWorkspaceOption
+	CanManageRoots       bool
+	RemoteRootDraft      string
+	CurrentCwd           string
+	BrowseDir            string
+	DirEntries           []AgentDirItem
+	DirPickerOpen        bool
+	HistoryOpen          bool
+	ConversationID       string
+	RecentSessions       []AgentHistoryOption
+	Messages             []AgentChatMessageState
+	Draft                string
+	Running              bool
+	StatusBanner         string
+	ErrorText            string
 
 	// Constrained Agent PTY mode state
 	PtyReady    bool
@@ -183,6 +110,13 @@ type AgentSessionState struct {
 	PtyExited   bool
 	PtyExitCode int
 	PtyError    string
+
+	// UI-thread scroll tracking hooks (managed by sessionAgentState)
+	ChatScroll        *ui.ScrollState
+	PtyScroll         *ui.ScrollState
+	ChatScrollFollow  bool
+	PtyScrollFollow   bool
+	ChatForceToBottom bool
 }
 
 // AgentSessionActions exposes nil-safe callbacks for the dual-mode Agent CLI session UI.
@@ -190,14 +124,18 @@ type AgentSessionActions struct {
 	SelectAgent      func(agentID string)
 	SelectMode       func(mode string)
 	SwitchViewMode   func(mode int) // 0=chat, 1=pty
+	RefreshCatalog   func()
 	ToggleDirPicker  func()
 	SelectCwd        func(path string)
 	BrowseSubdir     func(path string)
+	AuthorizeRoot    func(path string)
+	ChangeRemoteRoot func(string)
 	ToggleHistory    func()
 	SelectHistory    func(conversationID string)
 	NewChat          func()
 	ChangeDraft      func(string)
 	SendPrompt       func()
+	SubmitDraft      func(text string) bool
 	CancelRun        func()
 	ToggleToolCard   func(msgID, toolID string)
 	ToggleThinking   func(msgID string)
@@ -205,6 +143,8 @@ type AgentSessionActions struct {
 	ChangePtyDraft   func(string)
 	SubmitPtyDraft   func()
 	SendPtyKey       func(key string)
+	HandlePtyInput   func(ev ui.InputEvent) bool
+	ResizePty        func(cols, rows int)
 	PastePty         func()
 	ClearPty         func()
 	RestartPty       func()
@@ -221,6 +161,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	if out.SwitchViewMode == nil {
 		out.SwitchViewMode = func(int) {}
 	}
+	if out.RefreshCatalog == nil {
+		out.RefreshCatalog = func() {}
+	}
 	if out.ToggleDirPicker == nil {
 		out.ToggleDirPicker = func() {}
 	}
@@ -229,6 +172,12 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.BrowseSubdir == nil {
 		out.BrowseSubdir = func(string) {}
+	}
+	if out.AuthorizeRoot == nil {
+		out.AuthorizeRoot = func(string) {}
+	}
+	if out.ChangeRemoteRoot == nil {
+		out.ChangeRemoteRoot = func(string) {}
 	}
 	if out.ToggleHistory == nil {
 		out.ToggleHistory = func() {}
@@ -244,6 +193,13 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.SendPrompt == nil {
 		out.SendPrompt = func() {}
+	}
+	if out.SubmitDraft == nil {
+		out.SubmitDraft = func(text string) bool {
+			out.ChangeDraft(text)
+			out.SendPrompt()
+			return true
+		}
 	}
 	if out.CancelRun == nil {
 		out.CancelRun = func() {}
@@ -265,6 +221,12 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.SendPtyKey == nil {
 		out.SendPtyKey = func(string) {}
+	}
+	if out.HandlePtyInput == nil {
+		out.HandlePtyInput = func(ui.InputEvent) bool { return false }
+	}
+	if out.ResizePty == nil {
+		out.ResizePty = func(int, int) {}
 	}
 	if out.PastePty == nil {
 		out.PastePty = func() {}

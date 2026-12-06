@@ -63,9 +63,13 @@ type agent struct {
 	hostStatePath    string
 	hostCommandPath  string
 	hostPolicyPath   string
-	agentPolicyPath  string
-	agentHistoryPath string
-	agentDetectFn    func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	agentPolicyPath   string
+	agentHistoryPath  string
+	agentNativeHome   string
+	agentPolicyMu     sync.Mutex
+	agentDetectFn     func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
+	agentDetectMu     sync.Mutex
+	agentDetectFlight map[string]*agentDetectCall
 	curtainMu       sync.Mutex
 	curtain         privacycurtain.Controller
 	lockScreen      func() error
@@ -237,15 +241,26 @@ type liveSession struct {
 	agentOnly        bool
 	terminalMu       sync.Mutex
 	termSess         *terminal.Session
-	agentMu          sync.Mutex
-	agentClosed      bool
-	agentRunner      *agentcli.Runner
-	agentPtyOpMu     sync.Mutex
-	agentPtyWriter   *agentPtyWriter
-	agentReqSem      chan struct{}
-	agentGuestConvs  map[string]bool
-	agentPolicyChkAt atomic.Int64
-	agentSendMu      sync.Mutex
+	agentMu             sync.Mutex
+	agentClosed         bool
+	agentRunner         *agentcli.Runner
+	agentPtyWriter      *agentPtyWriter
+	agentPtyOps         []agentPtyOp
+	agentPtyRunning     bool
+	agentPtySeq         uint64
+	agentPtyCutoffEpoch uint64
+	agentPtyActiveEpoch uint64
+	agentPtyReqID       string
+	agentPtyAgentID     string
+	agentPtyCwd         string
+	agentRunGen         uint64
+	agentCancelledRuns  map[string]struct{}
+	agentCancelledOrder []string
+	agentPendingRuns    map[string]context.CancelFunc
+	agentReqSem         chan struct{}
+	agentGuestConvs     map[string]bool
+	agentPolicyChkAt    atomic.Int64
+	agentSendMu         sync.Mutex
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
 
@@ -267,9 +282,11 @@ type liveSession struct {
 	audioSeq            atomic.Uint64
 	audioCancels        map[audio.Source]audioCaptureHandle
 
-	fileMu              sync.Mutex
-	fileClosed          bool
-	fileRx              *filetransfer.Receiver
+	fileMu               sync.Mutex
+	fileClosed           bool
+	fileRx               *filetransfer.Receiver
+	ignoredClipFileIDs   map[string]struct{}
+	ignoredClipFileOrder []string
 	incomingFileActive  atomic.Bool
 	outgoingFileActive  atomic.Bool
 	filesReady          atomic.Bool
@@ -1260,10 +1277,11 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	headless := isHeadlessAgentMode()
 	if agentOnly {
 		headless = true
-		trusted = false
 		permissions = protocol.AgentOnlyPermissions()
 	} else if headless {
 		permissions = intersectHeadlessPermissions(permissions)
+	} else {
+		permissions = sanitizeClipboardFilesPermission(permissions)
 	}
 	ls := &liveSession{
 		agent:                 a,
@@ -1568,7 +1586,7 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Unlock()
 		dc.OnOpen(func() {
 			perms := s.currentPermissions()
-			if perms.Clipboard || perms.ClipboardFiles {
+			if perms.Clipboard {
 				s.clipboardOnce.Do(s.startClipboard)
 			}
 		})
@@ -1825,8 +1843,13 @@ func (s *liveSession) handleControl(data []byte) {
 			s.startOnce.Do(s.startVideo)
 		}
 	case protocol.ControlClipboardState:
-		if message.Enabled != nil && s.currentPermissions().Clipboard {
-			s.clipboardEnabled.Store(*message.Enabled)
+		if message.Enabled != nil {
+			if s.currentPermissions().Clipboard {
+				s.clipboardEnabled.Store(*message.Enabled)
+			}
+			if !*message.Enabled {
+				s.cancelClipboardFiles()
+			}
 		}
 	case protocol.ControlAudioSystem:
 		if message.Enabled != nil {
@@ -1956,8 +1979,18 @@ func (s *liveSession) handleFile(data []byte) {
 	if s.agentOnly {
 		return
 	}
+	if s.matchIgnoredClipboardFileFrame(data) {
+		return
+	}
 	isManifest := len(data) > 0 && data[0] == 1
 	if !s.currentPermissions().Files {
+		if clipID, ok := isClipboardFileManifest(data); ok {
+			s.recordIgnoredClipboardFileID(clipID)
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Debug("clipboard file receive ignored: files permission disabled", "file_id", clipID)
+			}
+			return
+		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("file receive rejected: files permission disabled")
 		}
@@ -1971,6 +2004,15 @@ func (s *liveSession) handleFile(data []byte) {
 	}
 	event, err := receiver.Handle(data)
 	if err != nil {
+		if errors.Is(err, filetransfer.ErrClipboardFilesDisabled) {
+			if clipID, ok := isClipboardFileManifest(data); ok {
+				s.recordIgnoredClipboardFileID(clipID)
+			}
+			if s.agent != nil && s.agent.log != nil {
+				s.agent.log.Debug("clipboard file receive ignored: clipboard files disabled")
+			}
+			return
+		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Warn("file receive failed", "err", err)
 		}
@@ -1978,43 +2020,56 @@ func (s *liveSession) handleFile(data []byte) {
 		s.setIncomingFileActive(false)
 		return
 	}
+	isClipboardFile := event.Manifest.Purpose == filetransfer.PurposeClipboard
 	switch event.Type {
 	case "start":
-		s.setIncomingFileActive(true)
+		if !isClipboardFile {
+			s.setIncomingFileActive(true)
+		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Info("file receiving", "name", event.Manifest.Name, "size", event.Total, "dest", event.Path)
 		}
-		if control := s.controlChannel(); control != nil {
-			_ = session.SendControl(control, protocol.ControlMessage{
-				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: 0, Total: event.Total,
-			})
+		if !isClipboardFile {
+			if control := s.controlChannel(); control != nil {
+				_ = session.SendControl(control, protocol.ControlMessage{
+					Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: 0, Total: event.Total,
+				})
+			}
 		}
 	case "cancel":
-		s.setIncomingFileActive(false)
+		if !isClipboardFile {
+			s.setIncomingFileActive(false)
+		}
 	case "progress", "complete":
 		if event.Type == "progress" {
-			nowMs := time.Now().UnixMilli()
-			prevMs := s.lastFileProgSent.Load()
-			if nowMs-prevMs >= 150 && s.lastFileProgSent.CompareAndSwap(prevMs, nowMs) {
-				if control := s.controlChannel(); control != nil {
-					_ = session.SendControl(control, protocol.ControlMessage{
-						Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
-					})
+			if !isClipboardFile {
+				nowMs := time.Now().UnixMilli()
+				prevMs := s.lastFileProgSent.Load()
+				if nowMs-prevMs >= 150 && s.lastFileProgSent.CompareAndSwap(prevMs, nowMs) {
+					if control := s.controlChannel(); control != nil {
+						_ = session.SendControl(control, protocol.ControlMessage{
+							Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, Sent: event.Sent, Total: event.Total,
+						})
+					}
 				}
 			}
 			return
 		}
-		s.setIncomingFileActive(false)
+		if !isClipboardFile {
+			s.setIncomingFileActive(false)
+		}
 		if s.agent != nil && s.agent.log != nil {
 			s.agent.log.Info("file received", "name", event.Manifest.Name, "path", event.Path, "size", event.Total)
 		}
-		if control := s.controlChannel(); control != nil {
-			_ = session.SendControl(control, protocol.ControlMessage{
-				Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
-			})
+		if !isClipboardFile {
+			if control := s.controlChannel(); control != nil {
+				_ = session.SendControl(control, protocol.ControlMessage{
+					Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
+				})
+			}
 		}
-		perms := s.currentPermissions()
-		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
+		if isClipboardFile {
+			perms := s.currentPermissions()
 			if perms.ClipboardFiles && perms.Files {
 				if paths, ready := s.clipboardBatch.Add(event); ready {
 					s.setClipboardFiles(paths)
@@ -2119,7 +2174,7 @@ func (s *liveSession) sendClipboardFiles(ctx context.Context, paths []string) {
 	defer s.sendFilesMu.Unlock()
 	filesCh := s.filesChannel()
 	perms := s.currentPermissions()
-	if ctx.Err() != nil || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
+	if ctx.Err() != nil || s.agentOnly || !perms.Clipboard || !s.clipboardEnabled.Load() || !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || filesCh == nil {
 		return
 	}
 	s.setOutgoingFileActive(true)
@@ -2190,99 +2245,11 @@ func (s *liveSession) startClipboard() {
 }
 
 func (s *liveSession) clipboardLoop() {
-	backend := clipboard.New()
-	counter, hasCounter := backend.(clipboard.ChangeCounter)
-	var lastChange uint64
-	var hasLastChange bool
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-s.done:
-			return
-		case <-ticker.C:
-		}
-		clipboardCh := s.clipboardChannel()
-		perms := s.currentPermissions()
-		if (!perms.Clipboard && !perms.ClipboardFiles) || clipboardCh == nil || clipboardCh.BufferedAmount() > 2<<20 {
-			continue
-		}
-		var seq uint64
-		var validSeq bool
-		if hasCounter {
-			seq, validSeq = counter.ChangeCount()
-			if validSeq && hasLastChange && seq == lastChange {
-				continue
-			}
-		}
-		kind, data, err := backend.Read()
-		if validSeq {
-			lastChange, hasLastChange = seq, true
-		}
-		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
-			continue
-		}
-		var sum [32]byte
-		var paths []string
-		if kind == clipboard.KindFiles {
-			paths, err = clipboard.DecodeFiles(data)
-			if err != nil {
-				continue
-			}
-			sum, err = clipboard.FilesHash(paths)
-			if err != nil {
-				continue
-			}
-		} else {
-			sum = clipboardHash(kind, data)
-		}
-		s.clipboardMu.Lock()
-		same := sum == s.clipboardHash
-		s.clipboardMu.Unlock()
-		if same {
-			continue
-		}
-		perms = s.currentPermissions()
-		if kind == clipboard.KindFiles {
-			if !perms.ClipboardFiles || !perms.Files || !s.filesReady.Load() || s.filesChannel() == nil {
-				continue
-			}
-			s.clipboardMu.Lock()
-			s.clipboardHash = sum
-			s.clipboardMu.Unlock()
-			s.startClipboardFiles(paths)
-			continue
-		}
-		if !perms.Clipboard || !s.clipboardEnabled.Load() {
-			continue
-		}
-		if err := clipboardCh.Send(session.EncodeFrame(byte(kind), data)); err != nil {
-			continue
-		}
-		s.clipboardMu.Lock()
-		s.clipboardHash = sum
-		s.clipboardMu.Unlock()
-	}
+	s.clipboardLoopWithBackend(clipboard.New(), 500*time.Millisecond)
 }
 
 func (s *liveSession) handleClipboard(data []byte) {
-	if s.agentOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
-		return
-	}
-	rawKind, payload, err := session.DecodeFrame(data)
-	if err != nil {
-		return
-	}
-	kind := clipboard.Kind(rawKind)
-	if err := clipboard.ValidateWire(kind, payload); err != nil {
-		return
-	}
-	s.clipboardMu.Lock()
-	s.clipboardHash = clipboardHash(kind, payload)
-	s.clipboardMu.Unlock()
-	if err := clipboard.New().Write(kind, payload); err != nil {
-		s.agent.log.Debug("clipboard write", "err", err)
-	}
+	s.handleClipboardWithBackend(data, clipboard.New())
 }
 
 func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {

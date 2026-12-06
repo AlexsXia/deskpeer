@@ -2999,6 +2999,185 @@ struct DeskPeerCoreVerify {
             expect(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace", withinRoots: ["C:\\Users\\dev\\WorkSpace"]) == nil, "AgentPathHelper blocks escaping above Windows root")
         }
 
+        try verifyAgentCliFixes()
+
         print("DeskPeerCoreVerify: all checks passed")
+    }
+
+    private static func verifyAgentCliFixes() throws {
+        // 1. AgentPathHelper Windows drive root & Unix root
+        expect(AgentPathHelper.isPath("C:\\workspace", withinRoot: "C:\\"), "AgentPathHelper matches Windows drive root C:\\")
+        expect(AgentPathHelper.isPath("C:/workspace/sub", withinRoot: "C:\\"), "AgentPathHelper matches mixed slash under C:\\")
+        expect(!AgentPathHelper.isPath("D:\\workspace", withinRoot: "C:\\"), "AgentPathHelper rejects different Windows drive")
+        expect(!AgentPathHelper.isPath("C:\\work2", withinRoot: "C:\\work"), "AgentPathHelper enforces Windows boundary")
+        expect(AgentPathHelper.isPath("/Users/dev/app", withinRoot: "/"), "AgentPathHelper matches Unix root /")
+        expect(!AgentPathHelper.isPath("/workspace2", withinRoot: "/workspace"), "AgentPathHelper enforces Unix boundary")
+
+        // 2. Additive wire contract & omitempty safety
+        let minAgent = try Wire.decoder.decode(AgentDescriptor.self, from: Data(#"{"id":"claude","name":"Claude Code","available":true}"#.utf8))
+        expect(!minAgent.disabled, "AgentDescriptor defaults disabled=false")
+        expect(minAgent.statusReason.isEmpty, "AgentDescriptor defaults statusReason empty")
+        expect(minAgent.isSelectable, "AgentDescriptor isSelectable=true when available && !disabled")
+
+        let disAgent = try Wire.decoder.decode(AgentDescriptor.self, from: Data(#"{"id":"codex","name":"Codex","available":true,"disabled":true,"status_reason":"Disabled in host settings"}"#.utf8))
+        expect(disAgent.disabled, "AgentDescriptor decodes disabled=true")
+        expect(disAgent.statusReason == "Disabled in host settings", "AgentDescriptor decodes status_reason")
+        expect(!disAgent.isSelectable, "Disabled AgentDescriptor is not selectable")
+
+        let emptyWs = try Wire.decoder.decode(AgentDiscoveredWorkspace.self, from: Data("{}".utf8))
+        expect(emptyWs.path.isEmpty && emptyWs.agentIds.isEmpty && !emptyWs.allowed && emptyWs.sessionCount == 0 && emptyWs.lastUsedAt == 0, "AgentDiscoveredWorkspace decodes empty JSON safely")
+
+        let richCat = try Wire.decoder.decode(AgentCatalog.self, from: Data("""
+        {
+          "agents":[{"id":"claude","name":"Claude Code","available":true,"supports_stream":true,"supports_pty":true}],
+          "allowed_roots":["/workspace"],
+          "default_agent_id":"claude",
+          "default_cwd":"/workspace",
+          "discovered_workspaces":[{"path":"/workspace/repo","agent_ids":["claude"],"allowed":true,"session_count":3,"last_used_at":1765001000}],
+          "can_manage_roots":true,
+          "recent_sessions":[{"agent_id":"claude","cwd":"/workspace","conversation_id":"c1","title":"Native","source":"native"}]
+        }
+        """.utf8))
+        expect(richCat.canManageRoots, "AgentCatalog decodes can_manage_roots")
+        expect(richCat.discoveredWorkspaces.count == 1, "AgentCatalog decodes discovered_workspaces")
+        expect(richCat.discoveredWorkspaces[0].sessionCount == 3, "AgentDiscoveredWorkspace decodes session_count")
+        expect(richCat.recentSessions[0].source == "native", "AgentHistoryItem decodes source")
+
+        let refreshWire = try Wire.encoder.encode(AgentMessage(type: AgentMessage.typeCatalog, requestId: "r1", refresh: true))
+        let refreshMsg = try Wire.decoder.decode(AgentMessage.self, from: refreshWire)
+        expect(refreshMsg.refresh == true, "AgentMessage round-trips refresh=true")
+        expect(AgentMessage.typeAddRoot == "add_root", "AgentMessage.typeAddRoot matches wire value")
+
+        // 3. Empty state guards
+        let emptyAg = AgentSessionState()
+        expect(!emptyAg.hasSelectableAgent, "Empty state has no selectable agent")
+        expect(!emptyAg.canUseChat, "Empty state disables chat")
+        expect(!emptyAg.canUsePty, "Empty state disables pty")
+        expect(!emptyAg.canSendPrompt, "Empty state disables send")
+
+        var adv = AgentStreamReducer.reduce(
+            state: emptyAg,
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [
+                        AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "codex", name: "OpenAI Codex", available: true, supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "off", name: "Off CLI", available: true, disabled: true, statusReason: "Disabled in host settings", supportsStream: true, supportsPty: true),
+                        AgentDescriptor(id: "ptyonly", name: "PTY Only", available: true, supportsStream: false, supportsPty: true),
+                        AgentDescriptor(id: "chatonly", name: "Chat Only", available: true, supportsStream: true, supportsPty: false),
+                    ],
+                    allowedRoots: ["/workspace"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/workspace"
+                )
+            )
+        )
+        adv = AgentStreamReducer.selectAgent(state: adv, agentId: "off")
+        expect(adv.selectedAgentId == "claude", "selectAgent ignores disabled agent")
+        adv = AgentStreamReducer.openHistory(state: adv, item: AgentHistoryItem(agentId: "off", cwd: "/workspace", conversationId: "c-off"))
+        expect(adv.selectedAgentId == "claude", "openHistory rejects disabled agent")
+        expect(adv.errorBanner?.contains("Disabled in host settings") == true, "openHistory reports disabled statusReason")
+
+        // 4. Run-less typeError preserves active streaming run
+        adv = AgentStreamReducer.appendUserPrompt(state: adv, runId: "r-live", prompt: "Check repo")
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "bash")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeError, error: "list_dirs failed"))
+        expect(adv.activeRunId == "r-live", "Run-less typeError keeps activeRunId")
+        expect(adv.messages.last?.isStreaming == true, "Run-less typeError keeps streaming state")
+        expect(adv.messages.last?.tools.first?.status == .running, "Run-less typeError keeps tool running")
+        expect(adv.errorBanner == "list_dirs failed", "Run-less typeError sets errorBanner")
+
+        // 5. Parallel tool isolation + cumulative output dedup + split chunk join + 64 KiB cap
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t2", toolName: "grep", toolOutput: "m1")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t2", toolOutput: "m1\nm2")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t2", toolOutput: "m1\nm2\nend", toolSuccess: true)))
+        expect(adv.messages.last?.tools.count == 2, "Parallel unknown toolId creates second tool")
+        expect(adv.messages.last?.tools[0].status == .running, "Parallel tool does not hijack running t1")
+        expect(adv.messages.last?.tools[1].output == "m1\nm2\nend", "Cumulative tool updates deduplicate prefix cleanly")
+
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "", toolOutput: "hel")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t1", toolOutput: "lo", toolSuccess: true)))
+        expect(adv.messages.last?.tools[0].output == "hello", "tool_end joins split chunks without spurious newline")
+
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-dots", toolName: "test")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-dots", toolOutput: ".")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-dots", toolOutput: ".")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-dots", toolOutput: ".")))
+        expect(adv.messages.last?.tools.first(where: { $0.id == "t-dots" })?.output == "...", "kindToolUpdate preserves repeated identical '.' chunks")
+
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-ok", toolName: "test")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-ok", toolOutput: "ok\n")))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-ok", toolOutput: "ok\n")))
+        expect(adv.messages.last?.tools.first(where: { $0.id == "t-ok" })?.output == "ok\nok\n", "kindToolUpdate preserves repeated identical 'ok\\n' chunks")
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t-ok", toolOutput: "ok\nok\n", toolSuccess: true)))
+        expect(adv.messages.last?.tools.first(where: { $0.id == "t-ok" })?.output == "ok\nok\n", "kindToolEnd still deduplicates final identical output")
+
+        let hugeOut = String(repeating: "日志0123456789\n", count: 5000)
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-cap", toolName: "sh", toolOutput: hugeOut)))
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t-cap", toolOutput: "END_CAP")))
+        let cappedOut = adv.messages.last?.tools.first(where: { $0.id == "t-cap" })?.output ?? ""
+        expect(cappedOut.utf8.count <= AgentStreamReducer.maxToolOutputBytes, "tool output capped at 64 KiB")
+        expect(cappedOut.hasSuffix("END_CAP"), "tool output keeps tail when capped")
+
+        let hugeThinking = String(repeating: "思考过程ABCD", count: 12000)
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: hugeThinking)))
+        let thinkingLen = adv.messages.last?.thinking.utf8.count ?? 0
+        expect(thinkingLen <= AgentStreamReducer.maxThinkingBytes, "thinking capped at maxThinkingBytes")
+
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-live", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)))
+
+        // 6. Per-message agentName survives agent switch + prepareForReconnect preserves conversation
+        adv = AgentStreamReducer.selectAgent(state: adv, agentId: "codex")
+        adv = AgentStreamReducer.appendUserPrompt(state: adv, runId: "r-codex", prompt: "Second")
+        let a1 = adv.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })
+        let a2 = adv.messages.first(where: { $0.runId == "r-codex" && $0.role == .assistant })
+        expect(a1?.agentName == "Claude Code", "First assistant keeps original agentName")
+        expect(a2?.agentName == "OpenAI Codex", "Second assistant gets new agentName")
+
+        let recon = AgentStreamReducer.prepareForReconnect(state: adv)
+        expect(recon.messages.count == adv.messages.count && recon.selectedAgentId == "codex" && recon.activeRunId == nil, "prepareForReconnect preserves messages/agent while settling activeRunId")
+
+        // 7. kindError discards runId so trailing turn_done after New Chat is ignored
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-codex", event: AgentStreamEvent(kind: AgentStreamEvent.kindError, error: "boom")))
+        expect(adv.discardedRunIds.contains("r-codex") && adv.activeRunId == nil, "kindError inserts runId into discardedRunIds")
+        adv = AgentStreamReducer.startNewConversation(state: adv)
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r-codex", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "ghost")))
+        expect(adv.messages.isEmpty && adv.conversationId.isEmpty, "Trailing turn_done after kindError+NewChat never creates ghost message")
+
+        // 8. pty_ready clears errorBanner+ptyError; PTY->Chat clears pty* state; addingRootPath auto-selects newly allowed root
+        adv = AgentStreamReducer.selectAgent(state: adv, agentId: "ptyonly")
+        adv.ptyError = "err"
+        adv.errorBanner = "err"
+        adv.ptyTitle = "old"
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "p1"))
+        expect(adv.ptyReady && adv.ptyError == nil && adv.errorBanner == nil, "pty_ready clears ptyError and errorBanner")
+        adv = AgentStreamReducer.selectAgent(state: adv, agentId: "chatonly")
+        expect(adv.interactionMode == .chat && !adv.ptyReady && adv.ptyTitle.isEmpty && adv.ptyLines.isEmpty, "PTY-only -> Chat-only clears pty* state")
+
+        adv.addingRootPath = "/new-repo"
+        adv = AgentStreamReducer.reduce(state: adv, message: AgentMessage(
+            type: AgentMessage.typeCatalog,
+            catalog: AgentCatalog(
+                agents: [AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)],
+                allowedRoots: ["/workspace", "/new-repo"],
+                defaultAgentId: "claude",
+                defaultCwd: "/workspace"
+            )
+        ))
+        expect(adv.selectedCwd == "/new-repo" && adv.addingRootPath == nil, "Catalog after add_root auto-selects newly authorized root")
+
+        // 9. TerminalScreen.clear clears title
+        let titleScreen = TerminalScreen(cols: 40, rows: 10)
+        titleScreen.write(Data("\u{1B}]2;agent-title\u{07}hi".utf8))
+        expect(titleScreen.snapshot().title == "agent-title", "TerminalScreen captures OSC title")
+        titleScreen.clear()
+        expect(titleScreen.snapshot().title.isEmpty, "TerminalScreen.clear resets OSC title")
+
+        // 10. SignalErrorFormatter localizes Agent CLI host rejections
+        expect(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"), "SignalErrorFormatter localizes disabled Agent CLI")
+        expect(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"), "SignalErrorFormatter localizes guest Agent CLI denial")
+        expect(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"), "SignalErrorFormatter localizes no enabled Agent CLI")
+        expect(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"), "SignalErrorFormatter localizes Agent CLI policy load error")
     }
 }

@@ -20,6 +20,21 @@ func customICEErrorText(err error) string {
 	return readableError(err)
 }
 
+func customICEModeDescription(mode int) string {
+	switch mode {
+	case 1:
+		return tr("Replaces official relays — only your custom TURN nodes below will be used.")
+	case 2:
+		return tr("Combines your custom TURN nodes with official relays and auto-picks the lowest latency.")
+	default:
+		return tr("Uses official server STUN / TURN relays automatically. No fields required.")
+	}
+}
+
+func shouldShowCustomICEActions(mode, savedMode, nodeCount int, stunInput string) bool {
+	return mode > 0 || savedMode > 0 || nodeCount > 0 || strings.TrimSpace(stunInput) != ""
+}
+
 func (a *app) buildBridgeCustomICEState() uibridge.CustomICEState {
 	st := a.ensureCustomICEState()
 	nodes := make([]uibridge.CustomTURNNodeItem, 0, len(st.nodes))
@@ -38,6 +53,7 @@ func (a *app) buildBridgeCustomICEState() uibridge.CustomICEState {
 	return uibridge.CustomICEState{
 		SignedIn:      a.user.ID != "" && !a.guestMode,
 		Mode:          st.mode,
+		SavedMode:     st.savedMode,
 		STUNInput:     st.stunInput,
 		Nodes:         nodes,
 		DraftHost:     st.draftHost,
@@ -80,6 +96,15 @@ func (a *app) buildBridgeCustomICEActions() uibridge.CustomICEActions {
 	}
 }
 
+func renderLegacyFieldTitle(c *ui.Context, p palette, title, helper string) {
+	ui.Column(c).WidthPercent(100).Gap(2).Children(func() {
+		tText(c, title).FontSize(11).FontWeight(650).TextColor(p.Text)
+		if helper != "" {
+			tText(c, helper).FontSize(10).LineHeight(1.35).TextColor(p.TextMuted)
+		}
+	})
+}
+
 func (a *app) renderLegacyCustomICESection(c *ui.Context, p palette) {
 	if a.user.ID == "" || a.guestMode {
 		return
@@ -87,10 +112,20 @@ func (a *app) renderLegacyCustomICESection(c *ui.Context, p palette) {
 	st := a.ensureCustomICEState()
 	elevatedCard(c, p, 16, 18, 10, func() {
 		tText(c, "Custom STUN / TURN Relay").FontSize(13).FontWeight(700).TextColor(p.Text)
-		tText(c, "Use your own coturn server with either the official signaling server or a self-hosted one. Syncs automatically to all your devices.").FontSize(10).TextColor(p.TextMuted)
+		tText(c, "Use your own coturn server with either the official signaling server or a self-hosted one. Syncs automatically to all your devices.").FontSize(10).LineHeight(1.35).TextColor(p.TextMuted)
 		if craftedSegmentedFull(c, p, &st.mode, tr("Custom relay mode"), "Server default", "Custom only", "Merge with server") {
 			st.errText = ""
 		}
+
+		// Dynamic mode explanation directly below the 3-way switch.
+		hintBG, hintBorder := p.SurfaceSubtle, p.Border
+		if st.mode > 0 {
+			hintBG, hintBorder = p.AccentSoft, p.AccentSoftBorder
+		}
+		ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(7).Background(hintBG).Border(1, hintBorder).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, customICEModeDescription(st.mode)).FontSize(10.5).LineHeight(1.35).TextColor(p.Text).Grow(1)
+		})
+
 		if st.mode > 0 {
 			for _, n := range st.nodes {
 				node := n
@@ -107,41 +142,115 @@ func (a *app) renderLegacyCustomICESection(c *ui.Context, p palette) {
 					secondaryButton(c, p, "Remove", nil, false, func() { st.removeNode(node.Host) }).Height(24)
 				})
 			}
-			textInputField(c, p, &st.draftHost, textInputOptions{Label: "TURN host or URLs", Placeholder: "203.0.113.10:3478 or turn:host:3478?transport=udp", Height: 32})
-			ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-				textInputField(c, p, &st.draftLabel, textInputOptions{Label: "Label (optional)", Placeholder: "My HK 200M", Height: 32}).Grow(1)
-				textInputField(c, p, &st.draftMaxMbps, textInputOptions{Label: "Bandwidth Mbps", Placeholder: "200", Height: 32}).Width(120)
+
+			// Row 1: TURN Server Address (Required)
+			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+				renderLegacyFieldTitle(c, p,
+					"TURN Server Address (Required)",
+					"Enter IP:port or domain:port (e.g. 203.0.113.10:3478); UDP & TCP URLs are generated automatically.",
+				)
+				textInputField(c, p, &st.draftHost, textInputOptions{
+					Label:       "TURN Server Address (Required)",
+					Placeholder: "203.0.113.10:3478 or turn:host:3478?transport=udp",
+					Height:      32,
+				})
 			})
-			craftedSegmentedFull(c, p, &st.draftAuthType, tr("TURN auth type"), "Shared Secret (coturn)", "Username / Password")
+
+			// Row 2: Node Name (Optional) + Bandwidth Cap · Mbps (Optional)
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.End).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+					renderLegacyFieldTitle(c, p, "Node Name (Optional)", "")
+					textInputField(c, p, &st.draftLabel, textInputOptions{
+						Label:       "Node Name (Optional)",
+						Placeholder: "e.g. HK 200M",
+						Height:      32,
+					})
+				})
+				ui.Column(c).Width(190).Shrink(0).Gap(4).Children(func() {
+					renderLegacyFieldTitle(c, p, "Bandwidth Cap · Mbps (Optional)", "")
+					textInputField(c, p, &st.draftMaxMbps, textInputOptions{
+						Label:       "Bandwidth Cap · Mbps (Optional)",
+						Placeholder: "0 = unlimited",
+						Height:      32,
+					})
+				})
+			})
+
+			// Row 3: Authentication Method
+			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+				renderLegacyFieldTitle(c, p, "Authentication Method", "")
+				craftedSegmentedFull(c, p, &st.draftAuthType, tr("Authentication Method"), "Shared Secret (coturn)", "Username / Password")
+			})
+
+			// Row 4: Secret or Username/Password
 			if st.draftAuthType == 0 {
-				ph := tr("static-auth-secret from turnserver.conf")
+				ph := tr("Matches static-auth-secret in turnserver.conf (≥8 chars)")
 				if st.editingHost != "" {
 					ph = tr("Saved — leave blank to keep unchanged")
 				}
-				passwordInputField(c, p, &st.draftSecret, passwordInputOptions{Label: "Shared Secret", Placeholder: ph, Show: &st.showSecret, Height: 32})
+				ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+					renderLegacyFieldTitle(c, p, "Shared Secret (Required)", "")
+					passwordInputField(c, p, &st.draftSecret, passwordInputOptions{
+						Label:       "Shared Secret (Required)",
+						Placeholder: ph,
+						Show:        &st.showSecret,
+						Height:      32,
+					})
+				})
 			} else {
-				ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-					textInputField(c, p, &st.draftUsername, textInputOptions{Label: "Username", Placeholder: "turnuser", Height: 32}).Grow(1)
-					passwordInputField(c, p, &st.draftPassword, passwordInputOptions{Label: "Password", Placeholder: "••••••••", Show: &st.showSecret, Height: 32}).Grow(1)
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+						renderLegacyFieldTitle(c, p, "Username (Required)", "")
+						textInputField(c, p, &st.draftUsername, textInputOptions{
+							Label:       "Username (Required)",
+							Placeholder: "turnuser",
+							Height:      32,
+						})
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+						renderLegacyFieldTitle(c, p, "Password (Required)", "")
+						passwordInputField(c, p, &st.draftPassword, passwordInputOptions{
+							Label:       "Password (Required)",
+							Placeholder: "••••••••",
+							Show:        &st.showSecret,
+							Height:      32,
+						})
+					})
 				})
 			}
-			textInputField(c, p, &st.stunInput, textInputOptions{Label: "Custom STUN (optional)", Placeholder: "stun:203.0.113.10:3478", Height: 32})
+
+			// Row 5: Custom STUN Address (Optional)
+			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+				renderLegacyFieldTitle(c, p,
+					"Custom STUN Address (Optional)",
+					"Leave blank to automatically derive STUN from your TURN server above.",
+				)
+				textInputField(c, p, &st.stunInput, textInputOptions{
+					Label:       "Custom STUN Address (Optional)",
+					Placeholder: "stun:203.0.113.10:3478",
+					Height:      32,
+				})
+			})
 		}
+
 		if st.errText != "" {
 			ui.Text(c, st.errText).FontSize(10.5).TextColor(p.Danger)
 		} else if st.statusText != "" {
 			ui.Text(c, st.statusText).FontSize(10.5).TextColor(p.Success)
 		}
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			if st.mode > 0 && strings.TrimSpace(st.draftHost) != "" {
-				secondaryButton(c, p, "Add node", nil, st.saving, func() {
-					if err := st.commitDraftNode(); err != nil {
-						st.errText = err.Error()
-					}
-				}).Height(30)
-			}
-			primaryButton(c, p, "Save & Probe", nil, st.saving, a.saveCustomICE).Height(30)
-			secondaryButton(c, p, "Reset", nil, st.saving, a.resetCustomICE).Height(30)
-		})
+
+		if shouldShowCustomICEActions(st.mode, st.savedMode, len(st.nodes), st.stunInput) {
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+				if st.mode > 0 && strings.TrimSpace(st.draftHost) != "" {
+					secondaryButton(c, p, "Add node", nil, st.saving, func() {
+						if err := st.commitDraftNode(); err != nil {
+							st.errText = err.Error()
+						}
+					}).Height(30)
+				}
+				primaryButton(c, p, "Save & Probe", nil, st.saving, a.saveCustomICE).Height(30)
+				secondaryButton(c, p, "Reset", nil, st.saving, a.resetCustomICE).Height(30)
+			})
+		}
 	})
 }

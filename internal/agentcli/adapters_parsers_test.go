@@ -30,21 +30,21 @@ func TestAdaptersZeroShellInjectionAndExactArgv(t *testing.T) {
 				"--prompt=" + prompt, "--output-format", "stream-json",
 				"--conversation", "conv_123", "--mode", "plan", "--model", "gemini-2.5-pro",
 			},
-			wantPTY: []string{"--conversation", "conv_123"},
+			wantPTY: []string{"--conversation", "conv_123", "--mode", "plan", "--model", "gemini-2.5-pro"},
 		},
 		{
 			name:     "codex_new",
 			agent:    DetectedAgent{ID: KindCodex, Kind: KindCodex, BinaryPath: binPath, Available: true, Enabled: true},
 			req:      CommandRequest{Cwd: dir, Prompt: prompt},
-			wantArgs: []string{"exec", "--json", "-C", dir, "--", prompt},
+			wantArgs: []string{"exec", "--json", "--skip-git-repo-check", "-C", dir, "--", prompt},
 			wantPTY:  []string{"-C", dir},
 		},
 		{
 			name:     "codex_resume",
 			agent:    DetectedAgent{ID: KindCodex, Kind: KindCodex, BinaryPath: binPath, Available: true, Enabled: true},
 			req:      CommandRequest{Cwd: dir, Prompt: prompt, ConversationID: "thread-99"},
-			wantArgs: []string{"exec", "--json", "-C", dir, "resume", "thread-99", "--", prompt},
-			wantPTY:  []string{"resume", "thread-99"},
+			wantArgs: []string{"exec", "--json", "--skip-git-repo-check", "-C", dir, "resume", "thread-99", "--", prompt},
+			wantPTY:  []string{"-C", dir, "resume", "thread-99"},
 		},
 		{
 			name:  "claude_resume",
@@ -512,5 +512,158 @@ func TestSplitStreamEventUTF8SafeUnderFrameLimit(t *testing.T) {
 	}
 	if rebuilt.String() != huge {
 		t.Fatal("rebuilt chunked text does not match original")
+	}
+}
+
+func TestClaudeAndCodexModesAndPTYOverrides(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "cli")
+
+	// Built-in specs expose Claude and Codex modes & defaults.
+	specByID := make(map[string]builtInSpec)
+	for _, s := range builtInSpecs {
+		specByID[s.ID] = s
+	}
+	if claudeSpec := specByID[KindClaude]; claudeSpec.DefaultMode != "acceptEdits" ||
+		!reflect.DeepEqual(claudeSpec.Modes, []string{"acceptEdits", "plan", "dontAsk", "default"}) {
+		t.Fatalf("unexpected claude builtInSpec: %+v", claudeSpec)
+	}
+	if codexSpec := specByID[KindCodex]; codexSpec.DefaultMode != "workspace-write" ||
+		!reflect.DeepEqual(codexSpec.Modes, []string{"workspace-write", "read-only", "full-auto"}) {
+		t.Fatalf("unexpected codex builtInSpec: %+v", codexSpec)
+	}
+
+	// Claude permission-mode (stream + PTY), skipping --permission-mode when mode=="default".
+	claudeAgent := DetectedAgent{
+		ID: KindClaude, Kind: KindClaude, BinaryPath: bin, Available: true, Enabled: true,
+		DefaultMode: "acceptEdits", DefaultModel: "claude-sonnet-4-5", ExtraArgs: []string{"--max-turns", "5"},
+	}
+	claudeAd, _ := AdapterFor(claudeAgent)
+	_, args, err := claudeAd.BuildStreamCmd(claudeAgent, CommandRequest{Cwd: dir, Prompt: "fix bug"})
+	if err != nil {
+		t.Fatalf("claude default mode stream: %v", err)
+	}
+	wantClaudeStream := []string{
+		"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		"--permission-mode", "acceptEdits", "--model", "claude-sonnet-4-5", "--max-turns", "5", "--", "fix bug",
+	}
+	if !reflect.DeepEqual(args, wantClaudeStream) {
+		t.Fatalf("claude stream args = %#v\nwant               = %#v", args, wantClaudeStream)
+	}
+	_, defaultModeArgs, err := claudeAd.BuildStreamCmd(claudeAgent, CommandRequest{Cwd: dir, Prompt: "hi", Mode: "default"})
+	if err != nil {
+		t.Fatalf("claude mode=default stream: %v", err)
+	}
+	for _, a := range defaultModeArgs {
+		if a == "--permission-mode" {
+			t.Fatalf("claude mode=default must omit --permission-mode: %#v", defaultModeArgs)
+		}
+	}
+	_, claudePTY, err := claudeAd.BuildPTYCmd(claudeAgent, CommandRequest{Cwd: dir, ConversationID: "s-1"})
+	if err != nil {
+		t.Fatalf("claude PTY: %v", err)
+	}
+	wantClaudePTY := []string{"--resume", "s-1", "--permission-mode", "acceptEdits", "--model", "claude-sonnet-4-5", "--max-turns", "5"}
+	if !reflect.DeepEqual(claudePTY, wantClaudePTY) {
+		t.Fatalf("claude PTY = %#v, want %#v", claudePTY, wantClaudePTY)
+	}
+	if _, _, err := claudeAd.BuildStreamCmd(claudeAgent, CommandRequest{Cwd: dir, Prompt: "hi", Mode: "bypassAll"}); err == nil {
+		t.Fatal("expected unsupported claude mode to be rejected")
+	}
+
+	// Codex --skip-git-repo-check, mode mapping, resume ordering, and PTY -C retention.
+	codexAgent := DetectedAgent{
+		ID: KindCodex, Kind: KindCodex, BinaryPath: bin, Available: true, Enabled: true,
+		DefaultMode: "workspace-write", DefaultModel: "gpt-5-codex", ExtraArgs: []string{"-c", "approval_policy=on-request"},
+	}
+	codexAd, _ := AdapterFor(codexAgent)
+	for _, tc := range []struct {
+		mode     string
+		wantFlag []string
+	}{
+		{"read-only", []string{"--sandbox", "read-only"}},
+		{"workspace-write", []string{"--sandbox", "workspace-write"}},
+		{"full-auto", []string{"--full-auto"}},
+	} {
+		_, got, err := codexAd.BuildStreamCmd(codexAgent, CommandRequest{
+			Cwd: dir, Prompt: "check", ConversationID: "thr-1", Mode: tc.mode,
+		})
+		if err != nil {
+			t.Fatalf("codex mode %s stream: %v", tc.mode, err)
+		}
+		want := append([]string{"exec", "--json", "--skip-git-repo-check", "-C", dir}, tc.wantFlag...)
+		want = append(want, "-m", "gpt-5-codex", "-c", "approval_policy=on-request", "resume", "thr-1", "--", "check")
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("codex mode %s stream =\n%#v\nwant =\n%#v", tc.mode, got, want)
+		}
+	}
+	_, codexPTY, err := codexAd.BuildPTYCmd(codexAgent, CommandRequest{Cwd: dir, ConversationID: "thr-1"})
+	if err != nil {
+		t.Fatalf("codex PTY resume: %v", err)
+	}
+	wantCodexPTY := []string{"-C", dir, "--sandbox", "workspace-write", "-m", "gpt-5-codex", "-c", "approval_policy=on-request", "resume", "thr-1"}
+	if !reflect.DeepEqual(codexPTY, wantCodexPTY) {
+		t.Fatalf("codex PTY = %#v\nwant      = %#v", codexPTY, wantCodexPTY)
+	}
+	if _, _, err := codexAd.BuildStreamCmd(codexAgent, CommandRequest{Cwd: dir, Prompt: "hi", Mode: "danger-full-access"}); err == nil {
+		t.Fatal("expected unsupported codex mode to be rejected")
+	}
+
+	// Gemini PTY honors DefaultModel and ExtraArgs.
+	geminiAgent := DetectedAgent{
+		ID: KindGemini, Kind: KindGemini, BinaryPath: bin, Available: true, Enabled: true,
+		DefaultModel: "gemini-2.5-pro", ExtraArgs: []string{"--sandbox"},
+	}
+	geminiAd, _ := AdapterFor(geminiAgent)
+	_, gemPTY, err := geminiAd.BuildPTYCmd(geminiAgent, CommandRequest{Cwd: dir, ConversationID: "gem-uuid-9"})
+	if err != nil {
+		t.Fatalf("gemini PTY: %v", err)
+	}
+	wantGemPTY := []string{"--resume", "gem-uuid-9", "--model", "gemini-2.5-pro", "--sandbox"}
+	if !reflect.DeepEqual(gemPTY, wantGemPTY) {
+		t.Fatalf("gemini PTY = %#v, want %#v", gemPTY, wantGemPTY)
+	}
+}
+
+func TestCodexParserDeduplicatesCumulativeToolOutput(t *testing.T) {
+	p := NewStreamParser(KindCodex)
+	lines := []string{
+		`{"type":"item.started","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","status":"in_progress"}}`,
+		`{"type":"item.updated","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","aggregated_output":"line1\n"}}`,
+		`{"type":"item.updated","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","aggregated_output":"line1\nline2\n"}}`,
+		// Duplicate update with identical cumulative output must emit nothing.
+		`{"type":"item.updated","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","aggregated_output":"line1\nline2\n"}}`,
+		`{"type":"item.completed","item":{"id":"cmd_1","type":"command_execution","command":"go test ./...","aggregated_output":"line1\nline2\nline3\n","exit_code":0,"status":"completed"}}`,
+	}
+	var toolOut strings.Builder
+	var updates, ends int
+	for _, line := range lines {
+		for _, ev := range p.ParseLine(line) {
+			switch ev.Kind {
+			case protocol.AgentEventToolUpdate:
+				updates++
+				toolOut.WriteString(ev.ToolOutput)
+			case protocol.AgentEventToolEnd:
+				ends++
+				toolOut.WriteString(ev.ToolOutput)
+			}
+		}
+	}
+	if updates != 2 || ends != 1 {
+		t.Fatalf("updates=%d ends=%d, want 2 updates and 1 end", updates, ends)
+	}
+	if got := toolOut.String(); got != "line1\nline2\nline3\n" {
+		t.Fatalf("accumulated tool output = %q, want %q (must not duplicate)", got, "line1\nline2\nline3\n")
+	}
+
+	// Second tool whose item.completed repeats the exact output already sent by item.updated.
+	_ = p.ParseLine(`{"type":"item.started","item":{"id":"cmd_2","type":"command_execution","command":"ls"}}`)
+	u := p.ParseLine(`{"type":"item.updated","item":{"id":"cmd_2","type":"command_execution","command":"ls","aggregated_output":"a.go\n"}}`)
+	c := p.ParseLine(`{"type":"item.completed","item":{"id":"cmd_2","type":"command_execution","command":"ls","aggregated_output":"a.go\n","exit_code":0,"status":"completed"}}`)
+	if len(u) != 1 || u[0].ToolOutput != "a.go\n" {
+		t.Fatalf("cmd_2 update = %+v, want a.go\\n", u)
+	}
+	if len(c) != 1 || c[0].Kind != protocol.AgentEventToolEnd || c[0].ToolOutput != "" {
+		t.Fatalf("cmd_2 completed should emit empty delta output, got %+v", c)
 	}
 }

@@ -232,10 +232,10 @@ struct HomeView: View {
         }
         .background(p.bg.ignoresSafeArea())
         .sheet(item: $selectedDevice) { device in
-            ConnectionSheetView(device: device) { selected, pin, useTurn in
+            ConnectionSheetView(device: device) { selected, pin, useTurn, kind in
                 selectedDevice = nil
                 Task {
-                    await vm.connectToDevice(selected, pin: pin, forceTurn: useTurn)
+                    await vm.connectToDevice(selected, pin: pin, forceTurn: useTurn, sessionKind: kind)
                 }
             }
             .environment(\.deskPeerPalette, p)
@@ -364,8 +364,9 @@ private struct ConnectionSheetView: View {
     @EnvironmentObject private var vm: AppViewModel
 
     let device: Device
-    let onConnect: (Device, String?, Bool) -> Void
+    let onConnect: (Device, String?, Bool, SessionKind) -> Void
 
+    @State private var sessionKind: SessionKind = .desktop
     @State private var pinMode = false
     @State private var pinInput = ""
     @State private var pinError: String?
@@ -382,6 +383,20 @@ private struct ConnectionSheetView: View {
                 if !formattedDeviceCode.isEmpty {
                     Text("固定设备码：\(formattedDeviceCode)")
                         .font(.caption.monospaced())
+                        .foregroundStyle(p.textSecondary)
+                }
+
+                HStack(spacing: 8) {
+                    OptionPillChip(label: "远程桌面", selected: sessionKind == .desktop, filledAccent: true) {
+                        sessionKind = .desktop
+                    }
+                    OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
+                        sessionKind = .agent
+                    }
+                }
+                if sessionKind == .agent {
+                    Text("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。")
+                        .font(.caption)
                         .foregroundStyle(p.textSecondary)
                 }
 
@@ -407,13 +422,13 @@ private struct ConnectionSheetView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
                 connectionOption(
-                    icon: "desktopcomputer",
-                    title: "直接控制",
+                    icon: sessionKind == .agent ? "terminal" : "desktopcomputer",
+                    title: sessionKind == .agent ? "直接连接 Agent CLI" : "直接控制",
                     bodyText: "与电脑登录同一账号，连接时无需电脑端确认。",
-                    actionTitle: "立即连接",
+                    actionTitle: sessionKind == .agent ? "连接 Agent CLI" : "立即连接",
                     selected: false
                 ) {
-                    onConnect(device, nil, forceTurn)
+                    onConnect(device, nil, forceTurn, sessionKind)
                 }
 
                 connectionOption(
@@ -442,11 +457,11 @@ private struct ConnectionSheetView: View {
                         .font(.caption)
                         .foregroundStyle(p.textMuted)
 
-                    PrimaryActionButton(title: "使用 PIN 连接") {
+                    PrimaryActionButton(title: sessionKind == .agent ? "使用 PIN 连接 Agent CLI" : "使用 PIN 连接") {
                         if pinInput.count != 6 {
                             pinError = "请输入正好 6 位数字。"
                         } else {
-                            onConnect(device, pinInput, forceTurn)
+                            onConnect(device, pinInput, forceTurn, sessionKind)
                         }
                     }
                 }

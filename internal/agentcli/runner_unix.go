@@ -142,12 +142,24 @@ func startRestrictedPTY(absBin string, args []string, cwd string, cols, rows int
 }
 
 func probeVersionDirect(ctx context.Context, execBin string, execArgs []string) (string, bool) {
+	return probeVersionDirectWithDirs(ctx, execBin, execArgs, nil)
+}
+
+func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string) (string, bool) {
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
-	var outBuf bytes.Buffer
+	extraDirs := candidateSearchDirs()
+	if len(searchDirs) > 0 {
+		combined := make([]string, 0, len(searchDirs)+len(extraDirs))
+		combined = append(combined, searchDirs...)
+		combined = append(combined, extraDirs...)
+		extraDirs = combined
+	}
+	cmd.Env = mergePathIntoEnv(os.Environ(), extraDirs)
+	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
-	cmd.Stderr = &limitedBuffer{buf: &bytes.Buffer{}, max: maxVersionProbeBytes}
+	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}
 	if err := cmd.Run(); err != nil {
-		return "", false
+		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), err), false
 	}
 	return cleanVersionLine(outBuf.String()), true
 }

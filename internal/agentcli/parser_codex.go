@@ -142,7 +142,14 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 				ToolSummary: summary,
 			}}
 		case "updated":
-			if output == "" && summary == "" {
+			deltaOut := output
+			if id != "" && output != "" {
+				deltaOut = p.codexDelta(id+":tool_out", output)
+				if deltaOut == "" {
+					return nil
+				}
+			}
+			if deltaOut == "" && summary == "" {
 				return nil
 			}
 			return []protocol.AgentStreamEvent{{
@@ -150,9 +157,13 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 				ToolID:      id,
 				ToolName:    toolName,
 				ToolSummary: summary,
-				ToolOutput:  output,
+				ToolOutput:  deltaOut,
 			}}
 		case "completed":
+			deltaOut := output
+			if id != "" && output != "" {
+				deltaOut = p.codexDelta(id+":tool_out", output)
+			}
 			status := strings.ToLower(getString(item, "status"))
 			success := status != "failed" && status != "error"
 			if code, ok := getOptionalInt(item, "exit_code"); ok {
@@ -175,7 +186,7 @@ func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []proto
 				ToolID:      id,
 				ToolName:    toolName,
 				ToolSummary: summary,
-				ToolOutput:  output,
+				ToolOutput:  deltaOut,
 				ToolSuccess: boolPtr(success),
 			})
 			return out

@@ -10,6 +10,7 @@ import org.junit.Test
 import top.syngnat.deskpeer.core.model.AgentCatalog
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentDirEntry
+import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentMessage
 import top.syngnat.deskpeer.core.model.AgentStreamEvent
@@ -327,6 +328,17 @@ class AgentStreamReducerTest {
         assertEquals("/work", ptyOpen.cwd)
         assertEquals("conv-42", ptyOpen.conversationId)
 
+        controller.handleRawMessage(
+            Wire.json.encodeToString(
+                AgentMessage.serializer(),
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_READY,
+                    requestId = ptyOpen.requestId,
+                    cols = ptyOpen.cols,
+                    rows = ptyOpen.rows,
+                ),
+            ),
+        )
         val ptyOutJson = Wire.json.encodeToString(
             AgentMessage.serializer(),
             AgentMessage(
@@ -510,11 +522,15 @@ class AgentStreamReducerTest {
     }
 
     @Test fun ptyGenerationPreventsPrematureReadyAndStaleQueuedSnapshots() {
+        val sentFrames = mutableListOf<AgentMessage>()
         val scheduled = mutableListOf<() -> Unit>()
         val controller = AgentSessionController(
             isClosed = { false },
             isChannelOpen = { true },
-            sendRaw = { true },
+            sendRaw = { bytes ->
+                sentFrames += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
             postDelayedMain = { _, block -> scheduled += block },
         )
         controller.handleRawMessage(
@@ -528,14 +544,23 @@ class AgentStreamReducerTest {
         )
 
         controller.switchAgentMode(AgentInteractionMode.PTY)
+        val firstOpen = sentFrames.last()
         assertFalse(controller.state.value.ptyReady)
+        assertTrue(controller.state.value.ptyOpening)
 
         // Resizing or clearing before pty_ready must NOT prematurely mark ptyReady = true.
         controller.resizeAgentPty(100, 32)
         controller.clearAgentPty()
         assertFalse(controller.state.value.ptyReady)
 
-        // Queue a 33ms snapshot publish for generation 1, then restart PTY (generation 2) before timer fires.
+        // Confirm generation 1 ready, queue a 33ms snapshot publish, then restart PTY (generation 2) before timer fires.
+        controller.handleRawMessage(
+            Wire.json.encodeToString(
+                AgentMessage.serializer(),
+                AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = firstOpen.requestId, cols = 100, rows = 32),
+            ),
+        )
+        assertTrue(controller.state.value.ptyReady)
         controller.handleRawMessage(
             Wire.json.encodeToString(
                 AgentMessage.serializer(),
@@ -547,14 +572,35 @@ class AgentStreamReducerTest {
         )
         assertEquals(1, scheduled.size)
         controller.restartAgentPty()
+        val secondOpen = sentFrames.last()
         assertFalse(controller.state.value.ptyReady)
+        assertTrue(controller.state.value.ptyOpening)
 
         // Firing generation 1's stale timer must be ignored completely.
         scheduled.removeAt(0).invoke()
         assertFalse(controller.state.value.ptyReady)
         assertTrue(controller.state.value.ptyLines.isEmpty())
 
-        // Genuine output for generation 2 marks ptyReady = true once published.
+        // Stale output arriving before generation 2's pty_ready must also be ignored.
+        controller.handleRawMessage(
+            Wire.json.encodeToString(
+                AgentMessage.serializer(),
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    data = AgentMessage.encodePtyData("stale-before-ready".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertTrue(scheduled.isEmpty())
+
+        // Confirm generation 2 ready, then genuine output renders cleanly.
+        controller.handleRawMessage(
+            Wire.json.encodeToString(
+                AgentMessage.serializer(),
+                AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = secondOpen.requestId, cols = secondOpen.cols, rows = secondOpen.rows),
+            ),
+        )
+        assertTrue(controller.state.value.ptyReady)
         controller.handleRawMessage(
             Wire.json.encodeToString(
                 AgentMessage.serializer(),
@@ -594,5 +640,252 @@ class AgentStreamReducerTest {
                 accept = SessionAcceptPayload(accepted = true, headless = false, sessionKind = null),
             ),
         )
+    }
+
+    @Test fun runLessErrorPreservesActiveRunAndClearsTransientLoaders() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/work"),
+            selectedAgentId = "agy",
+            selectedCwd = "/work",
+            dirsLoading = true,
+            ptyOpening = true,
+            status = "Thinking",
+        )
+        val running = AgentStreamReducer.onPromptSubmitted(base, "run-live", "Build project")
+        val afterRunLessErr = AgentStreamReducer.reduce(
+            running,
+            AgentMessage(type = Wire.AGENT_MSG_ERROR, errorCode = "workspace_not_allowed", error = "raw"),
+            resolveErrorCode = { code -> if (code == "workspace_not_allowed") "LOCALIZED_WS_ERR" else null },
+        )
+        assertEquals("run-live", afterRunLessErr.activeRunId)
+        assertTrue(afterRunLessErr.messages.last().streaming)
+        assertNull(afterRunLessErr.messages.last().error)
+        assertFalse(afterRunLessErr.dirsLoading)
+        assertFalse(afterRunLessErr.ptyOpening)
+        assertEquals("LOCALIZED_WS_ERR", afterRunLessErr.error)
+    }
+
+    @Test fun eventErrorDiscardsRunIdSoTrailingTurnDoneNeverInjectsGhostMessage() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/work"),
+            selectedAgentId = "agy",
+            selectedCwd = "/work",
+        )
+        var st = AgentStreamReducer.onPromptSubmitted(base, "run-boom", "Run tests")
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-boom",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_ERROR, error = "CLI crashed"),
+            ),
+        )
+        assertNull(st.activeRunId)
+        assertTrue("run-boom" in st.discardedRunIds)
+
+        st = AgentStreamReducer.onNewConversation(st)
+        assertTrue(st.messages.isEmpty())
+        assertEquals("", st.conversationId)
+
+        // Trailing turn_done for the already-errored run must be ignored.
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-boom",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_TURN_DONE,
+                    conversationId = "hijacked-conv",
+                    text = "ghost reply",
+                ),
+            ),
+        )
+        assertTrue(st.messages.isEmpty())
+        assertEquals("", st.conversationId)
+    }
+
+    @Test fun findToolIndexDoesNotHijackParallelToolsAndMergeToolOutputPreservesRepeatedChunks() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/work"),
+            selectedAgentId = "agy",
+            selectedCwd = "/work",
+        )
+        var st = AgentStreamReducer.onPromptSubmitted(base, "run-tools", "Run parallel checks")
+
+        // Tool 1 starts running
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-tools",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-1", toolName = "bash"),
+            ),
+        )
+        // Tool 2 arrives directly via TOOL_UPDATE with an unseen non-blank toolId: must NOT hijack t-1!
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-tools",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_UPDATE, toolId = "t-2", toolName = "grep", toolOutput = "hit\n"),
+            ),
+        )
+        val toolsAfterParallel = st.messages.last().tools
+        assertEquals(2, toolsAfterParallel.size)
+        assertEquals("t-1", toolsAfterParallel[0].id)
+        assertEquals("", toolsAfterParallel[0].output)
+        assertEquals("t-2", toolsAfterParallel[1].id)
+        assertEquals("hit\n", toolsAfterParallel[1].output)
+
+        // Blank toolId still falls back to last RUNNING tool (t-2)
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-tools",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_UPDATE, toolId = "", toolOutput = "\n"),
+            ),
+        )
+        assertEquals("hit\n\n", st.messages.last().tools[1].output)
+
+        // Repeated incremental chunks (".", ".", "\n", "ok\n", "ok\n") must NOT be dropped on TOOL_UPDATE
+        listOf(".", ".", ".", "\n", "\n", "ok\n", "ok\n").forEach { chunk ->
+            st = AgentStreamReducer.reduce(
+                st,
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = "run-tools",
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_UPDATE, toolId = "t-1", toolOutput = chunk),
+                ),
+            )
+        }
+        assertEquals("...\n\nok\nok\n", st.messages.last().tools[0].output)
+
+        // Cumulative replacement on TOOL_UPDATE replaces cleanly without duplicating prefix
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-tools",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_UPDATE, toolId = "t-1", toolOutput = "...\n\nok\nok\ndone\n"),
+            ),
+        )
+        assertEquals("...\n\nok\nok\ndone\n", st.messages.last().tools[0].output)
+
+        // Identical full echo on TOOL_END does not duplicate output
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-tools",
+                event = AgentStreamEvent(
+                    kind = Wire.AGENT_EVENT_TOOL_END,
+                    toolId = "t-1",
+                    toolOutput = "...\n\nok\nok\ndone\n",
+                    toolSuccess = true,
+                ),
+            ),
+        )
+        assertEquals("...\n\nok\nok\ndone\n", st.messages.last().tools[0].output)
+        assertEquals(AgentToolStatus.DONE, st.messages.last().tools[0].status)
+    }
+
+    @Test fun windowsDriveRootAndUnixRootPathHelpersWork() {
+        // Windows drive roots
+        assertEquals("C:\\", parentDirWithinRoots("C:\\Work", listOf("C:\\")))
+        assertEquals("C:\\Work", parentDirWithinRoots("C:\\Work\\repo", listOf("C:\\")))
+        assertNull(parentDirWithinRoots("C:\\", listOf("C:\\")))
+        assertEquals("C:\\", shortPathLabel("C:\\"))
+        assertEquals("C:\\", shortPathLabel("C:\\\\"))
+        assertEquals("Work", shortPathLabel("C:\\Work"))
+        assertEquals("Work", shortPathLabel("C:\\Work\\"))
+
+        // Unix root
+        assertEquals("/", parentDirWithinRoots("/work", listOf("/")))
+        assertEquals("/work", parentDirWithinRoots("/work/repo", listOf("/")))
+        assertNull(parentDirWithinRoots("/", listOf("/")))
+        assertEquals("/", shortPathLabel("/"))
+        assertEquals("/", shortPathLabel("///"))
+        assertEquals("work", shortPathLabel("/work"))
+        assertEquals("work", shortPathLabel("/work/"))
+    }
+
+    @Test fun disabledAgentsDiscoveredWorkspacesAndPerMessageAgentIdentityWork() {
+        val disabledClaude = AgentDescriptor(
+            id = "claude",
+            name = "Claude Code",
+            available = true,
+            disabled = true,
+            statusReason = "Disabled in host settings",
+            supportsStream = true,
+            supportsPty = true,
+        )
+        val codex = AgentDescriptor(
+            id = "codex",
+            name = "OpenAI Codex",
+            available = true,
+            disabled = false,
+            supportsStream = true,
+            supportsPty = true,
+        )
+        val ws = AgentDiscoveredWorkspace(
+            path = "/repo",
+            agentIds = listOf("codex"),
+            allowed = true,
+            sessionCount = 3,
+            lastUsedAt = 1796520000L,
+        )
+        var st = AgentStreamReducer.reduce(
+            AgentSessionState(),
+            AgentMessage(
+                type = Wire.AGENT_MSG_CATALOG,
+                catalog = AgentCatalog(
+                    agents = listOf(disabledClaude, codex),
+                    allowedRoots = listOf("/repo"),
+                    defaultAgentId = "claude",
+                    defaultCwd = "/repo",
+                    discoveredWorkspaces = listOf(ws),
+                    canManageRoots = true,
+                ),
+            ),
+        )
+        // Disabled default agent must be skipped in favor of selectable codex
+        assertEquals("codex", st.selectedAgentId)
+        assertTrue(st.canSend)
+        assertTrue(st.canManageRoots)
+        assertEquals(listOf(ws), st.discoveredWorkspaces)
+
+        // Selecting disabled agent is rejected
+        st = AgentStreamReducer.onSelectAgent(st, "claude")
+        assertEquals("codex", st.selectedAgentId)
+
+        // Messages capture agentId & agentName at submission so switching agents never relabels old bubbles
+        st = AgentStreamReducer.onPromptSubmitted(st, "run-1", "Hi Codex")
+        assertEquals("codex", st.messages.last().agentId)
+        assertEquals("OpenAI Codex", st.messages.last().agentName)
+
+        // Opening history item for disabled agent is rejected and preserves existing state
+        val badHistory = AgentHistoryItem(agentId = "claude", cwd = "/repo", conversationId = "c-disabled", source = "native")
+        val afterBadOpen = AgentStreamReducer.onOpenConversation(st, badHistory, unavailableError = "UNAVAILABLE")
+        assertEquals("codex", afterBadOpen.selectedAgentId)
+        assertEquals(2, afterBadOpen.messages.size)
+        assertEquals("Disabled in host settings", afterBadOpen.error)
+
+        // Empty allowed roots disables canSend
+        val noRoots = AgentStreamReducer.reduce(
+            AgentSessionState(),
+            AgentMessage(
+                type = Wire.AGENT_MSG_CATALOG,
+                catalog = AgentCatalog(agents = listOf(codex), allowedRoots = emptyList(), defaultAgentId = "codex"),
+            ),
+        )
+        assertEquals("", noRoots.selectedCwd)
+        assertFalse(noRoots.canSend)
     }
 }

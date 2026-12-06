@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.syngnat.deskpeer.AppUiState
 import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.components.DeskPeerTextField
 import top.syngnat.deskpeer.ui.components.PaperBackground
@@ -78,7 +80,7 @@ fun GuestCodeScreen(
     onBack: (() -> Unit)? = null,
     onSetForceTurn: (Boolean) -> Unit = {},
     onClearError: () -> Unit = {},
-    onConnect: (String, Int, String, Boolean) -> Unit,
+    onConnect: (String, Int, String, Boolean, String) -> Unit,
     applyBottomInsets: Boolean = true,
 ) {
     val p = LocalDeskPeerPalette.current
@@ -87,6 +89,8 @@ fun GuestCodeScreen(
     val pinFocusRequester = remember { FocusRequester() }
     var digits by rememberSaveable { mutableStateOf("") }
     var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended (permanent device code + PIN)
+    var sessionKind by rememberSaveable { mutableStateOf(SessionKind.DESKTOP) }
+    val isAgentCli = sessionKind == SessionKind.AGENT
     var unattendedPin by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
@@ -246,14 +250,50 @@ fun GuestCodeScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                // Permission Mode & Manual TURN Toggle
+                // Session Kind Switcher (Remote Desktop | Agent CLI)
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ModeChip(stringResource(R.string.perm_mode_full), permissionMode == 0, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 0 }
-                    ModeChip(stringResource(R.string.perm_mode_view), permissionMode == 1, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 1 }
-                    ModeChip(stringResource(R.string.perm_mode_files), permissionMode == 2, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 2 }
+                    ModeChip(stringResource(R.string.session_kind_desktop), !isAgentCli, Modifier.weight(1f).fillMaxHeight()) {
+                        sessionKind = SessionKind.DESKTOP
+                        onClearError()
+                    }
+                    ModeChip(stringResource(R.string.session_kind_agent), isAgentCli, Modifier.weight(1f).fillMaxHeight()) {
+                        sessionKind = SessionKind.AGENT
+                        onClearError()
+                    }
+                }
+                if (isAgentCli) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.surface)
+                            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                        Text(
+                            stringResource(R.string.session_kind_agent_hint),
+                            color = p.textSecondary,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    // Permission Mode Chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ModeChip(stringResource(R.string.perm_mode_full), permissionMode == 0, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 0 }
+                        ModeChip(stringResource(R.string.perm_mode_view), permissionMode == 1, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 1 }
+                        ModeChip(stringResource(R.string.perm_mode_files), permissionMode == 2, Modifier.weight(1f).fillMaxHeight()) { permissionMode = 2 }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -275,16 +315,22 @@ fun GuestCodeScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
+                val connectButtonRes = when {
+                    isAgentCli && connectMode == 1 -> R.string.connect_agent_cli_unattended
+                    isAgentCli -> R.string.connect_agent_cli
+                    connectMode == 1 -> R.string.button_connect_unattended
+                    else -> R.string.button_connect_manual
+                }
                 PrimaryActionButton(
                     modifier = Modifier.testTag("connect_now"),
-                    text = stringResource(if (connectMode == 0) R.string.button_connect_manual else R.string.button_connect_unattended),
+                    text = stringResource(connectButtonRes),
                     onClick = {
                         keyboardController?.hide()
-                        onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1)
+                        onConnect(digits, permissionMode, if (connectMode == 1) unattendedPin else "", connectMode == 1, sessionKind)
                     },
                     enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
                     loading = uiState.busy,
-                    icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                    icon = if (isAgentCli) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
                 )
             }
 

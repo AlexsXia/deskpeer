@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -43,6 +44,17 @@ type FileList struct {
 
 func New() Backend {
 	return newPlatformBackend()
+}
+
+// SupportsFilesForOS reports whether the given GOOS supports file clipboard
+// (CF_HDROP) synchronization.
+func SupportsFilesForOS(goos string) bool {
+	return goos == "windows"
+}
+
+// SupportsFiles reports whether the current OS supports file clipboard sync.
+func SupportsFiles() bool {
+	return SupportsFilesForOS(runtime.GOOS)
 }
 
 func EncodeFiles(paths []string) ([]byte, error) {

@@ -27,8 +27,28 @@ struct N4CustomIceSection: View {
         return nil
     }
 
+    private var syncedMode: String {
+        let raw = (syncedSnapshot ?? vm.customIce).mode.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? CustomIceRequest.modeOff : raw
+    }
+
     private var showConfigFields: Bool {
-        mode != CustomIceRequest.modeOff || !draftNodes.isEmpty
+        mode != CustomIceRequest.modeOff
+    }
+
+    private var showActions: Bool {
+        mode != CustomIceRequest.modeOff || syncedMode != CustomIceRequest.modeOff
+    }
+
+    private var modeExplanation: String {
+        switch mode {
+        case CustomIceRequest.modeCustomOnly:
+            return L10n.t("屏蔽官方默认中继节点，仅使用下方你自建的 TURN 节点（需填写必填项）。")
+        case CustomIceRequest.modeMerge:
+            return L10n.t("将下方自建节点与官方默认节点合并测速，自动选择延迟最低的可用节点。")
+        default:
+            return L10n.t("自动使用默认官方 STUN / TURN 中继，无需填写任何配置。")
+        }
     }
 
     var body: some View {
@@ -48,6 +68,12 @@ struct N4CustomIceSection: View {
                 localError = nil
                 vm.clearCustomIceFeedback()
             }
+
+            Spacer().frame(height: N4TokensGen.spaceS2)
+            Text(modeExplanation)
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(mode == CustomIceRequest.modeOff ? n4.textMuted : n4.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
 
             if let err = activeError {
                 Spacer().frame(height: N4TokensGen.spaceS2)
@@ -82,28 +108,25 @@ struct N4CustomIceSection: View {
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .stun)
                 }
-            } else {
-                Spacer().frame(height: N4TokensGen.spaceS2)
-                Text(L10n.t("当前使用默认官方 STUN / TURN 节点；切换上方模式即可配置自建中继。"))
-                    .font(.system(size: N4TokensGen.textXs))
-                    .foregroundStyle(n4.textMuted)
             }
 
-            Spacer().frame(height: N4TokensGen.spaceS3)
-            HStack(spacing: N4TokensGen.spaceS2) {
-                N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.customIceSaving) {
-                    localError = nil
-                    focusedField = nil
-                    Task {
-                        if await vm.resetCustomIce() { syncFromServer(vm.customIce) }
+            if showActions {
+                Spacer().frame(height: N4TokensGen.spaceS3)
+                HStack(spacing: N4TokensGen.spaceS2) {
+                    N4SecondaryButton(title: L10n.t("恢复默认"), disabled: vm.customIceSaving) {
+                        localError = nil
+                        focusedField = nil
+                        Task {
+                            if await vm.resetCustomIce() { syncFromServer(vm.customIce) }
+                        }
                     }
-                }
-                N4PrimaryButton(
-                    title: vm.customIceSaving ? L10n.t("保存并测速…") : L10n.t("保存并测速"),
-                    loading: vm.customIceSaving,
-                    disabled: vm.customIceSaving
-                ) {
-                    submitCustomIce()
+                    N4PrimaryButton(
+                        title: vm.customIceSaving ? L10n.t("保存并测速…") : L10n.t("保存并测速"),
+                        loading: vm.customIceSaving,
+                        disabled: vm.customIceSaving
+                    ) {
+                        submitCustomIce()
+                    }
                 }
             }
         }
@@ -201,15 +224,19 @@ struct N4CustomIceSection: View {
                 }
             }
 
-            N4FieldBox(label: L10n.t("TURN 地址（host[:port] 或逗号分隔 turn:/turns: URL）"), focused: focusedField == .address) {
+            N4FieldBox(label: L10n.t("TURN 服务器地址（必填）"), focused: focusedField == .address) {
                 TextField("203.0.113.50:3478", text: $editor.address)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .address)
             }
+            Text(L10n.t("填公网 IP:端口 或域名:端口，自动生成 UDP/TCP 地址；也支持完整 turn: URL。"))
+                .font(.system(size: N4TokensGen.textXs))
+                .foregroundStyle(n4.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
 
-            N4FieldBox(label: L10n.t("节点标签（可选）"), focused: focusedField == .label) {
+            N4FieldBox(label: L10n.t("节点名称（可选）"), focused: focusedField == .label) {
                 TextField(L10n.t("如：香港自建 200M"), text: $editor.label)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .label)
@@ -227,20 +254,20 @@ struct N4CustomIceSection: View {
             }
 
             if editor.authType == CustomIceRequest.authTypeStatic {
-                N4FieldBox(label: L10n.t("用户名"), focused: focusedField == .username) {
+                N4FieldBox(label: L10n.t("用户名（必填）"), focused: focusedField == .username) {
                     TextField(L10n.t("coturn 静态用户名"), text: $editor.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .username)
                 }
-                N4FieldBox(label: L10n.t("密码"), focused: focusedField == .password) {
+                N4FieldBox(label: L10n.t("密码（必填）"), focused: focusedField == .password) {
                     SecureField(editor.canPreservePassword ? L10n.t("已保存，留空保持不变") : L10n.t("请输入密码"), text: $editor.password)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .focused($focusedField, equals: .password)
                 }
             } else {
-                N4FieldBox(label: L10n.t("共享密钥（static-auth-secret）"), focused: focusedField == .secret) {
+                N4FieldBox(label: L10n.t("共享密钥 static-auth-secret（必填）"), focused: focusedField == .secret) {
                     SecureField(editor.canPreserveSecret ? L10n.t("已保存，留空保持不变") : L10n.t("至少 8 位密钥"), text: $editor.secret)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -248,7 +275,7 @@ struct N4CustomIceSection: View {
                 }
             }
 
-            N4FieldBox(label: L10n.t("单会话带宽上限 Mbps（可选，留空默认）"), focused: focusedField == .maxMbps) {
+            N4FieldBox(label: L10n.t("单会话带宽上限 Mbps（可选，留空不限速）"), focused: focusedField == .maxMbps) {
                 TextField(L10n.t("如：20、200"), text: $editor.maxMbps)
                     .keyboardType(.decimalPad)
                     .autocorrectionDisabled()
@@ -293,7 +320,7 @@ struct N4CustomIceSection: View {
         focusedField = nil
         localError = nil
         vm.clearCustomIceFeedback()
-        if editor.hasAddressInput {
+        if mode != CustomIceRequest.modeOff && editor.hasAddressInput {
             guard commitEditorNode() else { return }
         }
         switch CustomIceFormHelper.buildRequest(mode: mode, stunInput: stunInput, nodes: draftNodes) {

@@ -236,3 +236,88 @@ func TestShieldCommandsAndTrustApproval(t *testing.T) {
 		t.Fatalf("expected corrupt command file to be removed, stat err = %v", err)
 	}
 }
+
+func TestSessionKindRoundTripAndHelpers(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+
+	// State JSON round-trip + IsAgentCLI helper.
+	statePath := filepath.Join(dir, "host-session.json")
+	agentState := State{
+		Active:       true,
+		SessionID:    "sess-agent-1",
+		SessionKind:  protocol.SessionKindAgent,
+		ControllerID: "ctrl-1",
+		Permissions:  protocol.AgentOnlyPermissions(),
+		StartedAt:    now.Unix(),
+		UpdatedAt:    now.Unix(),
+	}
+	if err := SaveState(statePath, agentState); err != nil {
+		t.Fatal(err)
+	}
+	gotState, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotState.SessionKind != protocol.SessionKindAgent || !gotState.IsAgentCLI() {
+		t.Fatalf("loaded agent state = %#v, want session_kind=agent", gotState)
+	}
+	if gotState.Permissions != protocol.AgentOnlyPermissions() {
+		t.Fatalf("loaded agent permissions = %#v, want AgentOnlyPermissions", gotState.Permissions)
+	}
+	if (State{SessionKind: " AGENT "}).IsAgentCLI() != true {
+		t.Fatal("State.IsAgentCLI should normalize case and whitespace")
+	}
+	if (State{SessionKind: protocol.SessionKindDesktop}).IsAgentCLI() {
+		t.Fatal("desktop State must not report IsAgentCLI=true")
+	}
+	if (State{}).IsAgentCLI() {
+		t.Fatal("empty State must not report IsAgentCLI=true")
+	}
+
+	// ApprovalState JSON round-trip + IsAgentCLI helper.
+	approvalPath := filepath.Join(dir, "host-approval.json")
+	agentApproval := ApprovalState{
+		SessionID:    "sess-agent-2",
+		SessionKind:  protocol.SessionKindAgent,
+		ControllerID: "guest-1",
+		TargetID:     "target-1",
+		Permissions:  protocol.AgentOnlyPermissions(),
+		RequestedAt:  now.Unix(),
+	}
+	if err := SaveApproval(approvalPath, agentApproval); err != nil {
+		t.Fatal(err)
+	}
+	gotApproval, err := LoadApproval(approvalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotApproval.SessionKind != protocol.SessionKindAgent || !gotApproval.IsAgentCLI() {
+		t.Fatalf("loaded agent approval = %#v, want session_kind=agent", gotApproval)
+	}
+	if (ApprovalState{SessionKind: " AGENT "}).IsAgentCLI() != true {
+		t.Fatal("ApprovalState.IsAgentCLI should normalize case and whitespace")
+	}
+	if (ApprovalState{SessionKind: protocol.SessionKindDesktop}).IsAgentCLI() {
+		t.Fatal("desktop ApprovalState must not report IsAgentCLI=true")
+	}
+	if (ApprovalState{}).IsAgentCLI() {
+		t.Fatal("empty ApprovalState must not report IsAgentCLI=true")
+	}
+
+	// RequestApprovalDecisionFull must preserve AgentOnlyPermissions without forcing Screen=true or TrustController=true.
+	cmdPath := filepath.Join(dir, "host-approval-command.json")
+	if err := RequestApprovalDecisionFull(cmdPath, "sess-agent-2", ActionAllow, protocol.AgentOnlyPermissions(), true); err != nil {
+		t.Fatal(err)
+	}
+	gotCmd, err := LoadApprovalCommand(cmdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCmd.Permissions != protocol.AgentOnlyPermissions() {
+		t.Fatalf("agent approval command permissions = %#v, want AgentOnlyPermissions (Screen=false)", gotCmd.Permissions)
+	}
+	if gotCmd.TrustController {
+		t.Fatal("agent approval command must force TrustController=false")
+	}
+}

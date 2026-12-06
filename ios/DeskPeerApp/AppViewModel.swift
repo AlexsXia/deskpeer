@@ -182,13 +182,15 @@ final class SessionAgentStore: ObservableObject {
         if state != uiState.agentState { state = uiState.agentState }
     }
 
-    func requestCatalog() { engine?.requestAgentCatalog() }
+    func requestCatalog(refresh: Bool = false) { engine?.requestAgentCatalog(refresh: refresh) }
+    func addRoot(_ cwd: String) { engine?.addAgentRoot(cwd) }
     func selectAgent(_ agentId: String) { engine?.selectAgent(agentId) }
     func selectWorkspace(_ cwd: String) { engine?.selectAgentWorkspace(cwd) }
     func selectModeOption(_ mode: String) { engine?.selectAgentModeOption(mode) }
     func listDirs(cwd: String) { engine?.listAgentDirs(cwd: cwd) }
     func requestHistory() { engine?.requestAgentHistory() }
-    func sendPrompt(_ prompt: String) { engine?.sendAgentPrompt(prompt) }
+    @discardableResult
+    func sendPrompt(_ prompt: String) -> Bool { engine?.sendAgentPrompt(prompt) ?? false }
     func cancelRun() { engine?.cancelAgentRun() }
     func switchMode(_ mode: AgentInteractionMode) { engine?.switchAgentInteractionMode(mode) }
     func openHistory(_ item: AgentHistoryItem) { engine?.openAgentHistory(item) }
@@ -801,16 +803,19 @@ final class AppViewModel: ObservableObject {
                 guard let self else { return }
                 switch target {
                 case .device(let device, let pin, let permissions, let sessionKind):
+                    let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
                     await self.connectToDevice(
                         device,
                         pin: pin,
                         forceTurn: true,
                         permissions: permissions,
                         sessionKind: sessionKind,
+                        initialAgentState: preserved,
                         isAutoRetry: false,
                         initialStatusDetail: statusMsg
                     )
                 case .guest(let code, let pin, let permissions, let sessionKind):
+                    let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
                     await self.connectGuestCode(
                         code,
                         pin: pin,
@@ -818,6 +823,7 @@ final class AppViewModel: ObservableObject {
                         forceTurn: true,
                         permissions: permissions,
                         sessionKind: sessionKind,
+                        initialAgentState: preserved,
                         initialStatusDetail: statusMsg
                     )
                 }
@@ -978,7 +984,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
+    func connectToDevice(_ target: Device, pin: String?, forceTurn: Bool? = nil, permissions: Permissions? = nil, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         guard target.isRemoteControllable else {
             showToast(L10n.t("手机/平板暂不支持被远程控制"))
             return
@@ -1015,6 +1021,7 @@ final class AppViewModel: ObservableObject {
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
+                initialAgentState: initialAgentState,
                 forceNatRefresh: isAutoRetry,
                 initialStatusDetail: initialStatusDetail ?? (isAutoRetry ? L10n.t("P2P 直连受阻，正在自动重试一次…") : nil),
                 preferredTurnNode: preferredTurnNode,
@@ -1031,11 +1038,12 @@ final class AppViewModel: ObservableObject {
                 current.canRetryWithTurn = !(forceTurn ?? defaultTurn)
                 current.canAutoRetryP2P = false
                 activeSessionState = current
+                sessionChromeStore.publish(current)
             }
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialStatusDetail: String? = nil) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = requireUnattended ? L10n.t("请输入完整的 9 位固定设备码") : L10n.t("请输入完整的 9 位远控码或固定设备码")
@@ -1081,6 +1089,7 @@ final class AppViewModel: ObservableObject {
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
+                initialAgentState: initialAgentState,
                 initialStatusDetail: initialStatusDetail,
                 preferredTurnNode: preferredTurnNode,
                 cachedTurnProbes: probeState.probes,
@@ -1097,10 +1106,25 @@ final class AppViewModel: ObservableObject {
         p2pAutoRetryCount = 0
         switch target {
         case .device(let device, let pin, let permissions, let sessionKind):
-            await connectToDevice(device, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind)
+            let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
+            await connectToDevice(device, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved)
         case .guest(let code, let pin, let permissions, let sessionKind):
-            await connectGuestCode(code, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind)
+            let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
+            await connectGuestCode(code, pin: pin, forceTurn: true, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved)
         }
+    }
+
+    private func capturedAgentStateForReconnect(sessionKind: SessionKind) -> AgentSessionState? {
+        guard sessionKind == .agent else { return nil }
+        let current = sessionAgentStore.state
+        if current.catalogLoaded || !current.messages.isEmpty || !current.conversationId.isEmpty || !current.selectedAgentId.isEmpty {
+            return current
+        }
+        if let fromState = activeSessionState?.agentState,
+           fromState.catalogLoaded || !fromState.messages.isEmpty || !fromState.conversationId.isEmpty || !fromState.selectedAgentId.isEmpty {
+            return fromState
+        }
+        return nil
     }
 
     func disconnectSession(clearGuest: Bool = true, resumeSync: Bool = true, resetAutoRetry: Bool = true) {
@@ -1190,9 +1214,10 @@ final class AppViewModel: ObservableObject {
                     self.sessionTerminalStore.publish(retryBanner)
                     self.sessionAgentStore.publish(retryBanner)
                     self.autoRetryTask?.cancel()
+                    let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
                     self.autoRetryTask = Task { @MainActor [weak self] in
                         guard let self, !Task.isCancelled else { return }
-                        await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, sessionKind: sessionKind, isAutoRetry: true)
+                        await self.connectToDevice(target, pin: pin, forceTurn: false, permissions: permissions, sessionKind: sessionKind, initialAgentState: preserved, isAutoRetry: true)
                     }
                     return
                 }
@@ -1222,6 +1247,7 @@ final class AppViewModel: ObservableObject {
                 engine.notifyForegroundReconnectUnavailable()
                 return
             }
+            let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
             let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
@@ -1229,6 +1255,7 @@ final class AppViewModel: ObservableObject {
                 banner.error = nil
                 banner.statusDetail = statusMsg
                 activeSessionState = banner
+                sessionChromeStore.publish(banner)
             }
             await connectToDevice(
                 device,
@@ -1236,6 +1263,7 @@ final class AppViewModel: ObservableObject {
                 forceTurn: lastSessionForceTurn,
                 permissions: permissions,
                 sessionKind: sessionKind,
+                initialAgentState: preserved,
                 isAutoRetry: false,
                 initialStatusDetail: statusMsg
             )
@@ -1245,6 +1273,7 @@ final class AppViewModel: ObservableObject {
                 engine.notifyForegroundReconnectUnavailable()
                 return
             }
+            let preserved = capturedAgentStateForReconnect(sessionKind: sessionKind)
             let statusMsg = L10n.t("从后台返回，正在自动恢复连接…")
             if var banner = activeSessionState {
                 banner.phase = .connecting
@@ -1252,6 +1281,7 @@ final class AppViewModel: ObservableObject {
                 banner.error = nil
                 banner.statusDetail = statusMsg
                 activeSessionState = banner
+                sessionChromeStore.publish(banner)
             }
             await connectGuestCode(
                 code,
@@ -1260,6 +1290,7 @@ final class AppViewModel: ObservableObject {
                 forceTurn: lastSessionForceTurn,
                 permissions: permissions,
                 sessionKind: sessionKind,
+                initialAgentState: preserved,
                 initialStatusDetail: statusMsg
             )
         }

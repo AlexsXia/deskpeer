@@ -1,0 +1,324 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
+)
+
+func compactToggleRowDisabled(c *ui.Context, p palette, title, subtitle string, on *bool, disabled bool, onToggle func(bool)) {
+	btn := ui.ButtonBase(c).
+		Label(tr(title)).
+		WidthPercent(100).
+		Padding(9, 11).
+		Radius(9).
+		Background(p.SurfaceSubtle).
+		Border(1, p.Border).
+		Disabled(disabled)
+	if *on && !disabled {
+		btn.Border(1, p.AccentSoftBorder)
+	}
+	if disabled {
+		btn.Opacity(0.55)
+	}
+	titleCol := p.Text
+	if disabled {
+		titleCol = p.TextMuted
+	}
+	btn.Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(2).Children(func() {
+				tText(c, title).FontSize(12).FontWeight(600).TextColor(titleCol)
+				if subtitle != "" {
+					tText(c, subtitle).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+				}
+			})
+			pillBG := p.FlatTrackBG
+			pillBorder := p.Border
+			dotAlign := ui.Start
+			knob := p.TextMuted
+			if *on && !disabled {
+				pillBG = p.Accent
+				pillBorder = p.AccentBorder
+				dotAlign = ui.End
+				knob = p.AccentText
+			} else if *on {
+				dotAlign = ui.End
+			}
+			ui.Row(c).Width(34).Height(20).Radius(999).Padding(2).Background(pillBG).Border(1, pillBorder).AlignItems(ui.Center).Justify(dotAlign).Shrink(0).Children(func() {
+				ui.Box(c).Width(14).Height(14).Radius(7).Background(knob)
+			})
+		})
+	})
+	if btn.Clicked() && !disabled {
+		*on = !*on
+		if onToggle != nil {
+			onToggle(*on)
+		}
+	}
+}
+
+func (a *app) renderLegacyAgentCLISettingsCard(c *ui.Context, p palette) {
+	s := a.buildBridgeAgentCLISettingsState()
+	act := a.buildBridgeAgentCLISettingsActions()
+
+	elevatedCard(c, p, 16, 18, 12, func() {
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			tText(c, "Remote Agent CLI").FontSize(13).FontWeight(700).TextColor(p.Text)
+			ui.Box(c).Grow(1)
+			if s.Enabled {
+				ringStatusBadge(c, p, "Enabled", true)
+			} else {
+				ringStatusBadge(c, p, "Disabled", false)
+			}
+			detLbl := "Re-detect"
+			if s.Detecting {
+				detLbl = "Detecting…"
+			}
+			secondaryButton(c, p, detLbl, refreshSVG, s.Detecting, act.Redetect).Height(26)
+		})
+
+		tText(c, "Allow whitelisted AI coding CLIs to run remotely with zero screen streaming and strict workspace boundaries.").
+			FontSize(10.5).TextColor(p.TextMuted)
+
+		if s.Error != "" {
+			ui.Text(c, s.Error).FontSize(11).TextColor(p.Danger)
+		} else if s.Status != "" {
+			ui.Text(c, s.Status).FontSize(11).TextColor(p.Success)
+		}
+
+		enabled := s.Enabled
+		compactToggleRowDisabled(c, p, "Enable Remote Agent CLI",
+			"Accept agent-only connections without screen capture, mouse/keyboard injection, or unrestricted shell access.",
+			&enabled, false, act.SetEnabled)
+
+		allowGuest := s.AllowExternalGuest
+		compactToggleRowDisabled(c, p, "Allow external guest access",
+			"When off, only trusted devices signed into your account or locally approved requests can run Agent CLIs.",
+			&allowGuest, !s.Enabled, act.SetAllowExternalGuest)
+
+		if s.Enabled && len(s.AllowedRoots) == 0 {
+			ui.Row(c).WidthPercent(100).Padding(8, 10).Gap(8).Radius(8).Background(p.WarningSoft).Border(1, p.WarningBorder).AlignItems(ui.Center).Children(func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					tText(c, "Workspace directory required").FontSize(11).FontWeight(700).TextColor(p.Warning)
+					tText(c, "Remote Agent CLI is enabled, but no workspace directories are configured yet. Add at least one directory below before connecting.").
+						FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+				})
+				secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
+			})
+		}
+
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+
+		// Whitelisted Agent CLIs
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			tText(c, "Whitelisted Agent CLIs").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+			addLbl := "Add custom CLI"
+			if s.AddFormOpen {
+				addLbl = "Cancel"
+			}
+			secondaryButton(c, p, addLbl, nil, false, func() { act.SetAddFormOpen(!s.AddFormOpen) }).Height(26)
+		})
+
+		if s.AddFormOpen {
+			a.renderLegacyAgentCustomForm(c, p, s, act)
+		}
+
+		for _, entry := range s.Agents {
+			item := entry
+			a.renderLegacyAgentCLIRow(c, p, s, item, act)
+		}
+
+		ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+		a.renderLegacyAgentAllowedRoots(c, p, s, act)
+	})
+}
+
+func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, item uibridge.AgentCLISettingsItem, act uibridge.AgentCLISettingsActions) {
+	editing := s.EditingAgentID == item.ID
+	ui.Column(c).Key("legacy-cfg-"+item.ID).WidthPercent(100).Gap(6).Children(func() {
+		ui.Row(c).WidthPercent(100).Padding(7, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, item.Name).FontSize(11.5).FontWeight(650).TextColor(p.Text)
+					if item.Detected {
+						ver := tr("Detected")
+						if strings.TrimSpace(item.Version) != "" {
+							ver = item.Version
+						}
+						pillBadge(c, p, ver, badgeSuccess)
+					} else {
+						pillBadge(c, p, tr("Not found"), badgeNeutral)
+					}
+					if item.Custom {
+						pillBadge(c, p, tr("Custom"), badgeAccent)
+					}
+				})
+				pathStr := strings.TrimSpace(item.BinaryPath)
+				if pathStr == "" {
+					pathStr = strings.TrimSpace(item.ConfiguredBinaryPath)
+				}
+				if !item.Detected && strings.TrimSpace(item.StatusReason) != "" {
+					if pathStr != "" {
+						pathStr += " · " + strings.TrimSpace(item.StatusReason)
+					} else {
+						pathStr = strings.TrimSpace(item.StatusReason)
+					}
+				} else if pathStr == "" {
+					pathStr = tr("Not detected in PATH")
+				}
+				if item.DefaultModel != "" {
+					pathStr += " · " + item.DefaultModel
+				}
+				ui.Text(c, pathStr).Font("monospace").FontSize(10).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
+			})
+			cfgLbl := "Configure"
+			if editing {
+				cfgLbl = "Cancel"
+			}
+			secondaryButton(c, p, cfgLbl, nil, false, func() { act.StartEditAgent(item.ID) }).Height(24)
+			if item.Custom {
+				secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveCustomAgent(item.ID) }).Height(24)
+			}
+			en := item.Enabled
+			tToggle(c, &en, item.Name)
+			if en != item.Enabled && (item.Detected || item.Custom || !en) {
+				act.ToggleAgent(item.ID, en)
+			}
+		})
+		if editing {
+			a.renderLegacyAgentConfigEditor(c, p, s, act)
+		}
+	})
+}
+
+func (a *app) renderLegacyAgentConfigEditor(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+	bin := s.EditBinaryPath
+	model := s.EditDefaultModel
+	extra := s.EditExtraArgs
+
+	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.CardBG).Border(1, p.AccentSoftBorder).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
+			textInputField(c, p, &bin, textInputOptions{
+				Label: "Binary path override (optional)", Placeholder: "Leave blank to auto-detect in PATH", Height: 30,
+				OnChange: func() { act.SetEditBinaryPath(bin) },
+			}).Grow(1)
+			secondaryButton(c, p, "Browse…", nil, false, act.PickEditBinaryPath).Height(30)
+		})
+		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+			textInputField(c, p, &model, textInputOptions{
+				Label: "Default model (optional)", Placeholder: "claude-sonnet-4-5 / o3 / gemini-2.5-pro", Height: 30,
+				OnChange: func() { act.SetEditDefaultModel(model) },
+			}).Grow(1)
+			textInputField(c, p, &extra, textInputOptions{
+				Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
+				OnChange: func() { act.SetEditExtraArgs(extra) },
+			}).Grow(1)
+		})
+		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+			secondaryButton(c, p, "Cancel", nil, false, act.CancelEditAgent).Height(26)
+			primaryButton(c, p, "Save", nil, false, act.SaveAgentConfig).Height(26)
+		})
+	})
+}
+
+func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+	name := s.DraftName
+	bin := s.DraftBinary
+	mode := s.DraftMode
+	pArgs := s.DraftPromptArgs
+	ptyArgs := s.DraftPtyArgs
+
+	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
+			textInputField(c, p, &name, textInputOptions{
+				Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
+				OnChange: func() { act.SetDraftName(name) },
+			}).Grow(1)
+			textInputField(c, p, &bin, textInputOptions{
+				Label: "Binary path", Placeholder: "/usr/local/bin/my-agent", Height: 30,
+				OnChange: func() { act.SetDraftBinary(bin) },
+			}).Grow(2)
+			secondaryButton(c, p, "Browse…", nil, false, act.PickDraftBinary).Height(30)
+		})
+		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
+			act.SetDraftMode(mode)
+		}
+		if mode == 1 {
+			textInputField(c, p, &pArgs, textInputOptions{
+				Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
+				OnChange: func() { act.SetDraftPromptArgs(pArgs) },
+			})
+		}
+		textInputField(c, p, &ptyArgs, textInputOptions{
+			Label: "PTY arguments (optional)", Placeholder: "--interactive", Height: 30,
+			OnChange: func() { act.SetDraftPtyArgs(ptyArgs) },
+		})
+		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+			secondaryButton(c, p, "Cancel", nil, false, func() { act.SetAddFormOpen(false) }).Height(28)
+			primaryButton(c, p, "Add CLI", nil, strings.TrimSpace(name) == "" || strings.TrimSpace(bin) == "", act.AddCustomAgent).Height(28)
+		})
+	})
+}
+
+func (a *app) renderLegacyAgentAllowedRoots(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+	ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+		tText(c, "Allowed Workspace Directories").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+		secondaryButton(c, p, "Add directory", nil, false, act.PickAllowedDir).Height(26)
+	})
+	draftRoot := s.DraftRootPath
+	ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+		textInputField(c, p, &draftRoot, textInputOptions{
+			Placeholder: "Enter workspace path (e.g. ~/Projects/app)", Height: 30,
+			OnChange: func() { act.SetDraftRootPath(draftRoot) },
+			OnSubmit: act.AddDraftRootPath,
+		}).Grow(1)
+		primaryButton(c, p, "Add path", nil, strings.TrimSpace(draftRoot) == "", act.AddDraftRootPath).Height(30)
+	})
+	if len(s.AllowedRoots) == 0 {
+		tText(c, "Add at least one folder before running remote Agent CLIs. Home and root directories are never exposed automatically.").
+			FontSize(10.5).TextColor(p.Warning)
+	} else {
+		for _, rootPath := range s.AllowedRoots {
+			dir := rootPath
+			ui.Row(c).Key("legacy-allowed-"+dir).WidthPercent(100).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, dir).Font("monospace").FontSize(10.5).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
+				secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveAllowedDir(dir) }).Height(24)
+			})
+		}
+	}
+	if len(s.DiscoveredWorkspaces) > 0 {
+		a.renderLegacyAgentDiscoveredWorkspaces(c, p, s, act)
+	}
+}
+
+func (a *app) renderLegacyAgentDiscoveredWorkspaces(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+	ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
+	tText(c, "Discovered Agent Workspaces").FontSize(12).FontWeight(650).TextColor(p.Text)
+	tText(c, "Recent project folders detected from Claude Code, Codex, and Antigravity on this device.").FontSize(10.5).TextColor(p.TextMuted)
+	for _, item := range s.DiscoveredWorkspaces {
+		ws := item
+		ui.Row(c).Key("legacy-disc-ws-"+ws.Path).WidthPercent(100).Padding(6, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, ws.Path).Font("monospace").FontSize(10.5).TextColor(p.Text).SingleLine().TruncateMiddle()
+				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+					for _, aid := range ws.AgentIDs {
+						pillBadge(c, p, aid, badgeNeutral)
+					}
+					if ws.SessionCount == 1 {
+						tText(c, "1 session").FontSize(9.5).TextColor(p.TextMuted)
+					} else if ws.SessionCount > 1 {
+						ui.Text(c, trf("%d sessions", ws.SessionCount)).FontSize(9.5).TextColor(p.TextMuted)
+					}
+				})
+			})
+			if ws.Allowed {
+				pillBadge(c, p, tr("Allowed"), badgeSuccess)
+			} else {
+				primaryButton(c, p, "Add", nil, false, func() { act.AddAllowedDirPath(ws.Path) }).Height(24)
+			}
+		})
+	}
+}

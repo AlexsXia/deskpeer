@@ -486,3 +486,59 @@ sleep 10
 		t.Fatal("RunStream wedged indefinitely due to detached grandchild holding stdout FD")
 	}
 }
+
+func TestProbeVersionDirectEnrichesPATHForEnvNodeShebang(t *testing.T) {
+	fakeHome := t.TempDir()
+	nodeBinDir := filepath.Join(fakeHome, ".nvm", "versions", "node", "v22.15.1", "bin")
+	if err := os.MkdirAll(nodeBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake interpreter living ONLY under fakeHome/.nvm/... (NOT in minimal GUI PATH
+	// and guaranteed not to collide with system /usr/local/bin/node).
+	fakeNode := filepath.Join(nodeBinDir, "deskpeer-fake-node")
+	if err := os.WriteFile(fakeNode, []byte("#!/bin/sh\necho 'codex-cli 0.48.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliDir := t.TempDir()
+	fakeCLI := filepath.Join(cliDir, "codex")
+	if err := os.WriteFile(fakeCLI, []byte("#!/usr/bin/env deskpeer-fake-node\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate macOS Finder/Dock GUI launch with minimal PATH lacking node.
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	ver, ok := probeVersionDirect(context.Background(), fakeCLI, []string{"--version"})
+	if !ok || ver != "codex-cli 0.48.0" {
+		t.Fatalf("probeVersionDirect with minimal GUI PATH failed: ver=%q ok=%v", ver, ok)
+	}
+
+	// Also verify broken binary returns sanitized failure reason and ok=false.
+	brokenCLI := filepath.Join(cliDir, "broken-codex")
+	brokenScript := `#!/bin/sh
+cat >&2 <<'EOF'
+file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:108
+  throw new Error(
+        ^
+
+Error: Missing optional dependency @openai/codex-darwin-arm64.
+    at findCodexExecutable (file:///usr/local/lib/node_modules/@openai/codex/bin/codex.js:108:9)
+Node.js v22.15.1
+EOF
+exit 1
+`
+	if err := os.WriteFile(brokenCLI, []byte(brokenScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reason, ok := probeVersionDirect(context.Background(), brokenCLI, []string{"--version"})
+	if ok {
+		t.Fatalf("expected broken CLI probe to fail, got ok=true ver=%q", reason)
+	}
+	if !strings.Contains(reason, "Missing optional dependency @openai/codex-darwin-arm64") {
+		t.Fatalf("expected sanitized error message, got %q", reason)
+	}
+	if strings.Contains(reason, "at findCodexExecutable") {
+		t.Fatalf("reason leaked raw stack frame: %q", reason)
+	}
+}

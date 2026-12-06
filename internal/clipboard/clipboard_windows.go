@@ -18,22 +18,24 @@ import (
 )
 
 const (
+	cfDIB         = 8
 	cfUnicodeText = 13
 	cfHDrop       = 15
+	cfDIBV5       = 17
 	dropFilesSize = 20
 )
 
 var (
-	user32                       = syscall.NewLazyDLL("user32.dll")
-	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
-	shell32                      = syscall.NewLazyDLL("shell32.dll")
+	user32                         = syscall.NewLazyDLL("user32.dll")
+	kernel32                       = syscall.NewLazyDLL("kernel32.dll")
+	shell32                        = syscall.NewLazyDLL("shell32.dll")
 	procGetClipboardSequenceNumber = user32.NewProc("GetClipboardSequenceNumber")
-	procRegisterFormat           = user32.NewProc("RegisterClipboardFormatW")
-	procDragQueryFile            = shell32.NewProc("DragQueryFileW")
-	procGlobalSize               = kernel32.NewProc("GlobalSize")
-	procGlobalFree               = kernel32.NewProc("GlobalFree")
-	clipboardMu                  sync.Mutex
-	sharedClipboardBackend       = windowsBackend{}
+	procRegisterFormat             = user32.NewProc("RegisterClipboardFormatW")
+	procDragQueryFile              = shell32.NewProc("DragQueryFileW")
+	procGlobalSize                 = kernel32.NewProc("GlobalSize")
+	procGlobalFree                 = kernel32.NewProc("GlobalFree")
+	clipboardMu                    sync.Mutex
+	sharedClipboardBackend         = windowsBackend{}
 )
 
 type windowsBackend struct{}
@@ -48,6 +50,73 @@ func (windowsBackend) ChangeCount() (uint64, bool) {
 	return uint64(r1), true
 }
 
+type win32ClipboardReader struct {
+	pngFormat uint32
+}
+
+func (r win32ClipboardReader) HasPNG() bool {
+	return r.pngFormat != 0 && win.IsClipboardFormatAvailable(r.pngFormat)
+}
+
+func (r win32ClipboardReader) ReadPNG() ([]byte, error) {
+	return readClipboardBytesWithLimit(r.pngFormat, MaxBytes)
+}
+
+func (win32ClipboardReader) HasDIBV5() bool {
+	return win.IsClipboardFormatAvailable(cfDIBV5)
+}
+
+func (win32ClipboardReader) ReadDIBV5() ([]byte, error) {
+	return readClipboardBytesWithLimit(cfDIBV5, maxDIBRawBytes)
+}
+
+func (win32ClipboardReader) HasDIB() bool {
+	return win.IsClipboardFormatAvailable(cfDIB)
+}
+
+func (win32ClipboardReader) ReadDIB() ([]byte, error) {
+	return readClipboardBytesWithLimit(cfDIB, maxDIBRawBytes)
+}
+
+func (win32ClipboardReader) HasHDrop() bool {
+	return win.IsClipboardFormatAvailable(cfHDrop)
+}
+
+func (win32ClipboardReader) ReadHDrop() ([]string, error) {
+	handle := win.GetClipboardData(cfHDrop)
+	if handle == 0 {
+		return nil, errors.New("clipboard file list is unavailable")
+	}
+	return readClipboardFileList(win.HANDLE(handle))
+}
+
+func (win32ClipboardReader) HasUnicodeText() bool {
+	return win.IsClipboardFormatAvailable(cfUnicodeText)
+}
+
+func (win32ClipboardReader) ReadUnicodeText() ([]byte, error) {
+	handle := win.GetClipboardData(cfUnicodeText)
+	if handle == 0 {
+		return nil, errors.New("clipboard text is unavailable")
+	}
+	global := win.HGLOBAL(handle)
+	ptr := win.GlobalLock(global)
+	if ptr == nil {
+		return nil, errors.New("clipboard text cannot be locked")
+	}
+	defer win.GlobalUnlock(global)
+	size := globalSize(global)
+	if size == 0 || size > MaxBytes*2 {
+		return nil, errors.New("clipboard text has invalid size")
+	}
+	units := unsafe.Slice((*uint16)(ptr), size/2)
+	text := syscall.UTF16ToString(units)
+	if len(text) > MaxBytes {
+		return nil, errors.New("clipboard text exceeds 8 MiB")
+	}
+	return []byte(text), nil
+}
+
 func (windowsBackend) Read() (Kind, []byte, error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -58,45 +127,9 @@ func (windowsBackend) Read() (Kind, []byte, error) {
 	}
 	defer win.CloseClipboard()
 
-	if win.IsClipboardFormatAvailable(cfHDrop) {
-		handle := win.GetClipboardData(cfHDrop)
-		if handle != 0 {
-			if paths, err := readClipboardFileList(win.HANDLE(handle)); err == nil && len(paths) > 0 {
-				if data, err := EncodeFiles(paths); err == nil {
-					return KindFiles, data, nil
-				}
-			}
-		}
-	}
-	pngFormat := registerFormat("PNG")
-	if pngFormat != 0 && win.IsClipboardFormatAvailable(pngFormat) {
-		if data, err := readClipboardBytes(pngFormat); err == nil && len(data) > 0 {
-			return KindPNG, trimPNGIEND(data), nil
-		}
-	}
-	if win.IsClipboardFormatAvailable(cfUnicodeText) {
-		handle := win.GetClipboardData(cfUnicodeText)
-		if handle == 0 {
-			return 0, nil, errors.New("clipboard text is unavailable")
-		}
-		global := win.HGLOBAL(handle)
-		ptr := win.GlobalLock(global)
-		if ptr == nil {
-			return 0, nil, errors.New("clipboard text cannot be locked")
-		}
-		defer win.GlobalUnlock(global)
-		size := globalSize(global)
-		if size == 0 || size > MaxBytes*2 {
-			return 0, nil, errors.New("clipboard text has invalid size")
-		}
-		units := unsafe.Slice((*uint16)(ptr), size/2)
-		text := syscall.UTF16ToString(units)
-		if len(text) > MaxBytes {
-			return 0, nil, errors.New("clipboard text exceeds 8 MiB")
-		}
-		return KindText, []byte(text), nil
-	}
-	return 0, nil, errors.New("clipboard has no supported content")
+	return readWindowsClipboard(win32ClipboardReader{
+		pngFormat: registerFormat("PNG"),
+	})
 }
 
 func (windowsBackend) Write(kind Kind, data []byte) error {
@@ -253,7 +286,7 @@ func readClipboardFileList(handle win.HANDLE) ([]string, error) {
 	return normalizeFilePaths(paths)
 }
 
-func readClipboardBytes(format uint32) ([]byte, error) {
+func readClipboardBytesWithLimit(format uint32, maxSize uintptr) ([]byte, error) {
 	handle := win.GetClipboardData(format)
 	if handle == 0 {
 		return nil, errors.New("clipboard data is unavailable")
@@ -265,7 +298,7 @@ func readClipboardBytes(format uint32) ([]byte, error) {
 	}
 	defer win.GlobalUnlock(global)
 	size := globalSize(global)
-	if size == 0 || size > MaxBytes {
+	if size == 0 || size > maxSize {
 		return nil, errors.New("clipboard data has invalid size")
 	}
 	return append([]byte(nil), unsafe.Slice((*byte)(ptr), size)...), nil

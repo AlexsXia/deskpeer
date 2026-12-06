@@ -129,22 +129,22 @@ fun N4SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    DisposableEffect(activity) {
+    DisposableEffect(activity, state.agentMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val orig = activity.requestedOrientation
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val ctrl = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        ctrl.hide(WindowInsetsCompat.Type.systemBars())
-        ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val ctrl = if (state.agentMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        ctrl?.hide(WindowInsetsCompat.Type.systemBars())
+        ctrl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
             activity.requestedOrientation = orig
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            ctrl.show(WindowInsetsCompat.Type.systemBars())
+            ctrl?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    LaunchedEffect(activity, orientation) {
-        activity?.requestedOrientation = orientation.toAndroidRequestedOrientation()
+    LaunchedEffect(activity, orientation, state.agentMode) {
+        if (!state.agentMode) activity?.requestedOrientation = orientation.toAndroidRequestedOrientation()
     }
     LaunchedEffect(controlsVisible, showKeyboard, dockTouchSeq) {
         if (controlsVisible || showKeyboard) {

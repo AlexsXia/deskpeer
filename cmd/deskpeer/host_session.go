@@ -232,6 +232,7 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 		caller = approvalShortID(a.hostSession.ControllerID)
 	}
 	elapsed := hostSessionElapsed(a.hostSession)
+	isAgent := a.hostSession.IsAgentCLI()
 	ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
@@ -242,24 +243,30 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 		Children(func() {
 			ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Danger).Shrink(0)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, tr("Remote session active")+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(p.Danger).SingleLine().TruncateMiddle()
+				bannerTitle := tr("Remote session active")
 				sub := tr("Another device is controlling this PC. You can stop it here.")
-				if a.hostSession.Paused {
+				if isAgent {
+					bannerTitle = tr("Remote Agent CLI active")
+					sub = tr("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+				} else if a.hostSession.Paused {
 					sub = tr("Remote mouse & keyboard input paused")
 				}
+				ui.Text(c, bannerTitle+" · "+caller+" · "+elapsed).FontSize(12).FontWeight(650).TextColor(p.Danger).SingleLine().TruncateMiddle()
 				ui.Text(c, sub).FontSize(11).TextColor(p.Danger).SingleLine().TruncateMiddle()
 			})
 			if transport := hostSessionTransport(a.hostSession.Transport); transport != "" {
 				pillBadge(c, p, transport, badgeNeutral)
 			}
-			pauseLabel := "Pause Remote Input"
-			if a.hostSession.Paused {
-				pauseLabel = "Resume Remote Input"
+			if !isAgent {
+				pauseLabel := "Pause Remote Input"
+				if a.hostSession.Paused {
+					pauseLabel = "Resume Remote Input"
+				}
+				sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
+					a.toggleHostInputPause(!a.hostSession.Paused)
+				}).Height(28)
+				sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
 			}
-			sessionToolButton(c, p, pauseLabel, a.hostSession.Paused, false, a.hostSessionDisconnecting, func() {
-				a.toggleHostInputPause(!a.hostSession.Paused)
-			}).Height(28)
-			sessionToolButton(c, p, "Send file…", false, false, a.hostSessionDisconnecting, a.chooseHostFileToSend).Height(28)
 			if a.hostSessionOverlayHiddenID == a.hostSession.SessionID && a.hostSession.SessionID != "" {
 				sessionToolButton(c, p, "Show floating dock", false, false, false, a.restoreHostSessionOverlay).Height(28)
 			}
@@ -286,7 +293,7 @@ func hostSessionElapsed(state hostsession.State) string {
 }
 
 func (a *app) toggleHostInputPause(pause bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
 		return
 	}
 	if err := hostsession.EnqueuePauseInput(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, pause); err != nil {
@@ -295,6 +302,9 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
+	if a.hostSession.IsAgentCLI() {
+		return
+	}
 	if enable && !privacyCurtainSupported() {
 		if privacyCurtainNeedsVDD() {
 			a.showToast(tr("Install DeskPeer Virtual Display Driver below to enable privacy blackout on Windows 10 1803-1909 / LTSC 2019"), badgeDanger)
@@ -312,7 +322,7 @@ func (a *app) toggleHostPrivacyCurtain(enable bool) {
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
 		return
 	}
 	if err := hostsession.EnqueueSetLocalPriority(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
@@ -321,7 +331,7 @@ func (a *app) toggleHostLocalPriority(enable bool) {
 }
 
 func (a *app) updateHostLivePermissions(perms protocol.Permissions) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() {
 		return
 	}
 	if err := hostsession.EnqueueUpdatePermissions(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, perms); err != nil {
@@ -349,7 +359,7 @@ func hostSessionTransport(transport string) string {
 
 func (a *app) chooseHostFileToSend() {
 	sessionID := a.hostSession.SessionID
-	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" {
+	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() {
 		return
 	}
 	parent := a.hostSessionWin
@@ -424,10 +434,16 @@ func (a *app) showHostSessionNotification() {
 		return
 	}
 	a.closeHostSessionNotification()
+	noteTitle := tr("Remote session active")
+	noteBody := tr("Another device is controlling this PC. Open DeskPeer to stop it.")
+	if a.hostSession.IsAgentCLI() {
+		noteTitle = tr("Remote Agent CLI active")
+		noteBody = tr("Another device is running Remote Agent CLI on this PC. Open DeskPeer to stop it.")
+	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    hostSessionNotificationID,
-		Title: tr("Remote session active"),
-		Body:  tr("Another device is controlling this PC. Open DeskPeer to stop it."),
+		Title: noteTitle,
+		Body:  noteBody,
 		Group: "deskpeer-host-session",
 	})
 	note.OnClick(func() {

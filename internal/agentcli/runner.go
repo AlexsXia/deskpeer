@@ -57,6 +57,8 @@ type PTYOpenRequest struct {
 	Cwd            string
 	AllowedRoots   []string
 	ConversationID string
+	Mode           string
+	Model          string
 	Cols           int
 	Rows           int
 }
@@ -378,6 +380,8 @@ func (r *Runner) OpenPTY(req PTYOpenRequest) (*terminal.Session, error) {
 	absBin, args, err := adapter.BuildPTYCmd(req.Agent, CommandRequest{
 		Cwd:            realCwd,
 		ConversationID: req.ConversationID,
+		Mode:           req.Mode,
+		Model:          req.Model,
 	})
 	if err != nil {
 		return nil, err

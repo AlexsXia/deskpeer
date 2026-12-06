@@ -4,12 +4,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-const defaultMaxScrollback = 2000
+const (
+	defaultMaxScrollback = 2000
+
+	// wideContinuation occupies the trailing grid cell of a double-width glyph
+	// (CJK ideographs, fullwidth punctuation, wide emoji). It is skipped when
+	// rendering a grid row to text.
+	wideContinuation rune = 0
+)
 
 type vtState int
 
@@ -104,6 +112,9 @@ func resizeGrid(src [][]rune, cols, rows int) [][]rune {
 		next[r] = makeBlankRow(cols)
 		if r < len(src) {
 			copy(next[r], src[r])
+			if cols > 0 && len(src[r]) > cols && src[r][cols] == wideContinuation {
+				next[r][cols-1] = ' '
+			}
 		}
 	}
 	return next
@@ -240,11 +251,34 @@ func (s *Screen) handleNormal(r rune) {
 		if r < 0x20 || r == 0x7f {
 			return
 		}
+		w := runeDisplayWidth(r)
+		if w == 0 {
+			return
+		}
+		if w == 2 && s.cols >= 2 {
+			if s.curCol >= s.cols-1 {
+				if s.curCol == s.cols-1 {
+					clearWideBoundary(s.grid[s.curRow], s.curCol)
+					s.grid[s.curRow][s.curCol] = ' '
+				}
+				s.curCol = 0
+				s.lineFeed()
+			}
+			row := s.grid[s.curRow]
+			clearWideBoundary(row, s.curCol)
+			clearWideBoundary(row, s.curCol+1)
+			row[s.curCol] = r
+			row[s.curCol+1] = wideContinuation
+			s.curCol += 2
+			return
+		}
 		if s.curCol >= s.cols {
 			s.curCol = 0
 			s.lineFeed()
 		}
-		s.grid[s.curRow][s.curCol] = r
+		row := s.grid[s.curRow]
+		clearWideBoundary(row, s.curCol)
+		row[s.curCol] = r
 		s.curCol++
 	}
 }
@@ -521,10 +555,16 @@ func (s *Screen) eraseLine(mode int) {
 	row := s.grid[s.curRow]
 	switch mode {
 	case 0:
+		if s.curCol < s.cols {
+			clearWideBoundary(row, s.curCol)
+		}
 		for c := s.curCol; c < s.cols; c++ {
 			row[c] = ' '
 		}
 	case 1:
+		if s.curCol < s.cols {
+			clearWideBoundary(row, s.curCol)
+		}
 		for c := 0; c <= s.curCol && c < s.cols; c++ {
 			row[c] = ' '
 		}
@@ -574,9 +614,16 @@ func (s *Screen) insertChars(n int) {
 	if n > s.cols-col {
 		n = s.cols - col
 	}
+	clearWideBoundary(row, col)
+	if s.cols-n < s.cols {
+		clearWideBoundary(row, s.cols-n)
+	}
 	copy(row[col+n:], row[col:s.cols-n])
 	for c := col; c < col+n; c++ {
 		row[c] = ' '
+	}
+	if s.cols > 0 && runeDisplayWidth(row[s.cols-1]) == 2 {
+		row[s.cols-1] = ' '
 	}
 }
 
@@ -588,6 +635,10 @@ func (s *Screen) deleteChars(n int) {
 	row := s.grid[s.curRow]
 	if n > s.cols-col {
 		n = s.cols - col
+	}
+	clearWideBoundary(row, col)
+	if col+n < s.cols {
+		clearWideBoundary(row, col+n)
 	}
 	copy(row[col:], row[col+n:])
 	for c := s.cols - n; c < s.cols; c++ {
@@ -603,6 +654,10 @@ func (s *Screen) eraseChars(n int) {
 	row := s.grid[s.curRow]
 	if n > s.cols-col {
 		n = s.cols - col
+	}
+	clearWideBoundary(row, col)
+	if col+n-1 < s.cols {
+		clearWideBoundary(row, col+n-1)
 	}
 	for c := col; c < col+n; c++ {
 		row[c] = ' '
@@ -739,10 +794,101 @@ func clampPos(v, limit int) int {
 	return v
 }
 
+func clearWideBoundary(row []rune, col int) {
+	if col < 0 || col >= len(row) {
+		return
+	}
+	if row[col] == wideContinuation {
+		row[col] = ' '
+		if col > 0 {
+			row[col-1] = ' '
+		}
+		return
+	}
+	if col+1 < len(row) && row[col+1] == wideContinuation {
+		row[col] = ' '
+		row[col+1] = ' '
+	}
+}
+
+// runeDisplayWidth returns the monospace terminal cell width (0, 1, or 2) for r,
+// covering East Asian Wide/Fullwidth ranges (UAX #11) and wide emoji without
+// marking box-drawing or narrow TUI symbols as double-width.
+func runeDisplayWidth(r rune) int {
+	if r < 0x20 || r == 0x7f {
+		return 0
+	}
+	if r < 0x0300 {
+		return 1
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+		return 0
+	}
+	switch {
+	case r == 0x200B || r == 0x200C || r == 0x200D || r == 0xFEFF || (r >= 0xFE00 && r <= 0xFE0F):
+		return 0
+	case (r >= 0x1100 && r <= 0x115F) ||
+		r == 0x2329 || r == 0x232A ||
+		(r >= 0x2E80 && r <= 0x303E) ||
+		(r >= 0x3040 && r <= 0x33FF) ||
+		(r >= 0x3400 && r <= 0x4DBF) ||
+		(r >= 0x4E00 && r <= 0x9FFF) ||
+		(r >= 0xA000 && r <= 0xA4CF) ||
+		(r >= 0xA960 && r <= 0xA97C) ||
+		(r >= 0xAC00 && r <= 0xD7A3) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE10 && r <= 0xFE19) ||
+		(r >= 0xFE30 && r <= 0xFE6F) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) ||
+		(r >= 0x1B000 && r <= 0x1B12F) ||
+		(r >= 0x1B150 && r <= 0x1B167) ||
+		(r >= 0x20000 && r <= 0x2FFFD) ||
+		(r >= 0x30000 && r <= 0x3FFFD):
+		return 2
+	case (r >= 0x231A && r <= 0x231B) ||
+		(r >= 0x23E9 && r <= 0x23EC) ||
+		r == 0x23F0 || r == 0x23F3 ||
+		(r >= 0x25FD && r <= 0x25FE) ||
+		(r >= 0x2614 && r <= 0x2615) ||
+		(r >= 0x2648 && r <= 0x2653) ||
+		r == 0x267F || r == 0x2693 || r == 0x26A1 ||
+		(r >= 0x26AA && r <= 0x26AB) ||
+		(r >= 0x26BD && r <= 0x26BE) ||
+		(r >= 0x26C4 && r <= 0x26C5) ||
+		r == 0x26CE || r == 0x26D4 || r == 0x26EA ||
+		(r >= 0x26F2 && r <= 0x26F3) ||
+		r == 0x26F5 || r == 0x26FA || r == 0x26FD ||
+		r == 0x2705 || (r >= 0x270A && r <= 0x270B) ||
+		r == 0x2728 || r == 0x274C || r == 0x274E ||
+		(r >= 0x2753 && r <= 0x2755) || r == 0x2757 ||
+		(r >= 0x2795 && r <= 0x2797) || r == 0x27B0 || r == 0x27BF ||
+		(r >= 0x2B1B && r <= 0x2B1C) || r == 0x2B50 || r == 0x2B55 ||
+		(r >= 0x1F300 && r <= 0x1F64F) ||
+		(r >= 0x1F680 && r <= 0x1F6FF) ||
+		(r >= 0x1F900 && r <= 0x1F9FF) ||
+		(r >= 0x1FA70 && r <= 0x1FAFF):
+		return 2
+	default:
+		return 1
+	}
+}
+
 func trimRow(row []rune) string {
 	end := len(row)
 	for end > 0 && row[end-1] == ' ' {
 		end--
 	}
-	return string(row[:end])
+	if end == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(end)
+	for i := 0; i < end; i++ {
+		if row[i] == wideContinuation {
+			continue
+		}
+		b.WriteRune(row[i])
+	}
+	return b.String()
 }
