@@ -420,15 +420,20 @@ func (s *liveSession) checkAgentPolicyStillAllowedThrottled(requestID, agentID, 
 	if s == nil || s.agent == nil {
 		return false
 	}
+	if time.Now().UnixMilli()-s.agentPolicyChkAt.Load() < 1000 {
+		return true
+	}
+	s.agentPolicyChkMu.Lock()
+	defer s.agentPolicyChkMu.Unlock()
 	nowMs := time.Now().UnixMilli()
-	prevMs := s.agentPolicyChkAt.Load()
-	if nowMs-prevMs < 1000 {
+	if nowMs-s.agentPolicyChkAt.Load() < 1000 {
 		return true
 	}
-	if !s.agentPolicyChkAt.CompareAndSwap(prevMs, nowMs) {
-		return true
+	if !s.checkAgentPolicyStillAllowed(requestID, agentID, cwd) {
+		return false
 	}
-	return s.checkAgentPolicyStillAllowed(requestID, agentID, cwd)
+	s.agentPolicyChkAt.Store(nowMs)
+	return true
 }
 
 func (s *liveSession) checkAgentPolicyStillAllowed(requestID, agentID, cwd string) bool {

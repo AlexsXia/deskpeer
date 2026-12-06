@@ -540,6 +540,22 @@ done
 	}
 
 	// 1. Open PTY with agy in rootA, then disable agy mid-session while keeping policy.Enabled=true.
+	waitForPtyUp := func(reqID string) {
+		t.Helper()
+		var buf strings.Builder
+		for !strings.Contains(buf.String(), "PTY_UP") {
+			m := recvAgentWire(t, ch)
+			if m.Type != protocol.AgentMsgPtyOutput {
+				t.Fatalf("expected PTY_UP output for %s, got %+v", reqID, m)
+			}
+			if m.RequestID != reqID {
+				continue
+			}
+			if raw, err := protocol.DecodeAgentPtyData(m.Data); err == nil {
+				buf.Write(raw)
+			}
+		}
+	}
 	sendAgentWire(t, dc, protocol.AgentMessage{
 		Type: protocol.AgentMsgPtyOpen, RequestID: "rev-agent-pty",
 		AgentID: agentcli.KindAgy, Cwd: rootA, Cols: 80, Rows: 24,
@@ -547,6 +563,7 @@ done
 	if m := recvAgentWire(t, ch); m.Type != protocol.AgentMsgPtyReady {
 		t.Fatalf("expected pty_ready, got %+v", m)
 	}
+	waitForPtyUp("rev-agent-pty")
 	if err := pol.SetAgentEnabled(agentcli.KindAgy, false); err != nil {
 		t.Fatal(err)
 	}
@@ -591,6 +608,7 @@ done
 		}
 		break
 	}
+	waitForPtyUp("rev-root-pty")
 	pol.RemoveAllowedRoot(rootA)
 	if err := agentcli.SavePolicy(policyPath, pol); err != nil {
 		t.Fatal(err)

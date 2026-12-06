@@ -260,6 +260,7 @@ type liveSession struct {
 	agentReqSem         chan struct{}
 	agentGuestConvs     map[string]bool
 	agentPolicyChkAt    atomic.Int64
+	agentPolicyChkMu    sync.Mutex
 	agentSendMu         sync.Mutex
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
