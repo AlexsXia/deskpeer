@@ -107,6 +107,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 				{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
 				{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+				{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
 			}, st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
 		}
 
@@ -152,6 +153,8 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			ctaLabel := act.Translate("Connect now")
 			if st.Connect.SessionKind == 1 {
 				ctaLabel = act.Translate("Connect Agent CLI")
+			} else if st.Connect.SessionKind == 2 {
+				ctaLabel = act.Translate("Connect Remote Shell")
 			}
 			if dev.IsLocal {
 				ctaLabel = act.Translate("Local device")

@@ -176,7 +176,7 @@ func (a *app) collapseHostSessionOverlay() {
 }
 
 func (a *app) toggleHostShieldExpanded() {
-	if a.hostSession.IsAgentCLI() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
 		a.hostShieldExpanded = false
 		return
 	}
@@ -371,10 +371,13 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 	hc := c.Preferences().HighContrast
 	isAgent := a.hostSession.IsAgentCLI()
+	isShell := a.hostSession.IsShell()
 	dot, _, iconColor, borderColor, badgeBG := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
 	if isAgent {
 		titleKey = "Remote Agent CLI active"
+	} else if isShell {
+		titleKey = "Remote Shell active"
 	} else if a.hostSession.Paused {
 		titleKey = "Remote mouse & keyboard input paused"
 	}
@@ -412,8 +415,12 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 		// Action toolbar rows
 		ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
-			if isAgent {
-				tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+			if isAgent || isShell {
+				scopeDesc := "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"
+				if isShell {
+					scopeDesc = "Interactive command-line shell · No screen/mouse/keyboard/files"
+				}
+				tText(c, scopeDesc).FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
 						Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)

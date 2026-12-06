@@ -36,7 +36,9 @@ func renderAgentDirPickerModal(c *ui.Context, tok styles.Tokens, ag uibridge.Age
 			})
 
 			if ag.ErrorText != "" {
-				kit.Banner(c, tok, icons.ShieldAlert, ag.ErrorText, "", styles.ToneDanger, nil)
+				kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
+			} else if ag.StatusBanner != "" {
+				kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 			}
 
 			ui.Scroll(c).WidthPercent(100).MaxHeight(480).Children(func() {
@@ -224,7 +226,7 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 		})
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, ag.ErrorText, "", styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
 		}
 
 		ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
@@ -235,31 +237,34 @@ func renderAgentHistoryDrawer(c *ui.Context, tok styles.Tokens, ag uibridge.Agen
 				}
 				for _, item := range ag.RecentSessions {
 					h := item
-					active := ag.ConversationID != "" && ag.ConversationID == h.ConversationID
+					active := ag.ConversationID != "" && ag.ConversationID == h.ConversationID &&
+						(h.AgentID == "" || ag.SelectedAgentID == "" || ag.SelectedAgentID == h.AgentID)
 					title := strings.TrimSpace(h.Title)
 					if title == "" {
 						title = h.ConversationID
 					}
-					kit.ListRow(c, tok, title, active, func() {
-						aAct.SelectHistory(h.ConversationID)
-					}, func() {
-						ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-							ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
-								if h.Source == "native" {
-									kit.StatusPill(c, tok, act.Translate("Native"), styles.ToneAccent, false)
+					ui.Box(c).Key("hist-"+h.AgentID+"-"+h.ConversationID).WidthPercent(100).Children(func() {
+						kit.ListRow(c, tok, title, active, func() {
+							aAct.SelectHistory(h.AgentID, h.ConversationID)
+						}, func() {
+							ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+								ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+									if h.Source == "native" {
+										kit.StatusPill(c, tok, act.Translate("Native"), styles.ToneAccent, false)
+									}
+									kit.StatusPill(c, tok, h.AgentID, styles.ToneNeutral, false)
+								})
+								meta := uibridge.ShortPathLabel(h.Cwd)
+								if h.UpdatedLabel != "" {
+									if meta != "" {
+										meta += " · " + h.UpdatedLabel
+									} else {
+										meta = h.UpdatedLabel
+									}
 								}
-								kit.StatusPill(c, tok, h.AgentID, styles.ToneNeutral, false)
+								ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 							})
-							meta := uibridge.ShortPathLabel(h.Cwd)
-							if h.UpdatedLabel != "" {
-								if meta != "" {
-									meta += " · " + h.UpdatedLabel
-								} else {
-									meta = h.UpdatedLabel
-								}
-							}
-							ui.Text(c, meta).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().TruncateMiddle()
 						})
 					})
 				}

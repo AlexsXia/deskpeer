@@ -19,25 +19,61 @@ import (
 	"syngnat.top/deskpeer/internal/terminal"
 )
 
+const terminalResizeDebounce = 140 * time.Millisecond
+
 type sessionTerminalState struct {
 	headless       atomic.Bool
+	shellMode      atomic.Bool
 	ready          atomic.Bool
 	openSent       atomic.Bool
 	refreshPending atomic.Bool
 
-	mu       sync.Mutex
-	screen   *terminal.Screen
-	shell    string
-	draft    string
-	exited   bool
-	exitCode int
-	errText  string
+	mu               sync.Mutex
+	screen           *terminal.Screen
+	ptyInput         ptyInputEncoder
+	handle           ui.Handle
+	focusPending     bool
+	scroll           ui.ScrollState
+	scrollSeq        uint64
+	scrollAppliedSeq uint64
+
+	shell           string
+	shellID         string
+	desiredShellID  string
+	defaultShell    string
+	shells          []protocol.ShellProfile
+	canManageShells bool
+	activeRequestID string
+	desiredCols     int
+	desiredRows     int
+	sentCols        int
+	sentRows        int
+	resizeTimer     *time.Timer
+	resizeDelay     time.Duration
+
+	draft        string
+	exited       bool
+	exitCode     int
+	errText      string
+	statusBanner string
+
+	sendFn func(protocol.TerminalMessage) error
 }
 
 func newSessionTerminalState() *sessionTerminalState {
 	return &sessionTerminalState{
 		screen: terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
 	}
+}
+
+func newSessionTerminalStateForKind(kind, initialShellID string) *sessionTerminalState {
+	ts := newSessionTerminalState()
+	if protocol.NormalizeSessionKind(kind) == protocol.SessionKindShell {
+		ts.shellMode.Store(true)
+		ts.headless.Store(true)
+		ts.desiredShellID = strings.TrimSpace(initialShellID)
+	}
+	return ts
 }
 
 func (cs *controllerSession) ensureTerminalState() *sessionTerminalState {
@@ -54,8 +90,24 @@ func (cs *controllerSession) isHeadlessMode() bool {
 	return cs != nil && cs.term != nil && cs.term.headless.Load()
 }
 
+func (cs *controllerSession) isShellMode() bool {
+	return cs != nil && cs.term != nil && cs.term.shellMode.Load()
+}
+
 func (cs *controllerSession) isHeadlessReady() bool {
-	return cs != nil && cs.term != nil && cs.term.headless.Load() && cs.term.ready.Load()
+	return cs != nil && cs.term != nil && (cs.term.headless.Load() || cs.term.shellMode.Load()) && cs.term.ready.Load()
+}
+
+func (cs *controllerSession) activeShellID() string {
+	if cs == nil || cs.term == nil {
+		return ""
+	}
+	cs.term.mu.Lock()
+	defer cs.term.mu.Unlock()
+	if strings.TrimSpace(cs.term.shellID) != "" {
+		return strings.TrimSpace(cs.term.shellID)
+	}
+	return strings.TrimSpace(cs.term.desiredShellID)
 }
 
 func (cs *controllerSession) enableHeadlessMode(shellHint string) {
@@ -74,8 +126,31 @@ func (cs *controllerSession) enableHeadlessMode(shellHint string) {
 	cs.openRemoteTerminal()
 }
 
+func (cs *controllerSession) enableShellMode(shellHint string) {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return
+	}
+	ts.shellMode.Store(true)
+	ts.headless.Store(true)
+	cs.permissionsMu.Lock()
+	cs.permissions = protocol.ShellOnlyPermissions()
+	cs.permissionsMu.Unlock()
+	cs.audioSystemOn.Store(false)
+	cs.audioMicOn.Store(false)
+	cs.clipboardSyncEnabled.Store(false)
+	if strings.TrimSpace(shellHint) != "" {
+		ts.mu.Lock()
+		if ts.shell == "" {
+			ts.shell = strings.TrimSpace(shellHint)
+		}
+		ts.mu.Unlock()
+	}
+	cs.openRemoteTerminal()
+}
+
 func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoCodec) bool {
-	if cs.isHeadlessMode() || cs.isAgentMode() {
+	if cs.isHeadlessMode() || cs.isAgentMode() || cs.isShellMode() {
 		return true
 	}
 	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
@@ -112,17 +187,75 @@ func (cs *controllerSession) bindTerminalChannel() {
 	}
 	dc := cs.channels.Terminal
 	dc.OnOpen(func() {
-		if cs.isHeadlessMode() {
+		if cs.isHeadlessMode() || cs.isShellMode() {
 			cs.openRemoteTerminal()
 		}
+	})
+	dc.OnClose(func() {
+		cs.handleTerminalChannelClosed()
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleTerminalMessage(msg.Data)
 	})
 }
 
+func (cs *controllerSession) handleTerminalChannelClosed() {
+	if cs == nil || cs.term == nil {
+		return
+	}
+	ts := cs.term
+	ts.openSent.Store(false)
+	ts.mu.Lock()
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+		ts.resizeTimer = nil
+	}
+	ts.activeRequestID = ""
+	ts.mu.Unlock()
+}
+
+func (cs *controllerSession) cleanupTerminalTimers() {
+	if cs == nil || cs.term == nil {
+		return
+	}
+	ts := cs.term
+	ts.mu.Lock()
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+		ts.resizeTimer = nil
+	}
+	ts.mu.Unlock()
+}
+
+func (cs *controllerSession) closeRemoteTerminal() {
+	if cs == nil || cs.term == nil {
+		return
+	}
+	ts := cs.term
+	ts.mu.Lock()
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+		ts.resizeTimer = nil
+	}
+	ts.activeRequestID = ""
+	ts.mu.Unlock()
+	if !ts.openSent.Swap(false) {
+		return
+	}
+	_ = cs.sendTerminalMsg(protocol.TerminalMessage{Type: protocol.TerminalMsgClose})
+}
+
 func (cs *controllerSession) handleTerminalModeControl(message protocol.ControlMessage) {
 	if message.Enabled != nil && *message.Enabled {
+		if cs.isShellMode() {
+			cs.enableShellMode(message.Message)
+			cs.updateSessionUI(func() {
+				if cs.status == "" || strings.Contains(cs.status, "waiting for screen") {
+					cs.status = tr("Remote Shell")
+				}
+			})
+			return
+		}
 		cs.enableHeadlessMode(message.Message)
 		cs.updateSessionUI(func() {
 			if cs.status == "" || strings.Contains(cs.status, "waiting for screen") {
@@ -132,34 +265,93 @@ func (cs *controllerSession) handleTerminalModeControl(message protocol.ControlM
 	}
 }
 
-func (cs *controllerSession) sendTerminalMsg(msg protocol.TerminalMessage) {
-	if cs == nil || cs.channels.Terminal == nil || cs.channels.Terminal.ReadyState() != webrtc.DataChannelStateOpen {
-		return
+func (cs *controllerSession) terminalChannelReady(sendFn func(protocol.TerminalMessage) error) bool {
+	if sendFn != nil {
+		return true
+	}
+	return cs != nil && cs.channels.Terminal != nil && cs.channels.Terminal.ReadyState() == webrtc.DataChannelStateOpen
+}
+
+func (cs *controllerSession) sendTerminalMsg(msg protocol.TerminalMessage) error {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return nil
+	}
+	ts.mu.Lock()
+	sendFn := ts.sendFn
+	ts.mu.Unlock()
+	if !cs.terminalChannelReady(sendFn) {
+		return fmt.Errorf("%s", tr("Remote Shell channel is not open."))
+	}
+	if sendFn != nil {
+		return sendFn(msg)
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
-		return
+		return err
 	}
-	_ = cs.channels.Terminal.SendText(string(raw))
+	return cs.channels.Terminal.SendText(string(raw))
 }
 
 func (cs *controllerSession) openRemoteTerminal() {
 	ts := cs.ensureTerminalState()
-	if ts == nil || cs.channels.Terminal == nil || cs.channels.Terminal.ReadyState() != webrtc.DataChannelStateOpen {
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	shellID := strings.TrimSpace(ts.desiredShellID)
+	ts.mu.Unlock()
+	cs.openRemoteTerminalWithShell(shellID)
+}
+
+func (cs *controllerSession) openRemoteTerminalWithShell(shellID string) {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return
+	}
+	ts.mu.Lock()
+	sendFn := ts.sendFn
+	cols := ts.desiredCols
+	rows := ts.desiredRows
+	ts.mu.Unlock()
+	if !cs.terminalChannelReady(sendFn) {
 		return
 	}
 	if !ts.openSent.CompareAndSwap(false, true) {
 		return
 	}
+	if cols <= 0 || rows <= 0 {
+		cols, rows = protocol.TerminalDefaultCols, protocol.TerminalDefaultRows
+	} else {
+		cols, rows = protocol.ClampTerminalSize(cols, rows)
+	}
+	reqID := protocol.NewID()
+	ts.screen.Resize(cols, rows)
 	ts.mu.Lock()
+	ts.activeRequestID = reqID
+	ts.sentCols = cols
+	ts.sentRows = rows
 	ts.exited = false
+	ts.exitCode = 0
 	ts.errText = ""
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+		ts.resizeTimer = nil
+	}
 	ts.mu.Unlock()
-	cs.sendTerminalMsg(protocol.TerminalMessage{
-		Type: protocol.TerminalMsgOpen,
-		Cols: protocol.TerminalDefaultCols,
-		Rows: protocol.TerminalDefaultRows,
-	})
+	if err := cs.sendTerminalMsg(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgOpen,
+		RequestID: reqID,
+		ShellID:   strings.TrimSpace(shellID),
+		Cols:      cols,
+		Rows:      rows,
+	}); err != nil {
+		ts.openSent.Store(false)
+		ts.mu.Lock()
+		ts.errText = err.Error()
+		ts.activeRequestID = ""
+		ts.mu.Unlock()
+	}
 }
 
 func (cs *controllerSession) restartRemoteTerminal() {
@@ -167,9 +359,141 @@ func (cs *controllerSession) restartRemoteTerminal() {
 	if ts == nil {
 		return
 	}
+	ts.mu.Lock()
+	shellID := strings.TrimSpace(ts.shellID)
+	if shellID == "" {
+		shellID = strings.TrimSpace(ts.desiredShellID)
+	}
+	ts.exited = false
+	ts.exitCode = 0
+	ts.errText = ""
+	ts.statusBanner = ""
+	ts.scrollSeq++
+	ts.mu.Unlock()
+	ts.ptyInput.reset()
 	ts.openSent.Store(false)
-	cs.openRemoteTerminal()
+	ts.screen.Clear()
+	cs.openRemoteTerminalWithShell(shellID)
 	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) switchRemoteShell(shellID string) {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(shellID))
+	ts.mu.Lock()
+	ts.desiredShellID = target
+	ts.exited = false
+	ts.exitCode = 0
+	ts.errText = ""
+	ts.statusBanner = tr("Switching shell…")
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+		ts.resizeTimer = nil
+	}
+	ts.scrollSeq++
+	ts.mu.Unlock()
+	ts.ptyInput.reset()
+	ts.screen.Clear()
+	ts.openSent.Store(false)
+	cs.openRemoteTerminalWithShell(target)
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setRemoteDefaultShell(shellID string) {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(shellID))
+	ts.mu.Lock()
+	if !ts.canManageShells {
+		ts.errText = tr("Remote host does not allow changing the default shell from this session.")
+		ts.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+	ts.errText = ""
+	ts.statusBanner = tr("Updating default shell on host…")
+	ts.mu.Unlock()
+	cs.updateSessionUI(func() {})
+	if err := cs.sendTerminalMsg(protocol.TerminalMessage{
+		Type:      protocol.TerminalMsgSetDefault,
+		RequestID: protocol.NewID(),
+		ShellID:   target,
+	}); err != nil {
+		ts.mu.Lock()
+		ts.statusBanner = ""
+		ts.errText = err.Error()
+		ts.mu.Unlock()
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) updateTerminalViewport(cols, rows int) {
+	ts := cs.ensureTerminalState()
+	if ts == nil || cols <= 0 || rows <= 0 {
+		return
+	}
+	cols, rows = protocol.ClampTerminalSize(cols, rows)
+	ts.mu.Lock()
+	ts.desiredCols = cols
+	ts.desiredRows = rows
+	ready := ts.ready.Load() && !ts.exited && ts.openSent.Load()
+	same := cols == ts.sentCols && rows == ts.sentRows
+	ts.mu.Unlock()
+	if !ready || same {
+		return
+	}
+	cs.scheduleTerminalResize(cols, rows)
+}
+
+func (cs *controllerSession) scheduleTerminalResize(cols, rows int) {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return
+	}
+	cols, rows = protocol.ClampTerminalSize(cols, rows)
+	ts.mu.Lock()
+	delay := ts.resizeDelay
+	if delay <= 0 {
+		delay = terminalResizeDebounce
+	}
+	if ts.resizeTimer != nil {
+		ts.resizeTimer.Stop()
+	}
+	ts.resizeTimer = time.AfterFunc(delay, func() {
+		if cs.closed.Load() {
+			return
+		}
+		ts.mu.Lock()
+		ts.resizeTimer = nil
+		if !ts.ready.Load() || ts.exited || !ts.openSent.Load() {
+			ts.mu.Unlock()
+			return
+		}
+		c, r := ts.desiredCols, ts.desiredRows
+		if c <= 0 || r <= 0 {
+			c, r = cols, rows
+		}
+		c, r = protocol.ClampTerminalSize(c, r)
+		if c == ts.sentCols && r == ts.sentRows {
+			ts.mu.Unlock()
+			return
+		}
+		ts.sentCols = c
+		ts.sentRows = r
+		ts.mu.Unlock()
+		ts.screen.Resize(c, r)
+		_ = cs.sendTerminalMsg(protocol.TerminalMessage{
+			Type: protocol.TerminalMsgResize,
+			Cols: c,
+			Rows: r,
+		})
+	})
+	ts.mu.Unlock()
 }
 
 func (cs *controllerSession) scheduleTerminalUIRefresh() {
@@ -199,65 +523,211 @@ func (cs *controllerSession) handleTerminalMessage(raw []byte) {
 		return
 	}
 	switch msg.Type {
-	case protocol.TerminalMsgReady:
+	case protocol.TerminalMsgShells:
 		ts.headless.Store(true)
-		ts.ready.Store(true)
 		ts.mu.Lock()
-		ts.shell = msg.Shell
-		ts.exited = false
+		if msg.Shells != nil {
+			ts.shells = append([]protocol.ShellProfile(nil), msg.Shells...)
+		}
+		ts.defaultShell = strings.TrimSpace(msg.DefaultShell)
+		ts.canManageShells = msg.CanManageShells
+		ts.statusBanner = ""
 		ts.errText = ""
 		ts.mu.Unlock()
-		shellBase := filepath.Base(strings.TrimSpace(msg.Shell))
+		cs.updateSessionUI(func() {})
+	case protocol.TerminalMsgReady:
+		var needResize bool
+		var targetCols, targetRows int
+		ts.headless.Store(true)
+		wasReady := ts.ready.Swap(true)
+		ts.mu.Lock()
+		if msg.RequestID != "" && ts.activeRequestID != "" && msg.RequestID != ts.activeRequestID {
+			ts.mu.Unlock()
+			return
+		}
+		ts.shell = msg.Shell
+		if strings.TrimSpace(msg.ShellID) != "" {
+			ts.shellID = strings.TrimSpace(msg.ShellID)
+			ts.desiredShellID = ts.shellID
+		}
+		if msg.Shells != nil {
+			ts.shells = append([]protocol.ShellProfile(nil), msg.Shells...)
+		}
+		if msg.DefaultShell != "" || msg.Shells != nil {
+			ts.defaultShell = strings.TrimSpace(msg.DefaultShell)
+		}
+		if msg.CanManageShells {
+			ts.canManageShells = true
+		}
+		ts.exited = false
+		ts.errText = ""
+		ts.statusBanner = ""
+		if !wasReady {
+			ts.focusPending = true
+		}
+		if msg.Cols > 0 && msg.Rows > 0 {
+			ts.sentCols, ts.sentRows = protocol.ClampTerminalSize(msg.Cols, msg.Rows)
+		}
+		if ts.desiredCols > 0 && ts.desiredRows > 0 &&
+			(ts.desiredCols != ts.sentCols || ts.desiredRows != ts.sentRows) {
+			needResize = true
+			targetCols, targetRows = ts.desiredCols, ts.desiredRows
+		}
+		displayShell := resolveTerminalShellLabel(ts.shellID, ts.shell, ts.shells)
+		isShell := ts.shellMode.Load()
+		ts.mu.Unlock()
+		if needResize {
+			cs.scheduleTerminalResize(targetCols, targetRows)
+		}
 		cs.updateSessionUI(func() {
-			if shellBase != "" && shellBase != "." {
-				cs.status = "CLI · " + shellBase
+			if isShell {
+				if displayShell != "" {
+					cs.status = tr("Remote Shell") + " · " + displayShell
+				} else {
+					cs.status = tr("Remote Shell")
+				}
+			} else if displayShell != "" {
+				cs.status = "CLI · " + displayShell
 			} else {
 				cs.status = tr("CLI Terminal")
 			}
 		})
 	case protocol.TerminalMsgOutput:
+		ts.mu.Lock()
+		stale := msg.RequestID != "" && ts.activeRequestID != "" && msg.RequestID != ts.activeRequestID
+		ts.mu.Unlock()
+		if stale {
+			return
+		}
 		data, err := protocol.DecodeTerminalData(msg.Data)
 		if err != nil || len(data) == 0 {
 			return
 		}
 		ts.headless.Store(true)
-		ts.ready.Store(true)
+		wasReady := ts.ready.Swap(true)
 		ts.screen.Write(data)
+		ts.mu.Lock()
+		if !wasReady {
+			ts.focusPending = true
+		}
+		ts.scrollSeq++
+		ts.mu.Unlock()
 		cs.scheduleTerminalUIRefresh()
 	case protocol.TerminalMsgExit:
 		ts.mu.Lock()
+		if msg.RequestID != "" && ts.activeRequestID != "" && msg.RequestID != ts.activeRequestID {
+			ts.mu.Unlock()
+			return
+		}
 		ts.exited = true
 		ts.exitCode = msg.Code
+		if ts.resizeTimer != nil {
+			ts.resizeTimer.Stop()
+			ts.resizeTimer = nil
+		}
+		ts.scrollSeq++
 		ts.mu.Unlock()
 		ts.openSent.Store(false)
 		ts.screen.Write([]byte(fmt.Sprintf("\r\n[%s: %d]\r\n", tr("Shell exited"), msg.Code)))
 		cs.updateSessionUI(func() {})
 	case protocol.TerminalMsgError:
+		reqID := strings.TrimSpace(msg.RequestID)
+		errCode := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
 		ts.mu.Lock()
+		ts.statusBanner = ""
 		ts.errText = msg.Error
+		if reqID != "" && reqID == ts.activeRequestID && !ts.ready.Load() {
+			ts.activeRequestID = ""
+			ts.openSent.Store(false)
+		} else if errCode == "shell_not_found" || errCode == "terminal_failed" || errCode == "not_supported" {
+			ts.activeRequestID = ""
+			ts.openSent.Store(false)
+		}
 		ts.mu.Unlock()
 		ts.ready.Store(true)
 		cs.updateSessionUI(func() {})
 	}
+}
+
+func resolveTerminalShellLabel(shellID, shellPath string, shells []protocol.ShellProfile) string {
+	id := strings.TrimSpace(shellID)
+	if id != "" {
+		for _, sh := range shells {
+			if strings.EqualFold(sh.ID, id) && strings.TrimSpace(sh.Name) != "" {
+				return strings.TrimSpace(sh.Name)
+			}
+		}
+	}
+	base := filepath.Base(strings.TrimSpace(shellPath))
+	if base != "" && base != "." {
+		return base
+	}
+	return id
+}
+
+func (cs *controllerSession) handleTerminalInput(ev ui.InputEvent) bool {
+	ts := cs.ensureTerminalState()
+	if ts == nil {
+		return false
+	}
+	ts.mu.Lock()
+	active := ts.ready.Load() && !ts.exited
+	ts.mu.Unlock()
+	if !active {
+		return false
+	}
+	data, isPaste, handled := ts.ptyInput.encode(ev, ts.screen.ApplicationCursorKeys())
+	if !handled {
+		return false
+	}
+	if isPaste {
+		cs.pasteToTerminal()
+		return true
+	}
+	if len(data) > 0 {
+		cs.sendTerminalBytes(data)
+	}
+	return true
 }
 
 func (cs *controllerSession) sendTerminalBytes(raw []byte) {
 	if cs == nil || len(raw) == 0 {
 		return
 	}
-	cs.sendTerminalMsg(protocol.TerminalMessage{
+	_ = cs.sendTerminalMsg(protocol.TerminalMessage{
 		Type: protocol.TerminalMsgInput,
 		Data: protocol.EncodeTerminalData(raw),
 	})
 }
 
 var terminalSpecialKeySeq = map[string]string{
-	"esc": "\x1b", "tab": "\t", "ctrl+c": "\x03", "ctrl+d": "\x04", "ctrl+l": "\x0c",
+	"esc": "\x1b", "tab": "\t", "shift+tab": "\x1b[Z",
+	"ctrl+c": "\x03", "ctrl+d": "\x04", "ctrl+l": "\x0c",
+	"backspace": "\x7f",
 	"up": "\x1b[A", "down": "\x1b[B", "left": "\x1b[D", "right": "\x1b[C", "enter": "\r",
 }
 
+func lookupTerminalSpecialKeySeq(key string, appCursor bool) (string, bool) {
+	if appCursor {
+		switch key {
+		case "up":
+			return "\x1bOA", true
+		case "down":
+			return "\x1bOB", true
+		case "right":
+			return "\x1bOC", true
+		case "left":
+			return "\x1bOD", true
+		}
+	}
+	seq, ok := terminalSpecialKeySeq[key]
+	return seq, ok
+}
+
 func (cs *controllerSession) sendTerminalSpecialKey(key string) {
-	if seq, ok := terminalSpecialKeySeq[key]; ok {
+	ts := cs.ensureTerminalState()
+	appCursor := ts != nil && ts.screen != nil && ts.screen.ApplicationCursorKeys()
+	if seq, ok := lookupTerminalSpecialKeySeq(key, appCursor); ok {
 		cs.sendTerminalBytes([]byte(seq))
 	}
 }
@@ -294,6 +764,20 @@ func (cs *controllerSession) clearTerminalScreen() {
 	cs.updateSessionUI(func() {})
 }
 
+func (cs *controllerSession) copyTerminalOutput() {
+	ts := cs.ensureTerminalState()
+	if ts == nil || ts.screen == nil {
+		return
+	}
+	lines, _, _, _, _, _ := ts.screen.Snapshot()
+	txt := strings.TrimRight(strings.Join(lines, "\n"), "\n ")
+	if txt == "" {
+		return
+	}
+	_ = clipboard.New().Write(clipboard.KindText, []byte(txt))
+	cs.showSessionToast(tr("Copied to clipboard"), badgeSuccess)
+}
+
 func (cs *controllerSession) pasteToTerminal() {
 	kind, data, err := clipboard.New().Read()
 	if err != nil || kind != clipboard.KindText || len(data) == 0 {
@@ -303,69 +787,184 @@ func (cs *controllerSession) pasteToTerminal() {
 }
 
 func (cs *controllerSession) terminalSnapshot() uibridge.TerminalSessionState {
-	if cs == nil || cs.term == nil || !cs.term.headless.Load() {
+	if cs == nil || cs.term == nil || (!cs.term.headless.Load() && !cs.term.shellMode.Load()) {
 		return uibridge.TerminalSessionState{}
 	}
 	ts := cs.term
-	lines, _, _, _, _, title := ts.screen.Snapshot()
+	lines, curRow, curCol, _, _, title := ts.screen.Snapshot()
 	if len(lines) > 400 {
-		lines = lines[len(lines)-400:]
+		drop := len(lines) - 400
+		lines = lines[drop:]
+		curRow -= drop
+		if curRow < 0 {
+			curRow = 0
+		}
 	}
 	ts.mu.Lock()
-	st := uibridge.TerminalSessionState{
-		Active:    true,
-		Ready:     ts.ready.Load(),
-		Shell:     ts.shell,
-		Title:     title,
-		Lines:     lines,
-		Draft:     ts.draft,
-		Exited:    ts.exited,
-		ExitCode:  ts.exitCode,
-		ErrorText: ts.errText,
+	defer ts.mu.Unlock()
+	shells := make([]uibridge.ShellOption, 0, len(ts.shells))
+	for _, sh := range ts.shells {
+		shells = append(shells, uibridge.ShellOption{
+			ID:        sh.ID,
+			Name:      sh.Name,
+			Path:      sh.Path,
+			IsDefault: sh.IsDefault,
+		})
 	}
-	ts.mu.Unlock()
-	return st
+	ready := ts.ready.Load()
+	scrollFollow := false
+	focusReq := false
+	if ready {
+		scrollFollow = ts.scrollSeq != ts.scrollAppliedSeq
+		ts.scrollAppliedSeq = ts.scrollSeq
+		if ts.focusPending {
+			focusReq = true
+			ts.focusPending = false
+		}
+	}
+	return uibridge.TerminalSessionState{
+		Active:          true,
+		IsShellSession:  ts.shellMode.Load(),
+		Ready:           ready,
+		Shell:           ts.shell,
+		ShellID:         ts.shellID,
+		DefaultShell:    ts.defaultShell,
+		Shells:          shells,
+		CanManageShells: ts.canManageShells,
+		Title:           title,
+		Lines:           lines,
+		CurRow:          curRow,
+		CurCol:          curCol,
+		Draft:           ts.draft,
+		Exited:          ts.exited,
+		ExitCode:        ts.exitCode,
+		ErrorText:       ts.errText,
+		StatusBanner:    ts.statusBanner,
+		Handle:          &ts.handle,
+		FocusRequested:  focusReq,
+		Scroll:          &ts.scroll,
+		ScrollFollow:    scrollFollow,
+	}
 }
 
 func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette) {
 	st := cs.terminalSnapshot()
+	inputDisabled := st.Exited || !st.Ready
 	ui.Column(c).Fill().Padding(12).Gap(8).Background(p.StageBG).Children(func() {
+		// Row 1: status badge + shell switcher + pinned Restart
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			badge := tr("CLI Terminal")
-			if st.Shell != "" {
+			if st.IsShellSession {
+				badge = tr("Remote Shell")
+			}
+			activeShellName := ""
+			for _, sh := range st.Shells {
+				if st.ShellID != "" && strings.EqualFold(sh.ID, st.ShellID) {
+					activeShellName = sh.Name
+					break
+				}
+			}
+			if activeShellName != "" {
+				badge += " · " + activeShellName
+			} else if st.Shell != "" {
 				badge += " · " + filepath.Base(st.Shell)
 			}
-			pillBadge(c, p, badge, badgeSuccess)
-			if st.Title != "" {
-				ui.Text(c, st.Title).FontSize(11).TextColor(p.TextMuted).SingleLine().Grow(1)
-			} else {
-				ui.Box(c).Grow(1)
-			}
-			for _, item := range []struct{ label, key string }{
-				{"Esc", "esc"}, {"Tab", "tab"}, {"Ctrl+C", "ctrl+c"}, {"Ctrl+D", "ctrl+d"},
-				{"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
-			} {
-				k := item.key
-				sessionToolButton(c, p, item.label, false, false, false, func() { cs.sendTerminalSpecialKey(k) }).Height(24)
-			}
-			sessionToolButton(c, p, tr("Paste"), false, false, false, cs.pasteToTerminal).Height(24)
-			sessionToolButton(c, p, tr("Clear"), false, false, false, cs.clearTerminalScreen).Height(24)
+			tone := badgeSuccess
 			if st.Exited {
-				sessionToolButton(c, p, tr("Restart shell"), true, false, false, cs.restartRemoteTerminal).Height(24)
+				tone = badgeNeutral
 			}
+			pillBadge(c, p, badge, tone)
+
+			if len(st.Shells) > 0 {
+				ui.ScrollHorizontal(c).Shrink(1).MinWidth(0).Height(26).Scrollbars(false).Children(func() {
+					ui.Row(c).Gap(4).AlignItems(ui.Center).Height(26).Children(func() {
+						for _, item := range st.Shells {
+							sh := item
+							selected := st.ShellID != "" && strings.EqualFold(sh.ID, st.ShellID)
+							lbl := sh.Name
+							if (st.DefaultShell != "" && strings.EqualFold(st.DefaultShell, sh.ID)) || (st.DefaultShell == "" && sh.IsDefault) {
+								lbl += " · " + tr("Default")
+							}
+							sessionToolButton(c, p, lbl, selected, false, false, func() {
+								cs.switchRemoteShell(sh.ID)
+							}).Height(24)
+						}
+					})
+				})
+				if st.CanManageShells && st.ShellID != "" && !strings.EqualFold(st.ShellID, st.DefaultShell) {
+					sessionToolButton(c, p, tr("Set as default"), false, false, false, func() {
+						cs.setRemoteDefaultShell(st.ShellID)
+					}).Height(24)
+				}
+			}
+
+			if st.Title != "" {
+				ui.Text(c, st.Title).FontSize(11).TextColor(p.TextMuted).SingleLine().TruncateMiddle().Grow(1).MinWidth(0)
+			} else {
+				ui.Box(c).Grow(1).MinWidth(0)
+			}
+
+			if st.Exited || st.IsShellSession {
+				sessionToolButton(c, p, tr("Restart shell"), st.Exited, false, false, cs.restartRemoteTerminal).Height(24)
+			}
+		})
+
+		// Row 2: narrow-window-safe scrollable special keys & clipboard tools
+		ui.ScrollHorizontal(c).WidthPercent(100).Height(26).Shrink(0).Scrollbars(false).Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Height(26).Children(func() {
+				for _, item := range []struct{ label, key string }{
+					{"Esc", "esc"}, {"Tab", "tab"}, {"Shift+Tab", "shift+tab"},
+					{"Ctrl+C", "ctrl+c"}, {"Ctrl+D", "ctrl+d"}, {"⌫", "backspace"},
+					{"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
+				} {
+					k := item.key
+					sessionToolButton(c, p, item.label, false, false, inputDisabled, func() { cs.sendTerminalSpecialKey(k) }).Height(24)
+				}
+				sessionToolButton(c, p, tr("Paste"), false, false, inputDisabled, cs.pasteToTerminal).Height(24)
+				sessionToolButton(c, p, tr("Copy"), false, false, false, cs.copyTerminalOutput).Height(24)
+				sessionToolButton(c, p, tr("Clear"), false, false, false, cs.clearTerminalScreen).Height(24)
+			})
 		})
 
 		if st.ErrorText != "" {
 			ui.Text(c, st.ErrorText).FontSize(11.5).TextColor(p.Danger)
+		} else if st.StatusBanner != "" {
+			ui.Text(c, st.StatusBanner).FontSize(11.5).TextColor(p.TextMuted)
 		}
 
-		ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
-			Background(p.CardBG).Border(1, p.Border).Children(func() {
-			output := strings.Join(st.Lines, "\n")
+		uibridge.ApplyAutoScroll(st.Scroll, st.ScrollFollow, false)
+		caretRect := uibridge.ComputeTerminalCaretRect(st.CurRow, st.CurCol, st.Scroll, 10, 10, 12.5, 1.4)
+		termScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
+			Background(p.CardBG).Border(1, p.Border).
+			Focusable().
+			TextCaret(caretRect).
+			HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputPointerDown {
+					if st.Handle != nil {
+						st.Handle.Focus(c)
+					}
+					return true
+				}
+				return cs.handleTerminalInput(ev)
+			})
+		if st.Handle != nil {
+			termScroll.Bind(st.Handle)
+		}
+		if st.FocusRequested {
+			termScroll.Focus(ui.FocusOptions{PreventScroll: true})
+		}
+		if st.Scroll != nil {
+			termScroll.TrackScroll(st.Scroll)
+		}
+		if cols, rows, ok := uibridge.EstimateAgentPtySize(termScroll.Bounds(), 10, 10, 12.5, 1.4); ok {
+			cs.updateTerminalViewport(cols, rows)
+		}
+		termScroll.Children(func() {
+			output := uibridge.RenderTerminalLinesWithCursor(st.Lines, st.CurRow, st.CurCol, st.Ready && !st.Exited)
 			if output == "" {
 				output = tr("Waiting for remote shell…")
 			}
-			ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text).Selectable()
+			ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 		})
 
 		draft := st.Draft
@@ -374,15 +973,15 @@ func (cs *controllerSession) renderLegacyTerminalStage(c *ui.Context, p palette)
 				inp := ui.TextInputBase(c, &draft).
 					Placeholder(tr("Type command and press Enter…")).
 					Grow(1).HeightPercent(100).FocusRing(false).FontSize(12.5).
-					TextColor(p.Text).PlaceholderColor(p.TextMuted).AutoFocus()
+					TextColor(p.Text).PlaceholderColor(p.TextMuted).Disabled(inputDisabled)
 				if inp.Changed() {
 					cs.setTerminalDraft(draft)
 				}
-				if inp.Submitted() {
+				if inp.Submitted() && !inputDisabled {
 					cs.submitTerminalDraft()
 				}
 			})
-			primaryButton(c, p, "Send", nil, false, cs.submitTerminalDraft).Height(34)
+			primaryButton(c, p, "Send", nil, inputDisabled, cs.submitTerminalDraft).Height(34)
 		})
 	})
 }

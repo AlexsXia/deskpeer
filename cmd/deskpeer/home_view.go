@@ -535,28 +535,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 			// 3. Two-Row Bottom Action Dock (prevents segmented/checkbox collisions at 1060-1280px)
 			// Row 1: Pre-connect channels + route readiness
 			ui.Row(c).WidthPercent(100).Height(34).Padding(0, 12).Gap(10).AlignItems(ui.Center).Background(p.SurfaceSubtle).Shrink(0).Children(func() {
-				tText(c, "Pre-connect Channels").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).Shrink(0)
-				ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-					prevInput := a.preConnectChannels.Input
-					prevClip := a.preConnectChannels.Clipboard
-					prevFiles := a.preConnectChannels.FileTransfer
-					prevAudio := a.preConnectChannels.Audio
-					tCheckbox(c, &a.preConnectChannels.Input, "Input")
-					tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
-					tCheckbox(c, &a.preConnectChannels.FileTransfer, "Files")
-					tCheckbox(c, &a.preConnectChannels.Audio, "Audio")
-					if a.preConnectChannels.Input != prevInput || a.preConnectChannels.Audio != prevAudio ||
-						a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
-						a.localPrefs.DefaultChannels = a.preConnectChannels
-						_ = saveLocalPrefs(a.localPrefs)
-						if a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
-							a.persistSettingsChange(func(next *client.AccountPreferences) {
-								next.DefaultAllowClipboard = a.preConnectChannels.Clipboard
-								next.DefaultAllowFiles = a.preConnectChannels.FileTransfer
-							})
-						}
-					}
-				})
+				a.renderLegacyWorkbenchChannelsRow(c, p)
 				ui.Box(c).Grow(1)
 				statusDot := p.TextMuted
 				statusLabel := "Device offline"

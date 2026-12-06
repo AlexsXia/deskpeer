@@ -45,8 +45,13 @@ type AgentCLISettingsState struct {
 	DraftPromptArgs      string
 	DraftPtyArgs         string
 	EditingAgentID       string
+	EditCustom           bool
+	EditName             string
 	EditBinaryPath       string
 	EditDefaultModel     string
+	EditCustomMode       int // 0=pty_only, 1=prompt_flag
+	EditPromptArgs       string
+	EditPtyArgs          string
 	EditExtraArgs        string
 	Status               string
 	Error                string
@@ -61,9 +66,13 @@ type AgentCLISettingsActions struct {
 	RemoveCustomAgent     func(id string)
 	StartEditAgent        func(id string)
 	CancelEditAgent       func()
+	SetEditName           func(string)
 	SetEditBinaryPath     func(string)
 	PickEditBinaryPath    func()
 	SetEditDefaultModel   func(string)
+	SetEditCustomMode     func(int)
+	SetEditPromptArgs     func(string)
+	SetEditPtyArgs        func(string)
 	SetEditExtraArgs      func(string)
 	SaveAgentConfig       func()
 	SetAddFormOpen        func(bool)
@@ -104,6 +113,9 @@ func (a AgentCLISettingsActions) safe() AgentCLISettingsActions {
 	if out.CancelEditAgent == nil {
 		out.CancelEditAgent = func() {}
 	}
+	if out.SetEditName == nil {
+		out.SetEditName = func(string) {}
+	}
 	if out.SetEditBinaryPath == nil {
 		out.SetEditBinaryPath = func(string) {}
 	}
@@ -112,6 +124,15 @@ func (a AgentCLISettingsActions) safe() AgentCLISettingsActions {
 	}
 	if out.SetEditDefaultModel == nil {
 		out.SetEditDefaultModel = func(string) {}
+	}
+	if out.SetEditCustomMode == nil {
+		out.SetEditCustomMode = func(int) {}
+	}
+	if out.SetEditPromptArgs == nil {
+		out.SetEditPromptArgs = func(string) {}
+	}
+	if out.SetEditPtyArgs == nil {
+		out.SetEditPtyArgs = func(string) {}
 	}
 	if out.SetEditExtraArgs == nil {
 		out.SetEditExtraArgs = func(string) {}

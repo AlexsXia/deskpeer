@@ -303,6 +303,7 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 	})
 
 	a.renderLegacyAgentCLISettingsCard(c, p)
+	a.renderLegacyHostShellSettingsCard(c, p)
 }
 
 func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {

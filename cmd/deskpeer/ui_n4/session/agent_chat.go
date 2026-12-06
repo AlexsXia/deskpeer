@@ -93,9 +93,9 @@ func renderAgentChatStage(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		}
 
 		if ag.ErrorText != "" {
-			kit.Banner(c, tok, icons.ShieldAlert, ag.ErrorText, "", styles.ToneDanger, nil)
+			kit.Banner(c, tok, icons.ShieldAlert, act.Translate("Agent CLI error"), ag.ErrorText, styles.ToneDanger, nil)
 		} else if ag.StatusBanner != "" {
-			kit.Banner(c, tok, icons.Info, ag.StatusBanner, "", styles.ToneNeutral, nil)
+			kit.Banner(c, tok, icons.Info, act.Translate("Status"), ag.StatusBanner, styles.ToneNeutral, nil)
 		}
 
 		// Scrollable chat timeline with bottom-pinned auto-scroll
@@ -219,16 +219,14 @@ func renderAgentMessage(
 				}
 			}
 
-			if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
-				status := msg.StatusText
-				if status == "" {
-					status = act.Translate("Waiting for agent output…")
-				}
-				ui.Text(c, status).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
+			if strings.TrimSpace(msg.StatusText) != "" {
+				ui.Text(c, msg.StatusText).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
+			} else if strings.TrimSpace(msg.Text) == "" && msg.Streaming && len(msg.Tools) == 0 && msg.Thinking == "" {
+				ui.Text(c, act.Translate("Waiting for agent output…")).FontSize(styles.TextSM).TextColor(tok.ColorTextMuted)
 			}
 
 			if msg.ErrorText != "" {
-				kit.Banner(c, tok, icons.Alert, msg.ErrorText, "", styles.ToneDanger, nil)
+				kit.Banner(c, tok, icons.Alert, act.Translate("Agent CLI error"), msg.ErrorText, styles.ToneDanger, nil)
 			}
 
 			if meta := formatAgentTurnFooter(msg, act); meta != "" {

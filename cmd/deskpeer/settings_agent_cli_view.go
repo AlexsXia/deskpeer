@@ -182,44 +182,127 @@ func (a *app) renderLegacyAgentCLIRow(c *ui.Context, p palette, s uibridge.Agent
 			if item.Custom {
 				secondaryButton(c, p, "Remove", nil, false, func() { act.RemoveCustomAgent(item.ID) }).Height(24)
 			}
+			disableToggle := !item.Detected && !item.Enabled && !item.Custom
 			en := item.Enabled
-			tToggle(c, &en, item.Name)
-			if en != item.Enabled && (item.Detected || item.Custom || !en) {
+			tToggle(c, &en, item.Name).Disabled(disableToggle)
+			if en != item.Enabled && !disableToggle {
 				act.ToggleAgent(item.ID, en)
 			}
 		})
 		if editing {
-			a.renderLegacyAgentConfigEditor(c, p, s, act)
+			a.renderLegacyAgentConfigEditor(c, p, s, item, act)
 		}
 	})
 }
 
-func (a *app) renderLegacyAgentConfigEditor(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+func renderLegacyLabeledField(c *ui.Context, p palette, label string, grow float32, body func()) {
+	col := ui.Column(c).Gap(3).MinWidth(0)
+	if grow > 0 {
+		col.Grow(grow)
+	} else {
+		col.WidthPercent(100)
+	}
+	col.Children(func() {
+		if label != "" {
+			tText(c, label).FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+		}
+		body()
+	})
+}
+
+func (a *app) renderLegacyAgentConfigEditor(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, item uibridge.AgentCLISettingsItem, act uibridge.AgentCLISettingsActions) {
+	if item.Custom || s.EditCustom {
+		a.renderLegacyCustomAgentConfigEditor(c, p, s, act)
+		return
+	}
 	bin := s.EditBinaryPath
 	model := s.EditDefaultModel
 	extra := s.EditExtraArgs
 
 	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.CardBG).Border(1, p.AccentSoftBorder).Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
-			textInputField(c, p, &bin, textInputOptions{
-				Label: "Binary path override (optional)", Placeholder: "Leave blank to auto-detect in PATH", Height: 30,
-				OnChange: func() { act.SetEditBinaryPath(bin) },
-			}).Grow(1)
+			renderLegacyLabeledField(c, p, "Binary path override (optional)", 1, func() {
+				textInputField(c, p, &bin, textInputOptions{
+					Label: "Binary path override (optional)", Placeholder: "Leave blank to auto-detect in PATH", Height: 30,
+					OnChange: func() { act.SetEditBinaryPath(bin) },
+				})
+			})
 			secondaryButton(c, p, "Browse…", nil, false, act.PickEditBinaryPath).Height(30)
 		})
 		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
-			textInputField(c, p, &model, textInputOptions{
-				Label: "Default model (optional)", Placeholder: "claude-sonnet-4-5 / o3 / gemini-2.5-pro", Height: 30,
-				OnChange: func() { act.SetEditDefaultModel(model) },
-			}).Grow(1)
-			textInputField(c, p, &extra, textInputOptions{
-				Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
-				OnChange: func() { act.SetEditExtraArgs(extra) },
-			}).Grow(1)
+			renderLegacyLabeledField(c, p, "Default model (optional)", 1, func() {
+				textInputField(c, p, &model, textInputOptions{
+					Label: "Default model (optional)", Placeholder: "claude-sonnet-4-5 / o3 / gemini-2.5-pro", Height: 30,
+					OnChange: func() { act.SetEditDefaultModel(model) },
+				})
+			})
+			renderLegacyLabeledField(c, p, "Extra CLI arguments (optional)", 1, func() {
+				textInputField(c, p, &extra, textInputOptions{
+					Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
+					OnChange: func() { act.SetEditExtraArgs(extra) },
+				})
+			})
 		})
 		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 			secondaryButton(c, p, "Cancel", nil, false, act.CancelEditAgent).Height(26)
 			primaryButton(c, p, "Save", nil, false, act.SaveAgentConfig).Height(26)
+		})
+	})
+}
+
+func (a *app) renderLegacyCustomAgentConfigEditor(c *ui.Context, p palette, s uibridge.AgentCLISettingsState, act uibridge.AgentCLISettingsActions) {
+	name := s.EditName
+	bin := s.EditBinaryPath
+	mode := s.EditCustomMode
+	pArgs := s.EditPromptArgs
+	ptyArgs := s.EditPtyArgs
+	extra := s.EditExtraArgs
+
+	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.CardBG).Border(1, p.AccentSoftBorder).Children(func() {
+		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
+			renderLegacyLabeledField(c, p, "Display name", 1, func() {
+				textInputField(c, p, &name, textInputOptions{
+					Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
+					OnChange: func() { act.SetEditName(name) },
+				})
+			})
+			renderLegacyLabeledField(c, p, "Binary path", 2, func() {
+				textInputField(c, p, &bin, textInputOptions{
+					Label: "Binary path", Placeholder: "/usr/local/bin/my-agent", Height: 30,
+					OnChange: func() { act.SetEditBinaryPath(bin) },
+				})
+			})
+			secondaryButton(c, p, "Browse…", nil, false, act.PickEditBinaryPath).Height(30)
+		})
+		tText(c, "Execution mode").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
+		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
+			act.SetEditCustomMode(mode)
+		}
+		if mode == 1 {
+			renderLegacyLabeledField(c, p, "Prompt arguments", 0, func() {
+				textInputField(c, p, &pArgs, textInputOptions{
+					Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
+					OnChange: func() { act.SetEditPromptArgs(pArgs) },
+				})
+			})
+		}
+		ui.Row(c).WidthPercent(100).Gap(6).Children(func() {
+			renderLegacyLabeledField(c, p, "PTY arguments (optional)", 1, func() {
+				textInputField(c, p, &ptyArgs, textInputOptions{
+					Label: "PTY arguments (optional)", Placeholder: "--interactive", Height: 30,
+					OnChange: func() { act.SetEditPtyArgs(ptyArgs) },
+				})
+			})
+			renderLegacyLabeledField(c, p, "Extra CLI arguments (optional)", 1, func() {
+				textInputField(c, p, &extra, textInputOptions{
+					Label: "Extra CLI arguments (optional)", Placeholder: "--verbose", Height: 30,
+					OnChange: func() { act.SetEditExtraArgs(extra) },
+				})
+			})
+		})
+		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
+			secondaryButton(c, p, "Cancel", nil, false, act.CancelEditAgent).Height(26)
+			primaryButton(c, p, "Save", nil, strings.TrimSpace(bin) == "", act.SaveAgentConfig).Height(26)
 		})
 	})
 }
@@ -233,28 +316,37 @@ func (a *app) renderLegacyAgentCustomForm(c *ui.Context, p palette, s uibridge.A
 
 	ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).Children(func() {
 		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.End).Children(func() {
-			textInputField(c, p, &name, textInputOptions{
-				Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
-				OnChange: func() { act.SetDraftName(name) },
-			}).Grow(1)
-			textInputField(c, p, &bin, textInputOptions{
-				Label: "Binary path", Placeholder: "/usr/local/bin/my-agent", Height: 30,
-				OnChange: func() { act.SetDraftBinary(bin) },
-			}).Grow(2)
+			renderLegacyLabeledField(c, p, "Display name", 1, func() {
+				textInputField(c, p, &name, textInputOptions{
+					Label: "Display name", Placeholder: "My Custom CLI", Height: 30,
+					OnChange: func() { act.SetDraftName(name) },
+				})
+			})
+			renderLegacyLabeledField(c, p, "Binary path", 2, func() {
+				textInputField(c, p, &bin, textInputOptions{
+					Label: "Binary path", Placeholder: "/usr/local/bin/my-agent", Height: 30,
+					OnChange: func() { act.SetDraftBinary(bin) },
+				})
+			})
 			secondaryButton(c, p, "Browse…", nil, false, act.PickDraftBinary).Height(30)
 		})
+		tText(c, "Execution mode").FontSize(10.5).FontWeight(650).TextColor(p.TextMuted)
 		if craftedSegmentedFull(c, p, &mode, tr("Execution mode"), "PTY only", "Prompt flag") {
 			act.SetDraftMode(mode)
 		}
 		if mode == 1 {
-			textInputField(c, p, &pArgs, textInputOptions{
-				Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
-				OnChange: func() { act.SetDraftPromptArgs(pArgs) },
+			renderLegacyLabeledField(c, p, "Prompt arguments", 0, func() {
+				textInputField(c, p, &pArgs, textInputOptions{
+					Label: "Prompt arguments", Placeholder: "-p {{prompt}} --output-format stream-json", Height: 30,
+					OnChange: func() { act.SetDraftPromptArgs(pArgs) },
+				})
 			})
 		}
-		textInputField(c, p, &ptyArgs, textInputOptions{
-			Label: "PTY arguments (optional)", Placeholder: "--interactive", Height: 30,
-			OnChange: func() { act.SetDraftPtyArgs(ptyArgs) },
+		renderLegacyLabeledField(c, p, "PTY arguments (optional)", 0, func() {
+			textInputField(c, p, &ptyArgs, textInputOptions{
+				Label: "PTY arguments (optional)", Placeholder: "--interactive", Height: 30,
+				OnChange: func() { act.SetDraftPtyArgs(ptyArgs) },
+			})
 		})
 		ui.Row(c).WidthPercent(100).Gap(8).Justify(ui.End).Children(func() {
 			secondaryButton(c, p, "Cancel", nil, false, func() { act.SetAddFormOpen(false) }).Height(28)

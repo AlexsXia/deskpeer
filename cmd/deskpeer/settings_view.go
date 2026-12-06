@@ -158,6 +158,8 @@ func (a *app) settingsSidebar(c *ui.Context, p palette, activeCat int, fp string
 							a.settingsCategory = settingsCatSecurity
 							a.recordingShortcutID = ""
 							a.shortcutEditErr = ""
+							a.loadAgentCLISettings()
+							a.refreshHostShellOptions()
 							a.detectAgentCLIsAsync(false)
 						})
 						if isDarwinSettings() {

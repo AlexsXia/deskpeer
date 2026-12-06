@@ -340,6 +340,8 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 	quickPermMode := a.quickPermissionMode
 	requestedMonitor := a.selectedMonitorIdx
 	sessionKind := protocol.NormalizeSessionKind(sessionKindOverride)
+	initialShellID := a.pendingShellID
+	a.pendingShellID = ""
 	preferredCodec := protocol.NormalizeVideoCodec(protocol.VideoCodec(strings.ToLower(strings.TrimSpace(a.accountPrefs.DefaultCodec))))
 	requestedPerms := protocol.AllPermissions()
 	if !requestedChannels.Input {
@@ -480,14 +482,14 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		sysPlayer, micPlayer := newSessionAudioPlayers(sessionKind)
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
-			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind),
+			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID),
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
 			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
 			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 		}
-		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
+		cs.audioSystemOn.Store(requestedPerms.AudioSystem && !cs.isNonDesktopMode())
 		cs.audioMicOn.Store(false)
-		cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isAgentMode())
+		cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isNonDesktopMode())
 		cs.permissions = requestedPerms
 		cs.bindChannels()
 		peer.OnTrack(cs.attachVideoTrack)
@@ -632,7 +634,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			a.status = "Session connecting"
 			cs.initDesktopBitmap()
 			cs.sessionWinFocused.Store(true)
-			if !cs.isAgentMode() {
+			if !cs.isNonDesktopMode() {
 				cs.startWinKeyHook()
 			}
 			if existing := a.sessionWin.Load(); existing != nil {
@@ -668,7 +670,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				a.sessionWin.Store(win)
 			}
 		})
-		if !cs.isAgentMode() {
+		if !cs.isNonDesktopMode() {
 			go cs.videoDisplayLoop()
 		}
 		go cs.receiveLoop()
@@ -681,7 +683,7 @@ func (cs *controllerSession) bindChannels() {
 		cs.handleControl(msg.Data)
 	})
 	cs.channels.Control.OnOpen(func() {
-		if !cs.isAgentMode() {
+		if !cs.isNonDesktopMode() {
 			cs.sendAudioState()
 		}
 	})
@@ -718,7 +720,7 @@ func (cs *controllerSession) bindChannels() {
 		})
 	}
 	cs.channels.Clipboard.OnOpen(func() {
-		if !cs.isAgentMode() {
+		if !cs.isNonDesktopMode() {
 			cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
 		}
 	})
@@ -776,7 +778,7 @@ func (cs *controllerSession) toggleAudio(source audio.Source) {
 }
 
 func (cs *controllerSession) sendAudioState() {
-	if cs == nil || cs.channels.Control == nil || cs.isAgentMode() {
+	if cs == nil || cs.channels.Control == nil || cs.isNonDesktopMode() {
 		return
 	}
 	system := cs.audioSystemOn.Load()
@@ -980,7 +982,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 	}
 	switch message.Type {
 	case protocol.ControlPermissions:
-		if message.Permissions != nil && !cs.isAgentMode() {
+		if message.Permissions != nil && !cs.isNonDesktopMode() {
 			cs.setPermissions(*message.Permissions)
 		}
 		cs.setRemoteSystemActions(message.SystemActions)
@@ -1287,9 +1289,9 @@ func (a *app) sessionView(c *ui.Context) {
 							})
 						}
 					}
-					renderSessionStageOverlay(c, p, stageStatus, a.closeSession)
+					renderSessionStageOverlay(c, p, stageStatus, a.closeSession, a.reconnectSessionViaTURN)
 				})
-				if cs != nil && !cs.isAgentMode() {
+				if cs != nil && !cs.isNonDesktopMode() {
 					cs.diagnosticsDrawer(c, p)
 				}
 			})
@@ -1867,7 +1869,7 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 }
 
 func (a *app) registerSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
-	if a == nil || c == nil || (cs != nil && cs.isAgentMode()) {
+	if a == nil || c == nil || (cs != nil && cs.isNonDesktopMode()) {
 		return
 	}
 	prefs := a.shortcutPrefs()
@@ -2390,6 +2392,7 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 	retryPIN := cs.getUnattendedPIN()
 	retryUnattended := retryPIN != ""
 	retryKind := cs.sessionKind()
+	retryShellID := cs.activeShellID()
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
 	if natprobe.Default().Cached().Type == natprobe.TypeUnknown {
 		natprobe.Default().Invalidate()
@@ -2403,6 +2406,7 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 		cs.close()
 		cs.app.busy = false
 		cs.app.err = ""
+		cs.app.pendingShellID = retryShellID
 		retryStatus := tr("P2P direct connection blocked; retrying once automatically…")
 		cs.app.status = retryStatus
 		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended, retryKind)
@@ -2684,7 +2688,10 @@ func (cs *controllerSession) close() {
 	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
+	cs.closeAgentPTY()
+	cs.closeRemoteTerminal()
 	cs.cleanupAgentTimers()
+	cs.cleanupTerminalTimers()
 	cs.stopWinKeyHook()
 	cs.releaseAll()
 	cs.closeDone()

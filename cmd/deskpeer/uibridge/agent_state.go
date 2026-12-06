@@ -103,13 +103,17 @@ type AgentSessionState struct {
 	ErrorText            string
 
 	// Constrained Agent PTY mode state
-	PtyReady    bool
-	PtyTitle    string
-	PtyLines    []string
-	PtyDraft    string
-	PtyExited   bool
-	PtyExitCode int
-	PtyError    string
+	PtyReady          bool
+	PtyTitle          string
+	PtyLines          []string
+	PtyCurRow         int
+	PtyCurCol         int
+	PtyDraft          string
+	PtyExited         bool
+	PtyExitCode       int
+	PtyError          string
+	PtyHandle         *ui.Handle
+	PtyFocusRequested bool
 
 	// UI-thread scroll tracking hooks (managed by sessionAgentState)
 	ChatScroll        *ui.ScrollState
@@ -131,7 +135,7 @@ type AgentSessionActions struct {
 	AuthorizeRoot    func(path string)
 	ChangeRemoteRoot func(string)
 	ToggleHistory    func()
-	SelectHistory    func(conversationID string)
+	SelectHistory    func(agentID, conversationID string)
 	NewChat          func()
 	ChangeDraft      func(string)
 	SendPrompt       func()
@@ -146,6 +150,7 @@ type AgentSessionActions struct {
 	HandlePtyInput   func(ev ui.InputEvent) bool
 	ResizePty        func(cols, rows int)
 	PastePty         func()
+	CopyPtyOutput    func()
 	ClearPty         func()
 	RestartPty       func()
 }
@@ -183,7 +188,7 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 		out.ToggleHistory = func() {}
 	}
 	if out.SelectHistory == nil {
-		out.SelectHistory = func(string) {}
+		out.SelectHistory = func(string, string) {}
 	}
 	if out.NewChat == nil {
 		out.NewChat = func() {}
@@ -230,6 +235,9 @@ func (a AgentSessionActions) Safe() AgentSessionActions {
 	}
 	if out.PastePty == nil {
 		out.PastePty = func() {}
+	}
+	if out.CopyPtyOutput == nil {
+		out.CopyPtyOutput = func() {}
 	}
 	if out.ClearPty == nil {
 		out.ClearPty = func() {}
