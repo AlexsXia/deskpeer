@@ -41,14 +41,18 @@ type StreamRunRequest struct {
 	Mode           string
 	Model          string
 	OnEvent        func(protocol.AgentStreamEvent)
+	// OnPTYClosed, when non-nil, is invoked right as RunStream tears down an
+	// active restricted PTY after pre-flight validation succeeds.
+	OnPTYClosed func()
 }
 
 // StreamRunResult summarizes a completed or cancelled streaming Agent CLI run.
 type StreamRunResult struct {
-	ConversationID string
-	ExitCode       int
-	Cancelled      bool
-	DurationMs     int64
+	ConversationID          string
+	ConfirmedConversationID bool
+	ExitCode                int
+	Cancelled               bool
+	DurationMs              int64
 }
 
 // PTYOpenRequest configures a restricted PTY launch for a whitelisted Agent CLI.
@@ -154,6 +158,9 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	r.mu.Unlock()
 
 	if oldPTY != nil {
+		if req.OnPTYClosed != nil {
+			req.OnPTYClosed()
+		}
 		_ = oldPTY.Close()
 	}
 
@@ -216,7 +223,7 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 
 	parser := NewStreamParser(req.Agent.Kind)
 	if strings.TrimSpace(req.ConversationID) != "" {
-		parser.captureConversationID(req.ConversationID)
+		parser.seedConversationID(req.ConversationID)
 	}
 
 	var stderrBuf bytes.Buffer
@@ -293,7 +300,11 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 
 	durMs := time.Since(startedAt).Milliseconds()
 	cancelled := runCtx.Err() != nil
-	convID := parser.ConversationID()
+	confirmedConvID := parser.ConfirmedConversationID() || (!cancelled && exitCode == 0 && waitErr == nil && parser.ConversationID() != "")
+	convID := ""
+	if confirmedConvID {
+		convID = parser.ConversationID()
+	}
 
 	if !parser.SawTurnDone() {
 		if cancelled {
@@ -335,10 +346,11 @@ func (r *Runner) RunStream(ctx context.Context, req StreamRunRequest) (StreamRun
 	}
 
 	return StreamRunResult{
-		ConversationID: convID,
-		ExitCode:       exitCode,
-		Cancelled:      cancelled,
-		DurationMs:     durMs,
+		ConversationID:          convID,
+		ConfirmedConversationID: confirmedConvID,
+		ExitCode:                exitCode,
+		Cancelled:               cancelled,
+		DurationMs:              durMs,
 	}, nil
 }
 
@@ -639,7 +651,7 @@ func mergePathIntoEnv(base []string, extraDirs []string) []string {
 }
 
 func enrichedEnv() []string {
-	return mergePathIntoEnv(os.Environ(), candidateSearchDirs())
+	return mergePathIntoEnv(terminal.SanitizeChildEnv(os.Environ()), candidateSearchDirs())
 }
 
 func extraPATHOverlay() []string {

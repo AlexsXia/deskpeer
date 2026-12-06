@@ -125,16 +125,13 @@ func IsRunningAsSystem() bool {
 	return tu.User.Sid.Equals(sysSID)
 }
 
-// ActiveConsoleUserHomeDir resolves the active console user's profile directory.
+// ActiveConsoleUserHomeDir resolves the active console user's profile directory
+// after verifying that the active console user matches DeskPeerService's SCM
+// owner SID (when running as LocalSystem).
 func ActiveConsoleUserHomeDir() (string, error) {
-	sessionID := windows.WTSGetActiveConsoleSessionId()
-	if sessionID == 0 || sessionID == 0xFFFFFFFF {
-		return "", errors.New("no active Windows console user session")
-	}
-	var userToken windows.Token
-	r1, _, callErr := procWTSQueryUserToken.Call(uintptr(sessionID), uintptr(unsafe.Pointer(&userToken)))
-	if r1 == 0 {
-		return "", fmt.Errorf("WTSQueryUserToken: %w", callErr)
+	userToken, err := queryVerifiedConsoleUserToken()
+	if err != nil {
+		return "", err
 	}
 	defer userToken.Close()
 

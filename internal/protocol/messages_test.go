@@ -183,3 +183,26 @@ func TestNormalizeTURNHostAndJSONRoundTrip(t *testing.T) {
 		t.Fatalf("decoded turn_host = %q", got.TURNHost)
 	}
 }
+
+func TestNormalizeSessionKindAndShellCapability(t *testing.T) {
+	if CapabilityShell != "shell" {
+		t.Fatalf("CapabilityShell = %q, want shell", CapabilityShell)
+	}
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", SessionKindDesktop},
+		{"desktop", SessionKindDesktop},
+		{"unknown", SessionKindDesktop},
+		{"agent", SessionKindAgent},
+		{" AGENT ", SessionKindAgent},
+		{"shell", SessionKindShell},
+		{" ShElL ", SessionKindShell},
+	}
+	for _, tc := range cases {
+		if got := NormalizeSessionKind(tc.in); got != tc.want {
+			t.Errorf("NormalizeSessionKind(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

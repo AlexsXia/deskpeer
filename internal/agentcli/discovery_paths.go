@@ -24,20 +24,70 @@ func candidateSearchDirs() []string {
 	home, _ := os.UserHomeDir()
 	localAppData := os.Getenv("LOCALAPPDATA")
 	appData := os.Getenv("APPDATA")
-	if runtime.GOOS == "windows" && (winlock.IsRunningAsSystem() || winlock.IsSystemProfileDir(home)) {
-		if activeHome, err := winlock.ActiveConsoleUserHomeDir(); err == nil && strings.TrimSpace(activeHome) != "" {
-			home = strings.TrimSpace(activeHome)
-			localAppData = filepath.Join(home, "AppData", "Local")
-			appData = filepath.Join(home, "AppData", "Roaming")
+	pathEnv := os.Getenv("PATH")
+	pathEnv, home, localAppData, appData = resolveSystemCandidateInputs(
+		runtime.GOOS,
+		winlock.IsRunningAsSystem(),
+		pathEnv,
+		home,
+		localAppData,
+		appData,
+		winlock.ActiveConsoleUserHomeDir,
+		winlock.ActiveConsoleUserPath,
+	)
+	return candidateSearchDirsFor(runtime.GOOS, pathEnv, home, localAppData, appData)
+}
+
+func resolveSystemCandidateInputs(
+	goos string,
+	isSystem bool,
+	pathEnv, home, localAppData, appData string,
+	activeHomeFn func() (string, error),
+	activePathFn func() (string, error),
+) (outPath, outHome, outLocalAppData, outAppData string) {
+	outPath = pathEnv
+	outHome = home
+	outLocalAppData = localAppData
+	outAppData = appData
+	if goos != "windows" || (!isSystem && !winlock.IsSystemProfileDir(home)) {
+		return outPath, outHome, outLocalAppData, outAppData
+	}
+	if activeHomeFn != nil {
+		if activeHome, err := activeHomeFn(); err == nil && strings.TrimSpace(activeHome) != "" {
+			cleanHome := strings.TrimRight(strings.TrimSpace(activeHome), `\/`)
+			sep := `\`
+			if !strings.Contains(cleanHome, `\`) && strings.Contains(cleanHome, "/") {
+				sep = "/"
+			}
+			outHome = cleanHome
+			outLocalAppData = cleanHome + sep + "AppData" + sep + "Local"
+			outAppData = cleanHome + sep + "AppData" + sep + "Roaming"
+			if activePathFn != nil {
+				if userPath, pErr := activePathFn(); pErr == nil && strings.TrimSpace(userPath) != "" {
+					listSep := ";"
+					if outPath != "" {
+						outPath = strings.TrimSpace(userPath) + listSep + outPath
+					} else {
+						outPath = strings.TrimSpace(userPath)
+					}
+				}
+			}
+			return outPath, outHome, outLocalAppData, outAppData
 		}
 	}
-	return candidateSearchDirsFor(runtime.GOOS, os.Getenv("PATH"), home, localAppData, appData)
+	// Fail closed: never scan LocalSystem's systemprofile directories when no
+	// verified console user home is available.
+	return outPath, "", "", ""
 }
 
 func candidateSearchDirsFor(goos, pathEnv, homeDir, localAppData, appData string) []string {
 	var raw []string
 	if strings.TrimSpace(pathEnv) != "" {
-		raw = append(raw, filepath.SplitList(pathEnv)...)
+		if goos == "windows" {
+			raw = append(raw, strings.Split(pathEnv, ";")...)
+		} else {
+			raw = append(raw, strings.Split(pathEnv, ":")...)
+		}
 	}
 	raw = append(raw, extraSearchDirsFor(goos, homeDir, localAppData, appData)...)
 	seen := make(map[string]struct{}, len(raw))

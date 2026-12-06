@@ -1,13 +1,14 @@
 package agentcli
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -27,12 +28,9 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 
 	indexByID := make(map[string]codexIndexMeta)
 	if data, err := readBoundedTail(filepath.Join(codexDir, "session_index.jsonl"), maxNativeJSONLFileBytes); err == nil {
-		scanner := bufio.NewScanner(bytes.NewReader(data))
-		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		for scanner.Scan() {
-			line := bytes.TrimSpace(scanner.Bytes())
+		scanLinesSkippingOversized(data, 512*1024, func(line []byte) {
 			if len(line) == 0 || line[0] != '{' {
-				continue
+				return
 			}
 			var row struct {
 				ID         string          `json:"id"`
@@ -43,14 +41,14 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 				UpdatedAt  json.RawMessage `json:"updated_at"`
 			}
 			if err := json.Unmarshal(line, &row); err != nil {
-				continue
+				return
 			}
 			id := strings.TrimSpace(row.ID)
 			if id == "" {
 				id = strings.TrimSpace(row.ThreadID)
 			}
 			if id == "" {
-				continue
+				return
 			}
 			title := sanitizeHistoryTitle(row.ThreadName)
 			if title == "" {
@@ -72,7 +70,7 @@ func scanCodexMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, 
 			if cwd != "" && wantWorkspaces {
 				res.addWorkspace(cwd, KindCodex, id, ts)
 			}
-		}
+		})
 	}
 
 	seenFromFiles := make(map[string]bool)
@@ -100,16 +98,15 @@ func scanCodexConfigTOML(path string, res *nativeDiscoveryResult) {
 	if err != nil || len(data) == 0 {
 		return
 	}
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	scanLinesSkippingOversized(data, 512*1024, func(rawLine []byte) {
+		line := strings.TrimSpace(string(rawLine))
 		if !strings.HasPrefix(line, "[projects.") {
-			continue
+			return
 		}
 		if projPath, ok := parseTOMLProjectHeader(line); ok {
 			res.addWorkspace(projPath, KindCodex, "", 0)
 		}
-	}
+	})
 }
 
 func parseTOMLProjectHeader(line string) (string, bool) {
@@ -127,32 +124,60 @@ func parseTOMLProjectHeader(line string) (string, bool) {
 		if end <= 0 {
 			return "", false
 		}
-		return rest[:end], true
+		out := stripWindowsVerbatimPrefix(rest[:end])
+		return out, out != ""
 	}
-	// Basic quoted TOML string with backslash escapes (e.g. Windows paths).
+	// Basic quoted TOML string with backslash escapes (including \uXXXX / \UXXXXXXXX).
 	var b strings.Builder
-	escaped := false
 	for i := 0; i < len(rest); i++ {
 		ch := rest[i]
-		if escaped {
-			switch ch {
+		if ch == '\\' {
+			i++
+			if i >= len(rest) {
+				return "", false
+			}
+			switch rest[i] {
 			case '\\', '"':
-				b.WriteByte(ch)
+				b.WriteByte(rest[i])
+			case 'b':
+				b.WriteByte('\b')
+			case 'f':
+				b.WriteByte('\f')
+			case 'n':
+				b.WriteByte('\n')
+			case 'r':
+				b.WriteByte('\r')
 			case 't':
 				b.WriteByte('\t')
+			case 'u':
+				if i+4 >= len(rest) {
+					return "", false
+				}
+				code, err := strconv.ParseUint(rest[i+1:i+5], 16, 32)
+				if err != nil || !utf8.ValidRune(rune(code)) {
+					return "", false
+				}
+				b.WriteRune(rune(code))
+				i += 4
+			case 'U':
+				if i+8 >= len(rest) {
+					return "", false
+				}
+				code, err := strconv.ParseUint(rest[i+1:i+9], 16, 32)
+				if err != nil || !utf8.ValidRune(rune(code)) {
+					return "", false
+				}
+				b.WriteRune(rune(code))
+				i += 8
 			default:
 				b.WriteByte('\\')
-				b.WriteByte(ch)
+				b.WriteByte(rest[i])
 			}
-			escaped = false
-			continue
-		}
-		if ch == '\\' {
-			escaped = true
 			continue
 		}
 		if ch == '"' {
-			return b.String(), b.Len() > 0
+			out := stripWindowsVerbatimPrefix(b.String())
+			return out, out != ""
 		}
 		b.WriteByte(ch)
 	}
@@ -254,7 +279,10 @@ func scanCodexSessionHeaders(
 	}
 
 	for _, f := range files {
-		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 6, func(line []byte) bool {
+		var id, cwd string
+		var roots []string
+		var ts int64
+		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 12, func(line []byte) bool {
 			if len(line) == 0 || line[0] != '{' {
 				return true
 			}
@@ -272,56 +300,76 @@ func scanCodexSessionHeaders(
 			if err := json.Unmarshal(line, &env); err != nil {
 				return true
 			}
-			id := strings.TrimSpace(env.Payload.ID)
-			if id == "" {
-				id = strings.TrimSpace(env.Payload.SessionID)
-			}
-			cwd := strings.TrimSpace(env.Payload.Cwd)
-			if cwd == "" && len(env.Payload.RuntimeWorkspaceRoots) > 0 {
-				cwd = strings.TrimSpace(env.Payload.RuntimeWorkspaceRoots[0])
-			}
-			if id == "" && cwd == "" {
-				return true
-			}
-			ts := parseFlexibleTimestamp(env.Payload.Timestamp)
-			if ts == 0 {
-				ts = parseFlexibleTimestamp(env.Timestamp)
-			}
-			if ts == 0 {
-				ts = f.mtime
-			}
-			var title string
-			if meta, ok := indexByID[id]; ok {
-				if meta.title != "" {
-					title = meta.title
+			evType := strings.ToLower(strings.TrimSpace(env.Type))
+			isSessionMeta := evType == "session_meta"
+			if isSessionMeta {
+				if v := strings.TrimSpace(env.Payload.ID); v != "" {
+					id = v
+				} else if v := strings.TrimSpace(env.Payload.SessionID); v != "" {
+					id = v
 				}
-				if meta.updatedAt > ts {
-					ts = meta.updatedAt
+			} else if id == "" {
+				if v := strings.TrimSpace(env.Payload.SessionID); v != "" {
+					id = v
+				} else if evType == "" {
+					if v := strings.TrimSpace(env.Payload.ID); v != "" {
+						id = v
+					}
 				}
+			}
+			if v := strings.TrimSpace(env.Payload.Cwd); v != "" && (cwd == "" || isSessionMeta) {
+				cwd = v
+			}
+			if len(env.Payload.RuntimeWorkspaceRoots) > 0 {
+				roots = append(roots, env.Payload.RuntimeWorkspaceRoots...)
 				if cwd == "" {
-					cwd = meta.cwd
+					cwd = strings.TrimSpace(env.Payload.RuntimeWorkspaceRoots[0])
 				}
 			}
-			if wantWorkspaces {
-				if cwd != "" {
-					res.addWorkspace(cwd, KindCodex, id, ts)
-				}
-				for _, r := range env.Payload.RuntimeWorkspaceRoots {
-					res.addWorkspace(r, KindCodex, id, ts)
-				}
+			if parsed := parseFlexibleTimestamp(env.Payload.Timestamp); parsed > ts {
+				ts = parsed
 			}
-			if wantSessions && id != "" && cwd != "" {
-				seenFromFiles[id] = true
-				res.sessions = append(res.sessions, protocol.AgentHistoryItem{
-					AgentID:        KindCodex,
-					Cwd:            cwd,
-					ConversationID: id,
-					Title:          title,
-					UpdatedAt:      ts,
-					Source:         HistorySourceNative,
-				})
+			if parsed := parseFlexibleTimestamp(env.Timestamp); parsed > ts {
+				ts = parsed
 			}
-			return false
+			return id == "" || cwd == ""
 		})
+		if id == "" && cwd == "" && len(roots) == 0 {
+			continue
+		}
+		if f.mtime > ts {
+			ts = f.mtime
+		}
+		var title string
+		if meta, ok := indexByID[id]; ok {
+			if meta.title != "" {
+				title = meta.title
+			}
+			if meta.updatedAt > ts {
+				ts = meta.updatedAt
+			}
+			if cwd == "" {
+				cwd = meta.cwd
+			}
+		}
+		if wantWorkspaces {
+			if cwd != "" {
+				res.addWorkspace(cwd, KindCodex, id, ts)
+			}
+			for _, r := range roots {
+				res.addWorkspace(r, KindCodex, id, ts)
+			}
+		}
+		if wantSessions && id != "" && cwd != "" {
+			seenFromFiles[id] = true
+			res.sessions = append(res.sessions, protocol.AgentHistoryItem{
+				AgentID:        KindCodex,
+				Cwd:            cwd,
+				ConversationID: id,
+				Title:          title,
+				UpdatedAt:      ts,
+				Source:         HistorySourceNative,
+			})
+		}
 	}
 }

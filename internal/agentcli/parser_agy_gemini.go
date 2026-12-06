@@ -93,8 +93,13 @@ func (p *StreamParser) parseGemini(obj map[string]any) []protocol.AgentStreamEve
 			InputTokens:    firstNonZero(getInt(obj, "input_tokens"), getInt(stats, "input_tokens")),
 			OutputTokens:   firstNonZero(getInt(obj, "output_tokens"), getInt(stats, "output_tokens")),
 		}
-		if strings.EqualFold(getString(obj, "status"), "error") || getString(obj, "error") != "" {
-			ev.Error = extractErrorMessage(obj)
+		if getBool(obj, "is_error") || strings.EqualFold(getString(obj, "status"), "error") || hasErrorField(obj) {
+			errMsg := extractErrorMessage(obj)
+			ev.Error = errMsg
+			return []protocol.AgentStreamEvent{
+				{Kind: protocol.AgentEventError, Error: errMsg},
+				ev,
+			}
 		}
 		return []protocol.AgentStreamEvent{ev}
 
@@ -237,8 +242,13 @@ func (p *StreamParser) parseAgy(obj map[string]any) []protocol.AgentStreamEvent 
 			InputTokens:    firstNonZero(getInt(obj, "input_tokens"), getInt(stats, "input_tokens")),
 			OutputTokens:   firstNonZero(getInt(obj, "output_tokens"), getInt(stats, "output_tokens")),
 		}
-		if getBool(obj, "is_error") || strings.EqualFold(getString(obj, "status"), "error") || getString(obj, "error") != "" {
-			ev.Error = extractErrorMessage(obj)
+		if getBool(obj, "is_error") || strings.EqualFold(getString(obj, "status"), "error") || hasErrorField(obj) {
+			errMsg := extractErrorMessage(obj)
+			ev.Error = errMsg
+			out = append(out, protocol.AgentStreamEvent{
+				Kind:  protocol.AgentEventError,
+				Error: errMsg,
+			})
 		}
 		out = append(out, ev)
 		return out

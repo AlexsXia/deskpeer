@@ -38,4 +38,12 @@ func TestPermissionsDefaultsAndNormalization(t *testing.T) {
 	if !decoded.ClipboardFiles {
 		t.Fatalf("explicit ClipboardFiles=true did not survive JSON round-trip: %s", raw)
 	}
+
+	shellPerms := ShellOnlyPermissions()
+	if !shellPerms.Clipboard || !shellPerms.Terminal {
+		t.Fatalf("ShellOnlyPermissions must enable Clipboard and Terminal: %#v", shellPerms)
+	}
+	if shellPerms.Screen || shellPerms.Mouse || shellPerms.Keyboard || shellPerms.ClipboardFiles || shellPerms.Files || shellPerms.AudioSystem || shellPerms.AudioMic || shellPerms.AgentCLI {
+		t.Fatalf("ShellOnlyPermissions leaked extra capabilities: %#v", shellPerms)
+	}
 }

@@ -78,7 +78,12 @@ func LoadHistory(path string) ([]protocol.AgentHistoryItem, error) {
 }
 
 func loadHistoryLocked(path string) ([]protocol.AgentHistoryItem, error) {
-	data, err := os.ReadFile(path)
+	var data []byte
+	err := withConsoleUserImpersonation(func() error {
+		var rErr error
+		data, rErr = os.ReadFile(path)
+		return rErr
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -138,31 +143,38 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 	historyMu.Lock()
 	defer historyMu.Unlock()
 
-	items, err := loadHistoryLocked(path)
-	if err != nil {
-		items = nil
-	}
-	updated := make([]protocol.AgentHistoryItem, 0, min(len(items)+1, MaxHistoryItems))
-	var existingTitle string
-	for _, prev := range items {
-		if strings.EqualFold(prev.AgentID, item.AgentID) && prev.ConversationID == item.ConversationID {
-			if existingTitle == "" {
-				existingTitle = prev.Title
-			}
-			continue
+	var out []protocol.AgentHistoryItem
+	if err := withConsoleUserImpersonation(func() error {
+		items, err := loadHistoryLocked(path)
+		if err != nil {
+			items = nil
 		}
-		updated = append(updated, prev)
-	}
-	if item.Title == "" && existingTitle != "" {
-		item.Title = existingTitle
-	}
-	out := make([]protocol.AgentHistoryItem, 0, min(len(updated)+1, MaxHistoryItems))
-	out = append(out, item)
-	out = append(out, updated...)
-	if len(out) > MaxHistoryItems {
-		out = out[:MaxHistoryItems]
-	}
-	if err := saveHistoryLocked(path, out); err != nil {
+		updated := make([]protocol.AgentHistoryItem, 0, min(len(items)+1, MaxHistoryItems))
+		var existingTitle string
+		for _, prev := range items {
+			if strings.EqualFold(prev.AgentID, item.AgentID) && prev.ConversationID == item.ConversationID {
+				if existingTitle == "" {
+					existingTitle = prev.Title
+				}
+				continue
+			}
+			updated = append(updated, prev)
+		}
+		if existingTitle != "" {
+			item.Title = existingTitle
+		}
+		next := make([]protocol.AgentHistoryItem, 0, min(len(updated)+1, MaxHistoryItems))
+		next = append(next, item)
+		next = append(next, updated...)
+		if len(next) > MaxHistoryItems {
+			next = next[:MaxHistoryItems]
+		}
+		if err := saveHistoryLocked(path, next); err != nil {
+			return err
+		}
+		out = next
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return out, nil

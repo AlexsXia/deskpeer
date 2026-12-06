@@ -61,6 +61,15 @@ func AgentOnlyPermissions() Permissions {
 	}
 }
 
+// ShellOnlyPermissions returns the strictly scoped capability set for a remote
+// shell session: interactive PTY shell + clipboard, with zero screen/input/files/audio/agent_cli.
+func ShellOnlyPermissions() Permissions {
+	return Permissions{
+		Clipboard: true,
+		Terminal:  true,
+	}
+}
+
 func (p Permissions) IsZero() bool {
 	return p == Permissions{}
 }

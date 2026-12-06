@@ -42,3 +42,27 @@ func TestBuildWindowsEnvBlockUppercaseOrdinalSortAndDoubleNul(t *testing.T) {
 		t.Fatalf("expected double-NUL terminated UTF-16 env block, tail=%v", utf16Buf[max(0, len(utf16Buf)-4):])
 	}
 }
+
+func TestBuildWindowsEnvBlockStripsDeskPeerAndClaudeMarkers(t *testing.T) {
+	_, merged := buildWindowsEnvBlock(
+		[]string{
+			"PATH=C:\\Windows\\System32",
+			"DESKPEER_PASSWORD=secret",
+			"deskpeer_session_path=C:\\secret.json",
+			"CLAUDECODE=1",
+			"CLAUDE_CODE_ENTRYPOINT=cli",
+		},
+		[]string{
+			"DESKPEER_TOKEN=extra-secret",
+			"claudecode=1",
+			"KEEP_ME=ok",
+		},
+	)
+	for _, kv := range merged {
+		k, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(k)
+		if strings.HasPrefix(upper, "DESKPEER_") || upper == "CLAUDECODE" || upper == "CLAUDE_CODE_ENTRYPOINT" {
+			t.Fatalf("sensitive env var %q leaked into Windows env block: %v", kv, merged)
+		}
+	}
+}

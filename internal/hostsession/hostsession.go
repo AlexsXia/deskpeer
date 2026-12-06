@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 var commandSeq atomic.Uint64
@@ -83,6 +84,10 @@ func (s State) IsAgentCLI() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindAgent
 }
 
+func (s State) IsShell() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindShell
+}
+
 type ApprovalState struct {
 	Version               int                  `json:"version"`
 	SessionID             string               `json:"session_id,omitempty"`
@@ -111,6 +116,10 @@ func (s ApprovalState) Live(now time.Time) bool {
 
 func (s ApprovalState) IsAgentCLI() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindAgent
+}
+
+func (s ApprovalState) IsShell() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindShell
 }
 
 func (s ApprovalState) Remaining(now time.Time) time.Duration {
@@ -539,6 +548,9 @@ func RequestApprovalDecisionFull(path, sessionID, action string, permissions pro
 	if normalized.AgentCLI && !normalized.Screen {
 		normalized = protocol.AgentOnlyPermissions()
 		trustController = false
+	} else if normalized.Terminal && !normalized.Screen && !normalized.AgentCLI && !normalized.Mouse && !normalized.Keyboard && !normalized.Files {
+		normalized = protocol.ShellOnlyPermissions()
+		trustController = false
 	} else {
 		normalized = normalized.Normalized()
 	}
@@ -583,12 +595,30 @@ func removeIfPresent(path string) error {
 }
 
 func writeJSON(path, pattern string, value any) error {
+	return writeJSONWithOptions(path, pattern, value, false)
+}
+
+func writeJSONProtected(path, pattern string, value any) error {
+	return writeJSONWithOptions(path, pattern, value, true)
+}
+
+func writeJSONWithOptions(path, pattern string, value any, rejectReparse bool) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode host session file: %w", err)
 	}
+	if rejectReparse {
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe host session path: %w", err)
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create host session directory: %w", err)
+	}
+	if rejectReparse {
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe host session path: %w", err)
+		}
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
@@ -610,6 +640,11 @@ func writeJSON(path, pattern string, value any) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close host session file: %w", err)
+	}
+	if rejectReparse {
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe host session path: %w", err)
+		}
 	}
 	var renameErr error
 	for attempt := 0; attempt < 5; attempt++ {

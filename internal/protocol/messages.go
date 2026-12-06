@@ -21,15 +21,23 @@ const (
 const (
 	SessionKindDesktop = "desktop"
 	SessionKindAgent   = "agent"
+	SessionKindShell   = "shell"
 )
 
-const CapabilityAgentCLI = "agent_cli"
+const (
+	CapabilityAgentCLI = "agent_cli"
+	CapabilityShell    = "shell"
+)
 
 func NormalizeSessionKind(value string) string {
-	if strings.EqualFold(strings.TrimSpace(value), SessionKindAgent) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case SessionKindAgent:
 		return SessionKindAgent
+	case SessionKindShell:
+		return SessionKindShell
+	default:
+		return SessionKindDesktop
 	}
-	return SessionKindDesktop
 }
 
 const (

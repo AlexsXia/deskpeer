@@ -562,3 +562,194 @@ exit 1
 		t.Fatalf("reason leaked raw stack frame: %q", reason)
 	}
 }
+
+func TestRunnerAndProbeStripDeskPeerAndClaudeEnvVars(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	t.Setenv("DESKPEER_PASSWORD", "super-secret-pw")
+	t.Setenv("DESKPEER_SESSION_PATH", "/tmp/deskpeer-secret-session.json")
+	t.Setenv("CLAUDECODE", "1")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+
+	envScript := filepath.Join(binDir, "mock-env")
+	body := `#!/bin/sh
+printf 'PW=%s|SP=%s|CC=%s|EP=%s\n' "$DESKPEER_PASSWORD" "$DESKPEER_SESSION_PATH" "$CLAUDECODE" "$CLAUDE_CODE_ENTRYPOINT"
+`
+	if err := os.WriteFile(envScript, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. probeVersionDirectWithDirs strips sensitive env vars.
+	ver, ok := probeVersionDirectWithDirs(context.Background(), envScript, []string{"--version"}, nil)
+	if !ok || ver != "PW=|SP=|CC=|EP=" {
+		t.Fatalf("probeVersionDirectWithDirs leaked env: ver=%q ok=%v", ver, ok)
+	}
+
+	// 2. RunStream strips sensitive env vars.
+	runner := NewRunner()
+	defer runner.Close()
+	agent := DetectedAgent{
+		ID:             KindAgy,
+		Kind:           KindAgy,
+		BinaryPath:     envScript,
+		Available:      true,
+		Enabled:        true,
+		SupportsStream: true,
+		SupportsPTY:    true,
+	}
+	var out strings.Builder
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:        "run-env",
+		Agent:        agent,
+		Cwd:          workDir,
+		AllowedRoots: []string{workDir},
+		Prompt:       "check env",
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			if ev.Kind == protocol.AgentEventTextDelta {
+				out.WriteString(ev.Text)
+			}
+		},
+	})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("RunStream env check failed: res=%+v err=%v", res, err)
+	}
+	if !strings.Contains(out.String(), "PW=|SP=|CC=|EP=") {
+		t.Fatalf("RunStream leaked sensitive env vars: %q", out.String())
+	}
+}
+
+func TestRunnerConfirmedConversationIDAndOnPTYClosedAndPIDGuard(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+
+	// 1. Failed run with pre-seeded conversation_id that CLI never emitted must NOT confirm it.
+	failScript := filepath.Join(binDir, "fail-no-id")
+	if err := os.WriteFile(failScript, []byte("#!/bin/sh\necho bad >&2\nexit 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewRunner()
+	defer runner.Close()
+	baseAgent := DetectedAgent{
+		ID:             KindAgy,
+		Kind:           KindAgy,
+		BinaryPath:     failScript,
+		Available:      true,
+		Enabled:        true,
+		SupportsStream: true,
+		SupportsPTY:    true,
+	}
+
+	var failDoneEv *protocol.AgentStreamEvent
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:          "run-fail-unconfirmed",
+		Agent:          baseAgent,
+		Cwd:            workDir,
+		AllowedRoots:   []string{workDir},
+		Prompt:         "hello",
+		ConversationID: "bogus-requested-id",
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			if ev.Kind == protocol.AgentEventTurnDone {
+				cp := ev
+				failDoneEv = &cp
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunStream fail: %v", err)
+	}
+	if res.ConfirmedConversationID || res.ConversationID != "" {
+		t.Fatalf("failed unconfirmed run must clear ConversationID, got %+v", res)
+	}
+	if failDoneEv == nil || failDoneEv.ConversationID != "" {
+		t.Fatalf("synthesized turn_done on failed unconfirmed run leaked ConversationID: %+v", failDoneEv)
+	}
+
+	// 2. Clean exit-0 run with pre-seeded conversation_id confirms it even if CLI emits plain text.
+	okScript := filepath.Join(binDir, "ok-plain")
+	if err := os.WriteFile(okScript, []byte("#!/bin/sh\necho done\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	okAgent := baseAgent
+	okAgent.BinaryPath = okScript
+	okRes, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:          "run-ok-seeded",
+		Agent:          okAgent,
+		Cwd:            workDir,
+		AllowedRoots:   []string{workDir},
+		Prompt:         "continue",
+		ConversationID: "valid-existing-conv",
+	})
+	if err != nil {
+		t.Fatalf("RunStream ok: %v", err)
+	}
+	if !okRes.ConfirmedConversationID || okRes.ConversationID != "valid-existing-conv" {
+		t.Fatalf("clean exit-0 run should confirm ConversationID, got %+v", okRes)
+	}
+
+	// 3. OnPTYClosed fires ONLY when RunStream passes pre-flight validation and tears down oldPTY.
+	sleepScript := filepath.Join(binDir, "mock-pty-sleep")
+	if err := os.WriteFile(sleepScript, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ptyAgent := baseAgent
+	ptyAgent.BinaryPath = sleepScript
+	sess, err := runner.OpenPTY(PTYOpenRequest{
+		Agent:        ptyAgent,
+		Cwd:          workDir,
+		AllowedRoots: []string{workDir},
+		Cols:         80,
+		Rows:         24,
+	})
+	if err != nil {
+		t.Fatalf("OpenPTY: %v", err)
+	}
+	if !runner.IsActivePTY(sess) {
+		t.Fatal("expected IsActivePTY(sess) == true after OpenPTY")
+	}
+
+	ptyClosedCalls := 0
+	// Pre-flight failure (invalid workspace) must NOT close PTY or invoke OnPTYClosed.
+	if _, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:        "run-bad-cwd",
+		Agent:        okAgent,
+		Cwd:          "/definitely-not-allowed-root",
+		AllowedRoots: []string{workDir},
+		Prompt:       "hi",
+		OnPTYClosed:  func() { ptyClosedCalls++ },
+	}); err == nil {
+		t.Fatal("expected invalid workspace pre-flight error")
+	}
+	if ptyClosedCalls != 0 || !runner.IsActivePTY(sess) {
+		t.Fatalf("pre-flight failure unexpectedly closed PTY: calls=%d active=%v", ptyClosedCalls, runner.IsActivePTY(sess))
+	}
+
+	// Valid RunStream closes oldPTY and invokes OnPTYClosed once.
+	if _, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:        "run-replaces-pty",
+		Agent:        okAgent,
+		Cwd:          workDir,
+		AllowedRoots: []string{workDir},
+		Prompt:       "hi",
+		OnPTYClosed:  func() { ptyClosedCalls++ },
+	}); err != nil {
+		t.Fatalf("RunStream replacing PTY: %v", err)
+	}
+	if ptyClosedCalls != 1 || runner.IsActivePTY(sess) {
+		t.Fatalf("expected OnPTYClosed called once and IsActivePTY=false, got calls=%d active=%v", ptyClosedCalls, runner.IsActivePTY(sess))
+	}
+
+	// 4. S-1: unixStreamProcess.Terminate() after process has already exited is a safe no-op.
+	proc, err := startStreamProcess(okScript, nil, workDir, enrichedEnv())
+	if err != nil {
+		t.Fatalf("startStreamProcess: %v", err)
+	}
+	if code, wErr := proc.Wait(); wErr != nil || code != 0 {
+		t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, wErr)
+	}
+	usp := proc.(*unixStreamProcess)
+	if !usp.hasExited() {
+		t.Fatal("expected hasExited() == true after Wait()")
+	}
+	// Must return immediately without signaling a reaped PID/PGID.
+	usp.Terminate()
+}

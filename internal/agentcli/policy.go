@@ -142,7 +142,12 @@ func LoadPolicy(path string) (Policy, error) {
 	if strings.TrimSpace(path) == "" {
 		return Policy{}, errors.New("agent cli policy path is required")
 	}
-	data, err := os.ReadFile(path)
+	var data []byte
+	err := withConsoleUserImpersonation(func() error {
+		var rErr error
+		data, rErr = os.ReadFile(path)
+		return rErr
+	})
 	if errors.Is(err, os.ErrNotExist) {
 		return DefaultPolicy(), nil
 	}
@@ -164,7 +169,9 @@ func SavePolicy(path string, policy Policy) error {
 	normalized := normalizePolicy(policy)
 	normalized.Version = PolicyVersion
 	normalized.UpdatedAt = time.Now().UTC().Unix()
-	return writeJSONAtomic(path, ".agent-cli-policy-*.tmp", normalized)
+	return withConsoleUserImpersonation(func() error {
+		return writeJSONAtomic(path, ".agent-cli-policy-*.tmp", normalized)
+	})
 }
 
 func normalizePolicy(p Policy) Policy {
@@ -175,7 +182,7 @@ func normalizePolicy(p Policy) Policy {
 		seen := make(map[string]struct{}, len(p.AllowedRoots))
 		roots := make([]string, 0, len(p.AllowedRoots))
 		for _, r := range p.AllowedRoots {
-			trimmed := strings.TrimSpace(r)
+			trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(r))
 			if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 				continue
 			}
@@ -249,7 +256,7 @@ func isBuiltInKind(kind string) bool {
 }
 
 func pathDedupKey(p string) string {
-	cleaned := filepath.Clean(p)
+	cleaned := filepath.Clean(stripWindowsVerbatimPrefix(p))
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(cleaned)
 	}
@@ -303,15 +310,7 @@ func (p *Policy) UpsertAgentOverride(cfg AgentConfig) error {
 		if strings.ContainsRune(binPath, 0) {
 			return errors.New("agent binary_path contains invalid NUL byte")
 		}
-		if strings.HasPrefix(binPath, "~") {
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				if binPath == "~" {
-					binPath = home
-				} else if strings.HasPrefix(binPath, "~/") || strings.HasPrefix(binPath, `~\`) {
-					binPath = filepath.Join(home, binPath[2:])
-				}
-			}
-		}
+		binPath = expandUserHomePath(binPath)
 		if !filepath.IsAbs(binPath) {
 			return errors.New("agent binary_path must be an absolute path")
 		}
@@ -386,9 +385,11 @@ func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
 	if cfg.BinaryPath == "" || strings.ContainsRune(cfg.BinaryPath, 0) {
 		return errors.New("custom agent binary_path is required")
 	}
+	cfg.BinaryPath = expandUserHomePath(cfg.BinaryPath)
 	if !filepath.IsAbs(cfg.BinaryPath) {
 		return errors.New("custom agent binary_path must be an absolute path")
 	}
+	cfg.BinaryPath = filepath.Clean(cfg.BinaryPath)
 	switch cfg.CustomMode {
 	case CustomModePTYOnly:
 	case CustomModePromptFlag:
@@ -455,76 +456,91 @@ func (p *Policy) RemoveCustomAgent(id string) bool {
 }
 
 // AddAllowedRoot validates that dir exists and is a directory, resolves it to
-// an absolute path, and appends it to AllowedRoots if not already present.
+// its canonical real path (following symlinks), and appends it to AllowedRoots
+// if not already present.
 func (p *Policy) AddAllowedRoot(dir string) (string, error) {
-	trimmed := strings.TrimSpace(dir)
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(dir))
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", errors.New("directory path is required")
 	}
-	if strings.HasPrefix(trimmed, "~") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if trimmed == "~" {
-				trimmed = home
-			} else if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
-				trimmed = filepath.Join(home, trimmed[2:])
-			}
-		}
-	}
+	trimmed = stripWindowsVerbatimPrefix(expandUserHomePath(trimmed))
 	abs, err := filepath.Abs(filepath.Clean(trimmed))
 	if err != nil {
 		return "", fmt.Errorf("resolve directory: %w", err)
 	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return "", fmt.Errorf("stat directory: %w", err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", abs)
-	}
-	realPath, err := filepath.EvalSymlinks(abs)
-	if err == nil {
-		realPath = filepath.Clean(realPath)
-	} else {
-		realPath = abs
+	abs = stripWindowsVerbatimPrefix(abs)
+	var realPath string
+	if err := withConsoleUserImpersonation(func() error {
+		info, sErr := os.Stat(abs)
+		if sErr != nil {
+			return fmt.Errorf("stat directory: %w", sErr)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", abs)
+		}
+		resolved, eErr := filepath.EvalSymlinks(abs)
+		if eErr != nil {
+			return fmt.Errorf("resolve directory symlinks: %w", eErr)
+		}
+		resolved = stripWindowsVerbatimPrefix(resolved)
+		canonical, aErr := filepath.Abs(filepath.Clean(resolved))
+		if aErr != nil {
+			return fmt.Errorf("resolve directory: %w", aErr)
+		}
+		realPath = stripWindowsVerbatimPrefix(filepath.Clean(canonical))
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	key := pathDedupKey(realPath)
 	for _, existing := range p.AllowedRoots {
-		exReal := existing
-		if r, rErr := filepath.EvalSymlinks(filepath.Clean(existing)); rErr == nil {
-			exReal = filepath.Clean(r)
-		}
-		if pathDedupKey(existing) == pathDedupKey(abs) || pathDedupKey(exReal) == key {
+		exReal := stripWindowsVerbatimPrefix(existing)
+		_ = withConsoleUserImpersonation(func() error {
+			if r, rErr := filepath.EvalSymlinks(filepath.Clean(exReal)); rErr == nil {
+				exReal = stripWindowsVerbatimPrefix(filepath.Clean(r))
+			}
+			return nil
+		})
+		if pathDedupKey(existing) == key || pathDedupKey(exReal) == key {
 			return existing, nil
 		}
 	}
-	p.AllowedRoots = append(p.AllowedRoots, abs)
-	return abs, nil
+	p.AllowedRoots = append(p.AllowedRoots, realPath)
+	return realPath, nil
 }
 
 // RemoveAllowedRoot removes a root matching dir (either directly or after
 // resolving symlinks) from AllowedRoots.
 func (p *Policy) RemoveAllowedRoot(dir string) bool {
-	trimmed := strings.TrimSpace(dir)
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(dir))
 	if trimmed == "" {
 		return false
 	}
+	trimmed = stripWindowsVerbatimPrefix(expandUserHomePath(trimmed))
 	abs, err := filepath.Abs(filepath.Clean(trimmed))
 	if err != nil {
 		abs = filepath.Clean(trimmed)
 	}
+	abs = stripWindowsVerbatimPrefix(abs)
 	targetKey := pathDedupKey(abs)
 	targetRealKey := targetKey
-	if r, rErr := filepath.EvalSymlinks(abs); rErr == nil {
-		targetRealKey = pathDedupKey(r)
-	}
+	_ = withConsoleUserImpersonation(func() error {
+		if r, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+			targetRealKey = pathDedupKey(stripWindowsVerbatimPrefix(r))
+		}
+		return nil
+	})
 	out := make([]string, 0, len(p.AllowedRoots))
 	removed := false
 	for _, root := range p.AllowedRoots {
 		rootKey := pathDedupKey(root)
 		rootRealKey := rootKey
-		if r, rErr := filepath.EvalSymlinks(filepath.Clean(root)); rErr == nil {
-			rootRealKey = pathDedupKey(r)
-		}
+		_ = withConsoleUserImpersonation(func() error {
+			if r, rErr := filepath.EvalSymlinks(filepath.Clean(stripWindowsVerbatimPrefix(root))); rErr == nil {
+				rootRealKey = pathDedupKey(stripWindowsVerbatimPrefix(r))
+			}
+			return nil
+		})
 		if rootKey == targetKey || rootRealKey == targetRealKey {
 			removed = true
 			continue
@@ -547,65 +563,68 @@ func ValidateWorkspaceDir(cwd string, allowedRoots []string) (string, error) {
 	if len(allowedRoots) == 0 {
 		return "", ErrNoAllowedRoots
 	}
-	trimmed := strings.TrimSpace(cwd)
+	trimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(cwd))
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", fmt.Errorf("%w: empty or invalid path", ErrWorkspaceInvalid)
 	}
 	if !filepath.IsAbs(trimmed) {
 		return "", fmt.Errorf("%w: workspace path must be absolute", ErrWorkspaceNotAllowed)
 	}
-	cleanTarget := filepath.Clean(trimmed)
-	realTarget, err := filepath.EvalSymlinks(cleanTarget)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
-	}
-	realTarget, err = filepath.Abs(filepath.Clean(realTarget))
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
-	}
-	info, err := os.Stat(realTarget)
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%w: target is not a directory", ErrWorkspaceInvalid)
-	}
+	var matched string
+	err := withConsoleUserImpersonation(func() error {
+		cleanTarget := filepath.Clean(trimmed)
+		realTarget, err := filepath.EvalSymlinks(cleanTarget)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+		}
+		realTarget = stripWindowsVerbatimPrefix(realTarget)
+		realTarget, err = filepath.Abs(filepath.Clean(realTarget))
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+		}
+		realTarget = stripWindowsVerbatimPrefix(realTarget)
+		info, err := os.Stat(realTarget)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%w: target is not a directory", ErrWorkspaceInvalid)
+		}
 
-	for _, root := range allowedRoots {
-		rootTrimmed := strings.TrimSpace(root)
-		if rootTrimmed == "" || strings.ContainsRune(rootTrimmed, 0) || !filepath.IsAbs(rootTrimmed) {
-			continue
+		for _, root := range allowedRoots {
+			rootTrimmed := stripWindowsVerbatimPrefix(strings.TrimSpace(root))
+			if rootTrimmed == "" || strings.ContainsRune(rootTrimmed, 0) || !filepath.IsAbs(rootTrimmed) {
+				continue
+			}
+			realRoot, err := filepath.EvalSymlinks(filepath.Clean(rootTrimmed))
+			if err != nil {
+				continue
+			}
+			realRoot = stripWindowsVerbatimPrefix(realRoot)
+			realRoot, err = filepath.Abs(filepath.Clean(realRoot))
+			if err != nil {
+				continue
+			}
+			realRoot = stripWindowsVerbatimPrefix(realRoot)
+			rootInfo, err := os.Stat(realRoot)
+			if err != nil || !rootInfo.IsDir() {
+				continue
+			}
+			if isPathWithinRoot(realRoot, realTarget) {
+				matched = realTarget
+				return nil
+			}
 		}
-		realRoot, err := filepath.EvalSymlinks(filepath.Clean(rootTrimmed))
-		if err != nil {
-			continue
-		}
-		realRoot, err = filepath.Abs(filepath.Clean(realRoot))
-		if err != nil {
-			continue
-		}
-		rootInfo, err := os.Stat(realRoot)
-		if err != nil || !rootInfo.IsDir() {
-			continue
-		}
-		if isPathWithinRoot(realRoot, realTarget) {
-			return realTarget, nil
-		}
+		return fmt.Errorf("%w: %s", ErrWorkspaceNotAllowed, trimmed)
+	})
+	if err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("%w: %s", ErrWorkspaceNotAllowed, trimmed)
+	return matched, nil
 }
 
 func isPathWithinRoot(realRoot, realTarget string) bool {
-	if runtime.GOOS == "windows" {
-		if !strings.EqualFold(filepath.VolumeName(realRoot), filepath.VolumeName(realTarget)) {
-			return false
-		}
-	}
-	rel, err := filepath.Rel(realRoot, realTarget)
-	if err != nil {
-		return false
-	}
-	return isSafeRelSubpath(rel)
+	return isPathWithinRootForOS(runtime.GOOS, realRoot, realTarget)
 }
 
 func isSafeRelSubpath(rel string) bool {
@@ -657,54 +676,63 @@ func ListSubdirs(dir string, allowedRoots []string) ([]protocol.AgentDirEntry, e
 	if len(allowedRoots) == 0 {
 		return nil, ErrNoAllowedRoots
 	}
-	if strings.TrimSpace(dir) == "" {
-		return listAllowedRootEntries(allowedRoots), nil
-	}
-	realDir, err := ValidateWorkspaceDir(dir, allowedRoots)
+	var result []protocol.AgentDirEntry
+	err := withConsoleUserImpersonation(func() error {
+		if strings.TrimSpace(dir) == "" {
+			result = listAllowedRootEntries(allowedRoots)
+			return nil
+		}
+		realDir, err := ValidateWorkspaceDir(dir, allowedRoots)
+		if err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(realDir)
+		if err != nil {
+			return fmt.Errorf("read directory: %w", err)
+		}
+		out := make([]protocol.AgentDirEntry, 0, min(len(entries), MaxListSubdirs))
+		for _, entry := range entries {
+			name := entry.Name()
+			if shouldSkipSubdir(name) {
+				continue
+			}
+			childPath := filepath.Join(realDir, name)
+			isSymlink := entry.Type()&os.ModeSymlink != 0
+			if isSymlink {
+				// Symlinks must resolve inside allowedRoots and point to a directory.
+				if _, vErr := ValidateWorkspaceDir(childPath, allowedRoots); vErr != nil {
+					continue
+				}
+			} else if !entry.IsDir() {
+				continue
+			}
+			out = append(out, protocol.AgentDirEntry{
+				Name: name,
+				Path: childPath,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool {
+			li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+			if li != lj {
+				return li < lj
+			}
+			return out[i].Name < out[j].Name
+		})
+		if len(out) > MaxListSubdirs {
+			out = out[:MaxListSubdirs]
+		}
+		// Populate HasChildren only AFTER capping to MaxListSubdirs (200) to avoid
+		// O(N) ReadDir amplification on directories with thousands of children.
+		for i := range out {
+			out[i].HasChildren = hasVisibleSubdir(out[i].Path, allowedRoots)
+		}
+		result = out
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(realDir)
-	if err != nil {
-		return nil, fmt.Errorf("read directory: %w", err)
-	}
-	out := make([]protocol.AgentDirEntry, 0, min(len(entries), MaxListSubdirs))
-	for _, entry := range entries {
-		name := entry.Name()
-		if shouldSkipSubdir(name) {
-			continue
-		}
-		childPath := filepath.Join(realDir, name)
-		isSymlink := entry.Type()&os.ModeSymlink != 0
-		if isSymlink {
-			// Symlinks must resolve inside allowedRoots and point to a directory.
-			if _, vErr := ValidateWorkspaceDir(childPath, allowedRoots); vErr != nil {
-				continue
-			}
-		} else if !entry.IsDir() {
-			continue
-		}
-		out = append(out, protocol.AgentDirEntry{
-			Name: name,
-			Path: childPath,
-		})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
-		if li != lj {
-			return li < lj
-		}
-		return out[i].Name < out[j].Name
-	})
-	if len(out) > MaxListSubdirs {
-		out = out[:MaxListSubdirs]
-	}
-	// Populate HasChildren only AFTER capping to MaxListSubdirs (200) to avoid
-	// O(N) ReadDir amplification on directories with thousands of children.
-	for i := range out {
-		out[i].HasChildren = hasVisibleSubdir(out[i].Path, allowedRoots)
-	}
-	return out, nil
+	return result, nil
 }
 
 func listAllowedRootEntries(allowedRoots []string) []protocol.AgentDirEntry {
@@ -802,51 +830,62 @@ func slugifyAgentID(name string) string {
 }
 
 func writeJSONAtomic(path, tempPattern string, value any) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return fmt.Errorf("marshal json: %w", err)
-	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, tempPattern)
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
+	return withConsoleUserImpersonation(func() error {
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe target path: %w", err)
 		}
-	}()
-	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(0o600); err != nil {
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("create directory %s: %w", dir, err)
+		}
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe target path: %w", err)
+		}
+		data, err := json.MarshalIndent(value, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal json: %w", err)
+		}
+		data = append(data, '\n')
+		tmp, err := os.CreateTemp(dir, tempPattern)
+		if err != nil {
+			return fmt.Errorf("create temp file: %w", err)
+		}
+		tmpName := tmp.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpName)
+			}
+		}()
+		if runtime.GOOS != "windows" {
+			if err := tmp.Chmod(0o600); err != nil {
+				_ = tmp.Close()
+				return fmt.Errorf("chmod temp file: %w", err)
+			}
+		}
+		if _, err := tmp.Write(data); err != nil {
 			_ = tmp.Close()
-			return fmt.Errorf("chmod temp file: %w", err)
+			return fmt.Errorf("write temp file: %w", err)
 		}
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp file: %w", err)
-	}
-	if err := renameWithRetry(tmpName, path); err != nil {
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	cleanup = false
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(path, 0o600)
-	}
-	return nil
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("sync temp file: %w", err)
+		}
+		if err := tmp.Close(); err != nil {
+			return fmt.Errorf("close temp file: %w", err)
+		}
+		if err := winlock.RejectReparsePointPath(path); err != nil {
+			return fmt.Errorf("unsafe target path: %w", err)
+		}
+		if err := renameWithRetry(tmpName, path); err != nil {
+			return fmt.Errorf("rename temp file: %w", err)
+		}
+		cleanup = false
+		if runtime.GOOS != "windows" {
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
 }
 
 func renameWithRetry(src, dst string) error {

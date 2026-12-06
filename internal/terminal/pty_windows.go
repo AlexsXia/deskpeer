@@ -89,7 +89,7 @@ func Start(opts Options) (*Session, error) {
 	} else {
 		baseEnv = os.Environ()
 	}
-	envUTF16, mergedEnv := buildWindowsEnvBlock(baseEnv, opts.Env)
+	envUTF16, mergedEnv := buildWindowsEnvBlock(SanitizeChildEnv(baseEnv), SanitizeChildEnv(opts.Env))
 
 	hpc, ptyInRead, ptyInWrite, ptyOutRead, ptyOutWrite, err := createConPTYAndPipes(cols, rows, opts.Token)
 	if err != nil {
@@ -465,14 +465,14 @@ func buildWindowsEnvBlock(base, extra []string) ([]uint16, []string) {
 		}
 		byUpper[strings.ToUpper(k)] = entry{key: k, val: v}
 	}
-	for _, kv := range base {
+	for _, kv := range SanitizeChildEnv(base) {
 		add(kv)
 	}
 	byUpper["TERM"] = entry{key: "TERM", val: "xterm-256color"}
 	if _, ok := byUpper["COLORTERM"]; !ok {
 		byUpper["COLORTERM"] = entry{key: "COLORTERM", val: "truecolor"}
 	}
-	for _, kv := range extra {
+	for _, kv := range SanitizeChildEnv(extra) {
 		add(kv)
 	}
 

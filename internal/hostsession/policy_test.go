@@ -61,3 +61,27 @@ func TestResolvePolicyPathForAgentFallsBackFromSystemProfileToConsoleUser(t *tes
 		t.Fatalf("non-system process should keep configured path, got %q", got)
 	}
 }
+
+func TestPolicyDefaultShellRoundTripAndNormalization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host-policy.json")
+	if err := SavePolicy(path, Policy{DefaultShell: "  PWSH  "}); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	loaded, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	if loaded.DefaultShell != "pwsh" {
+		t.Fatalf("DefaultShell = %q, want pwsh", loaded.DefaultShell)
+	}
+	if err := SavePolicy(path, Policy{DefaultShell: ""}); err != nil {
+		t.Fatalf("SavePolicy clear: %v", err)
+	}
+	loaded, err = LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy clear: %v", err)
+	}
+	if loaded.DefaultShell != "" {
+		t.Fatalf("DefaultShell after clear = %q, want empty", loaded.DefaultShell)
+	}
+}

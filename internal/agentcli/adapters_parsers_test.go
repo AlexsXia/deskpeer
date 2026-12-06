@@ -72,7 +72,7 @@ func TestAdaptersZeroShellInjectionAndExactArgv(t *testing.T) {
 				PTYArgs:    []string{"--tui"},
 			},
 			req:      CommandRequest{Cwd: dir, Prompt: prompt},
-			wantArgs: []string{"ask", "--json=" + prompt},
+			wantArgs: []string{"ask", "--json", prompt},
 			wantPTY:  []string{"--tui"},
 		},
 	}
