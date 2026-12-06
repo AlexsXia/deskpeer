@@ -7,6 +7,8 @@ import (
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
+func windowsServiceConfigNeedsAccountSync(_ string) bool { return false }
+
 func (a *app) syncWindowsServiceSession(_ sessionstore.Session) {}
 
 func (a *app) loadWindowsServiceSession() (sessionstore.Session, bool) {

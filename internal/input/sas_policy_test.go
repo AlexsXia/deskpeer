@@ -73,3 +73,43 @@ func TestDesktopAccessDeniedErrorRequiresLocalSystem(t *testing.T) {
 		t.Fatalf("desktopAccessDeniedError(true) = %v, want ErrPrivilegeBlocked (not secure desktop)", err)
 	}
 }
+
+func TestClassifySendInputAccessDeniedAndDesktopSwitchRetry(t *testing.T) {
+	// Non-LocalSystem when OpenInputDesktop is denied => lock screen / UAC secure desktop, NOT UIPI.
+	if err := classifySendInputAccessDenied(false, true); !errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("classifySendInputAccessDenied(false, true) = %v, want ErrSecureDesktopBlocked", err)
+	}
+	// Non-LocalSystem when OpenInputDesktop succeeds => elevated foreground window (UIPI).
+	if err := classifySendInputAccessDenied(false, false); !errors.Is(err, ErrPrivilegeBlocked) || errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("classifySendInputAccessDenied(false, false) = %v, want ErrPrivilegeBlocked only", err)
+	}
+	// LocalSystem never maps to "enable DeskPeer System Service".
+	if err := classifySendInputAccessDenied(true, true); !errors.Is(err, ErrPrivilegeBlocked) || errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("classifySendInputAccessDenied(true, true) = %v, want ErrPrivilegeBlocked only", err)
+	}
+
+	// SetThreadDesktop failure on Winlogon must never be silently swallowed.
+	if err := setThreadDesktopFailedError("Winlogon", false, false); !errors.Is(err, ErrSecureDesktopBlocked) {
+		t.Fatalf("setThreadDesktopFailedError(Winlogon, false, false) = %v, want ErrSecureDesktopBlocked", err)
+	}
+	if err := setThreadDesktopFailedError("Winlogon", false, true); !errors.Is(err, ErrPrivilegeBlocked) {
+		t.Fatalf("setThreadDesktopFailedError(Winlogon, false, true) = %v, want ErrPrivilegeBlocked", err)
+	}
+	if err := setThreadDesktopFailedError("Default", false, true); err != nil {
+		t.Fatalf("setThreadDesktopFailedError(Default, false, true) = %v, want nil", err)
+	}
+
+	// LocalSystem retries once after switching desktop; non-System or SAS never retries.
+	if !shouldRetryInputAfterDesktopSwitch(ErrPrivilegeBlocked, true, true) {
+		t.Fatal("LocalSystem should retry input once immediately after switching desktop")
+	}
+	if shouldRetryInputAfterDesktopSwitch(ErrPrivilegeBlocked, true, false) {
+		t.Fatal("must not retry input when desktop did not switch")
+	}
+	if shouldRetryInputAfterDesktopSwitch(ErrPrivilegeBlocked, false, true) {
+		t.Fatal("non-LocalSystem must not retry access-denied input")
+	}
+	if shouldRetryInputAfterDesktopSwitch(ErrSASRequiresService, true, true) {
+		t.Fatal("must not retry ErrSASRequiresService")
+	}
+}

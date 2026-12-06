@@ -5,6 +5,9 @@ import top.syngnat.deskpeer.R
 /** Dedicated agent error code for a refused Ctrl+Alt+Del (Secure Attention Sequence). */
 internal const val ERROR_CODE_INPUT_SAS_SERVICE = "input_sas_service_required"
 
+/** Dedicated agent error code for input blocked on a Windows lock screen / UAC secure desktop. */
+internal const val ERROR_CODE_INPUT_SECURE_DESKTOP = "input_secure_desktop_required"
+
 /** Non-fatal agent error code for a transient desktop switch (UAC, lock screen, SAS). */
 internal const val ERROR_CODE_DESKTOP_UNAVAILABLE = "desktop_unavailable"
 
@@ -47,16 +50,21 @@ internal fun remoteErrorStringRes(
     }
     return when (code) {
         ERROR_CODE_INPUT_SAS_SERVICE -> R.string.session_error_sas_requires_service
+        ERROR_CODE_INPUT_SECURE_DESKTOP -> R.string.session_error_input_secure_desktop
         "screen_permission_required" -> R.string.session_error_screen_permission
         "accessibility_permission_required" -> R.string.session_error_accessibility_permission
         "screen_capture_failed" -> R.string.session_error_screen_capture_failed
         "input_failed" -> R.string.session_error_input_failed
-        "input_privilege_required" ->
-            if (msSinceSasRequest != null && msSinceSasRequest in 0..SAS_ERROR_ATTRIBUTION_WINDOW_MS) {
-                R.string.session_error_sas_requires_service
-            } else {
-                R.string.session_error_input_privilege
+        "input_privilege_required" -> {
+            val lowerMsg = message?.trim()?.lowercase().orEmpty()
+            when {
+                msSinceSasRequest != null && msSinceSasRequest in 0..SAS_ERROR_ATTRIBUTION_WINDOW_MS ->
+                    R.string.session_error_sas_requires_service
+                "lock screen" in lowerMsg || "deskpeer system service" in lowerMsg ->
+                    R.string.session_error_input_secure_desktop
+                else -> R.string.session_error_input_privilege
             }
+        }
         "audio_capture_failed" -> R.string.session_error_audio_capture_failed
         "file_transfer_failed" -> R.string.session_error_file_transfer_failed
         else -> null

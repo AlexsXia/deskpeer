@@ -46,6 +46,14 @@ func TestClassifyDXGIHRESULTMarksDesktopSwitchErrorsTransient(t *testing.T) {
 	if errors.Is(unsupported, ErrDXGIAccessLost) {
 		t.Fatalf("DXGI_ERROR_UNSUPPORTED must not be classified as transient: %v", unsupported)
 	}
+	invalidCallAcquire := classifyDXGIHRESULT("AcquireNextFrame", dxgiHResultInvalidCall)
+	if !errors.Is(invalidCallAcquire, ErrDXGIAccessLost) {
+		t.Fatalf("AcquireNextFrame DXGI_ERROR_INVALID_CALL must be transient during desktop switch: %v", invalidCallAcquire)
+	}
+	invalidCallInit := classifyDXGIHRESULT("IDXGIOutput1.DuplicateOutput", dxgiHResultInvalidCall)
+	if errors.Is(invalidCallInit, ErrDXGIAccessLost) {
+		t.Fatalf("DuplicateOutput DXGI_ERROR_INVALID_CALL must stay non-transient: %v", invalidCallInit)
+	}
 }
 
 func TestSelectMonitorByID(t *testing.T) {

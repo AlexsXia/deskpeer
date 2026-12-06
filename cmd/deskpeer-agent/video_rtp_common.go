@@ -18,6 +18,7 @@ import (
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/videostream"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func (s *liveSession) selectVideoEncoder(codec protocol.VideoCodec) (string, bool) {
@@ -332,10 +333,11 @@ func (s *liveSession) rtpVideoLoop(ctx context.Context, codec protocol.VideoCode
 			}
 			isTransient := errors.Is(err, capture.ErrDXGIAccessLost) || errors.Is(waitErr, capture.ErrDXGIAccessLost) || isTransientCaptureStderr(stderrText)
 			if firstFrameTimedOut.Load() {
-				if isTransient {
+				sessionLocked := winlock.IsSessionLocked()
+				if isTransient || sessionLocked {
 					return fmt.Errorf("%w: %s encoder produced no frames within %s; %s", errVideoCaptureTransient, codec, firstFrameTimeout, stderrText)
 				}
-				if isNativeCaptureBackend(captureBackend) && !s.disableNativeCapture.Swap(true) {
+				if shouldDisableNativeCaptureOnFirstFrameTimeout(captureBackend, isTransient, sessionLocked) && !s.disableNativeCapture.Swap(true) {
 					if logger := s.agent.loggerOrNil(); logger != nil {
 						logger.Warn("native capture timed out before first frame; falling back to legacy capture", "codec", codec, "backend", captureBackend)
 					}

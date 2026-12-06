@@ -200,7 +200,7 @@ func (cs *controllerSession) activePointerCursor() (ui.Cursor, bool) {
 	if cs == nil || cs.showLocalCursor {
 		return 0, false
 	}
-	if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeAccessibilityPermission) {
+	if code, msg := cs.activeRemoteWarning(); msg != "" && (code == protocol.ErrorCodeInputPrivilege || code == protocol.ErrorCodeInputSecureDesktop || code == protocol.ErrorCodeAccessibilityPermission) {
 		return 0, false
 	}
 	if !(cs.firstFrameReady.Load() && cs.inputChannelOpen() && cs.permissionSnapshot().Mouse) {

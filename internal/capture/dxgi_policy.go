@@ -3,10 +3,11 @@ package capture
 import "fmt"
 
 const (
-	dxgiHResultAccessDenied           uint32 = 0x80070005
-	dxgiHResultNotCurrentlyAvailable  uint32 = 0x887A0022
-	dxgiHResultAccessLost             uint32 = 0x887A0026
-	dxgiHResultSessionDisconnected    uint32 = 0x887A0028
+	dxgiHResultAccessDenied          uint32 = 0x80070005
+	dxgiHResultInvalidCall           uint32 = 0x887A0001
+	dxgiHResultNotCurrentlyAvailable uint32 = 0x887A0022
+	dxgiHResultAccessLost            uint32 = 0x887A0026
+	dxgiHResultSessionDisconnected   uint32 = 0x887A0028
 )
 
 // isTransientDXGIHRESULT reports whether a DXGI HRESULT indicates a
@@ -24,8 +25,19 @@ func isTransientDXGIHRESULT(hr uint32) bool {
 	}
 }
 
-func classifyDXGIHRESULT(op string, hr uint32) error {
+// isTransientDXGIError reports whether a DXGI failure for op is recoverable.
+// In addition to standard transient HRESULTs, AcquireNextFrame can return
+// DXGI_ERROR_INVALID_CALL (0x887A0001) during a Default <-> Winlogon desktop
+// transition before ACCESS_LOST surfaces.
+func isTransientDXGIError(op string, hr uint32) bool {
 	if isTransientDXGIHRESULT(hr) {
+		return true
+	}
+	return op == "AcquireNextFrame" && hr == dxgiHResultInvalidCall
+}
+
+func classifyDXGIHRESULT(op string, hr uint32) error {
+	if isTransientDXGIError(op, hr) {
 		return fmt.Errorf("%w: %s failed: 0x%08x", ErrDXGIAccessLost, op, hr)
 	}
 	return fmt.Errorf("%s failed: 0x%08x", op, hr)

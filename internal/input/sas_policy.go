@@ -1,6 +1,10 @@
 package input
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
 
 // ErrSASRequiresService reports that a remote Ctrl+Alt+Del (Secure Attention
 // Sequence) cannot be delivered because the agent is not running as
@@ -49,4 +53,35 @@ func desktopAccessDeniedError(isLocalSystem bool) error {
 		return ErrSecureDesktopBlocked
 	}
 	return ErrPrivilegeBlocked
+}
+
+// classifySendInputAccessDenied classifies ERROR_ACCESS_DENIED from SendInput.
+// When OpenInputDesktop is also denied for a non-LocalSystem process, the
+// active desktop is a Windows lock screen or UAC secure desktop rather than
+// an elevated window on the user's Default desktop (UIPI).
+func classifySendInputAccessDenied(isLocalSystem, openDesktopDenied bool) error {
+	if !isLocalSystem && openDesktopDenied {
+		return ErrSecureDesktopBlocked
+	}
+	return ErrPrivilegeBlocked
+}
+
+// setThreadDesktopFailedError classifies a SetThreadDesktop failure after
+// OpenInputDesktop succeeded. Failures targeting Winlogon must not be
+// swallowed silently because SendInput on the stale desktop will fail.
+func setThreadDesktopFailedError(name string, accessDenied, isLocalSystem bool) error {
+	if accessDenied {
+		return desktopAccessDeniedError(isLocalSystem)
+	}
+	if strings.EqualFold(strings.TrimSpace(name), "Winlogon") {
+		return desktopAccessDeniedError(isLocalSystem)
+	}
+	return nil
+}
+
+// shouldRetryInputAfterDesktopSwitch reports whether a failed input event
+// should be retried once immediately after LocalSystem re-attaches to a newly
+// switched active input desktop (for example Default -> Winlogon).
+func shouldRetryInputAfterDesktopSwitch(err error, isLocalSystem, switched bool) bool {
+	return isLocalSystem && switched && errors.Is(err, ErrPrivilegeBlocked) && !errors.Is(err, ErrSASRequiresService)
 }

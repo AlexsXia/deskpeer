@@ -362,6 +362,139 @@ func TestStartManagedAgentDeferToWindowsServiceStopsRunningUserAgent(t *testing.
 	}
 }
 
+func TestReconcileWindowsServiceAgentHandsOffRunningUserAgentWhenIdle(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	prevNeeds := windowsServiceConfigNeedsAccountSyncFn
+	var syncCalls int
+	var gotShareOnly bool
+	syncedCh := make(chan struct{}, 1)
+	isWindowsServiceRunningFn = func(_ *app) bool { return true }
+	syncWindowsServiceConfigFn = func(_ *app, _ string, shareOnly bool) error {
+		syncCalls++
+		gotShareOnly = shareOnly
+		select {
+		case syncedCh <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	windowsServiceConfigNeedsAccountSyncFn = func(_ string) bool { return true }
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevRunning
+		syncWindowsServiceConfigFn = prevSync
+		windowsServiceConfigNeedsAccountSyncFn = prevNeeds
+	})
+
+	a := &app{
+		client: client.New("https://deskpeer.test"),
+		user:   client.User{ID: "u-1", Email: "owner@example.com"},
+	}
+	sleepCmd := exec.Command(os.Args[0], "-test.run=^TestHelperSleepManagedAgentProcess$")
+	sleepCmd.Env = append(os.Environ(), "DESKPEER_TEST_SLEEP_AGENT=1")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sleepCmd.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		if sleepCmd.Process != nil {
+			_ = sleepCmd.Process.Kill()
+		}
+		<-done
+	})
+
+	a.managed.mu.Lock()
+	a.managed.cmd = sleepCmd
+	a.managed.done = done
+	a.managed.wanted = true
+	a.managed.mu.Unlock()
+
+	a.reconcileWindowsServiceAgentAsync()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconcileWindowsServiceAgentAsync did not stop squatting user-mode managed agent once DeskPeerService became ready")
+	}
+	select {
+	case <-syncedCh:
+	case <-time.After(time.Second):
+		t.Fatal("reconcileWindowsServiceAgentAsync did not sync service-agent.json")
+	}
+	if syncCalls != 1 || gotShareOnly {
+		t.Fatalf("sync calls=%d shareOnly=%v, want 1 / false", syncCalls, gotShareOnly)
+	}
+	if a.hasRunningUserManagedAgent() {
+		t.Fatal("expected user-mode managed agent handle cleared after handoff")
+	}
+}
+
+func TestReconcileWindowsServiceAgentSkipsWhileHostSessionActive(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	prevNeeds := windowsServiceConfigNeedsAccountSyncFn
+	var syncCalled bool
+	isWindowsServiceRunningFn = func(_ *app) bool { return true }
+	syncWindowsServiceConfigFn = func(_ *app, _ string, _ bool) error {
+		syncCalled = true
+		return nil
+	}
+	windowsServiceConfigNeedsAccountSyncFn = func(_ string) bool { return true }
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevRunning
+		syncWindowsServiceConfigFn = prevSync
+		windowsServiceConfigNeedsAccountSyncFn = prevNeeds
+	})
+
+	a := &app{
+		client:            client.New("https://deskpeer.test"),
+		user:              client.User{ID: "u-1", Email: "owner@example.com"},
+		hostSessionActive: true,
+	}
+	a.reconcileWindowsServiceAgentAsync()
+	time.Sleep(50 * time.Millisecond)
+	if syncCalled {
+		t.Fatal("reconcileWindowsServiceAgentAsync must not preempt an active incoming remote session")
+	}
+}
+
+func TestReconcileWindowsServiceAgentRepairsStaleShareOnlyConfigWithoutUserAgent(t *testing.T) {
+	prevRunning := isWindowsServiceRunningFn
+	prevSync := syncWindowsServiceConfigFn
+	prevNeeds := windowsServiceConfigNeedsAccountSyncFn
+	syncedCh := make(chan bool, 1)
+	isWindowsServiceRunningFn = func(_ *app) bool { return true }
+	syncWindowsServiceConfigFn = func(_ *app, _ string, shareOnly bool) error {
+		syncedCh <- shareOnly
+		return nil
+	}
+	windowsServiceConfigNeedsAccountSyncFn = func(_ string) bool { return true }
+	t.Cleanup(func() {
+		isWindowsServiceRunningFn = prevRunning
+		syncWindowsServiceConfigFn = prevSync
+		windowsServiceConfigNeedsAccountSyncFn = prevNeeds
+	})
+
+	a := &app{
+		client: client.New("https://deskpeer.test"),
+		user:   client.User{ID: "u-1", Email: "owner@example.com"},
+	}
+	a.reconcileWindowsServiceAgentAsync()
+
+	select {
+	case shareOnly := <-syncedCh:
+		if shareOnly {
+			t.Fatal("reconcileWindowsServiceAgentAsync synced with shareOnly=true, want false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reconcileWindowsServiceAgentAsync did not repair stale share-only service-agent.json")
+	}
+}
+
 func envContains(env []string, want string) bool {
 	for _, value := range env {
 		if value == want {

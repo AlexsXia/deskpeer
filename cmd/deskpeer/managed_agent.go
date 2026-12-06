@@ -236,9 +236,67 @@ var (
 	syncWindowsServiceConfigFn = func(a *app, baseURL string, shareOnly bool) error {
 		return a.syncWindowsServiceConfig(baseURL, shareOnly)
 	}
-	managedAgentRespawnDelay = 2 * time.Second
-	managedAgentRespawnFn    func(a *app, mode string)
+	windowsServiceConfigNeedsAccountSyncFn = windowsServiceConfigNeedsAccountSync
+	managedAgentRespawnDelay               = 2 * time.Second
+	managedAgentRespawnFn                  func(a *app, mode string)
 )
+
+func (a *app) hasRunningUserManagedAgent() bool {
+	a.managed.mu.Lock()
+	running := a.managed.cmd != nil
+	a.managed.mu.Unlock()
+	return running
+}
+
+// reconcileWindowsServiceAgentAsync heals the Windows service handoff whenever
+// DeskPeerService comes up (or recovers from a transient config sync error)
+// while a signed-in user-mode fallback managed-agent is running or
+// service-agent.json is still stuck in DESKPEER_SHARE_ONLY=1. It never kicks
+// an active incoming remote session; once idle it rewrites service-agent.json
+// to account mode (DESKPEER_REPLACE_LOCK_MODE=force) and stops the fallback
+// user-mode process so DeskPeerService takes over for lock screen/UAC/auto-unlock.
+func (a *app) reconcileWindowsServiceAgentAsync() {
+	if a == nil || a.quitting.Load() {
+		return
+	}
+	a.update(func() {
+		if a.guestMode || a.quitting.Load() || a.user.ID == "" || a.hostSessionActive {
+			return
+		}
+		baseURL := ""
+		if c := a.apiClient(); c != nil {
+			baseURL = c.BaseURL()
+		}
+		if !a.hasRunningUserManagedAgent() && !windowsServiceConfigNeedsAccountSyncFn(baseURL) {
+			return
+		}
+		if !a.winServiceReconciling.CompareAndSwap(false, true) {
+			return
+		}
+		initialLocalID := a.localDeviceID()
+		initialLocalInList := initialLocalID != "" && deviceIDIn(a.devices, initialLocalID)
+		go func() {
+			defer a.winServiceReconciling.Store(false)
+			if !isWindowsServiceRunningFn(a) {
+				return
+			}
+			if err := syncWindowsServiceConfigFn(a, baseURL, false); err != nil {
+				log.Printf("reconcile windows service config: %v", err)
+				return
+			}
+			a.update(func() {
+				if a.guestMode || a.quitting.Load() || a.user.ID == "" || a.hostSessionActive {
+					return
+				}
+				if a.hasRunningUserManagedAgent() {
+					log.Printf("DeskPeerService is ready; handing off from user-mode managed agent")
+					a.stopUserManagedAgentForServiceDefer()
+					go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
+				}
+			})
+		}()
+	})
+}
 
 func (a *app) startManagedAgent() {
 	a.startManagedAgentWithReplaceMode("stale")

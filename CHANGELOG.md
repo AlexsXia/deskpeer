@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.0.61
+
+### 中文
+
+- 修复 Windows `DeskPeerService` 系统服务被用户态进程长期挡死导致锁屏自动解锁失效与黑屏的问题：
+  - 桌面端在每 30 秒健康巡检（托盘后台同样生效）、入站远控会话结束转空闲、以及服务会话/配置同步完成后自动执行服务自愈交接：只要已登录且无活跃入站会话、检测到 `DeskPeerService` 就绪且存在运行中的用户态托管进程或 `service-agent.json` 仍残留 `DESKPEER_SHARE_ONLY=1` / 非 `force` 抢锁模式，即自动写回账号态配置并停止用户态进程让系统服务接管；
+  - 同步服务会话时新增时间戳守卫，避免较旧的 `session.json` 反向覆盖 `DeskPeerService` 已轮换的新 `service-session.json`；写入 `service-agent.json` 保留原文件 DACL 并增加 5 次原子重命名重试，服务侧监听配置变更同步复愈 DACL；
+  - 非 `LocalSystem` 已登录用户态 Agent 同样监听 `.yield` 协作让锁（退出码 `3`，不触发桌面端重启循环），同时保护 `LocalSystem` 服务进程不受用户目录 `.yield` 驱逐。
+- 修复 Windows 锁屏手动输入报错与安全桌面错误分流：
+  - `internal/input` 在 `SendInput` 遇 `ERROR_ACCESS_DENIED` 时先探测 `OpenInputDesktop` 区分安全桌面（`ErrSecureDesktopBlocked`）与管理员前台窗 UIPI（`ErrPrivilegeBlocked`）；`LocalSystem` 遇 `Default ↔ Winlogon` 切屏失败时立即强制重附着活动输入桌面并重试一次，`SetThreadDesktop(Winlogon)` 失败不再静默吞错；
+  - 新增专用协议错误码 `input_secure_desktop_required`，在桌面端、Android 与 iOS 三端完整本地化并兼容旧版 `input_privilege_required` 文本回退，避免锁屏界面误提示管理员窗口 UIPI。
+- 修复 Windows 锁屏/UAC 切屏期 DXGI 误回退 `gdigrab` 导致黑屏循环与误关隐私黑屏：
+  - 将 `AcquireNextFrame` 切屏期返回的 `DXGI_ERROR_INVALID_CALL`（`0x887A0001`）归类为瞬态 `ErrDXGIAccessLost`；
+  - `StartDXGIDisplayStream` 遇 `ErrDXGIAccessLost` 时直接按瞬态中断退避等待恢复，不再回退 `gdigrab` 触发 `auto-disabled privacy curtain` 与 `error 5` 重启风暴；锁屏态首帧超时不再永久禁用 DXGI。
+
+### English
+
+- Fix Windows `DeskPeerService` lockout where a user-mode fallback `managed-agent.exe` and a stale `DESKPEER_SHARE_ONLY=1` `service-agent.json` permanently blocked the `LocalSystem` service (preventing lock-screen auto-unlock and manual lock-screen control):
+  - Reconcile Windows service handoff automatically on the 30s health monitor (including while hidden in the system tray), when an incoming fallback session becomes idle, and after service session/config syncs—rewriting `service-agent.json` to account mode (`DESKPEER_REPLACE_LOCK_MODE=force`) and stopping the squatting user-mode process once `DeskPeerService` is ready;
+  - Guard service-session sync with expiry checks so an older `session.json` never regresses a newer service-rotated `service-session.json`; preserve existing file DACLs and retry atomic renames on `service-agent.json`, with `deskpeer-service` healing shared DACLs on config changes;
+  - Enable cooperative `.yield` lock handoff for non-`LocalSystem` signed-in agents (exiting with code `3` without respawn) while preventing unprivileged `.yield` eviction of `LocalSystem` service agents.
+- Fix Windows lock-screen input re-attach and secure-desktop error classification across Desktop, Android, and iOS:
+  - Probe `OpenInputDesktop` on `SendInput` `ERROR_ACCESS_DENIED` to separate lock-screen/UAC secure desktops (`ErrSecureDesktopBlocked`) from foreground UIPI (`ErrPrivilegeBlocked`), immediately force desktop re-attach and retry once under `LocalSystem` on `Default ↔ Winlogon` transitions, and stop swallowing `SetThreadDesktop(Winlogon)` errors;
+  - Introduce dedicated protocol error code `input_secure_desktop_required` with full bilingual localization across Desktop, Android, and iOS (preserving fallback matching for older `input_privilege_required` agents).
+- Prevent Windows DXGI desktop-switch transitions from falling back to `gdigrab`:
+  - Classify `AcquireNextFrame` `DXGI_ERROR_INVALID_CALL` (`0x887A0001`) as transient `ErrDXGIAccessLost`;
+  - Propagate `ErrDXGIAccessLost` from `StartDXGIDisplayStream` as transient capture backoff instead of falling back to `gdigrab` (eliminating spurious `incompatible_capture_backend:gdigrab` privacy-curtain shutdowns and `gdigrab error 5` restart loops), and keep native DXGI enabled on locked-screen first-frame timeouts.
+
 ## 0.0.60
 
 ### 中文

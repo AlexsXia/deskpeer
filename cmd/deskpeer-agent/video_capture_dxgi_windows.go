@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -93,6 +94,9 @@ func startVideoCaptureWithRelayCap(
 			pumpCancel()
 			_ = stream.Close()
 			return nil, "", encErr
+		}
+		if !shouldFallbackFromDXGIStartError(err) {
+			return nil, "", fmt.Errorf("%w: %w", errVideoCaptureTransient, err)
 		}
 		if logger != nil {
 			logger.Warn("DXGI desktop duplication unavailable; falling back to gdigrab", "err", err)

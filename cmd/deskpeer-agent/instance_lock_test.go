@@ -663,3 +663,12 @@ func TestRunShareOnlyYieldCancelsRegisterAndReturnsAlreadyRunning(t *testing.T) 
 		t.Fatal("runShareOnly did not cancel registerShare and exit promptly on .yield")
 	}
 }
+
+func TestShouldWatchInstanceLockYieldProtectsLocalSystem(t *testing.T) {
+	if !shouldWatchInstanceLockYield(false) {
+		t.Fatal("user-mode signed-in agent must watch .yield so DeskPeerService can take over cleanly")
+	}
+	if shouldWatchInstanceLockYield(true) {
+		t.Fatal("LocalSystem signed-in agent must never honor unprivileged .yield notices in user-writable AppData")
+	}
+}

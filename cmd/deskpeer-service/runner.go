@@ -140,6 +140,9 @@ func (r *sessionRunner) Run(ctx context.Context) {
 		if r.configPath != "" {
 			fp := fileFingerprint(r.configPath)
 			if fp != "" && fp != lastConfigFP {
+				if r.onSessionChanged != nil {
+					r.onSessionChanged()
+				}
 				if lastConfigFP != "" {
 					logger.Info("service config changed; restarting agent")
 					stopChild()

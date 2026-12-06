@@ -258,6 +258,27 @@ func TestRemoteWarningPersistsAndShowsLocalCursor(t *testing.T) {
 		t.Fatalf("after dismiss activeRemoteWarning = (%q, %q), want empty", c, w)
 	}
 	if !cs.shouldHideLocalCursor() {
+		t.Fatal("expected local cursor hidden again after dismissing UIPI warning")
+	}
+
+	rawSecure, err := json.Marshal(protocol.ControlMessage{
+		Type:    protocol.ControlError,
+		Code:    protocol.ErrorCodeInputSecureDesktop,
+		Message: "Remote PC is on the Windows lock screen or UAC prompt.",
+	})
+	if err != nil {
+		t.Fatalf("marshal secure desktop error: %v", err)
+	}
+	cs.handleControl(rawSecure)
+	secCode, secWarn := cs.activeRemoteWarning()
+	if secCode != protocol.ErrorCodeInputSecureDesktop || (!strings.Contains(secWarn, "DeskPeer System Service") && !strings.Contains(secWarn, "DeskPeer 系统服务")) {
+		t.Fatalf("activeRemoteWarning = (%q, %q), want secure desktop service warning", secCode, secWarn)
+	}
+	if cs.shouldHideLocalCursor() {
+		t.Fatal("shouldHideLocalCursor() = true during active secure desktop warning, want false")
+	}
+	cs.dismissRemoteWarning()
+	if !cs.shouldHideLocalCursor() {
 		t.Fatal("expected local cursor hidden again after dismissing warning")
 	}
 }

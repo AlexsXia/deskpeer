@@ -68,6 +68,10 @@ const (
 	ErrorCodeDesktopUnavailable      ErrorCode = "desktop_unavailable"
 	ErrorCodeInput                   ErrorCode = "input_failed"
 	ErrorCodeInputPrivilege          ErrorCode = "input_privilege_required"
+	// ErrorCodeInputSecureDesktop reports that input injection was blocked by a
+	// Windows lock screen or UAC secure desktop because the remote agent is not
+	// running under DeskPeer System Service (LocalSystem).
+	ErrorCodeInputSecureDesktop ErrorCode = "input_secure_desktop_required"
 	// ErrorCodeInputSASService: Ctrl+Alt+Del (SendSAS) only works when the
 	// Windows agent runs as LocalSystem under DeskPeer System Service.
 	ErrorCodeInputSASService ErrorCode = "input_sas_service_required"

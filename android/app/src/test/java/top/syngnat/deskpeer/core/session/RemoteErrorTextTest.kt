@@ -22,6 +22,17 @@ class RemoteErrorTextTest {
             R.string.session_error_input_privilege,
             remoteErrorStringRes("input_privilege_required"),
         )
+        assertEquals(
+            R.string.session_error_input_secure_desktop,
+            remoteErrorStringRes(ERROR_CODE_INPUT_SECURE_DESKTOP),
+        )
+        assertEquals(
+            R.string.session_error_input_secure_desktop,
+            remoteErrorStringRes(
+                "input_privilege_required",
+                message = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings.",
+            ),
+        )
     }
 
     @Test

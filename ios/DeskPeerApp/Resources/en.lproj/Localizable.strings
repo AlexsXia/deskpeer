@@ -459,6 +459,7 @@
 "远程桌面" = "Remote Desktop";
 "远程终端发生错误" = "Remote terminal error";
 "远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…" = "Remote desktop video is temporarily unavailable (reconfiguring capture or on a secure desktop); waiting to resume…";
+"远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。" = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.";
 "连接" = "Connect";
 "连接 Agent CLI" = "Connect Agent CLI";
 "连接 “%@”" = "Connect \"%@\"";

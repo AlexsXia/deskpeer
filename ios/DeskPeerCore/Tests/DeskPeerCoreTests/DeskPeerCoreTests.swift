@@ -2017,6 +2017,15 @@ final class DeskPeerCoreTests: XCTestCase {
             RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required"),
             RemoteSessionPolicy.sasRequiresServiceWarningText
         )
+        XCTAssertFalse(RemoteSessionPolicy.isFatalRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen"))
+        XCTAssertEqual(
+            RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen"),
+            RemoteSessionPolicy.secureDesktopRequiresServiceWarningText
+        )
+        XCTAssertEqual(
+            RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt."),
+            RemoteSessionPolicy.secureDesktopRequiresServiceWarningText
+        )
 
         let display2Primary = [
             MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),

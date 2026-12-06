@@ -575,14 +575,53 @@ func run() error {
 
 	wsCtx, wsCancel := context.WithCancel(context.Background())
 	defer wsCancel()
+	var yielding atomic.Bool
+	if shouldWatchInstanceLockYield(winlock.IsRunningAsSystem()) {
+		lockPath := instanceLockPath(identityPath())
+		go func() {
+			ticker := time.NewTicker(150 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-wsCtx.Done():
+					return
+				case <-ticker.C:
+					if shouldYieldInstanceLock(lockPath, os.Getpid()) && yielding.CompareAndSwap(false, true) {
+						logger.Info("yielding agent lock to replacement process", "pid", os.Getpid())
+						guestCancel()
+						wsCancel()
+						a.endSession("")
+						if sc := a.signalConn(); sc != nil {
+							_ = sc.Close()
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+	yieldExitErr := func() error {
+		if yielding.Load() {
+			return errAgentAlreadyRunning
+		}
+		return wsCtx.Err()
+	}
 	go a.watchHostCommands(wsCtx)
 	backoff := time.Second
 	for {
-		refreshCtx, refreshCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		if wsCtx.Err() != nil {
+			return yieldExitErr()
+		}
+		refreshCtx, refreshCancel := context.WithTimeout(wsCtx, 20*time.Second)
 		if err := ensureAuth(refreshCtx); err != nil {
 			refreshCancel()
+			if wsCtx.Err() != nil {
+				return yieldExitErr()
+			}
 			logger.Warn("token refresh failed", "err", err)
-			time.Sleep(backoff)
+			if !sleepAgentContext(wsCtx, backoff) {
+				return yieldExitErr()
+			}
 			if backoff < 30*time.Second {
 				backoff *= 2
 			}
@@ -591,9 +630,12 @@ func run() error {
 		refreshCancel()
 		ws, err := c.DialSignal(wsCtx)
 		if err != nil {
+			if wsCtx.Err() != nil {
+				return yieldExitErr()
+			}
 			logger.Warn("connect signal failed", "err", err)
 			if agentAuthInvalid(err) {
-				forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
 				refErr := refreshAuth(forceCtx, true)
 				forceCancel()
 				if refErr == nil {
@@ -602,7 +644,9 @@ func run() error {
 				}
 				logger.Warn("force token refresh after signal 401 failed", "err", refErr)
 			}
-			time.Sleep(backoff)
+			if !sleepAgentContext(wsCtx, backoff) {
+				return yieldExitErr()
+			}
 			if backoff < 30*time.Second {
 				backoff *= 2
 			}
@@ -621,11 +665,14 @@ func run() error {
 			err = ws.Send(wsCtx, hello)
 		}
 		if err != nil {
-			logger.Warn("register signal connection failed", "err", err)
 			a.setSignalConn(nil)
 			_ = ws.Close()
+			if wsCtx.Err() != nil {
+				return yieldExitErr()
+			}
+			logger.Warn("register signal connection failed", "err", err)
 			if agentAuthInvalid(err) {
-				forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+				forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
 				refErr := refreshAuth(forceCtx, true)
 				forceCancel()
 				if refErr == nil {
@@ -634,7 +681,9 @@ func run() error {
 				}
 				logger.Warn("force token refresh after signal hello 401 failed", "err", refErr)
 			}
-			time.Sleep(backoff)
+			if !sleepAgentContext(wsCtx, backoff) {
+				return yieldExitErr()
+			}
 			if backoff < 30*time.Second {
 				backoff *= 2
 			}
@@ -654,8 +703,11 @@ func run() error {
 		a.setSignalConn(nil)
 		connCancel()
 		_ = ws.Close()
+		if wsCtx.Err() != nil {
+			return yieldExitErr()
+		}
 		if agentAuthInvalid(err) {
-			forceCtx, forceCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			forceCtx, forceCancel := context.WithTimeout(wsCtx, 20*time.Second)
 			if refErr := refreshAuth(forceCtx, true); refErr != nil {
 				logger.Warn("force token refresh after signal listen 401 failed", "err", refErr)
 			}
@@ -668,7 +720,9 @@ func run() error {
 		} else {
 			logger.Warn("signal disconnected; reconnecting", "backoff", backoff, "err", err)
 		}
-		time.Sleep(backoff)
+		if !sleepAgentContext(wsCtx, backoff) {
+			return yieldExitErr()
+		}
 	}
 }
 
@@ -2471,6 +2525,22 @@ func (s *liveSession) reportVideoFailure(err error) {
 	})
 }
 
+func classifyInputError(goos string, accessibilityStatus permission.Status, err error) (protocol.ErrorCode, string) {
+	if errors.Is(err, input.ErrSASRequiresService) {
+		return protocol.ErrorCodeInputSASService, "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
+	}
+	if errors.Is(err, input.ErrSecureDesktopBlocked) {
+		return protocol.ErrorCodeInputSecureDesktop, "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC."
+	}
+	if errors.Is(err, input.ErrPrivilegeBlocked) {
+		return protocol.ErrorCodeInputPrivilege, "Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window."
+	}
+	if goos == "darwin" && accessibilityStatus != permission.StatusGranted {
+		return protocol.ErrorCodeAccessibilityPermission, "Accessibility access for DeskPeer is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
+	}
+	return protocol.ErrorCodeInput, "Input injection failed: " + err.Error()
+}
+
 func (s *liveSession) reportInputError(err error) {
 	now := time.Now().Unix()
 	sasBlocked := errors.Is(err, input.ErrSASRequiresService)
@@ -2480,21 +2550,11 @@ func (s *liveSession) reportInputError(err error) {
 		return
 	}
 	s.lastInputError.Store(now)
-	code := protocol.ErrorCodeInput
-	message := "Input injection failed: " + err.Error()
-	if sasBlocked {
-		code = protocol.ErrorCodeInputSASService
-		message = "Ctrl+Alt+Del requires DeskPeer System Service on the remote PC. Enable DeskPeer System Service in Settings on the remote PC."
-	} else if errors.Is(err, input.ErrSecureDesktopBlocked) {
-		code = protocol.ErrorCodeInputPrivilege
-		message = "Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC."
-	} else if errors.Is(err, input.ErrPrivilegeBlocked) {
-		code = protocol.ErrorCodeInputPrivilege
-		message = "Remote input is blocked by Windows UIPI because an administrator window is active. Run DeskPeer as administrator on the remote PC, or switch to a standard window."
-	} else if runtime.GOOS == "darwin" && permission.Check().Accessibility != permission.StatusGranted {
-		code = protocol.ErrorCodeAccessibilityPermission
-		message = "Accessibility access for DeskPeer is unavailable. In System Settings > Privacy & Security > Accessibility, enable DeskPeer (or DeskPeer Agent if macOS lists it), then click Check again in DeskPeer."
+	accessibilityStatus := permission.StatusUnknown
+	if runtime.GOOS == "darwin" {
+		accessibilityStatus = permission.Check().Accessibility
 	}
+	code, message := classifyInputError(runtime.GOOS, accessibilityStatus, err)
 	s.agent.log.Warn("input rejected", "code", code, "err", err)
 	s.sendControlError(code, message)
 }
