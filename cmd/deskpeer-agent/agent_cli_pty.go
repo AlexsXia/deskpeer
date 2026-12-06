@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -88,18 +90,19 @@ func (s *liveSession) enqueueAgentPtyOp(kind agentPtyOpKind, msg protocol.AgentM
 	if s.agentClosed {
 		return true
 	}
+	coalesceResize := kind == agentPtyOpResize && len(s.agentPtyOps) > 0 && s.agentPtyOps[len(s.agentPtyOps)-1].kind == agentPtyOpResize
+	if !coalesceResize && len(s.agentPtyOps) >= agentMaxPtyOpQueue {
+		return false
+	}
 	s.agentPtySeq++
 	epoch := s.agentPtySeq
 	if kind == agentPtyOpOpen || kind == agentPtyOpClose {
 		s.agentPtyCutoffEpoch = epoch
 	}
 	op := agentPtyOp{kind: kind, epoch: epoch, msg: msg}
-	if kind == agentPtyOpResize && len(s.agentPtyOps) > 0 && s.agentPtyOps[len(s.agentPtyOps)-1].kind == agentPtyOpResize {
+	if coalesceResize {
 		s.agentPtyOps[len(s.agentPtyOps)-1] = op
 	} else {
-		if len(s.agentPtyOps) >= agentMaxPtyOpQueue {
-			return false
-		}
 		s.agentPtyOps = append(s.agentPtyOps, op)
 	}
 	if !s.agentPtyRunning {
@@ -135,10 +138,14 @@ func (s *liveSession) runAgentPtyWorker() {
 	}
 }
 
+func (s *liveSession) isPtyOpSupersededLocked(epoch uint64) bool {
+	return s.agentClosed || epoch < s.agentPtyCutoffEpoch
+}
+
 func (s *liveSession) isPtyOpSuperseded(epoch uint64) bool {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
-	return s.agentClosed || epoch < s.agentPtyCutoffEpoch
+	return s.isPtyOpSupersededLocked(epoch)
 }
 
 func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
@@ -178,30 +185,32 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
 		return
 	}
-	if s.isPtyOpSuperseded(op.epoch) || !runner.IsActivePTY(ptySess) {
-		runner.ClearPTYIf(ptySess)
-		_ = ptySess.Close()
-		return
-	}
 
-	writer := newAgentPtyWriter(ptySess)
 	s.agentMu.Lock()
-	if s.agentClosed || op.epoch < s.agentPtyCutoffEpoch {
+	if s.isPtyOpSupersededLocked(op.epoch) || !runner.IsActivePTY(ptySess) {
 		s.agentMu.Unlock()
-		writer.close()
 		runner.ClearPTYIf(ptySess)
 		_ = ptySess.Close()
 		return
 	}
+	writer := newAgentPtyWriter(ptySess)
 	oldWriter := s.agentPtyWriter
 	s.agentPtyWriter = writer
 	s.agentPtyActiveEpoch = op.epoch
 	s.agentPtyReqID = msg.RequestID
 	s.agentPtyAgentID = resolvedAgent.ID
 	s.agentPtyCwd = realCwd
+	s.agentPtyRevoked = false
 	s.agentMu.Unlock()
 	if oldWriter != nil {
 		oldWriter.close()
+	}
+
+	if s.isPtyOpSuperseded(op.epoch) || !runner.IsActivePTY(ptySess) {
+		writer.close()
+		runner.ClearPTYIf(ptySess)
+		_ = ptySess.Close()
+		return
 	}
 
 	s.addHostAudit("agent", fmt.Sprintf("正在远程使用 Agent CLI 终端（%s）", resolvedAgent.ID))
@@ -222,18 +231,24 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 func (s *liveSession) execAgentPtyResize(op agentPtyOp) {
 	msg := op.msg
 	s.agentMu.Lock()
-	if s.agentClosed || op.epoch < s.agentPtyCutoffEpoch {
+	if s.isPtyOpSupersededLocked(op.epoch) {
 		s.agentMu.Unlock()
 		return
 	}
 	activeAgentID := s.agentPtyAgentID
 	activeCwd := s.agentPtyCwd
+	activeEpoch := s.agentPtyActiveEpoch
+	revoked := s.agentPtyRevoked
+	hasWriter := s.agentPtyWriter != nil
 	s.agentMu.Unlock()
+	if revoked && !hasWriter {
+		return
+	}
 
 	if strings.TrimSpace(activeAgentID) == "" {
 		activeAgentID = msg.AgentID
 	}
-	if !s.checkAgentPolicyStillAllowedThrottled(msg.RequestID, activeAgentID, activeCwd) {
+	if !s.checkAgentPtyPolicy(msg.RequestID, activeAgentID, activeCwd, activeEpoch, true) {
 		return
 	}
 	if runner := s.ensureAgentRunner(); runner != nil {
@@ -245,8 +260,19 @@ func (s *liveSession) execAgentPtyResize(op agentPtyOp) {
 
 func (s *liveSession) execAgentPtyClose(op agentPtyOp) {
 	s.agentMu.Lock()
+	if s.agentClosed {
+		s.agentMu.Unlock()
+		return
+	}
 	// Never close a PTY opened at a strictly newer epoch than this close op.
-	if s.agentPtyActiveEpoch == 0 || s.agentPtyActiveEpoch > op.epoch {
+	// Allow closing even when agentPtyActiveEpoch == 0 as long as this close
+	// op has not been superseded by a newer cutoff epoch.
+	if s.agentPtyActiveEpoch > 0 {
+		if s.agentPtyActiveEpoch > op.epoch {
+			s.agentMu.Unlock()
+			return
+		}
+	} else if op.epoch < s.agentPtyCutoffEpoch {
 		s.agentMu.Unlock()
 		return
 	}
@@ -267,14 +293,52 @@ func (s *liveSession) execAgentPtyClose(op agentPtyOp) {
 }
 
 func (s *liveSession) streamAgentPTYOutput(runner *agentcli.Runner, sess *terminal.Session, writer *agentPtyWriter, agentID, cwd, requestID string, epoch uint64) {
+	ptyCtx, ptyCancel := context.WithCancel(s.sessionContext())
+	defer ptyCancel()
+
+	stopWatch := make(chan struct{})
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		interval := agentPolicyWatchInterval
+		if interval <= 0 {
+			interval = 2 * time.Second
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWatch:
+				return
+			case <-ptyCtx.Done():
+				return
+			case <-s.done:
+				return
+			case <-ticker.C:
+				if !runner.IsActivePTY(sess) {
+					return
+				}
+				if !s.checkAgentPtyPolicy(requestID, agentID, cwd, epoch, false) {
+					ptyCancel()
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		close(stopWatch)
+		<-watchDone
+	}()
+
 	buf := make([]byte, agentPTYReadChunk)
 	for {
 		n, err := sess.Read(buf)
 		if n > 0 && runner.IsActivePTY(sess) {
-			if !s.checkAgentPolicyStillAllowedThrottled(requestID, agentID, cwd) {
+			if !s.checkAgentPtyPolicy(requestID, agentID, cwd, epoch, true) {
+				ptyCancel()
 				break
 			}
-			s.sendAgentMsg(protocol.AgentMessage{
+			s.sendAgentMsgCtx(ptyCtx, protocol.AgentMessage{
 				Type:      protocol.AgentMsgPtyOutput,
 				RequestID: requestID,
 				AgentID:   agentID,
@@ -305,7 +369,7 @@ func (s *liveSession) streamAgentPTYOutput(runner *agentcli.Runner, sess *termin
 	}
 	s.agentMu.Unlock()
 	_ = sess.Close()
-	if wasActive {
+	if wasActive && !s.isAgentClosed() {
 		s.sendAgentMsg(protocol.AgentMessage{
 			Type:      protocol.AgentMsgPtyExit,
 			RequestID: requestID,
@@ -320,11 +384,16 @@ func (s *liveSession) handleAgentPtyInput(msg protocol.AgentMessage) {
 	writer := s.agentPtyWriter
 	activeAgentID := s.agentPtyAgentID
 	activeCwd := s.agentPtyCwd
+	activeEpoch := s.agentPtyActiveEpoch
+	revoked := s.agentPtyRevoked
 	s.agentMu.Unlock()
+	if revoked && writer == nil {
+		return
+	}
 	if strings.TrimSpace(activeAgentID) == "" {
 		activeAgentID = msg.AgentID
 	}
-	if !s.checkAgentPolicyStillAllowedThrottled(msg.RequestID, activeAgentID, activeCwd) {
+	if !s.checkAgentPtyPolicy(msg.RequestID, activeAgentID, activeCwd, activeEpoch, true) {
 		return
 	}
 	raw, err := protocol.DecodeAgentPtyData(msg.Data)

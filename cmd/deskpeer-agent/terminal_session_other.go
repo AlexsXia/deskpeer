@@ -4,9 +4,11 @@ package main
 
 import "syngnat.top/deskpeer/internal/terminal"
 
-func startLocalTerminalSession(cols, rows int) (*terminal.Session, error) {
+func startLocalTerminalSession(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error) {
 	return terminal.Start(terminal.Options{
-		Cols: cols,
-		Rows: rows,
+		Shell:     shellPath,
+		ShellArgs: shellArgs,
+		Cols:      cols,
+		Rows:      rows,
 	})
 }
