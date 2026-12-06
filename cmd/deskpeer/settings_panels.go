@@ -1,7 +1,6 @@
 package main
 
 import (
-	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -207,28 +206,51 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 			})
 		}
 
-		tField(c, "New unattended PIN", func() {
-			ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
-				tText(c, "6 digits. Stored locally as an Argon2id hash.").FontSize(10).TextColor(p.TextMuted)
-				passwordInputField(c, p, &a.settingsPassword, passwordInputOptions{
-					Label:       "New unattended PIN",
-					Placeholder: "Enter a 6-digit PIN",
-					Show:        &a.showSettingsPassword,
-					Height:      33,
-					HasError:    a.settingsErr != "",
-					OnSubmit:    a.saveUnattendedPassword,
-					OnChange: func() {
-						if pin := unattended.NormalizePIN(a.settingsPassword); pin != a.settingsPassword {
-							a.settingsPassword = pin
-						}
-						a.settingsErr = ""
-					},
-				})
+		ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+			pinBadgeLabel := "Not set"
+			pinBadgeTone := badgeNeutral
+			pinPlaceholder := "Enter a 6-digit PIN"
+			pinHint := "6 digits, stored locally as an Argon2id hash. Click save to enable immediately."
+			pinHintColor := p.TextMuted
+			if a.localUnattendedEnabled {
+				pinBadgeLabel = "Saved · Enabled"
+				pinBadgeTone = badgeSuccess
+				pinPlaceholder = "PIN active (enter 6 digits to replace)"
+				pinHint = "Unattended PIN is active and stored locally as an Argon2id hash. Enter a new 6-digit PIN and save to replace."
+				pinHintColor = p.Success
+			}
+			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+				tText(c, "Unattended PIN").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+				pillBadge(c, p, tr(pinBadgeLabel), pinBadgeTone)
 			})
-		}).Error(tr(a.settingsErr))
+			tText(c, pinHint).FontSize(11).TextColor(pinHintColor)
+			passwordInputField(c, p, &a.settingsPassword, passwordInputOptions{
+				Label:       "Unattended PIN",
+				Placeholder: pinPlaceholder,
+				Show:        &a.showSettingsPassword,
+				Height:      33,
+				HasError:    a.settingsErr != "",
+				OnSubmit:    a.saveUnattendedPassword,
+				OnChange: func() {
+					if pin := unattended.NormalizePIN(a.settingsPassword); pin != a.settingsPassword {
+						a.settingsPassword = pin
+					}
+					a.settingsErr = ""
+				},
+			})
+			if a.settingsErr != "" {
+				ui.Text(c, tr(a.settingsErr)).FontSize(11).TextColor(p.Danger)
+			}
+		})
 
 		ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-			primaryButton(c, p, "Enable unattended access", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
+			if !a.localUnattendedEnabled {
+				primaryButton(c, p, "Save & Enable PIN", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
+			} else if strings.TrimSpace(a.settingsPassword) != "" {
+				primaryButton(c, p, "Update Unattended PIN", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
+			} else {
+				secondaryButton(c, p, "Update Unattended PIN", shieldSVG, a.busy, a.saveUnattendedPassword).Grow(1).Height(32)
+			}
 			secondaryButton(c, p, "Disable", nil, a.busy || !a.localUnattendedEnabled, a.disableUnattended).Height(32).PaddingX(14)
 		})
 
@@ -272,10 +294,12 @@ func (a *app) settingsSecurityPanel(c *ui.Context, p palette, fp, autoStatus str
 				a.toggleOSAutostart(enable)
 			})
 		}
-		if runtime.GOOS == "windows" {
+		if currentSettingsOS() == "windows" {
 			a.settingsWindowsServiceSection(c, p)
 		}
 	})
+
+	a.renderLegacyAgentCLISettingsCard(c, p)
 }
 
 func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
@@ -332,11 +356,36 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 			"Automatically unlock this Windows PC when a same-account trusted device connects (requires DeskPeer System Service and a locally saved Windows password or PIN).",
 			&autoUnlockOn, a.setPersistentHostAutoUnlock)
 		if a.hostAutoUnlock || a.unlockCredConfigured {
+			credBadgeLabel := "Not set"
+			credBadgeTone := badgeNeutral
 			credPlaceholder := "Enter Windows password or PIN"
+			credHint := "Encrypted locally with Windows DPAPI; never uploaded to the server. Click save to enable auto-unlock."
+			credHintColor := p.TextMuted
 			if a.unlockCredConfigured {
 				credPlaceholder = "Saved locally (enter to replace)"
+				switch {
+				case a.hostAutoUnlock && a.winServiceStatus == winlock.ServiceRunning:
+					credBadgeLabel = "Saved · Enabled"
+					credBadgeTone = badgeSuccess
+					credHint = "Unlock credential is saved locally with DPAPI and active for trusted auto-unlock; enter a new password to replace."
+					credHintColor = p.Success
+				case a.hostAutoUnlock:
+					credBadgeLabel = "Saved · Service required"
+					credBadgeTone = badgeAccent
+					credHint = "Unlock credential is saved locally; enable DeskPeer System Service above to activate lock-screen auto-unlock."
+					credHintColor = p.Accent
+				default:
+					credBadgeLabel = "Saved · Toggle off"
+					credBadgeTone = badgeNeutral
+					credHint = "Unlock credential is saved locally with DPAPI; turn on auto-unlock above to enable it."
+					credHintColor = p.TextMuted
+				}
 			}
-			tField(c, "Windows sign-in password or PIN", func() {
+			ui.Column(c).WidthPercent(100).Gap(6).Children(func() {
+				ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+					tText(c, "Windows sign-in password or PIN").FontSize(12).FontWeight(650).TextColor(p.Text).Grow(1)
+					pillBadge(c, p, tr(credBadgeLabel), credBadgeTone)
+				})
 				passwordInputField(c, p, &a.unlockPassword, passwordInputOptions{
 					Label:       "Windows sign-in password or PIN",
 					Placeholder: credPlaceholder,
@@ -348,10 +397,19 @@ func (a *app) settingsWindowsServiceSection(c *ui.Context, p palette) {
 						a.unlockCredErr = ""
 					},
 				})
-			}).Error(tr(a.unlockCredErr))
-			tText(c, "Encrypted locally with Windows DPAPI; never uploaded to the server.").FontSize(11).TextColor(p.TextMuted)
+				if a.unlockCredErr != "" {
+					ui.Text(c, tr(a.unlockCredErr)).FontSize(11).TextColor(p.Danger)
+				}
+				tText(c, credHint).FontSize(11).TextColor(credHintColor)
+			})
 			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				primaryButton(c, p, "Save Unlock Credential", shieldSVG, false, a.saveWindowsUnlockCredential).Grow(1).Height(31)
+				if !a.unlockCredConfigured {
+					primaryButton(c, p, "Save & Enable Unlock Credential", shieldSVG, false, a.saveWindowsUnlockCredential).Grow(1).Height(31)
+				} else if strings.TrimSpace(a.unlockPassword) != "" {
+					primaryButton(c, p, "Update Unlock Credential", shieldSVG, false, a.saveWindowsUnlockCredential).Grow(1).Height(31)
+				} else {
+					secondaryButton(c, p, "Update Unlock Credential", shieldSVG, false, a.saveWindowsUnlockCredential).Grow(1).Height(31)
+				}
 				secondaryButton(c, p, "Clear", nil, !a.unlockCredConfigured, a.clearWindowsUnlockCredential).Height(31).PaddingX(14)
 			})
 		}

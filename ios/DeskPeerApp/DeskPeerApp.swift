@@ -73,7 +73,17 @@ private struct RootContentView: View {
         ZStack(alignment: .bottom) {
             if let engine = vm.activeSessionEngine {
                 if useN4 {
-                    if vm.isHeadlessSession {
+                    if vm.isAgentSession {
+                        N4AgentSessionView(
+                            engine: engine,
+                            chromeStore: vm.sessionChromeStore,
+                            agentStore: vm.sessionAgentStore,
+                            telemetry: vm.sessionTelemetry,
+                            onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                        .id(ObjectIdentifier(engine))
+                    } else if vm.isHeadlessSession {
                         N4TerminalSessionView(
                             engine: engine,
                             chromeStore: vm.sessionChromeStore,
@@ -87,6 +97,7 @@ private struct RootContentView: View {
                         N4SessionView(
                             engine: engine,
                             chromeStore: vm.sessionChromeStore,
+                            agentStore: vm.sessionAgentStore,
                             telemetry: vm.sessionTelemetry,
                             initialPointerMode: vm.defaultPointerMode,
                             initialSensitivity: vm.trackpadSensitivity,
@@ -101,6 +112,16 @@ private struct RootContentView: View {
                         )
                         .id(ObjectIdentifier(engine))
                     }
+                } else if vm.isAgentSession {
+                    N4AgentSessionView(
+                        engine: engine,
+                        chromeStore: vm.sessionChromeStore,
+                        agentStore: vm.sessionAgentStore,
+                        telemetry: vm.sessionTelemetry,
+                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                        onDisconnect: { vm.disconnectSession() }
+                    )
+                    .id(ObjectIdentifier(engine))
                 } else {
                     SessionView(engine: engine)
                         .id(ObjectIdentifier(engine))

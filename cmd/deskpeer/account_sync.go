@@ -643,7 +643,20 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 		if err := env.DecodePayload(&p); err != nil {
 			return
 		}
+		var diskLocal *localAgentState
+		if p.Online && strings.TrimSpace(p.DeviceID) != "" {
+			loaded := loadLocalAgentState("")
+			diskLocal = &loaded
+		}
 		a.update(func() {
+			if diskLocal != nil && a.user.ID != "" {
+				next := *diskLocal
+				next.Email = strings.TrimSpace(a.user.Email)
+				merged := mergeLocalAgentState(a.localAgent, next)
+				if !a.localAgent.sameIdentityData(merged) {
+					a.localAgent = merged
+				}
+			}
 			found := false
 			for i := range a.devices {
 				if a.devices[i].ID == p.DeviceID {
@@ -655,8 +668,9 @@ func (a *app) handleAccountSyncEnvelope(env protocol.Envelope) {
 					break
 				}
 			}
+			a.ensureNonLocalSelection()
 			if !found && p.Online {
-				a.refreshDevices()
+				a.requestDeviceRefresh()
 			}
 		})
 	}

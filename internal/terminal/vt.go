@@ -20,11 +20,23 @@ const (
 	vtCSI
 	vtOSC
 	vtOSCEsc
+	vtString
+	vtStringEsc
 )
 
-// Screen is a thread-safe lightweight VT100/ANSI terminal grid with scrollback.
-// It strips ANSI styling/escape sequences cleanly while preserving cursor
-// movement, carriage returns, backspaces, screen clears, and OSC window titles.
+type savedScreenBuffer struct {
+	grid         [][]rune
+	curRow       int
+	curCol       int
+	savedRow     int
+	savedCol     int
+	scrollTop    int
+	scrollBottom int
+}
+
+// Screen is a thread-safe lightweight VT100/xterm terminal grid with scrollback
+// and full-screen TUI support (alternate screen buffers, DECSTBM scroll
+// regions, line/character insert & delete, reverse index, and OSC titles).
 type Screen struct {
 	mu            sync.Mutex
 	cols          int
@@ -36,6 +48,10 @@ type Screen struct {
 	curCol        int
 	savedRow      int
 	savedCol      int
+	scrollTop     int
+	scrollBottom  int
+	altScreen     bool
+	mainBuf       *savedScreenBuffer
 	title         string
 	state         vtState
 	csiBuf        strings.Builder
@@ -55,12 +71,23 @@ func NewScreen(cols, rows int) *Screen {
 }
 
 func (s *Screen) resetGrid() {
-	s.grid = make([][]rune, s.rows)
-	for r := 0; r < s.rows; r++ {
-		s.grid[r] = makeBlankRow(s.cols)
-	}
+	s.grid = makeBlankGrid(s.cols, s.rows)
 	s.curRow = 0
 	s.curCol = 0
+	s.savedRow = 0
+	s.savedCol = 0
+	s.scrollTop = 0
+	s.scrollBottom = s.rows - 1
+	s.altScreen = false
+	s.mainBuf = nil
+}
+
+func makeBlankGrid(cols, rows int) [][]rune {
+	g := make([][]rune, rows)
+	for r := 0; r < rows; r++ {
+		g[r] = makeBlankRow(cols)
+	}
+	return g
 }
 
 func makeBlankRow(cols int) []rune {
@@ -71,6 +98,17 @@ func makeBlankRow(cols int) []rune {
 	return row
 }
 
+func resizeGrid(src [][]rune, cols, rows int) [][]rune {
+	next := make([][]rune, rows)
+	for r := 0; r < rows; r++ {
+		next[r] = makeBlankRow(cols)
+		if r < len(src) {
+			copy(next[r], src[r])
+		}
+	}
+	return next
+}
+
 func (s *Screen) Resize(cols, rows int) {
 	cols, rows = protocol.ClampTerminalSize(cols, rows)
 	s.mu.Lock()
@@ -78,22 +116,32 @@ func (s *Screen) Resize(cols, rows int) {
 	if cols == s.cols && rows == s.rows {
 		return
 	}
-	next := make([][]rune, rows)
-	for r := 0; r < rows; r++ {
-		next[r] = makeBlankRow(cols)
-		if r < len(s.grid) {
-			copy(next[r], s.grid[r])
-		}
+	s.grid = resizeGrid(s.grid, cols, rows)
+	if s.mainBuf != nil {
+		s.mainBuf.grid = resizeGrid(s.mainBuf.grid, cols, rows)
+		s.mainBuf.curRow = clampPos(s.mainBuf.curRow, rows)
+		s.mainBuf.curCol = clampPos(s.mainBuf.curCol, cols)
+		s.mainBuf.savedRow = clampPos(s.mainBuf.savedRow, rows)
+		s.mainBuf.savedCol = clampPos(s.mainBuf.savedCol, cols)
+		s.mainBuf.scrollTop = 0
+		s.mainBuf.scrollBottom = rows - 1
 	}
 	s.cols = cols
 	s.rows = rows
-	s.grid = next
-	if s.curRow >= rows {
-		s.curRow = rows - 1
-	}
-	if s.curCol >= cols {
-		s.curCol = cols - 1
-	}
+	s.scrollTop = 0
+	s.scrollBottom = rows - 1
+	s.curRow = clampPos(s.curRow, rows)
+	s.curCol = clampPos(s.curCol, cols)
+	s.savedRow = clampPos(s.savedRow, rows)
+	s.savedCol = clampPos(s.savedCol, cols)
+}
+
+// AltScreen reports whether the terminal is currently displaying the alternate
+// screen buffer (used by full-screen TUIs).
+func (s *Screen) AltScreen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.altScreen
 }
 
 func (s *Screen) Write(raw []byte) {
@@ -149,6 +197,19 @@ func (s *Screen) feedRune(r rune) {
 			s.commitOSC()
 		}
 		s.state = vtNormal
+	case vtString:
+		// Consume DCS/APC/PM/SOS control strings silently until ST (ESC \).
+		if r == '\x1b' {
+			s.state = vtStringEsc
+		} else if r == '\x07' {
+			s.state = vtNormal
+		}
+	case vtStringEsc:
+		if r == '\\' {
+			s.state = vtNormal
+		} else if r != '\x1b' {
+			s.state = vtString
+		}
 	}
 }
 
@@ -161,6 +222,9 @@ func (s *Screen) handleNormal(r rune) {
 	case '\n', '\v', '\f':
 		s.lineFeed()
 	case '\b':
+		if s.curCol >= s.cols {
+			s.curCol = s.cols - 1
+		}
 		if s.curCol > 0 {
 			s.curCol--
 		}
@@ -193,11 +257,27 @@ func (s *Screen) handleEsc(r rune) {
 	case ']':
 		s.oscBuf.Reset()
 		s.state = vtOSC
+	case 'P', '_', '^', 'X':
+		// DCS, APC, PM, SOS strings terminated by ST (ESC \).
+		s.state = vtString
 	case '7':
 		s.savedRow, s.savedCol = s.curRow, s.curCol
 		s.state = vtNormal
 	case '8':
 		s.curRow, s.curCol = clampPos(s.savedRow, s.rows), clampPos(s.savedCol, s.cols)
+		s.state = vtNormal
+	case 'D':
+		// IND (Index): move down one line, scrolling within region if at bottom.
+		s.lineFeed()
+		s.state = vtNormal
+	case 'E':
+		// NEL (Next Line).
+		s.curCol = 0
+		s.lineFeed()
+		s.state = vtNormal
+	case 'M':
+		// RI (Reverse Index): move up one line, scrolling region down if at top.
+		s.reverseIndex()
 		s.state = vtNormal
 	case 'c':
 		s.resetGrid()
@@ -223,8 +303,15 @@ func (s *Screen) handleCSI(r rune) {
 }
 
 func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
-	private := strings.HasPrefix(rawParams, "?") || strings.HasPrefix(rawParams, ">") || strings.HasPrefix(rawParams, "=") || strings.HasPrefix(rawParams, "<")
-	if private {
+	if strings.HasPrefix(rawParams, "?") {
+		s.dispatchDECPrivateMode(rawParams[1:], cmd)
+		return
+	}
+	if strings.HasPrefix(rawParams, ">") || strings.HasPrefix(rawParams, "=") || strings.HasPrefix(rawParams, "<") {
+		return
+	}
+	// Ignore CSI sequences carrying intermediate bytes (e.g. DECSCUSR "2 q").
+	if strings.ContainsAny(rawParams, " !\"#$%&'()*+,-./") {
 		return
 	}
 	params := parseCSIParams(rawParams)
@@ -243,8 +330,18 @@ func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
 		s.curCol = clampPos(s.curCol+arg(0, 1), s.cols)
 	case 'D':
 		s.curCol = clampPos(s.curCol-arg(0, 1), s.cols)
+	case 'E':
+		s.curRow = clampPos(s.curRow+arg(0, 1), s.rows)
+		s.curCol = 0
+	case 'F':
+		s.curRow = clampPos(s.curRow-arg(0, 1), s.rows)
+		s.curCol = 0
 	case 'G':
 		s.curCol = clampPos(arg(0, 1)-1, s.cols)
+	case 'd':
+		s.curRow = clampPos(arg(0, 1)-1, s.rows)
+	case 'e':
+		s.curRow = clampPos(s.curRow+arg(0, 1), s.rows)
 	case 'H', 'f':
 		row := arg(0, 1) - 1
 		col := arg(1, 1) - 1
@@ -262,10 +359,22 @@ func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
 			mode = params[0]
 		}
 		s.eraseLine(mode)
+	case 'L':
+		s.insertLines(arg(0, 1))
+	case 'M':
+		s.deleteLines(arg(0, 1))
+	case '@':
+		s.insertChars(arg(0, 1))
+	case 'P':
+		s.deleteChars(arg(0, 1))
+	case 'X':
+		s.eraseChars(arg(0, 1))
 	case 'S':
-		for i := 0; i < arg(0, 1); i++ {
-			s.scrollUp()
-		}
+		s.scrollRegionUp(arg(0, 1))
+	case 'T':
+		s.scrollRegionDown(arg(0, 1))
+	case 'r':
+		s.setScrollRegion(params)
 	case 's':
 		s.savedRow, s.savedCol = s.curRow, s.curCol
 	case 'u':
@@ -273,6 +382,117 @@ func (s *Screen) dispatchCSI(rawParams string, cmd rune) {
 	case 'm':
 		// SGR color/style attributes intentionally stripped for clean monochrome rendering.
 	}
+}
+
+func (s *Screen) dispatchDECPrivateMode(rawParams string, cmd rune) {
+	if cmd != 'h' && cmd != 'l' {
+		return
+	}
+	enable := cmd == 'h'
+	params := parseCSIParams(rawParams)
+	for _, mode := range params {
+		switch mode {
+		case 1049:
+			if enable {
+				s.enterAltScreen(true, true)
+			} else {
+				s.leaveAltScreen(true)
+			}
+		case 1047:
+			if enable {
+				s.enterAltScreen(false, true)
+			} else {
+				s.leaveAltScreen(false)
+			}
+		case 47:
+			if enable {
+				s.enterAltScreen(false, false)
+			} else {
+				s.leaveAltScreen(false)
+			}
+		}
+	}
+}
+
+func (s *Screen) enterAltScreen(saveCursor, clearAlt bool) {
+	if saveCursor {
+		s.savedRow, s.savedCol = s.curRow, s.curCol
+	}
+	if s.altScreen {
+		if clearAlt {
+			s.grid = makeBlankGrid(s.cols, s.rows)
+			s.scrollTop = 0
+			s.scrollBottom = s.rows - 1
+			if saveCursor {
+				s.curRow = 0
+				s.curCol = 0
+			}
+		}
+		return
+	}
+	s.mainBuf = &savedScreenBuffer{
+		grid:         s.grid,
+		curRow:       s.curRow,
+		curCol:       s.curCol,
+		savedRow:     s.savedRow,
+		savedCol:     s.savedCol,
+		scrollTop:    s.scrollTop,
+		scrollBottom: s.scrollBottom,
+	}
+	s.altScreen = true
+	s.grid = makeBlankGrid(s.cols, s.rows)
+	s.scrollTop = 0
+	s.scrollBottom = s.rows - 1
+	if saveCursor {
+		s.curRow = 0
+		s.curCol = 0
+		s.savedRow = 0
+		s.savedCol = 0
+	}
+}
+
+func (s *Screen) leaveAltScreen(restoreCursor bool) {
+	if !s.altScreen {
+		return
+	}
+	if s.mainBuf != nil {
+		s.grid = s.mainBuf.grid
+		s.scrollTop = s.mainBuf.scrollTop
+		s.scrollBottom = s.mainBuf.scrollBottom
+		s.savedRow = s.mainBuf.savedRow
+		s.savedCol = s.mainBuf.savedCol
+		if restoreCursor {
+			s.curRow = clampPos(s.mainBuf.savedRow, s.rows)
+			s.curCol = clampPos(s.mainBuf.savedCol, s.cols)
+		} else {
+			s.curRow = clampPos(s.curRow, s.rows)
+			s.curCol = clampPos(s.curCol, s.cols)
+		}
+	}
+	s.altScreen = false
+	s.mainBuf = nil
+}
+
+func (s *Screen) setScrollRegion(params []int) {
+	top := 0
+	bottom := s.rows - 1
+	if len(params) >= 1 && params[0] > 0 {
+		top = params[0] - 1
+	}
+	if len(params) >= 2 && params[1] > 0 {
+		bottom = params[1] - 1
+	}
+	top = clampPos(top, s.rows)
+	bottom = clampPos(bottom, s.rows)
+	if top < bottom {
+		s.scrollTop = top
+		s.scrollBottom = bottom
+	} else {
+		s.scrollTop = 0
+		s.scrollBottom = s.rows - 1
+	}
+	s.curRow = 0
+	s.curCol = 0
 }
 
 func (s *Screen) eraseDisplay(mode int) {
@@ -291,7 +511,7 @@ func (s *Screen) eraseDisplay(mode int) {
 		for r := 0; r < s.rows; r++ {
 			s.grid[r] = makeBlankRow(s.cols)
 		}
-		if mode == 3 {
+		if mode == 3 && !s.altScreen {
 			s.scrollback = nil
 		}
 	}
@@ -313,25 +533,139 @@ func (s *Screen) eraseLine(mode int) {
 	}
 }
 
-func (s *Screen) lineFeed() {
-	if s.curRow+1 < s.rows {
-		s.curRow++
+func (s *Screen) insertLines(n int) {
+	if n <= 0 || s.curRow < s.scrollTop || s.curRow > s.scrollBottom {
 		return
 	}
-	s.scrollUp()
+	limit := s.scrollBottom - s.curRow + 1
+	if n > limit {
+		n = limit
+	}
+	for r := s.scrollBottom; r >= s.curRow+n; r-- {
+		s.grid[r] = s.grid[r-n]
+	}
+	for r := s.curRow; r < s.curRow+n; r++ {
+		s.grid[r] = makeBlankRow(s.cols)
+	}
 }
 
-func (s *Screen) scrollUp() {
-	top := trimRow(s.grid[0])
-	s.scrollback = append(s.scrollback, top)
-	if len(s.scrollback) > s.maxScrollback {
+func (s *Screen) deleteLines(n int) {
+	if n <= 0 || s.curRow < s.scrollTop || s.curRow > s.scrollBottom {
+		return
+	}
+	limit := s.scrollBottom - s.curRow + 1
+	if n > limit {
+		n = limit
+	}
+	for r := s.curRow; r <= s.scrollBottom-n; r++ {
+		s.grid[r] = s.grid[r+n]
+	}
+	for r := s.scrollBottom - n + 1; r <= s.scrollBottom; r++ {
+		s.grid[r] = makeBlankRow(s.cols)
+	}
+}
+
+func (s *Screen) insertChars(n int) {
+	if n <= 0 {
+		return
+	}
+	col := clampPos(s.curCol, s.cols)
+	row := s.grid[s.curRow]
+	if n > s.cols-col {
+		n = s.cols - col
+	}
+	copy(row[col+n:], row[col:s.cols-n])
+	for c := col; c < col+n; c++ {
+		row[c] = ' '
+	}
+}
+
+func (s *Screen) deleteChars(n int) {
+	if n <= 0 {
+		return
+	}
+	col := clampPos(s.curCol, s.cols)
+	row := s.grid[s.curRow]
+	if n > s.cols-col {
+		n = s.cols - col
+	}
+	copy(row[col:], row[col+n:])
+	for c := s.cols - n; c < s.cols; c++ {
+		row[c] = ' '
+	}
+}
+
+func (s *Screen) eraseChars(n int) {
+	if n <= 0 {
+		return
+	}
+	col := clampPos(s.curCol, s.cols)
+	row := s.grid[s.curRow]
+	if n > s.cols-col {
+		n = s.cols - col
+	}
+	for c := col; c < col+n; c++ {
+		row[c] = ' '
+	}
+}
+
+func (s *Screen) lineFeed() {
+	if s.curRow == s.scrollBottom {
+		s.scrollRegionUp(1)
+		return
+	}
+	if s.curRow+1 < s.rows {
+		s.curRow++
+	}
+}
+
+func (s *Screen) reverseIndex() {
+	if s.curRow == s.scrollTop {
+		s.scrollRegionDown(1)
+		return
+	}
+	if s.curRow > 0 {
+		s.curRow--
+	}
+}
+
+func (s *Screen) scrollRegionUp(n int) {
+	if n <= 0 {
+		return
+	}
+	regionRows := s.scrollBottom - s.scrollTop + 1
+	if n > regionRows {
+		n = regionRows
+	}
+	recordScrollback := !s.altScreen && s.scrollTop == 0 && s.scrollBottom == s.rows-1
+	for i := 0; i < n; i++ {
+		if recordScrollback {
+			top := trimRow(s.grid[0])
+			s.scrollback = append(s.scrollback, top)
+		}
+		copy(s.grid[s.scrollTop:s.scrollBottom], s.grid[s.scrollTop+1:s.scrollBottom+1])
+		s.grid[s.scrollBottom] = makeBlankRow(s.cols)
+	}
+	if recordScrollback && len(s.scrollback) > s.maxScrollback {
 		drop := len(s.scrollback) - s.maxScrollback
 		copy(s.scrollback, s.scrollback[drop:])
 		clear(s.scrollback[s.maxScrollback:])
 		s.scrollback = s.scrollback[:s.maxScrollback]
 	}
-	copy(s.grid, s.grid[1:])
-	s.grid[s.rows-1] = makeBlankRow(s.cols)
+}
+
+func (s *Screen) scrollRegionDown(n int) {
+	if n <= 0 {
+		return
+	}
+	regionRows := s.scrollBottom - s.scrollTop + 1
+	if n > regionRows {
+		n = regionRows
+	}
+	for i := 0; i < n; i++ {
+		copy(s.grid[s.scrollTop+1:s.scrollBottom+1], s.grid[s.scrollTop:s.scrollBottom])
+		s.grid[s.scrollTop] = makeBlankRow(s.cols)
+	}
 }
 
 func (s *Screen) commitOSC() {
@@ -355,6 +689,13 @@ func (s *Screen) Snapshot() (lines []string, curRow, curCol, cols, rows int, tit
 			lastNonEmpty = r
 			break
 		}
+	}
+	if s.altScreen {
+		out := make([]string, 0, lastNonEmpty+1)
+		for r := 0; r <= lastNonEmpty; r++ {
+			out = append(out, trimRow(s.grid[r]))
+		}
+		return out, s.curRow, s.curCol, s.cols, s.rows, s.title
 	}
 	out := make([]string, 0, len(s.scrollback)+lastNonEmpty+1)
 	out = append(out, s.scrollback...)

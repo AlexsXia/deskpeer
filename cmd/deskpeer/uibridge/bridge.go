@@ -100,6 +100,7 @@ type LocalShareSummary struct {
 
 type RemoteDialState struct {
 	Mode              int // 0=manual approval, 1=unattended PIN
+	SessionKind       int // 0=desktop, 1=agent
 	PermissionPreset  int // 0=full, 1=view, 2=files
 	CodeInput         string
 	PINInput          string
@@ -110,6 +111,7 @@ type RemoteDialState struct {
 }
 
 type DeviceConnectState struct {
+	SessionKind      int // 0=desktop, 1=agent
 	UnattendedMode   bool
 	UnattendedPIN    string
 	ShowPIN          bool

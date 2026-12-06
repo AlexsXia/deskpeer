@@ -1,0 +1,318 @@
+package top.syngnat.deskpeer.ui.n4.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.syngnat.deskpeer.R
+import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.TerminalKeys
+import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
+import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
+
+@Composable
+internal fun N4AgentPtyPane(
+    agentState: AgentSessionState,
+    onBackToChat: () -> Unit,
+    onSendText: (String) -> Unit,
+    onSendBytes: (ByteArray) -> Unit,
+    onResize: (Int, Int) -> Unit,
+    onClear: () -> Unit,
+    onRestart: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val n4 = LocalN4Palette.current
+    val density = LocalDensity.current
+    val clipboard = LocalClipboardManager.current
+    val outputScroll = rememberScrollState()
+    val horizontalOutputScroll = rememberScrollState()
+    var command by rememberSaveable { mutableStateOf("") }
+    var targetCols by remember { mutableIntStateOf(80) }
+    var targetRows by remember { mutableIntStateOf(28) }
+
+    LaunchedEffect(targetCols, targetRows) {
+        onResize(targetCols, targetRows)
+    }
+
+    val outputText = remember(agentState.ptyLines) { agentState.ptyLines.joinToString("\n") }
+    LaunchedEffect(outputText) {
+        outputScroll.scrollTo(outputScroll.maxValue)
+    }
+
+    fun submitLine() {
+        if (command.isEmpty()) {
+            onSendBytes(TerminalKeys.ENTER)
+        } else {
+            onSendText("$command\r")
+            command = ""
+        }
+    }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (agentState.supportsStream) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(n4.stageSurface)
+                    .padding(horizontal = N4TokensGen.SpaceS3, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val backShape = RoundedCornerShape(N4TokensGen.RadiusSm)
+                Row(
+                    modifier = Modifier
+                        .clip(backShape)
+                        .background(n4.stageAccent.copy(alpha = 0.16f), backShape)
+                        .border(1.dp, n4.stageAccent.copy(alpha = 0.6f), backShape)
+                        .clickable(role = Role.Button, onClick = onBackToChat)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, tint = n4.stageAccent, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = stringResource(R.string.agent_pty_back_to_chat),
+                        color = n4.stageAccent,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (agentState.ptyTitle.isNotBlank()) {
+                    Text(
+                        text = agentState.ptyTitle,
+                        color = n4.stageMuted,
+                        fontSize = N4TokensGen.TextXs,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                    )
+                }
+            }
+            HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        }
+
+        if (agentState.ptyExited) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(n4.stageSurface)
+                    .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(R.string.agent_pty_exited_code, agentState.ptyExitCode ?: 0),
+                    color = n4.stageMuted,
+                    fontSize = N4TokensGen.TextXs,
+                )
+                N4AgentPtyKeyChip(stringResource(R.string.agent_pty_restart), accent = true, onClick = onRestart)
+            }
+            HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .onSizeChanged { size ->
+                    if (size.width > 0 && size.height > 0) {
+                        val widthDp = with(density) { size.width.toDp().value } - 24f
+                        val heightDp = with(density) { size.height.toDp().value } - 20f
+                        targetCols = (widthDp / 7.8f).toInt().coerceIn(40, 160)
+                        targetRows = (heightDp / 18f).toInt().coerceIn(12, 60)
+                    }
+                }
+                .verticalScroll(outputScroll)
+                .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
+        ) {
+            if (!agentState.ptyReady && outputText.isBlank()) {
+                val label = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
+                    ?: agentState.selectedAgentId.ifBlank { "Agent" }
+                Text(
+                    text = stringResource(R.string.agent_pty_starting, label),
+                    color = n4.stageMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = N4TokensGen.TextSm,
+                )
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = outputText,
+                        color = n4.stageText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = N4TokensGen.TextSm,
+                        lineHeight = 18.sp,
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(horizontalOutputScroll),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(n4.stageSurface)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = N4TokensGen.SpaceS3, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TerminalKeys.quickKeys.forEach { (label, bytes) ->
+                N4AgentPtyKeyChip(label) { onSendBytes(bytes) }
+            }
+            N4AgentPtyKeyChip(stringResource(R.string.agent_pty_paste)) {
+                val text = clipboard.getText()?.text
+                if (!text.isNullOrEmpty()) onSendText(text)
+            }
+            N4AgentPtyKeyChip(stringResource(R.string.terminal_key_clear), onClick = onClear)
+            N4AgentPtyKeyChip(stringResource(R.string.agent_pty_restart), accent = agentState.ptyExited, onClick = onRestart)
+        }
+        N4AgentPtyInputBar(command = command, onCommandChange = { command = it }, onSubmit = ::submitLine)
+    }
+}
+
+@Composable
+private fun N4AgentPtyInputBar(
+    command: String,
+    onCommandChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val inputShape = RoundedCornerShape(N4TokensGen.RadiusMd)
+    val sendDesc = stringResource(R.string.terminal_send)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(n4.stageSurface)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))
+            .padding(start = N4TokensGen.SpaceS3, end = N4TokensGen.SpaceS3, top = N4TokensGen.SpaceS1, bottom = N4TokensGen.SpaceS2),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = 42.dp)
+                .clip(inputShape)
+                .background(n4.stageRaised, inputShape)
+                .border(1.dp, n4.stageBorder, inputShape)
+                .padding(horizontal = N4TokensGen.SpaceS3, vertical = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (command.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.agent_pty_input_placeholder),
+                    color = n4.stageMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = N4TokensGen.TextSm,
+                )
+            }
+            BasicTextField(
+                value = command,
+                onValueChange = onCommandChange,
+                singleLine = true,
+                textStyle = TextStyle(color = n4.stageText, fontFamily = FontFamily.Monospace, fontSize = N4TokensGen.TextSm),
+                cursorBrush = SolidColor(n4.stageAccent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { onSubmit() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(inputShape)
+                .background(n4.stageAccent.copy(alpha = 0.16f), inputShape)
+                .border(1.dp, n4.stageAccent, inputShape)
+                .clickable(role = Role.Button, onClick = onSubmit)
+                .semantics { contentDescription = sendDesc },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, tint = n4.stageAccent, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun N4AgentPtyKeyChip(label: String, accent: Boolean = false, onClick: () -> Unit) {
+    val n4 = LocalN4Palette.current
+    val shape = RoundedCornerShape(N4TokensGen.RadiusSm)
+    Box(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 36.dp)
+            .clip(shape)
+            .background(if (accent) n4.stageAccent.copy(alpha = 0.18f) else n4.stageRaised, shape)
+            .border(1.dp, if (accent) n4.stageAccent else n4.stageBorder, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (accent) n4.stageAccent else n4.stageText,
+            fontFamily = FontFamily.Monospace,
+            fontSize = N4TokensGen.TextXs,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}

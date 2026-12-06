@@ -14,6 +14,7 @@ import (
 	"syngnat.top/deskpeer/internal/hostsession"
 	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/netlink"
+	"syngnat.top/deskpeer/internal/winlock"
 )
 
 func setupSettingsTestLocale(t *testing.T, tag string) {
@@ -614,5 +615,113 @@ func TestPrivacyCurtainNeedsVDDGuidesLTSC2019AndUnlocksWhenInstalled(t *testing.
 	st = a.buildN4SettingsState()
 	if !st.PrivacyCurtainSupported || st.PrivacyCurtainNeedsVDD || !st.PrivacyCurtainUsesVDD || !st.PrivacyCurtainDefault {
 		t.Fatalf("unexpected post-VDD state: supported=%v needsVDD=%v usesVDD=%v default=%v", st.PrivacyCurtainSupported, st.PrivacyCurtainNeedsVDD, st.PrivacyCurtainUsesVDD, st.PrivacyCurtainDefault)
+	}
+}
+
+func TestSecurityCredentialStatusIndicatorsClearInClassicAndN4(t *testing.T) {
+	setupSettingsTestLocale(t, "zh-Hans")
+	origOS := currentSettingsOS
+	currentSettingsOS = func() string { return "windows" }
+	t.Cleanup(func() { currentSettingsOS = origOS })
+
+	for _, preset := range []struct {
+		id              string
+		enablePINBtn    string
+		updatePINBtn    string
+		saveCredBtn     string
+		updateCredBtn   string
+	}{
+		{
+			id:            "12t",
+			enablePINBtn:  "保存并启用 PIN",
+			updatePINBtn:  "更新无人值守 PIN",
+			saveCredBtn:   "保存并启用解锁凭据",
+			updateCredBtn: "更新解锁凭据",
+		},
+		{
+			id:            "n4",
+			enablePINBtn:  "保存并启用 PIN",
+			updatePINBtn:  "更新 PIN",
+			saveCredBtn:   "保存并启用",
+			updateCredBtn: "更新凭据",
+		},
+	} {
+		t.Run(preset.id+"/unset_shows_not_set_and_save_enable_cta", func(t *testing.T) {
+			a := newSettingsTestApp(appearanceLight)
+			a.accountPrefs.ThemePreset = preset.id
+			a.settingsCategory = settingsCatSecurity
+			a.localUnattendedEnabled = false
+			a.hostAutoUnlock = true
+			a.unlockCredConfigured = false
+			a.winServiceStatus = winlock.ServiceRunning
+
+			tt := ui.NewTester(a.view, 1280, 1400)
+			for _, want := range []string{"未设置", preset.enablePINBtn, preset.saveCredBtn} {
+				if !tt.HasText(want) {
+					t.Fatalf("preset=%s unset: missing expected text %q", preset.id, want)
+				}
+			}
+			if tt.HasText("已保存 · 已启用") {
+				t.Fatalf("preset=%s unset: unexpected active badge '已保存 · 已启用'", preset.id)
+			}
+		})
+
+		t.Run(preset.id+"/saved_and_active_shows_explicit_enabled_badges_and_update_buttons", func(t *testing.T) {
+			a := newSettingsTestApp(appearanceLight)
+			a.accountPrefs.ThemePreset = preset.id
+			a.settingsCategory = settingsCatSecurity
+			a.localUnattendedEnabled = true
+			a.hostAutoUnlock = true
+			a.unlockCredConfigured = true
+			a.winServiceStatus = winlock.ServiceRunning
+
+			tt := ui.NewTester(a.view, 1280, 1400)
+			for _, want := range []string{
+				"已保存 · 已启用",
+				preset.updatePINBtn,
+				preset.updateCredBtn,
+				"无人值守 PIN 已启用并在本地以 Argon2id 加密保存；输入新 6 位数字并保存可替换。",
+				"解锁凭据已本地 DPAPI 加密保存并生效（绝不上传服务器）；输入新密码并保存可替换。",
+			} {
+				if !tt.HasText(want) {
+					t.Fatalf("preset=%s active: missing expected text %q", preset.id, want)
+				}
+			}
+			for _, absent := range []string{preset.enablePINBtn, preset.saveCredBtn} {
+				if tt.HasText(absent) {
+					t.Fatalf("preset=%s active: stale setup CTA %q should become update action", preset.id, absent)
+				}
+			}
+		})
+
+		t.Run(preset.id+"/saved_credential_without_service_warns_service_required", func(t *testing.T) {
+			a := newSettingsTestApp(appearanceLight)
+			a.accountPrefs.ThemePreset = preset.id
+			a.settingsCategory = settingsCatSecurity
+			a.localUnattendedEnabled = false
+			a.hostAutoUnlock = true
+			a.unlockCredConfigured = true
+			a.winServiceStatus = winlock.ServiceNotInstalled
+
+			tt := ui.NewTester(a.view, 1280, 1400)
+			if !tt.HasText("已保存 · 需启服务") {
+				t.Fatalf("preset=%s: expected '已保存 · 需启服务' when service is not running", preset.id)
+			}
+		})
+
+		t.Run(preset.id+"/saved_credential_with_toggle_off_shows_toggle_off", func(t *testing.T) {
+			a := newSettingsTestApp(appearanceLight)
+			a.accountPrefs.ThemePreset = preset.id
+			a.settingsCategory = settingsCatSecurity
+			a.localUnattendedEnabled = false
+			a.hostAutoUnlock = false
+			a.unlockCredConfigured = true
+			a.winServiceStatus = winlock.ServiceRunning
+
+			tt := ui.NewTester(a.view, 1280, 1400)
+			if !tt.HasText("已保存 · 开关未开") {
+				t.Fatalf("preset=%s: expected '已保存 · 开关未开' when auto-unlock toggle is off", preset.id)
+			}
+		})
 	}
 }

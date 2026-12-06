@@ -76,9 +76,11 @@ type app struct {
 	activeNav        int
 	deviceQuery      string
 	deviceSortByName bool
-	expandedDeviceID string
-	connectMode      int
-	transportMode    int
+	expandedDeviceID   string
+	connectMode             int
+	connectSessionKind      int // 0=desktop, 1=agent (Devices / Workbench)
+	quickConnectSessionKind int // 0=desktop, 1=agent (Remote Code / Guest dial)
+	transportMode           int
 	closeBehavior        int
 	closeToTray          bool
 	closeBehaviorChosen  bool
@@ -98,8 +100,9 @@ type app struct {
 	confirmPassword string
 	authMode        int
 	showPassword    bool
-	busy            bool
-	err             string
+	busy                 bool
+	pendingDeviceRefresh bool
+	err                  string
 	status          string
 
 	localAgent localAgentState
@@ -158,6 +161,7 @@ type app struct {
 	lastSignalPingAt       atomic.Int64
 	turnNodesMu            sync.RWMutex
 	customICE              *customICEState
+	agentCLI               *agentCLISettingsState
 	turnNodes              []client.TURNNode
 	turnProbes             map[string]client.TURNProbeResult
 	turnProbedAt           time.Time
@@ -304,6 +308,7 @@ func main() {
 
 	app.loadLocalUnattended()
 	app.loadLocalHostPolicy()
+	app.loadAgentCLISettings()
 	app.refreshLocalAgentState()
 
 	defer app.shutdown()
@@ -532,13 +537,14 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 	a.update(func() {
 		a.busy = false
 		a.user = user
-		a.localAgent = localState
+		a.localAgent = mergeLocalAgentState(a.localAgent, localState)
 		a.password = ""
 		a.confirmPassword = ""
 		a.authMode = authModeSignIn
 		a.devices = devices
 		a.devicePreviews = nil
 		a.selected = a.preferredDeviceID(visible)
+		a.ensureNonLocalSelection()
 		a.activeNav = navWorkspace
 		a.clearGuestState()
 		a.guestClient = nil
@@ -554,8 +560,28 @@ func (a *app) finishAuth(ctx context.Context, user client.User) {
 		a.startManagedAgentWithReplaceMode("force")
 		a.startAccountSync()
 		go a.syncAccountPreferences(user.ID)
+		a.flushPendingDeviceRefresh()
 	})
 	a.preloadDevicePreviews(user.Email, visible)
+}
+
+func (a *app) requestDeviceRefresh() {
+	if a.user.ID == "" {
+		return
+	}
+	if a.busy {
+		a.pendingDeviceRefresh = true
+		return
+	}
+	a.refreshDevices()
+}
+
+func (a *app) flushPendingDeviceRefresh() {
+	if !a.pendingDeviceRefresh || a.busy || a.user.ID == "" {
+		return
+	}
+	a.pendingDeviceRefresh = false
+	a.refreshDevices()
 }
 
 func (a *app) refreshDevices() {
@@ -586,17 +612,17 @@ func (a *app) refreshDevices() {
 			a.busy = false
 			if err != nil {
 				a.err = readableError(err)
+				a.flushPendingDeviceRefresh()
 				return
 			}
-			a.localAgent = localState
+			a.localAgent = mergeLocalAgentState(a.localAgent, localState)
 			a.devices = devices
 			a.preloadDevicePreviews(email, visible)
-			if !deviceIDIn(visible, a.selected) {
-				a.selected = a.preferredDeviceID(visible)
-			}
+			a.ensureNonLocalSelection()
 			a.err = ""
 			a.refreshTURNNodesAsync(false)
 			a.loadCustomICEAsync(false)
+			a.flushPendingDeviceRefresh()
 		})
 	}()
 }
@@ -622,16 +648,15 @@ func (a *app) deleteDevice(id string) {
 		if err == nil {
 			devices, _ = a.client.ListDevices(ctx)
 		}
-		controllerID := a.currentIdentityDeviceID()
 		localState := loadLocalAgentState(email)
-		visible := visibleDevicesFor(devices, controllerID, localState.DeviceID)
 		a.update(func() {
 			a.busy = false
 			if err != nil {
 				a.err = readableError(err)
+				a.flushPendingDeviceRefresh()
 				return
 			}
-			a.localAgent = localState
+			a.localAgent = mergeLocalAgentState(a.localAgent, localState)
 			if devices != nil {
 				a.devices = devices
 			} else {
@@ -642,13 +667,11 @@ func (a *app) deleteDevice(id string) {
 					}
 				}
 				a.devices = filtered
-				visible = a.visibleDevices()
 			}
-			if !deviceIDIn(visible, a.selected) {
-				a.selected = a.preferredDeviceID(visible)
-			}
+			a.ensureNonLocalSelection()
 			a.err = ""
 			a.status = tr("Device removed")
+			a.flushPendingDeviceRefresh()
 		})
 	}()
 }
@@ -670,6 +693,7 @@ func (a *app) signOut() {
 	a.stopManagedAgent()
 	a.clearSession()
 	a.clearWindowsServiceSession()
+	a.pendingDeviceRefresh = false
 	a.localAgent = localAgentState{}
 	a.devices = nil
 	a.devicePreviews = nil
@@ -680,7 +704,9 @@ func (a *app) signOut() {
 	a.guestCodeSelection = textInputSelection{}
 	a.guestUnattendedPIN = ""
 	a.showGuestUnattendedPIN = false
+	a.guestShare.Code = ""
 	a.guestShare.DeviceCode = ""
+	a.guestShare.TargetID = ""
 	a.guestCodeCopied = ""
 	a.guestCodeCopySeq++
 	a.fixedCodeCopied = ""
@@ -740,7 +766,7 @@ func (a *app) visibleDevices() []client.Device {
 }
 
 func (a *app) visibleDevicesFrom(devices []client.Device) []client.Device {
-	return visibleDevicesFor(devices, a.currentIdentityDeviceID(), a.localAgent.DeviceID)
+	return visibleDevicesFor(devices, a.currentIdentityDeviceID(), a.localDeviceID())
 }
 
 func isMobilePlatform(platform string) bool {
@@ -781,25 +807,17 @@ func deviceIDIn(devices []client.Device, id string) bool {
 	return false
 }
 
-func (a *app) localDeviceID() string {
-	if !a.localAgent.accountMatches(a.user.Email) {
-		return ""
-	}
-	return a.localAgent.DeviceID
-}
-
-func (a *app) isLocalDevice(d client.Device) bool {
-	id := a.localDeviceID()
-	return id != "" && d.ID == id
-}
-
 func (a *app) localDevice() (client.Device, bool) {
 	id := a.localDeviceID()
-	if id == "" {
-		return client.Device{}, false
+	if id != "" {
+		for _, device := range a.devices {
+			if device.ID == id {
+				return device, true
+			}
+		}
 	}
 	for _, device := range a.devices {
-		if device.ID == id {
+		if a.isLocalDevice(device) {
 			return device, true
 		}
 	}
@@ -1014,6 +1032,8 @@ func readableError(err error) string {
 	}
 	msg := err.Error()
 	switch {
+	case strings.Contains(msg, errSelfControlMsg):
+		return tr(errSelfControlMsg)
 	case strings.Contains(msg, "External unattended access is disabled on this device."):
 		return tr("External unattended access is disabled on this device.")
 	case strings.Contains(msg, "too many unattended attempts; try again later"):

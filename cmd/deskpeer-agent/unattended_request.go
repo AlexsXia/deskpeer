@@ -32,8 +32,9 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		return err
 	}
 	a.gate.SucceededAttemptFor(external)
-	a.gate.Approve(env.SessionID, env.DeviceID)
-	if !external {
+	sessionKind := protocol.NormalizeSessionKind(payload.SessionKind)
+	agentOnly := sessionKind == protocol.SessionKindAgent
+	if !external && !agentOnly {
 		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	}
 	monitorIdx := -1
@@ -41,9 +42,14 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		monitorIdx = *payload.MonitorIndex
 	}
 	perms := protocol.AllPermissions()
-	if payload.RequestedPermissions != nil {
+	if agentOnly {
+		perms = protocol.AgentOnlyPermissions()
+	} else if payload.RequestedPermissions != nil {
 		perms = payload.RequestedPermissions.OrAllWhenEmpty()
 	}
+	// Insert pending approval metadata BEFORE calling gate.Approve so a
+	// pipelined signal.offer arriving concurrently on controlQueue can never
+	// pass gate.Consume and observe missing pending metadata.
 	a.approvalMu.Lock()
 	if a.pending == nil {
 		a.pending = make(map[string]*pendingApproval)
@@ -54,13 +60,15 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		controllerOS:    strings.TrimSpace(payload.ControllerOS),
 		controllerEmail: strings.TrimSpace(payload.ControllerEmail),
 		transportHint:   transport,
+		sessionKind:     sessionKind,
 		monitorIndex:    monitorIdx,
 		permissions:     perms,
-		trusted:         !external,
+		trusted:         !external && !agentOnly,
 		approved:        true,
 		expiresAt:       time.Now().Add(30 * time.Second),
 	}
 	a.approvalMu.Unlock()
+	a.gate.Approve(env.SessionID, env.DeviceID)
 	if err := a.acceptApprovedRequest(env, protocol.SessionModeUnattended); err != nil {
 		a.gate.Revoke(env.SessionID)
 		a.cancelApproval(env.SessionID)

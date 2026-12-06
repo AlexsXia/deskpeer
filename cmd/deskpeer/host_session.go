@@ -161,6 +161,7 @@ func (a *app) setPersistentHostAutoUnlock(enable bool) {
 		return
 	}
 	a.hostAutoUnlock = enable
+	a.syncWindowsServiceConfigIfRunning()
 	if enable {
 		a.showToast(tr("Trusted auto-unlock enabled"), badgeSuccess)
 	} else {

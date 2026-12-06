@@ -165,6 +165,13 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 
 		ui.Box(c).Grow(1)
 
+		if !dev.IsLocal && dev.Controllable {
+			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+				{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
+				{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+			}, st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+		}
+
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 			modeIdx := 0
 			if st.Connect.UnattendedMode {
@@ -215,6 +222,9 @@ func renderDeviceInspector(c *ui.Context, tok styles.Tokens, st uibridge.AppStat
 
 		canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
 		ctaLabel := act.Translate("Connect now")
+		if st.Connect.SessionKind == 1 {
+			ctaLabel = act.Translate("Connect Agent CLI")
+		}
 		if dev.IsLocal {
 			ctaLabel = act.Translate("Local device")
 		} else if !dev.Online {

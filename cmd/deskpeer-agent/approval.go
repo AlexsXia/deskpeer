@@ -21,6 +21,7 @@ type pendingApproval struct {
 	controllerEmail       string
 	controllerFingerprint string
 	transportHint         string
+	sessionKind           string
 	monitorIndex          int
 	permissions           protocol.Permissions
 	trusted               bool
@@ -60,13 +61,19 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		a.sendReject(env, "Guest share code is locked; generate a new code on the host.")
 		return errors.New("guest share code is locked")
 	}
-	defaultPerms := protocol.DefaultAttendedPermissions()
-	if isGuest {
-		if policy, err := guestcode.LoadPolicy(guestcode.PolicyPathFor(a.guestCodePathOrDefault())); err == nil {
-			defaultPerms = policy.DefaultPermissions
+	sessionKind := protocol.NormalizeSessionKind(req.SessionKind)
+	var initialPerms protocol.Permissions
+	if sessionKind == protocol.SessionKindAgent {
+		initialPerms = protocol.AgentOnlyPermissions()
+	} else {
+		defaultPerms := protocol.DefaultAttendedPermissions()
+		if isGuest {
+			if policy, err := guestcode.LoadPolicy(guestcode.PolicyPathFor(a.guestCodePathOrDefault())); err == nil {
+				defaultPerms = policy.DefaultPermissions
+			}
 		}
+		initialPerms = intersectPermissions(defaultPerms, req.RequestedPermissions)
 	}
-	initialPerms := intersectPermissions(defaultPerms, req.RequestedPermissions)
 
 	var fp string
 	if !isGuest {
@@ -155,6 +162,7 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		controllerEmail:       strings.TrimSpace(req.ControllerEmail),
 		controllerFingerprint: fp,
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
+		sessionKind:           sessionKind,
 		monitorIndex:          monitorIdx,
 		permissions:           initialPerms,
 	}
@@ -173,6 +181,7 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 			ControllerEmail:       strings.TrimSpace(req.ControllerEmail),
 			ControllerFingerprint: fp,
 			TransportHint:         protocol.NormalizeSessionTransport(req.Transport),
+			SessionKind:           sessionKind,
 			TargetID:              a.localDeviceID(),
 			Permissions:           initialPerms,
 		})
@@ -196,7 +205,11 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	if pending != nil {
 		if decision.Allowed && askErr == nil && ctx.Err() == nil {
 			pending.approved = true
-			pending.permissions = decision.Normalized().Permissions
+			if pending.sessionKind == protocol.SessionKindAgent {
+				pending.permissions = protocol.AgentOnlyPermissions()
+			} else {
+				pending.permissions = decision.Normalized().Permissions
+			}
 			pending.expiresAt = time.Now().Add(30 * time.Second)
 		} else {
 			delete(a.pending, env.SessionID)
@@ -205,6 +218,10 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	}
 	var offer *protocol.Envelope
 	approved := pending != nil && pending.approved
+	pendingKind := protocol.SessionKindDesktop
+	if pending != nil {
+		pendingKind = protocol.NormalizeSessionKind(pending.sessionKind)
+	}
 	if approved {
 		if a.gate == nil {
 			a.gate = unattended.NewGate()
@@ -237,7 +254,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		a.log.Error("send session approval", "session_id", env.SessionID, "err", err)
 		return
 	}
-	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController {
+	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController && pendingKind != protocol.SessionKindAgent {
 		a.markTrustedController(env.DeviceID)
 	}
 	if strings.HasPrefix(env.DeviceID, "guest-") {
@@ -272,7 +289,13 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		}
 		verifyCancel()
 	}
+	sessionKind := protocol.NormalizeSessionKind(req.SessionKind)
 	perms := intersectPermissions(protocol.DefaultAttendedPermissions(), req.RequestedPermissions)
+	trusted := !strings.HasPrefix(env.DeviceID, "guest-")
+	if sessionKind == protocol.SessionKindAgent {
+		perms = protocol.AgentOnlyPermissions()
+		trusted = false
+	}
 	monitorIdx := -1
 	if req.MonitorIndex != nil {
 		monitorIdx = *req.MonitorIndex
@@ -288,9 +311,10 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		controllerEmail:       strings.TrimSpace(req.ControllerEmail),
 		controllerFingerprint: fp,
 		transportHint:         protocol.NormalizeSessionTransport(req.Transport),
+		sessionKind:           sessionKind,
 		monitorIndex:          monitorIdx,
 		permissions:           perms,
-		trusted:               !strings.HasPrefix(env.DeviceID, "guest-"),
+		trusted:               trusted,
 		approved:              true,
 		expiresAt:             time.Now().Add(30 * time.Second),
 	}
@@ -315,12 +339,42 @@ func (a *agent) peekPendingMeta(sessionID, controllerID string) (name, osName, e
 	return pending.controllerName, pending.controllerOS, pending.controllerEmail, pending.controllerFingerprint
 }
 
+func (a *agent) peekPendingSessionKind(sessionID, controllerID string) string {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID {
+		return protocol.SessionKindDesktop
+	}
+	return protocol.NormalizeSessionKind(pending.sessionKind)
+}
+
+// peekPendingForOffer returns the approved session kind and permissions along
+// with whether a matching pending approval exists, allowing handleOfferLocked
+// to fail closed if approval metadata is missing.
+func (a *agent) peekPendingForOffer(sessionID, controllerID string) (string, protocol.Permissions, bool) {
+	a.approvalMu.Lock()
+	defer a.approvalMu.Unlock()
+	pending := a.pending[sessionID]
+	if pending == nil || pending.controllerID != controllerID || !pending.approved {
+		return "", protocol.Permissions{}, false
+	}
+	kind := protocol.NormalizeSessionKind(pending.sessionKind)
+	if kind == protocol.SessionKindAgent {
+		return kind, protocol.AgentOnlyPermissions(), true
+	}
+	return kind, pending.permissions.OrAllWhenEmpty(), true
+}
+
 func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.Permissions {
 	a.approvalMu.Lock()
 	defer a.approvalMu.Unlock()
 	pending := a.pending[sessionID]
 	if pending == nil || pending.controllerID != controllerID {
 		return protocol.AllPermissions()
+	}
+	if pending.sessionKind == protocol.SessionKindAgent {
+		return protocol.AgentOnlyPermissions()
 	}
 	return pending.permissions.OrAllWhenEmpty()
 }
@@ -402,7 +456,9 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	if a.signalConn() == nil {
 		return errors.New("signaling connection is not ready")
 	}
-	headless := isHeadlessAgentMode()
+	sessionKind := a.peekPendingSessionKind(env.SessionID, env.DeviceID)
+	agentOnly := sessionKind == protocol.SessionKindAgent
+	headless := isHeadlessAgentMode() || agentOnly
 	var codecs []protocol.VideoCodec
 	if !headless {
 		support := detectVideoCodecSupportWithLogger(a.log)
@@ -420,6 +476,9 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		}
 	}
 	payload := protocol.SessionAcceptPayload{Accepted: true, Headless: headless, VideoCodecs: codecs}
+	if agentOnly {
+		payload.SessionKind = protocol.SessionKindAgent
+	}
 	if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 		payload.NATType = localNAT.Type
 		payload.NATPortStep = localNAT.PortStep
@@ -480,7 +539,12 @@ func (a *agent) takePendingForOffer(sessionID, controllerID string) ([]protocol.
 	if pending == nil || pending.controllerID != controllerID {
 		return nil, protocol.AllPermissions()
 	}
-	permissions := pending.permissions.OrAllWhenEmpty()
+	var permissions protocol.Permissions
+	if pending.sessionKind == protocol.SessionKindAgent {
+		permissions = protocol.AgentOnlyPermissions()
+	} else {
+		permissions = pending.permissions.OrAllWhenEmpty()
+	}
 	delete(a.pending, sessionID)
 	return append([]protocol.Envelope(nil), pending.ice...), permissions
 }

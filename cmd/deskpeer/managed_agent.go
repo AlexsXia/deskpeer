@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo"
 
 	"syngnat.top/deskpeer/internal/hostsession"
-	"syngnat.top/deskpeer/internal/identity"
 	"syngnat.top/deskpeer/internal/mediaexec"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/sessionstore"
@@ -279,12 +278,14 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	}
 	shareOnly := a.user.ID == ""
 	baseURL := a.client.BaseURL()
+	initialLocalID := a.localDeviceID()
+	initialLocalInList := initialLocalID != "" && deviceIDIn(a.devices, initialLocalID)
 	if isWindowsServiceRunningFn(a) {
 		syncErr := syncWindowsServiceConfigFn(a, baseURL, shareOnly)
 		if shouldDeferToWindowsService(true, true, syncErr) {
 			a.stopUserManagedAgentForServiceDefer()
 			if !shareOnly {
-				go a.watchManagedAgentIdentity()
+				go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
 			}
 			return
 		}
@@ -314,10 +315,10 @@ func (a *app) startManagedAgentWithReplaceMode(replaceLockMode string) {
 	gen := a.managed.gen
 	a.managed.mu.Unlock()
 
-	go a.runManagedAgentStart(gen, baseURL, shareOnly, replaceLockMode)
+	go a.runManagedAgentStart(gen, baseURL, shareOnly, replaceLockMode, initialLocalID, initialLocalInList)
 }
 
-func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, replaceLockMode string) {
+func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, replaceLockMode, initialLocalID string, initialLocalInList bool) {
 	a.managed.opMu.Lock()
 	defer a.managed.opMu.Unlock()
 
@@ -412,7 +413,7 @@ func (a *app) runManagedAgentStart(gen uint64, baseURL string, shareOnly bool, r
 	log.Printf("managed agent started: %s", cmd.Path)
 	go a.waitManagedAgent(cmd, guard, done)
 	if !shareOnly {
-		go a.watchManagedAgentIdentity()
+		go a.watchManagedAgentIdentity(initialLocalID, initialLocalInList)
 	}
 }
 
@@ -545,19 +546,22 @@ func (a *app) restartManagedAgent() {
 	a.startManagedAgentWithReplaceMode("force")
 }
 
-func (a *app) watchManagedAgentIdentity() {
-	for attempt := 0; attempt < 40; attempt++ {
+func (a *app) watchManagedAgentIdentity(initialID string, initialKnownInList bool) {
+	initialID = strings.TrimSpace(initialID)
+	for attempt := 0; attempt < 90; attempt++ {
 		a.managed.mu.Lock()
 		wanted := a.managed.wanted
 		a.managed.mu.Unlock()
 		if !wanted {
 			return
 		}
-		id, err := identity.Load(managedAgentIdentityPath())
-		if err == nil && id.DeviceID != "" {
+		loaded := loadLocalAgentState("")
+		devID := strings.TrimSpace(loaded.DeviceID)
+		if devID != "" && (devID != initialID || initialKnownInList) {
 			a.update(func() {
 				a.refreshLocalAgentState()
-				a.refreshDevices()
+				a.ensureNonLocalSelection()
+				a.requestDeviceRefresh()
 			})
 			return
 		}

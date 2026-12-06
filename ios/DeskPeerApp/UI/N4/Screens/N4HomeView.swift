@@ -72,10 +72,10 @@ struct N4HomeView: View {
             }
         }
         .sheet(item: $selectedDevice) { device in
-            N4ConnectionPrepSheet(device: device) { pin, forceTurn in
+            N4ConnectionPrepSheet(device: device) { pin, forceTurn, sessionKind in
                 selectedDevice = nil
                 Task {
-                    await vm.connectToDevice(device, pin: pin, forceTurn: forceTurn)
+                    await vm.connectToDevice(device, pin: pin, forceTurn: forceTurn, sessionKind: sessionKind)
                 }
             }
             .presentationDetents([.medium, .large])
@@ -200,67 +200,91 @@ private struct N4ConnectionPrepSheet: View {
     @EnvironmentObject private var vm: AppViewModel
     @Environment(\.n4Palette) private var n4
     let device: Device
-    let onConnect: (_ pin: String?, _ forceTurn: Bool) -> Void
+    let onConnect: (_ pin: String?, _ forceTurn: Bool, _ sessionKind: SessionKind) -> Void
 
+    @State private var sessionKind: SessionKind = .desktop
     @State private var pin = ""
     @State private var forceTurn = false
     @State private var pinError = false
     @FocusState private var pinFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
-            Text(L10n.f("连接 “%@”", device.name))
-                .font(.system(size: N4TokensGen.textLg, weight: .bold))
-                .foregroundStyle(n4.textPrimary)
-            if !device.deviceCode.isEmpty {
-                Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
-                    .font(.system(size: N4TokensGen.textSm, design: .monospaced))
-                    .foregroundStyle(n4.textSecondary)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: N4TokensGen.spaceS3) {
+                Text(L10n.f("连接 “%@”", device.name))
+                    .font(.system(size: N4TokensGen.textLg, weight: .bold))
+                    .foregroundStyle(n4.textPrimary)
+                if !device.deviceCode.isEmpty {
+                    Text(L10n.f("固定设备码：%@", RemoteCodeFormatter.format(device.deviceCode)))
+                        .font(.system(size: N4TokensGen.textSm, design: .monospaced))
+                        .foregroundStyle(n4.textSecondary)
+                }
 
-            N4FieldBox(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
-                SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
-                    .keyboardType(.numberPad)
-                    .focused($pinFocused)
-                    .onChange(of: pin) { val in
-                        pin = String(val.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
-                        pinError = false
+                N4SectionLabel(text: L10n.t("会话模式"))
+                N4SegmentedRow(
+                    items: [L10n.t("远程桌面"), "Agent CLI"],
+                    selectedIndex: sessionKind == .desktop ? 0 : 1
+                ) { idx in
+                    sessionKind = (idx == 0) ? .desktop : .agent
+                }
+
+                if sessionKind == .agent {
+                    Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.textSecondary)
+                }
+
+                N4FieldBox(label: L10n.t("无人值守 PIN（可选 6 位数字）"), focused: pinFocused, isError: pinError) {
+                    SecureField(L10n.t("留空直接免确认连接同账号设备"), text: $pin)
+                        .keyboardType(.numberPad)
+                        .focused($pinFocused)
+                        .onChange(of: pin) { val in
+                            pin = String(val.filter { $0 >= "0" && $0 <= "9" }.prefix(6))
+                            pinError = false
+                        }
+                }
+                if pinError {
+                    Text(L10n.t("无人值守 PIN 必须为 6 位数字。"))
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.danger)
+                }
+
+                if sessionKind == .desktop {
+                    N4SectionLabel(text: L10n.t("默认指针模式"))
+                    N4SegmentedRow(
+                        items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
+                        selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
+                    ) { idx in
+                        vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
                     }
-            }
-            if pinError {
-                Text(L10n.t("无人值守 PIN 必须为 6 位数字。"))
-                    .font(.system(size: N4TokensGen.textXs))
-                    .foregroundStyle(n4.danger)
-            }
+                }
 
-            N4SectionLabel(text: L10n.t("默认指针模式"))
-            N4SegmentedRow(
-                items: [L10n.t("虚拟鼠标指针"), L10n.t("屏幕直接触控")],
-                selectedIndex: vm.defaultPointerMode == "virtual_mouse" ? 0 : 1
-            ) { idx in
-                vm.setDefaultPointerMode(idx == 0 ? "virtual_mouse" : "direct_touch")
-            }
+                N4ToggleRow(
+                    title: L10n.t("强制使用 TURN 中继"),
+                    subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
+                    isOn: $forceTurn
+                )
 
-            N4ToggleRow(
-                title: L10n.t("强制使用 TURN 中继"),
-                subtitle: L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"),
-                isOn: $forceTurn
-            )
-
-            N4PrimaryButton(
-                title: pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连"),
-                icon: "arrow.right",
-                disabled: !device.online
-            ) {
-                if !pin.isEmpty && pin.count != 6 {
-                    pinError = true
-                } else {
-                    onConnect(pin.isEmpty ? nil : pin, forceTurn)
+                let connectTitle: String = {
+                    if sessionKind == .agent {
+                        return L10n.t("连接 Agent CLI")
+                    }
+                    return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
+                }()
+                N4PrimaryButton(
+                    title: connectTitle,
+                    icon: sessionKind == .agent ? "terminal" : "arrow.right",
+                    disabled: !device.online
+                ) {
+                    if !pin.isEmpty && pin.count != 6 {
+                        pinError = true
+                    } else {
+                        onConnect(pin.isEmpty ? nil : pin, forceTurn, sessionKind)
+                    }
                 }
             }
-            Spacer()
+            .padding(N4TokensGen.spaceS5)
         }
-        .padding(N4TokensGen.spaceS5)
         .background(n4.canvasBg.ignoresSafeArea())
         .onAppear { forceTurn = vm.defaultTurn }
     }

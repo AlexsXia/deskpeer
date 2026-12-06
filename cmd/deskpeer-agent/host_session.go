@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"runtime"
 	"time"
 
@@ -85,7 +87,7 @@ func (a *agent) sendFileFromHost(sessionID, path string) {
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	go current.sendFileToController(path)
@@ -129,6 +131,11 @@ func shouldDeferPrivacyCurtainForAutoUnlock(policy hostsession.Policy, trusted b
 func (s *liveSession) startHostPresence() {
 	s.hostPresenceOnce.Do(func() {
 		s.hostStartedAt.Store(time.Now().UTC().Unix())
+		if s.agentOnly {
+			s.publishHostPresence()
+			go s.runHostPresenceLoop()
+			return
+		}
 		if s.ctx != nil {
 			go capture.HoldDisplayAwake(s.ctx)
 		}
@@ -155,6 +162,8 @@ func (s *liveSession) startHostPresence() {
 					go s.runHostPresenceLoop()
 					return
 				}
+			} else if !errors.Is(err, os.ErrNotExist) && s.agent != nil && s.agent.log != nil {
+				s.agent.log.Warn("load host policy failed", "session_id", s.id, "policy_path", policyPath, "err", err)
 			}
 		}
 		s.publishHostPresence()
@@ -202,7 +211,7 @@ func (a *agent) setHostPrivacyCurtain(sessionID string, enabled bool) {
 }
 
 func (a *agent) applyPrivacyCurtain(s *liveSession, enabled, auto bool) {
-	if a == nil || s == nil {
+	if a == nil || s == nil || s.agentOnly {
 		return
 	}
 	if enabled {
@@ -450,7 +459,7 @@ func (a *agent) updateHostPermissions(sessionID string, perms protocol.Permissio
 	a.mu.Lock()
 	current := a.current
 	a.mu.Unlock()
-	if current == nil || current.id != sessionID {
+	if current == nil || current.id != sessionID || current.agentOnly {
 		return
 	}
 	normalized := perms.Normalized()
@@ -540,7 +549,10 @@ func (s *liveSession) publishHostPresence() {
 }
 
 func (a *agent) sessionClosed(s *liveSession) {
-	wasStarted := s != nil && s.hostStartedAt.Load() > 0
+	if s == nil {
+		return
+	}
+	wasStarted := s.hostStartedAt.Load() > 0
 	a.mu.Lock()
 	if a.current == s {
 		a.current = nil
@@ -560,7 +572,7 @@ func (a *agent) sessionClosed(s *liveSession) {
 		}
 		a.hostStateMu.Unlock()
 	}
-	if !hasActive && wasStarted && a.effectiveHostPolicyPath() != "" {
+	if !hasActive && wasStarted && (s == nil || !s.agentOnly) && a.effectiveHostPolicyPath() != "" {
 		a.maybeAutoLockOnDisconnect(s.id)
 	}
 }

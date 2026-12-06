@@ -19,6 +19,20 @@ const (
 )
 
 const (
+	SessionKindDesktop = "desktop"
+	SessionKindAgent   = "agent"
+)
+
+const CapabilityAgentCLI = "agent_cli"
+
+func NormalizeSessionKind(value string) string {
+	if strings.EqualFold(strings.TrimSpace(value), SessionKindAgent) {
+		return SessionKindAgent
+	}
+	return SessionKindDesktop
+}
+
+const (
 	SessionTransportP2P  = "p2p"
 	SessionTransportTURN = "turn"
 )
@@ -211,6 +225,7 @@ func ClampNATPortStep(step int) int {
 
 type SessionRequestPayload struct {
 	Mode                 string       `json:"mode"`
+	SessionKind          string       `json:"session_kind,omitempty"`
 	Unattended           string       `json:"unattended,omitempty"`
 	Capabilities         []string     `json:"capabilities,omitempty"`
 	RequestedPermissions *Permissions `json:"requested_permissions,omitempty"`
@@ -231,6 +246,7 @@ type SessionAcceptPayload struct {
 	Accepted    bool         `json:"accepted"`
 	Reason      string       `json:"reason,omitempty"`
 	Headless    bool         `json:"headless,omitempty"`
+	SessionKind string       `json:"session_kind,omitempty"`
 	VideoCodecs []VideoCodec `json:"video_codecs,omitempty"`
 	VideoCodec  VideoCodec   `json:"video_codec,omitempty"`
 	NATType     string       `json:"nat_type,omitempty"`

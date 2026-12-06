@@ -598,14 +598,7 @@ func (a *app) workbenchTargetStage(c *ui.Context, p palette, device client.Devic
 					a.selectNav(navFleet)
 				}).Height(34).PaddingX(11)
 
-				label := "Connect Desktop"
-				if a.unattendedConnect {
-					label = "Connect unattended"
-				}
-				primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
-					a.selected = device.ID
-					a.startSession()
-				}).Height(34).PaddingX(14)
+				a.renderLegacyWorkbenchConnectControls(c, p, device)
 			})
 		})
 }

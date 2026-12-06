@@ -83,6 +83,7 @@ type SessionState struct {
 	Diagnostics       SessionDiagnosticsState
 	FileTransfer      FileTransferCardState
 	Terminal          TerminalSessionState
+	Agent             AgentSessionState
 	ToastText         string
 	ToastTone         ToastTone
 }
@@ -124,6 +125,7 @@ type SessionActions struct {
 	ReconnectTURN       func()
 	Disconnect          func()
 	Terminal            TerminalActions
+	Agent               AgentSessionActions
 }
 
 func (a SessionActions) Translate(key string) string {
@@ -241,5 +243,6 @@ func (a SessionActions) Safe() SessionActions {
 		out.Disconnect = func() {}
 	}
 	out.Terminal = out.Terminal.Safe()
+	out.Agent = out.Agent.Safe()
 	return out
 }

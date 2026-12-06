@@ -1,0 +1,532 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"syngnat.top/deskpeer/internal/clipboard"
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.AgentStreamEvent) {
+	as := cs.ensureAgentState()
+	if as == nil || ev == nil {
+		return
+	}
+	as.ready.Store(true)
+	throttle := false
+	requestHistory := false
+	trimmedRunID := strings.TrimSpace(runID)
+
+	as.mu.Lock()
+	if trimmedRunID != "" && as.isRunDiscardedLocked(trimmedRunID) {
+		as.mu.Unlock()
+		return
+	}
+	msg := as.ensureAssistantMessageLocked(trimmedRunID)
+	switch ev.Kind {
+	case protocol.AgentEventSessionInit:
+		if strings.TrimSpace(ev.ConversationID) != "" {
+			as.conversationID = strings.TrimSpace(ev.ConversationID)
+		}
+		if strings.TrimSpace(ev.Model) != "" {
+			msg.model = strings.TrimSpace(ev.Model)
+		}
+	case protocol.AgentEventThinkingDelta:
+		msg.thinking += ev.Text
+		throttle = true
+	case protocol.AgentEventTextDelta:
+		msg.text += ev.Text
+		throttle = true
+	case protocol.AgentEventToolStart:
+		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
+		if strings.TrimSpace(ev.ToolSummary) != "" {
+			tc.summary = strings.TrimSpace(ev.ToolSummary)
+		}
+		tc.status = "running"
+	case protocol.AgentEventToolUpdate:
+		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
+		if strings.TrimSpace(ev.ToolSummary) != "" {
+			tc.summary = strings.TrimSpace(ev.ToolSummary)
+		}
+		if ev.ToolOutput != "" {
+			tc.output = appendBoundedText(tc.output, ev.ToolOutput, maxAgentToolOutputBytes)
+		}
+		throttle = true
+	case protocol.AgentEventToolEnd:
+		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
+		if strings.TrimSpace(ev.ToolSummary) != "" {
+			tc.summary = strings.TrimSpace(ev.ToolSummary)
+		}
+		if ev.ToolOutput != "" {
+			tc.output = appendBoundedText(tc.output, ev.ToolOutput, maxAgentToolOutputBytes)
+		}
+		if ev.ToolSuccess != nil && !*ev.ToolSuccess {
+			tc.status = "error"
+		} else {
+			tc.status = "success"
+		}
+	case protocol.AgentEventStatus:
+		txt := strings.TrimSpace(ev.Status)
+		if txt == "" {
+			txt = strings.TrimSpace(ev.Text)
+		}
+		msg.statusText = txt
+		as.statusBanner = txt
+	case protocol.AgentEventTurnDone:
+		msg.streaming = false
+		msg.statusText = ""
+		if strings.TrimSpace(ev.ConversationID) != "" {
+			as.conversationID = strings.TrimSpace(ev.ConversationID)
+			requestHistory = true
+		}
+		if strings.TrimSpace(ev.Model) != "" {
+			msg.model = strings.TrimSpace(ev.Model)
+		}
+		if ev.DurationMs > 0 {
+			msg.durationMs = ev.DurationMs
+		}
+		if ev.InputTokens > 0 {
+			msg.inputTokens = ev.InputTokens
+		}
+		if ev.OutputTokens > 0 {
+			msg.outputTokens = ev.OutputTokens
+		}
+		if strings.TrimSpace(ev.Error) != "" {
+			msg.errorText = strings.TrimSpace(ev.Error)
+		}
+		finalStatus := "success"
+		if ev.ExitCode != 0 || msg.errorText != "" {
+			finalStatus = "error"
+		}
+		settleRunningToolsLocked(msg, finalStatus)
+		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
+			as.activeRunID = ""
+		}
+		as.statusBanner = ""
+	case protocol.AgentEventError:
+		errText := strings.TrimSpace(ev.Error)
+		if errText == "" {
+			errText = strings.TrimSpace(ev.Text)
+		}
+		if errText == "" {
+			errText = tr("Agent execution failed.")
+		}
+		msg.errorText = errText
+		msg.streaming = false
+		settleRunningToolsLocked(msg, "error")
+		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
+			as.activeRunID = ""
+		}
+		as.statusBanner = ""
+	}
+	as.mu.Unlock()
+
+	if requestHistory {
+		_ = cs.sendAgentMsg(protocol.AgentMessage{
+			Type:      protocol.AgentMsgHistoryList,
+			RequestID: protocol.NewID(),
+		})
+	}
+	if throttle {
+		cs.scheduleAgentUIRefresh()
+	} else {
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (as *sessionAgentState) discardRunLocked(runID string) {
+	id := strings.TrimSpace(runID)
+	if id == "" {
+		return
+	}
+	if as.discardedRuns == nil {
+		as.discardedRuns = make(map[string]struct{})
+	}
+	if _, exists := as.discardedRuns[id]; exists {
+		return
+	}
+	as.discardedRuns[id] = struct{}{}
+	as.discardedOrder = append(as.discardedOrder, id)
+	if len(as.discardedOrder) > maxDiscardedAgentRuns {
+		evict := as.discardedOrder[0]
+		as.discardedOrder = as.discardedOrder[1:]
+		delete(as.discardedRuns, evict)
+	}
+}
+
+func (as *sessionAgentState) isRunDiscardedLocked(runID string) bool {
+	if runID == "" || as.discardedRuns == nil {
+		return false
+	}
+	_, ok := as.discardedRuns[runID]
+	return ok
+}
+
+func (as *sessionAgentState) discardActiveRunLocked() string {
+	runID := strings.TrimSpace(as.activeRunID)
+	if runID == "" {
+		return ""
+	}
+	as.discardRunLocked(runID)
+	if m := as.findMessageByRunLocked(runID); m != nil {
+		m.streaming = false
+		settleRunningToolsLocked(m, "error")
+	}
+	as.activeRunID = ""
+	as.statusBanner = ""
+	return runID
+}
+
+func (as *sessionAgentState) discardVisibleRunsLocked() {
+	for _, m := range as.messages {
+		if m != nil && strings.TrimSpace(m.runID) != "" {
+			as.discardRunLocked(m.runID)
+		}
+	}
+}
+
+func settleRunningToolsLocked(m *agentChatMessage, status string) {
+	if m == nil {
+		return
+	}
+	for _, tc := range m.tools {
+		if tc.status == "running" {
+			tc.status = status
+		}
+	}
+}
+
+func (as *sessionAgentState) findMessageByRunLocked(runID string) *agentChatMessage {
+	for i := len(as.messages) - 1; i >= 0; i-- {
+		if as.messages[i].role == "assistant" && (runID == "" || as.messages[i].runID == runID) {
+			return as.messages[i]
+		}
+	}
+	return nil
+}
+
+func (as *sessionAgentState) ensureAssistantMessageLocked(runID string) *agentChatMessage {
+	if m := as.findMessageByRunLocked(runID); m != nil {
+		return m
+	}
+	as.msgSeq++
+	m := &agentChatMessage{
+		id:        fmt.Sprintf("a-%d", as.msgSeq),
+		runID:     runID,
+		role:      "assistant",
+		streaming: true,
+	}
+	as.messages = append(as.messages, m)
+	return m
+}
+
+func findOrAddToolLocked(msg *agentChatMessage, toolID, toolName string) *agentChatTool {
+	id := strings.TrimSpace(toolID)
+	name := strings.TrimSpace(toolName)
+	if id != "" {
+		for _, tc := range msg.tools {
+			if tc.id == id {
+				if name != "" {
+					tc.name = name
+				}
+				return tc
+			}
+		}
+	} else if len(msg.tools) > 0 {
+		last := msg.tools[len(msg.tools)-1]
+		if last.status == "running" && (name == "" || last.name == name) {
+			return last
+		}
+	}
+	if id == "" {
+		id = fmt.Sprintf("tool-%d", len(msg.tools)+1)
+	}
+	if name == "" {
+		name = "tool"
+	}
+	tc := &agentChatTool{id: id, name: name, status: "running"}
+	msg.tools = append(msg.tools, tc)
+	return tc
+}
+
+func findAgentDescriptor(list []protocol.AgentDescriptor, id string) *protocol.AgentDescriptor {
+	target := strings.TrimSpace(id)
+	if target == "" {
+		return nil
+	}
+	for i := range list {
+		if list[i].ID == target {
+			return &list[i]
+		}
+	}
+	return nil
+}
+
+func resolveAgentMode(desc protocol.AgentDescriptor, current string) string {
+	for _, m := range desc.Modes {
+		if m == current {
+			return current
+		}
+	}
+	if strings.TrimSpace(desc.DefaultMode) != "" {
+		return strings.TrimSpace(desc.DefaultMode)
+	}
+	if len(desc.Modes) > 0 {
+		return desc.Modes[0]
+	}
+	return ""
+}
+
+func appendBoundedText(base, delta string, limit int) string {
+	combined := base + delta
+	if len(combined) <= limit {
+		return combined
+	}
+	start := len(combined) - limit
+	for start < len(combined) && !utf8.RuneStart(combined[start]) {
+		start++
+	}
+	return combined[start:]
+}
+
+func (cs *controllerSession) selectAgent(agentID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	var cancelRunID string
+	var reopenPTY bool
+	var switchToPTY bool
+	var closePTY bool
+	as.mu.Lock()
+	desc := findAgentDescriptor(as.agents, agentID)
+	if desc == nil {
+		as.mu.Unlock()
+		return
+	}
+	changed := as.selectedAgentID != desc.ID
+	as.selectedAgentID = desc.ID
+	as.selectedMode = resolveAgentMode(*desc, "")
+	if changed {
+		cancelRunID = as.discardActiveRunLocked()
+		as.conversationID = ""
+		as.errText = ""
+	}
+	if !desc.SupportsStream && desc.SupportsPty {
+		if as.viewMode != 1 {
+			as.viewMode = 1
+			switchToPTY = true
+		} else if changed {
+			reopenPTY = true
+		}
+	} else if !desc.SupportsPty && desc.SupportsStream {
+		if as.viewMode == 1 {
+			as.viewMode = 0
+			closePTY = true
+		}
+	} else if changed && as.viewMode == 1 {
+		reopenPTY = true
+	}
+	as.mu.Unlock()
+
+	if cancelRunID != "" {
+		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
+	}
+	if closePTY {
+		cs.closeAgentPTY()
+	} else if switchToPTY || reopenPTY {
+		cs.closeAgentPTY()
+		cs.openAgentPTY()
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) selectAgentMode(mode string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.selectedMode = strings.TrimSpace(mode)
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) setAgentDraft(val string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.draft = val
+	as.mu.Unlock()
+}
+
+func (cs *controllerSession) sendAgentPrompt() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	prompt := strings.TrimSpace(as.draft)
+	if prompt == "" || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" {
+		as.mu.Unlock()
+		return
+	}
+	runID := protocol.NewID()
+	agentID := as.selectedAgentID
+	cwd := as.currentCwd
+	convID := as.conversationID
+	mode := as.selectedMode
+	sendFn := as.sendFn
+	as.mu.Unlock()
+
+	msg := protocol.AgentMessage{
+		Type:           protocol.AgentMsgRun,
+		RunID:          runID,
+		AgentID:        agentID,
+		Cwd:            cwd,
+		Prompt:         prompt,
+		ConversationID: convID,
+		Mode:           mode,
+	}
+	wire, err := cs.validateAgentMsgWire(msg, sendFn)
+	if err != nil {
+		as.mu.Lock()
+		as.errText = err.Error()
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
+
+	as.mu.Lock()
+	if as.activeRunID != "" {
+		as.mu.Unlock()
+		return
+	}
+	as.draft = ""
+	as.errText = ""
+	as.statusBanner = ""
+	as.activeRunID = runID
+	as.msgSeq++
+	as.messages = append(as.messages, &agentChatMessage{
+		id:   fmt.Sprintf("u-%d", as.msgSeq),
+		role: "user",
+		text: prompt,
+	})
+	as.msgSeq++
+	as.messages = append(as.messages, &agentChatMessage{
+		id:        fmt.Sprintf("a-%d", as.msgSeq),
+		runID:     runID,
+		role:      "assistant",
+		streaming: true,
+	})
+	as.mu.Unlock()
+
+	var sendErr error
+	if sendFn != nil {
+		sendErr = sendFn(msg)
+	} else {
+		sendErr = cs.channels.Agent.SendText(string(wire))
+	}
+	if sendErr != nil {
+		as.mu.Lock()
+		as.discardRunLocked(runID)
+		if as.activeRunID == runID {
+			as.activeRunID = ""
+		}
+		as.errText = sendErr.Error()
+		if m := as.findMessageByRunLocked(runID); m != nil {
+			m.streaming = false
+			m.errorText = sendErr.Error()
+			settleRunningToolsLocked(m, "error")
+		}
+		as.mu.Unlock()
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) cancelAgentRun() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	runID := as.activeRunID
+	if runID == "" {
+		as.mu.Unlock()
+		return
+	}
+	as.statusBanner = tr("Cancelling current run…")
+	as.mu.Unlock()
+
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:  protocol.AgentMsgCancel,
+		RunID: runID,
+	}); err != nil {
+		as.mu.Lock()
+		as.discardRunLocked(runID)
+		if as.activeRunID == runID {
+			as.activeRunID = ""
+		}
+		if m := as.findMessageByRunLocked(runID); m != nil {
+			m.streaming = false
+			m.errorText = err.Error()
+			settleRunningToolsLocked(m, "error")
+		}
+		as.statusBanner = ""
+		as.errText = err.Error()
+		as.mu.Unlock()
+	}
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleAgentToolCard(msgID, toolID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	for _, m := range as.messages {
+		if m.id == msgID {
+			for _, tc := range m.tools {
+				if tc.id == toolID {
+					tc.expanded = !tc.expanded
+					break
+				}
+			}
+			break
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) toggleAgentThinking(msgID string) {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	for _, m := range as.messages {
+		if m.id == msgID {
+			m.thinkingExpanded = !m.thinkingExpanded
+			break
+		}
+	}
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+}
+
+func (cs *controllerSession) copyAgentText(text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	if err := clipboard.New().Write(clipboard.KindText, []byte(text)); err != nil {
+		cs.showSessionToast(tr("Copy failed"), badgeDanger)
+		return
+	}
+	cs.showSessionToast(tr("Copied"), badgeSuccess)
+}

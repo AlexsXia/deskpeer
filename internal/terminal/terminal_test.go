@@ -151,3 +151,249 @@ func TestPTYCloseWhileRunningNoRace(t *testing.T) {
 		t.Fatal("timed out waiting for Read() to unblock after Close()")
 	}
 }
+
+func TestResolveExecTargetDisablesShellFallback(t *testing.T) {
+	if _, _, _, _, _, _, err := resolveExecTarget(Options{
+		Shell:                "/bin/sh",
+		DisableShellFallback: true,
+	}); err == nil {
+		t.Fatal("expected error when DisableShellFallback=true and Command is empty")
+	}
+
+	cmd, args, _, _, _, _, err := resolveExecTarget(Options{
+		Shell:                "/bin/sh",
+		Command:              "/usr/bin/printf",
+		Args:                 []string{"%s", "hello; rm -rf /"},
+		DisableShellFallback: true,
+	})
+	if err != nil {
+		t.Fatalf("resolveExecTarget direct command failed: %v", err)
+	}
+	if cmd != "/usr/bin/printf" {
+		t.Fatalf("command = %q, want /usr/bin/printf", cmd)
+	}
+	if len(args) != 2 || args[0] != "%s" || args[1] != "hello; rm -rf /" {
+		t.Fatalf("args = %#v, want exact argv slice", args)
+	}
+}
+
+func TestPTYDirectCommandNeverFallsBackToShell(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("Unix PTY direct-command test runs on linux and darwin")
+	}
+
+	if _, err := Start(Options{Shell: "/bin/sh", DisableShellFallback: true}); err == nil {
+		t.Fatal("Start must reject empty Command when DisableShellFallback=true")
+	}
+	if _, err := Start(Options{
+		Shell:                "/bin/sh",
+		Command:              "/nonexistent/deskpeer-agent-binary",
+		DisableShellFallback: true,
+	}); err == nil {
+		t.Fatal("Start must fail on missing direct Command instead of falling back to shell")
+	}
+
+	// Execute printf directly with shell metacharacters; they must appear literally.
+	sess, err := Start(Options{
+		Command:              "/usr/bin/printf",
+		Args:                 []string{"%s|%s\n", "arg1; echo INJECTED", "$(id)"},
+		DisableShellFallback: true,
+		Cols:                 80,
+		Rows:                 24,
+	})
+	if err != nil {
+		t.Fatalf("Start direct command failed: %v", err)
+	}
+	defer sess.Close()
+
+	if sess.Shell() != "/usr/bin/printf" {
+		t.Fatalf("Shell() = %q, want /usr/bin/printf", sess.Shell())
+	}
+
+	var out strings.Builder
+	buf := make([]byte, 1024)
+	for {
+		n, rerr := sess.Read(buf)
+		if n > 0 {
+			out.Write(buf[:n])
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	code, werr := sess.Wait()
+	if werr != nil || code != 0 {
+		t.Fatalf("Wait() = (%d, %v), want (0, nil)", code, werr)
+	}
+	got := out.String()
+	if !strings.Contains(got, "arg1; echo INJECTED|$(id)") {
+		t.Fatalf("expected literal argv output without shell expansion, got %q", got)
+	}
+}
+
+func TestVTScreenAltScreen1049PreservesMainAndScrollback(t *testing.T) {
+	scr := NewScreen(40, 6)
+	for i := 1; i <= 8; i++ {
+		scr.Write([]byte("main-line-" + string(rune('0'+i)) + "\r\n"))
+	}
+	scr.Write([]byte("\x1b[3;5H")) // 1-based row 3, col 5 -> (2, 4)
+
+	mainLinesBefore, mainCurRowBefore, mainCurColBefore, _, _, _ := scr.Snapshot()
+	if scr.AltScreen() {
+		t.Fatal("expected main screen before ?1049h")
+	}
+
+	// Enter alt screen via ?1049h and flood 20 lines inside TUI.
+	scr.Write([]byte("\x1b[?1049h"))
+	if !scr.AltScreen() {
+		t.Fatal("expected AltScreen() == true after ?1049h")
+	}
+	for i := 0; i < 20; i++ {
+		scr.Write([]byte("tui-frame\r\n"))
+	}
+	scr.Write([]byte("\x1b[1;1HTUI_TOP\x1b[6;1HTUI_BOTTOM"))
+
+	altLines, _, _, _, _, _ := scr.Snapshot()
+	altJoined := strings.Join(altLines, "\n")
+	if strings.Contains(altJoined, "main-line-") {
+		t.Fatalf("main screen leaked into alt screen snapshot:\n%s", altJoined)
+	}
+	if !strings.Contains(altJoined, "TUI_TOP") || !strings.Contains(altJoined, "TUI_BOTTOM") {
+		t.Fatalf("missing TUI content in alt screen snapshot:\n%s", altJoined)
+	}
+
+	// Leave alt screen via ?1049l: main content, scrollback, and cursor must return cleanly.
+	scr.Write([]byte("\x1b[?1049l"))
+	if scr.AltScreen() {
+		t.Fatal("expected AltScreen() == false after ?1049l")
+	}
+	mainLinesAfter, mainCurRowAfter, mainCurColAfter, _, _, _ := scr.Snapshot()
+	if strings.Join(mainLinesAfter, "\n") != strings.Join(mainLinesBefore, "\n") {
+		t.Fatalf("main buffer polluted after ?1049l:\ngot:\n%s\nwant:\n%s",
+			strings.Join(mainLinesAfter, "\n"), strings.Join(mainLinesBefore, "\n"))
+	}
+	if mainCurRowAfter != mainCurRowBefore || mainCurColAfter != mainCurColBefore {
+		t.Fatalf("cursor after ?1049l = (%d,%d), want (%d,%d)",
+			mainCurRowAfter, mainCurColAfter, mainCurRowBefore, mainCurColBefore)
+	}
+}
+
+func TestVTScreenAltScreen47And1047AndCombinedModes(t *testing.T) {
+	scr := NewScreen(40, 6)
+	scr.Write([]byte("MAIN_TEXT\x1b7"))
+	scr.Write([]byte("\x1b[?25;47hALT47"))
+	if !scr.AltScreen() {
+		t.Fatal("expected AltScreen() == true after ?25;47h")
+	}
+	altLines, _, _, _, _, _ := scr.Snapshot()
+	if !strings.Contains(strings.Join(altLines, "\n"), "ALT47") {
+		t.Fatalf("expected ALT47 in alt buffer, got %v", altLines)
+	}
+	scr.Write([]byte("\x1b[?47l\x1b8!"))
+	if scr.AltScreen() {
+		t.Fatal("expected AltScreen() == false after ?47l")
+	}
+	lines, _, _, _, _, _ := scr.Snapshot()
+	if len(lines) == 0 || lines[0] != "MAIN_TEXT!" {
+		t.Fatalf("expected restored MAIN_TEXT!, got %v", lines)
+	}
+
+	scr.Write([]byte("\x1b[?1047hALT1047"))
+	if !scr.AltScreen() {
+		t.Fatal("expected AltScreen() == true after ?1047h")
+	}
+	// Resize while in alt screen must not break leaving alt screen.
+	scr.Resize(50, 8)
+	scr.Write([]byte("\x1b[?1047l"))
+	if scr.AltScreen() {
+		t.Fatal("expected AltScreen() == false after ?1047l")
+	}
+	lines, _, _, cols, rows, _ := scr.Snapshot()
+	if cols != 50 || rows != 8 || len(lines) == 0 || lines[0] != "MAIN_TEXT!" {
+		t.Fatalf("unexpected state after resize+leave ?1047l: (%dx%d) %v", cols, rows, lines)
+	}
+}
+
+func TestVTScreenDECSTBMScrollRegionAndReverseIndex(t *testing.T) {
+	scr := NewScreen(40, 6)
+	scr.Write([]byte("\x1b[1;1HHEADER\x1b[6;1HFOOTER"))
+	// Scroll region: 1-based rows 2..5 (0-based rows 1..4).
+	scr.Write([]byte("\x1b[2;5r"))
+	scr.Write([]byte("\x1b[2;1HL1\r\nL2\r\nL3\r\nL4\r\nL5"))
+
+	lines, _, _, _, _, _ := scr.Snapshot()
+	wantScrollUp := []string{"HEADER", "L2", "L3", "L4", "L5", "FOOTER"}
+	if len(lines) != len(wantScrollUp) {
+		t.Fatalf("scroll up lines len = %d, want %d: %#v", len(lines), len(wantScrollUp), lines)
+	}
+	for i := range wantScrollUp {
+		if lines[i] != wantScrollUp[i] {
+			t.Fatalf("row %d after DECSTBM scroll up = %q, want %q (all=%#v)", i, lines[i], wantScrollUp[i], lines)
+		}
+	}
+
+	// Move to top of scroll region (row 2, 1-based) and send Reverse Index (ESC M).
+	scr.Write([]byte("\x1b[2;1H\x1bMTOP_INS"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	wantRI := []string{"HEADER", "TOP_INS", "L2", "L3", "L4", "FOOTER"}
+	for i := range wantRI {
+		if lines[i] != wantRI[i] {
+			t.Fatalf("row %d after ESC M = %q, want %q (all=%#v)", i, lines[i], wantRI[i], lines)
+		}
+	}
+}
+
+func TestVTScreenInsertDeleteLinesCharsVPAAndControlStrings(t *testing.T) {
+	scr := NewScreen(20, 6)
+	scr.Write([]byte("\x1b[1;1HR0\x1b[2;1HR1\x1b[3;1HR2\x1b[4;1HR3\x1b[5;1HR4\x1b[6;1HFOOT"))
+	scr.Write([]byte("\x1b[2;5r")) // region rows 1..4
+
+	// Insert 1 line at row 2 (1-based row 3 -> 0-based row 2) using VPA (CSI d).
+	scr.Write([]byte("\x1b[1G\x1b[3d\x1b[1LNEW"))
+	lines, _, _, _, _, _ := scr.Snapshot()
+	wantIL := []string{"R0", "R1", "NEW", "R2", "R3", "FOOT"}
+	for i := range wantIL {
+		if lines[i] != wantIL[i] {
+			t.Fatalf("row %d after CSI L = %q, want %q (all=%#v)", i, lines[i], wantIL[i], lines)
+		}
+	}
+
+	// Delete 1 line at row 2 (0-based): R2 moves back up, row 4 clears, FOOT stays.
+	scr.Write([]byte("\x1b[3d\x1b[1M"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	wantDL := []string{"R0", "R1", "R2", "R3", "", "FOOT"}
+	for i := range wantDL {
+		if lines[i] != wantDL[i] {
+			t.Fatalf("row %d after CSI M = %q, want %q (all=%#v)", i, lines[i], wantDL[i], lines)
+		}
+	}
+
+	// Test CSI @ (ICH), CSI P (DCH), CSI X (ECH) on row 0.
+	scr.Write([]byte("\x1b[r\x1b[1;1H\x1b[2Kabcdef"))
+	// Cursor to col 3 (1-based -> index 2 = 'c'), insert 2 spaces -> "ab  cdef"
+	scr.Write([]byte("\x1b[3G\x1b[2@"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != "ab  cdef" {
+		t.Fatalf("after CSI 2@ = %q, want %q", lines[0], "ab  cdef")
+	}
+	// Delete 2 chars at col 3 -> "abcdef"
+	scr.Write([]byte("\x1b[2P"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != "abcdef" {
+		t.Fatalf("after CSI 2P = %q, want %q", lines[0], "abcdef")
+	}
+	// Erase 2 chars at col 3 (in-place) -> "ab  ef"
+	scr.Write([]byte("\x1b[2X"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[0] != "ab  ef" {
+		t.Fatalf("after CSI 2X = %q, want %q", lines[0], "ab  ef")
+	}
+
+	// Verify DCS/APC strings and Kitty CSI (>1u / <u) do not leak or corrupt cursor.
+	scr.Write([]byte("\x1b[2;1H\x1b[2K"))
+	scr.Write([]byte("\x1bP+q544e\x1b\\\x1b_Gplaceholder\x1b\\\x1b[>1u\x1b[<uCLEAN"))
+	lines, _, _, _, _, _ = scr.Snapshot()
+	if lines[1] != "CLEAN" {
+		t.Fatalf("row 1 after DCS/APC/Kitty CSI = %q, want %q", lines[1], "CLEAN")
+	}
+}

@@ -23,6 +23,10 @@ public enum Wire {
     public static let modeUnattended = "unattended"
     public static let modeTrusted = "trusted"
 
+    public static let sessionKindDesktop = "desktop"
+    public static let sessionKindAgent = "agent"
+    public static let capabilityAgentCLI = "agent_cli"
+
     public static let channelControl = "control"
     public static let channelInput = "input"
     public static let channelPointer = "pointer"
@@ -31,8 +35,11 @@ public enum Wire {
     public static let channelAudioSystem = "audio-system"
     public static let channelAudioMic = "audio-mic"
     public static let channelTerminal = "terminal"
+    public static let channelAgent = "agent"
 
     public static let controlTerminalMode = "terminal.mode"
+    public static let controlAgentMode = "agent.mode"
+    public static let errorCodeAgentCLI = "agent_cli_failed"
 
     public static func newId() -> String {
         var bytes = [UInt8](repeating: 0, count: 16)
@@ -55,6 +62,16 @@ public enum Wire {
     }()
 }
 
+public enum SessionKind: String, Codable, Equatable, CaseIterable, Sendable {
+    case desktop = "desktop"
+    case agent = "agent"
+
+    public static func normalize(_ value: String?) -> SessionKind {
+        let trimmed = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed == SessionKind.agent.rawValue ? .agent : .desktop
+    }
+}
+
 public enum DataChannelLabels {
     public static let control = Wire.channelControl
     public static let input = Wire.channelInput
@@ -64,6 +81,12 @@ public enum DataChannelLabels {
     public static let audioSystem = Wire.channelAudioSystem
     public static let audioMic = Wire.channelAudioMic
     public static let terminal = Wire.channelTerminal
+    public static let agent = Wire.channelAgent
+}
+
+public enum ControlMessageType {
+    public static let terminalMode = Wire.controlTerminalMode
+    public static let agentMode = Wire.controlAgentMode
 }
 
 public struct Envelope: Codable, Sendable {
@@ -853,12 +876,14 @@ public struct Permissions: Codable, Equatable, Sendable {
     public var audioSystem: Bool
     public var audioMic: Bool
     public let terminal: Bool
+    public var agentCLI: Bool
 
     enum CodingKeys: String, CodingKey {
         case screen, mouse, keyboard, clipboard, files, terminal
         case clipboardFiles = "clipboard_files"
         case audioSystem = "audio_system"
         case audioMic = "audio_mic"
+        case agentCLI = "agent_cli"
     }
 
     public init(
@@ -870,7 +895,8 @@ public struct Permissions: Codable, Equatable, Sendable {
         files: Bool = false,
         audioSystem: Bool = false,
         audioMic: Bool = false,
-        terminal: Bool = false
+        terminal: Bool = false,
+        agentCLI: Bool = false
     ) {
         self.screen = screen
         self.mouse = mouse
@@ -881,6 +907,22 @@ public struct Permissions: Codable, Equatable, Sendable {
         self.audioSystem = audioSystem
         self.audioMic = audioMic
         self.terminal = terminal
+        self.agentCLI = agentCLI
+    }
+
+    public static func agentOnly() -> Permissions {
+        Permissions(
+            screen: false,
+            mouse: false,
+            keyboard: false,
+            clipboard: false,
+            clipboardFiles: false,
+            files: false,
+            audioSystem: false,
+            audioMic: false,
+            terminal: false,
+            agentCLI: true
+        )
     }
 
     public init(from decoder: Decoder) throws {
@@ -894,11 +936,13 @@ public struct Permissions: Codable, Equatable, Sendable {
         audioSystem = try c.decodeIfPresent(Bool.self, forKey: .audioSystem) ?? false
         audioMic = try c.decodeIfPresent(Bool.self, forKey: .audioMic) ?? false
         terminal = try c.decodeIfPresent(Bool.self, forKey: .terminal) ?? false
+        agentCLI = try c.decodeIfPresent(Bool.self, forKey: .agentCLI) ?? false
     }
 }
 
 public struct SessionRequestPayload: Codable, Sendable {
     public var mode: String
+    public var sessionKind: String?
     public var unattended: String?
     public var capabilities: [String]
     public var videoCodecs: [String]?
@@ -914,6 +958,7 @@ public struct SessionRequestPayload: Codable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case mode, unattended, capabilities, transport
+        case sessionKind = "session_kind"
         case turnHost = "turn_host"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
@@ -927,6 +972,7 @@ public struct SessionRequestPayload: Codable, Sendable {
 
     public init(
         mode: String,
+        sessionKind: String? = nil,
         unattended: String? = nil,
         capabilities: [String],
         videoCodecs: [String]? = nil,
@@ -941,6 +987,7 @@ public struct SessionRequestPayload: Codable, Sendable {
         controllerEmail: String? = nil
     ) {
         self.mode = mode
+        self.sessionKind = sessionKind
         self.unattended = unattended
         self.capabilities = capabilities
         self.videoCodecs = videoCodecs
@@ -958,6 +1005,7 @@ public struct SessionRequestPayload: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? ""
+        sessionKind = try c.decodeIfPresent(String.self, forKey: .sessionKind)
         unattended = try c.decodeIfPresent(String.self, forKey: .unattended)
         capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
         videoCodecs = try c.decodeIfPresent([String].self, forKey: .videoCodecs)
@@ -981,9 +1029,11 @@ public struct SessionAcceptPayload: Codable, Sendable {
     public var natType: String?
     public var natPortStep: Int?
     public let headless: Bool
+    public let sessionKind: String?
 
     enum CodingKeys: String, CodingKey {
         case accepted, reason, headless
+        case sessionKind = "session_kind"
         case videoCodecs = "video_codecs"
         case videoCodec = "video_codec"
         case natType = "nat_type"
@@ -997,7 +1047,8 @@ public struct SessionAcceptPayload: Codable, Sendable {
         videoCodec: String? = nil,
         natType: String? = nil,
         natPortStep: Int? = nil,
-        headless: Bool = false
+        headless: Bool = false,
+        sessionKind: String? = nil
     ) {
         self.accepted = accepted
         self.reason = reason
@@ -1006,6 +1057,11 @@ public struct SessionAcceptPayload: Codable, Sendable {
         self.natType = natType
         self.natPortStep = natPortStep
         self.headless = headless
+        self.sessionKind = sessionKind
+    }
+
+    public var isAgentSession: Bool {
+        SessionKind.normalize(sessionKind) == .agent
     }
 
     public init(from decoder: Decoder) throws {
@@ -1017,6 +1073,7 @@ public struct SessionAcceptPayload: Codable, Sendable {
         natType = try c.decodeIfPresent(String.self, forKey: .natType)
         natPortStep = try c.decodeIfPresent(Int.self, forKey: .natPortStep)
         headless = try c.decodeIfPresent(Bool.self, forKey: .headless) ?? false
+        sessionKind = try c.decodeIfPresent(String.self, forKey: .sessionKind)
     }
 }
 
@@ -1430,5 +1487,405 @@ public enum TerminalPolicy {
             throw TerminalError.payloadTooLarge(maxBytes: maxChunkBytes)
         }
         return raw
+    }
+}
+
+// MARK: - Remote Agent CLI Wire Models (matches internal/protocol/agent_cli.go)
+
+public enum AgentPolicy {
+    public static let maxMessageBytes = 58 * 1024
+    public static let maxPtyChunk = 42 * 1024
+    public static let maxEventTextBytes = 40 * 1024
+
+    public static func encodePtyData(_ raw: Data) -> String {
+        if raw.isEmpty {
+            return ""
+        }
+        return raw.base64EncodedString()
+    }
+
+    public static func decodePtyData(_ encoded: String) throws -> Data {
+        if encoded.isEmpty {
+            return Data()
+        }
+        let estimatedDecoded = (encoded.utf8.count / 4) * 3
+        if estimatedDecoded > maxPtyChunk + 4 {
+            throw TerminalError.payloadTooLarge(maxBytes: maxPtyChunk)
+        }
+        guard let raw = Data(base64Encoded: encoded) else {
+            throw TerminalError.invalidBase64
+        }
+        if raw.count > maxPtyChunk {
+            throw TerminalError.payloadTooLarge(maxBytes: maxPtyChunk)
+        }
+        return raw
+    }
+}
+
+public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var kind: String
+    public var version: String
+    public var available: Bool
+    public var supportsStream: Bool
+    public var supportsPty: Bool
+    public var modes: [String]
+    public var defaultMode: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, version, available, modes
+        case supportsStream = "supports_stream"
+        case supportsPty = "supports_pty"
+        case defaultMode = "default_mode"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        kind: String = "",
+        version: String = "",
+        available: Bool = false,
+        supportsStream: Bool = false,
+        supportsPty: Bool = false,
+        modes: [String] = [],
+        defaultMode: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.version = version
+        self.available = available
+        self.supportsStream = supportsStream
+        self.supportsPty = supportsPty
+        self.modes = modes
+        self.defaultMode = defaultMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        supportsStream = try c.decodeIfPresent(Bool.self, forKey: .supportsStream) ?? false
+        supportsPty = try c.decodeIfPresent(Bool.self, forKey: .supportsPty) ?? false
+        modes = try c.decodeIfPresent([String].self, forKey: .modes) ?? []
+        defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode) ?? ""
+    }
+}
+
+public struct AgentDirEntry: Codable, Identifiable, Equatable, Sendable {
+    public var name: String
+    public var path: String
+    public var hasChildren: Bool
+
+    public var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name, path
+        case hasChildren = "has_children"
+    }
+
+    public init(name: String, path: String, hasChildren: Bool = false) {
+        self.name = name
+        self.path = path
+        self.hasChildren = hasChildren
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        hasChildren = try c.decodeIfPresent(Bool.self, forKey: .hasChildren) ?? false
+    }
+}
+
+public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
+    public var agentId: String
+    public var cwd: String
+    public var conversationId: String
+    public var title: String
+    public var updatedAt: Int64
+
+    public var id: String { "\(agentId)|\(cwd)|\(conversationId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case cwd, title
+        case agentId = "agent_id"
+        case conversationId = "conversation_id"
+        case updatedAt = "updated_at"
+    }
+
+    public init(
+        agentId: String,
+        cwd: String,
+        conversationId: String,
+        title: String = "",
+        updatedAt: Int64 = 0
+    ) {
+        self.agentId = agentId
+        self.cwd = cwd
+        self.conversationId = conversationId
+        self.title = title
+        self.updatedAt = updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId) ?? ""
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
+}
+
+public struct AgentCatalog: Codable, Equatable, Sendable {
+    public var agents: [AgentDescriptor]
+    public var allowedRoots: [String]
+    public var defaultAgentId: String
+    public var defaultCwd: String
+    public var recentSessions: [AgentHistoryItem]
+
+    enum CodingKeys: String, CodingKey {
+        case agents
+        case allowedRoots = "allowed_roots"
+        case defaultAgentId = "default_agent_id"
+        case defaultCwd = "default_cwd"
+        case recentSessions = "recent_sessions"
+    }
+
+    public init(
+        agents: [AgentDescriptor] = [],
+        allowedRoots: [String] = [],
+        defaultAgentId: String = "",
+        defaultCwd: String = "",
+        recentSessions: [AgentHistoryItem] = []
+    ) {
+        self.agents = agents
+        self.allowedRoots = allowedRoots
+        self.defaultAgentId = defaultAgentId
+        self.defaultCwd = defaultCwd
+        self.recentSessions = recentSessions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        agents = try c.decodeIfPresent([AgentDescriptor].self, forKey: .agents) ?? []
+        allowedRoots = try c.decodeIfPresent([String].self, forKey: .allowedRoots) ?? []
+        defaultAgentId = try c.decodeIfPresent(String.self, forKey: .defaultAgentId) ?? ""
+        defaultCwd = try c.decodeIfPresent(String.self, forKey: .defaultCwd) ?? ""
+        recentSessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .recentSessions) ?? []
+    }
+}
+
+public struct AgentStreamEvent: Codable, Equatable, Sendable {
+    public static let kindSessionInit = "session_init"
+    public static let kindThinkingDelta = "thinking_delta"
+    public static let kindTextDelta = "text_delta"
+    public static let kindToolStart = "tool_start"
+    public static let kindToolUpdate = "tool_update"
+    public static let kindToolEnd = "tool_end"
+    public static let kindStatus = "status"
+    public static let kindTurnDone = "turn_done"
+    public static let kindError = "error"
+
+    public var kind: String
+    public var text: String
+    public var conversationId: String
+    public var model: String
+    public var toolId: String
+    public var toolName: String
+    public var toolSummary: String
+    public var toolOutput: String
+    public var toolSuccess: Bool?
+    public var status: String
+    public var durationMs: Int64
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var exitCode: Int
+    public var error: String
+
+    enum CodingKeys: String, CodingKey {
+        case kind, text, model, status, error
+        case conversationId = "conversation_id"
+        case toolId = "tool_id"
+        case toolName = "tool_name"
+        case toolSummary = "tool_summary"
+        case toolOutput = "tool_output"
+        case toolSuccess = "tool_success"
+        case durationMs = "duration_ms"
+        case inputTokens = "input_tokens"
+        case outputTokens = "output_tokens"
+        case exitCode = "exit_code"
+    }
+
+    public init(
+        kind: String,
+        text: String = "",
+        conversationId: String = "",
+        model: String = "",
+        toolId: String = "",
+        toolName: String = "",
+        toolSummary: String = "",
+        toolOutput: String = "",
+        toolSuccess: Bool? = nil,
+        status: String = "",
+        durationMs: Int64 = 0,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        exitCode: Int = 0,
+        error: String = ""
+    ) {
+        self.kind = kind
+        self.text = text
+        self.conversationId = conversationId
+        self.model = model
+        self.toolId = toolId
+        self.toolName = toolName
+        self.toolSummary = toolSummary
+        self.toolOutput = toolOutput
+        self.toolSuccess = toolSuccess
+        self.status = status
+        self.durationMs = durationMs
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.exitCode = exitCode
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        toolId = try c.decodeIfPresent(String.self, forKey: .toolId) ?? ""
+        toolName = try c.decodeIfPresent(String.self, forKey: .toolName) ?? ""
+        toolSummary = try c.decodeIfPresent(String.self, forKey: .toolSummary) ?? ""
+        toolOutput = try c.decodeIfPresent(String.self, forKey: .toolOutput) ?? ""
+        toolSuccess = try c.decodeIfPresent(Bool.self, forKey: .toolSuccess)
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        inputTokens = try c.decodeIfPresent(Int.self, forKey: .inputTokens) ?? 0
+        outputTokens = try c.decodeIfPresent(Int.self, forKey: .outputTokens) ?? 0
+        exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+    }
+}
+
+public struct AgentMessage: Codable, Equatable, Sendable {
+    public static let typeCatalog = "catalog"
+    public static let typeListDirs = "list_dirs"
+    public static let typeDirs = "dirs"
+    public static let typeRun = "run"
+    public static let typeCancel = "cancel"
+    public static let typeEvent = "event"
+    public static let typeHistoryList = "history_list"
+    public static let typeHistory = "history"
+    public static let typePtyOpen = "pty_open"
+    public static let typePtyReady = "pty_ready"
+    public static let typePtyInput = "pty_input"
+    public static let typePtyOutput = "pty_output"
+    public static let typePtyResize = "pty_resize"
+    public static let typePtyClose = "pty_close"
+    public static let typePtyExit = "pty_exit"
+    public static let typeError = "error"
+
+    public var type: String
+    public var requestId: String?
+    public var runId: String?
+    public var agentId: String?
+    public var cwd: String?
+    public var prompt: String?
+    public var conversationId: String?
+    public var mode: String?
+    public var model: String?
+    public var catalog: AgentCatalog?
+    public var dirs: [AgentDirEntry]?
+    public var event: AgentStreamEvent?
+    public var sessions: [AgentHistoryItem]?
+    public var data: String?
+    public var cols: Int?
+    public var rows: Int?
+    public var exitCode: Int?
+    public var error: String?
+    public var errorCode: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, cwd, prompt, mode, model, catalog, dirs, event, sessions, data, cols, rows, error
+        case requestId = "request_id"
+        case runId = "run_id"
+        case agentId = "agent_id"
+        case conversationId = "conversation_id"
+        case exitCode = "exit_code"
+        case errorCode = "error_code"
+    }
+
+    public init(
+        type: String,
+        requestId: String? = nil,
+        runId: String? = nil,
+        agentId: String? = nil,
+        cwd: String? = nil,
+        prompt: String? = nil,
+        conversationId: String? = nil,
+        mode: String? = nil,
+        model: String? = nil,
+        catalog: AgentCatalog? = nil,
+        dirs: [AgentDirEntry]? = nil,
+        event: AgentStreamEvent? = nil,
+        sessions: [AgentHistoryItem]? = nil,
+        data: String? = nil,
+        cols: Int? = nil,
+        rows: Int? = nil,
+        exitCode: Int? = nil,
+        error: String? = nil,
+        errorCode: String? = nil
+    ) {
+        self.type = type
+        self.requestId = requestId
+        self.runId = runId
+        self.agentId = agentId
+        self.cwd = cwd
+        self.prompt = prompt
+        self.conversationId = conversationId
+        self.mode = mode
+        self.model = model
+        self.catalog = catalog
+        self.dirs = dirs
+        self.event = event
+        self.sessions = sessions
+        self.data = data
+        self.cols = cols
+        self.rows = rows
+        self.exitCode = exitCode
+        self.error = error
+        self.errorCode = errorCode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        runId = try c.decodeIfPresent(String.self, forKey: .runId)
+        agentId = try c.decodeIfPresent(String.self, forKey: .agentId)
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd)
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
+        conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        catalog = try c.decodeIfPresent(AgentCatalog.self, forKey: .catalog)
+        dirs = try c.decodeIfPresent([AgentDirEntry].self, forKey: .dirs)
+        event = try c.decodeIfPresent(AgentStreamEvent.self, forKey: .event)
+        sessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .sessions)
+        data = try c.decodeIfPresent(String.self, forKey: .data)
+        cols = try c.decodeIfPresent(Int.self, forKey: .cols)
+        rows = try c.decodeIfPresent(Int.self, forKey: .rows)
+        exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
     }
 }

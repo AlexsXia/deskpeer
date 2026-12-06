@@ -1,0 +1,486 @@
+package agentcli
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// CommandRequest describes a single stream run or restricted PTY launch for a
+// whitelisted Agent CLI. All fields are validated and passed as discrete argv
+// elements — NEVER through a shell (sh -c / cmd /c).
+type CommandRequest struct {
+	Cwd            string
+	Prompt         string
+	ConversationID string
+	Mode           string
+	Model          string
+}
+
+// Adapter builds direct exec argv slices for one Agent CLI kind without ever
+// invoking a shell.
+type Adapter interface {
+	Kind() string
+	SupportsStream() bool
+	SupportsPTY() bool
+	BuildStreamCmd(agent DetectedAgent, req CommandRequest) (absBin string, args []string, err error)
+	BuildPTYCmd(agent DetectedAgent, req CommandRequest) (absBin string, args []string, err error)
+}
+
+// AdapterFor returns the Adapter matching agent.Kind.
+func AdapterFor(agent DetectedAgent) (Adapter, error) {
+	switch strings.ToLower(strings.TrimSpace(agent.Kind)) {
+	case KindAgy:
+		return agyAdapter{}, nil
+	case KindCodex:
+		return codexAdapter{}, nil
+	case KindClaude:
+		return claudeAdapter{}, nil
+	case KindGemini:
+		return geminiAdapter{}, nil
+	case KindCustom:
+		return customAdapter{mode: agent.CustomMode}, nil
+	default:
+		return nil, fmt.Errorf("unsupported agent kind %q", agent.Kind)
+	}
+}
+
+func validateBinaryPath(agent DetectedAgent) (string, error) {
+	bin := strings.TrimSpace(agent.BinaryPath)
+	if bin == "" || strings.ContainsRune(bin, 0) {
+		return "", errors.New("agent binary path is empty")
+	}
+	if !filepath.IsAbs(bin) {
+		return "", fmt.Errorf("agent binary path must be absolute: %q", bin)
+	}
+	return filepath.Clean(bin), nil
+}
+
+func validatePrompt(prompt string) (string, error) {
+	if strings.ContainsRune(prompt, 0) {
+		return "", errors.New("prompt contains NUL byte")
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return "", errors.New("prompt is required")
+	}
+	return prompt, nil
+}
+
+func validateSafeToken(field, value string, maxLen int) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > maxLen {
+		return "", fmt.Errorf("%s exceeds maximum length", field)
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return "", fmt.Errorf("%s must not start with '-'", field)
+	}
+	for _, r := range trimmed {
+		if r == 0 || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return "", fmt.Errorf("%s contains invalid whitespace or control character", field)
+		}
+	}
+	return trimmed, nil
+}
+
+func validateAgyMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch trimmed {
+	case "accept-edits", "plan", "auto":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported agy mode %q", trimmed)
+	}
+}
+
+func validateExtraArgs(extra []string) ([]string, error) {
+	if len(extra) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(extra))
+	for _, arg := range extra {
+		if strings.ContainsRune(arg, 0) {
+			return nil, errors.New("extra_args contains NUL byte")
+		}
+		out = append(out, arg)
+	}
+	return out, nil
+}
+
+var ErrPromptOptionInjection = errors.New("prompt starting with '-' requires --flag={{prompt}} or '--' isolation")
+
+func validateGeminiConversationID(value string) (string, error) {
+	convID, err := validateSafeToken("conversation_id", value, 256)
+	if err != nil || convID == "" {
+		return convID, err
+	}
+	if strings.EqualFold(convID, "latest") {
+		return "", errors.New("gemini conversation_id 'latest' shortcut is not allowed")
+	}
+	allDigits := true
+	for _, r := range convID {
+		if r < '0' || r > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return "", errors.New("gemini numeric conversation_id index shortcut is not allowed")
+	}
+	return convID, nil
+}
+
+// agyAdapter:
+//   - Stream: agy --prompt=<prompt> --output-format stream-json [--conversation <id>] [--mode <mode>] [--model <model>]
+//   - PTY:    agy [--conversation <id>]
+type agyAdapter struct{}
+
+func (agyAdapter) Kind() string         { return KindAgy }
+func (agyAdapter) SupportsStream() bool { return true }
+func (agyAdapter) SupportsPTY() bool    { return true }
+
+func (agyAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := validatePrompt(req.Prompt)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateAgyMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"--prompt=" + prompt, "--output-format", "stream-json"}
+	if convID != "" {
+		args = append(args, "--conversation", convID)
+	}
+	if mode != "" {
+		args = append(args, "--mode", mode)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
+	return bin, args, nil
+}
+
+func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	var args []string
+	if convID != "" {
+		args = append(args, "--conversation", convID)
+	}
+	return bin, args, nil
+}
+
+// codexAdapter:
+//   - Stream: codex exec --json -C <cwd> [resume <id>] <prompt>
+//   - PTY:    codex -C <cwd> (or codex resume <id>)
+type codexAdapter struct{}
+
+func (codexAdapter) Kind() string         { return KindCodex }
+func (codexAdapter) SupportsStream() bool { return true }
+func (codexAdapter) SupportsPTY() bool    { return true }
+
+func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := validatePrompt(req.Prompt)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	cwd := strings.TrimSpace(req.Cwd)
+	if cwd == "" || strings.ContainsRune(cwd, 0) {
+		return "", nil, errors.New("codex requires a valid cwd")
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"exec", "--json", "-C", cwd}
+	if model != "" {
+		args = append(args, "-m", model)
+	}
+	args = append(args, extra...)
+	if convID != "" {
+		args = append(args, "resume", convID)
+	}
+	args = append(args, "--", prompt)
+	return bin, args, nil
+}
+
+func (codexAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	if convID != "" {
+		return bin, []string{"resume", convID}, nil
+	}
+	cwd := strings.TrimSpace(req.Cwd)
+	if cwd == "" || strings.ContainsRune(cwd, 0) {
+		return "", nil, errors.New("codex requires a valid cwd")
+	}
+	return bin, []string{"-C", cwd}, nil
+}
+
+// claudeAdapter:
+//   - Stream: claude -p --output-format stream-json --verbose --include-partial-messages [--resume <id>] <prompt>
+//   - PTY:    claude [--resume <id>]
+type claudeAdapter struct{}
+
+func (claudeAdapter) Kind() string         { return KindClaude }
+func (claudeAdapter) SupportsStream() bool { return true }
+func (claudeAdapter) SupportsPTY() bool    { return true }
+
+func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := validatePrompt(req.Prompt)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
+	if convID != "" {
+		args = append(args, "--resume", convID)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
+	args = append(args, "--", prompt)
+	return bin, args, nil
+}
+
+func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateSafeToken("conversation_id", req.ConversationID, 256)
+	if err != nil {
+		return "", nil, err
+	}
+	var args []string
+	if convID != "" {
+		args = append(args, "--resume", convID)
+	}
+	return bin, args, nil
+}
+
+// geminiAdapter:
+//   - Stream: gemini --prompt=<prompt> --output-format stream-json [--resume <id>]
+//   - PTY:    gemini [--resume <id>]
+type geminiAdapter struct{}
+
+func (geminiAdapter) Kind() string         { return KindGemini }
+func (geminiAdapter) SupportsStream() bool { return true }
+func (geminiAdapter) SupportsPTY() bool    { return true }
+
+func (geminiAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := validatePrompt(req.Prompt)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateGeminiConversationID(req.ConversationID)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"--prompt=" + prompt, "--output-format", "stream-json"}
+	if convID != "" {
+		args = append(args, "--resume", convID)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
+	return bin, args, nil
+}
+
+func (geminiAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	convID, err := validateGeminiConversationID(req.ConversationID)
+	if err != nil {
+		return "", nil, err
+	}
+	var args []string
+	if convID != "" {
+		args = append(args, "--resume", convID)
+	}
+	return bin, args, nil
+}
+
+// customAdapter builds commands from a user-configured AgentConfig without any
+// shell interpolation.
+type customAdapter struct {
+	mode string
+}
+
+func (customAdapter) Kind() string { return KindCustom }
+
+func (c customAdapter) SupportsStream() bool {
+	return strings.EqualFold(strings.TrimSpace(c.mode), CustomModePromptFlag)
+}
+
+func (customAdapter) SupportsPTY() bool { return true }
+
+func (c customAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (string, []string, error) {
+	if !c.SupportsStream() {
+		return "", nil, ErrStreamNotSupported
+	}
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, err := validatePrompt(req.Prompt)
+	if err != nil {
+		return "", nil, err
+	}
+	args := make([]string, 0, len(agent.PromptArgs)+2)
+	replaced := false
+	for _, arg := range agent.PromptArgs {
+		if strings.ContainsRune(arg, 0) {
+			return "", nil, errors.New("prompt_args contains NUL byte")
+		}
+		if isOptionBoundPromptArg(arg) {
+			args = append(args, strings.TrimSuffix(arg, "{{prompt}}")+prompt)
+			replaced = true
+			continue
+		}
+		if arg == "{{prompt}}" {
+			replaced = true
+			if len(args) > 0 {
+				prev := args[len(args)-1]
+				switch {
+				case prev == "--":
+					args = append(args, prompt)
+				case strings.HasPrefix(prev, "--") && !strings.Contains(prev, "="):
+					// Bind long flag with '=' so leading '-' prompts cannot be
+					// parsed as independent CLI options.
+					args[len(args)-1] = prev + "=" + prompt
+				case strings.HasPrefix(prev, "-"):
+					if strings.HasPrefix(prompt, "-") {
+						return "", nil, ErrPromptOptionInjection
+					}
+					args = append(args, prompt)
+				default:
+					args = append(args, "--", prompt)
+				}
+			} else {
+				args = append(args, "--", prompt)
+			}
+			continue
+		}
+		args = append(args, arg)
+	}
+	if !replaced {
+		args = append(args, "--", prompt)
+	}
+	return bin, args, nil
+}
+
+func (customAdapter) BuildPTYCmd(agent DetectedAgent, _ CommandRequest) (string, []string, error) {
+	bin, err := validateBinaryPath(agent)
+	if err != nil {
+		return "", nil, err
+	}
+	args := make([]string, 0, len(agent.PTYArgs))
+	for _, arg := range agent.PTYArgs {
+		if strings.ContainsRune(arg, 0) {
+			return "", nil, errors.New("pty_args contains NUL byte")
+		}
+		args = append(args, arg)
+	}
+	return bin, args, nil
+}

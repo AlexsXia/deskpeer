@@ -11,6 +11,7 @@ struct N4GuestCodeView: View {
 
     @State private var digits = ""
     @State private var connectMode = 0 // 0=Manual, 1=Unattended
+    @State private var sessionKind: SessionKind = .desktop
     @State private var unattendedPin = ""
     @State private var showPin = false
     @State private var permissionMode = 0 // 0=Full, 1=View, 2=Files
@@ -114,7 +115,14 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                    N4SegmentedRow(items: [L10n.t("远程桌面"), "Agent CLI"], selectedIndex: sessionKind == .desktop ? 0 : 1) { idx in
+                        sessionKind = (idx == 0) ? .desktop : .agent
+                    }
+
+                    if sessionKind == .desktop {
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                        N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                    }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4ToggleRow(title: L10n.t("强制使用 TURN 中继"), isOn: $forceTurn)
@@ -128,8 +136,8 @@ struct N4GuestCodeView: View {
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     N4PrimaryButton(
-                        title: connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接"),
-                        icon: "arrow.right",
+                        title: sessionKind == .agent ? L10n.t("连接 Agent CLI") : (connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")),
+                        icon: sessionKind == .agent ? "terminal" : "arrow.right",
                         loading: vm.isBusy,
                         disabled: !canConnect
                     ) {
@@ -140,7 +148,8 @@ struct N4GuestCodeView: View {
                                 pin: connectMode == 1 ? unattendedPin : nil,
                                 requireUnattended: connectMode == 1,
                                 forceTurn: forceTurn,
-                                permissions: permissionsForMode
+                                permissions: sessionKind == .agent ? Permissions.agentOnly() : permissionsForMode,
+                                sessionKind: sessionKind
                             )
                         }
                     }

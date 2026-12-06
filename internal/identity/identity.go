@@ -175,10 +175,24 @@ func (i *Identity) Save(path string) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close identity temp file: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameWithRetry(tmpName, path); err != nil {
 		return fmt.Errorf("replace identity: %w", err)
 	}
 	return nil
+}
+
+func renameWithRetry(src, dst string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return err
 }
 
 func (i *Identity) PublicBundle() (string, error) {

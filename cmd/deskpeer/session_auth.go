@@ -116,6 +116,9 @@ func formatSignalingError(raw string) string {
 	if strings.EqualFold(trimmed, "target device is offline") {
 		return tr("Target device is offline (not connected to the signaling server). Check the remote PC's network, proxy, or DeskPeer status.")
 	}
+	if strings.Contains(trimmed, errSelfControlMsg) {
+		return tr(errSelfControlMsg)
+	}
 	if strings.Contains(trimmed, "External unattended access is disabled on this device.") {
 		return tr("External unattended access is disabled on this device.")
 	}

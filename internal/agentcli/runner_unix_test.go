@@ -1,0 +1,488 @@
+//go:build !windows
+
+package agentcli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func TestAgentRunnerZeroShellInjectionAndProcessGroupCancel(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	pwnFile := filepath.Join(workDir, "pwned")
+	argvLog := filepath.Join(workDir, "argv.txt")
+	childPIDFile := filepath.Join(workDir, "child.pid")
+
+	// 1. Mock CLI verifying verbatim single-argv prompt delivery without shell expansion.
+	echoScript := filepath.Join(binDir, "mock-agy")
+	scriptBody := fmt.Sprintf(`#!/bin/sh
+: > %q
+for arg in "$@"; do
+  printf 'ARG:%%s\n' "$arg" >> %q
+done
+printf '{"type":"init","conversation_id":"mock-conv-1","model":"mock-1"}\n'
+printf '{"type":"text_delta","text":"ok"}\n'
+printf '{"type":"turn_done","conversation_id":"mock-conv-1"}\n'
+`, argvLog, argvLog)
+	if err := os.WriteFile(echoScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewRunner()
+	defer runner.Close()
+
+	maliciousPrompt := fmt.Sprintf("hello; touch %s && $(touch %s) `touch %s` 'quoted' \"double\"", pwnFile, pwnFile, pwnFile)
+	agent := DetectedAgent{
+		ID:             KindAgy,
+		Name:           "Mock Agy",
+		Kind:           KindAgy,
+		BinaryPath:     echoScript,
+		Available:      true,
+		Enabled:        true,
+		SupportsStream: true,
+		SupportsPTY:    true,
+	}
+
+	var mu sync.Mutex
+	var events []protocol.AgentStreamEvent
+	res, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:        "run-inject",
+		Agent:        agent,
+		Cwd:          workDir,
+		AllowedRoots: []string{workDir},
+		Prompt:       maliciousPrompt,
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunStream: %v", err)
+	}
+	if res.ConversationID != "mock-conv-1" || res.ExitCode != 0 {
+		t.Fatalf("unexpected run result: %+v", res)
+	}
+	if _, statErr := os.Stat(pwnFile); statErr == nil {
+		t.Fatal("CRITICAL: shell injection executed and created pwned file")
+	}
+	rawArgv, err := os.ReadFile(argvLog)
+	if err != nil {
+		t.Fatalf("read argv log: %v", err)
+	}
+	if !strings.Contains(string(rawArgv), "ARG:--prompt="+maliciousPrompt+"\n") {
+		t.Fatalf("prompt was not passed verbatim as single option-bound argv element:\n%s", string(rawArgv))
+	}
+
+	// 2. Process-group cancellation test: spawns grandchild sleep 30, ignores SIGINT to verify SIGTERM/SIGKILL escalation.
+	hangScript := filepath.Join(binDir, "mock-hang")
+	hangBody := fmt.Sprintf(`#!/bin/sh
+trap '' INT
+sleep 30 &
+echo $! > %q
+printf '{"type":"init","conversation_id":"hang-1"}\n'
+printf '{"type":"text_delta","text":"working..."}\n'
+wait
+`, childPIDFile)
+	if err := os.WriteFile(hangScript, []byte(hangBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	hangAgent := agent
+	hangAgent.BinaryPath = hangScript
+	startedCh := make(chan struct{}, 1)
+	doneCh := make(chan StreamRunResult, 1)
+	errCh := make(chan error, 1)
+
+	go func() {
+		r, runErr := runner.RunStream(context.Background(), StreamRunRequest{
+			RunID:        "run-cancel",
+			Agent:        hangAgent,
+			Cwd:          workDir,
+			AllowedRoots: []string{workDir},
+			Prompt:       "long task",
+			OnEvent: func(ev protocol.AgentStreamEvent) {
+				if ev.Kind == protocol.AgentEventTextDelta {
+					select {
+					case startedCh <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		if runErr != nil {
+			errCh <- runErr
+			return
+		}
+		doneCh <- r
+	}()
+
+	select {
+	case <-startedCh:
+	case err := <-errCh:
+		t.Fatalf("hang run failed early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mock hang CLI output")
+	}
+
+	if !runner.Cancel("run-cancel") {
+		t.Fatal("Cancel(run-cancel) returned false")
+	}
+
+	select {
+	case r := <-doneCh:
+		if !r.Cancelled {
+			t.Fatalf("expected Cancelled=true, got %+v", r)
+		}
+	case err := <-errCh:
+		t.Fatalf("RunStream returned err on cancel: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for process group cancellation")
+	}
+
+	// Verify grandchild process in the same process group was also killed.
+	if pidBytes, err := os.ReadFile(childPIDFile); err == nil {
+		if childPID, pErr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); pErr == nil && childPID > 0 {
+			deadline := time.Now().Add(2 * time.Second)
+			for time.Now().Before(deadline) {
+				if kErr := syscall.Kill(childPID, 0); kErr != nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if kErr := syscall.Kill(childPID, 0); kErr == nil {
+				_ = syscall.Kill(childPID, syscall.SIGKILL)
+				t.Fatalf("grandchild pid %d survived process-group cancel", childPID)
+			}
+		}
+	}
+
+	// 3. Bounded stderr reporting on non-zero exit.
+	failScript := filepath.Join(binDir, "mock-fail")
+	failBody := `#!/bin/sh
+printf 'auth expired: please login again\n' >&2
+exit 7
+`
+	if err := os.WriteFile(failScript, []byte(failBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	failAgent := agent
+	failAgent.BinaryPath = failScript
+	var failEvents []protocol.AgentStreamEvent
+	failRes, err := runner.RunStream(context.Background(), StreamRunRequest{
+		RunID:        "run-fail",
+		Agent:        failAgent,
+		Cwd:          workDir,
+		AllowedRoots: []string{workDir},
+		Prompt:       "fail please",
+		OnEvent: func(ev protocol.AgentStreamEvent) {
+			failEvents = append(failEvents, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunStream fail script error: %v", err)
+	}
+	if failRes.ExitCode != 7 {
+		t.Fatalf("ExitCode = %d, want 7", failRes.ExitCode)
+	}
+	sawErrEvent := false
+	for _, ev := range failEvents {
+		if ev.Kind == protocol.AgentEventError && strings.Contains(ev.Error, "auth expired") {
+			sawErrEvent = true
+		}
+	}
+	if !sawErrEvent {
+		t.Fatalf("expected stderr error event, got %+v", failEvents)
+	}
+
+	// 4. Restricted PTY executes whitelisted agent directly without falling back to a shell.
+	ptyScript := filepath.Join(binDir, "mock-pty")
+	ptyBody := `#!/bin/sh
+printf 'PTY_ARGS=%s\n' "$*"
+read input
+printf 'PTY_GOT=%s\n' "$input"
+exit 0
+`
+	if err := os.WriteFile(ptyScript, []byte(ptyBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ptyAgent := agent
+	ptyAgent.BinaryPath = ptyScript
+	sess, err := runner.OpenPTY(PTYOpenRequest{
+		Agent:          ptyAgent,
+		Cwd:            workDir,
+		AllowedRoots:   []string{workDir},
+		ConversationID: "conv-pty-1",
+		Cols:           90,
+		Rows:           28,
+	})
+	if err != nil {
+		t.Fatalf("OpenPTY: %v", err)
+	}
+	if err := runner.ResizePTY(100, 32); err != nil {
+		t.Fatalf("ResizePTY: %v", err)
+	}
+	if err := runner.WritePTY([]byte("hello-from-pty\n")); err != nil {
+		t.Fatalf("WritePTY: %v", err)
+	}
+	outBytes, _ := io.ReadAll(sess)
+	code, _ := sess.Wait()
+	_ = runner.ClosePTY()
+	if code != 0 {
+		t.Fatalf("PTY exit code = %d, want 0", code)
+	}
+	if !strings.Contains(string(outBytes), "--conversation conv-pty-1") || !strings.Contains(string(outBytes), "PTY_GOT=hello-from-pty") {
+		t.Fatalf("unexpected PTY output:\n%s", string(outBytes))
+	}
+}
+
+func TestRunnerOpenPTYAndRunStreamMutualExclusionAndStalePTYClear(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	script := filepath.Join(binDir, "mock-dual")
+	body := `#!/bin/sh
+case "$1" in
+  -p|--prompt=*)
+    printf '{"type":"text_delta","text":"running"}\n'
+    sleep 0.2
+    printf '{"type":"turn_done"}\n'
+    exit 0
+    ;;
+esac
+printf 'PTY_UP\n'
+sleep 5
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := DetectedAgent{
+		ID:             KindAgy,
+		Name:           "Mock Dual",
+		Kind:           KindAgy,
+		BinaryPath:     script,
+		Available:      true,
+		Enabled:        true,
+		SupportsStream: true,
+		SupportsPTY:    true,
+	}
+
+	runner := NewRunner()
+	defer runner.Close()
+
+	// Verify ClearPTYIf returns false for superseded PTY (prevents stale pty_exit).
+	sess1, err := runner.OpenPTY(PTYOpenRequest{Agent: ag, Cwd: workDir, AllowedRoots: []string{workDir}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenPTY #1: %v", err)
+	}
+	sess2, err := runner.OpenPTY(PTYOpenRequest{Agent: ag, Cwd: workDir, AllowedRoots: []string{workDir}, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatalf("OpenPTY #2: %v", err)
+	}
+	if runner.IsActivePTY(sess1) {
+		t.Fatal("superseded PTY #1 must not be active")
+	}
+	if runner.ClearPTYIf(sess1) {
+		t.Fatal("ClearPTYIf(sess1) returned true for superseded PTY")
+	}
+	if !runner.IsActivePTY(sess2) {
+		t.Fatal("PTY #2 should remain active after superseded ClearPTYIf(sess1)")
+	}
+	if !runner.ClearPTYIf(sess2) {
+		t.Fatal("ClearPTYIf(sess2) returned false for active PTY")
+	}
+	_ = sess2.Close()
+
+	// Hammer concurrent RunStream and OpenPTY to prove strict mutual exclusion under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			_, _ = runner.RunStream(context.Background(), StreamRunRequest{
+				RunID:        fmt.Sprintf("r-%d", idx),
+				Agent:        ag,
+				Cwd:          workDir,
+				AllowedRoots: []string{workDir},
+				Prompt:       "work",
+			})
+		}(i)
+		go func() {
+			defer wg.Done()
+			if s, err := runner.OpenPTY(PTYOpenRequest{Agent: ag, Cwd: workDir, AllowedRoots: []string{workDir}, Cols: 80, Rows: 24}); err == nil {
+				// While PTY is active, activeRun MUST be nil.
+				runner.mu.Lock()
+				bothActive := runner.ptySess == s && runner.activeRun != nil
+				runner.mu.Unlock()
+				if bothActive {
+					t.Errorf("mutual exclusion violated: both activeRun and ptySess running concurrently")
+				}
+				time.Sleep(30 * time.Millisecond)
+				_ = runner.ClosePTY()
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// TestAgentRunnerRapidExitNeverTruncatesStdout guards against the Go os/exec
+// StdoutPipe + concurrent Wait FD-close truncation bug across 30 rapid-exit
+// runs emitting large stdout + a final turn_done token marker.
+func TestAgentRunnerRapidExitNeverTruncatesStdout(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	fastScript := filepath.Join(binDir, "mock-fast-large")
+	body := `#!/bin/sh
+printf '{"type":"init","conversation_id":"conv-fast"}\n'
+BIG=$(awk 'BEGIN{for(i=0;i<6000;i++) printf "abcdefghij"}')
+printf '{"type":"text_delta","text":"%s|FINAL_MARKER"}\n' "$BIG"
+printf '{"type":"turn_done","conversation_id":"conv-fast","usage":{"input_tokens":42,"output_tokens":99}}\n'
+`
+	if err := os.WriteFile(fastScript, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ag := DetectedAgent{
+		ID:             KindAgy,
+		Name:           "Fast Mock",
+		Kind:           KindAgy,
+		BinaryPath:     fastScript,
+		Available:      true,
+		Enabled:        true,
+		SupportsStream: true,
+		SupportsPTY:    true,
+	}
+
+	runner := NewRunner()
+	defer runner.Close()
+
+	for i := 0; i < 30; i++ {
+		var text strings.Builder
+		var doneEv *protocol.AgentStreamEvent
+		res, err := runner.RunStream(context.Background(), StreamRunRequest{
+			RunID:        fmt.Sprintf("fast-%d", i),
+			Agent:        ag,
+			Cwd:          workDir,
+			AllowedRoots: []string{workDir},
+			Prompt:       "go",
+			OnEvent: func(ev protocol.AgentStreamEvent) {
+				switch ev.Kind {
+				case protocol.AgentEventTextDelta:
+					text.WriteString(ev.Text)
+				case protocol.AgentEventTurnDone:
+					copied := ev
+					doneEv = &copied
+				}
+			},
+		})
+		if err != nil {
+			t.Fatalf("iter %d RunStream: %v", i, err)
+		}
+		if res.ExitCode != 0 || res.ConversationID != "conv-fast" {
+			t.Fatalf("iter %d unexpected result: %+v", i, res)
+		}
+		if !strings.HasSuffix(text.String(), "|FINAL_MARKER") || len(text.String()) != 60000+len("|FINAL_MARKER") {
+			t.Fatalf("iter %d stdout truncated: len=%d suffix=%q", i, len(text.String()), text.String()[max(0, len(text.String())-30):])
+		}
+		if doneEv == nil || doneEv.InputTokens != 42 || doneEv.OutputTokens != 99 {
+			t.Fatalf("iter %d missing or synthesized turn_done (stdout truncated before turn_done): %+v", i, doneEv)
+		}
+	}
+}
+
+// TestAgentRunnerDetachedGrandchildDoesNotWedgeCancel verifies P2-16: if a CLI
+// exits (or is cancelled) while a detached child still holds stdout/stderr FDs
+// open, RunStream drains within the grace window and releases r.activeRun.
+func TestAgentRunnerDetachedGrandchildDoesNotWedgeCancel(t *testing.T) {
+	workDir := t.TempDir()
+	binDir := t.TempDir()
+	pidFile := filepath.Join(workDir, "detached.pid")
+	script := filepath.Join(binDir, "mock-detach")
+	// Use perl/python3 setsid if available, or background sleep inheriting stdout
+	// in its own subshell while parent exits cleanly after emitting text.
+	body := fmt.Sprintf(`#!/bin/sh
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import os,sys,time; pid=os.fork();
+if pid==0:
+  os.setsid()
+  open(sys.argv[1],"w").write(str(os.getpid()))
+  time.sleep(20)
+' %q
+else
+  (sleep 20 &)
+fi
+printf '{"type":"init","conversation_id":"conv-det"}\n'
+printf '{"type":"text_delta","text":"parent-done"}\n'
+sleep 10
+`, pidFile)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	}()
+
+	ag := DetectedAgent{
+		ID: KindAgy, Name: "Detach Mock", Kind: KindAgy, BinaryPath: script,
+		Available: true, Enabled: true, SupportsStream: true, SupportsPTY: true,
+	}
+	runner := NewRunner()
+	defer runner.Close()
+
+	gotOut := make(chan struct{}, 1)
+	doneCh := make(chan StreamRunResult, 1)
+	go func() {
+		r, err := runner.RunStream(context.Background(), StreamRunRequest{
+			RunID:        "run-detach",
+			Agent:        ag,
+			Cwd:          workDir,
+			AllowedRoots: []string{workDir},
+			Prompt:       "detach",
+			OnEvent: func(ev protocol.AgentStreamEvent) {
+				if ev.Kind == protocol.AgentEventTextDelta {
+					select {
+					case gotOut <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		if err != nil {
+			t.Errorf("RunStream: %v", err)
+		}
+		doneCh <- r
+	}()
+
+	select {
+	case <-gotOut:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for detached mock output")
+	}
+	if !runner.Cancel("run-detach") {
+		t.Fatal("Cancel returned false")
+	}
+	select {
+	case res := <-doneCh:
+		if !res.Cancelled {
+			t.Fatalf("expected Cancelled=true, got %+v", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunStream wedged indefinitely due to detached grandchild holding stdout FD")
+	}
+}

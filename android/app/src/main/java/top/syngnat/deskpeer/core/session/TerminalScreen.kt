@@ -10,6 +10,7 @@ data class TerminalSnapshot(
     val cols: Int,
     val rows: Int,
     val title: String,
+    val altScreen: Boolean = false,
 )
 
 object TerminalKeys {
@@ -53,6 +54,8 @@ class TerminalScreen(
         CSI,
         OSC,
         OSC_ESC,
+        STR,
+        STR_ESC,
     }
 
     private val lock = Any()
@@ -64,6 +67,16 @@ class TerminalScreen(
     private var curCol = 0
     private var savedRow = 0
     private var savedCol = 0
+    private var scrollTop = 0
+    private var scrollBottom: Int
+    private var altScreenActive = false
+    private var mainGrid: Array<IntArray>? = null
+    private var mainCurRow = 0
+    private var mainCurCol = 0
+    private var mainSavedRow = 0
+    private var mainSavedCol = 0
+    private var mainScrollTop = 0
+    private var mainScrollBottom = 0
     private var title = ""
     private var state = VtState.NORMAL
     private val csiBuf = StringBuilder()
@@ -74,6 +87,7 @@ class TerminalScreen(
         val (clampedCols, clampedRows) = TerminalMessage.clampSize(initialCols, initialRows)
         cols = clampedCols
         rows = clampedRows
+        scrollBottom = rows - 1
         grid = Array(rows) { makeBlankRow(cols) }
     }
 
@@ -81,19 +95,24 @@ class TerminalScreen(
         val (clampedCols, clampedRows) = TerminalMessage.clampSize(newCols, newRows)
         synchronized(lock) {
             if (clampedCols == cols && clampedRows == rows) return
-            val next = Array(clampedRows) { r ->
-                val row = makeBlankRow(clampedCols)
-                if (r < grid.size) {
-                    val copyLen = minOf(clampedCols, grid[r].size)
-                    System.arraycopy(grid[r], 0, row, 0, copyLen)
-                }
-                row
+            grid = resizeGrid(grid, clampedCols, clampedRows)
+            mainGrid?.let { saved ->
+                mainGrid = resizeGrid(saved, clampedCols, clampedRows)
+                mainCurRow = clampPos(mainCurRow, clampedRows)
+                mainCurCol = clampPos(mainCurCol, clampedCols)
+                mainSavedRow = clampPos(mainSavedRow, clampedRows)
+                mainSavedCol = clampPos(mainSavedCol, clampedCols)
+                mainScrollTop = 0
+                mainScrollBottom = clampedRows - 1
             }
             cols = clampedCols
             rows = clampedRows
-            grid = next
-            if (curRow >= rows) curRow = rows - 1
-            if (curCol >= cols) curCol = cols - 1
+            scrollTop = 0
+            scrollBottom = rows - 1
+            curRow = clampPos(curRow, rows)
+            curCol = clampPos(curCol, cols)
+            savedRow = clampPos(savedRow, rows)
+            savedCol = clampPos(savedCol, cols)
         }
     }
 
@@ -160,8 +179,20 @@ class TerminalScreen(
 
     fun clear() {
         synchronized(lock) {
-            scrollback.clear()
+            if (!altScreenActive) {
+                scrollback.clear()
+            }
             resetGrid()
+        }
+    }
+
+    /**
+     * Full terminal reset used when restarting a PTY or switching agents:
+     * leaves alt-screen, clears scrollback/title, and resets VT parser state.
+     */
+    fun reset() {
+        synchronized(lock) {
+            fullReset()
         }
     }
 
@@ -174,18 +205,23 @@ class TerminalScreen(
                     break
                 }
             }
-            val out = ArrayList<String>(scrollback.size + lastNonEmpty + 1)
-            out.addAll(scrollback)
+            val includeScrollback = !altScreenActive
+            val scrollOffset = if (includeScrollback) scrollback.size else 0
+            val out = ArrayList<String>(scrollOffset + lastNonEmpty + 1)
+            if (includeScrollback) {
+                out.addAll(scrollback)
+            }
             for (r in 0..lastNonEmpty) {
                 out.add(trimRow(grid[r]))
             }
             return TerminalSnapshot(
                 lines = out,
-                cursorRow = scrollback.size + curRow,
+                cursorRow = scrollOffset + curRow,
                 cursorCol = curCol,
                 cols = cols,
                 rows = rows,
                 title = title,
+                altScreen = altScreenActive,
             )
         }
     }
@@ -194,6 +230,28 @@ class TerminalScreen(
         grid = Array(rows) { makeBlankRow(cols) }
         curRow = 0
         curCol = 0
+        scrollTop = 0
+        scrollBottom = rows - 1
+    }
+
+    private fun fullReset() {
+        altScreenActive = false
+        mainGrid = null
+        mainCurRow = 0
+        mainCurCol = 0
+        mainSavedRow = 0
+        mainSavedCol = 0
+        mainScrollTop = 0
+        mainScrollBottom = rows - 1
+        savedRow = 0
+        savedCol = 0
+        title = ""
+        state = VtState.NORMAL
+        csiBuf.setLength(0)
+        oscBuf.setLength(0)
+        utf8Pending = ByteArray(0)
+        scrollback.clear()
+        resetGrid()
     }
 
     private fun feedCodePoint(cp: Int) {
@@ -217,6 +275,18 @@ class TerminalScreen(
                     commitOsc()
                 }
                 state = VtState.NORMAL
+            }
+            VtState.STR -> when (cp) {
+                0x1B -> state = VtState.STR_ESC
+                0x07 -> state = VtState.NORMAL
+                else -> Unit
+            }
+            VtState.STR_ESC -> {
+                if (cp == '\\'.code) {
+                    state = VtState.NORMAL
+                } else if (cp != 0x1B) {
+                    state = VtState.STR
+                }
             }
         }
     }
@@ -265,9 +335,23 @@ class TerminalScreen(
                 state = VtState.NORMAL
             }
             'c'.code -> {
-                resetGrid()
+                fullReset()
                 state = VtState.NORMAL
             }
+            'D'.code -> {
+                lineFeed()
+                state = VtState.NORMAL
+            }
+            'E'.code -> {
+                curCol = 0
+                lineFeed()
+                state = VtState.NORMAL
+            }
+            'M'.code -> {
+                reverseIndex()
+                state = VtState.NORMAL
+            }
+            'P'.code, '_'.code, '^'.code, 'X'.code -> state = VtState.STR
             '('.code, ')'.code, '*'.code, '+'.code -> state = VtState.ESC_CHARSET
             else -> state = VtState.NORMAL
         }
@@ -286,7 +370,13 @@ class TerminalScreen(
     }
 
     private fun dispatchCsi(rawParams: String, cmd: Char) {
-        if (rawParams.startsWith("?") || rawParams.startsWith(">") || rawParams.startsWith("=") || rawParams.startsWith("<")) return
+        if (rawParams.startsWith("?")) {
+            if (cmd == 'h' || cmd == 'l') {
+                dispatchDecPrivateMode(rawParams.substring(1), enable = cmd == 'h')
+            }
+            return
+        }
+        if (rawParams.startsWith(">") || rawParams.startsWith("=") || rawParams.startsWith("<")) return
         val params = parseCsiParams(rawParams)
         fun arg(idx: Int, defaultVal: Int): Int {
             val v = params.getOrNull(idx) ?: 0
@@ -297,14 +387,45 @@ class TerminalScreen(
             'B' -> curRow = clampPos(curRow + arg(0, 1), rows)
             'C' -> curCol = clampPos(curCol + arg(0, 1), cols)
             'D' -> curCol = clampPos(curCol - arg(0, 1), cols)
+            'E' -> {
+                curRow = clampPos(curRow + arg(0, 1), rows)
+                curCol = 0
+            }
+            'F' -> {
+                curRow = clampPos(curRow - arg(0, 1), rows)
+                curCol = 0
+            }
             'G' -> curCol = clampPos(arg(0, 1) - 1, cols)
+            'd' -> curRow = clampPos(arg(0, 1) - 1, rows)
             'H', 'f' -> {
                 curRow = clampPos(arg(0, 1) - 1, rows)
                 curCol = clampPos(arg(1, 1) - 1, cols)
             }
             'J' -> eraseDisplay(params.getOrNull(0) ?: 0)
             'K' -> eraseLine(params.getOrNull(0) ?: 0)
-            'S' -> repeat(arg(0, 1)) { scrollUp() }
+            'L' -> {
+                if (curRow in scrollTop..scrollBottom) {
+                    scrollRegionDown(curRow, scrollBottom, arg(0, 1))
+                    curCol = 0
+                }
+            }
+            'M' -> {
+                if (curRow in scrollTop..scrollBottom) {
+                    scrollRegionUp(curRow, scrollBottom, arg(0, 1), pushScrollback = false)
+                    curCol = 0
+                }
+            }
+            '@' -> insertChars(arg(0, 1))
+            'P' -> deleteChars(arg(0, 1))
+            'X' -> eraseChars(arg(0, 1))
+            'S' -> scrollRegionUp(
+                scrollTop,
+                scrollBottom,
+                arg(0, 1),
+                pushScrollback = !altScreenActive && scrollTop == 0 && scrollBottom == rows - 1,
+            )
+            'T' -> scrollRegionDown(scrollTop, scrollBottom, arg(0, 1))
+            'r' -> setScrollRegion(params)
             's' -> {
                 savedRow = curRow
                 savedCol = curCol
@@ -314,6 +435,137 @@ class TerminalScreen(
                 curCol = clampPos(savedCol, cols)
             }
             'm' -> Unit
+        }
+    }
+
+    private fun dispatchDecPrivateMode(rawParams: String, enable: Boolean) {
+        val modes = parseCsiParams(rawParams)
+        for (mode in modes) {
+            when (mode) {
+                1049 -> if (enable) {
+                    enterAltScreen(saveCursor = true, clearAlt = true)
+                } else {
+                    leaveAltScreen(restoreCursor = true)
+                }
+                1047 -> if (enable) {
+                    enterAltScreen(saveCursor = false, clearAlt = true)
+                } else {
+                    leaveAltScreen(restoreCursor = false)
+                }
+                47 -> if (enable) {
+                    enterAltScreen(saveCursor = false, clearAlt = false)
+                } else {
+                    leaveAltScreen(restoreCursor = false)
+                }
+                1048 -> if (enable) {
+                    savedRow = curRow
+                    savedCol = curCol
+                } else {
+                    curRow = clampPos(savedRow, rows)
+                    curCol = clampPos(savedCol, cols)
+                }
+            }
+        }
+    }
+
+    private fun enterAltScreen(saveCursor: Boolean, clearAlt: Boolean) {
+        if (saveCursor) {
+            savedRow = curRow
+            savedCol = curCol
+        }
+        if (!altScreenActive) {
+            mainGrid = grid
+            mainCurRow = curRow
+            mainCurCol = curCol
+            mainSavedRow = savedRow
+            mainSavedCol = savedCol
+            mainScrollTop = scrollTop
+            mainScrollBottom = scrollBottom
+            altScreenActive = true
+            grid = Array(rows) { makeBlankRow(cols) }
+            scrollTop = 0
+            scrollBottom = rows - 1
+            if (clearAlt) {
+                curRow = 0
+                curCol = 0
+            }
+        } else if (clearAlt) {
+            grid = Array(rows) { makeBlankRow(cols) }
+            curRow = 0
+            curCol = 0
+            scrollTop = 0
+            scrollBottom = rows - 1
+        }
+    }
+
+    private fun leaveAltScreen(restoreCursor: Boolean) {
+        if (altScreenActive) {
+            grid = mainGrid ?: Array(rows) { makeBlankRow(cols) }
+            mainGrid = null
+            altScreenActive = false
+            scrollTop = mainScrollTop.coerceIn(0, rows - 1)
+            scrollBottom = mainScrollBottom.coerceIn(scrollTop, rows - 1)
+            savedRow = clampPos(mainSavedRow, rows)
+            savedCol = clampPos(mainSavedCol, cols)
+            if (restoreCursor) {
+                curRow = savedRow
+                curCol = savedCol
+            } else {
+                curRow = clampPos(mainCurRow, rows)
+                curCol = clampPos(mainCurCol, cols)
+            }
+        } else if (restoreCursor) {
+            curRow = clampPos(savedRow, rows)
+            curCol = clampPos(savedCol, cols)
+        }
+    }
+
+    private fun setScrollRegion(params: IntArray) {
+        val topParam = params.getOrNull(0) ?: 0
+        val bottomParam = params.getOrNull(1) ?: 0
+        val top = (if (topParam > 0) topParam - 1 else 0).coerceIn(0, rows - 1)
+        val bottom = (if (bottomParam > 0) bottomParam - 1 else rows - 1).coerceIn(0, rows - 1)
+        if (top < bottom) {
+            scrollTop = top
+            scrollBottom = bottom
+        } else {
+            scrollTop = 0
+            scrollBottom = rows - 1
+        }
+        curRow = 0
+        curCol = 0
+    }
+
+    private fun insertChars(count: Int) {
+        val n = count.coerceAtMost(cols - curCol)
+        if (n <= 0) return
+        val row = grid[curRow]
+        for (c in cols - 1 downTo curCol + n) {
+            row[c] = row[c - n]
+        }
+        for (c in curCol until minOf(cols, curCol + n)) {
+            row[c] = SPACE_CP
+        }
+    }
+
+    private fun deleteChars(count: Int) {
+        val n = count.coerceAtMost(cols - curCol)
+        if (n <= 0) return
+        val row = grid[curRow]
+        for (c in curCol until cols - n) {
+            row[c] = row[c + n]
+        }
+        for (c in cols - n until cols) {
+            row[c] = SPACE_CP
+        }
+    }
+
+    private fun eraseChars(count: Int) {
+        val n = count.coerceAtMost(cols - curCol)
+        if (n <= 0) return
+        val row = grid[curRow]
+        for (c in curCol until curCol + n) {
+            row[c] = SPACE_CP
         }
     }
 
@@ -335,7 +587,7 @@ class TerminalScreen(
                 for (r in 0 until rows) {
                     grid[r] = makeBlankRow(cols)
                 }
-                if (mode == 3) {
+                if (mode == 3 && !altScreenActive) {
                     scrollback.clear()
                 }
             }
@@ -355,22 +607,60 @@ class TerminalScreen(
     }
 
     private fun lineFeed() {
-        if (curRow + 1 < rows) {
-            curRow++
+        if (curRow == scrollBottom) {
+            scrollRegionUp(
+                scrollTop,
+                scrollBottom,
+                count = 1,
+                pushScrollback = !altScreenActive && scrollTop == 0 && scrollBottom == rows - 1,
+            )
             return
         }
-        scrollUp()
+        if (curRow + 1 < rows) {
+            curRow++
+        }
     }
 
-    private fun scrollUp() {
-        scrollback.addLast(trimRow(grid[0]))
-        while (scrollback.size > maxScrollback) {
-            scrollback.removeFirst()
+    private fun reverseIndex() {
+        if (curRow == scrollTop) {
+            scrollRegionDown(scrollTop, scrollBottom, count = 1)
+            return
         }
-        for (r in 0 until rows - 1) {
-            grid[r] = grid[r + 1]
+        if (curRow > 0) {
+            curRow--
         }
-        grid[rows - 1] = makeBlankRow(cols)
+    }
+
+    private fun scrollRegionUp(top: Int, bottom: Int, count: Int, pushScrollback: Boolean) {
+        if (top < 0 || bottom >= rows || top > bottom || count <= 0) return
+        val height = bottom - top + 1
+        val n = count.coerceAtMost(height)
+        if (pushScrollback) {
+            for (i in 0 until n) {
+                scrollback.addLast(trimRow(grid[top + i]))
+            }
+            while (scrollback.size > maxScrollback) {
+                scrollback.removeFirst()
+            }
+        }
+        for (r in top..(bottom - n)) {
+            grid[r] = grid[r + n]
+        }
+        for (r in (bottom - n + 1)..bottom) {
+            grid[r] = makeBlankRow(cols)
+        }
+    }
+
+    private fun scrollRegionDown(top: Int, bottom: Int, count: Int) {
+        if (top < 0 || bottom >= rows || top > bottom || count <= 0) return
+        val height = bottom - top + 1
+        val n = count.coerceAtMost(height)
+        for (r in bottom downTo (top + n)) {
+            grid[r] = grid[r - n]
+        }
+        for (r in top until (top + n)) {
+            grid[r] = makeBlankRow(cols)
+        }
     }
 
     private fun commitOsc() {
@@ -392,6 +682,16 @@ class TerminalScreen(
         private const val REPLACEMENT_CHAR = 0xFFFD
 
         private fun makeBlankRow(cols: Int): IntArray = IntArray(cols) { SPACE_CP }
+
+        private fun resizeGrid(source: Array<IntArray>, newCols: Int, newRows: Int): Array<IntArray> =
+            Array(newRows) { r ->
+                val row = makeBlankRow(newCols)
+                if (r < source.size) {
+                    val copyLen = minOf(newCols, source[r].size)
+                    System.arraycopy(source[r], 0, row, 0, copyLen)
+                }
+                row
+            }
 
         private fun clampPos(v: Int, limit: Int): Int = when {
             v < 0 -> 0

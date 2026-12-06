@@ -10,6 +10,14 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 
+object SessionKind {
+    const val DESKTOP = "desktop"
+    const val AGENT = "agent"
+
+    fun normalize(value: String?): String =
+        if (value?.trim().equals(AGENT, ignoreCase = true)) AGENT else DESKTOP
+}
+
 object Wire {
     const val VERSION = 1
     const val SUBPROTOCOL = "deskpeer.v1"
@@ -31,6 +39,10 @@ object Wire {
     const val MODE_UNATTENDED = "unattended"
     const val MODE_TRUSTED = "trusted"
 
+    const val SESSION_KIND_DESKTOP = SessionKind.DESKTOP
+    const val SESSION_KIND_AGENT = SessionKind.AGENT
+    const val CAPABILITY_AGENT_CLI = "agent_cli"
+
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
     const val CHANNEL_POINTER = "pointer"
@@ -40,8 +52,42 @@ object Wire {
     const val CHANNEL_AUDIO_MIC = "audio-mic"
     const val CHANNEL_TERMINAL = "terminal"
     const val DATA_CHANNEL_TERMINAL = CHANNEL_TERMINAL
+    const val CHANNEL_AGENT = "agent"
 
     const val CONTROL_TERMINAL_MODE = "terminal.mode"
+    const val CONTROL_AGENT_MODE = "agent.mode"
+    const val ERROR_CODE_AGENT_CLI = "agent_cli_failed"
+
+    const val AGENT_MAX_MESSAGE_BYTES = 58 * 1024
+    const val AGENT_MAX_PTY_CHUNK = 42 * 1024
+    const val AGENT_MAX_EVENT_TEXT_BYTES = 40 * 1024
+
+    const val AGENT_MSG_CATALOG = "catalog"
+    const val AGENT_MSG_LIST_DIRS = "list_dirs"
+    const val AGENT_MSG_DIRS = "dirs"
+    const val AGENT_MSG_RUN = "run"
+    const val AGENT_MSG_CANCEL = "cancel"
+    const val AGENT_MSG_EVENT = "event"
+    const val AGENT_MSG_HISTORY_LIST = "history_list"
+    const val AGENT_MSG_HISTORY = "history"
+    const val AGENT_MSG_PTY_OPEN = "pty_open"
+    const val AGENT_MSG_PTY_READY = "pty_ready"
+    const val AGENT_MSG_PTY_INPUT = "pty_input"
+    const val AGENT_MSG_PTY_OUTPUT = "pty_output"
+    const val AGENT_MSG_PTY_RESIZE = "pty_resize"
+    const val AGENT_MSG_PTY_CLOSE = "pty_close"
+    const val AGENT_MSG_PTY_EXIT = "pty_exit"
+    const val AGENT_MSG_ERROR = "error"
+
+    const val AGENT_EVENT_SESSION_INIT = "session_init"
+    const val AGENT_EVENT_THINKING_DELTA = "thinking_delta"
+    const val AGENT_EVENT_TEXT_DELTA = "text_delta"
+    const val AGENT_EVENT_TOOL_START = "tool_start"
+    const val AGENT_EVENT_TOOL_UPDATE = "tool_update"
+    const val AGENT_EVENT_TOOL_END = "tool_end"
+    const val AGENT_EVENT_STATUS = "status"
+    const val AGENT_EVENT_TURN_DONE = "turn_done"
+    const val AGENT_EVENT_ERROR = "error"
 
     const val TERMINAL_MSG_OPEN = "open"
     const val TERMINAL_MSG_READY = "ready"
@@ -320,6 +366,7 @@ data class ClientHelloPayload(
 @Serializable
 data class SessionRequestPayload(
     val mode: String,
+    @SerialName("session_kind") val sessionKind: String? = null,
     val unattended: String? = null,
     val capabilities: List<String>,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
@@ -336,6 +383,7 @@ data class SessionAcceptPayload(
     val accepted: Boolean,
     val reason: String? = null,
     val headless: Boolean = false,
+    @SerialName("session_kind") val sessionKind: String? = null,
     @SerialName("video_codecs") val videoCodecs: List<String>? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
@@ -411,7 +459,115 @@ data class Permissions(
     @SerialName("audio_system") val audioSystem: Boolean = false,
     @SerialName("audio_mic") val audioMic: Boolean = false,
     val terminal: Boolean = false,
+    @SerialName("agent_cli") val agentCli: Boolean = false,
+) {
+    companion object {
+        fun agentOnly(): Permissions = Permissions(
+            screen = false,
+            mouse = false,
+            keyboard = false,
+            agentCli = true,
+        )
+    }
+}
+
+@Serializable
+data class AgentDescriptor(
+    val id: String = "",
+    val name: String = "",
+    val kind: String = "",
+    val version: String = "",
+    val available: Boolean = false,
+    @SerialName("supports_stream") val supportsStream: Boolean = false,
+    @SerialName("supports_pty") val supportsPty: Boolean = false,
+    val modes: List<String> = emptyList(),
+    @SerialName("default_mode") val defaultMode: String = "",
 )
+
+@Serializable
+data class AgentHistoryItem(
+    @SerialName("agent_id") val agentId: String = "",
+    val cwd: String = "",
+    @SerialName("conversation_id") val conversationId: String = "",
+    val title: String = "",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class AgentCatalog(
+    val agents: List<AgentDescriptor> = emptyList(),
+    @SerialName("allowed_roots") val allowedRoots: List<String> = emptyList(),
+    @SerialName("default_agent_id") val defaultAgentId: String = "",
+    @SerialName("default_cwd") val defaultCwd: String = "",
+    @SerialName("recent_sessions") val recentSessions: List<AgentHistoryItem> = emptyList(),
+)
+
+@Serializable
+data class AgentDirEntry(
+    val name: String = "",
+    val path: String = "",
+    @SerialName("has_children") val hasChildren: Boolean = false,
+)
+
+@Serializable
+data class AgentStreamEvent(
+    val kind: String = "",
+    val text: String = "",
+    @SerialName("conversation_id") val conversationId: String = "",
+    val model: String = "",
+    @SerialName("tool_id") val toolId: String = "",
+    @SerialName("tool_name") val toolName: String = "",
+    @SerialName("tool_summary") val toolSummary: String = "",
+    @SerialName("tool_output") val toolOutput: String = "",
+    @SerialName("tool_success") val toolSuccess: Boolean? = null,
+    val status: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    @SerialName("input_tokens") val inputTokens: Int = 0,
+    @SerialName("output_tokens") val outputTokens: Int = 0,
+    @SerialName("exit_code") val exitCode: Int = 0,
+    val error: String = "",
+)
+
+@Serializable
+data class AgentMessage(
+    val type: String,
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+    @SerialName("agent_id") val agentId: String? = null,
+    val cwd: String? = null,
+    val prompt: String? = null,
+    @SerialName("conversation_id") val conversationId: String? = null,
+    val mode: String? = null,
+    val model: String? = null,
+    val catalog: AgentCatalog? = null,
+    val dirs: List<AgentDirEntry>? = null,
+    val event: AgentStreamEvent? = null,
+    val sessions: List<AgentHistoryItem>? = null,
+    val data: String? = null,
+    val cols: Int? = null,
+    val rows: Int? = null,
+    @SerialName("exit_code") val exitCode: Int? = null,
+    val error: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
+) {
+    companion object {
+        fun encodePtyData(raw: ByteArray): String =
+            if (raw.isEmpty()) "" else Base64.getEncoder().encodeToString(raw)
+
+        fun decodePtyData(encoded: String?): ByteArray {
+            if (encoded.isNullOrEmpty()) return ByteArray(0)
+            val approxDecoded = (encoded.length.toLong() * 3L) / 4L
+            if (approxDecoded > Wire.AGENT_MAX_PTY_CHUNK + 4L) {
+                throw IllegalArgumentException("agent pty payload exceeds ${Wire.AGENT_MAX_PTY_CHUNK} bytes")
+            }
+            val raw = Base64.getDecoder().decode(encoded)
+            if (raw.size > Wire.AGENT_MAX_PTY_CHUNK) {
+                throw IllegalArgumentException("agent pty payload exceeds ${Wire.AGENT_MAX_PTY_CHUNK} bytes")
+            }
+            return raw
+        }
+    }
+}
 
 @Serializable
 data class TerminalMessage(

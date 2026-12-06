@@ -75,7 +75,7 @@ func (cs *controllerSession) enableHeadlessMode(shellHint string) {
 }
 
 func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoCodec) bool {
-	if cs.isHeadlessMode() {
+	if cs.isHeadlessMode() || cs.isAgentMode() {
 		return true
 	}
 	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)
@@ -106,6 +106,7 @@ func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoC
 }
 
 func (cs *controllerSession) bindTerminalChannel() {
+	cs.bindAgentChannel()
 	if cs == nil || cs.channels.Terminal == nil {
 		return
 	}

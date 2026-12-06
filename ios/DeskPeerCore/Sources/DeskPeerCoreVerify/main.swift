@@ -2789,6 +2789,216 @@ struct DeskPeerCoreVerify {
         CoreL10n.reset()
         expect(SignalErrorFormatter.format(nil) == "信令服务返回错误", "CoreL10n.reset restores default Chinese source strings")
 
+        // Remote Agent CLI models, reducer, markdown splitter & TerminalScreen alt-screen/DECSTBM
+        do {
+            expect(SessionKind.normalize("agent") == .agent && SessionKind.normalize("desktop") == .desktop && SessionKind.normalize(nil) == .desktop, "SessionKind normalizes agent/desktop")
+            expect(DataChannelLabels.agent == "agent" && ControlMessageType.agentMode == "agent.mode", "Agent DataChannel & Control constants match wire contract")
+
+            let agentPerms = Permissions.agentOnly()
+            expect(agentPerms.agentCLI && !agentPerms.screen && !agentPerms.mouse && !agentPerms.keyboard && !agentPerms.terminal, "Permissions.agentOnly locks out screen/input/terminal")
+
+            let req = SessionRequestPayload(
+                mode: Wire.modeTrusted,
+                sessionKind: Wire.sessionKindAgent,
+                capabilities: [Wire.capabilityAgentCLI],
+                requestedPermissions: agentPerms
+            )
+            let reqRoundTrip = try Wire.decoder.decode(SessionRequestPayload.self, from: try Wire.encoder.encode(req))
+            expect(reqRoundTrip.sessionKind == "agent" && reqRoundTrip.requestedPermissions == agentPerms, "SessionRequestPayload preserves session_kind and agent_cli permissions")
+
+            let accept = try Wire.decoder.decode(SessionAcceptPayload.self, from: Data(#"{"accepted":true,"headless":true,"session_kind":"agent"}"#.utf8))
+            expect(accept.accepted && accept.headless && accept.isAgentSession, "SessionAcceptPayload decodes session_kind=agent")
+
+            let catalogWire = Data("""
+            {
+              "type": "catalog",
+              "catalog": {
+                "agents": [
+                  {"id": "agy", "name": "Antigravity CLI", "available": true, "supports_stream": true, "supports_pty": true, "modes": ["accept-edits", "plan"], "default_mode": "accept-edits"},
+                  {"id": "tui", "name": "Custom TUI", "available": true, "supports_stream": false, "supports_pty": true}
+                ],
+                "allowed_roots": ["/workspace"],
+                "default_agent_id": "agy",
+                "default_cwd": "/workspace/app",
+                "recent_sessions": [
+                  {"agent_id": "agy", "cwd": "/workspace/app", "conversation_id": "conv-0", "title": "Init", "updated_at": 1765000000}
+                ]
+              }
+            }
+            """.utf8)
+            let catalogMsg = try Wire.decoder.decode(AgentMessage.self, from: catalogWire)
+            expect(catalogMsg.type == AgentMessage.typeCatalog && catalogMsg.catalog?.agents.count == 2, "AgentMessage decodes Go omitempty catalog")
+
+            let evNil = try Wire.decoder.decode(AgentStreamEvent.self, from: Data(#"{"kind":"tool_start","tool_id":"t1","tool_name":"bash"}"#.utf8))
+            expect(evNil.toolSuccess == nil && evNil.toolName == "bash", "AgentStreamEvent decodes omitted tool_success as nil")
+
+            let evRound = AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-1",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t1", toolName: "bash", toolOutput: "ok", toolSuccess: false, durationMs: 500, inputTokens: 10, outputTokens: 20, exitCode: 1)
+            )
+            expect(try Wire.decoder.decode(AgentMessage.self, from: try Wire.encoder.encode(evRound)) == evRound, "AgentMessage event round-trips identically")
+
+            let rawPty = Data("hello agent pty\r\n".utf8)
+            expect((try? AgentPolicy.decodePtyData(AgentPolicy.encodePtyData(rawPty))) == rawPty, "AgentPolicy base64 PTY round-trip")
+            let oversized = Data(repeating: 0x41, count: AgentPolicy.maxPtyChunk + 1).base64EncodedString()
+            var oversizedRejected = false
+            do { _ = try AgentPolicy.decodePtyData(oversized) } catch { oversizedRejected = true }
+            expect(oversizedRejected, "AgentPolicy rejects oversized PTY chunk")
+
+            var st = AgentStreamReducer.reduce(state: AgentSessionState(), message: catalogMsg)
+            expect(st.catalogLoaded && st.selectedAgentId == "agy" && st.selectedCwd == "/workspace/app" && st.selectedMode == "accept-edits" && st.interactionMode == .chat, "AgentStreamReducer applies catalog defaults")
+
+            st = AgentStreamReducer.appendUserPrompt(state: st, runId: "r1", prompt: "Fix bug")
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "conv-99", model: "gemini-2.5")))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: "Thinking")))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "read_file", toolSummary: "main.go")))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t1", toolOutput: "a\n")))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t1", toolOutput: "b", toolSuccess: true)))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Fixed:\n```go\nfmt.Println()\n```")))
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typeEvent, runId: "r1", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, durationMs: 840, inputTokens: 100, outputTokens: 40, exitCode: 0)))
+            let lastMsg = st.messages.last
+            expect(st.activeRunId == nil && st.conversationId == "conv-99" && lastMsg?.isStreaming == false && lastMsg?.tools.first?.status == .succeeded && lastMsg?.durationMs == 840, "AgentStreamReducer reduces streaming chat, tools, thinking, and turn_done")
+            expect(AgentMarkdownSplitter.split(lastMsg?.text ?? "") == [.text("Fixed:"), .code(language: "go", content: "fmt.Println()")], "AgentMarkdownSplitter splits prose and fenced code")
+
+            st = AgentStreamReducer.selectAgent(state: st, agentId: "tui")
+            expect(st.interactionMode == .pty && st.conversationId.isEmpty, "Selecting PTY-only agent switches mode to pty")
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "pty-c1"))
+            expect(st.ptyReady && !st.ptyExited && st.conversationId == "pty-c1", "Reducer handles pty_ready")
+            st = AgentStreamReducer.reduce(state: st, message: AgentMessage(type: AgentMessage.typePtyExit, exitCode: 130))
+            expect(!st.ptyReady && st.ptyExited && st.ptyExitCode == 130, "Reducer handles pty_exit")
+
+            // Stale runId ignoring, mode symmetry on openHistory/selectAgent, PTY generation guard & AgentSendError
+            var guardState = AgentStreamReducer.reduce(
+                state: AgentSessionState(),
+                message: AgentMessage(
+                    type: AgentMessage.typeCatalog,
+                    catalog: AgentCatalog(
+                        agents: [
+                            AgentDescriptor(id: "agy", name: "Antigravity CLI", kind: "agy", available: true, supportsStream: true, supportsPty: true, modes: ["accept-edits"], defaultMode: "accept-edits"),
+                            AgentDescriptor(id: "tui", name: "PTY Only", kind: "tui", available: true, supportsStream: false, supportsPty: true),
+                            AgentDescriptor(id: "chatonly", name: "Chat Only", kind: "chat", available: true, supportsStream: true, supportsPty: false),
+                        ],
+                        allowedRoots: ["/workspace", "/other"],
+                        defaultAgentId: "agy",
+                        defaultCwd: "/workspace/app"
+                    )
+                )
+            )
+            guardState = AgentStreamReducer.appendUserPrompt(state: guardState, runId: "r-cancel", prompt: "Slow task")
+            guardState = AgentStreamReducer.reduce(state: guardState, message: AgentMessage(
+                type: AgentMessage.typeEvent, runId: "r-cancel",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-run", toolName: "bash")
+            ))
+            guardState = AgentStreamReducer.discardActiveRun(state: guardState, error: "Channel failed")
+            expect(
+                guardState.activeRunId == nil &&
+                guardState.discardedRunIds.contains("r-cancel") &&
+                guardState.errorBanner == "Channel failed" &&
+                guardState.messages.last?.isStreaming == false &&
+                guardState.messages.last?.tools.first?.status == .failed,
+                "discardActiveRun clears activeRunId, stops streaming, and marks running tools failed"
+            )
+            let beforeStale = guardState
+            for staleMsg in [
+                AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "stale-conv")),
+                AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost")),
+                AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "ghost-t", toolName: "bash")),
+                AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "stale-conv-2")),
+                AgentMessage(type: AgentMessage.typeError, runId: "r-cancel", error: "stale err"),
+            ] {
+                guardState = AgentStreamReducer.reduce(state: guardState, message: staleMsg)
+            }
+            expect(guardState == beforeStale, "Reducer drops all stale events and errors for discarded runId")
+
+            guardState = AgentStreamReducer.appendUserPrompt(state: guardState, runId: "r-hist", prompt: "Before history")
+            guardState = AgentStreamReducer.openHistory(
+                state: guardState,
+                item: AgentHistoryItem(agentId: "tui", cwd: "/workspace/app", conversationId: "hist-tui", title: "TUI Session")
+            )
+            expect(guardState.interactionMode == .pty && guardState.conversationId == "hist-tui" && guardState.messages.isEmpty, "openHistory enforces PTY mode for PTY-only agent and discards active run")
+            guardState = AgentStreamReducer.reduce(state: guardState, message: AgentMessage(
+                type: AgentMessage.typeEvent, runId: "r-hist",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost")
+            ))
+            expect(guardState.messages.isEmpty && guardState.conversationId == "hist-tui", "Late event from pre-history run does not recreate ghost message")
+
+            guardState = AgentStreamReducer.openHistory(
+                state: guardState,
+                item: AgentHistoryItem(agentId: "chatonly", cwd: "/workspace/app", conversationId: "hist-chat", title: "Chat Session")
+            )
+            expect(guardState.interactionMode == .chat && guardState.selectedAgentId == "chatonly", "openHistory symmetrically switches back to chat for stream-only agent")
+
+            guardState = AgentStreamReducer.selectAgent(state: guardState, agentId: "tui")
+            expect(guardState.interactionMode == .pty, "selectAgent switches to pty for PTY-only agent")
+            guardState = AgentStreamReducer.selectAgent(state: guardState, agentId: "chatonly")
+            expect(guardState.interactionMode == .chat, "selectAgent symmetrically switches to chat for stream-only agent")
+
+            guardState = AgentStreamReducer.appendUserPrompt(state: guardState, runId: "r-new", prompt: "Before new")
+            guardState = AgentStreamReducer.startNewConversation(state: guardState)
+            guardState = AgentStreamReducer.reduce(state: guardState, message: AgentMessage(
+                type: AgentMessage.typeEvent, runId: "r-new",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost new")
+            ))
+            expect(guardState.messages.isEmpty && guardState.conversationId.isEmpty, "startNewConversation discards active run and drops late events")
+
+            guardState.ptyGeneration = 3
+            guardState.ptyReady = false
+            guardState.ptyExited = false
+            guardState.ptyLines = []
+            guardState.ptyTitle = ""
+            expect(
+                AgentStreamReducer.applyPtySnapshot(state: guardState, generation: 2, lines: ["stale"], title: "old", markReady: true) == guardState,
+                "applyPtySnapshot ignores stale generation"
+            )
+            guardState = AgentStreamReducer.applyPtySnapshot(state: guardState, generation: 3, lines: ["resized"], title: "", markReady: false)
+            expect(guardState.ptyLines == ["resized"] && !guardState.ptyReady, "applyPtySnapshot(markReady: false) updates lines without setting ptyReady")
+            guardState = AgentStreamReducer.applyPtySnapshot(state: guardState, generation: 3, lines: ["prompt$"], title: "zsh", markReady: true)
+            expect(guardState.ptyLines == ["prompt$"] && guardState.ptyTitle == "zsh" && guardState.ptyReady, "applyPtySnapshot(markReady: true) sets ptyReady for matching generation")
+            guardState = AgentStreamReducer.reduce(state: guardState, message: AgentMessage(type: AgentMessage.typePtyExit, exitCode: 0))
+            guardState = AgentStreamReducer.applyPtySnapshot(state: guardState, generation: 3, lines: ["prompt$", "exit"], title: "", markReady: true)
+            expect(!guardState.ptyReady && guardState.ptyExited && guardState.ptyLines == ["prompt$", "exit"], "applyPtySnapshot never sets ptyReady after pty_exit")
+
+            expect(
+                !AgentSendError.channelNotOpen.localizedMessage.isEmpty &&
+                AgentSendError.payloadTooLarge(maxBytes: AgentPolicy.maxMessageBytes).localizedMessage.contains("58") &&
+                !AgentSendError.encodeFailed.localizedMessage.isEmpty,
+                "AgentSendError provides localized error messages"
+            )
+
+            // TerminalScreen alt-screen (?1049h/l), DECSTBM scroll region, CSI L/M/@/P/X/d, ESC M
+            let altScreen = TerminalScreen(cols: 40, rows: 5)
+            altScreen.write(Data("m0\r\nm1\r\nm2\r\nm3\r\nm4\r\nm5".utf8))
+            altScreen.write(Data("\u{1B}[?1049h\u{1B}[1;1HALT1\r\nALT2".utf8))
+            let inAlt = altScreen.snapshot()
+            expect(inAlt.inAltScreen && inAlt.lines == ["ALT1", "ALT2"], "TerminalScreen enters alt-screen isolating scrollback")
+            altScreen.write(Data("\u{1B}[?1049l".utf8))
+            let outAlt = altScreen.snapshot()
+            expect(!outAlt.inAltScreen && outAlt.lines == ["m0", "m1", "m2", "m3", "m4", "m5"], "TerminalScreen restores main screen and scrollback after ?1049l")
+
+            let regScreen = TerminalScreen(cols: 30, rows: 5)
+            regScreen.write(Data("HDR\r\nR1\r\nR2\r\nR3\r\nFTR".utf8))
+            regScreen.write(Data("\u{1B}[2;4r\u{1B}[4;1H\nR4".utf8))
+            expect(regScreen.snapshot().lines == ["HDR", "R2", "R3", "R4", "FTR"], "TerminalScreen honors DECSTBM scroll region")
+            regScreen.write(Data("\u{1B}[2;1H\u{1B}[1LINS".utf8))
+            expect(regScreen.snapshot().lines == ["HDR", "INS", "R2", "R3", "FTR"], "TerminalScreen handles CSI L insert lines")
+            regScreen.write(Data("\u{1B}[2;1H\u{1B}[1M".utf8))
+            expect(regScreen.snapshot().lines == ["HDR", "R2", "R3", "", "FTR"], "TerminalScreen handles CSI M delete lines")
+            regScreen.write(Data("\u{1B}[2;1H\u{1B}MTOP".utf8))
+            expect(regScreen.snapshot().lines == ["HDR", "TOP", "R2", "R3", "FTR"], "TerminalScreen handles ESC M reverse index")
+            let chScreen = TerminalScreen(cols: 20, rows: 5)
+            chScreen.write(Data("abcdef\u{1B}[1;3H\u{1B}[2@XY\u{1B}[1;3H\u{1B}[2P\u{1B}[1;2H\u{1B}[2X\u{1B}[3d\u{1B}[1Gline3\u{1B}Pignored-dcs\u{1B}\\OK".utf8))
+            expect(chScreen.snapshot().lines == ["a  def", "", "line3OK"], "TerminalScreen handles CSI @/P/X/d and absorbs DCS control strings")
+
+            // Cross-platform AgentPathHelper (POSIX + Windows paths)
+            expect(AgentPathHelper.lastComponent(of: "/Users/dev/WorkSpace/app/") == "app", "AgentPathHelper extracts POSIX last component")
+            expect(AgentPathHelper.lastComponent(of: "C:\\Users\\dev\\WorkSpace\\app\\") == "app", "AgentPathHelper extracts Windows last component")
+            expect(AgentPathHelper.parentPath(of: "/Users/dev/WorkSpace/app", withinRoots: ["/Users/dev/WorkSpace"]) == "/Users/dev/WorkSpace", "AgentPathHelper navigates up inside POSIX root")
+            expect(AgentPathHelper.parentPath(of: "/Users/dev/WorkSpace", withinRoots: ["/Users/dev/WorkSpace"]) == nil, "AgentPathHelper blocks escaping above POSIX root")
+            expect(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace\\app", withinRoots: ["C:\\Users\\dev\\WorkSpace"]) == "C:\\Users\\dev\\WorkSpace", "AgentPathHelper navigates up inside Windows root")
+            expect(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace", withinRoots: ["C:\\Users\\dev\\WorkSpace"]) == nil, "AgentPathHelper blocks escaping above Windows root")
+        }
+
         print("DeskPeerCoreVerify: all checks passed")
     }
 }

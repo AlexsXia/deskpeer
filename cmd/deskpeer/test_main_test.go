@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 		"DESKPEER_AGENT_CRASH_LOG_PATH":          filepath.Join(tmpRoot, "agent-crash.log"),
 		"DESKPEER_PERMISSION_STATUS_PATH":        filepath.Join(tmpRoot, "permission-status.json"),
 		"DESKPEER_UNLOCK_CRED_PATH":            filepath.Join(tmpRoot, "unlock-cred.json"),
+		"DESKPEER_AGENT_CLI_POLICY_PATH":       filepath.Join(tmpRoot, "agent-cli-policy.json"),
+		"DESKPEER_AGENT_CLI_HISTORY_PATH":      filepath.Join(tmpRoot, "agent-cli-sessions.json"),
 	}
 	for k, v := range envDefaults {
 		if os.Getenv(k) == "" {

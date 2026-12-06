@@ -42,7 +42,7 @@ func (windowsPrompter) Ask(ctx context.Context, request Request) (Decision, erro
 	}
 	sessionID := console
 
-	title := dialogTexts().Caption
+	title := dialogTextsFor(request).Caption
 	body := promptText(request)
 	titleUTF16, err := windows.UTF16FromString(title)
 	if err != nil {

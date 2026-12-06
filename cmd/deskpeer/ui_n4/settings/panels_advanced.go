@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"strings"
+
 	"github.com/egoist/mygo/ui"
 
 	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
@@ -97,11 +99,28 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			kit.Banner(c, tok, icons.Check, s.SettingsStatus, "", styles.ToneSuccess, nil)
 		}
 
+		pinFieldTone := styles.ToneNeutral
+		pinFieldBadge := act.Translate("Not set")
+		pinPlaceholder := act.Translate("Set 6-digit numeric PIN")
+		pinHint := act.Translate("6 digits, stored locally as an Argon2id hash. Click save to enable immediately.")
+		pinHintColor := tok.ColorTextMuted
+		if s.UnattendedEnabled {
+			pinFieldTone = styles.ToneSuccess
+			pinFieldBadge = act.Translate("Saved · Enabled")
+			pinPlaceholder = act.Translate("PIN active (enter 6 digits to replace)")
+			pinHint = act.Translate("Unattended PIN is active and stored locally as an Argon2id hash. Enter a new 6-digit PIN and save to replace.")
+			pinHintColor = tok.ColorSuccess
+		}
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, act.Translate("Unattended PIN")).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).Grow(1)
+			kit.StatusPill(c, tok, pinFieldBadge, pinFieldTone, s.UnattendedEnabled)
+		})
+
 		showPIN := s.ShowUnattendedPIN
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 			kit.TextField(c, tok, s.UnattendedPINInput, kit.TextFieldOpts{
-				Label:       act.Translate("6-digit unattended PIN"),
-				Placeholder: act.Translate("Set 6-digit numeric PIN"),
+				Label:       act.Translate("Unattended PIN"),
+				Placeholder: pinPlaceholder,
 				Icon:        icons.Key,
 				Height:      38,
 				Password:    true,
@@ -113,11 +132,18 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			if showPIN != s.ShowUnattendedPIN {
 				act.Settings.SetShowUnattendedPIN(showPIN)
 			}
-			kit.PrimaryButton(c, tok, act.Translate("Save PIN"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.SaveUnattendedPIN)
+			if !s.UnattendedEnabled {
+				kit.PrimaryButton(c, tok, act.Translate("Save & Enable PIN"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.SaveUnattendedPIN)
+			} else if strings.TrimSpace(s.UnattendedPINInput) != "" {
+				kit.PrimaryButton(c, tok, act.Translate("Update PIN"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.SaveUnattendedPIN)
+			} else {
+				kit.KeycapButton(c, tok, act.Translate("Update PIN"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.SaveUnattendedPIN)
+			}
 			if s.UnattendedEnabled {
 				kit.DangerButton(c, tok, act.Translate("Disable"), false, kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.DisableUnattended)
 			}
 		})
+		ui.Text(c, pinHint).FontSize(styles.TextXS).TextColor(pinHintColor)
 
 		kit.ToggleRow(c, tok,
 			act.Translate("Allow external permanent-code PIN login"),
@@ -153,6 +179,8 @@ func renderSecurityPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			s.AutostartEnabled, false, reduceMotion, act.Settings.ToggleAutostart,
 		)
 	})
+
+	renderAgentCLICard(c, tok, s, act, reduceMotion)
 
 	if s.IsWindows {
 		renderWindowsServiceCard(c, tok, s, act, reduceMotion)
@@ -222,10 +250,39 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 			kit.Banner(c, tok, icons.Alert, act.Translate("Unlock credential error"), s.UnlockCredError, styles.ToneDanger, nil)
 		}
 
+		credBadgeTone := styles.ToneNeutral
+		credBadgeLbl := act.Translate("Not set")
 		credPlaceholder := act.Translate("Enter Windows password or PIN")
+		credHint := act.Translate("Encrypted locally with Windows DPAPI; never uploaded to the server. Click save to enable auto-unlock.")
+		credHintColor := tok.ColorTextMuted
+		credActiveDot := false
 		if s.UnlockCredConfigured {
 			credPlaceholder = act.Translate("Saved locally (enter to replace)")
+			switch {
+			case s.HostAutoUnlock && s.WinServiceRunning:
+				credBadgeTone = styles.ToneSuccess
+				credBadgeLbl = act.Translate("Saved · Enabled")
+				credHint = act.Translate("Unlock credential is saved locally with DPAPI and active for trusted auto-unlock; enter a new password to replace.")
+				credHintColor = tok.ColorSuccess
+				credActiveDot = true
+			case s.HostAutoUnlock:
+				credBadgeTone = styles.ToneWarning
+				credBadgeLbl = act.Translate("Saved · Service required")
+				credHint = act.Translate("Unlock credential is saved locally; enable DeskPeer System Service above to activate lock-screen auto-unlock.")
+				credHintColor = tok.ColorWarning
+				credActiveDot = true
+			default:
+				credBadgeTone = styles.ToneNeutral
+				credBadgeLbl = act.Translate("Saved · Toggle off")
+				credHint = act.Translate("Unlock credential is saved locally with DPAPI; turn on auto-unlock above to enable it.")
+				credHintColor = tok.ColorTextMuted
+			}
 		}
+		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, act.Translate("Windows sign-in password or PIN")).FontSize(styles.TextSM).FontWeight(650).TextColor(tok.ColorTextPrimary).Grow(1)
+			kit.StatusPill(c, tok, credBadgeLbl, credBadgeTone, credActiveDot)
+		})
+
 		showUnlock := s.ShowUnlockPassword
 		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
 			kit.TextField(c, tok, s.UnlockPasswordInput, kit.TextFieldOpts{
@@ -241,12 +298,18 @@ func renderWindowsServiceCard(c *ui.Context, tok styles.Tokens, s uibridge.Setti
 			if showUnlock != s.ShowUnlockPassword {
 				act.Settings.SetShowUnlockPassword(showUnlock)
 			}
-			kit.PrimaryButton(c, tok, act.Translate("Save"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.SaveUnlockCredential)
+			if !s.UnlockCredConfigured {
+				kit.PrimaryButton(c, tok, act.Translate("Save & Enable"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.SaveUnlockCredential)
+			} else if strings.TrimSpace(s.UnlockPasswordInput) != "" {
+				kit.PrimaryButton(c, tok, act.Translate("Update Credential"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.SaveUnlockCredential)
+			} else {
+				kit.KeycapButton(c, tok, act.Translate("Update Credential"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.SaveUnlockCredential)
+			}
 			if s.UnlockCredConfigured {
 				kit.KeycapButton(c, tok, act.Translate("Clear"), kit.ButtonOpts{Height: 36, ReduceMotion: reduceMotion}, act.Settings.ClearUnlockCredential)
 			}
 		})
-		ui.Text(c, act.Translate("Encrypted locally with Windows DPAPI; never uploaded to the server.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted)
+		ui.Text(c, credHint).FontSize(styles.TextXS).TextColor(credHintColor)
 	})
 }
 

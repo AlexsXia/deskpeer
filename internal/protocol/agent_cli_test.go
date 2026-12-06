@@ -1,0 +1,402 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
+	toolOK := true
+	toolFail := false
+
+	cases := []struct {
+		name string
+		msg  AgentMessage
+	}{
+		{
+			name: "catalog_request",
+			msg: AgentMessage{
+				Type:      AgentMsgCatalog,
+				RequestID: "req-1",
+			},
+		},
+		{
+			name: "catalog_response",
+			msg: AgentMessage{
+				Type:      AgentMsgCatalog,
+				RequestID: "req-1",
+				Catalog: &AgentCatalog{
+					Agents: []AgentDescriptor{
+						{
+							ID:             "agy",
+							Name:           "Antigravity CLI",
+							Kind:           "builtin",
+							Version:        "0.2.1",
+							Available:      true,
+							SupportsStream: true,
+							SupportsPty:    true,
+							Modes:          []string{"accept-edits", "plan", "auto"},
+							DefaultMode:    "accept-edits",
+						},
+					},
+					AllowedRoots:   []string{"/Users/alice/Workspace"},
+					DefaultAgentID: "agy",
+					DefaultCwd:     "/Users/alice/Workspace/deskpeer",
+					RecentSessions: []AgentHistoryItem{
+						{
+							AgentID:        "agy",
+							Cwd:            "/Users/alice/Workspace/deskpeer",
+							ConversationID: "conv-123",
+							Title:          "Fix terminal scroll",
+							UpdatedAt:      1765000000,
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "list_dirs_and_dirs",
+			msg: AgentMessage{
+				Type:      AgentMsgDirs,
+				RequestID: "req-dirs",
+				Cwd:       "/Users/alice/Workspace",
+				Dirs: []AgentDirEntry{
+					{Name: "deskpeer", Path: "/Users/alice/Workspace/deskpeer", HasChildren: true},
+					{Name: "notes", Path: "/Users/alice/Workspace/notes", HasChildren: false},
+				},
+			},
+		},
+		{
+			name: "run",
+			msg: AgentMessage{
+				Type:           AgentMsgRun,
+				RequestID:      "req-run",
+				RunID:          "run-1",
+				AgentID:        "codex",
+				Cwd:            "/Users/alice/Workspace/deskpeer",
+				Prompt:         "list tests",
+				ConversationID: "conv-123",
+				Mode:           "plan",
+				Model:          "o4-mini",
+			},
+		},
+		{
+			name: "event_tool_end_true",
+			msg: AgentMessage{
+				Type:  AgentMsgEvent,
+				RunID: "run-1",
+				Event: &AgentStreamEvent{
+					Kind:           AgentEventToolEnd,
+					ConversationID: "conv-123",
+					Model:          "claude-sonnet",
+					ToolID:         "tool-7",
+					ToolName:       "run_command",
+					ToolSummary:    "go test ./...",
+					ToolOutput:     "ok syngnat.top/deskpeer/internal/protocol",
+					ToolSuccess:    &toolOK,
+					DurationMs:     412,
+					InputTokens:    120,
+					OutputTokens:   45,
+				},
+			},
+		},
+		{
+			name: "event_tool_end_false",
+			msg: AgentMessage{
+				Type:  AgentMsgEvent,
+				RunID: "run-1",
+				Event: &AgentStreamEvent{
+					Kind:        AgentEventToolEnd,
+					ToolID:      "tool-8",
+					ToolName:    "edit_file",
+					ToolSuccess: &toolFail,
+					ExitCode:    1,
+					Error:       "target mismatch",
+				},
+			},
+		},
+		{
+			name: "history",
+			msg: AgentMessage{
+				Type:      AgentMsgHistory,
+				RequestID: "req-h",
+				Sessions: []AgentHistoryItem{
+					{AgentID: "claude", Cwd: "/repo", ConversationID: "c-1", Title: "Refactor", UpdatedAt: 1765001111},
+				},
+			},
+		},
+		{
+			name: "pty_open_resize_exit",
+			msg: AgentMessage{
+				Type:           AgentMsgPtyOpen,
+				AgentID:        "agy",
+				Cwd:            "/repo",
+				ConversationID: "conv-123",
+				Cols:           120,
+				Rows:           40,
+			},
+		},
+		{
+			name: "pty_resize",
+			msg: AgentMessage{
+				Type: AgentMsgPtyResize,
+				Cols: 100,
+				Rows: 30,
+			},
+		},
+		{
+			name: "pty_exit",
+			msg: AgentMessage{
+				Type:     AgentMsgPtyExit,
+				ExitCode: 130,
+			},
+		},
+		{
+			name: "error",
+			msg: AgentMessage{
+				Type:      AgentMsgError,
+				RequestID: "req-err",
+				RunID:     "run-1",
+				Error:     "workspace outside allowed roots",
+				ErrorCode: string(ErrorCodeAgentCLI),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wire, err := MarshalAgentMessage(tc.msg)
+			if err != nil {
+				t.Fatalf("MarshalAgentMessage failed: %v", err)
+			}
+			got, err := UnmarshalAgentMessage(wire)
+			if err != nil {
+				t.Fatalf("UnmarshalAgentMessage failed: %v", err)
+			}
+			if got.Type != tc.msg.Type {
+				t.Fatalf("type = %q, want %q", got.Type, tc.msg.Type)
+			}
+			// Verify explicit false ToolSuccess survives JSON round-trip.
+			if tc.msg.Event != nil && tc.msg.Event.ToolSuccess != nil {
+				if got.Event == nil || got.Event.ToolSuccess == nil {
+					t.Fatalf("ToolSuccess was lost on round-trip: %s", wire)
+				}
+				if *got.Event.ToolSuccess != *tc.msg.Event.ToolSuccess {
+					t.Fatalf("ToolSuccess = %v, want %v", *got.Event.ToolSuccess, *tc.msg.Event.ToolSuccess)
+				}
+			}
+		})
+	}
+}
+
+func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
+	toolSuccess := false
+	msg := AgentMessage{
+		Type:           AgentMsgEvent,
+		RequestID:      "r1",
+		RunID:          "run1",
+		AgentID:        "agy",
+		Cwd:            "/work",
+		Prompt:         "hi",
+		ConversationID: "conv1",
+		Mode:           "plan",
+		Model:          "m1",
+		Catalog: &AgentCatalog{
+			Agents: []AgentDescriptor{
+				{
+					ID:             "agy",
+					Name:           "Antigravity",
+					Kind:           "builtin",
+					Version:        "1.0",
+					Available:      true,
+					SupportsStream: true,
+					SupportsPty:    true,
+					Modes:          []string{"plan"},
+					DefaultMode:    "plan",
+				},
+			},
+			AllowedRoots:   []string{"/work"},
+			DefaultAgentID: "agy",
+			DefaultCwd:     "/work",
+			RecentSessions: []AgentHistoryItem{
+				{AgentID: "agy", Cwd: "/work", ConversationID: "conv1", Title: "T", UpdatedAt: 42},
+			},
+		},
+		Dirs: []AgentDirEntry{
+			{Name: "sub", Path: "/work/sub", HasChildren: true},
+		},
+		Event: &AgentStreamEvent{
+			Kind:           AgentEventTurnDone,
+			Text:           "done",
+			ConversationID: "conv1",
+			Model:          "m1",
+			ToolID:         "t1",
+			ToolName:       "bash",
+			ToolSummary:    "ls",
+			ToolOutput:     "ok",
+			ToolSuccess:    &toolSuccess,
+			Status:         "completed",
+			DurationMs:     123,
+			InputTokens:    10,
+			OutputTokens:   20,
+			ExitCode:       2,
+			Error:          "none",
+		},
+		Sessions: []AgentHistoryItem{
+			{AgentID: "agy", Cwd: "/work", ConversationID: "conv1", Title: "T", UpdatedAt: 42},
+		},
+		Data:      EncodeAgentPtyData([]byte("abc")),
+		Cols:      80,
+		Rows:      24,
+		ExitCode:  3,
+		Error:     "err",
+		ErrorCode: "code",
+	}
+
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range []string{
+		"type", "request_id", "run_id", "agent_id", "cwd", "prompt",
+		"conversation_id", "mode", "model", "catalog", "dirs", "event",
+		"sessions", "data", "cols", "rows", "exit_code", "error", "error_code",
+	} {
+		if _, ok := top[key]; !ok {
+			t.Fatalf("missing top-level JSON key %q in %s", key, raw)
+		}
+	}
+
+	evMap := top["event"].(map[string]any)
+	for _, key := range []string{
+		"kind", "text", "conversation_id", "model", "tool_id", "tool_name",
+		"tool_summary", "tool_output", "tool_success", "status", "duration_ms",
+		"input_tokens", "output_tokens", "exit_code", "error",
+	} {
+		if _, ok := evMap[key]; !ok {
+			t.Fatalf("missing event JSON key %q in %s", key, raw)
+		}
+	}
+
+	catMap := top["catalog"].(map[string]any)
+	for _, key := range []string{"agents", "allowed_roots", "default_agent_id", "default_cwd", "recent_sessions"} {
+		if _, ok := catMap[key]; !ok {
+			t.Fatalf("missing catalog JSON key %q in %s", key, raw)
+		}
+	}
+
+	agentMap := catMap["agents"].([]any)[0].(map[string]any)
+	for _, key := range []string{"id", "name", "kind", "version", "available", "supports_stream", "supports_pty", "modes", "default_mode"} {
+		if _, ok := agentMap[key]; !ok {
+			t.Fatalf("missing descriptor JSON key %q in %s", key, raw)
+		}
+	}
+}
+
+func TestAgentPtyDataEncodingAndFrameLimit(t *testing.T) {
+	raw := []byte("\x1b[?1049h\x1b[32magent tui\x1b[0m\r\n")
+	encoded := EncodeAgentPtyData(raw)
+	got, err := DecodeAgentPtyData(encoded)
+	if err != nil {
+		t.Fatalf("DecodeAgentPtyData failed: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("decoded = %q, want %q", got, raw)
+	}
+
+	// Maximum allowed raw PTY chunk must fit strictly inside AgentMaxMessageBytes (< 64 KiB).
+	maxRaw := bytes.Repeat([]byte("A"), AgentMaxPtyChunk)
+	maxMsg := AgentMessage{
+		Type:    AgentMsgPtyOutput,
+		AgentID: "agy",
+		Data:    EncodeAgentPtyData(maxRaw),
+	}
+	wire, err := MarshalAgentMessage(maxMsg)
+	if err != nil {
+		t.Fatalf("max-chunk MarshalAgentMessage failed: %v", err)
+	}
+	if len(wire) > AgentMaxMessageBytes || len(wire) >= 64*1024 {
+		t.Fatalf("wire frame size %d exceeds safe limit %d (< 64 KiB)", len(wire), AgentMaxMessageBytes)
+	}
+
+	// Oversized PTY chunk must be rejected.
+	tooBig := EncodeAgentPtyData(make([]byte, AgentMaxPtyChunk+1))
+	if _, err := DecodeAgentPtyData(tooBig); err == nil {
+		t.Fatal("expected error decoding oversized agent pty chunk")
+	}
+	if err := ValidateAgentMessage(AgentMessage{Type: AgentMsgPtyInput, Data: tooBig}); err == nil {
+		t.Fatal("expected ValidateAgentMessage error for oversized pty_input")
+	}
+
+	// Invalid base64 must be rejected.
+	if _, err := DecodeAgentPtyData("!!!not-base64!!!"); err == nil {
+		t.Fatal("expected error for invalid base64")
+	}
+}
+
+func TestValidateAgentMessageRejectsInvalidPayloads(t *testing.T) {
+	invalid := []struct {
+		name string
+		msg  AgentMessage
+	}{
+		{name: "unknown_type", msg: AgentMessage{Type: "shell"}},
+		{name: "run_missing_agent", msg: AgentMessage{Type: AgentMsgRun, Prompt: "hi"}},
+		{name: "run_missing_prompt", msg: AgentMessage{Type: AgentMsgRun, AgentID: "agy"}},
+		{name: "event_nil", msg: AgentMessage{Type: AgentMsgEvent}},
+		{name: "event_bad_kind", msg: AgentMessage{Type: AgentMsgEvent, Event: &AgentStreamEvent{Kind: "bogus"}}},
+		{name: "pty_open_missing_agent", msg: AgentMessage{Type: AgentMsgPtyOpen}},
+		{name: "pty_resize_zero", msg: AgentMessage{Type: AgentMsgPtyResize, Cols: 0, Rows: 24}},
+		{name: "pty_negative_cols", msg: AgentMessage{Type: AgentMsgPtyOpen, AgentID: "agy", Cols: -1}},
+		{name: "oversized_prompt", msg: AgentMessage{Type: AgentMsgRun, AgentID: "agy", Prompt: strings.Repeat("x", AgentMaxMessageBytes+1)}},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateAgentMessage(tc.msg); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// Frame size enforcement on Marshal/Unmarshal.
+	almostMax := AgentMessage{
+		Type:    AgentMsgRun,
+		AgentID: "agy",
+		Prompt:  strings.Repeat("x", AgentMaxMessageBytes-10),
+	}
+	if _, err := MarshalAgentMessage(almostMax); err == nil {
+		t.Fatal("expected MarshalAgentMessage to reject serialized frame > AgentMaxMessageBytes")
+	}
+	if _, err := UnmarshalAgentMessage(make([]byte, AgentMaxMessageBytes+1)); err == nil {
+		t.Fatal("expected UnmarshalAgentMessage to reject oversized frame")
+	}
+	if _, err := UnmarshalAgentMessage(nil); err == nil {
+		t.Fatal("expected UnmarshalAgentMessage to reject empty frame")
+	}
+}
+
+func TestAgentProtocolBaselineAdditions(t *testing.T) {
+	if NormalizeSessionKind("agent") != SessionKindAgent {
+		t.Fatalf("NormalizeSessionKind(agent) != %q", SessionKindAgent)
+	}
+	if NormalizeSessionKind("AGENT") != SessionKindAgent {
+		t.Fatalf("NormalizeSessionKind(AGENT) != %q", SessionKindAgent)
+	}
+	if NormalizeSessionKind("") != SessionKindDesktop {
+		t.Fatalf("NormalizeSessionKind(empty) != %q", SessionKindDesktop)
+	}
+
+	perms := AgentOnlyPermissions()
+	if !perms.AgentCLI || perms.Screen || perms.Mouse || perms.Keyboard ||
+		perms.Clipboard || perms.ClipboardFiles || perms.Files ||
+		perms.AudioSystem || perms.AudioMic || perms.Terminal {
+		t.Fatalf("AgentOnlyPermissions leaked non-agent permission: %+v", perms)
+	}
+}

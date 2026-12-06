@@ -72,7 +72,7 @@ fun N4HomeScreen(
     onSetDefaultPointerMode: (String) -> Unit,
     onApproveQrLogin: (String, (Boolean) -> Unit) -> Unit,
     onShowNotice: (String) -> Unit,
-    onConnect: (Device, String?) -> Unit,
+    onConnect: (Device, String?, String) -> Unit,
     applyBottomInsets: Boolean = false,
 ) {
     val n4 = LocalN4Palette.current
@@ -213,9 +213,9 @@ fun N4HomeScreen(
             onSetForceTurn = onSetForceTurn,
             onSetDefaultPointerMode = onSetDefaultPointerMode,
             onDismiss = { selectedDevice = null },
-            onConnect = { pin ->
+            onConnect = { pin, sessionKind ->
                 selectedDevice = null
-                onConnect(device, pin)
+                onConnect(device, pin, sessionKind)
             },
         )
     }
