@@ -111,15 +111,8 @@ internal class AgentSessionController(
             pendingAddRootRequestId = null
             pendingAddRootPath = null
         }
-        stateFlow.update {
-            it.copy(
-                ptyOpening = false,
-                ptyReady = false,
-                dirsLoading = false,
-                catalogLoading = false,
-                addingRootPath = null,
-            )
-        }
+        val err = channelClosedErrorMessage()
+        stateFlow.update { AgentStreamReducer.onChannelClosed(it, err) }
     }
 
     fun onSendFailed(payload: ByteArray, channelClosed: Boolean) {
@@ -353,25 +346,30 @@ internal class AgentSessionController(
                 }
             }
             Wire.AGENT_MSG_CATALOG -> {
+                val prev = stateFlow.value
                 val addedRoot = synchronized(lock) {
                     catalogRequested = false
                     pendingCatalogRequestId = null
                     val pendingPath = pendingAddRootPath
                     val pendingReq = pendingAddRootRequestId
                     val roots = msg.catalog?.allowedRoots.orEmpty()
+                    val resolvedRoot = matchAuthorizedRoot(
+                        prevRoots = prev.allowedRoots,
+                        nextRoots = roots,
+                        requestedPath = pendingPath,
+                    )
                     val matched = pendingPath != null && (
                         (!msg.requestId.isNullOrBlank() && msg.requestId == pendingReq) ||
-                            isPathWithinAnyRoot(pendingPath, roots)
+                            resolvedRoot != null
                         )
                     if (matched) {
                         pendingAddRootRequestId = null
                         pendingAddRootPath = null
-                        pendingPath
+                        resolvedRoot ?: pendingPath
                     } else {
                         null
                     }
                 }
-                val prev = stateFlow.value
                 val next = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(
                         state = it,
@@ -427,12 +425,25 @@ internal class AgentSessionController(
                 }
             }
             Wire.AGENT_MSG_ERROR -> {
-                synchronized(lock) {
+                val match = synchronized(lock) {
                     val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
                     val isRunLess = msg.runId.isNullOrBlank()
+                    val ptyRevokedCode = msg.errorCode.equals("pty_not_active", ignoreCase = true) ||
+                        msg.errorCode.equals("pty_not_supported", ignoreCase = true) ||
+                        (
+                            ptyOpenActive &&
+                                isRunLess &&
+                                incomingReq == null &&
+                                (
+                                    msg.errorCode.equals("disabled", ignoreCase = true) ||
+                                        msg.errorCode.equals("agent_not_enabled", ignoreCase = true) ||
+                                        msg.errorCode.equals("agent_not_allowed", ignoreCase = true) ||
+                                        msg.errorCode.equals("workspace_not_allowed", ignoreCase = true)
+                                    )
+                            )
                     val matchesPty = (incomingReq != null && incomingReq == activePtyRequestId) ||
                         (ptyOpening && isRunLess && incomingReq == null) ||
-                        msg.errorCode.equals("pty_not_active", ignoreCase = true)
+                        ptyRevokedCode
                     if (matchesPty) {
                         ptyOpenActive = false
                         ptyOpening = false
@@ -441,22 +452,44 @@ internal class AgentSessionController(
                         ptyGeneration++
                         ptyPublishScheduledGen = -1L
                     }
-                    if (isRunLess) {
-                        if (incomingReq == null || incomingReq == pendingListDirsRequestId) {
-                            pendingListDirsRequestId = null
-                        }
-                        if (incomingReq == null || incomingReq == pendingCatalogRequestId) {
-                            catalogRequested = false
-                            pendingCatalogRequestId = null
-                        }
-                        if (incomingReq == null || incomingReq == pendingAddRootRequestId) {
-                            pendingAddRootRequestId = null
-                            pendingAddRootPath = null
-                        }
+                    val matchesListDirs = isRunLess && (
+                        (incomingReq != null && incomingReq == pendingListDirsRequestId) ||
+                            (incomingReq == null && pendingListDirsRequestId != null)
+                        )
+                    if (matchesListDirs) {
+                        pendingListDirsRequestId = null
                     }
+                    val matchesCatalog = isRunLess && (
+                        (incomingReq != null && incomingReq == pendingCatalogRequestId) ||
+                            (incomingReq == null && (pendingCatalogRequestId != null || catalogRequested))
+                        )
+                    if (matchesCatalog) {
+                        catalogRequested = false
+                        pendingCatalogRequestId = null
+                    }
+                    val matchesAddRoot = isRunLess && (
+                        (incomingReq != null && incomingReq == pendingAddRootRequestId) ||
+                            (incomingReq == null && pendingAddRootRequestId != null)
+                        )
+                    if (matchesAddRoot) {
+                        pendingAddRootRequestId = null
+                        pendingAddRootPath = null
+                    }
+                    AgentErrorMatch(
+                        matchesPty = matchesPty,
+                        matchesListDirs = matchesListDirs,
+                        matchesCatalog = matchesCatalog,
+                        matchesAddRoot = matchesAddRoot,
+                    )
                 }
                 stateFlow.update {
-                    AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                    AgentStreamReducer.reduce(
+                        state = it,
+                        message = msg,
+                        defaultErrorMessage = genericErrorMessage(),
+                        resolveErrorCode = resolveErrorCode,
+                        errorMatch = match,
+                    )
                 }
             }
             else -> {
@@ -639,6 +672,17 @@ internal class AgentSessionController(
         val prev = stateFlow.value
         if (mode == AgentInteractionMode.CHAT && !prev.supportsStream) return
         if (mode == AgentInteractionMode.PTY && !prev.supportsPty) return
+
+        if (mode == AgentInteractionMode.PTY && prev.selectedCwd.isBlank()) {
+            stateFlow.update {
+                it.copy(
+                    ptyOpening = false,
+                    ptyReady = false,
+                    error = workspaceRequiredErrorMessage(),
+                )
+            }
+            return
+        }
 
         if (prev.interactionMode == mode) {
             if (mode == AgentInteractionMode.PTY && prev.hasSelectableAgent && prev.selectedCwd.isNotBlank()) {

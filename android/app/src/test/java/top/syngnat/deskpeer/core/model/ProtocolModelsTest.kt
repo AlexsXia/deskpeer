@@ -372,4 +372,69 @@ class ProtocolModelsTest {
         assertTrue(addRootReq.contains("\"type\":\"add_root\""))
         assertTrue(addRootReq.contains("\"cwd\":\"/other/repo\""))
     }
+
+    @Test fun remoteShellModelsAndTerminalMessageExtensionsRoundTrip() {
+        assertEquals("shell", SessionKind.SHELL)
+        assertEquals(SessionKind.SHELL, SessionKind.normalize("shell"))
+        assertEquals(SessionKind.SHELL, SessionKind.normalize(" SHELL "))
+        assertEquals(SessionKind.AGENT, SessionKind.normalize("agent"))
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize("unknown"))
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize(null))
+
+        val shellPerms = Permissions.shellOnly()
+        assertFalse(shellPerms.screen)
+        assertFalse(shellPerms.mouse)
+        assertFalse(shellPerms.keyboard)
+        assertTrue(shellPerms.clipboard)
+        assertFalse(shellPerms.clipboardFiles)
+        assertFalse(shellPerms.files)
+        assertFalse(shellPerms.audioSystem)
+        assertFalse(shellPerms.audioMic)
+        assertTrue(shellPerms.terminal)
+        assertFalse(shellPerms.agentCli)
+
+        val shellAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"headless":true,"session_kind":"shell"}""",
+        )
+        assertTrue(shellAccept.isShellSession)
+        val desktopAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"session_kind":"desktop"}""",
+        )
+        assertFalse(desktopAccept.isShellSession)
+
+        // Extended TerminalMessage with shells, default_shell, can_manage_shells, request_id, shell_id, error_code
+        val shellsWire = """{"type":"shells","request_id":"req-1","default_shell":"pwsh","can_manage_shells":true,"shells":[{"id":"pwsh","name":"PowerShell 7","path":"C:\\Program Files\\PowerShell\\7\\pwsh.exe","is_default":true},{"id":"cmd","name":"Command Prompt","path":"C:\\Windows\\System32\\cmd.exe"}]}"""
+        val decodedShells = Wire.json.decodeFromString<TerminalMessage>(shellsWire)
+        assertEquals(Wire.TERMINAL_MSG_SHELLS, decodedShells.type)
+        assertEquals("req-1", decodedShells.requestId)
+        assertEquals("pwsh", decodedShells.defaultShell)
+        assertEquals(true, decodedShells.canManageShells)
+        assertEquals(2, decodedShells.shells?.size)
+        assertTrue(decodedShells.shells!![0].isDefault)
+        assertFalse(decodedShells.shells!![1].isDefault)
+        assertEquals("PowerShell 7", decodedShells.shells!![0].name)
+
+        // Omitted optional fields stay null / default safely
+        val legacyReady = Wire.json.decodeFromString<TerminalMessage>("""{"type":"ready","shell":"/bin/zsh","cols":80,"rows":24}""")
+        assertEquals(null, legacyReady.requestId)
+        assertEquals(null, legacyReady.shellId)
+        assertEquals(null, legacyReady.shells)
+        assertEquals(null, legacyReady.canManageShells)
+        assertEquals(null, legacyReady.errorCode)
+
+        val setDefaultJson = Wire.json.encodeToString(
+            TerminalMessage.serializer(),
+            TerminalMessage(type = Wire.TERMINAL_MSG_SET_DEFAULT, requestId = "req-2", shellId = "cmd"),
+        )
+        assertTrue(setDefaultJson.contains("\"type\":\"set_default\""))
+        assertTrue(setDefaultJson.contains("\"request_id\":\"req-2\""))
+        assertTrue(setDefaultJson.contains("\"shell_id\":\"cmd\""))
+        assertFalse(setDefaultJson.contains("null"))
+
+        val errDecoded = Wire.json.decodeFromString<TerminalMessage>(
+            """{"type":"error","request_id":"req-2","error_code":"forbidden","error":"Only owner can set default shell"}""",
+        )
+        assertEquals("forbidden", errDecoded.errorCode)
+        assertEquals("req-2", errDecoded.requestId)
+    }
 }

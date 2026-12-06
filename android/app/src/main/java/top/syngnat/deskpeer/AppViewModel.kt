@@ -424,10 +424,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val normalizedKind = SessionKind.normalize(sessionKind)
-        val perms = if (normalizedKind == SessionKind.AGENT) {
-            Permissions.agentOnly()
-        } else {
-            guestPermissionsForMode(permissionMode)
+        val perms = when (normalizedKind) {
+            SessionKind.AGENT -> Permissions.agentOnly()
+            SessionKind.SHELL -> Permissions.shellOnly()
+            else -> guestPermissionsForMode(permissionMode)
         }
         launchEngine(
             target = target,
@@ -492,6 +492,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun restartTerminal() {
         sessionEngine?.restartTerminal()
+    }
+
+    fun switchTerminalShell(shellId: String) {
+        sessionEngine?.switchTerminalShell(shellId)
+    }
+
+    fun setDefaultTerminalShell(shellId: String): Boolean {
+        return sessionEngine?.setDefaultTerminalShell(shellId) ?: false
     }
 
     fun selectAgent(agentId: String) {
@@ -749,6 +757,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (engine.isForceTurn && previousPreferred == normalized && normalized.isNotEmpty() && activeHost == normalized) {
                     return
                 }
+                val savedAgentSnapshot = engine.exportAgentSnapshot()
+                val savedShellId = engine.exportTerminalShellId()
                 launchEngine(
                     target = target,
                     pin = lastSessionPin,
@@ -756,6 +766,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     forceTurnOverride = true,
                     requestedPermissions = lastSessionPermissions,
                     sessionKind = lastSessionKind,
+                    initialAgentSnapshot = savedAgentSnapshot,
+                    initialTerminalShellId = savedShellId,
                 )
             }
         }
@@ -1309,6 +1321,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun retrySessionWithTurn() {
         val target = lastSessionTarget ?: return
         val savedAgentSnapshot = sessionEngine?.exportAgentSnapshot()
+        val savedShellId = sessionEngine?.exportTerminalShellId()
         launchEngine(
             target = target,
             pin = lastSessionPin,
@@ -1317,6 +1330,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             requestedPermissions = lastSessionPermissions,
             sessionKind = lastSessionKind,
             initialAgentSnapshot = savedAgentSnapshot,
+            initialTerminalShellId = savedShellId,
         )
     }
 
@@ -1345,6 +1359,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         resetRetry: Boolean = true,
         initialStatusDetail: String? = null,
         initialAgentSnapshot: AgentSessionSnapshot? = null,
+        initialTerminalShellId: String? = null,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
@@ -1408,6 +1423,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             cachedTurnProbes = turnSnapshot.turnProbes.values.toList(),
             turnProbesFresh = turnProbesFresh,
             initialAgentSnapshot = initialAgentSnapshot,
+            initialTerminalShellId = initialTerminalShellId,
             onTurnNodesDiscovered = ::onSessionTurnNodesUpdated,
         )
         engine.setAppBackgrounded(!appInForeground)
@@ -1420,6 +1436,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 if (canReconnect) {
                     val savedAgentSnapshot = engine.exportAgentSnapshot()
+                    val savedShellId = engine.exportTerminalShellId()
                     launchEngine(
                         target = reconnectTarget!!,
                         pin = lastSessionPin,
@@ -1430,6 +1447,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         resetRetry = true,
                         initialStatusDetail = app.getString(R.string.session_status_reconnecting_background),
                         initialAgentSnapshot = savedAgentSnapshot,
+                        initialTerminalShellId = savedShellId,
                     )
                 } else {
                     engine.failAfterBackgroundDrop()
@@ -1473,6 +1491,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             resetRetry = false,
                             initialStatusDetail = retryMsg,
                             initialAgentSnapshot = engine.exportAgentSnapshot(),
+                            initialTerminalShellId = engine.exportTerminalShellId(),
                         )
                     }
                     return@collect

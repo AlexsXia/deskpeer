@@ -888,4 +888,114 @@ class AgentStreamReducerTest {
         assertEquals("", noRoots.selectedCwd)
         assertFalse(noRoots.canSend)
     }
+
+    @Test fun utf8ByteCapsEnforceLimitsWithTruncationNoticeAndNoBrokenSurrogates() {
+        val base = AgentSessionState(
+            catalogLoaded = true,
+            agents = listOf(agyAgent),
+            allowedRoots = listOf("/work"),
+            selectedAgentId = "agy",
+            selectedCwd = "/work",
+        )
+        var st = AgentStreamReducer.onPromptSubmitted(base, "run-cap", "Stream lots of data")
+
+        // 1) Thinking cap (128 KiB UTF-8) with 3-byte CJK + 4-byte emoji
+        val cjkChunk = "汉".repeat(4096) + "🚀".repeat(1024) // 16384 UTF-8 bytes per chunk
+        repeat(10) {
+            st = AgentStreamReducer.reduce(
+                st,
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = "run-cap",
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_THINKING_DELTA, text = cjkChunk),
+                ),
+            )
+        }
+        val thinking = st.messages.last().thinking
+        val thinkingBytes = thinking.toByteArray(Charsets.UTF_8).size
+        assertTrue("thinking bytes $thinkingBytes exceeded ${AgentStreamReducer.MAX_THINKING_BYTES}", thinkingBytes <= AgentStreamReducer.MAX_THINKING_BYTES)
+        assertTrue(thinking.endsWith("\n…(truncated)"))
+        assertEquals(thinking, String(thinking.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+
+        // 2) Message text cap (512 KiB UTF-8)
+        val bigTextChunk = "中".repeat(16384) // 49152 UTF-8 bytes per chunk
+        repeat(12) {
+            st = AgentStreamReducer.reduce(
+                st,
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = "run-cap",
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = bigTextChunk),
+                ),
+            )
+        }
+        val text = st.messages.last().text
+        val textBytes = text.toByteArray(Charsets.UTF_8).size
+        assertTrue("text bytes $textBytes exceeded ${AgentStreamReducer.MAX_MESSAGE_TEXT_BYTES}", textBytes <= AgentStreamReducer.MAX_MESSAGE_TEXT_BYTES)
+        assertTrue(text.endsWith("\n…(truncated)"))
+        assertEquals(text, String(text.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+
+        // 3) Tool output tail cap (64 KiB UTF-8)
+        st = AgentStreamReducer.reduce(
+            st,
+            AgentMessage(
+                type = Wire.AGENT_MSG_EVENT,
+                runId = "run-cap",
+                event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_START, toolId = "t-big", toolName = "cat"),
+            ),
+        )
+        repeat(6) {
+            st = AgentStreamReducer.reduce(
+                st,
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = "run-cap",
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TOOL_UPDATE, toolId = "t-big", toolOutput = cjkChunk),
+                ),
+            )
+        }
+        val toolOut = st.messages.last().tools.single().output
+        val toolBytes = toolOut.toByteArray(Charsets.UTF_8).size
+        assertTrue("tool output bytes $toolBytes exceeded ${AgentStreamReducer.MAX_TOOL_OUTPUT_BYTES}", toolBytes <= AgentStreamReducer.MAX_TOOL_OUTPUT_BYTES)
+        assertTrue(toolOut.startsWith("…(truncated)\n"))
+        assertEquals(toolOut, String(toolOut.toByteArray(Charsets.UTF_8), Charsets.UTF_8))
+    }
+
+    @Test fun matchAuthorizedRootHandlesExactNormalizedAndSymlinkResolvedRoots() {
+        // Exact match
+        assertEquals(
+            "/work/app",
+            matchAuthorizedRoot(
+                prevRoots = listOf("/work"),
+                nextRoots = listOf("/work", "/work/app"),
+                requestedPath = "/work/app",
+            ),
+        )
+        // Symlink resolution: requested /tmp/link, host canonicalized to /private/tmp/real
+        assertEquals(
+            "/private/tmp/real",
+            matchAuthorizedRoot(
+                prevRoots = listOf("/work"),
+                nextRoots = listOf("/work", "/private/tmp/real"),
+                requestedPath = "/tmp/link",
+            ),
+        )
+        // Already existed under normalized form with trailing slash
+        assertEquals(
+            "/work/app",
+            matchAuthorizedRoot(
+                prevRoots = listOf("/work/app"),
+                nextRoots = listOf("/work/app"),
+                requestedPath = "/work/app/",
+            ),
+        )
+        // Nothing matching or newly added
+        assertNull(
+            matchAuthorizedRoot(
+                prevRoots = listOf("/work"),
+                nextRoots = listOf("/work"),
+                requestedPath = "/other/missing",
+            ),
+        )
+    }
 }

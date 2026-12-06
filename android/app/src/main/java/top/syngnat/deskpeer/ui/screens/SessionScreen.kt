@@ -166,7 +166,7 @@ fun SessionScreen(
         N4AgentSessionScreen(viewModel = viewModel, engine = engine, onExit = onExit)
         return
     }
-    if (state.headlessMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+    if ((state.headlessMode || state.shellMode) && engine != null && state.phase == SessionPhase.CONNECTED) {
         TerminalSessionView(viewModel = viewModel, engine = engine, onExit = onExit)
         return
     }
@@ -215,11 +215,11 @@ fun SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(activity, state.agentMode) {
+    DisposableEffect(activity, state.agentMode, state.shellMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = if (state.agentMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        val controller = if (state.agentMode || state.shellMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
@@ -229,8 +229,8 @@ fun SessionScreen(
         }
     }
 
-    LaunchedEffect(activity, sessionOrientation, state.agentMode) {
-        if (!state.agentMode) {
+    LaunchedEffect(activity, sessionOrientation, state.agentMode, state.shellMode) {
+        if (!state.agentMode && !state.shellMode) {
             activity?.requestedOrientation = sessionOrientation.toAndroidRequestedOrientation()
         }
     }
@@ -1201,7 +1201,9 @@ private fun SessionConnectionStage(state: SessionChromeState) {
             Spacer(Modifier.height(22.dp))
             Text(
                 text = when (state.phase) {
-                    SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_title)
+                    SessionPhase.WAITING_APPROVAL -> stringResource(
+                        if (state.shellMode) R.string.shell_session_waiting_title else R.string.session_waiting_title,
+                    )
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
                     else -> stringResource(R.string.session_preparing)
                 },
@@ -1212,9 +1214,15 @@ private fun SessionConnectionStage(state: SessionChromeState) {
             Spacer(Modifier.height(10.dp))
             Text(
                 text = when (state.phase) {
-                    SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_body)
+                    SessionPhase.WAITING_APPROVAL -> stringResource(
+                        if (state.shellMode) R.string.shell_session_waiting_body else R.string.session_waiting_body,
+                    )
                     SessionPhase.NEGOTIATING -> stringResource(
-                        if (state.agentMode) R.string.agent_session_negotiating_body else R.string.session_negotiating_body,
+                        when {
+                            state.agentMode -> R.string.agent_session_negotiating_body
+                            state.shellMode -> R.string.shell_session_negotiating_body
+                            else -> R.string.session_negotiating_body
+                        },
                     )
                     else -> state.statusDetail
                 },

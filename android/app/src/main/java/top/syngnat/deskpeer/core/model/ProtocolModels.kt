@@ -13,9 +13,13 @@ import java.util.Base64
 object SessionKind {
     const val DESKTOP = "desktop"
     const val AGENT = "agent"
+    const val SHELL = "shell"
 
-    fun normalize(value: String?): String =
-        if (value?.trim().equals(AGENT, ignoreCase = true)) AGENT else DESKTOP
+    fun normalize(value: String?): String = when {
+        value?.trim().equals(AGENT, ignoreCase = true) -> AGENT
+        value?.trim().equals(SHELL, ignoreCase = true) -> SHELL
+        else -> DESKTOP
+    }
 }
 
 object Wire {
@@ -41,7 +45,9 @@ object Wire {
 
     const val SESSION_KIND_DESKTOP = SessionKind.DESKTOP
     const val SESSION_KIND_AGENT = SessionKind.AGENT
+    const val SESSION_KIND_SHELL = SessionKind.SHELL
     const val CAPABILITY_AGENT_CLI = "agent_cli"
+    const val CAPABILITY_SHELL = "shell"
 
     const val CHANNEL_CONTROL = "control"
     const val CHANNEL_INPUT = "input"
@@ -98,6 +104,8 @@ object Wire {
     const val TERMINAL_MSG_CLOSE = "close"
     const val TERMINAL_MSG_EXIT = "exit"
     const val TERMINAL_MSG_ERROR = "error"
+    const val TERMINAL_MSG_SHELLS = "shells"
+    const val TERMINAL_MSG_SET_DEFAULT = "set_default"
 
     const val TERMINAL_DEFAULT_COLS = 100
     const val TERMINAL_DEFAULT_ROWS = 30
@@ -389,7 +397,10 @@ data class SessionAcceptPayload(
     @SerialName("video_codec") val videoCodec: String? = null,
     @SerialName("nat_type") val natType: String? = null,
     @SerialName("nat_port_step") val natPortStep: Int? = null,
-)
+) {
+    val isShellSession: Boolean
+        get() = SessionKind.normalize(sessionKind) == SessionKind.SHELL
+}
 
 @Serializable
 data class SignalPayload(
@@ -468,6 +479,19 @@ data class Permissions(
             mouse = false,
             keyboard = false,
             agentCli = true,
+        )
+
+        fun shellOnly(): Permissions = Permissions(
+            screen = false,
+            mouse = false,
+            keyboard = false,
+            clipboard = true,
+            clipboardFiles = false,
+            files = false,
+            audioSystem = false,
+            audioMic = false,
+            terminal = true,
+            agentCli = false,
         )
     }
 }
@@ -589,16 +613,33 @@ data class AgentMessage(
 }
 
 @Serializable
+data class ShellProfile(
+    val id: String = "",
+    val name: String = "",
+    val path: String = "",
+    @SerialName("is_default") val isDefault: Boolean = false,
+)
+
+@Serializable
 data class TerminalMessage(
     val type: String,
+    @SerialName("request_id") val requestId: String? = null,
     val data: String? = null,
     val cols: Int? = null,
     val rows: Int? = null,
     val code: Int? = null,
     val shell: String? = null,
+    @SerialName("shell_id") val shellId: String? = null,
+    @SerialName("default_shell") val defaultShell: String? = null,
+    val shells: List<ShellProfile>? = null,
+    @SerialName("can_manage_shells") val canManageShells: Boolean? = null,
     val error: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
 ) {
     companion object {
+        const val MIN_COLS = Wire.TERMINAL_MIN_COLS
+        const val MIN_ROWS = Wire.TERMINAL_MIN_ROWS
+
         fun clampSize(cols: Int, rows: Int): Pair<Int, Int> {
             val clampedCols = when {
                 cols <= 0 -> Wire.TERMINAL_DEFAULT_COLS

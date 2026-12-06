@@ -70,6 +70,7 @@ data class AgentSessionState(
     val addingRootPath: String? = null,
     val dirs: List<AgentDirEntry> = emptyList(),
     val browsingDir: String = "",
+    val dirsLoadedFor: String = "",
     val dirsLoading: Boolean = false,
     val history: List<AgentHistoryItem> = emptyList(),
     val selectedAgentId: String = "",
@@ -113,8 +114,21 @@ sealed interface AgentContentBlock {
     data class Code(val language: String, val code: String) : AgentContentBlock
 }
 
+data class AgentErrorMatch(
+    val matchesPty: Boolean = false,
+    val matchesListDirs: Boolean = false,
+    val matchesCatalog: Boolean = false,
+    val matchesAddRoot: Boolean = false,
+)
+
 object AgentStreamReducer {
-    private const val MAX_TOOL_OUTPUT_CHARS = 64 * 1024
+    const val MAX_TOOL_OUTPUT_BYTES = 64 * 1024
+    const val MAX_THINKING_BYTES = 128 * 1024
+    const val MAX_MESSAGE_TEXT_BYTES = 512 * 1024
+    private const val TRUNCATION_PREFIX = "…(truncated)\n"
+    private const val TRUNCATION_SUFFIX = "\n…(truncated)"
+    private val TRUNCATION_PREFIX_BYTES = TRUNCATION_PREFIX.toByteArray(Charsets.UTF_8).size
+    private val TRUNCATION_SUFFIX_BYTES = TRUNCATION_SUFFIX.toByteArray(Charsets.UTF_8).size
     private const val MAX_DISCARDED_RUN_IDS = 32
 
     fun fromSnapshot(snapshot: AgentSessionSnapshot?): AgentSessionState {
@@ -158,15 +172,20 @@ object AgentStreamReducer {
         defaultErrorMessage: String = "",
         resolveErrorCode: (String?) -> String? = { null },
         preferredAddedRoot: String? = null,
+        errorMatch: AgentErrorMatch? = null,
     ): AgentSessionState {
         return when (message.type.trim().lowercase()) {
             Wire.AGENT_MSG_CATALOG -> reduceCatalog(state, message, preferredAddedRoot)
-            Wire.AGENT_MSG_DIRS -> state.copy(
-                dirs = message.dirs.orEmpty(),
-                browsingDir = message.cwd?.takeIf { it.isNotBlank() } ?: state.browsingDir,
-                dirsLoading = false,
-                error = null,
-            )
+            Wire.AGENT_MSG_DIRS -> {
+                val resolvedDir = message.cwd?.takeIf { it.isNotBlank() } ?: state.browsingDir
+                state.copy(
+                    dirs = message.dirs.orEmpty(),
+                    browsingDir = resolvedDir,
+                    dirsLoadedFor = resolvedDir,
+                    dirsLoading = false,
+                    error = null,
+                )
+            }
             Wire.AGENT_MSG_HISTORY -> state.copy(
                 history = message.sessions.orEmpty(),
             )
@@ -185,7 +204,7 @@ object AgentStreamReducer {
                 ptyExited = true,
                 ptyExitCode = message.exitCode ?: 0,
             )
-            Wire.AGENT_MSG_ERROR -> reduceError(state, message, defaultErrorMessage, resolveErrorCode)
+            Wire.AGENT_MSG_ERROR -> reduceError(state, message, defaultErrorMessage, resolveErrorCode, errorMatch)
             else -> state
         }
     }
@@ -354,6 +373,52 @@ object AgentStreamReducer {
     fun onCancelRequested(state: AgentSessionState): AgentSessionState =
         discardActiveRun(state)
 
+    fun onChannelClosed(
+        state: AgentSessionState,
+        channelClosedError: String,
+    ): AgentSessionState {
+        val active = state.activeRunId?.takeIf { it.isNotBlank() }
+        val hadActiveStreaming = active != null || state.messages.any { it.streaming }
+        val errText = channelClosedError.takeIf { it.isNotBlank() }
+        val updatedMessages = if (hadActiveStreaming) {
+            state.messages.map { msg ->
+                val isTarget = msg.streaming ||
+                    (active != null && msg.runId == active && msg.role == AgentMessageRole.ASSISTANT)
+                if (isTarget) {
+                    msg.copy(
+                        streaming = false,
+                        statusText = "",
+                        error = msg.error?.takeIf { it.isNotBlank() } ?: errText,
+                        tools = msg.tools.map { t ->
+                            if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
+                        },
+                    )
+                } else {
+                    msg
+                }
+            }
+        } else {
+            state.messages
+        }
+        val nextDiscarded = if (active != null) {
+            recordDiscardedRun(state.discardedRunIds, active)
+        } else {
+            state.discardedRunIds
+        }
+        return state.copy(
+            messages = updatedMessages,
+            activeRunId = null,
+            discardedRunIds = nextDiscarded,
+            status = if (hadActiveStreaming) "" else state.status,
+            error = if (hadActiveStreaming) errText ?: state.error else state.error,
+            ptyOpening = false,
+            ptyReady = false,
+            dirsLoading = false,
+            catalogLoading = false,
+            addingRootPath = null,
+        )
+    }
+
     fun onPtySnapshot(
         state: AgentSessionState,
         snap: TerminalSnapshot,
@@ -416,11 +481,14 @@ object AgentStreamReducer {
         val agentChanged = prevAgentId.isNotBlank() && nextAgentId != prevAgentId
 
         val roots = catalog.allowedRoots
-        val trimmedAdded = preferredAddedRoot?.trim().orEmpty()
+        val matchedAdded = matchAuthorizedRoot(
+            prevRoots = state.allowedRoots,
+            nextRoots = roots,
+            requestedPath = preferredAddedRoot,
+        ).orEmpty()
         val nextCwd = when {
             roots.isEmpty() -> ""
-            trimmedAdded.isNotEmpty() && isPathWithinAnyRoot(trimmedAdded, roots) ->
-                roots.firstOrNull { pathsEqual(it, trimmedAdded) } ?: trimmedAdded
+            matchedAdded.isNotEmpty() -> matchedAdded
             state.selectedCwd.isNotBlank() && isPathWithinAnyRoot(state.selectedCwd, roots) ->
                 state.selectedCwd
             catalog.defaultCwd.isNotBlank() && isPathWithinAnyRoot(catalog.defaultCwd, roots) ->
@@ -430,10 +498,12 @@ object AgentStreamReducer {
         val cwdChanged = state.selectedCwd.isNotBlank() && !pathsEqual(state.selectedCwd, nextCwd)
         val nextBrowsingDir = when {
             roots.isEmpty() -> ""
-            trimmedAdded.isNotEmpty() && nextCwd.isNotBlank() -> nextCwd
+            matchedAdded.isNotEmpty() && nextCwd.isNotBlank() -> nextCwd
             state.browsingDir.isNotBlank() && isPathWithinAnyRoot(state.browsingDir, roots) -> state.browsingDir
             else -> nextCwd
         }
+        val browsingDirChanged = !pathsEqual(state.browsingDir, nextBrowsingDir)
+        val nextDirs = if (browsingDirChanged || roots.isEmpty()) emptyList() else state.dirs
         val nextMode = when {
             chosenAgent == null -> ""
             !agentChanged && state.selectedMode.isNotBlank() && state.selectedMode in chosenAgent.modes -> state.selectedMode
@@ -454,6 +524,8 @@ object AgentStreamReducer {
             discoveredWorkspaces = catalog.discoveredWorkspaces,
             canManageRoots = catalog.canManageRoots,
             addingRootPath = null,
+            dirs = nextDirs,
+            dirsLoadedFor = "",
             history = catalog.recentSessions,
             selectedAgentId = nextAgentId,
             selectedCwd = nextCwd,
@@ -505,7 +577,7 @@ object AgentStreamReducer {
             Wire.AGENT_EVENT_THINKING_DELTA -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
-                        thinking = msg.thinking + event.text,
+                        thinking = appendCappedHead(msg.thinking, event.text, MAX_THINKING_BYTES),
                         streaming = true,
                     )
                 }
@@ -514,7 +586,7 @@ object AgentStreamReducer {
             Wire.AGENT_EVENT_TEXT_DELTA -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
-                        text = msg.text + event.text,
+                        text = appendCappedHead(msg.text, event.text, MAX_MESSAGE_TEXT_BYTES),
                         streaming = true,
                     )
                 }
@@ -574,7 +646,11 @@ object AgentStreamReducer {
                         }
                     }
                     msg.copy(
-                        text = if (msg.text.isEmpty() && event.text.isNotEmpty()) event.text else msg.text,
+                        text = if (msg.text.isEmpty() && event.text.isNotEmpty()) {
+                            appendCappedHead("", event.text, MAX_MESSAGE_TEXT_BYTES)
+                        } else {
+                            msg.text
+                        },
                         model = event.model.ifBlank { msg.model },
                         tools = settledTools,
                         durationMs = if (event.durationMs > 0L) event.durationMs else msg.durationMs,
@@ -649,6 +725,7 @@ object AgentStreamReducer {
         message: AgentMessage,
         defaultErrorMessage: String,
         resolveErrorCode: (String?) -> String?,
+        errorMatch: AgentErrorMatch?,
     ): AgentSessionState {
         val incomingRunId = message.runId?.takeIf { it.isNotBlank() }
         if (incomingRunId != null && incomingRunId in state.discardedRunIds) {
@@ -691,13 +768,19 @@ object AgentStreamReducer {
         }
         val isRunLess = incomingRunId == null
         val ptyInactive = message.errorCode.equals("pty_not_active", ignoreCase = true)
+        val effectiveMatch = errorMatch ?: AgentErrorMatch(
+            matchesPty = (isRunLess && state.ptyOpening) || ptyInactive,
+            matchesListDirs = isRunLess,
+            matchesCatalog = isRunLess,
+            matchesAddRoot = isRunLess,
+        )
         return state.copy(
-            dirsLoading = if (isRunLess) false else state.dirsLoading,
-            addingRootPath = if (isRunLess) null else state.addingRootPath,
-            catalogLoading = if (isRunLess) false else state.catalogLoading,
-            catalogError = if (isRunLess && !state.catalogLoaded) resolvedErr else state.catalogError,
-            ptyOpening = if (isRunLess) false else state.ptyOpening,
-            ptyReady = if (ptyInactive) false else state.ptyReady,
+            dirsLoading = if (effectiveMatch.matchesListDirs) false else state.dirsLoading,
+            addingRootPath = if (effectiveMatch.matchesAddRoot) null else state.addingRootPath,
+            catalogLoading = if (effectiveMatch.matchesCatalog) false else state.catalogLoading,
+            catalogError = if (effectiveMatch.matchesCatalog && !state.catalogLoaded) resolvedErr else state.catalogError,
+            ptyOpening = if (effectiveMatch.matchesPty) false else state.ptyOpening,
+            ptyReady = if (effectiveMatch.matchesPty) false else state.ptyReady,
             error = resolvedErr,
         )
     }
@@ -814,22 +897,107 @@ object AgentStreamReducer {
 
     private fun mergeToolOutput(existing: String, incoming: String, isEnd: Boolean): String {
         if (incoming.isEmpty()) return existing
-        if (existing.isEmpty()) return capOutput(incoming)
-        if (isEnd) {
-            if (incoming == existing) return existing
-            if (incoming.startsWith(existing)) return capOutput(incoming)
-            return capOutput(existing + incoming)
+        val wasTruncated = existing.startsWith(TRUNCATION_PREFIX)
+        val rawExisting = if (wasTruncated) existing.removePrefix(TRUNCATION_PREFIX) else existing
+        val combined = when {
+            rawExisting.isEmpty() -> incoming
+            !wasTruncated && incoming.length > rawExisting.length && incoming.startsWith(rawExisting) -> incoming
+            isEnd && (rawExisting == incoming || rawExisting.endsWith(incoming)) -> rawExisting
+            wasTruncated && incoming.length > rawExisting.length && incoming.contains(rawExisting) -> incoming
+            else -> rawExisting + incoming
         }
-        if (incoming.length > existing.length && incoming.startsWith(existing)) {
-            return capOutput(incoming)
+        if (!wasTruncated && utf8ByteLength(combined) <= MAX_TOOL_OUTPUT_BYTES) {
+            return combined
         }
-        return capOutput(existing + incoming)
+        return clampUtf8Tail(combined, MAX_TOOL_OUTPUT_BYTES, forceMarker = wasTruncated)
     }
 
-    private fun capOutput(raw: String): String {
-        if (raw.length <= MAX_TOOL_OUTPUT_CHARS) return raw
-        return raw.takeLast(MAX_TOOL_OUTPUT_CHARS)
+    private fun capOutput(raw: String): String =
+        clampUtf8Tail(raw, MAX_TOOL_OUTPUT_BYTES, forceMarker = false)
+
+    internal fun appendCappedHead(current: String, delta: String, maxBytes: Int): String {
+        if (delta.isEmpty() || maxBytes <= 0) return current
+        if (current.endsWith(TRUNCATION_SUFFIX) && utf8ByteLength(current) >= maxBytes - TRUNCATION_SUFFIX_BYTES) {
+            return current
+        }
+        val combined = current + delta
+        if (utf8ByteLength(combined) <= maxBytes) return combined
+        val budget = maxOf(0, maxBytes - TRUNCATION_SUFFIX_BYTES)
+        return clampUtf8Prefix(combined, budget) + TRUNCATION_SUFFIX
     }
+
+    internal fun clampUtf8Tail(text: String, maxBytes: Int, forceMarker: Boolean = false): String {
+        if (maxBytes <= 0) return ""
+        val totalBytes = utf8ByteLength(text)
+        if (!forceMarker && totalBytes <= maxBytes) return text
+        val budget = maxOf(0, maxBytes - TRUNCATION_PREFIX_BYTES)
+        if (budget == 0) {
+            return clampUtf8Prefix(TRUNCATION_PREFIX, maxBytes)
+        }
+        if (totalBytes <= budget) {
+            return TRUNCATION_PREFIX + text
+        }
+        var keptBytes = 0
+        var startIdx = text.length
+        while (startIdx > 0) {
+            val cp = Character.codePointBefore(text, startIdx)
+            val cpBytes = utf8CodePointBytes(cp)
+            if (keptBytes + cpBytes > budget) break
+            keptBytes += cpBytes
+            startIdx -= Character.charCount(cp)
+        }
+        return TRUNCATION_PREFIX + text.substring(startIdx)
+    }
+
+    private fun clampUtf8Prefix(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0) return ""
+        var usedBytes = 0
+        var idx = 0
+        while (idx < text.length) {
+            val cp = Character.codePointAt(text, idx)
+            val cpBytes = utf8CodePointBytes(cp)
+            if (usedBytes + cpBytes > maxBytes) break
+            usedBytes += cpBytes
+            idx += Character.charCount(cp)
+        }
+        return if (idx == text.length) text else text.substring(0, idx)
+    }
+
+    internal fun utf8ByteLength(text: String): Int {
+        var bytes = 0
+        var idx = 0
+        while (idx < text.length) {
+            val cp = Character.codePointAt(text, idx)
+            bytes += utf8CodePointBytes(cp)
+            idx += Character.charCount(cp)
+        }
+        return bytes
+    }
+
+    private fun utf8CodePointBytes(cp: Int): Int = when {
+        cp <= 0x7F -> 1
+        cp <= 0x7FF -> 2
+        cp <= 0xFFFF -> 3
+        else -> 4
+    }
+}
+
+internal fun matchAuthorizedRoot(
+    prevRoots: List<String>,
+    nextRoots: List<String>,
+    requestedPath: String?,
+): String? {
+    val target = trimTrailingSep(requestedPath?.trim().orEmpty())
+    if (target.isEmpty() || nextRoots.isEmpty()) return null
+    nextRoots.firstOrNull { pathsEqual(it, target) }?.let { return it }
+    if (isPathWithinAnyRoot(target, nextRoots)) return target
+    for (i in nextRoots.lastIndex downTo 0) {
+        val candidate = nextRoots[i]
+        if (prevRoots.none { pathsEqual(it, candidate) }) {
+            return candidate
+        }
+    }
+    return null
 }
 
 fun parseAgentMarkdownBlocks(text: String): List<AgentContentBlock> {

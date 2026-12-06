@@ -229,6 +229,7 @@ fun N4AgentSessionScreen(
                 N4AgentPtyPane(
                     agentState = agentState,
                     onBackToChat = { viewModel.switchAgentMode(AgentInteractionMode.CHAT) },
+                    onOpenWorkspacePicker = { openPickerTab(1) },
                     onSendText = viewModel::sendAgentPtyText,
                     onSendBytes = viewModel::sendAgentPtyBytes,
                     onResize = viewModel::resizeAgentPty,

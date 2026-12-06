@@ -88,4 +88,29 @@ class RemoteErrorTextTest {
         assertNull(remoteErrorStringRes("unknown_error"))
         assertNull(remoteErrorStringRes(null))
     }
+
+    @Test
+    fun agentAndTerminalErrorCodesMapToDistinctLocalizedStrings() {
+        // 2.5: host frame_too_large must use its own string, distinct from local prompt_too_large
+        assertEquals(R.string.agent_error_code_frame_too_large, agentErrorStringRes("frame_too_large"))
+        assertTrue(R.string.agent_error_code_frame_too_large != R.string.agent_error_prompt_too_large)
+
+        // All newly mapped host error codes
+        assertEquals(R.string.agent_error_code_invalid_workspace, agentErrorStringRes("invalid_workspace"))
+        assertEquals(R.string.agent_error_code_too_many_requests, agentErrorStringRes("too_many_requests"))
+        assertEquals(R.string.agent_error_code_policy_error, agentErrorStringRes("policy_error"))
+        assertEquals(R.string.agent_error_code_agent_not_enabled, agentErrorStringRes("agent_not_enabled"))
+        assertEquals(R.string.agent_error_code_invalid_message, agentErrorStringRes("invalid_message"))
+        assertEquals(R.string.agent_error_code_pty_resize_failed, agentErrorStringRes("pty_resize_failed"))
+        assertEquals(R.string.agent_error_code_invalid_pty_input, agentErrorStringRes("invalid_pty_input"))
+
+        // Remote Shell terminal error codes
+        assertEquals(R.string.terminal_error_code_forbidden, terminalErrorStringRes("forbidden"))
+        assertEquals(R.string.terminal_error_code_invalid_shell, terminalErrorStringRes("invalid_shell"))
+        assertEquals(R.string.terminal_error_code_invalid_shell, terminalErrorStringRes("shell_not_found"))
+        assertEquals(R.string.terminal_error_code_disabled, terminalErrorStringRes("disabled"))
+        assertEquals(R.string.terminal_error_code_policy_error, terminalErrorStringRes("policy_error"))
+        assertEquals(R.string.agent_error_code_no_active_console_user, terminalErrorStringRes("no_active_console_user"))
+        assertNull(terminalErrorStringRes("unknown_terminal_code"))
+    }
 }

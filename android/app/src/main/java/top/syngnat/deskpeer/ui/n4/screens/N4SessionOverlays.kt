@@ -297,16 +297,22 @@ fun N4SessionLifecycleOverlay(
             if (!isTerminal) {
                 CircularProgressIndicator(color = n4.stageAccent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                 val title = when (state.phase) {
-                    SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_title)
+                    SessionPhase.WAITING_APPROVAL -> stringResource(
+                        if (state.shellMode) R.string.shell_session_waiting_title else R.string.session_waiting_title,
+                    )
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
                     else -> stringResource(R.string.session_preparing)
                 }
                 Text(title, color = n4.stageText, fontSize = N4TokensGen.TextLg, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                val fallbackBodyRes = when {
+                    state.phase == SessionPhase.WAITING_APPROVAL && state.shellMode -> R.string.shell_session_waiting_body
+                    state.agentMode -> R.string.agent_session_negotiating_body
+                    state.shellMode -> R.string.shell_session_negotiating_body
+                    else -> R.string.session_negotiating_body
+                }
                 Text(
                     text = state.warning?.takeIf { it.isNotBlank() }
-                        ?: state.statusDetail.ifBlank {
-                            stringResource(if (state.agentMode) R.string.agent_session_negotiating_body else R.string.session_negotiating_body)
-                        },
+                        ?: state.statusDetail.ifBlank { stringResource(fallbackBodyRes) },
                     color = if (!state.warning.isNullOrBlank()) n4.warning else n4.stageMuted,
                     fontSize = N4TokensGen.TextSm,
                     textAlign = TextAlign.Center,

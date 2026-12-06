@@ -90,7 +90,9 @@ fun GuestCodeScreen(
     var digits by rememberSaveable { mutableStateOf("") }
     var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended (permanent device code + PIN)
     var sessionKind by rememberSaveable { mutableStateOf(SessionKind.DESKTOP) }
+    val isDesktop = sessionKind == SessionKind.DESKTOP
     val isAgentCli = sessionKind == SessionKind.AGENT
+    val isRemoteShell = sessionKind == SessionKind.SHELL
     var unattendedPin by rememberSaveable { mutableStateOf("") }
     var showPin by rememberSaveable { mutableStateOf(false) }
     var permissionMode by rememberSaveable { mutableIntStateOf(0) } // 0=Full, 1=View, 2=Files
@@ -250,12 +252,12 @@ fun GuestCodeScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                // Session Kind Switcher (Remote Desktop | Agent CLI)
+                // Session Kind Switcher (Remote Desktop | Agent CLI | Remote Shell)
                 Row(
                     modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ModeChip(stringResource(R.string.session_kind_desktop), !isAgentCli, Modifier.weight(1f).fillMaxHeight()) {
+                    ModeChip(stringResource(R.string.session_kind_desktop), isDesktop, Modifier.weight(1f).fillMaxHeight()) {
                         sessionKind = SessionKind.DESKTOP
                         onClearError()
                     }
@@ -263,8 +265,12 @@ fun GuestCodeScreen(
                         sessionKind = SessionKind.AGENT
                         onClearError()
                     }
+                    ModeChip(stringResource(R.string.session_kind_shell), isRemoteShell, Modifier.weight(1f).fillMaxHeight()) {
+                        sessionKind = SessionKind.SHELL
+                        onClearError()
+                    }
                 }
-                if (isAgentCli) {
+                if (!isDesktop) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier
@@ -278,7 +284,9 @@ fun GuestCodeScreen(
                     ) {
                         Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
                         Text(
-                            stringResource(R.string.session_kind_agent_hint),
+                            stringResource(
+                                if (isRemoteShell) R.string.session_kind_shell_hint else R.string.session_kind_agent_hint,
+                            ),
                             color = p.textSecondary,
                             style = MaterialTheme.typography.labelMedium,
                         )
@@ -318,6 +326,8 @@ fun GuestCodeScreen(
                 val connectButtonRes = when {
                     isAgentCli && connectMode == 1 -> R.string.connect_agent_cli_unattended
                     isAgentCli -> R.string.connect_agent_cli
+                    isRemoteShell && connectMode == 1 -> R.string.connect_remote_shell_unattended
+                    isRemoteShell -> R.string.connect_remote_shell
                     connectMode == 1 -> R.string.button_connect_unattended
                     else -> R.string.button_connect_manual
                 }
@@ -330,7 +340,7 @@ fun GuestCodeScreen(
                     },
                     enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
                     loading = uiState.busy,
-                    icon = if (isAgentCli) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
+                    icon = if (!isDesktop) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
                 )
             }
 
