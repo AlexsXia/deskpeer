@@ -218,6 +218,7 @@ type app struct {
 	unlockCredErr          string
 	winServiceStatus       winlock.ServiceStatus
 	winServiceBusy         bool
+	winServiceReconciling  atomic.Bool
 	winVDDStatus           vdd.Status
 	winVDDBusy             bool
 	macInstallPromptOpen   bool

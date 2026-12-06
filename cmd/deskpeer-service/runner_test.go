@@ -505,3 +505,50 @@ func TestSessionRunnerRunsInitialTickImmediately(t *testing.T) {
 		t.Fatal("runner waited for pollInterval instead of running initial tick immediately")
 	}
 }
+
+func TestSessionRunnerHealsDACLOnConfigChange(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "service-agent.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_SHARE_ONLY":"1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := &fakeSessionSource{id: 1, ok: true}
+	launcher := &fakeLauncher{launches: make(chan uint32, 4)}
+	var heals atomic.Int32
+	r := &sessionRunner{
+		source:       source,
+		launcher:     launcher,
+		log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		pollInterval: 5 * time.Millisecond,
+		restartDelay: 10 * time.Millisecond,
+		configPath:   cfgPath,
+		onSessionChanged: func() {
+			heals.Add(1)
+		},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		r.Run(ctx)
+		close(finished)
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+
+	waitLaunch(t, launcher.launches, 1)
+	first := launcher.last()
+	before := heals.Load()
+	if before < 1 {
+		t.Fatalf("expected initial config fingerprint observation to heal DACL, heals=%d", before)
+	}
+	if err := os.WriteFile(cfgPath, []byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_REPLACE_LOCK_MODE":"force"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitKilled(t, first)
+	waitLaunch(t, launcher.launches, 1)
+	if heals.Load() <= before {
+		t.Fatalf("expected config change to re-heal DACL (before=%d after=%d)", before, heals.Load())
+	}
+}

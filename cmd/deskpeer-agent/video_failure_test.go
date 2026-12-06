@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"syngnat.top/deskpeer/internal/capture"
+	"syngnat.top/deskpeer/internal/input"
 	"syngnat.top/deskpeer/internal/permission"
 	"syngnat.top/deskpeer/internal/protocol"
 )
@@ -176,5 +178,39 @@ func TestShouldUseDXGICaptureForEnvAllowsDefaultAndHonorsGdigrabOverride(t *test
 	}
 	if shouldUseDXGICaptureForEnv("gdigrab") || shouldUseDXGICaptureForEnv(" GDIGRAB ") {
 		t.Fatal("explicit gdigrab override must disable DXGI capture")
+	}
+}
+
+func TestClassifyInputErrorSeparatesSecureDesktopFromUIPI(t *testing.T) {
+	sasCode, sasMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrSASRequiresService)
+	if sasCode != protocol.ErrorCodeInputSASService || !strings.Contains(sasMsg, "Ctrl+Alt+Del") {
+		t.Fatalf("SAS classification = (%q, %q)", sasCode, sasMsg)
+	}
+	secCode, secMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrSecureDesktopBlocked)
+	if secCode != protocol.ErrorCodeInputSecureDesktop || !strings.Contains(secMsg, "lock screen") {
+		t.Fatalf("secure desktop classification = (%q, %q), want %q", secCode, secMsg, protocol.ErrorCodeInputSecureDesktop)
+	}
+	uipiCode, uipiMsg := classifyInputError("windows", permission.StatusUnknown, input.ErrPrivilegeBlocked)
+	if uipiCode != protocol.ErrorCodeInputPrivilege || !strings.Contains(uipiMsg, "UIPI") {
+		t.Fatalf("UIPI classification = (%q, %q), want %q", uipiCode, uipiMsg, protocol.ErrorCodeInputPrivilege)
+	}
+}
+
+func TestDXGIStartTransientErrorDoesNotFallBackToGdigrab(t *testing.T) {
+	accessDenied := errors.Join(capture.ErrDXGIAccessLost, errors.New("OpenInputDesktop access denied"))
+	if shouldFallbackFromDXGIStartError(accessDenied) {
+		t.Fatal("ErrDXGIAccessLost must not fall back to gdigrab (would kill privacy curtain and loop error 5)")
+	}
+	if !shouldFallbackFromDXGIStartError(errors.New("IDXGIOutput1.DuplicateOutput failed: 0x887a0004")) {
+		t.Fatal("permanent DXGI_ERROR_UNSUPPORTED should still fall back to gdigrab")
+	}
+	if shouldDisableNativeCaptureOnFirstFrameTimeout("dxgi", false, true) {
+		t.Fatal("locked Windows session first-frame timeout must not permanently disable DXGI")
+	}
+	if shouldDisableNativeCaptureOnFirstFrameTimeout("dxgi", true, false) {
+		t.Fatal("transient first-frame timeout must not permanently disable DXGI")
+	}
+	if !shouldDisableNativeCaptureOnFirstFrameTimeout("dxgi", false, false) {
+		t.Fatal("unlocked non-transient first-frame timeout should allow native fallback")
 	}
 }

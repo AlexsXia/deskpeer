@@ -79,6 +79,10 @@ func (a *app) syncWindowsServiceSession(saved sessionstore.Session) {
 		}
 		if fallbackNeeded {
 			a.startManagedAgentWithReplaceMode("stale")
+			return
+		}
+		if !a.hostSessionActive && a.hasRunningUserManagedAgent() {
+			a.stopUserManagedAgentForServiceDefer()
 		}
 	})
 }
@@ -166,6 +170,14 @@ func (a *app) syncWindowsServiceConfigIfRunning() {
 	go func() {
 		if err := a.syncWindowsServiceConfig(baseURL, shareOnly); err != nil {
 			log.Printf("sync windows service config: %v", err)
+			return
+		}
+		if !shareOnly {
+			a.update(func() {
+				if a.user.ID != "" && !a.hostSessionActive && a.hasRunningUserManagedAgent() {
+					a.stopUserManagedAgentForServiceDefer()
+				}
+			})
 		}
 	}()
 }
@@ -196,9 +208,28 @@ func (a *app) syncWindowsServiceConfig(baseURL string, shareOnly bool) error {
 			return nil
 		}
 		envMap["DESKPEER_SHARE_ONLY"] = "1"
-	} else if sess, err := sessionstore.LoadSession(sessionstore.DefaultPath()); err == nil && sess.RefreshToken != "" {
-		if saveErr := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), sess); saveErr != nil {
-			return fmt.Errorf("sync service session: %w", saveErr)
+	} else {
+		var diskSess sessionstore.Session
+		if loaded, err := sessionstore.LoadSession(sessionstore.DefaultPath()); err == nil {
+			diskSess = loaded
+		}
+		var liveSess sessionstore.Session
+		if c := a.apiClient(); c != nil {
+			access, refresh, expiresAt := c.Session()
+			if refresh != "" {
+				liveSess = sessionstore.Session{
+					AccessToken:     access,
+					RefreshToken:    refresh,
+					AccessExpiresAt: expiresAt.UTC(),
+				}
+			}
+		}
+		candidate := selectNewerSession(diskSess, liveSess)
+		existingSvcSess, svcErr := sessionstore.LoadSession(winlock.ServiceSessionPath())
+		if shouldOverwriteServiceSession(candidate, existingSvcSess, svcErr == nil) {
+			if saveErr := sessionstore.SaveSessionMachine(winlock.ServiceSessionPath(), candidate); saveErr != nil {
+				return fmt.Errorf("sync service session: %w", saveErr)
+			}
 		}
 	}
 

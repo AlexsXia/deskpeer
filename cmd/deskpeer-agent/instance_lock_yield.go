@@ -37,6 +37,14 @@ func clearInstanceLockYield(lockPath string) {
 	_ = os.Remove(instanceLockYieldPath(lockPath))
 }
 
+func shouldWatchInstanceLockYield(isSystem bool) bool {
+	// Never let a signed-in LocalSystem service agent yield to an unprivileged
+	// .yield notice written in user-writable %APPDATA%\DeskPeer. Non-system
+	// user-mode fallback agents DO watch .yield so DeskPeerService can cleanly
+	// take over without a harsh TerminateProcess or respawn loop.
+	return !isSystem
+}
+
 func shouldYieldInstanceLock(lockPath string, selfPID int) bool {
 	if lockPath == "" || selfPID <= 0 {
 		return false

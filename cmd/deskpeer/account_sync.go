@@ -410,6 +410,7 @@ func (a *app) startHealthMonitor() {
 			if a.quitting.Load() {
 				return
 			}
+			a.reconcileWindowsServiceAgentAsync()
 			if !a.isUIVisible() {
 				continue
 			}

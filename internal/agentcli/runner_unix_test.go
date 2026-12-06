@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,25 @@ import (
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
+
+func unixProcessAlive(pid int) bool {
+	if err := syscall.Kill(pid, 0); err != nil {
+		return false
+	}
+	if runtime.GOOS == "linux" {
+		// Inside a container without an init reaper, a terminated grandchild
+		// becomes a zombie ('Z'/'X') for which kill(pid, 0) still returns 0.
+		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+			if idx := strings.LastIndexByte(string(stat), ')'); idx >= 0 && idx+2 < len(stat) {
+				state := stat[idx+2]
+				if state == 'Z' || state == 'X' {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
 
 func TestAgentRunnerZeroShellInjectionAndProcessGroupCancel(t *testing.T) {
 	workDir := t.TempDir()
@@ -157,12 +177,12 @@ wait
 		if childPID, pErr := strconv.Atoi(strings.TrimSpace(string(pidBytes))); pErr == nil && childPID > 0 {
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) {
-				if kErr := syscall.Kill(childPID, 0); kErr != nil {
+				if !unixProcessAlive(childPID) {
 					break
 				}
 				time.Sleep(50 * time.Millisecond)
 			}
-			if kErr := syscall.Kill(childPID, 0); kErr == nil {
+			if unixProcessAlive(childPID) {
 				_ = syscall.Kill(childPID, syscall.SIGKILL)
 				t.Fatalf("grandchild pid %d survived process-group cancel", childPID)
 			}

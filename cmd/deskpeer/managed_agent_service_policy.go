@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -24,6 +26,40 @@ func shouldDeferToWindowsService(serviceRunning, configMatches bool, syncErr err
 // explicit user sign-out clears service-session.json first.
 func shouldPreserveExistingServiceSession(shareOnly, hasValidServiceSession bool) bool {
 	return shareOnly && hasValidServiceSession
+}
+
+// shouldOverwriteServiceSession reports whether candidate (from user session.json
+// or the live API client) should overwrite an existing service-session.json.
+// When DeskPeerService has already rotated service-session.json to a strictly
+// newer AccessExpiresAt, we must not regress it with an older user-side token.
+func shouldOverwriteServiceSession(candidate, existing sessionstore.Session, hasExisting bool) bool {
+	if candidate.RefreshToken == "" {
+		return false
+	}
+	if !hasExisting || existing.RefreshToken == "" {
+		return true
+	}
+	if candidate.RefreshToken == existing.RefreshToken && !candidate.AccessExpiresAt.After(existing.AccessExpiresAt) {
+		return false
+	}
+	if existing.AccessExpiresAt.After(candidate.AccessExpiresAt) {
+		return false
+	}
+	return true
+}
+
+// selectNewerSession picks the fresher non-empty session between a and b.
+func selectNewerSession(a, b sessionstore.Session) sessionstore.Session {
+	if a.RefreshToken == "" {
+		return b
+	}
+	if b.RefreshToken == "" {
+		return a
+	}
+	if b.AccessExpiresAt.After(a.AccessExpiresAt) {
+		return b
+	}
+	return a
 }
 
 // windowsServiceReplaceLockMode returns the DESKPEER_REPLACE_LOCK_MODE written
@@ -61,7 +97,18 @@ func writeFileIfChanged(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	preserveExistingServiceFileDACL(path, tmpName)
+	var renameErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		renameErr = os.Rename(tmpName, path)
+		if renameErr == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return renameErr
 }
 
 // serviceBinaryConfigMatchesOrFallback returns false when querying the SCM
@@ -87,7 +134,8 @@ func serviceConfigDataNeedsAccountSync(data []byte, readErr error, baseURL strin
 	}
 	if len(cfg.Env) > 0 &&
 		(strings.TrimSpace(cfg.Env["DESKPEER_HOST_POLICY_PATH"]) == "" ||
-			strings.TrimSpace(cfg.Env["DESKPEER_UNLOCK_CRED_PATH"]) == "") {
+			strings.TrimSpace(cfg.Env["DESKPEER_UNLOCK_CRED_PATH"]) == "" ||
+			!strings.EqualFold(strings.TrimSpace(cfg.Env["DESKPEER_REPLACE_LOCK_MODE"]), "force")) {
 		return true
 	}
 	targetURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")

@@ -2291,6 +2291,8 @@ struct DeskPeerCoreVerify {
             expect(RemoteSessionPolicy.isFatalRemoteError(code: "video_failed", message: "RTP screen video failed: encoder crashed"), "real video_failed remains fatal")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeDesktopUnavailable, message: transientMsg) == RemoteSessionPolicy.desktopUnavailableWarningText, "desktop_unavailable localized")
             expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSASService, message: "service required") == RemoteSessionPolicy.sasRequiresServiceWarningText, "SAS error localized")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: RemoteSessionPolicy.errorCodeInputSecureDesktop, message: "lock screen") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "secure desktop error localized")
+            expect(RemoteSessionPolicy.localizedRemoteError(code: "input_privilege_required", message: "Remote PC is on the Windows lock screen or UAC prompt.") == RemoteSessionPolicy.secureDesktopRequiresServiceWarningText, "legacy lock screen input_privilege_required localized")
 
             let display2Primary = [
                 MonitorInfo(id: 0, name: "Display 1", width: 1920, height: 1080, primary: false),

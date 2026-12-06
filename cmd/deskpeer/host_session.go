@@ -86,8 +86,11 @@ func (a *app) applyHostSessionState(state hostsession.State, active bool) {
 			a.showHostSessionOverlay()
 		}
 	}
-	if !active && wasActive && wasDisconnecting {
-		a.status = tr("Remote session ended")
+	if !active && wasActive {
+		if wasDisconnecting {
+			a.status = tr("Remote session ended")
+		}
+		a.reconcileWindowsServiceAgentAsync()
 	}
 	if active && !state.PrivacyCurtain && a.hostSessionWin != nil {
 		a.hostSessionWin.Update(func() {})

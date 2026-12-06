@@ -72,7 +72,7 @@ func (w *windowsInjector) startWorker() {
 			if !shouldCheck {
 				if task.isMove {
 					if currentProcessElevated() {
-						checkInterval = 2 * time.Second
+						checkInterval = 500 * time.Millisecond
 						shouldCheck = time.Since(lastDesktopCheck) >= checkInterval
 					}
 				} else {
@@ -80,7 +80,7 @@ func (w *windowsInjector) startWorker() {
 				}
 			}
 			if shouldCheck {
-				if err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
+				if _, err := attachActiveInputDesktop(&attachedDesk, &attachedName); err != nil {
 					lastDesktopCheck = time.Time{}
 					task.done <- err
 					continue
@@ -89,7 +89,23 @@ func (w *windowsInjector) startWorker() {
 			}
 			err := task.fn()
 			if err != nil {
-				lastDesktopCheck = time.Time{}
+				if errors.Is(err, ErrPrivilegeBlocked) && !errors.Is(err, ErrSASRequiresService) {
+					switched, attachErr := attachActiveInputDesktop(&attachedDesk, &attachedName)
+					if attachErr != nil {
+						err = attachErr
+						lastDesktopCheck = time.Time{}
+					} else if shouldRetryInputAfterDesktopSwitch(err, currentProcessIsLocalSystem(), switched) {
+						lastDesktopCheck = time.Now()
+						err = task.fn()
+						if err != nil {
+							lastDesktopCheck = time.Time{}
+						}
+					} else {
+						lastDesktopCheck = time.Time{}
+					}
+				} else {
+					lastDesktopCheck = time.Time{}
+				}
 			}
 			task.done <- err
 		}
@@ -436,32 +452,44 @@ func desktopName(hDesk uintptr) string {
 	return windows.UTF16ToString(buf[:])
 }
 
-func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) error {
+func attachActiveInputDesktop(attachedDesk *uintptr, attachedName *string) (bool, error) {
 	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
 	if hDesk == 0 {
 		if errno, ok := callErr.(syscall.Errno); ok && uint32(errno) == winErrorAccessDenied {
-			return desktopAccessDeniedError(currentProcessIsLocalSystem())
+			return false, desktopAccessDeniedError(currentProcessIsLocalSystem())
 		}
-		return nil
+		return false, nil
 	}
 	name := desktopName(hDesk)
 	if *attachedDesk != 0 && name != "" && strings.EqualFold(name, *attachedName) {
 		_, _, _ = procCloseDesktop.Call(hDesk)
-		return nil
+		return false, nil
 	}
 	if ok, _, setErr := procSetThreadDesktop.Call(hDesk); ok == 0 {
 		_, _, _ = procCloseDesktop.Call(hDesk)
-		if errno, ok := setErr.(syscall.Errno); ok && uint32(errno) == winErrorAccessDenied {
-			return ErrSecureDesktopBlocked
+		errno, okErrno := setErr.(syscall.Errno)
+		accessDenied := okErrno && uint32(errno) == winErrorAccessDenied
+		if err := setThreadDesktopFailedError(name, accessDenied, currentProcessIsLocalSystem()); err != nil {
+			return false, err
 		}
-		return nil
+		return false, nil
 	}
 	if *attachedDesk != 0 {
 		_, _, _ = procCloseDesktop.Call(*attachedDesk)
 	}
 	*attachedDesk = hDesk
 	*attachedName = name
-	return nil
+	return true, nil
+}
+
+func probeInputDesktopAccessDenied() bool {
+	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+	if hDesk != 0 {
+		_, _, _ = procCloseDesktop.Call(hDesk)
+		return false
+	}
+	errno, ok := callErr.(syscall.Errno)
+	return ok && uint32(errno) == winErrorAccessDenied
 }
 
 func ensureSoftwareSASGeneration() {
@@ -647,7 +675,7 @@ func sendInput(ptr unsafe.Pointer, size uintptr) error {
 	if sent == 0 {
 		if errno, ok := callErr.(syscall.Errno); ok && errno != 0 {
 			if uint32(errno) == winErrorAccessDenied {
-				return ErrPrivilegeBlocked
+				return classifySendInputAccessDenied(currentProcessIsLocalSystem(), probeInputDesktopAccessDenied())
 			}
 			return fmt.Errorf("SendInput failed (win32 error %d)", errno)
 		}

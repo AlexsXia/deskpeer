@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"syngnat.top/deskpeer/internal/sessionstore"
 	"syngnat.top/deskpeer/internal/winlock"
 )
 
@@ -70,8 +71,43 @@ func TestServiceConfigDataNeedsAccountSync(t *testing.T) {
 	if !serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_URL":"https://43.139.148.5"}}`), nil, "https://43.139.148.5") {
 		t.Fatal("legacy env missing host policy / unlock cred paths must request account sync")
 	}
+	if !serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_HOST_POLICY_PATH":"p","DESKPEER_UNLOCK_CRED_PATH":"u","DESKPEER_REPLACE_LOCK_MODE":""}}`), nil, "https://43.139.148.5") {
+		t.Fatal("account config without DESKPEER_REPLACE_LOCK_MODE=force must request account sync")
+	}
+	if serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5","env":{"DESKPEER_HOST_POLICY_PATH":"p","DESKPEER_UNLOCK_CRED_PATH":"u","DESKPEER_REPLACE_LOCK_MODE":"force"}}`), nil, "https://43.139.148.5") {
+		t.Fatal("healthy account env with DESKPEER_REPLACE_LOCK_MODE=force should not need sync")
+	}
 	if serviceConfigDataNeedsAccountSync([]byte(`{"url":"https://43.139.148.5/"}`), nil, "https://43.139.148.5") {
 		t.Fatal("matching normalized URL without share-only should not need sync")
+	}
+}
+
+func TestShouldOverwriteServiceSessionAndSelectNewerSession(t *testing.T) {
+	t1 := time.Date(2026, 12, 6, 13, 12, 0, 0, time.UTC)
+	t2 := t1.Add(30 * time.Minute)
+	older := sessionstore.Session{RefreshToken: "old-rt", AccessToken: "old-at", AccessExpiresAt: t1}
+	newer := sessionstore.Session{RefreshToken: "new-rt", AccessToken: "new-at", AccessExpiresAt: t2}
+
+	if !shouldOverwriteServiceSession(older, sessionstore.Session{}, false) {
+		t.Fatal("missing service session must be populated from user session")
+	}
+	if shouldOverwriteServiceSession(older, newer, true) {
+		t.Fatal("older user session must NOT overwrite a newer service-rotated session")
+	}
+	if !shouldOverwriteServiceSession(newer, older, true) {
+		t.Fatal("newer user session must replace a stale service session")
+	}
+	if shouldOverwriteServiceSession(newer, newer, true) {
+		t.Fatal("identical session must not trigger redundant overwrite")
+	}
+	if shouldOverwriteServiceSession(sessionstore.Session{}, older, true) {
+		t.Fatal("empty candidate must never overwrite existing service session")
+	}
+	if got := selectNewerSession(older, newer); got.RefreshToken != "new-rt" {
+		t.Fatalf("selectNewerSession(older, newer) = %q, want new-rt", got.RefreshToken)
+	}
+	if got := selectNewerSession(newer, older); got.RefreshToken != "new-rt" {
+		t.Fatalf("selectNewerSession(newer, older) = %q, want new-rt", got.RefreshToken)
 	}
 }
 

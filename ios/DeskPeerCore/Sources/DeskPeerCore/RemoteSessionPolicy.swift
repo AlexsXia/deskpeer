@@ -13,10 +13,14 @@ public struct MonitorSelectionResult: Equatable, Sendable {
 public enum RemoteSessionPolicy {
     public static let errorCodeDesktopUnavailable = "desktop_unavailable"
     public static let errorCodeInputSASService = "input_sas_service_required"
+    public static let errorCodeInputSecureDesktop = "input_secure_desktop_required"
     public static let desktopUnavailableWarningKey = CoreL10n.key("远端桌面视频暂时不可用（正在重新配置采集或处于安全桌面），正在等待恢复…")
     public static var desktopUnavailableWarningText: String { CoreL10n.t(desktopUnavailableWarningKey) }
     public static var sasRequiresServiceWarningText: String {
         CoreL10n.t("Ctrl+Alt+Del 未发送：需要被控端以 DeskPeer 系统服务运行。请在被控 Windows 电脑的 DeskPeer 设置中点击“启用系统服务”。")
+    }
+    public static var secureDesktopRequiresServiceWarningText: String {
+        CoreL10n.t("远端电脑正处于 Windows 锁屏或 UAC 弹窗界面，请在被控端「设置」中启用 DeskPeer 系统服务。")
     }
 
     private static let baseFatalRemoteErrorCodes: Set<String> = [
@@ -52,6 +56,15 @@ public enum RemoteSessionPolicy {
         }
         if code == errorCodeInputSASService {
             return sasRequiresServiceWarningText
+        }
+        if code == errorCodeInputSecureDesktop {
+            return secureDesktopRequiresServiceWarningText
+        }
+        if code == "input_privilege_required" {
+            let lower = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.contains("lock screen") || lower.contains("deskpeer system service") {
+                return secureDesktopRequiresServiceWarningText
+            }
         }
         let trimmed = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? CoreL10n.t("被控端返回错误") : trimmed

@@ -1494,6 +1494,8 @@ func (cs *controllerSession) updateSessionUI(fn func()) {
 
 func localizeRemoteError(code protocol.ErrorCode, message string) string {
 	switch code {
+	case protocol.ErrorCodeInputSecureDesktop:
+		return tr("Remote PC is on the Windows lock screen or UAC prompt. Enable DeskPeer System Service in Settings on the remote PC to control lock screens and UAC.")
 	case protocol.ErrorCodeInputPrivilege:
 		lower := strings.ToLower(message)
 		if strings.Contains(lower, "lock screen") || strings.Contains(lower, "deskpeer system service") {
