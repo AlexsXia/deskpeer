@@ -495,20 +495,21 @@ final class FileTransferCoordinator: @unchecked Sendable {
                 return
             }
             let effectiveTid = tid.isEmpty ? manifest.id : tid
+            let displayFileName = finalFileName
             engine.updateState {
                 if tid.isEmpty && !$0.fileManagerState.queue.jobs.contains(where: { $0.id == effectiveTid }) {
                     $0.fileManagerState.queue.enqueue(FileTransferJob(
                         id: effectiveTid,
                         direction: .download,
-                        title: finalFileName,
+                        title: displayFileName,
                         fileCount: 1,
                         totalBytes: manifest.size,
-                        currentFileName: finalFileName,
+                        currentFileName: displayFileName,
                         destSummary: LocalSandboxFS.displayLabel(for: approvedBase.path),
                         status: .running
                     ))
                 } else {
-                    $0.fileManagerState.queue.markRunning(transferId: effectiveTid, currentFileName: finalFileName)
+                    $0.fileManagerState.queue.markRunning(transferId: effectiveTid, currentFileName: displayFileName)
                 }
             }
         } catch {

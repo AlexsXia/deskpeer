@@ -190,7 +190,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var negotiationStarted = false
     private var requestMode: String = ""
     private var everConnected = false
-    private var backgroundPolicy = SessionBackgroundPolicy()
+    var backgroundPolicy = SessionBackgroundPolicy()
     private var backgroundCoordinator: SessionBackgroundCoordinator?
     public var onForegroundReconnectNeeded: (@Sendable () -> Void)?
     public var onTurnResolved: (@Sendable ([TurnNodeInfo], [TurnNodeProbeResult]?, String, Int) -> Void)?
