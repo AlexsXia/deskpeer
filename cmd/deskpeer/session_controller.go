@@ -104,6 +104,7 @@ type controllerSession struct {
 	videoDecoderTransport  string
 	videoDecoderWidth      int
 	videoDecoderHeight     int
+	videoDecoderChroma444  bool
 	videoDecoderCancel     context.CancelFunc
 	videoDecoderGeneration uint64
 	videoDecoderFailures   atomic.Int32
@@ -189,6 +190,7 @@ type controllerSession struct {
 	fileClosed          bool
 	fileRx              *filetransfer.Receiver
 	fileRxErr           error
+	fileMgr             *sessionFileManager
 	clipboardBatch      filetransfer.ClipboardBatch
 	sendFilesMu         sync.Mutex
 	done                chan struct{}
@@ -482,7 +484,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		sysPlayer, micPlayer := newSessionAudioPlayers(sessionKind)
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
-			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID),
+			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind), term: newSessionTerminalStateForKind(sessionKind, initialShellID), fileMgr: newSessionFileManager(protocol.NormalizeSessionKind(sessionKind) == protocol.SessionKindFiles),
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
 			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
 			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
@@ -736,6 +738,7 @@ func (cs *controllerSession) bindChannels() {
 	cs.channels.Files.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleFile(msg.Data)
 	})
+	cs.bindFSChannel()
 	cs.bindTerminalChannel()
 }
 
@@ -908,7 +911,8 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	switch event.Type {
 	case "start", "progress":
-		if event.Manifest.Purpose != filetransfer.PurposeClipboard {
+		trackedInQueue := cs.updateDownloadTaskFromEvent(event)
+		if event.Manifest.Purpose != filetransfer.PurposeClipboard && (!trackedInQueue || !cs.isFileManagerOpen()) {
 			isStart := event.Type == "start"
 			if isStart || cs.shouldEmitFileTransferProgressUI(event.Sent, event.Total, false) {
 				cs.updateFileTransfer("receive", event.Manifest.ID, event.Manifest.Name, formatTransferProgress(event.Sent, event.Total), event.Sent, event.Total, true, badgeAccent, 0)
@@ -931,10 +935,15 @@ func (cs *controllerSession) handleFile(data []byte) {
 			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
 		})
 		log.Printf("session %s file received (%s -> %s)", cs.id, event.Manifest.Name, event.Path)
-		cs.markFileTransferCompleted("receive", event.Manifest.ID, event.Manifest.Name, event.Path, event.Total)
+		trackedInQueue := cs.updateDownloadTaskFromEvent(event)
+		if !trackedInQueue || !cs.isFileManagerOpen() {
+			cs.markFileTransferCompleted("receive", event.Manifest.ID, event.Manifest.Name, event.Path, event.Total)
+		}
 		cs.updateSessionUI(func() {
 			cs.status = tr("File received: ") + event.Path
 		})
+	case "cancel":
+		cs.updateDownloadTaskFromEvent(event)
 	}
 }
 
@@ -946,6 +955,9 @@ func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
 	}
 	if cs.fileRx == nil && cs.fileRxErr == nil {
 		cs.fileRx, cs.fileRxErr = filetransfer.NewReceiver(sessionDownloadDir())
+		if cs.fileRx != nil {
+			cs.fileRx.SetDestResolver(cs.resolveControllerDownloadDir)
+		}
 		if cs.fileRxErr != nil {
 			errText := cs.fileRxErr.Error()
 			cs.updateSessionUI(func() {
@@ -1109,6 +1121,11 @@ func (cs *controllerSession) handleControl(data []byte) {
 		cs.handleTerminalModeControl(message)
 	case protocol.ControlAgentMode:
 		cs.handleAgentModeControl(message)
+	case protocol.ControlFilesMode:
+		if message.Enabled == nil || *message.Enabled {
+			cs.enableFilesMode()
+			cs.updateSessionUI(func() {})
+		}
 	case protocol.ControlFileProgress:
 		if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
 			cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
@@ -1305,7 +1322,7 @@ func (a *app) sessionView(c *ui.Context) {
 				})
 			})
 		}
-		if cs != nil {
+		if cs != nil && !cs.isFileManagerOpen() {
 			cs.renderFileTransferCard(c, p)
 		}
 	})
@@ -1990,7 +2007,7 @@ func (cs *controllerSession) executeSessionShortcut(actionID string) bool {
 			cs.showSessionToast(tr("File transfer is unavailable for this session"), badgeNeutral)
 			return true
 		}
-		cs.chooseAndSendFile()
+		cs.toggleFileManager()
 		return true
 	case shortcutToggleSystemAudio:
 		if !cs.permissionSnapshot().AudioSystem {

@@ -241,7 +241,8 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 	elapsed := hostSessionElapsed(a.hostSession)
 	isAgent := a.hostSession.IsAgentCLI()
 	isShell := a.hostSession.IsShell()
-	nonDesktop := isAgent || isShell
+	isFiles := a.hostSession.IsFiles()
+	nonDesktop := isAgent || isShell || isFiles
 	ui.Row(c).
 		WidthPercent(100).
 		Padding(7, 18).
@@ -260,6 +261,9 @@ func (a *app) hostSessionBanner(c *ui.Context, p palette) {
 				} else if isShell {
 					bannerTitle = tr("Remote Shell active")
 					sub = tr("Interactive command-line shell · No screen/mouse/keyboard/files")
+				} else if isFiles {
+					bannerTitle = tr("Remote File Transfer active")
+					sub = tr("Browse and transfer files · No screen/mouse/keyboard/shell")
 				} else if a.hostSession.Paused {
 					sub = tr("Remote mouse & keyboard input paused")
 				}
@@ -305,7 +309,7 @@ func hostSessionElapsed(state hostsession.State) string {
 }
 
 func (a *app) toggleHostInputPause(pause bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueuePauseInput(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, pause); err != nil {
@@ -314,7 +318,7 @@ func (a *app) toggleHostInputPause(pause bool) {
 }
 
 func (a *app) toggleHostPrivacyCurtain(enable bool) {
-	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
+	if a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if enable && !privacyCurtainSupported() {
@@ -334,7 +338,7 @@ func (a *app) toggleHostPrivacyCurtain(enable bool) {
 }
 
 func (a *app) toggleHostLocalPriority(enable bool) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueueSetLocalPriority(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, enable); err != nil {
@@ -343,7 +347,7 @@ func (a *app) toggleHostLocalPriority(enable bool) {
 }
 
 func (a *app) updateHostLivePermissions(perms protocol.Permissions) {
-	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
+	if !a.hostSessionActive || a.hostSession.SessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	if err := hostsession.EnqueueUpdatePermissions(hostsession.CommandQueueDir(hostsession.CommandPath()), a.hostSession.SessionID, perms); err != nil {
@@ -371,7 +375,7 @@ func hostSessionTransport(transport string) string {
 
 func (a *app) chooseHostFileToSend() {
 	sessionID := a.hostSession.SessionID
-	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() {
+	if !a.hostSessionActive || a.hostSessionDisconnecting || sessionID == "" || a.hostSession.IsAgentCLI() || a.hostSession.IsShell() || a.hostSession.IsFiles() {
 		return
 	}
 	parent := a.hostSessionWin
@@ -454,6 +458,9 @@ func (a *app) showHostSessionNotification() {
 	} else if a.hostSession.IsShell() {
 		noteTitle = tr("Remote Shell active")
 		noteBody = tr("Another device is running a Remote Shell on this PC. Open DeskPeer to stop it.")
+	} else if a.hostSession.IsFiles() {
+		noteTitle = tr("Remote File Transfer active")
+		noteBody = tr("Another device is browsing and transferring files on this PC. Open DeskPeer to stop it.")
 	}
 	note := mygo.NewNotification(mygo.NotificationOptions{
 		ID:    hostSessionNotificationID,

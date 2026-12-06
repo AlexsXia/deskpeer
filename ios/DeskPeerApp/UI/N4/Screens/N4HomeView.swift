@@ -221,14 +221,13 @@ private struct N4ConnectionPrepSheet: View {
                 }
 
                 N4SectionLabel(text: L10n.t("会话模式"))
-                N4SegmentedRow(
-                    items: [L10n.t("远程桌面"), "Agent CLI", L10n.t("远程 Shell")],
-                    selectedIndex: sessionKind == .desktop ? 0 : (sessionKind == .agent ? 1 : 2)
-                ) { idx in
-                    sessionKind = idx == 0 ? .desktop : (idx == 1 ? .agent : .shell)
-                }
+                N4SessionKindPicker(selection: $sessionKind)
 
-                if sessionKind == .agent {
+                if sessionKind == .files {
+                    Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.textSecondary)
+                } else if sessionKind == .agent {
                     Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textSecondary)
@@ -271,6 +270,8 @@ private struct N4ConnectionPrepSheet: View {
 
                 let connectTitle: String = {
                     switch sessionKind {
+                    case .files:
+                        return L10n.t("连接文件传输")
                     case .agent:
                         return L10n.t("连接 Agent CLI")
                     case .shell:
@@ -279,9 +280,16 @@ private struct N4ConnectionPrepSheet: View {
                         return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
                     }
                 }()
+                let connectIcon: String = {
+                    switch sessionKind {
+                    case .desktop: return "arrow.right"
+                    case .files: return "folder.badge.gearshape"
+                    case .agent, .shell: return "terminal"
+                    }
+                }()
                 N4PrimaryButton(
                     title: connectTitle,
-                    icon: sessionKind == .desktop ? "arrow.right" : "terminal",
+                    icon: connectIcon,
                     disabled: !device.online
                 ) {
                     if !pin.isEmpty && pin.count != 6 {

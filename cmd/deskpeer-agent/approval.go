@@ -76,6 +76,8 @@ func (a *agent) startAttendedApprovalWithPayload(env protocol.Envelope, req prot
 		initialPerms = protocol.AgentOnlyPermissions()
 	} else if sessionKind == protocol.SessionKindShell {
 		initialPerms = protocol.ShellOnlyPermissions()
+	} else if sessionKind == protocol.SessionKindFiles {
+		initialPerms = protocol.FilesOnlyPermissions()
 	} else {
 		defaultPerms := protocol.DefaultAttendedPermissions()
 		if isGuest {
@@ -217,7 +219,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	rejectedKind := protocol.SessionKindDesktop
 	if pending != nil {
 		if decision.Allowed && askErr == nil && ctx.Err() == nil {
-			if (pending.sessionKind == protocol.SessionKindAgent || pending.sessionKind == protocol.SessionKindShell) && isViewOnlyPermissions(decision.Permissions) {
+			if (pending.sessionKind == protocol.SessionKindAgent || pending.sessionKind == protocol.SessionKindShell || pending.sessionKind == protocol.SessionKindFiles) && isViewOnlyPermissions(decision.Permissions) {
 				viewOnlyRejected = true
 				rejectedKind = pending.sessionKind
 				delete(a.pending, env.SessionID)
@@ -229,6 +231,8 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 					pending.permissions = protocol.AgentOnlyPermissions()
 				case protocol.SessionKindShell:
 					pending.permissions = protocol.ShellOnlyPermissions()
+				case protocol.SessionKindFiles:
+					pending.permissions = protocol.FilesOnlyPermissions()
 				default:
 					pending.permissions = sanitizeClipboardFilesPermission(decision.Normalized().Permissions)
 				}
@@ -264,9 +268,12 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 	if !approved {
 		reason := "The remote user declined the session."
 		if viewOnlyRejected {
-			if rejectedKind == protocol.SessionKindShell {
+			switch rejectedKind {
+			case protocol.SessionKindShell:
 				reason = "View-only approval is not supported for Remote Shell sessions."
-			} else {
+			case protocol.SessionKindFiles:
+				reason = "View-only approval is not supported for File Transfer sessions."
+			default:
 				reason = "View-only approval is not supported for Agent CLI sessions."
 			}
 		} else if askErr != nil || errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -283,7 +290,7 @@ func (a *agent) finishAttendedApproval(env protocol.Envelope, ctx context.Contex
 		a.log.Error("send session approval", "session_id", env.SessionID, "err", err)
 		return
 	}
-	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController && pendingKind != protocol.SessionKindAgent && pendingKind != protocol.SessionKindShell {
+	if !strings.HasPrefix(env.DeviceID, "guest-") && decision.TrustController && pendingKind != protocol.SessionKindAgent && pendingKind != protocol.SessionKindShell && pendingKind != protocol.SessionKindFiles {
 		a.markTrustedController(env.DeviceID)
 	}
 	if strings.HasPrefix(env.DeviceID, "guest-") {
@@ -334,6 +341,9 @@ func (a *agent) acceptTrustedRequestWithPayload(env protocol.Envelope, mode stri
 		trusted = trusted && mode == protocol.SessionModeTrusted
 	} else if sessionKind == protocol.SessionKindShell {
 		perms = protocol.ShellOnlyPermissions()
+		trusted = trusted && mode == protocol.SessionModeTrusted
+	} else if sessionKind == protocol.SessionKindFiles {
+		perms = protocol.FilesOnlyPermissions()
 		trusted = trusted && mode == protocol.SessionModeTrusted
 	}
 	monitorIdx := -1
@@ -406,6 +416,9 @@ func (a *agent) peekPendingForOffer(sessionID, controllerID string) (string, pro
 	if kind == protocol.SessionKindShell {
 		return kind, protocol.ShellOnlyPermissions(), true
 	}
+	if kind == protocol.SessionKindFiles {
+		return kind, protocol.FilesOnlyPermissions(), true
+	}
 	return kind, sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty()), true
 }
 
@@ -421,6 +434,9 @@ func (a *agent) peekPendingPermissions(sessionID, controllerID string) protocol.
 	}
 	if pending.sessionKind == protocol.SessionKindShell {
 		return protocol.ShellOnlyPermissions()
+	}
+	if pending.sessionKind == protocol.SessionKindFiles {
+		return protocol.FilesOnlyPermissions()
 	}
 	return sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 }
@@ -505,7 +521,8 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 	sessionKind := a.peekPendingSessionKind(env.SessionID, env.DeviceID)
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
-	headless := isHeadlessAgentMode() || agentOnly || shellOnly
+	filesOnly := sessionKind == protocol.SessionKindFiles
+	headless := isHeadlessAgentMode() || agentOnly || shellOnly || filesOnly
 	var codecs []protocol.VideoCodec
 	if !headless {
 		support := detectVideoCodecSupportWithLogger(a.log)
@@ -527,6 +544,8 @@ func (a *agent) acceptApprovedRequest(env protocol.Envelope, mode string) error 
 		payload.SessionKind = protocol.SessionKindAgent
 	} else if shellOnly {
 		payload.SessionKind = protocol.SessionKindShell
+	} else if filesOnly {
+		payload.SessionKind = protocol.SessionKindFiles
 	}
 	if localNAT.Type != "" && localNAT.Type != natprobe.TypeUnknown {
 		payload.NATType = localNAT.Type
@@ -593,6 +612,8 @@ func (a *agent) takePendingForOffer(sessionID, controllerID string) ([]protocol.
 		permissions = protocol.AgentOnlyPermissions()
 	} else if pending.sessionKind == protocol.SessionKindShell {
 		permissions = protocol.ShellOnlyPermissions()
+	} else if pending.sessionKind == protocol.SessionKindFiles {
+		permissions = protocol.FilesOnlyPermissions()
 	} else {
 		permissions = sanitizeClipboardFilesPermission(pending.permissions.OrAllWhenEmpty())
 	}

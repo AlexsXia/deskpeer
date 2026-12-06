@@ -52,6 +52,7 @@ import top.syngnat.deskpeer.core.model.ControlMessage
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.Envelope
 import top.syngnat.deskpeer.core.model.ErrorPayload
+import top.syngnat.deskpeer.core.model.FileTransferWire
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.IcePayload
 import top.syngnat.deskpeer.core.model.InputEvent
@@ -135,6 +136,7 @@ data class SessionUiState(
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
+    val filesMode: Boolean = false,
     val terminalLines: List<String> = emptyList(),
     val terminalShell: String = "",
     val terminalRequestId: String = "",
@@ -168,6 +170,7 @@ data class SessionChromeState(
     val headlessMode: Boolean = false,
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
+    val filesMode: Boolean = false,
 )
 
 fun SessionUiState.toChromeState() = SessionChromeState(
@@ -189,6 +192,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     headlessMode = headlessMode,
     agentMode = agentMode,
     shellMode = shellMode,
+    filesMode = filesMode,
 )
 
 class SessionEngine(
@@ -229,6 +233,7 @@ class SessionEngine(
     private val normalizedSessionKind = SessionKind.normalize(sessionKind)
     private val isAgentRequested = normalizedSessionKind == SessionKind.AGENT
     private val isShellRequested = normalizedSessionKind == SessionKind.SHELL
+    private val isFilesRequested = normalizedSessionKind == SessionKind.FILES
     private val stateFlow = MutableStateFlow(
         SessionUiState(
             targetName = target.name,
@@ -237,7 +242,8 @@ class SessionEngine(
             permissions = when {
                 isAgentRequested -> Permissions.agentOnly()
                 isShellRequested -> Permissions.shellOnly()
-                else -> requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true, terminal = true)
+                isFilesRequested -> Permissions.filesOnly()
+                else -> requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true, files = true, terminal = true)
             },
             quality = SessionQuality(
                 codec = preferredCodec,
@@ -248,6 +254,7 @@ class SessionEngine(
             relayBitrateCapMbps = 0,
             agentMode = isAgentRequested,
             shellMode = isShellRequested,
+            filesMode = isFilesRequested,
             terminalShellId = initialTerminalShellId?.trim().orEmpty(),
         ),
     )
@@ -360,11 +367,37 @@ class SessionEngine(
     @Volatile
     private var agentChannelOpen = false
     @Volatile
+    private var filesChannel: DataChannel? = null
+    @Volatile
+    private var filesChannelOpen = false
+    @Volatile
+    private var filesBufferedAmount = 0L
+    @Volatile
+    private var fsChannel: DataChannel? = null
+    @Volatile
+    private var fsChannelOpen = false
+    @Volatile
     private var headlessMode = false
     @Volatile
     private var agentMode = isAgentRequested
     @Volatile
     private var shellMode = isShellRequested
+    @Volatile
+    private var filesMode = isFilesRequested
+    private val fileManagerController = FileManagerController(
+        localFs = AndroidLocalFsProvider(appContext),
+        isClosed = { closed.get() },
+        isFsOpen = { !closed.get() && fsChannelOpen && fsChannel != null },
+        isFilesOpen = { !closed.get() && filesChannelOpen && filesChannel != null },
+        sendFsRaw = ::sendFsRaw,
+        sendFilesBinary = ::sendFilesBinary,
+        filesBufferedAmount = { filesBufferedAmount },
+        initialFilesPermission = isFilesRequested || (requestedPermissions?.files ?: true),
+    )
+    val fileManagerState: StateFlow<FileManagerUiState>
+        get() = fileManagerController.state
+
+    fun fileManager(): FileManagerController = fileManagerController
     private val agentController = AgentSessionController(
         isClosed = { closed.get() },
         isChannelOpen = { !closed.get() && agentChannelOpen && agentChannel != null },
@@ -527,7 +560,7 @@ class SessionEngine(
             if (closed.get()) return
 
             runWebRtc {
-                val videoFree = isAgentRequested || isShellRequested
+                val videoFree = isAgentRequested || isShellRequested || isFilesRequested
                 createPeer(creds, mode = if (videoFree) DecoderMode.SOFTWARE else decoderMode)
                 if (!videoFree) {
                     probeVideoCapabilities()
@@ -957,6 +990,7 @@ class SessionEngine(
         }
 
         scope.cancel()
+        fileManagerController.close()
         runOnMain {
             cancelPendingPointerMove()
             videoWatchdog?.let { mainHandler.removeCallbacks(it) }
@@ -1001,8 +1035,15 @@ class SessionEngine(
                 terminalChannelOpen = false
                 agentChannel = null
                 agentChannelOpen = false
+                filesChannel = null
+                filesChannelOpen = false
+                filesBufferedAmount = 0L
+                fsChannel = null
+                fsChannelOpen = false
                 agentController.onChannelClosed()
                 terminalController.onChannelClosed()
+                fileManagerController.onFsChannelClosed()
+                fileManagerController.onFilesChannelClosed()
                 pointerReady = false
                 inputBufferedAmount = 0L
                 pointerBufferedAmount = 0L
@@ -1276,7 +1317,14 @@ class SessionEngine(
         terminalChannelOpen = false
         agentChannel = null
         agentChannelOpen = false
+        filesChannel = null
+        filesChannelOpen = false
+        filesBufferedAmount = 0L
+        fsChannel = null
+        fsChannelOpen = false
         terminalController.onChannelClosed()
+        fileManagerController.onFsChannelClosed()
+        fileManagerController.onFilesChannelClosed()
         pointerReady = false
         inputBufferedAmount = 0L
         pointerBufferedAmount = 0L
@@ -1348,10 +1396,16 @@ class SessionEngine(
             createChannel(connection, Wire.CHANNEL_CLIPBOARD, ordered = true)
             return
         }
+        if (isFilesRequested) {
+            createChannel(connection, Wire.CHANNEL_FILES, ordered = true)
+            createChannel(connection, Wire.CHANNEL_FS, ordered = true)
+            return
+        }
         createChannel(connection, Wire.CHANNEL_INPUT, ordered = true)
         createChannel(connection, Wire.CHANNEL_POINTER, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_CLIPBOARD, ordered = true)
         createChannel(connection, Wire.CHANNEL_FILES, ordered = true)
+        createChannel(connection, Wire.CHANNEL_FS, ordered = true)
         createChannel(connection, Wire.CHANNEL_AUDIO_SYSTEM, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_AUDIO_MIC, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_TERMINAL, ordered = true)
@@ -1375,6 +1429,8 @@ class SessionEngine(
             Wire.CHANNEL_POINTER -> pointerChannel = channel
             Wire.CHANNEL_TERMINAL -> terminalChannel = channel
             Wire.CHANNEL_AGENT -> agentChannel = channel
+            Wire.CHANNEL_FILES -> filesChannel = channel
+            Wire.CHANNEL_FS -> fsChannel = channel
         }
         channel.registerObserver(channelObserver(label, channel))
     }
@@ -1392,6 +1448,11 @@ class SessionEngine(
                         val active = pointerChannel ?: return@postWebRtc
                         pointerBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
                     }
+                } else if (label == Wire.CHANNEL_FILES) {
+                    postWebRtc {
+                        val active = filesChannel ?: return@postWebRtc
+                        filesBufferedAmount = runCatching { active.bufferedAmount() }.getOrDefault(0L)
+                    }
                 }
             }
 
@@ -1400,12 +1461,12 @@ class SessionEngine(
                 when (label) {
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
-                        if (open && !headlessMode && !agentMode && !shellMode) {
+                        if (open && !headlessMode && !agentMode && !shellMode && !filesMode) {
                             synchronized(lock) {
                                 initialSettingsJob?.cancel()
                                 initialSettingsJob = scope.launch {
                                     delay(1_000)
-                                    if (!closed.get() && !headlessMode && !agentMode && !shellMode && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
+                                    if (!closed.get() && !headlessMode && !agentMode && !shellMode && !filesMode && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
                                         sendVideoSettings()
                                     }
                                 }
@@ -1418,7 +1479,7 @@ class SessionEngine(
                     Wire.CHANNEL_TERMINAL -> {
                         terminalChannelOpen = open
                         if (open) {
-                            if ((headlessMode || shellMode) && !agentMode) {
+                            if ((headlessMode || shellMode) && !agentMode && !filesMode) {
                                 terminalController.onChannelOpen()
                             }
                         } else {
@@ -1433,6 +1494,22 @@ class SessionEngine(
                             agentController.onChannelClosed()
                         }
                     }
+                    Wire.CHANNEL_FILES -> {
+                        filesChannelOpen = open
+                        if (open) {
+                            fileManagerController.onFilesChannelOpen()
+                        } else {
+                            fileManagerController.onFilesChannelClosed()
+                        }
+                    }
+                    Wire.CHANNEL_FS -> {
+                        fsChannelOpen = open
+                        if (open) {
+                            fileManagerController.onFsChannelOpen()
+                        } else {
+                            fileManagerController.onFsChannelClosed()
+                        }
+                    }
                 }
             }
 
@@ -1440,7 +1517,7 @@ class SessionEngine(
                 if (closed.get()) return
                 when (label) {
                     Wire.CHANNEL_CONTROL -> handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
-                    Wire.CHANNEL_TERMINAL -> if (!agentMode) {
+                    Wire.CHANNEL_TERMINAL -> if (!agentMode && !filesMode) {
                         val bytes = copyBytesWithLimit(buffer.data, Wire.TERMINAL_MAX_CHUNK + 16 * 1024)
                         if (bytes != null) {
                             if (!shellMode && !headlessMode) {
@@ -1461,6 +1538,18 @@ class SessionEngine(
                             )
                         }
                     }
+                    Wire.CHANNEL_FS -> if (!agentMode && !shellMode) {
+                        val bytes = copyBytesWithLimit(buffer.data, FileTransferWire.MAX_FS_INCOMING_BYTES)
+                        if (bytes != null) {
+                            fileManagerController.handleFsRawMessage(bytes)
+                        }
+                    }
+                    Wire.CHANNEL_FILES -> if (!agentMode && !shellMode) {
+                        val bytes = copyBytesWithLimit(buffer.data, FileTransferWire.CHUNK_SIZE + 16 * 1024)
+                        if (bytes != null) {
+                            fileManagerController.handleFilesBinaryFrame(bytes)
+                        }
+                    }
                 }
             }
         }
@@ -1473,7 +1562,11 @@ class SessionEngine(
             it.copy(
                 phase = SessionPhase.WAITING_APPROVAL,
                 statusDetail = appContext.getString(
-                    if (isShellRequested) R.string.session_status_waiting_remote_shell else R.string.session_status_waiting_remote,
+                    when {
+                        isShellRequested -> R.string.session_status_waiting_remote_shell
+                        isFilesRequested -> R.string.session_status_waiting_remote_files
+                        else -> R.string.session_status_waiting_remote
+                    },
                 ),
             )
         }
@@ -1535,12 +1628,20 @@ class SessionEngine(
                 failMessage(appContext.getString(R.string.shell_error_host_upgrade_required))
                 return@postWebRtc
             }
+            if (!isFilesAcceptCompatible(isFilesRequested, payload)) {
+                Log.w("DeskPeerSession", "file transfer requested but remote accept omitted session_kind=files")
+                failMessage(appContext.getString(R.string.files_error_host_upgrade_required))
+                return@postWebRtc
+            }
             if (isAgentRequested || SessionKind.normalize(payload.sessionKind) == SessionKind.AGENT) {
                 enableAgentMode()
                 Log.i("DeskPeerSession", "agent CLI target accepted; skipping video recv transceivers")
             } else if (isShellRequested || payload.isShellSession) {
                 enableShellMode()
                 Log.i("DeskPeerSession", "remote shell target accepted; skipping video recv transceivers")
+            } else if (isFilesRequested || payload.isFilesSession) {
+                enableFilesMode()
+                Log.i("DeskPeerSession", "file transfer target accepted; skipping video recv transceivers")
             } else if (payload.headless) {
                 enableHeadlessMode()
                 Log.i("DeskPeerSession", "headless CLI target accepted; skipping video recv transceivers")
@@ -1801,6 +1902,7 @@ class SessionEngine(
             "permissions" -> message.permissions?.let { permissions ->
                 val actions = message.systemActions.orEmpty().map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
                 stateFlow.update { it.copy(permissions = permissions, supportedSystemActions = actions) }
+                fileManagerController.onPermissionsChanged(permissions.files)
             }
             "monitors" -> {
                 val monitors = message.monitors.orEmpty()
@@ -1833,8 +1935,16 @@ class SessionEngine(
                     enableAgentMode()
                 }
             }
+            Wire.CONTROL_FILES_MODE -> {
+                if (message.enabled == true) {
+                    enableFilesMode()
+                }
+            }
+            Wire.CONTROL_FILE_PROGRESS -> {
+                fileManagerController.handleControlFileProgress(message)
+            }
             Wire.CONTROL_TERMINAL_MODE -> {
-                if (message.enabled == true && !agentMode) {
+                if (message.enabled == true && !agentMode && !filesMode) {
                     if (shellMode) {
                         terminalController.setShellHint(message.message)
                         if (terminalChannelOpen && terminalChannel != null) {
@@ -1931,6 +2041,69 @@ class SessionEngine(
         }
     }
 
+    private fun enableFilesMode() {
+        filesMode = true
+        headlessMode = false
+        agentMode = false
+        shellMode = false
+        synchronized(lock) {
+            initialSettingsJob?.cancel()
+            initialSettingsJob = null
+        }
+        mainHandler.post {
+            videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+            videoWatchdog = null
+        }
+        stateFlow.update {
+            it.copy(
+                filesMode = true,
+                headlessMode = false,
+                agentMode = false,
+                shellMode = false,
+            )
+        }
+    }
+
+    private fun sendFsRaw(payload: ByteArray): Boolean {
+        if (closed.get() || !fsChannelOpen || fsChannel == null || payload.size > FileTransferWire.MAX_FS_FRAME_BYTES) {
+            return false
+        }
+        return try {
+            webrtcExecutor.execute {
+                if (closed.get()) return@execute
+                val channel = fsChannel ?: return@execute
+                if (runCatching { channel.state() == DataChannel.State.OPEN }.getOrDefault(false)) {
+                    runCatching { channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false)) }
+                }
+            }
+            true
+        } catch (_: RejectedExecutionException) {
+            false
+        }
+    }
+
+    private fun sendFilesBinary(payload: ByteArray): Boolean {
+        if (closed.get() || !filesChannelOpen || filesChannel == null) return false
+        return try {
+            val future = webrtcExecutor.submit<Boolean> {
+                if (closed.get()) return@submit false
+                val channel = filesChannel ?: return@submit false
+                if (runCatching { channel.state() != DataChannel.State.OPEN }.getOrDefault(true)) {
+                    filesChannelOpen = false
+                    return@submit false
+                }
+                val sent = runCatching {
+                    channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+                }.getOrDefault(false)
+                filesBufferedAmount = runCatching { channel.bufferedAmount() }.getOrDefault(0L)
+                sent
+            }
+            future.get()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private fun sendAgentRaw(payload: ByteArray): Boolean {
         if (closed.get() || !agentChannelOpen || agentChannel == null || payload.size > Wire.AGENT_MAX_MESSAGE_BYTES) {
             return false
@@ -2015,7 +2188,7 @@ class SessionEngine(
     }
 
     private fun sendVideoSettings(codecOverride: VideoCodec? = null) {
-        if (headlessMode || agentMode || shellMode) return
+        if (headlessMode || agentMode || shellMode || filesMode) return
         val state = stateFlow.value
         val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
         val selectedHeight = when (state.quality.resolution) {
@@ -2175,7 +2348,7 @@ class SessionEngine(
                                 }
                             }
                             val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
-                            val videoStatsCurrent = !agentMode && !headlessMode && !shellMode && activeVideoGeneration.get() == statsGen
+                            val videoStatsCurrent = !agentMode && !headlessMode && !shellMode && !filesMode && activeVideoGeneration.get() == statsGen
                             if (videoStatsCurrent) {
                                 val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
                                 if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
@@ -2509,7 +2682,7 @@ class SessionEngine(
     fun onHostResume() {
         hostPaused = false
         mainHandler.post {
-            if (closed.get() || headlessMode || agentMode || shellMode) return@post
+            if (closed.get() || headlessMode || agentMode || shellMode || filesMode) return@post
             val current = stateFlow.value
             if (current.phase == SessionPhase.CONNECTED && current.controlReady) {
                 if (renderer?.isAvailable == true) {
@@ -2548,7 +2721,8 @@ class SessionEngine(
                 latestIceState == PeerConnection.IceConnectionState.COMPLETED
             ) &&
             (!agentMode || agentChannel == null || agentChannelOpen) &&
-            (!(shellMode || headlessMode) || terminalChannel == null || terminalChannelOpen)
+            (!(shellMode || headlessMode) || terminalChannel == null || terminalChannelOpen) &&
+            (!filesMode || fsChannel == null || fsChannelOpen)
         val action = synchronized(lock) {
             backgroundPolicy.onEnterForeground(peerConnected)
         }
@@ -2569,6 +2743,9 @@ class SessionEngine(
                     } else {
                         terminalController.onChannelClosed()
                     }
+                    return
+                }
+                if (filesMode) {
                     return
                 }
                 postWebRtc {
@@ -2612,6 +2789,7 @@ class SessionEngine(
             !headlessMode &&
             !agentMode &&
             !shellMode &&
+            !filesMode &&
             !hostPaused &&
             current.phase == SessionPhase.CONNECTED &&
             renderer != null &&

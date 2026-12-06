@@ -38,7 +38,8 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 	sessionKind := protocol.NormalizeSessionKind(payload.SessionKind)
 	agentOnly := sessionKind == protocol.SessionKindAgent
 	shellOnly := sessionKind == protocol.SessionKindShell
-	if !external && !agentOnly && !shellOnly {
+	filesOnly := sessionKind == protocol.SessionKindFiles
+	if !external && !agentOnly && !shellOnly && !filesOnly {
 		a.markSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	}
 	monitorIdx := -1
@@ -50,10 +51,12 @@ func (a *agent) handleUnattendedRequest(env protocol.Envelope, payload protocol.
 		perms = protocol.AgentOnlyPermissions()
 	} else if shellOnly {
 		perms = protocol.ShellOnlyPermissions()
+	} else if filesOnly {
+		perms = protocol.FilesOnlyPermissions()
 	} else if payload.RequestedPermissions != nil {
 		perms = payload.RequestedPermissions.OrAllWhenEmpty()
 	}
-	if !agentOnly && !shellOnly {
+	if !agentOnly && !shellOnly && !filesOnly {
 		perms = sanitizeClipboardFilesPermission(perms)
 	}
 	// Insert pending approval metadata BEFORE calling gate.Approve so a

@@ -188,17 +188,7 @@ struct GuestCodeView: View {
 
                     Spacer().frame(height: 14)
 
-                    HStack(spacing: 8) {
-                        OptionPillChip(label: L10n.t("远程桌面"), selected: sessionKind == .desktop, filledAccent: true) {
-                            sessionKind = .desktop
-                        }
-                        OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
-                            sessionKind = .agent
-                        }
-                        OptionPillChip(label: L10n.t("远程 Shell"), selected: sessionKind == .shell, filledAccent: true) {
-                            sessionKind = .shell
-                        }
-                    }
+                    SessionKindGridPicker(selection: $sessionKind)
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: 10)
@@ -207,6 +197,11 @@ struct GuestCodeView: View {
                             OptionPillChip(label: L10n.t("仅观看"), selected: permMode == 1, filledAccent: false) { permMode = 1 }
                             OptionPillChip(label: L10n.t("文件传输"), selected: permMode == 2, filledAccent: false) { permMode = 2 }
                         }
+                    } else if sessionKind == .files {
+                        Spacer().frame(height: 6)
+                        Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
                     } else if sessionKind == .agent {
                         Spacer().frame(height: 6)
                         Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
@@ -256,6 +251,7 @@ struct GuestCodeView: View {
 
                     let primaryTitle: String = {
                         switch sessionKind {
+                        case .files: return L10n.t("连接文件传输")
                         case .agent: return L10n.t("连接 Agent CLI")
                         case .shell: return L10n.t("连接远程 Shell")
                         case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
@@ -263,14 +259,22 @@ struct GuestCodeView: View {
                     }()
                     let resolvedPermissions: Permissions = {
                         switch sessionKind {
+                        case .files: return Permissions.filesOnly()
                         case .agent: return Permissions.agentOnly()
                         case .shell: return Permissions.shellOnly()
                         case .desktop: return selectedPermissions
                         }
                     }()
+                    let primaryIcon: String = {
+                        switch sessionKind {
+                        case .desktop: return "arrow.right"
+                        case .files: return "folder.badge.gearshape"
+                        case .agent, .shell: return "terminal"
+                        }
+                    }()
                     PrimaryActionButton(
                         title: primaryTitle,
-                        icon: sessionKind == .desktop ? "arrow.right" : "terminal",
+                        icon: primaryIcon,
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
                     ) {

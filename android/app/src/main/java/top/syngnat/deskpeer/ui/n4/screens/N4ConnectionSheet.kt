@@ -5,23 +5,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -31,14 +22,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.SessionKind
@@ -66,13 +54,9 @@ fun N4ConnectionPrepSheet(
     var pinError by remember { mutableStateOf(false) }
     var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
     val isDesktop = sessionKind == SessionKind.DESKTOP
+    val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
     val isRemoteShell = sessionKind == SessionKind.SHELL
-    val selectedKindIndex = when (sessionKind) {
-        SessionKind.AGENT -> 1
-        SessionKind.SHELL -> 2
-        else -> 0
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -106,20 +90,9 @@ fun N4ConnectionPrepSheet(
                 fontSize = N4TokensGen.TextXs,
                 fontWeight = FontWeight.SemiBold,
             )
-            N4SegmentedRow(
-                items = listOf(
-                    stringResource(R.string.session_kind_desktop),
-                    stringResource(R.string.session_kind_agent),
-                    stringResource(R.string.session_kind_shell),
-                ),
-                selectedIndex = selectedKindIndex,
-                onSelect = { idx ->
-                    sessionKind = when (idx) {
-                        1 -> SessionKind.AGENT
-                        2 -> SessionKind.SHELL
-                        else -> SessionKind.DESKTOP
-                    }
-                },
+            N4SessionKindGrid(
+                selectedKind = sessionKind,
+                onSelect = { sessionKind = it },
             )
 
             AnimatedVisibility(
@@ -127,31 +100,7 @@ fun N4ConnectionPrepSheet(
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
-                val hintShape = RoundedCornerShape(N4TokensGen.RadiusMd)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(hintShape)
-                        .background(n4.grooveStart, hintShape)
-                        .border(1.dp, n4.divider, hintShape)
-                        .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Terminal,
-                        contentDescription = null,
-                        tint = n4.focusRing,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = stringResource(
-                            if (isRemoteShell) R.string.session_kind_shell_hint else R.string.session_kind_agent_hint,
-                        ),
-                        color = n4.textSecondary,
-                        fontSize = N4TokensGen.TextXs,
-                    )
-                }
+                N4SessionKindHintBanner(sessionKind = sessionKind)
             }
 
             N4TextField(
@@ -200,6 +149,8 @@ fun N4ConnectionPrepSheet(
             )
 
             val buttonRes = when {
+                isFiles && pin.isNotEmpty() -> R.string.connect_file_transfer_unattended
+                isFiles -> R.string.connect_file_transfer
                 isAgentCli && pin.isNotEmpty() -> R.string.connect_agent_cli_unattended
                 isAgentCli -> R.string.connect_agent_cli
                 isRemoteShell && pin.isNotEmpty() -> R.string.connect_remote_shell_unattended
@@ -210,7 +161,7 @@ fun N4ConnectionPrepSheet(
             N4PrimaryButton(
                 text = stringResource(buttonRes),
                 enabled = device.online,
-                icon = if (!isDesktop) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
+                icon = sessionKindSubmitIcon(sessionKind),
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {
                         pinError = true

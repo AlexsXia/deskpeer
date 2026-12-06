@@ -82,6 +82,7 @@ type SessionState struct {
 	OpenPopover       string // "", "display", "audio", "actions"
 	Diagnostics       SessionDiagnosticsState
 	FileTransfer      FileTransferCardState
+	Files             FileManagerState
 	Terminal          TerminalSessionState
 	Agent             AgentSessionState
 	ToastText         string
@@ -124,6 +125,7 @@ type SessionActions struct {
 	ToggleFullscreen    func()
 	ReconnectTURN       func()
 	Disconnect          func()
+	Files               FileManagerActions
 	Terminal            TerminalActions
 	Agent               AgentSessionActions
 }
@@ -242,6 +244,7 @@ func (a SessionActions) Safe() SessionActions {
 	if out.Disconnect == nil {
 		out.Disconnect = func() {}
 	}
+	out.Files = out.Files.Safe()
 	out.Terminal = out.Terminal.Safe()
 	out.Agent = out.Agent.Safe()
 	return out

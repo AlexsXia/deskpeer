@@ -51,6 +51,7 @@ struct SessionChromeSnapshot: Equatable {
     var headlessMode: Bool
     var shellMode: Bool
     var agentMode: Bool
+    var filesMode: Bool
 
     init(from s: SessionUiState) {
         self.targetName = s.targetName
@@ -79,6 +80,7 @@ struct SessionChromeSnapshot: Equatable {
         self.headlessMode = s.headlessMode
         self.shellMode = s.shellMode
         self.agentMode = s.agentMode
+        self.filesMode = s.filesMode
     }
 }
 
@@ -224,6 +226,61 @@ final class SessionAgentStore: ObservableObject {
 }
 
 @MainActor
+final class SessionFileManagerStore: ObservableObject {
+    @Published var filesMode: Bool = false
+    @Published var state: FileManagerState = FileManagerState()
+
+    private weak var engine: WebRTCSessionEngine?
+
+    func bind(_ engine: WebRTCSessionEngine?) {
+        self.engine = engine
+        if engine == nil {
+            if filesMode { filesMode = false }
+            if state != FileManagerState() { state = FileManagerState() }
+        }
+    }
+
+    func publish(_ uiState: SessionUiState?) {
+        guard let uiState else {
+            if filesMode { filesMode = false }
+            if state != FileManagerState() { state = FileManagerState() }
+            return
+        }
+        if filesMode != uiState.filesMode { filesMode = uiState.filesMode }
+        if state != uiState.fileManagerState { state = uiState.fileManagerState }
+    }
+
+    func prepare() { engine?.prepareFileManager() }
+    func loadLocalDir(_ path: String) { engine?.loadLocalDir(path) }
+    func refreshLocalDir() { engine?.refreshLocalDir() }
+    func goUpLocalDir() { engine?.goUpLocalDir() }
+    func toggleLocalSelection(_ path: String) { engine?.toggleLocalSelection(path) }
+    func toggleLocalSelectAll() { engine?.toggleLocalSelectAll() }
+    func setLocalFilter(_ query: String) { engine?.setLocalFilter(query) }
+    func createLocalDir(name: String) { engine?.createLocalDir(name: name) }
+    func renameLocal(path: String, newName: String) { engine?.renameLocal(path: path, newName: newName) }
+    func deleteLocal(paths: [String]) { engine?.deleteLocal(paths: paths) }
+    func importLocalFiles(urls: [URL], autoUpload: Bool = false) { engine?.importLocalFiles(urls: urls, autoUpload: autoUpload) }
+    func uploadSelectedLocal() { engine?.uploadSelectedLocal() }
+
+    func listRemoteDir(_ path: String) { engine?.listRemoteDir(path) }
+    func refreshRemoteDir() { engine?.refreshRemoteDir() }
+    func goUpRemoteDir() { engine?.goUpRemoteDir() }
+    func toggleRemoteSelection(_ path: String) { engine?.toggleRemoteSelection(path) }
+    func toggleRemoteSelectAll() { engine?.toggleRemoteSelectAll() }
+    func setRemoteFilter(_ query: String) { engine?.setRemoteFilter(query) }
+    func createRemoteDir(name: String) { engine?.createRemoteDir(name: name) }
+    func renameRemote(path: String, newName: String) { engine?.renameRemote(path: path, newName: newName) }
+    func deleteRemote(paths: [String]) { engine?.deleteRemote(paths: paths) }
+    func downloadSelectedRemote() { engine?.downloadSelectedRemote() }
+
+    func cancelTransfer(id: String) { engine?.cancelFileTransfer(id: id) }
+    func clearCompletedTransfers() { engine?.clearCompletedTransfers() }
+    func setQueueExpanded(_ expanded: Bool) { engine?.setTransferQueueExpanded(expanded) }
+    func dismissBanner() { engine?.dismissFileManagerBanner() }
+}
+
+@MainActor
 final class AppViewModel: ObservableObject {
     @Published var isInitialized = false
     @Published var user: User?
@@ -271,6 +328,7 @@ final class AppViewModel: ObservableObject {
     let sessionTelemetry = SessionTelemetryStore()
     let sessionTerminalStore = SessionTerminalStore()
     let sessionAgentStore = SessionAgentStore()
+    let sessionFileManagerStore = SessionFileManagerStore()
 
     var isHeadlessSession: Bool {
         activeSessionState?.headlessMode == true || sessionChromeStore.chrome?.headlessMode == true
@@ -284,8 +342,12 @@ final class AppViewModel: ObservableObject {
         activeSessionState?.agentMode == true || sessionChromeStore.chrome?.agentMode == true
     }
 
+    var isFilesSession: Bool {
+        activeSessionState?.filesMode == true || sessionChromeStore.chrome?.filesMode == true
+    }
+
     var isTerminalSession: Bool {
-        !isAgentSession && (isShellSession || isHeadlessSession)
+        !isAgentSession && !isFilesSession && (isShellSession || isHeadlessSession)
     }
     private let updateChecker = AppUpdateChecker()
     private let networkPathObserver = NetworkPathObserver()
@@ -1240,6 +1302,7 @@ final class AppViewModel: ObservableObject {
         sessionTelemetry.publish(nil)
         sessionTerminalStore.publish(nil)
         sessionAgentStore.bind(nil)
+        sessionFileManagerStore.bind(nil)
         if clearGuest {
             Task { await api.clearGuest() }
         }
@@ -1284,10 +1347,12 @@ final class AppViewModel: ObservableObject {
         activeSessionEngine = engine
         activeSessionState = engine.state
         sessionAgentStore.bind(engine)
+        sessionFileManagerStore.bind(engine)
         sessionChromeStore.publish(engine.state)
         sessionTelemetry.publish(engine.state)
         sessionTerminalStore.publish(engine.state)
         sessionAgentStore.publish(engine.state)
+        sessionFileManagerStore.publish(engine.state)
         let stream = engine.stateStream()
         sessionObserverTask = Task { [weak self] in
             guard let self else { return }
@@ -1308,6 +1373,7 @@ final class AppViewModel: ObservableObject {
                     self.sessionTelemetry.publish(retryBanner)
                     self.sessionTerminalStore.publish(retryBanner)
                     self.sessionAgentStore.publish(retryBanner)
+                    self.sessionFileManagerStore.publish(retryBanner)
                     self.autoRetryTask?.cancel()
                     let preserved = self.capturedAgentStateForReconnect(sessionKind: sessionKind)
                     let preservedShellId = self.capturedShellIdForReconnect(sessionKind: sessionKind)
@@ -1321,10 +1387,12 @@ final class AppViewModel: ObservableObject {
                 self.sessionTelemetry.publish(state)
                 self.sessionTerminalStore.publish(state)
                 self.sessionAgentStore.publish(state)
+                self.sessionFileManagerStore.publish(state)
                 if self.themePreset != "n4" ||
                     self.activeSessionState?.phase != state.phase ||
                     self.activeSessionState?.headlessMode != state.headlessMode ||
                     self.activeSessionState?.shellMode != state.shellMode ||
+                    self.activeSessionState?.filesMode != state.filesMode ||
                     self.activeSessionState?.agentMode != state.agentMode {
                     self.activeSessionState = state
                 }

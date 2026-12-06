@@ -88,6 +88,7 @@ func hostSupportsRemoteShell() bool {
 
 func (a *agent) agentHelloCapabilities(base []string) []string {
 	caps := append([]string(nil), base...)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
 	if hostSupportsRemoteShell() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}
@@ -100,6 +101,7 @@ func (a *agent) agentHelloCapabilities(base []string) []string {
 
 func (a *agent) agentHelloCapabilitiesForShare(base []string) []string {
 	caps := append([]string(nil), base...)
+	caps = appendCapabilityUnique(caps, protocol.CapabilityFiles)
 	if hostSupportsRemoteShell() {
 		caps = appendCapabilityUnique(caps, protocol.CapabilityShell)
 	}

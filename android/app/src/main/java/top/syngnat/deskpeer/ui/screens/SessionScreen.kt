@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Keyboard
@@ -170,6 +171,10 @@ fun SessionScreen(
         TerminalSessionView(viewModel = viewModel, engine = engine, onExit = onExit)
         return
     }
+    if (state.filesMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+        FileManagerScreen(engine = engine, isOverlay = false, onCloseOrExit = onExit)
+        return
+    }
     val activity = remember(context) { context.findActivity() }
     var controlsVisible by rememberSaveable { mutableStateOf(false) }
     var pointerMode by rememberSaveable { mutableStateOf(PointerControlMode.DEFAULT) }
@@ -178,6 +183,7 @@ fun SessionScreen(
     var leftPadHeld by remember { mutableStateOf(false) }
     var sessionOrientation by rememberSaveable { mutableStateOf(SessionOrientation.DEFAULT) }
     var showInlineKeyboard by rememberSaveable { mutableStateOf(false) }
+    var showFileManager by rememberSaveable { mutableStateOf(false) }
     var showMonitors by rememberSaveable { mutableStateOf(false) }
     var showQuality by rememberSaveable { mutableStateOf(false) }
     var showGestures by rememberSaveable { mutableStateOf(false) }
@@ -193,6 +199,7 @@ fun SessionScreen(
 
     BackHandler {
         when {
+            showFileManager -> showFileManager = false
             showInlineKeyboard -> showInlineKeyboard = false
             showMonitors -> showMonitors = false
             showQuality -> showQuality = false
@@ -215,11 +222,12 @@ fun SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(activity, state.agentMode, state.shellMode) {
+    val nonVideoMode = state.agentMode || state.shellMode || state.filesMode
+    DisposableEffect(activity, nonVideoMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = if (state.agentMode || state.shellMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        val controller = if (nonVideoMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
@@ -229,8 +237,8 @@ fun SessionScreen(
         }
     }
 
-    LaunchedEffect(activity, sessionOrientation, state.agentMode, state.shellMode) {
-        if (!state.agentMode && !state.shellMode) {
+    LaunchedEffect(activity, sessionOrientation, nonVideoMode) {
+        if (!nonVideoMode) {
             activity?.requestedOrientation = sessionOrientation.toAndroidRequestedOrientation()
         }
     }
@@ -614,6 +622,11 @@ fun SessionScreen(
                             controlsVisible = false
                             showInlineKeyboard = true
                         },
+                        onFiles = {
+                            controlsVisible = false
+                            showInlineKeyboard = false
+                            showFileManager = true
+                        },
                         onMonitor = { showMonitors = true },
                         onQuality = { showQuality = true },
                         onGestures = { showGestures = true },
@@ -653,6 +666,13 @@ fun SessionScreen(
                     onExit = onExit,
                 )
             }
+        }
+        if (showFileManager && engine != null && state.phase == SessionPhase.CONNECTED) {
+            FileManagerScreen(
+                engine = engine,
+                isOverlay = true,
+                onCloseOrExit = { showFileManager = false },
+            )
         }
     }
 
@@ -1076,6 +1096,7 @@ private fun SessionToolRail(
     onScrollUp: () -> Unit,
     onScrollDown: () -> Unit,
     onKeyboard: () -> Unit,
+    onFiles: () -> Unit,
     onMonitor: () -> Unit,
     onQuality: () -> Unit,
     onGestures: () -> Unit,
@@ -1120,6 +1141,7 @@ private fun SessionToolRail(
             onClick = onShowDesktop,
         )
         HudTool(Icons.Outlined.Keyboard, stringResource(R.string.session_tool_keyboard), enabled = state.permissions.keyboard, onClick = onKeyboard)
+        HudTool(Icons.Outlined.FolderCopy, stringResource(R.string.session_tool_files), enabled = state.permissions.files, onClick = onFiles)
         HudTool(Icons.Outlined.TouchApp, stringResource(R.string.session_tool_left_click), enabled = state.permissions.mouse, onClick = onLeftClick)
         HudTool(Icons.Outlined.Mouse, stringResource(R.string.session_tool_right_click), enabled = state.permissions.mouse, onClick = onRightClick)
         HudTool(Icons.Outlined.KeyboardArrowUp, null, enabled = state.permissions.mouse, onClick = onScrollUp)
@@ -1202,7 +1224,11 @@ private fun SessionConnectionStage(state: SessionChromeState) {
             Text(
                 text = when (state.phase) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(
-                        if (state.shellMode) R.string.shell_session_waiting_title else R.string.session_waiting_title,
+                        when {
+                            state.filesMode -> R.string.files_session_waiting_title
+                            state.shellMode -> R.string.shell_session_waiting_title
+                            else -> R.string.session_waiting_title
+                        },
                     )
                     SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_title)
                     else -> stringResource(R.string.session_preparing)
@@ -1215,10 +1241,15 @@ private fun SessionConnectionStage(state: SessionChromeState) {
             Text(
                 text = when (state.phase) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(
-                        if (state.shellMode) R.string.shell_session_waiting_body else R.string.session_waiting_body,
+                        when {
+                            state.filesMode -> R.string.files_session_waiting_body
+                            state.shellMode -> R.string.shell_session_waiting_body
+                            else -> R.string.session_waiting_body
+                        },
                     )
                     SessionPhase.NEGOTIATING -> stringResource(
                         when {
+                            state.filesMode -> R.string.files_session_negotiating_body
                             state.agentMode -> R.string.agent_session_negotiating_body
                             state.shellMode -> R.string.shell_session_negotiating_body
                             else -> R.string.session_negotiating_body

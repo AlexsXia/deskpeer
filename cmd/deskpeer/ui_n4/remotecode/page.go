@@ -245,49 +245,17 @@ func renderDialRightWing(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			kit.Banner(c, tok, icons.Alert, act.Translate("Connection failed"), dial.ErrorText, styles.ToneDanger, nil)
 		}
 
-		// Session Kind Groove: Remote Desktop vs Agent CLI vs Remote Shell
+		// Session Kind Groove: Remote Desktop vs Agent CLI vs Remote Shell vs File Transfer
 		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
 			{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
 			{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
 			{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
+			{Label: act.Translate("File Transfer"), Icon: icons.Folder},
 		}, dial.SessionKind, true, false, reduceMotion, act.SetDialSessionKind)
 
-		// Requested Session Permission Mode (Desktop only)
-		if dial.SessionKind == 1 {
-			kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
-				ui.Icon(c, icons.SVG(icons.Cpu)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
-				ui.Text(c, act.Translate("Agent CLI only — no screen sharing or free shell.")).
-					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
-			})
-		} else if dial.SessionKind == 2 {
-			kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
-				ui.Icon(c, icons.SVG(icons.Terminal)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
-				ui.Text(c, act.Translate("Remote Shell only — interactive command-line terminal, no screen video.")).
-					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
-			})
-		} else {
-			kit.GrooveRow(c, tok, 8, 12, 10, styles.RadiusMD, func() {
-				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-					ui.Text(c, act.Translate("Requested access")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary)
-					ui.Text(c, act.Translate("Host can adjust permissions before accepting.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
-				})
-				kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-					{Label: act.Translate("Full")},
-					{Label: act.Translate("View")},
-					{Label: act.Translate("Files")},
-				}, dial.PermissionPreset, false, false, reduceMotion, act.SetDialPermission)
-			})
-		}
+		renderDialAccessHint(c, tok, dial, act, reduceMotion)
 
-		cta := act.Translate("Connect remote desktop")
-		if dial.SessionKind == 1 {
-			cta = act.Translate("Connect Agent CLI")
-		} else if dial.SessionKind == 2 {
-			cta = act.Translate("Connect Remote Shell")
-		}
-		if dial.Busy {
-			cta = act.Translate("Connecting…")
-		}
+		cta := dialCTALabel(dial, act)
 		kit.PrimaryButton(c, tok, cta, kit.ButtonOpts{
 			Icon:         icons.Play,
 			TrailingIcon: icons.ArrowRight,
@@ -304,6 +272,57 @@ func renderDialRightWing(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
 		})
 	})
+}
+
+func renderDialAccessHint(c *ui.Context, tok styles.Tokens, dial uibridge.RemoteDialState, act uibridge.Actions, reduceMotion bool) {
+	switch dial.SessionKind {
+	case 1:
+		kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
+			ui.Icon(c, icons.SVG(icons.Cpu)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
+			ui.Text(c, act.Translate("Agent CLI only — no screen sharing or free shell.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+		})
+	case 2:
+		kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
+			ui.Icon(c, icons.SVG(icons.Terminal)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
+			ui.Text(c, act.Translate("Remote Shell only — interactive command-line terminal, no screen video.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+		})
+	case 3:
+		kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
+			ui.Icon(c, icons.SVG(icons.Folder)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
+			ui.Text(c, act.Translate("File Transfer only — dual-pane remote file browser, no screen video or input.")).
+				FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
+		})
+	default:
+		kit.GrooveRow(c, tok, 8, 12, 10, styles.RadiusMD, func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+				ui.Text(c, act.Translate("Requested access")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary)
+				ui.Text(c, act.Translate("Host can adjust permissions before accepting.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
+			})
+			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+				{Label: act.Translate("Full")},
+				{Label: act.Translate("View")},
+				{Label: act.Translate("Files")},
+			}, dial.PermissionPreset, false, false, reduceMotion, act.SetDialPermission)
+		})
+	}
+}
+
+func dialCTALabel(dial uibridge.RemoteDialState, act uibridge.Actions) string {
+	if dial.Busy {
+		return act.Translate("Connecting…")
+	}
+	switch dial.SessionKind {
+	case 1:
+		return act.Translate("Connect Agent CLI")
+	case 2:
+		return act.Translate("Connect Remote Shell")
+	case 3:
+		return act.Translate("Connect File Transfer")
+	default:
+		return act.Translate("Connect remote desktop")
+	}
 }
 
 func splitCodeBlocks(raw string) [3]string {

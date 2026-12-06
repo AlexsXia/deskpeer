@@ -83,6 +83,17 @@ private struct RootContentView: View {
                             onDisconnect: { vm.disconnectSession() }
                         )
                         .id(ObjectIdentifier(engine))
+                    } else if vm.isFilesSession {
+                        N4FileManagerView(
+                            presentation: .standalone,
+                            engine: engine,
+                            chromeStore: vm.sessionChromeStore,
+                            fileStore: vm.sessionFileManagerStore,
+                            telemetry: vm.sessionTelemetry,
+                            onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                            onDisconnect: { vm.disconnectSession() }
+                        )
+                        .id(ObjectIdentifier(engine))
                     } else if vm.isTerminalSession {
                         N4TerminalSessionView(
                             engine: engine,
@@ -99,6 +110,7 @@ private struct RootContentView: View {
                             chromeStore: vm.sessionChromeStore,
                             agentStore: vm.sessionAgentStore,
                             terminalStore: vm.sessionTerminalStore,
+                            fileStore: vm.sessionFileManagerStore,
                             telemetry: vm.sessionTelemetry,
                             initialPointerMode: vm.defaultPointerMode,
                             initialSensitivity: vm.trackpadSensitivity,
@@ -118,6 +130,17 @@ private struct RootContentView: View {
                         engine: engine,
                         chromeStore: vm.sessionChromeStore,
                         agentStore: vm.sessionAgentStore,
+                        telemetry: vm.sessionTelemetry,
+                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                        onDisconnect: { vm.disconnectSession() }
+                    )
+                    .id(ObjectIdentifier(engine))
+                } else if vm.isFilesSession {
+                    ClassicFileManagerView(
+                        presentation: .standalone,
+                        engine: engine,
+                        chromeStore: vm.sessionChromeStore,
+                        fileStore: vm.sessionFileManagerStore,
                         telemetry: vm.sessionTelemetry,
                         onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
                         onDisconnect: { vm.disconnectSession() }

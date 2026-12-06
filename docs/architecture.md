@@ -263,7 +263,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 屏幕主链路在自动模式下按 `AV1 → VP9 → VP8` 优先级选择双方共同支持的编码；当某一档失败时按 `AV1 → VP9 → VP8` 自动回退，VP8 再失败就停止视频并显示错误，不再回退 JPEG。Windows 优先使用纯 Go DXGI Desktop Duplication 采集并通过 raw pipe 喂给 FFmpeg（含 `LocalSystem` 独立线程附着 `Default`/`Winlogon` 桌面；不可用时回退 `gdigrab`），macOS 优先使用 ScreenCaptureKit 连续流（回退 `avfoundation`），Linux X11 使用带 SHM 的 `xcbgrab`、Wayland 会话优先通过 `xdg-desktop-portal` + PipeWire 流采集；编码器优先级依次为硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）→ `libsvtav1`、`libvpx-vp9`（true CBR）、`libvpx`（true CBR + `-slices 4`），输出 IVF 后由 Go 侧按 RTP 分片。AV1 在编码端与解码端都具备能力时即可协商并作为默认首选。
 
-控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径默认 60 fps（可选 90/120，但不超过被采集显示器刷新率；最高到 1440p），默认 1080p 约 12 Mbps、1440p 约 16 Mbps，4K 编码前先降到 1440p/30；TURN 路径不硬限 720p 分辨率（与 P2P 共享 1440p 编码上限），码率、帧率与 4:4:4 随所选节点的 `turn_nodes[i].max_kbps` 动态伸缩（1 Mbps–1 Gbps，未下发时回退默认 3.2 Mbps，可用 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖）：例如 3M 节点（`2400`）自动 2.1M / 上限 2.4M / 30 fps、4M 节点（`3200`）自动 2.8M / 上限 3.2M / 30 fps、20M 节点（`16000`）开放 4–16M / 60–120 fps 与 Sharp Text 4:4:4、200M/1G 节点开放完整 100 Mbps / 120 fps / 4:4:4；桌面、Android 与 iOS 三端码率滑块、预设挡位和 `TURN ≤ X Mbps` 徽标均同步跟随当前节点，低带宽（≤ 4 Mbps）节点改动不会覆盖用户已保存的 P2P 码率偏好。TURN 模式下控制端仅使用本地 relay 候选并接受 Agent 远端直连候选以优先建立单跳中继（`controller-relay ↔ agent-srflx`），不可达时自动回退双跳中继。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 2 秒；控制端使用随 RTT 伸缩的 RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，按 7.2 节的乘性降/乘性升与编码器重启冷静期调节码率；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 按节点带宽 `9/16` 比例限流（1–4 Mbps）。
+控制端和 Agent 在 SDP 之前交换 `session.request.video_codecs` 与 `session.accept.video_codecs`。控制端按双方共同能力预建多条 `RECV_ONLY` 视频 m-line（顺序 AV1、VP9、VP8），Agent 为每条被接受的 m-line 建立对应 track；`video.settings.codec` 只切换 active track，不重新协商 SDP。这样 AV1 运行中失败可以切到预协商的 VP9，VP9 失败再切到 VP8。P2P 路径默认 60 fps（可选 90/120，但不超过被采集显示器刷新率；最高到 1440p），默认 1080p 约 12 Mbps、1440p 约 16 Mbps，4K 编码前先降到 1440p/30；TURN 路径不硬限 720p 分辨率（与 P2P 共享 1440p 编码上限），码率、帧率与 4:4:4 随所选节点的 `turn_nodes[i].max_kbps` 动态伸缩（1 Mbps–1 Gbps，未下发时回退默认 3.2 Mbps，可用 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖）：例如 3M 节点（`2400`）自动 1.8M / 上限 2.4M / 30 fps、4M 节点（`3200`）自动 2.4M / 上限 3.2M / 30 fps（对 `≤ 4 Mbps` 窄带中继保留 25% 协议头与突发余量防 `coturn max-bps` 丢包）、20M 节点（`16000`）开放 4–16M / 60–120 fps 与 Sharp Text 4:4:4、200M/1G 节点开放完整 100 Mbps / 120 fps / 4:4:4；桌面、Android 与 iOS 三端码率滑块、预设挡位和 `TURN ≤ X Mbps` 徽标均同步跟随当前节点，低带宽（≤ 4 Mbps）节点改动不会覆盖用户已保存的 P2P 码率偏好。TURN 模式下控制端仅使用本地 relay 候选并接受 Agent 远端直连候选以优先建立单跳中继（`controller-relay ↔ agent-srflx`），不可达时自动回退双跳中继。VP9 软件编码以 1080p30 作为首要验收档位。关键帧间隔约 2 秒（上限 180 帧）；控制端使用随 RTT 伸缩的 RTP 重排序窗口，缺口时丢弃残缺帧并发送 PLI。Agent 读取 RTCP Receiver Report 的 `FractionLost`，按 7.2 节的乘性降/乘性升、拥塞天花板记忆与编码器重启冷静期调节码率；文件传输期间视频降到 15 fps，P2P 限制约 4 Mbps、TURN 按节点带宽 `9/16` 比例限流（1–4 Mbps）。
 
 键鼠、剪贴板、文件和控制继续走 WebRTC DataChannel；系统声音/麦克风当前仍为 PCM16 DataChannel。AV1 编码失败时 Agent 先把 `video.status.codec` 切到 VP9（无 VP9 时切 VP8），VP9 失败再切 VP8；VP8 再失败时发送明确的视频错误并停止编码，不再建立 JPEG 屏幕通道。控制端解码器连续失败后通过 `video.fallback.codec` 请求下一档编码（AV1 → VP9 → VP8），收到新的 `video.status` 后切换解码器；VP8 解码也失败时停止视频并显示错误。
 
@@ -281,12 +281,13 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `input` | DataChannel reliable | 点击、按键、滚轮等不可丢事件 |
 | `pointer` | DataChannel unordered | 高频鼠标移动，允许丢包，只保留最新位置 |
 | `clipboard` | DataChannel reliable | 文本和图片剪贴板；文件列表先转为 `files` 批次 |
-| `files` | DataChannel reliable | 双向文件、剪贴板文件批次的元数据、分块和校验 |
+| `files` | DataChannel reliable | 双向文件、文件夹递归任务与剪贴板文件批次的元数据（含 `dest_dir`/`rel_path`/`transfer_id`）、分块和校验 |
+| `fs` | DataChannel reliable | 双向双栏文件管理器控制通道：远端快捷入口/盘符（`hello`/`roots`）、分片目录列举（`list`，单帧 ≤ 52 KiB）、`mkdir`/`rename`/`delete`、远端发起下载（`download`/`download_ack`）与取消（`cancel_transfer`） |
 | `audio-system` | DataChannel PCM16 | 被控端系统声音，当前实现 |
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
 | `terminal` | DataChannel reliable | 无桌面（Headless CLI）Linux 被控端交互式 PTY 终端（JSON + Base64 字节流 + 窗口缩放），与 `files` 协同工作，跳过视频采集 |
 | `agent` | DataChannel reliable | 远程 Agent CLI 模式（`session_kind="agent"`）专用通道：白名单 Agent 目录、受限工作区浏览、流式对话事件（`run`/`cancel`/`event`）、本地会话续聊及受限 Agent PTY（单帧上限 `58 KiB < 64 KiB`） |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、会话权限结果、状态和错误 |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、文件传输模式通知（`files.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -300,18 +301,18 @@ AV1/VP9/VP8 轨道在 SDP 中预先协商，但同一时刻只激活一条屏幕
 
 ### 7.2 编码策略
 
-- Windows/macOS/Linux 屏幕主链路使用 FFmpeg 硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）或 `libsvtav1`、VP9 `libvpx-vp9`、VP8 `libvpx`。`libvpx-vp9`/`libvpx` 通过 `-minrate == -maxrate == -b:v` 锁定 `VPX_CBR`、VP8 启用 `-slices 4` 并发切片解码，统一输出 4:2:0 8-bit、关闭 B 帧，关键帧间隔约 2 秒（持续 PLI 风暴时触发快速恢复）。
-- P2P 有效帧率最高 120 fps，但始终不超过被采集显示器的刷新率（60Hz 屏上选 90/120 实际按 60 编码；macOS ProMotion 屏用 `CVDisplayLink` 名义刷新率兜底）；源为 4K 时编码前先缩到 1440p/30。TURN 不再硬限 1280×720 分辨率（最高仍遵循 1440p 编码上限），其码率上限、帧率上限（`< 8M` 限 30 fps、`< 16M` 限 60 fps、`≥ 16M` 开放 120 fps）及 Sharp Text 4:4:4（`≥ 12M` 开放）随所选 TURN 节点的 `max_kbps`（`DESKPEER_TURN_MAX_KBPS`，支持 `1000–1000000` kbps）动态调节；未下发时回退默认 3.2 Mbps 上限 / 2.8 Mbps 自动目标（适配 4 Mbps 服务器并留出协议开销与关键帧余量，可通过 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖），200M/1G 等高带宽中继节点可无缝开放至完整 P2P 100 Mbps 上限。P2P 默认码率约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps；用户「码率上限」只作上限，P2P 与高带宽 TURN 的实际目标均不超过约 0.3 bpp 的质量天花板（1080p60 ≈ 37 Mbps、1440p60 ≈ 66 Mbps）。
-- 软件编码速度档位（`video.settings.encoder_speed`：`""`/`"auto"`、`"quality"`、`"balanced"`、`"fast"`，默认自动；Agent 在 `video.status.video.encoder_speed_active` 回报实际档位）：`libsvtav1` 映射至 `-preset 8/9/10`（8 启用屏幕内容工具、清晰度 +2 dB 且体积省 ~28%），`libvpx-vp9` 映射至 `-cpu-used 7/8/8`，`libvpx` 映射至 `-cpu-used 8/10/12`。自动模式按被控端 CPU 核数/架构与像素率选档，并在恒定帧率软编连续两个 3 秒窗口吞吐低于目标帧率 75% 时自动降档；三端控制会话菜单（Legacy + N4）均提供手动切换并本地持久化。
-- 原生采集（DXGI / ScreenCaptureKit）只在画面变化时出帧；对按标称帧率码控的编码器（`libsvtav1` 与硬件 AV1），pump 每个帧间隔重复上一帧，使编码器真实输入帧率等于 `fps-num`，避免静态/低动态画面码率被摊薄而发糊；libvpx 使用墙钟时间戳并保持 500 ms 保活。
-- macOS 锁定/解锁会使 ScreenCaptureKit 会话失效。Agent 每 250 ms 检查 `CGSSessionScreenIsLocked`，锁屏态改用 `CGDisplayCreateImage` 兼容抓帧（最高 15 fps 新鲜帧；编码器仍按目标 FPS 补帧），解锁后重建 ScreenCaptureKit；`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 可强制旧路径。该路径不依赖 root helper 或 Apple 的 Persistent Content Capture entitlement。
-- RTP 发包整形（`cmd/deskpeer-agent/video_pacing.go`）：P2P 及高带宽 TURN（目标码率 > 6 Mbps）按目标码率 2 倍整形（关键帧最多摊到约 4 个帧间隔，60fps ≤ 90 ms）；低带宽 TURN（目标码率 ≤ 6 Mbps，如 3M/4M 节点）按目标码率 1.1 倍紧致整形（关键帧窗口上限 350 ms），确保叠加 ~10% 协议头后不击穿窄带中继队列。
+- Windows/macOS/Linux 屏幕主链路使用 FFmpeg 硬件 AV1（`av1_nvenc`/`av1_qsv`/`av1_mf`）或 `libsvtav1`（`rtc=1:rc=2` + VBV `buf-sz=500:buf-initial-sz=250:buf-optimal-sz=350:undershoot-pct=95:overshoot-pct=5` 防止首秒/切屏码率超调）、VP9 `libvpx-vp9`、VP8 `libvpx`。`libvpx-vp9`/`libvpx` 通过 `-minrate == -maxrate == -b:v`（不传 `-crf`）锁定严格 `VPX_CBR` 并收紧 `-overshoot-pct 5` 与 `-max-intra-rate 120/160`，VP8 启用 `-slices 4` 并发切片解码，统一默认输出 4:2:0 8-bit（P2P / 高带宽 TURN 可选 VP9 Profile 1 4:4:4）、关闭 B 帧，关键帧间隔约 2 秒（上限 180 帧，持续 PLI 风暴时触发快速恢复）。
+- P2P 有效帧率最高 120 fps，但始终不超过被采集显示器的刷新率（60Hz 屏上选 90/120 实际按 60 编码；macOS ProMotion 屏用 `CVDisplayLink` 名义刷新率兜底）；源为 4K 时编码前先缩到 1440p/30。TURN 不再硬限 1280×720 分辨率（最高仍遵循 1440p 编码上限），其码率上限、帧率上限（`< 8M` 限 30 fps、`< 16M` 限 60 fps、`≥ 16M` 开放 120 fps）及 Sharp Text 4:4:4（`≥ 12M` 开放）随所选 TURN 节点的 `max_kbps`（`DESKPEER_TURN_MAX_KBPS`，支持 `1000–1000000` kbps）动态调节；未下发时回退默认 3.2 Mbps 上限 / 2.4 Mbps 自动目标（适配 4 Mbps 服务器 `coturn max-bps=400000` 并为协议头与关键帧保留余量，可通过 `DESKPEER_RELAY_MAX_BITRATE_KBPS` 覆盖），200M/1G 等高带宽中继节点可无缝开放至完整 P2P 100 Mbps 上限。P2P 默认码率约为 720p 8 Mbps、1080p 12 Mbps、1440p 16 Mbps；用户「码率上限」只作上限，P2P 与高带宽 TURN 的实际目标均不超过约 0.3 bpp 的质量天花板（1080p60 ≈ 37 Mbps、1440p60 ≈ 66 Mbps）。
+- 软件编码速度档位（`video.settings.encoder_speed`：`""`/`"auto"`、`"quality"`、`"balanced"`、`"fast"`，默认自动；Agent 在 `video.status.video.encoder_speed_active` 回报实际档位）：`libsvtav1` 映射至 `-preset 8/9/10`（8 启用屏幕内容工具、清晰度 +2 dB 且体积省 ~28%），`libvpx-vp9` 映射至 `-cpu-used 7/8/8`，`libvpx` 映射至 `-cpu-used 8/10/12`。自动模式按被控端 CPU 核数/架构、像素率与 4:4:4 负载权重（4:4:4 像素权重 ×2，避免 Apple Silicon 1080p60 4:4:4 卡在 `cpu-used=7` 吞吐边缘）选档，并在恒定帧率软编（含 DXGI / ScreenCaptureKit / CGDisplay 恒定流上的 `libsvtav1`/`libvpx-vp9`/`libvpx`）连续两个 3 秒窗口吞吐低于目标帧率 75% 时自动降档；三端控制会话菜单（Legacy + N4）均提供手动切换并本地持久化。
+- 原生采集（DXGI / ScreenCaptureKit / macOS 锁屏 CGDisplay）经三缓冲异步管道 `asyncRawPipeWriter` 喂入编码器，避免大帧写管道阻塞抓屏；对所有原生恒定流编码器均按标称帧间隔补发上一帧，使编码器真实输入帧率等于标称帧率，避免静态/低动态画面码率被摊薄或 FPS 跌落。
+- macOS 锁定/解锁会使 ScreenCaptureKit 会话失效。`DeskPeerAgent.app` 声明 `NSAppSleepDisabled=true`，远程会话期间持有 `PreventUserIdleDisplaySleep` + `PreventUserIdleSystemSleep` + `NSProcessInfo` `NSActivityUserInitiated | NSActivityLatencyCritical` 防止锁屏 App Nap 与能效核限频，并在桌面会话开始时主动唤醒息屏显示器。Agent 每 250 ms 检查 `CGSSessionScreenIsLocked`，锁屏态自动切到后台异步双缓冲 `CGDisplayCreateImage` + Accelerate `vImage` BT.709 `yuv420p` 采集（最高 30 fps 新鲜帧、永不阻塞读帧协程、省去 FFmpeg BGRA→YUV 缩放开销），解锁后重建 ScreenCaptureKit；`DESKPEER_CAPTURE_BACKEND=sck|avfoundation` 可强制旧路径。该路径不依赖 root helper 或 Apple 的 Persistent Content Capture entitlement。
+- RTP 发包整形（`cmd/deskpeer-agent/video_pacing.go`）：采用跨帧有状态漏桶线上整形器 `rtpStreamPacer`（计入每包 ~56 B 的 IP/UDP/TURN/SRTP 封装头开销）。P2P 及高带宽 TURN（目标码率 > 6 Mbps）按目标码率 2 倍整形（允许 4 包突发）；窄带 TURN（目标码率 ≤ 6 Mbps，如 3M/4M 节点）按 `min(节点上限×94%, 目标码率×118%)` 严格约束连续线上速率（仅允许 2 包突发），跨连续帧持续平滑流量，彻底避免击穿 `coturn max-bps` 令牌桶。
 - TURN 单跳中继：控制器请求 `transport=turn` 时仅本地启用 `ICETransportPolicyRelay`（`ForceRelay: true`）并允许接受远端直连候选（`srflx`/`host`/`relay`），Agent 侧仅在显式设置 `DESKPEER_FORCE_TURN` 时强制本地 relay-only，常规 TURN 会话允许同时收集直连与 relay 候选，使 ICE 优先走单跳 `controller-relay ↔ agent-srflx`（节省一半 TURN 带宽与端口开销），受限网络或旧端自动回退双跳 `relay ↔ relay`。
 - 分辨率默认目标显示器的原生尺寸，用户可显式选择降档预设。采集帧在编码前缩放到目标尺寸，文字清晰度优先于额外降采样。
-- VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 锁定 profile 0。
+- VP8/VP9/AV1 payload 使用 90000 Hz RTP 时钟、1200 字节 MTU、Pion 对应 payloader 和每帧末尾 marker；VP9 4:2:0 锁定 profile 0，4:4:4 使用 profile 1。
 - 编码器启动失败、运行中断、FFmpeg 缺失或 10–15 秒内没有首帧时，Agent 按 AV1→VP9→VP8 回退；VP8 仍失败则停止视频并上报 `video_failed`，不再生成 JPEG 帧。控制端显示明确错误，不会停留在“等待画面”或静默降级。
-- 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 1.8 Mbps；Agent 读取 RTCP Receiver Report 的 `FractionLost` 做乘性降（丢包 ≥ 10% 时按丢包比例、每步最多减半）/ 乘性升（≤ 2% 时 ×1.25+5，冷却 15 s）。每次编码器重启后的首帧起 3 s 为冷静期，期间丢包报告与 PLI 不触发降码率或“PLI 风暴”重启；码率滑块等连续设置变更在 Agent 端合并（静默 200 ms、最长 700 ms）后只重启一次编码器。切换显示器时即使新旧显示器分辨率/刷新率相同也会重启采集。
-- 控制端把 RTP 包交给 Pion `ivfwriter` 重建 IVF，再让 FFmpeg 以 `-f ivf` 解码为 I420；RTP 接收端使用 30 ms 重排窗口，缺口时丢弃残缺帧并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
+- 文件传输期间降到 15 fps，并将 P2P 码率限制在约 4 Mbps、TURN 限制在约 1.8 Mbps；Agent 读取 RTCP Receiver Report 的 `FractionLost` 做乘性降（丢包 ≥ 10% 时按丢包比例、每步最多减半）/ 乘性升（≤ 2% 时 ×1.25+5，冷却 15 s）。每次丢包降档或高码率 PLI 风暴降档后记录拥塞天花板（发生拥塞档位的 85%）并抑制 < 8% 的微幅回升重启，仅在持续 90 秒无拥塞后才逐步向上探测 +10%，用户手动改码率或 P2P↔TURN 切换时重置天花板，彻底消除每 15 秒一次的码率锯齿与编码器反复重启。每次编码器重启后的首帧起 3 s 为冷静期，期间丢包报告与 PLI 不触发降码率或“PLI 风暴”重启；码率滑块等连续设置变更在 Agent 端合并（静默 200 ms、最长 700 ms）后只重启一次编码器。切换显示器时即使新旧显示器分辨率/刷新率相同也会重启采集。
+- 控制端把 RTP 包交给 Pion `ivfwriter` 重建 IVF，再让 FFmpeg 以 `-f ivf` 解码输出 Y4M；硬解固定 `-threads 1` 避免多 GPU 表面排队延迟，VP9/VP8 软解指定 `-thread_type slice` 消除帧级前瞻延迟，4:4:4 流自动绕过 4:2:0 硬解路径并启用多线程并行 `YUV444 → RGBA` 转换。RTP 接收端使用随 RTT 伸缩的重排窗口，缺口时丢弃残缺帧并发送 PLI。控制端拒绝超过 16,777,216 像素的 Y4M 帧，同时把相同上限传给 FFmpeg `max_pixels`。
 - 音频当前仍为 PCM16 DataChannel；Opus RTP、AEC/NS/AGC 是后续目标。
 - Windows 包内的 FFmpeg 使用按需裁剪的 LGPL-2.1-or-later shared build，源码固定在 FFmpeg commit `8524289d26289716f667e3386378a02c69272332`；仓库内归档在构建时校验 SHA-256。FFmpeg 作为独立进程运行，客户端和 Agent 不静态链接 GPL 组件。
 - H.264 不再进入 SDP、不再启动编码器或解码器；旧版本互操作不在本次范围内。
@@ -377,12 +378,15 @@ type Frame struct {
 
 ### 8.4 文件传输
 
-- 支持控制端到被控端、被控端到控制端两个方向；双方会话工具栏均可主动选择文件发送。
-- 元数据：`file_id`、文件名、大小、修改时间、SHA-256，以及可选的剪贴板批次标识。
-- 分块 256 KiB，窗口 32 块，支持断点续传和取消。
-- 接收端拒绝路径穿越、保留设备名和非普通文件，默认落到 `Downloads/DeskPeer`。
-- 接收端选择不冲突的文件名；完成后校验 SHA-256；失败保留 `.part` 文件供续传。
-- 文件传输和剪贴板文件批次共用 `files` 通道，发送端串行化，接收端按文件 ID 与批次索引并行组装。
+- 支持双入口与全端左右展开双栏文件管理布局（Desktop Classic 12T + N4 Ceramic；Android & iOS 平板/横屏双栏 + 手机竖屏本机/远端双标签，同时兼容旧版被控端快速发送）：
+  - **会话内工具栏入口**：远程桌面会话中一键切出/收起双栏文件管理器（不中断画面流）；
+  - **独立文件传输模式（`session_kind = "files"`）**：无视频/无音频/无键鼠控制的纯文件会话，被控端在 `client.hello` 通告 `files` 能力并以 `Headless: true`、`Permissions: FilesOnlyPermissions()` 接受，宿主机审批与悬浮条均与桌面控制完全隔离。
+- **双通道分离**：浏览与目录操作走独立 `fs` DataChannel（`hello`/`roots`/分片 `list` ≤ 52 KiB/`mkdir`/`rename`/`delete`/`download`/`download_ack`/`cancel_transfer`），大文件数据流走 `files` DataChannel（256 KiB 分块、32 块窗口、SHA-256 校验、支持 `dest_dir`/`rel_path`/`transfer_id` 递归文件夹上传下载，避免阻塞浏览与控制通道）。
+- **安全边界**：
+  - 接收端拒绝路径穿越（`SafeName` + `SafeRelPath`，深度上限 16，阻断 `..`/`\`/驱动器前缀/保留设备名）与剪贴板批次自定义目录；
+  - Windows `LocalSystem`（`DeskPeerService`）运行被控端时，所有 `fs` 操作与 `files` 落盘均经 `winlock.WithActiveConsoleUserFS` 模拟活动控制台用户并经 `winlock.RejectReparsePointPath` 阻断符号链接/Junction 逃逸（遵循 `L-056`）；`delete`/`rename` 硬拦截根目录、盘符根与用户主目录本身；
+  - 控制端接收远端下载文件时绝不信任远端发来的 `dest_dir`，仅按控制端本地为该 `transfer_id` 预先批准的目标目录落盘（`SetDestResolver`），默认回退 `Downloads/DeskPeer`。
+- 接收端选择不冲突的文件名；完成后校验 SHA-256；失败保留 `.part` 文件供续传；底部提供可折叠传输队列（状态、进度、取消、清空已完成、打开本地目录）。
 
 ### 8.5 音频
 

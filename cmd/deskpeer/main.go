@@ -78,8 +78,8 @@ type app struct {
 	deviceSortByName bool
 	expandedDeviceID   string
 	connectMode             int
-	connectSessionKind      int // 0=desktop, 1=agent, 2=shell (Devices / Workbench)
-	quickConnectSessionKind int // 0=desktop, 1=agent, 2=shell (Remote Code / Guest dial)
+	connectSessionKind      int // 0=desktop, 1=agent, 2=shell, 3=files (Devices / Workbench)
+	quickConnectSessionKind int // 0=desktop, 1=agent, 2=shell, 3=files (Remote Code / Guest dial)
 	pendingShellID          string
 	transportMode           int
 	closeBehavior        int

@@ -427,6 +427,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val perms = when (normalizedKind) {
             SessionKind.AGENT -> Permissions.agentOnly()
             SessionKind.SHELL -> Permissions.shellOnly()
+            SessionKind.FILES -> Permissions.filesOnly()
             else -> guestPermissionsForMode(permissionMode)
         }
         launchEngine(

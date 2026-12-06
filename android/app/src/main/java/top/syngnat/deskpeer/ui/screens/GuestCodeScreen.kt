@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
@@ -91,6 +92,7 @@ fun GuestCodeScreen(
     var connectMode by rememberSaveable { mutableIntStateOf(0) } // 0=Manual approval, 1=Unattended (permanent device code + PIN)
     var sessionKind by rememberSaveable { mutableStateOf(SessionKind.DESKTOP) }
     val isDesktop = sessionKind == SessionKind.DESKTOP
+    val isFiles = sessionKind == SessionKind.FILES
     val isAgentCli = sessionKind == SessionKind.AGENT
     val isRemoteShell = sessionKind == SessionKind.SHELL
     var unattendedPin by rememberSaveable { mutableStateOf("") }
@@ -252,22 +254,33 @@ fun GuestCodeScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                // Session Kind Switcher (Remote Desktop | Agent CLI | Remote Shell)
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ModeChip(stringResource(R.string.session_kind_desktop), isDesktop, Modifier.weight(1f).fillMaxHeight()) {
-                        sessionKind = SessionKind.DESKTOP
-                        onClearError()
+                // Session Kind Switcher (2x2: Remote Desktop | File Transfer | Agent CLI | Remote Shell)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ModeChip(stringResource(R.string.session_kind_desktop), isDesktop, Modifier.weight(1f).fillMaxHeight()) {
+                            sessionKind = SessionKind.DESKTOP
+                            onClearError()
+                        }
+                        ModeChip(stringResource(R.string.session_kind_files), isFiles, Modifier.weight(1f).fillMaxHeight()) {
+                            sessionKind = SessionKind.FILES
+                            onClearError()
+                        }
                     }
-                    ModeChip(stringResource(R.string.session_kind_agent), isAgentCli, Modifier.weight(1f).fillMaxHeight()) {
-                        sessionKind = SessionKind.AGENT
-                        onClearError()
-                    }
-                    ModeChip(stringResource(R.string.session_kind_shell), isRemoteShell, Modifier.weight(1f).fillMaxHeight()) {
-                        sessionKind = SessionKind.SHELL
-                        onClearError()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ModeChip(stringResource(R.string.session_kind_agent), isAgentCli, Modifier.weight(1f).fillMaxHeight()) {
+                            sessionKind = SessionKind.AGENT
+                            onClearError()
+                        }
+                        ModeChip(stringResource(R.string.session_kind_shell), isRemoteShell, Modifier.weight(1f).fillMaxHeight()) {
+                            sessionKind = SessionKind.SHELL
+                            onClearError()
+                        }
                     }
                 }
                 if (!isDesktop) {
@@ -282,10 +295,19 @@ fun GuestCodeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = p.accent, modifier = Modifier.size(16.dp))
+                        Icon(
+                            if (isFiles) Icons.Outlined.FolderCopy else Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = p.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
                             stringResource(
-                                if (isRemoteShell) R.string.session_kind_shell_hint else R.string.session_kind_agent_hint,
+                                when {
+                                    isFiles -> R.string.session_kind_files_hint
+                                    isRemoteShell -> R.string.session_kind_shell_hint
+                                    else -> R.string.session_kind_agent_hint
+                                },
                             ),
                             color = p.textSecondary,
                             style = MaterialTheme.typography.labelMedium,
@@ -324,6 +346,8 @@ fun GuestCodeScreen(
 
                 Spacer(Modifier.height(14.dp))
                 val connectButtonRes = when {
+                    isFiles && connectMode == 1 -> R.string.connect_file_transfer_unattended
+                    isFiles -> R.string.connect_file_transfer
                     isAgentCli && connectMode == 1 -> R.string.connect_agent_cli_unattended
                     isAgentCli -> R.string.connect_agent_cli
                     isRemoteShell && connectMode == 1 -> R.string.connect_remote_shell_unattended
@@ -340,7 +364,11 @@ fun GuestCodeScreen(
                     },
                     enabled = !uiState.busy && digits.length == 9 && (connectMode == 0 || unattendedPin.length == 6),
                     loading = uiState.busy,
-                    icon = if (!isDesktop) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
+                    icon = when {
+                        isFiles -> Icons.Outlined.FolderCopy
+                        !isDesktop -> Icons.Outlined.Terminal
+                        else -> Icons.AutoMirrored.Outlined.ArrowForward
+                    },
                 )
             }
 

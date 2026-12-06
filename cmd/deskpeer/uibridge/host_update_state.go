@@ -11,6 +11,7 @@ type HostState struct {
 	Active              bool
 	IsAgentCLI          bool
 	IsShell             bool
+	IsFiles             bool
 	ControllerName      string
 	ControllerOS        string
 	ControllerEmail     string
@@ -28,6 +29,7 @@ type HostState struct {
 	ApprovalOpen        bool
 	ApprovalIsAgentCLI  bool
 	ApprovalIsShell     bool
+	ApprovalIsFiles     bool
 	ApprovalSubmitting  bool
 	ApprovalError       string
 	ApprovalExpiresSec  int
@@ -43,6 +45,11 @@ func (h HostState) ApprovalAgentCLI() bool {
 // ApprovalShell reports whether the active approval modal is for a Remote Shell session.
 func (h HostState) ApprovalShell() bool {
 	return h.ApprovalIsShell || (!h.Active && h.IsShell)
+}
+
+// ApprovalFiles reports whether the active approval modal is for a File Transfer session.
+func (h HostState) ApprovalFiles() bool {
+	return h.ApprovalIsFiles || (!h.Active && h.IsFiles)
 }
 
 type HostActions struct {

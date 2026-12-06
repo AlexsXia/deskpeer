@@ -70,6 +70,15 @@ func ShellOnlyPermissions() Permissions {
 	}
 }
 
+// FilesOnlyPermissions returns the strictly scoped capability set for a
+// pure file-transfer session: bidirectional filesystem browsing & file
+// transfer only, with zero screen/input/audio/clipboard/terminal/agent_cli.
+func FilesOnlyPermissions() Permissions {
+	return Permissions{
+		Files: true,
+	}
+}
+
 func (p Permissions) IsZero() bool {
 	return p == Permissions{}
 }

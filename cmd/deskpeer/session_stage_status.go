@@ -24,7 +24,7 @@ type sessionStageStatus struct {
 }
 
 func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) sessionStageStatus {
-	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady() || cs.isAgentReady()) {
+	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady() || cs.isAgentReady() || cs.isFilesReady()) {
 		return sessionStageStatus{Visible: false}
 	}
 
@@ -125,6 +125,8 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 				out.Detail = tr("Encrypted channel is ready. Loading remote Agent CLI workspace…")
 			} else if cs.isShellMode() || cs.isHeadlessMode() {
 				out.Detail = tr("Encrypted channel is ready. Starting remote shell…")
+			} else if cs.isFilesMode() {
+				out.Detail = tr("Encrypted channel is ready. Loading remote file system…")
 			} else {
 				out.Detail = tr("Encrypted channel is ready. Waiting for the remote host to send the screen.")
 			}
@@ -135,6 +137,8 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 				out.Detail = tr("Establishing encrypted Agent CLI session…")
 			} else if cs.isShellMode() {
 				out.Detail = tr("Establishing encrypted Remote Shell session…")
+			} else if cs.isFilesMode() {
+				out.Detail = tr("Establishing encrypted File Transfer session…")
 			} else {
 				out.Detail = tr("Waiting for the remote screen to render…")
 			}

@@ -49,9 +49,11 @@ public struct SessionUiState: Equatable, Sendable {
     public var supportedSystemActions: Set<String> = []
     public var headlessMode: Bool = false
     public var shellMode: Bool = false
+    public var filesMode: Bool = false
     public var sessionKind: SessionKind = .desktop
     public var agentMode: Bool = false
     public var agentState: AgentSessionState = AgentSessionState()
+    public var fileManagerState: FileManagerState = FileManagerState()
     public var terminalLines: [String] = []
     public var terminalShell: String = ""
     public var terminalShellId: String = ""
@@ -66,7 +68,7 @@ public struct SessionUiState: Equatable, Sendable {
     public var terminalError: String?
 
     public var isNonVideoMode: Bool {
-        agentMode || shellMode || headlessMode
+        agentMode || shellMode || headlessMode || filesMode
     }
 }
 
@@ -119,12 +121,19 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var pointerChannel: RTCDataChannel?
     var terminalChannel: RTCDataChannel?
     var agentChannel: RTCDataChannel?
+    var fsChannel: RTCDataChannel?
+    var filesChannel: RTCDataChannel?
 
     let terminalScreen = TerminalScreen(cols: 80, rows: 28)
     let agentTerminalScreen = TerminalScreen(cols: 80, rows: 28)
     var headlessMode: Bool = false
     var shellModeFlag: Bool = false
     var agentModeFlag: Bool = false
+    var filesModeFlag: Bool = false
+    var fsListAssembler = FSListAssembler()
+    var fsPendingListRequestId: String? = nil
+    var fsHelloRequested: Bool = false
+    var fileTransferCoordinator: FileTransferCoordinator?
     var terminalOpenSent: Bool = false
     var terminalActiveRequestId: String = ""
     var terminalRequestedShellId: String = ""
@@ -236,6 +245,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         _ = Self.factoryInitialized
         let isAgent = (sessionKind == .agent)
         let isShell = (sessionKind == .shell)
+        let isFiles = (sessionKind == .files)
         let defaultPerms: Permissions = {
             if isAgent {
                 return Permissions.agentOnly()
@@ -243,7 +253,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             if isShell {
                 return Permissions.shellOnly()
             }
-            return requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, terminal: true)
+            if isFiles {
+                return Permissions.filesOnly()
+            }
+            return requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, files: true, terminal: true)
         }()
         let restoredAgentState: AgentSessionState = {
             if isAgent, let initialAgentState {
@@ -275,6 +288,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.headlessMode = false
         self.shellModeFlag = isShell
         self.agentModeFlag = isAgent
+        self.filesModeFlag = isFiles
         self.agentAwaitingFreshCatalog = isAgent
         self.terminalRequestedShellId = cleanInitialShellId
         self.agentPtyGeneration = restoredAgentState.ptyGeneration
@@ -290,12 +304,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             pathLabel: forceTurn ? "TURN" : "P2P",
             headlessMode: false,
             shellMode: isShell,
+            filesMode: isFiles,
             sessionKind: sessionKind,
             agentMode: isAgent,
             agentState: restoredAgentState,
             terminalShellId: cleanInitialShellId
         )
         super.init()
+        self.fileTransferCoordinator = FileTransferCoordinator(engine: self)
     }
 
     public func stateStream() -> AsyncStream<SessionUiState> {
@@ -345,9 +361,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guard !isClosed() else { return }
         if !backgrounded {
             backgroundCoordinator?.endBackgroundGraceTask()
-            let (action, isAgent, isShellOrHeadless, dataChannelOpen) = withStateLock { () -> (ForegroundResumeAction, Bool, Bool, Bool) in
+            let (action, isAgent, isShellOrHeadless, isFiles, dataChannelOpen) = withStateLock { () -> (ForegroundResumeAction, Bool, Bool, Bool, Bool) in
                 let agentOn = agentModeFlag
                 let termOn = shellModeFlag || headlessMode
+                let filesOn = filesModeFlag
                 let peerConnected = SessionBackgroundPolicy.isPeerConnectedForForeground(
                     peerConnected: latestPeerState == .connected,
                     iceConnected: latestIceState == .connected || latestIceState == .completed,
@@ -356,19 +373,27 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     agentChannelOpen: agentChannel?.readyState == .open,
                     shellOrHeadlessMode: termOn,
                     terminalChannelPresent: terminalChannel != nil,
-                    terminalChannelOpen: terminalChannel?.readyState == .open
+                    terminalChannelOpen: terminalChannel?.readyState == .open,
+                    filesMode: filesOn,
+                    fsChannelPresent: fsChannel != nil,
+                    fsChannelOpen: fsChannel?.readyState == .open,
+                    filesChannelPresent: filesChannel != nil,
+                    filesChannelOpen: filesChannel?.readyState == .open
                 )
                 let resumeAction = backgroundPolicy.onEnterForeground(isPeerConnected: peerConnected)
                 let requiredChannelOpen: Bool = {
                     if agentOn {
                         return agentChannel?.readyState == .open
                     }
+                    if filesOn {
+                        return fsChannel?.readyState == .open && filesChannel?.readyState == .open
+                    }
                     if termOn {
                         return terminalChannel?.readyState == .open
                     }
                     return true
                 }()
-                return (resumeAction, agentOn, termOn, requiredChannelOpen)
+                return (resumeAction, agentOn, termOn, filesOn, requiredChannelOpen)
             }
             let wasBackgrounded = isBackgrounded
             isBackgrounded = false
@@ -382,7 +407,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 return
             case .none, .resumeInPlace:
                 guard wasBackgrounded else { return }
-                if isAgent || isShellOrHeadless {
+                if isAgent || isShellOrHeadless || isFiles {
                     if action == .resumeInPlace {
                         if !dataChannelOpen {
                             if let reconnect = withStateLock({ onForegroundReconnectNeeded }) {
@@ -394,6 +419,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                         }
                         if isAgent {
                             onAgentChannelOpen()
+                        } else if isFiles {
+                            onFSChannelOpen()
                         } else if isShellOrHeadless {
                             maybeOpenTerminal()
                         }
@@ -553,6 +580,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             pointerChannel = nil
             terminalChannel = nil
             agentChannel = nil
+            fsChannel = nil
+            filesChannel = nil
+            fsHelloRequested = false
+            fsPendingListRequestId = nil
+            fsListAssembler.reset()
             terminalOpenSent = false
             terminalActiveRequestId = ""
             terminalStaleOpenRequestIds.removeAll()
@@ -579,6 +611,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         guard !wasClosed else { return }
 
         bgCoordinator?.stop()
+        fileTransferCoordinator?.close()
 
         runTask?.cancel()
         runningStats?.cancel()
@@ -633,7 +666,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private var isNonVideoModeLocked: Bool {
-        headlessMode || shellModeFlag || agentModeFlag
+        headlessMode || shellModeFlag || agentModeFlag || filesModeFlag
     }
 
     public func triggerSystemAction(_ action: String) {
@@ -1143,16 +1176,19 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
             let isAgentRequest = (sessionKind == .agent)
             let isShellRequest = (sessionKind == .shell)
-            let isNonVideoRequest = isAgentRequest || isShellRequest
+            let isFilesRequest = (sessionKind == .files)
+            let isNonVideoRequest = isAgentRequest || isShellRequest || isFilesRequest
             let reqCodecs: [String]? = isNonVideoRequest ? nil : localVideoCodecs.map { $0.wireValue }
             let reqCapabilities: [String] = {
                 if isAgentRequest { return [Wire.capabilityAgentCLI] }
                 if isShellRequest { return [Wire.capabilityShell] }
-                return InputMappings.keyboardCapabilities
+                if isFilesRequest { return [Wire.capabilityFiles] }
+                return InputMappings.keyboardCapabilities + [Wire.capabilityFiles]
             }()
             let reqSessionKind: String? = {
                 if isAgentRequest { return Wire.sessionKindAgent }
                 if isShellRequest { return Wire.sessionKindShell }
+                if isFilesRequest { return Wire.sessionKindFiles }
                 return nil
             }()
             let reqEnv = try Envelope.make(
@@ -1243,7 +1279,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
 
     private func setupPeerConnectionFactoryAndConnection(ice: IceCredentials) {
         let factory: RTCPeerConnectionFactory
-        if sessionKind == .agent || sessionKind == .shell {
+        if sessionKind == .agent || sessionKind == .shell || sessionKind == .files {
             self.localVideoCodecs = []
             factory = RTCPeerConnectionFactory(
                 encoderFactory: RTCDefaultVideoEncoderFactory(),
@@ -1324,6 +1360,26 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             return
         }
 
+        if sessionKind == .files {
+            let dcFSCfg = RTCDataChannelConfiguration()
+            dcFSCfg.isOrdered = true
+            let fsDC = pc.dataChannel(forLabel: DataChannelLabels.fs, configuration: dcFSCfg)
+            fsDC?.delegate = self
+
+            let dcFilesCfg = RTCDataChannelConfiguration()
+            dcFilesCfg.isOrdered = true
+            let filesDC = pc.dataChannel(forLabel: DataChannelLabels.files, configuration: dcFilesCfg)
+            filesDC?.delegate = self
+
+            withStateLock {
+                self.peerConnection = pc
+                self.controlChannel = ctrl
+                self.fsChannel = fsDC
+                self.filesChannel = filesDC
+            }
+            return
+        }
+
         let dcInputCfg = RTCDataChannelConfiguration()
         dcInputCfg.isOrdered = true
         let inp = pc.dataChannel(forLabel: Wire.channelInput, configuration: dcInputCfg)
@@ -1340,12 +1396,24 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let term = pc.dataChannel(forLabel: DataChannelLabels.terminal, configuration: dcTerminalCfg)
         term?.delegate = self
 
+        let dcFSCfg = RTCDataChannelConfiguration()
+        dcFSCfg.isOrdered = true
+        let fsDC = pc.dataChannel(forLabel: DataChannelLabels.fs, configuration: dcFSCfg)
+        fsDC?.delegate = self
+
+        let dcFilesCfg = RTCDataChannelConfiguration()
+        dcFilesCfg.isOrdered = true
+        let filesDC = pc.dataChannel(forLabel: DataChannelLabels.files, configuration: dcFilesCfg)
+        filesDC?.delegate = self
+
         withStateLock {
             self.peerConnection = pc
             self.controlChannel = ctrl
             self.inputChannel = inp
             self.pointerChannel = ptr
             self.terminalChannel = term
+            self.fsChannel = fsDC
+            self.filesChannel = filesDC
         }
     }
 
@@ -1368,10 +1436,15 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 fail(L10n.t("目标设备的 DeskPeer 版本过旧，暂不支持远程 Shell 模式，请升级被控端后重试。"), canRetryWithTurn: false)
                 return
             }
+            if sessionKind == .files && payload?.isFilesSession != true {
+                fail(L10n.t("目标设备的 DeskPeer 版本过旧，暂不支持文件传输模式，请升级被控端后重试。"), canRetryWithTurn: false)
+                return
+            }
             let isAgent = (sessionKind == .agent) || (payload?.isAgentSession == true)
             let isShell = !isAgent && ((sessionKind == .shell) || (payload?.isShellSession == true))
-            let isHeadless = !isAgent && !isShell && (payload?.headless ?? false)
-            let skipVideo = isAgent || isShell || isHeadless
+            let isFiles = !isAgent && !isShell && ((sessionKind == .files) || (payload?.isFilesSession == true))
+            let isHeadless = !isAgent && !isShell && !isFiles && (payload?.headless ?? false)
+            let skipVideo = isAgent || isShell || isFiles || isHeadless
             let alreadyStarted = withStateLock { () -> Bool in
                 requestTimeoutWorkItem?.cancel()
                 requestTimeoutWorkItem = nil
@@ -1388,6 +1461,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 }
                 if isAgent {
                     agentModeFlag = true
+                }
+                if isFiles {
+                    filesModeFlag = true
                 }
                 peerNatType = payload?.natType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 peerNatPortStep = payload?.natPortStep ?? 0
@@ -1407,10 +1483,16 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                     $0.agentMode = true
                     $0.sessionKind = .agent
                 }
+                if isFiles {
+                    $0.filesMode = true
+                    $0.sessionKind = .files
+                }
                 if isAgent {
                     $0.statusDetail = L10n.t("对端已同意，正在建立 Agent CLI 安全通道…")
                 } else if isShell {
                     $0.statusDetail = L10n.t("对端已同意，正在建立远程 Shell 安全通道…")
+                } else if isFiles {
+                    $0.statusDetail = L10n.t("对端已同意，正在建立文件传输安全通道…")
                 } else if isHeadless {
                     $0.statusDetail = L10n.t("对端已同意，正在建立命令行通道…")
                 } else {
@@ -1568,8 +1650,8 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 self.activeVideoCodec = .auto
                 var next = self.state
                 next.phase = .negotiating
-                let (isAgentMode, isShellMode, isHeadlessMode) = self.withStateLock {
-                    (self.agentModeFlag, self.shellModeFlag, self.headlessMode)
+                let (isAgentMode, isShellMode, isFilesMode, isHeadlessMode) = self.withStateLock {
+                    (self.agentModeFlag, self.shellModeFlag, self.filesModeFlag, self.headlessMode)
                 }
                 if isAgentMode {
                     next.agentMode = true
@@ -1577,6 +1659,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 } else if isShellMode {
                     next.shellMode = true
                     next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 远程 Shell 安全通道…") : L10n.t("正在建立 WebRTC P2P 远程 Shell 通道…")
+                } else if isFilesMode {
+                    next.filesMode = true
+                    next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 文件传输安全通道…") : L10n.t("正在建立 WebRTC P2P 文件传输通道…")
                 } else {
                     if isHeadlessMode {
                         next.headlessMode = true
@@ -2450,6 +2535,24 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
             if dataChannel.readyState == .open {
                 maybeOpenTerminal()
             }
+        } else if dataChannel.label == DataChannelLabels.fs {
+            withStateLock {
+                if !closed && fsChannel == nil {
+                    fsChannel = dataChannel
+                }
+            }
+            if dataChannel.readyState == .open {
+                onFSChannelOpen()
+            }
+        } else if dataChannel.label == DataChannelLabels.files {
+            withStateLock {
+                if !closed && filesChannel == nil {
+                    filesChannel = dataChannel
+                }
+            }
+            if dataChannel.readyState == .open {
+                onFilesChannelStateChanged(isOpen: true, readyState: dataChannel.readyState)
+            }
         }
     }
 
@@ -2718,6 +2821,10 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     }
                 }
             }
+        } else if dataChannel.label == DataChannelLabels.fs {
+            onFSChannelStateChanged(isOpen: isOpen, readyState: dataChannel.readyState)
+        } else if dataChannel.label == DataChannelLabels.files {
+            onFilesChannelStateChanged(isOpen: isOpen, readyState: dataChannel.readyState)
         }
     }
 
@@ -2728,6 +2835,14 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
         }
         if dataChannel.label == DataChannelLabels.terminal {
             handleTerminalBuffer(buffer.data)
+            return
+        }
+        if dataChannel.label == DataChannelLabels.fs {
+            handleFSBuffer(buffer.data)
+            return
+        }
+        if dataChannel.label == DataChannelLabels.files {
+            handleFilesBuffer(buffer.data)
             return
         }
         guard dataChannel.label == Wire.channelControl,
@@ -2772,6 +2887,12 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                 if msg.enabled == true {
                     self.enableAgentModeOnMain()
                 }
+            case Wire.controlFilesMode:
+                if msg.enabled == true {
+                    self.enableFilesModeOnMain()
+                }
+            case Wire.controlFileProgress:
+                self.handleControlFileProgressOnMain(msg)
             case "video.status":
                 self.handleVideoStatusOnMain(msg)
             case "error":

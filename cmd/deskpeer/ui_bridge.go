@@ -400,7 +400,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.startSession()
 		},
 		SetSessionKind: func(kind int) {
-			if kind < 0 || kind > 2 {
+			if kind < 0 || kind > 3 {
 				kind = 0
 			}
 			a.connectSessionKind = kind
@@ -486,7 +486,7 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 		SetSharePermission: a.setN4SharePermission,
 		SetDialMode: func(m int) { a.quickConnectMode = m },
 		SetDialSessionKind: func(kind int) {
-			if kind < 0 || kind > 2 {
+			if kind < 0 || kind > 3 {
 				kind = 0
 			}
 			a.quickConnectSessionKind = kind

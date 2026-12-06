@@ -83,7 +83,7 @@ func (cs *controllerSession) telemetryLoop() {
 			if snap.RTTMs > 0 {
 				curRoundedRTT = int(math.Round(snap.RTTMs))
 			}
-			rttChanged := (cs.isAgentMode() || cs.isHeadlessMode() || cs.isShellMode()) && curRoundedRTT > 0 && curRoundedRTT != prevRoundedRTT
+			rttChanged := (cs.isAgentMode() || cs.isHeadlessMode() || cs.isShellMode() || cs.isFilesMode()) && curRoundedRTT > 0 && curRoundedRTT != prevRoundedRTT
 			if curRoundedRTT > 0 {
 				prevRoundedRTT = curRoundedRTT
 			}

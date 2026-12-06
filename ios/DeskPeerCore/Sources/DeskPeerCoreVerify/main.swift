@@ -3302,5 +3302,162 @@ struct DeskPeerCoreVerify {
         let gNow: Int64 = 1_700_000_000
         let gs = GuestSession(deviceId: "guest-1", token: "t", target: Device(id: "d1", name: "Host", platform: "darwin"), code: "123456789", expiresAt: gNow + 300, allowUnattended: true)
         expect(gs.isValid(forCode: "123-456-789", nowSeconds: gNow) && !gs.isValid(forCode: "123456789", nowSeconds: gNow + 295), "4.4: GuestSession validates code and expiry before reuse")
+
+        // 15. Dual-Pane File Transfer Protocol, Chunk Reassembly, Breadcrumbs, Traversal Guard, Transfer Queue & Background Policy
+        do {
+            // SessionKind.files & wire constants & FilesOnly permissions
+            expect(SessionKind.normalize("files") == .files && SessionKind.normalize(" FILES ") == .files, "SessionKind normalizes files")
+            expect(Wire.sessionKindFiles == "files" && Wire.capabilityFiles == "files" && Wire.controlFilesMode == "files.mode" && DataChannelLabels.fs == "fs", "Files wire constants match Go")
+            let fp = Permissions.filesOnly()
+            expect(fp.files && !fp.screen && !fp.mouse && !fp.keyboard && !fp.clipboard && !fp.clipboardFiles && !fp.audioSystem && !fp.audioMic && !fp.terminal && !fp.agentCLI, "Permissions.filesOnly sets files=true only")
+            expect(SessionAcceptPayload(accepted: true, sessionKind: "files").isFilesSession && !SessionAcceptPayload(accepted: true, sessionKind: "desktop").isFilesSession, "SessionAcceptPayload.isFilesSession checks files kind")
+
+            let ctrlProg = try Wire.decoder.decode(ControlMessage.self, from: Data(#"{"type":"file.progress","file_id":"0123456789abcdef0123456789abcdef","file_name":"a.txt","file_path":"/tmp/a.txt","file_done":true,"sent":12,"total":12}"#.utf8))
+            expect(ctrlProg.type == ControlMessageType.fileProgress && ctrlProg.fileDone == true && ctrlProg.filePath == "/tmp/a.txt" && ctrlProg.sent == 12, "ControlMessage decodes file.progress")
+
+            // FSMessage JSON round-trip + Go omitempty minimal decode
+            let helloMsg = FSMessage(
+                type: FSMessageType.hello,
+                requestId: "req-h1",
+                ok: true,
+                platform: "windows",
+                deviceName: "Work-PC",
+                separator: "\\",
+                homeDir: "C:\\Users\\Alice",
+                downloadDir: "C:\\Users\\Alice\\Downloads",
+                roots: [
+                    FSRoot(id: "all_disks", label: "All Disks", path: "", kind: "all"),
+                    FSRoot(id: "drive_c", label: "C:\\", path: "C:\\", kind: "drive", totalBytes: 500_000_000_000, freeBytes: 120_000_000_000),
+                ]
+            )
+            let helloData = try Wire.encoder.encode(helloMsg)
+            let helloDec = try Wire.decoder.decode(FSMessage.self, from: helloData)
+            expect(helloDec == helloMsg && helloDec.isOK && helloDec.roots?.count == 2 && helloDec.roots?[1].freeBytes == 120_000_000_000, "FSMessage hello round-trips cleanly")
+
+            let minEntry = try Wire.decoder.decode(FSEntry.self, from: Data(#"{"name":"readme.md","path":"/readme.md","is_dir":false,"size":42,"mod_time":1700000000}"#.utf8))
+            expect(!minEntry.hidden && !minEntry.readOnly && minEntry.size == 42, "FSEntry decodes Go omitempty fields safely")
+            let minAck = try Wire.decoder.decode(FSMessage.self, from: Data(#"{"type":"download_ack","transfer_id":"tid-1","ok":true,"file_count":3,"total_bytes":4096,"empty_dirs":["empty/sub"]}"#.utf8))
+            expect(minAck.isOK && minAck.transferId == "tid-1" && minAck.fileCount == 3 && minAck.totalBytes == 4096 && minAck.emptyDirs == ["empty/sub"], "FSMessage download_ack decodes cleanly")
+
+            // Binary file frame round-trip including dest_dir, rel_path, transfer_id
+            let fileId = "0123456789abcdef0123456789abcdef"
+            let sha = String(repeating: "a", count: 64)
+            let manifest = FileTransferManifest(
+                id: fileId,
+                name: "report.pdf",
+                size: 1024,
+                sha256: sha,
+                modified: "2026-12-06T12:00:00Z",
+                destDir: "/Users/foo/Desktop",
+                relPath: "docs/report.pdf",
+                transferId: "tx-99"
+            )
+            let mFrame = try FileTransferWire.encodeManifest(manifest)
+            expect(mFrame.first == FileTransferWire.frameManifest, "Manifest frame starts with byte 1")
+            if case .manifest(let mDec) = try FileTransferWire.decodeFrame(mFrame) {
+                expect(mDec == manifest && mDec.destDir == "/Users/foo/Desktop" && mDec.relPath == "docs/report.pdf" && mDec.transferId == "tx-99", "Manifest frame round-trips extended fields")
+            } else {
+                expect(false, "Expected manifest frame")
+            }
+            let payloadBytes = Data([0xDE, 0xAD, 0xBE, 0xEF])
+            let cFrame = try FileTransferWire.encodeChunk(id: fileId, offset: 65536, payload: payloadBytes)
+            expect(cFrame.count == FileTransferWire.chunkHeaderSize + 4, "Chunk frame has exact 41-byte header + payload")
+            if case .chunk(let cid, let off, let pl) = try FileTransferWire.decodeFrame(cFrame) {
+                expect(cid == fileId && off == 65536 && pl == payloadBytes, "Chunk frame decodes ID, big-endian offset, and payload")
+            } else {
+                expect(false, "Expected chunk frame")
+            }
+            if case .complete(let comp) = try FileTransferWire.decodeFrame(try FileTransferWire.encodeComplete(FileTransferComplete(id: fileId))) {
+                expect(comp.id == fileId, "Complete frame round-trips")
+            } else {
+                expect(false, "Expected complete frame")
+            }
+            if case .cancel(let canc) = try FileTransferWire.decodeFrame(try FileTransferWire.encodeCancel(FileTransferCancel(id: fileId, reason: "user"))) {
+                expect(canc.id == fileId && canc.reason == "user", "Cancel frame round-trips")
+            } else {
+                expect(false, "Expected cancel frame")
+            }
+
+            // Chunked list reassembly (out-of-order + interleaved request IDs)
+            var assembler = FSListAssembler()
+            let e0 = FSEntry(name: "a.txt", path: "/a.txt", isDir: false, size: 1, modTime: 1)
+            let e1 = FSEntry(name: "b.txt", path: "/b.txt", isDir: false, size: 2, modTime: 2)
+            let e2 = FSEntry(name: "c.txt", path: "/c.txt", isDir: false, size: 3, modTime: 3)
+            expect(assembler.add(FSMessage(type: FSMessageType.list, requestId: "r-single", entries: [e0], chunkIdx: 0, chunkCnt: 1)) == [e0], "Single-chunk list resolves immediately")
+            expect(assembler.add(FSMessage(type: FSMessageType.list, requestId: "r-multi", entries: [e2], chunkIdx: 2, chunkCnt: 3)) == nil, "Chunk 2/3 waits")
+            expect(assembler.add(FSMessage(type: FSMessageType.list, requestId: "r-multi", entries: [e0], chunkIdx: 0, chunkCnt: 3)) == nil, "Chunk 0/3 waits")
+            let assembled = assembler.add(FSMessage(type: FSMessageType.list, requestId: "r-multi", entries: [e1], chunkIdx: 1, chunkCnt: 3))
+            expect(assembled == [e0, e1, e2], "Chunked list reassembles strictly in chunkIdx order")
+
+            // Windows & POSIX breadcrumbs
+            let winCrumbs = FSPathHelper.buildBreadcrumbs(path: "E:\\Desktop\\Docs", separator: "\\", allLabel: "All")
+            expect(
+                winCrumbs.map(\.label) == ["All", "E:", "Desktop", "Docs"] &&
+                winCrumbs.map(\.path) == ["", "E:\\", "E:\\Desktop", "E:\\Desktop\\Docs"],
+                "Windows breadcrumbs split drive and folders"
+            )
+            let winDriveRoot = FSPathHelper.buildBreadcrumbs(path: "C:\\", separator: "\\", allLabel: "All")
+            expect(winDriveRoot.map(\.label) == ["All", "C:"] && winDriveRoot.map(\.path) == ["", "C:\\"], "Windows drive root breadcrumb")
+            let uncCrumbs = FSPathHelper.buildBreadcrumbs(path: "\\\\nas\\media\\photos", separator: "\\", allLabel: "All")
+            expect(uncCrumbs.map(\.label) == ["All", "\\\\nas\\media", "photos"] && uncCrumbs.map(\.path) == ["", "\\\\nas\\media", "\\\\nas\\media\\photos"], "Windows UNC breadcrumbs")
+            let posixCrumbs = FSPathHelper.buildBreadcrumbs(path: "/Users/foo/Desktop", separator: "/", allLabel: "All")
+            expect(
+                posixCrumbs.map(\.label) == ["All", "Users", "foo", "Desktop"] &&
+                posixCrumbs.map(\.path) == ["", "/Users", "/Users/foo", "/Users/foo/Desktop"],
+                "POSIX breadcrumbs split segments cleanly"
+            )
+            let posixRoot = FSPathHelper.buildBreadcrumbs(path: "/", separator: "/", allLabel: "All")
+            expect(posixRoot.map(\.label) == ["All", "/"] && posixRoot.map(\.path) == ["", "/"], "POSIX root breadcrumb")
+
+            // safeRelPath traversal & injection rejection
+            expect(FileTransferSafety.safeRelPath("project/src/main.swift") == "project/src/main.swift", "safeRelPath accepts clean nested path")
+            let badRelPaths = ["", "../evil.txt", "a/../b", "/etc/passwd", "dir/", "a\\b", "C:evil.txt", "a/b:c", "a//b", "./a", (1...17).map { "d\($0)" }.joined(separator: "/")]
+            for bad in badRelPaths {
+                expect(FileTransferSafety.safeRelPath(bad) == nil, "safeRelPath rejects \(bad)")
+            }
+            expect(FileTransferSafety.safeRelPath((1...16).map { "d\($0)" }.joined(separator: "/")) != nil, "safeRelPath accepts max depth 16")
+            let baseContainer = URL(fileURLWithPath: "/tmp/deskpeer-box", isDirectory: true)
+            expect(FileTransferSafety.isPathInsideContainer(baseContainer.appendingPathComponent("sub/file.txt"), container: baseContainer), "isPathInsideContainer allows inside path")
+            expect(!FileTransferSafety.isPathInsideContainer(baseContainer.appendingPathComponent("../escape.txt"), container: baseContainer), "isPathInsideContainer rejects parent escape")
+
+            // Transfer queue state transitions
+            var q = FileTransferQueueState()
+            q.enqueue(FileTransferJob(id: "dl-1", direction: .download, title: "docs", fileCount: 2, status: .queued))
+            expect(q.activeCount == 1 && !q.hasClearableJobs, "Queued job is active")
+            q.markDownloadAck(transferId: "dl-1", fileCount: 2, totalBytes: 1000, ok: true, error: nil)
+            expect(q.jobs[0].status == .running && q.jobs[0].totalBytes == 1000, "download_ack starts running download")
+            q.updateProgress(transferId: "dl-1", transferredBytes: 500, currentFileName: "a.pdf")
+            expect(abs(q.jobs[0].progress - 0.5) < 0.001 && q.jobs[0].currentFileName == "a.pdf", "updateProgress advances ratio")
+            q.markFileCompleted(transferId: "dl-1", completedBytesTotal: 500)
+            expect(q.jobs[0].status == .running && q.jobs[0].completedFiles == 1, "1/2 file keeps job running")
+            q.markFileCompleted(transferId: "dl-1", completedBytesTotal: 1000)
+            expect(q.jobs[0].status == .completed && q.jobs[0].progress == 1.0 && q.activeCount == 0 && q.hasClearableJobs, "2/2 file completes download job")
+
+            q.enqueue(FileTransferJob(id: "dl-empty", direction: .download, title: "emptyFolder", fileCount: 0, status: .queued))
+            q.markDownloadAck(transferId: "dl-empty", fileCount: 0, totalBytes: 0, ok: true, error: nil)
+            expect(q.jobs.first(where: { $0.id == "dl-empty" })?.status == .completed, "Empty-dir-only download_ack completes immediately")
+
+            // Out-of-order cross-channel race: file completes on "files" before "download_ack" arrives on "fs"
+            q.enqueue(FileTransferJob(id: "dl-ooo", direction: .download, title: "folder", fileCount: 0, status: .queued))
+            q.markFileCompleted(transferId: "dl-ooo", completedBytesTotal: 256)
+            expect(q.jobs.first(where: { $0.id == "dl-ooo" })?.status != .completed, "Download with fileCount=0 stays active until download_ack arrives")
+            q.markDownloadAck(transferId: "dl-ooo", fileCount: 1, totalBytes: 256, ok: true, error: nil)
+            expect(q.jobs.first(where: { $0.id == "dl-ooo" })?.status == .completed, "Late download_ack completes job when completedFiles >= fileCount")
+
+            q.enqueue(FileTransferJob(id: "up-1", direction: .upload, title: "video.mp4", fileCount: 1, totalBytes: 2000, status: .running))
+            q.markCanceled(transferId: "up-1")
+            q.updateProgress(transferId: "up-1", transferredBytes: 1500)
+            expect(q.jobs.first(where: { $0.id == "up-1" })?.status == .canceled, "Canceled terminal job ignores late progress")
+
+            q.enqueue(FileTransferJob(id: "up-live", direction: .upload, title: "live.zip", fileCount: 1, totalBytes: 500, status: .running))
+            q.clearCompleted()
+            expect(q.jobs.count == 1 && q.jobs[0].id == "up-live", "clearCompleted retains active jobs and purges terminal ones")
+
+            // SessionBackgroundPolicy for .files mode
+            expect(!SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false, filesMode: true, fsChannelPresent: true, fsChannelOpen: false, filesChannelPresent: true, filesChannelOpen: true), "files mode requires open fs channel")
+            expect(!SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false, filesMode: true, fsChannelPresent: true, fsChannelOpen: true, filesChannelPresent: true, filesChannelOpen: false), "files mode requires open files channel")
+            expect(SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false, filesMode: true, fsChannelPresent: true, fsChannelOpen: true, filesChannelPresent: true, filesChannelOpen: true), "files mode healthy when peer + ICE + fs + files channels open")
+            expect(SignalErrorFormatter.format("File transfer is disabled on the remote device.").contains("文件传输"), "SignalErrorFormatter localizes file transfer disabled")
+        }
     }
 }

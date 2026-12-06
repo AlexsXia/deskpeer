@@ -18,6 +18,10 @@ func (cs *controllerSession) renderLegacyNonVideoStage(c *ui.Context, p palette)
 		cs.renderLegacyAgentStage(c, p)
 		return true
 	}
+	if cs.isFileManagerOpen() {
+		cs.renderLegacyFileManagerStage(c, p)
+		return true
+	}
 	if cs.isHeadlessMode() || cs.isShellMode() {
 		cs.renderLegacyTerminalStage(c, p)
 		return true
@@ -31,6 +35,8 @@ func (a *app) legacyConnectCTALabel() string {
 		return "Connect Agent CLI"
 	case 2:
 		return "Connect Remote Shell"
+	case 3:
+		return "Connect File Transfer"
 	default:
 		return "Connect Desktop"
 	}
@@ -42,6 +48,8 @@ func (a *app) legacyConnectCardButtonText() string {
 		return tr("Agent CLI") + " ↗"
 	case 2:
 		return tr("Remote Shell") + " ↗"
+	case 3:
+		return tr("File Transfer") + " ↗"
 	default:
 		return tr("Connect") + " ↗"
 	}
@@ -54,6 +62,10 @@ func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 	}
 	if a.connectSessionKind == 2 {
 		tText(c, "Remote Shell only — interactive command-line terminal, no screen video.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
+		return
+	}
+	if a.connectSessionKind == 3 {
+		tText(c, "File Transfer only — dual-pane bidirectional browser, no screen video.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
 		return
 	}
 	tText(c, "Pre-connect Channels").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).Shrink(0)
@@ -81,7 +93,7 @@ func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
 }
 
 func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device client.Device) {
-	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
+	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
 	label := a.legacyConnectCTALabel()
 	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
 		a.selected = device.ID
@@ -90,7 +102,7 @@ func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device 
 }
 
 func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device) {
-	craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
+	craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
 	label := a.legacyConnectCTALabel()
 	if a.connectSessionKind == 0 && a.unattendedConnect {
 		label = "Connect unattended"
@@ -105,7 +117,7 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 		ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
 			tText(c, "Session kind").FontSize(10.5).FontWeight(700).TextColor(p.Text)
-			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
+			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell", "File Transfer")
 		})
 		if a.quickConnectSessionKind == 1 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
@@ -114,6 +126,10 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 		} else if a.quickConnectSessionKind == 2 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
 				tText(c, "Remote Shell only — interactive command-line terminal, no screen video.").FontSize(10.5).TextColor(p.Text).Grow(1)
+			})
+		} else if a.quickConnectSessionKind == 3 {
+			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
+				tText(c, "File Transfer only — dual-pane bidirectional browser, no screen video.").FontSize(10.5).TextColor(p.Text).Grow(1)
 			})
 		} else {
 			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
@@ -134,6 +150,8 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 		connectLabel = "Connect Agent CLI"
 	} else if a.quickConnectSessionKind == 2 {
 		connectLabel = "Connect Remote Shell"
+	} else if a.quickConnectSessionKind == 3 {
+		connectLabel = "Connect File Transfer"
 	} else if a.quickConnectMode == 1 {
 		connectLabel = "Connect without approval"
 	}

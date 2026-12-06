@@ -143,7 +143,7 @@ func newSessionAgentStateForKind(kind string) *sessionAgentState {
 
 func newSessionAudioPlayers(kind string) (audio.Player, audio.Player) {
 	norm := protocol.NormalizeSessionKind(kind)
-	if norm == protocol.SessionKindAgent || norm == protocol.SessionKindShell {
+	if norm == protocol.SessionKindAgent || norm == protocol.SessionKindShell || norm == protocol.SessionKindFiles {
 		return nil, nil
 	}
 	return audio.NewPlayer(), audio.NewPlayer()
@@ -180,11 +180,14 @@ func (cs *controllerSession) sessionKind() string {
 	if cs.isShellMode() {
 		return protocol.SessionKindShell
 	}
+	if cs.isFilesMode() {
+		return protocol.SessionKindFiles
+	}
 	return protocol.SessionKindDesktop
 }
 
 func (cs *controllerSession) isNonDesktopMode() bool {
-	return cs.isAgentMode() || cs.isShellMode()
+	return cs.isAgentMode() || cs.isShellMode() || cs.isFilesMode()
 }
 
 func (cs *controllerSession) enableAgentMode() {
@@ -208,6 +211,8 @@ func sessionKindFromIndex(idx int) string {
 		return protocol.SessionKindAgent
 	case 2:
 		return protocol.SessionKindShell
+	case 3:
+		return protocol.SessionKindFiles
 	default:
 		return protocol.SessionKindDesktop
 	}
@@ -248,6 +253,14 @@ func (cs *controllerSession) applySessionKindToRequest(kind string, req *protoco
 		req.MonitorIndex = nil
 		perms := protocol.ShellOnlyPermissions()
 		req.RequestedPermissions = &perms
+	case protocol.SessionKindFiles:
+		cs.enableFilesMode()
+		req.SessionKind = protocol.SessionKindFiles
+		req.VideoCodecs = nil
+		req.VideoCodec = ""
+		req.MonitorIndex = nil
+		perms := protocol.FilesOnlyPermissions()
+		req.RequestedPermissions = &perms
 	}
 }
 
@@ -280,12 +293,27 @@ func (cs *controllerSession) applySessionAcceptPayload(payload protocol.SessionA
 		cs.enableShellMode("")
 		return true
 	}
+	if cs.isFilesMode() {
+		if acceptedKind != protocol.SessionKindFiles {
+			cs.failActiveSession(
+				tr("Remote host needs an update to support standalone File Transfer."),
+				tr("File Transfer unsupported"),
+			)
+			return false
+		}
+		cs.enableFilesMode()
+		return true
+	}
 	if acceptedKind == protocol.SessionKindAgent {
 		cs.enableAgentMode()
 		return true
 	}
 	if acceptedKind == protocol.SessionKindShell {
 		cs.enableShellMode("")
+		return true
+	}
+	if acceptedKind == protocol.SessionKindFiles {
+		cs.enableFilesMode()
 		return true
 	}
 	if payload.Headless {
@@ -301,6 +329,12 @@ func (cs *controllerSession) applyConnectedStatus() {
 	if cs.isAgentMode() {
 		if !cs.isAgentReady() {
 			cs.status = tr("Connected; loading remote Agent CLI catalog…")
+		}
+		return
+	}
+	if cs.isFilesMode() {
+		if !cs.isFilesReady() {
+			cs.status = tr("Connected; loading remote files…")
 		}
 		return
 	}

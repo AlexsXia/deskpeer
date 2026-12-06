@@ -115,16 +115,16 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SegmentedRow(
-                        items: [L10n.t("远程桌面"), "Agent CLI", L10n.t("远程 Shell")],
-                        selectedIndex: sessionKind == .desktop ? 0 : (sessionKind == .agent ? 1 : 2)
-                    ) { idx in
-                        sessionKind = idx == 0 ? .desktop : (idx == 1 ? .agent : .shell)
-                    }
+                    N4SessionKindPicker(selection: $sessionKind)
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                         N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                    } else if sessionKind == .files {
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                        Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.textSecondary)
                     } else if sessionKind == .agent {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                         Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
@@ -150,6 +150,7 @@ struct N4GuestCodeView: View {
                     Spacer().frame(height: N4TokensGen.spaceS3)
                     let primaryTitle: String = {
                         switch sessionKind {
+                        case .files: return L10n.t("连接文件传输")
                         case .agent: return L10n.t("连接 Agent CLI")
                         case .shell: return L10n.t("连接远程 Shell")
                         case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
@@ -157,14 +158,22 @@ struct N4GuestCodeView: View {
                     }()
                     let resolvedPermissions: Permissions = {
                         switch sessionKind {
+                        case .files: return Permissions.filesOnly()
                         case .agent: return Permissions.agentOnly()
                         case .shell: return Permissions.shellOnly()
                         case .desktop: return permissionsForMode
                         }
                     }()
+                    let primaryIcon: String = {
+                        switch sessionKind {
+                        case .desktop: return "arrow.right"
+                        case .files: return "folder.badge.gearshape"
+                        case .agent, .shell: return "terminal"
+                        }
+                    }()
                     N4PrimaryButton(
                         title: primaryTitle,
-                        icon: sessionKind == .desktop ? "arrow.right" : "terminal",
+                        icon: primaryIcon,
                         loading: vm.isBusy,
                         disabled: !canConnect
                     ) {

@@ -22,11 +22,13 @@ const (
 	SessionKindDesktop = "desktop"
 	SessionKindAgent   = "agent"
 	SessionKindShell   = "shell"
+	SessionKindFiles   = "files"
 )
 
 const (
 	CapabilityAgentCLI = "agent_cli"
 	CapabilityShell    = "shell"
+	CapabilityFiles    = "files"
 )
 
 func NormalizeSessionKind(value string) string {
@@ -35,6 +37,8 @@ func NormalizeSessionKind(value string) string {
 		return SessionKindAgent
 	case SessionKindShell:
 		return SessionKindShell
+	case SessionKindFiles:
+		return SessionKindFiles
 	default:
 		return SessionKindDesktop
 	}

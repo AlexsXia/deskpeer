@@ -24,6 +24,7 @@ struct SessionView: View {
     @State private var showMonitors = false
     @State private var showQuality = false
     @State private var showGestures = false
+    @State private var showFileManager = false
     @State private var showGripHint = true
 
     @State private var dockOnRight = true
@@ -37,7 +38,17 @@ struct SessionView: View {
             p.stageBlack.ignoresSafeArea()
 
             if state.phase == .connected {
-                if state.shellMode || state.headlessMode {
+                if state.filesMode {
+                    ClassicFileManagerView(
+                        presentation: .standalone,
+                        engine: engine,
+                        chromeStore: vm.sessionChromeStore,
+                        fileStore: vm.sessionFileManagerStore,
+                        telemetry: vm.sessionTelemetry,
+                        onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                        onDisconnect: { vm.disconnectSession() }
+                    )
+                } else if state.shellMode || state.headlessMode {
                     TerminalSessionView(
                         engine: engine,
                         state: state,
@@ -53,17 +64,17 @@ struct SessionView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !controlsVisible)
+        .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !state.filesMode && !controlsVisible && !showFileManager)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            if state.shellMode || state.headlessMode {
+            if state.shellMode || state.headlessMode || state.filesMode {
                 AppOrientationController.shared.resetToDefault()
             } else {
                 AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
             }
         }
-        .onChange(of: state.shellMode || state.headlessMode) { isTerminal in
-            if isTerminal {
+        .onChange(of: state.shellMode || state.headlessMode || state.filesMode) { isNonVideo in
+            if isNonVideo {
                 AppOrientationController.shared.resetToDefault()
             }
         }
@@ -214,6 +225,21 @@ struct SessionView: View {
                 hapticsEnabled: $vm.hapticFeedback,
                 onSensitivityChange: { vm.setTrackpadSensitivity($0) },
                 onHapticsChange: { vm.setHapticFeedback($0) }
+            )
+            .environment(\.deskPeerPalette, p)
+        }
+        .fullScreenCover(isPresented: $showFileManager) {
+            ClassicFileManagerView(
+                presentation: .overlay(onClose: { showFileManager = false }),
+                engine: engine,
+                chromeStore: vm.sessionChromeStore,
+                fileStore: vm.sessionFileManagerStore,
+                telemetry: vm.sessionTelemetry,
+                onRetryWithTurn: { Task { await vm.retrySessionWithTurn() } },
+                onDisconnect: {
+                    showFileManager = false
+                    vm.disconnectSession()
+                }
             )
             .environment(\.deskPeerPalette, p)
         }
@@ -401,6 +427,11 @@ struct SessionView: View {
                             triggerHaptic(.light)
                             sendShortcut(shortcut)
                         },
+                        onOpenFiles: {
+                            controlsVisible = false
+                            keyboardOpen = false
+                            showFileManager = true
+                        },
                         onOpenMonitors: { showMonitors = true },
                         onOpenQuality: { showQuality = true },
                         onOpenGestures: { showGestures = true },
@@ -486,7 +517,7 @@ struct SessionView: View {
                         .frame(width: 10, height: 10)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(state.targetName.isEmpty ? (state.shellMode ? L10n.t("远程 Shell") : L10n.t("远程桌面")) : state.targetName)
+                        Text(state.targetName.isEmpty ? (state.filesMode ? L10n.t("文件传输") : (state.shellMode ? L10n.t("远程 Shell") : L10n.t("远程桌面"))) : state.targetName)
                             .font(.headline.weight(.semibold))
                             .foregroundColor(p.stageText)
                             .lineLimit(1)
@@ -748,16 +779,22 @@ struct SessionView: View {
     private func phaseSubtitle(state: SessionUiState) -> String {
         switch state.phase {
         case .connecting:
+            if state.filesMode { return L10n.t("正在连接文件传输…") }
             return state.shellMode ? L10n.t("正在连接远程 Shell…") : L10n.t("正在恢复安全会话…")
         case .waitingApproval:
+            if state.filesMode { return L10n.t("等待对方允许文件传输接入") }
             return state.shellMode ? L10n.t("等待对方允许远程 Shell 接入") : L10n.t("等待对方电脑确认")
         case .negotiating:
+            if state.filesMode { return L10n.t("正在建立文件传输安全通道") }
             return state.shellMode ? L10n.t("正在建立远程 Shell 安全通道") : L10n.t("正在建立安全媒体通道")
         case .connected:
+            if state.filesMode { return L10n.t("文件传输") }
             return state.shellMode ? L10n.t("远程命令行已就绪") : L10n.t("WebRTC P2P 已直连")
         case .ended:
+            if state.filesMode { return L10n.t("文件传输会话已结束") }
             return state.shellMode ? L10n.t("远程 Shell 会话已结束") : L10n.t("远程会话已结束")
         case .error:
+            if state.filesMode { return L10n.t("文件传输连接中断或未建立") }
             return state.shellMode ? L10n.t("远程 Shell 连接中断或未建立") : L10n.t("连接中断或未建立")
         }
     }
@@ -1014,6 +1051,7 @@ private struct SessionToolRail: View {
     let onScrollUp: () -> Void
     let onScrollDown: () -> Void
     let onShortcut: (InputMappings.Shortcut) -> Void
+    let onOpenFiles: () -> Void
     let onOpenMonitors: () -> Void
     let onOpenQuality: () -> Void
     let onOpenGestures: () -> Void
@@ -1114,6 +1152,13 @@ private struct SessionToolRail: View {
                         active: false,
                         disabled: !state.permissions.mouse,
                         action: onScrollDown
+                    )
+                    toolTile(
+                        title: L10n.t("文件"),
+                        icon: "folder",
+                        active: false,
+                        disabled: !state.permissions.files,
+                        action: onOpenFiles
                     )
                     toolTile(
                         title: "多屏",

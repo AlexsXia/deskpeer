@@ -46,4 +46,15 @@ func TestPermissionsDefaultsAndNormalization(t *testing.T) {
 	if shellPerms.Screen || shellPerms.Mouse || shellPerms.Keyboard || shellPerms.ClipboardFiles || shellPerms.Files || shellPerms.AudioSystem || shellPerms.AudioMic || shellPerms.AgentCLI {
 		t.Fatalf("ShellOnlyPermissions leaked extra capabilities: %#v", shellPerms)
 	}
+
+	filesPerms := FilesOnlyPermissions()
+	if !filesPerms.Files {
+		t.Fatalf("FilesOnlyPermissions must enable Files: %#v", filesPerms)
+	}
+	if filesPerms.Screen || filesPerms.Mouse || filesPerms.Keyboard || filesPerms.Clipboard || filesPerms.ClipboardFiles || filesPerms.AudioSystem || filesPerms.AudioMic || filesPerms.Terminal || filesPerms.AgentCLI {
+		t.Fatalf("FilesOnlyPermissions leaked extra capabilities: %#v", filesPerms)
+	}
+	if NormalizeSessionKind(" FILES ") != SessionKindFiles {
+		t.Fatalf("NormalizeSessionKind(FILES) = %q, want %q", NormalizeSessionKind(" FILES "), SessionKindFiles)
+	}
 }

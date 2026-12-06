@@ -88,6 +88,10 @@ func (s State) IsShell() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindShell
 }
 
+func (s State) IsFiles() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindFiles
+}
+
 type ApprovalState struct {
 	Version               int                  `json:"version"`
 	SessionID             string               `json:"session_id,omitempty"`
@@ -120,6 +124,10 @@ func (s ApprovalState) IsAgentCLI() bool {
 
 func (s ApprovalState) IsShell() bool {
 	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindShell
+}
+
+func (s ApprovalState) IsFiles() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindFiles
 }
 
 func (s ApprovalState) Remaining(now time.Time) time.Duration {
@@ -550,6 +558,9 @@ func RequestApprovalDecisionFull(path, sessionID, action string, permissions pro
 		trustController = false
 	} else if normalized.Terminal && !normalized.Screen && !normalized.AgentCLI && !normalized.Mouse && !normalized.Keyboard && !normalized.Files {
 		normalized = protocol.ShellOnlyPermissions()
+		trustController = false
+	} else if normalized.Files && !normalized.Screen && !normalized.AgentCLI && !normalized.Mouse && !normalized.Keyboard && !normalized.Terminal {
+		normalized = protocol.FilesOnlyPermissions()
 		trustController = false
 	} else {
 		normalized = normalized.Normalized()

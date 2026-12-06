@@ -27,20 +27,22 @@ func RenderWindow(
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
 		if st.Agent.Active {
 			renderAgentTopBar(c, tok, st, act, reduceMotion)
+		} else if st.Files.Standalone {
+			renderFilesTopBar(c, tok, st, act, reduceMotion)
 		} else {
 			renderSessionToolbar(c, tok, st, act, reduceMotion)
 		}
 		renderAlertBanners(c, tok, st, act, reduceMotion)
 
 		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(0, 12, 12, 12).Gap(12).Children(func() {
-			// Live Video, Headless CLI Terminal, or Remote Agent CLI Stage Container
+			// Live Video, Headless CLI Terminal, Dual-Pane File Manager, or Remote Agent CLI Stage Container
 			stageBG := tok.ColorStageBG
-			if st.Agent.Active && st.Agent.ViewMode == 0 {
+			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageBG = tok.ColorCanvasBG
 			}
 			stage := ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(stageBG).Clip()
 			stageKind := styles.SurfaceStage
-			if st.Agent.Active && st.Agent.ViewMode == 0 {
+			if (st.Agent.Active && st.Agent.ViewMode == 0) || st.Files.Open {
 				stageKind = styles.SurfaceGroove
 			}
 			styles.ApplySurface(stage, tok, stageKind, false, false).Children(func() {
@@ -57,21 +59,26 @@ func RenderWindow(
 					if !st.Agent.Ready {
 						renderWaitingOverlay(c, tok, st, act, reduceMotion)
 					}
+				} else if st.Files.Open {
+					renderFileManagerStage(c, tok, st, act, reduceMotion)
+					if st.Files.Standalone && !st.Files.Ready {
+						renderWaitingOverlay(c, tok, st, act, reduceMotion)
+					}
 				} else if st.Terminal.Active {
 					renderTerminalStage(c, tok, st, act, reduceMotion)
 				} else if renderVideoStage != nil {
 					renderVideoStage()
 				}
-				if !st.Agent.Active && !st.HasVideoFrame && !st.Terminal.Ready {
+				if !st.Agent.Active && !st.Files.Standalone && !st.Files.Open && !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
 				}
-				if !st.Agent.Active && !st.Terminal.IsShellSession && st.FileTransfer.Visible {
+				if !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Open && st.FileTransfer.Visible {
 					renderFileTransferCard(c, tok, st.FileTransfer, act, reduceMotion)
 				}
 			})
 
 			// Right 368px Diagnostics Drawer (D07)
-			if !st.Agent.Active && !st.Terminal.IsShellSession && st.Diagnostics.Open {
+			if !st.Agent.Active && !st.Terminal.IsShellSession && !st.Files.Standalone && st.Diagnostics.Open {
 				renderDiagnosticsDrawer(c, tok, st.Diagnostics, act, reduceMotion)
 			}
 		})
@@ -80,6 +87,7 @@ func RenderWindow(
 	kit.OverlayHost(c, func() {
 		renderOpenPopover(c, tok, st, act, reduceMotion)
 		renderAgentOverlays(c, tok, st, act, reduceMotion)
+		renderFileManagerModals(c, tok, st, act, reduceMotion)
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))
 		}
@@ -152,12 +160,25 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		}
 
 		if !st.Terminal.IsShellSession {
-			kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
-				Icon:         icons.FileUpload,
-				Height:       30,
-				Disabled:     st.ViewOnly || st.FilesDisabled,
-				ReduceMotion: reduceMotion,
-			}, act.SendFile)
+			filesBtnLabel := act.Translate("File Transfer")
+			if st.Files.ActiveTaskCount > 0 {
+				filesBtnLabel = fmt.Sprintf("%s (%d)", filesBtnLabel, st.Files.ActiveTaskCount)
+			}
+			if st.Files.Open {
+				kit.PrimaryButton(c, tok, filesBtnLabel, kit.ButtonOpts{
+					Icon:         icons.Folder,
+					Height:       30,
+					Disabled:     st.ViewOnly || st.FilesDisabled,
+					ReduceMotion: reduceMotion,
+				}, act.Files.ToggleOpen)
+			} else {
+				kit.KeycapButton(c, tok, filesBtnLabel, kit.ButtonOpts{
+					Icon:         icons.Folder,
+					Height:       30,
+					Disabled:     st.ViewOnly || st.FilesDisabled,
+					ReduceMotion: reduceMotion,
+				}, act.Files.ToggleOpen)
+			}
 
 			kit.KeycapButton(c, tok, act.Translate("Diagnostics"), kit.ButtonOpts{
 				Icon:         icons.Activity,
@@ -193,6 +214,8 @@ func renderWaitingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 				waitIcon := icons.Monitor
 				if st.Agent.Active || st.Terminal.Active {
 					waitIcon = icons.Terminal
+				} else if st.Files.Standalone {
+					waitIcon = icons.Folder
 				}
 				ui.Icon(c, icons.SVG(waitIcon)).Size(20, 20).TextColor(tok.ColorStageAccent)
 				ui.Text(c, st.DeviceName).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorStageText).Grow(1).SingleLine()

@@ -6,6 +6,7 @@ const (
 	DataChannelPointer     = "pointer"
 	DataChannelClipboard   = "clipboard"
 	DataChannelFiles       = "files"
+	DataChannelFS          = "fs"
 	DataChannelAudioSystem = "audio-system"
 	DataChannelAudioMic    = "audio-mic"
 	DataChannelTerminal    = "terminal"
@@ -32,6 +33,7 @@ const (
 	ControlSystemAction   ControlType = "system.action"
 	ControlTerminalMode   ControlType = "terminal.mode"
 	ControlAgentMode      ControlType = "agent.mode"
+	ControlFilesMode      ControlType = "files.mode"
 	ControlError          ControlType = "error"
 )
 

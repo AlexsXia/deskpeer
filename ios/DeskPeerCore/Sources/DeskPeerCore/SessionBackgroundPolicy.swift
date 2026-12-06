@@ -76,11 +76,25 @@ public struct SessionBackgroundPolicy: Sendable {
         agentChannelOpen: Bool,
         shellOrHeadlessMode: Bool,
         terminalChannelPresent: Bool,
-        terminalChannelOpen: Bool
+        terminalChannelOpen: Bool,
+        filesMode: Bool = false,
+        fsChannelPresent: Bool = false,
+        fsChannelOpen: Bool = false,
+        filesChannelPresent: Bool = false,
+        filesChannelOpen: Bool = false
     ) -> Bool {
         guard peerConnected && iceConnected else { return false }
         if agentMode && agentChannelPresent && !agentChannelOpen {
             return false
+        }
+        if !agentMode && filesMode {
+            if fsChannelPresent && !fsChannelOpen {
+                return false
+            }
+            if filesChannelPresent && !filesChannelOpen {
+                return false
+            }
+            return true
         }
         if !agentMode && shellOrHeadlessMode && terminalChannelPresent && !terminalChannelOpen {
             return false

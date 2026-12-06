@@ -16,7 +16,7 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	if !st.Active {
 		return
 	}
-	nonDesktop := st.IsAgentCLI || st.IsShell
+	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles
 	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
 	if st.IsAgentCLI {
@@ -25,6 +25,9 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	} else if st.IsShell {
 		titlePrefix = act.Translate("Remote Shell active")
 		sub = act.Translate("Interactive command-line shell · No screen/mouse/keyboard/files")
+	} else if st.IsFiles {
+		titlePrefix = act.Translate("Remote File Transfer active")
+		sub = act.Translate("Browse and transfer files · No screen/mouse/keyboard/shell")
 	} else if st.Paused {
 		sub = act.Translate("Remote mouse & keyboard input paused")
 	}
@@ -33,7 +36,9 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(0, 20, 4, 20).Shrink(0).Children(func() {
 		ui.Box(c).WidthPercent(100).MaxWidth(1160).Children(func() {
 			bannerIcon := icons.ShieldAlert
-			if nonDesktop {
+			if st.IsFiles {
+				bannerIcon = icons.Folder
+			} else if nonDesktop {
 				bannerIcon = icons.Terminal
 			}
 			kit.Banner(c, tok, bannerIcon, title, sub, styles.ToneDanger, func() {
@@ -74,7 +79,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 		statusText += fmt.Sprintf(" · %.0fms", st.RTTMs)
 	}
 
-	nonDesktop := st.IsAgentCLI || st.IsShell
+	nonDesktop := st.IsAgentCLI || st.IsShell || st.IsFiles
 	root := ui.Column(c).Fill().Background(tok.ColorCanvasBG)
 	styles.ApplySurface(root, tok, styles.SurfaceHero, false, false).Children(func() {
 		ui.Row(c).WidthPercent(100).Height(74).Padding(10, 14).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -82,7 +87,9 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 				badge := ui.Column(c).Width(36).Height(36).Radius(styles.RadiusPill).Center().Shrink(0)
 				tp := styles.ResolveTone(tok, styles.ToneDanger)
 				ic := icons.Shield
-				if nonDesktop {
+				if st.IsFiles {
+					ic = icons.Folder
+				} else if nonDesktop {
 					ic = icons.Terminal
 				}
 				badge.Background(tp.BG).Border(1, tp.Border).Children(func() {
@@ -94,6 +101,8 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 						overlayTitle = act.Translate("Remote Agent CLI active")
 					} else if st.IsShell {
 						overlayTitle = act.Translate("Remote Shell active")
+					} else if st.IsFiles {
+						overlayTitle = act.Translate("Remote File Transfer active")
 					}
 					ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
 					ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()

@@ -48,6 +48,8 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 	reqPerms := request.NormalizedPermissions()
 	if sessionKind == protocol.SessionKindShell {
 		reqPerms = protocol.ShellOnlyPermissions()
+	} else if sessionKind == protocol.SessionKindFiles {
+		reqPerms = protocol.FilesOnlyPermissions()
 	}
 	state := hostsession.ApprovalState{
 		SessionID:             strings.TrimSpace(request.SessionID),
@@ -108,6 +110,16 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 					return consent.Decision{
 						Allowed:         true,
 						Permissions:     protocol.ShellOnlyPermissions(),
+						TrustController: false,
+					}, nil
+				}
+				if sessionKind == protocol.SessionKindFiles {
+					if command.Permissions.Screen && !command.Permissions.Files {
+						return consent.Decision{Allowed: false}, nil
+					}
+					return consent.Decision{
+						Allowed:         true,
+						Permissions:     protocol.FilesOnlyPermissions(),
 						TrustController: false,
 					}, nil
 				}

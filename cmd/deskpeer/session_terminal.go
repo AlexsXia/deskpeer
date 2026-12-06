@@ -150,7 +150,7 @@ func (cs *controllerSession) enableShellMode(shellHint string) {
 }
 
 func (cs *controllerSession) setupOfferVideoCodecs(agentCodecs []protocol.VideoCodec) bool {
-	if cs.isHeadlessMode() || cs.isAgentMode() || cs.isShellMode() {
+	if cs.isHeadlessMode() || cs.isAgentMode() || cs.isShellMode() || cs.isFilesMode() {
 		return true
 	}
 	cs.agentVideoCodecs = append([]protocol.VideoCodec(nil), agentCodecs...)

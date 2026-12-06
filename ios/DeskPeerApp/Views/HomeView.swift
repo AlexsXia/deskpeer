@@ -374,9 +374,18 @@ private struct ConnectionSheetView: View {
 
     private var directConnectTitle: String {
         switch sessionKind {
+        case .files: return L10n.t("连接文件传输")
         case .agent: return L10n.t("连接 Agent CLI")
         case .shell: return L10n.t("连接远程 Shell")
         case .desktop: return L10n.t("立即连接")
+        }
+    }
+
+    private var directConnectIcon: String {
+        switch sessionKind {
+        case .desktop: return "desktopcomputer"
+        case .files: return "folder.badge.gearshape"
+        case .agent, .shell: return "terminal"
         }
     }
 
@@ -394,18 +403,12 @@ private struct ConnectionSheetView: View {
                         .foregroundStyle(p.textSecondary)
                 }
 
-                HStack(spacing: 8) {
-                    OptionPillChip(label: L10n.t("远程桌面"), selected: sessionKind == .desktop, filledAccent: true) {
-                        sessionKind = .desktop
-                    }
-                    OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
-                        sessionKind = .agent
-                    }
-                    OptionPillChip(label: L10n.t("远程 Shell"), selected: sessionKind == .shell, filledAccent: true) {
-                        sessionKind = .shell
-                    }
-                }
-                if sessionKind == .agent {
+                SessionKindGridPicker(selection: $sessionKind)
+                if sessionKind == .files {
+                    Text(L10n.t("零画面纯加密文件通道，支持双向浏览、文件夹上传下载与实时传输队列。"))
+                        .font(.caption)
+                        .foregroundStyle(p.textSecondary)
+                } else if sessionKind == .agent {
                     Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
                         .font(.caption)
                         .foregroundStyle(p.textSecondary)
@@ -437,7 +440,7 @@ private struct ConnectionSheetView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(p.border, lineWidth: 1))
 
                 connectionOption(
-                    icon: sessionKind == .desktop ? "desktopcomputer" : "terminal",
+                    icon: directConnectIcon,
                     title: directConnectTitle,
                     bodyText: L10n.t("留空直接免确认连接同账号设备"),
                     actionTitle: directConnectTitle,

@@ -104,11 +104,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		})
 
 		if !dev.IsLocal && dev.Controllable {
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
-				{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
-				{Label: act.Translate("Remote Shell"), Icon: icons.Terminal},
-			}, st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+			kit.SegmentedGroove(c, tok, sessionModeItems(act), st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
 		}
 
 		// Optional inline Unattended PIN row
@@ -150,19 +146,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			})
 
 			canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
-			ctaLabel := act.Translate("Connect now")
-			if st.Connect.SessionKind == 1 {
-				ctaLabel = act.Translate("Connect Agent CLI")
-			} else if st.Connect.SessionKind == 2 {
-				ctaLabel = act.Translate("Connect Remote Shell")
-			}
-			if dev.IsLocal {
-				ctaLabel = act.Translate("Local device")
-			} else if !dev.Online {
-				ctaLabel = act.Translate("Offline")
-			} else if st.Busy {
-				ctaLabel = act.Translate("Connecting…")
-			}
+			ctaLabel := connectCTALabel(st, dev, act)
 			ui.Box(c).Grow(1).Children(func() {
 				kit.PrimaryButton(c, tok, ctaLabel, kit.ButtonOpts{
 					Icon:         icons.Play,
