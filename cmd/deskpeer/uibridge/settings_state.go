@@ -90,6 +90,8 @@ type SettingsState struct {
 	UnlockCredError         string
 	SettingsStatus          string
 	SettingsError           string
+	HostShells              []ShellOption
+	HostDefaultShell        string
 	AgentCLI                AgentCLISettingsState
 
 	// macOS permissions
@@ -141,6 +143,7 @@ type SettingsActions struct {
 	CopyFingerprint           func()
 	RefreshMacPermissions     func()
 	OpenMacPermissionSettings func(key string)
+	SetHostDefaultShell       func(string)
 	AgentCLI                  AgentCLISettingsActions
 }
 
@@ -265,6 +268,9 @@ func (a SettingsActions) safe() SettingsActions {
 	}
 	if out.OpenMacPermissionSettings == nil {
 		out.OpenMacPermissionSettings = func(string) {}
+	}
+	if out.SetHostDefaultShell == nil {
+		out.SetHostDefaultShell = func(string) {}
 	}
 	out.CustomICE = out.CustomICE.safe()
 	out.AgentCLI = out.AgentCLI.safe()

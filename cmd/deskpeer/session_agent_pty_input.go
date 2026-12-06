@@ -1,13 +1,71 @@
 package main
 
 import (
+	"fmt"
+	"sync"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 )
 
-// encodeAgentPtyInputEvent translates a MyGo InputEvent from a focused PTY canvas
-// into raw VT/xterm bytes suitable for AgentMsgPtyInput.
-func encodeAgentPtyInputEvent(ev ui.InputEvent) (data []byte, isPaste bool, handled bool) {
+const ptyAltTextSuppressWindow = 150 * time.Millisecond
+
+// ptyInputEncoder translates focused PTY/terminal MyGo InputEvents into raw
+// VT/xterm byte streams while deduplicating macOS Option+<key> fallback text.
+type ptyInputEncoder struct {
+	mu                   sync.Mutex
+	suppressAltTextUntil time.Time
+	nowFn                func() time.Time
+}
+
+func (e *ptyInputEncoder) now() time.Time {
+	if e != nil && e.nowFn != nil {
+		return e.nowFn()
+	}
+	return time.Now()
+}
+
+func (e *ptyInputEncoder) armAltSuppression() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.suppressAltTextUntil = e.now().Add(ptyAltTextSuppressWindow)
+	e.mu.Unlock()
+}
+
+func (e *ptyInputEncoder) consumeAltSuppression() bool {
+	if e == nil {
+		return false
+	}
+	now := e.now()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.suppressAltTextUntil.IsZero() {
+		return false
+	}
+	active := !now.After(e.suppressAltTextUntil)
+	e.suppressAltTextUntil = time.Time{}
+	return active
+}
+
+func (e *ptyInputEncoder) reset() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.suppressAltTextUntil = time.Time{}
+	e.mu.Unlock()
+}
+
+// encode translates a MyGo InputEvent from a focused PTY/terminal canvas into
+// raw VT/xterm bytes suitable for AgentMsgPtyInput or TerminalMsgInput.
+func (e *ptyInputEncoder) encode(ev ui.InputEvent, appCursorKeys bool) (data []byte, isPaste bool, handled bool) {
 	switch ev.Kind {
+	case ui.InputCompose:
+		// Claim IME composition updates so macOS does not call discardComposition()
+		// on every keystroke while the user is composing CJK text.
+		return nil, false, true
 	case ui.InputCommand:
 		if ev.Text == "paste" || ev.Text == "pasteAndMatchStyle" {
 			return nil, true, true
@@ -24,18 +82,47 @@ func encodeAgentPtyInputEvent(ev ui.InputEvent) (data []byte, isPaste bool, hand
 		if ev.Mods&ui.Super != 0 {
 			return nil, false, false
 		}
+		// Drop the immediate follow-up macOS interpretKeys glyph (e.g. ∫, ƒ, ∂)
+		// produced after InputKeyDown already sent an Alt/Option ESC sequence.
+		if e != nil && e.consumeAltSuppression() {
+			return nil, false, true
+		}
 		return []byte(ev.Text), false, true
 	case ui.InputKeyDown:
-		return encodeAgentPtyKeyDown(ev.Key, ev.Mods)
+		data, isPaste, handled = encodeAgentPtyKeyDownWithOptions(ev.Key, ev.Mods, appCursorKeys)
+		if handled && e != nil && ev.Mods == ui.Alt && isAltTextProducingKey(ev.Key) {
+			e.armAltSuppression()
+		}
+		return data, isPaste, handled
 	default:
 		return nil, false, false
 	}
 }
 
+func isAltTextProducingKey(key ui.Key) bool {
+	return (key >= ui.KeyA && key <= ui.KeyZ) ||
+		(key >= ui.Key0 && key <= ui.Key9) ||
+		key == ui.KeyBackspace
+}
+
+// encodeAgentPtyInputEvent translates a stateless MyGo InputEvent into raw VT/xterm bytes.
+func encodeAgentPtyInputEvent(ev ui.InputEvent) (data []byte, isPaste bool, handled bool) {
+	return (*ptyInputEncoder)(nil).encode(ev, false)
+}
+
 func encodeAgentPtyKeyDown(key ui.Key, mods ui.Modifiers) ([]byte, bool, bool) {
+	return encodeAgentPtyKeyDownWithOptions(key, mods, false)
+}
+
+func encodeAgentPtyKeyDownWithOptions(key ui.Key, mods ui.Modifiers, appCursorKeys bool) ([]byte, bool, bool) {
 	// Never hijack macOS Cmd / OS Super shortcuts (Cmd+C, Cmd+V, Cmd+Q, etc.).
 	if mods&ui.Super != 0 {
 		return nil, false, false
+	}
+
+	// Windows/Linux standard terminal paste shortcut: Ctrl+Shift+V.
+	if key == ui.KeyV && mods == (ui.Ctrl|ui.Shift) {
+		return nil, true, true
 	}
 
 	// Control chords (Ctrl+A .. Ctrl+Z, Ctrl+[, Ctrl+\, Ctrl+], Ctrl+Space)
@@ -55,7 +142,7 @@ func encodeAgentPtyKeyDown(key ui.Key, mods ui.Modifiers) ([]byte, bool, bool) {
 		}
 	}
 
-	// Alt/Meta letter or digit shortcuts (ESC + ascii)
+	// Alt/Meta letter, digit, or Backspace shortcuts (ESC + byte)
 	if mods == ui.Alt {
 		if key >= ui.KeyA && key <= ui.KeyZ {
 			return []byte{0x1b, byte('a' + (key - ui.KeyA))}, false, true
@@ -63,7 +150,12 @@ func encodeAgentPtyKeyDown(key ui.Key, mods ui.Modifiers) ([]byte, bool, bool) {
 		if key >= ui.Key0 && key <= ui.Key9 {
 			return []byte{0x1b, byte('0' + (key - ui.Key0))}, false, true
 		}
+		if key == ui.KeyBackspace {
+			return []byte{0x1b, 0x7f}, false, true
+		}
 	}
+
+	modParam := xtermModifierParam(mods)
 
 	switch key {
 	case ui.KeyEnter:
@@ -78,25 +170,25 @@ func encodeAgentPtyKeyDown(key ui.Key, mods ui.Modifiers) ([]byte, bool, bool) {
 	case ui.KeyEscape:
 		return []byte{0x1b}, false, true
 	case ui.KeyDelete:
-		return []byte("\x1b[3~"), false, true
+		return encodeXtermTildeKey(3, modParam), false, true
 	case ui.KeyInsert:
-		return []byte("\x1b[2~"), false, true
+		return encodeXtermTildeKey(2, modParam), false, true
 	case ui.KeyUp:
-		return []byte("\x1b[A"), false, true
+		return encodeXtermCursorKey('A', modParam, appCursorKeys), false, true
 	case ui.KeyDown:
-		return []byte("\x1b[B"), false, true
+		return encodeXtermCursorKey('B', modParam, appCursorKeys), false, true
 	case ui.KeyRight:
-		return []byte("\x1b[C"), false, true
+		return encodeXtermCursorKey('C', modParam, appCursorKeys), false, true
 	case ui.KeyLeft:
-		return []byte("\x1b[D"), false, true
+		return encodeXtermCursorKey('D', modParam, appCursorKeys), false, true
 	case ui.KeyHome:
-		return []byte("\x1b[H"), false, true
+		return encodeXtermHomeEndKey('H', modParam), false, true
 	case ui.KeyEnd:
-		return []byte("\x1b[F"), false, true
+		return encodeXtermHomeEndKey('F', modParam), false, true
 	case ui.KeyPageUp:
-		return []byte("\x1b[5~"), false, true
+		return encodeXtermTildeKey(5, modParam), false, true
 	case ui.KeyPageDown:
-		return []byte("\x1b[6~"), false, true
+		return encodeXtermTildeKey(6, modParam), false, true
 	case ui.KeyF1:
 		return []byte("\x1bOP"), false, true
 	case ui.KeyF2:
@@ -125,4 +217,42 @@ func encodeAgentPtyKeyDown(key ui.Key, mods ui.Modifiers) ([]byte, bool, bool) {
 		// Let InputText deliver regular printable/IME characters cleanly.
 		return nil, false, false
 	}
+}
+
+func xtermModifierParam(mods ui.Modifiers) int {
+	p := 1
+	if mods&ui.Shift != 0 {
+		p += 1
+	}
+	if mods&ui.Alt != 0 {
+		p += 2
+	}
+	if mods&ui.Ctrl != 0 {
+		p += 4
+	}
+	return p
+}
+
+func encodeXtermCursorKey(final byte, modParam int, appCursorKeys bool) []byte {
+	if modParam > 1 {
+		return []byte(fmt.Sprintf("\x1b[1;%d%c", modParam, final))
+	}
+	if appCursorKeys {
+		return []byte{0x1b, 'O', final}
+	}
+	return []byte{0x1b, '[', final}
+}
+
+func encodeXtermHomeEndKey(final byte, modParam int) []byte {
+	if modParam > 1 {
+		return []byte(fmt.Sprintf("\x1b[1;%d%c", modParam, final))
+	}
+	return []byte{0x1b, '[', final}
+}
+
+func encodeXtermTildeKey(code int, modParam int) []byte {
+	if modParam > 1 {
+		return []byte(fmt.Sprintf("\x1b[%d;%d~", code, modParam))
+	}
+	return []byte(fmt.Sprintf("\x1b[%d~", code))
 }

@@ -502,6 +502,11 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
 						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
 					}
+				} else if cs.isShellMode() {
+					pillBadge(c, p, tr("Remote Shell"), badgeAccent)
+					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+					}
 				} else if !access.Mouse && !access.Keyboard {
 					pillBadge(c, p, "View only", badgeNeutral)
 				} else if !stageStatus.Visible {
@@ -513,7 +518,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				}
 			}
 			ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-			if cs != nil && !cs.isAgentMode() {
+			if cs != nil && !cs.isNonDesktopMode() {
 				access := cs.permissionSnapshot()
 				cs.mu.Lock()
 				filesReady := cs.filesReady

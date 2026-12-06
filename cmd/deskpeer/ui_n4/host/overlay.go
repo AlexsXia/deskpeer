@@ -16,11 +16,15 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	if !st.Active {
 		return
 	}
+	nonDesktop := st.IsAgentCLI || st.IsShell
 	titlePrefix := act.Translate("Remote session active")
 	sub := act.Translate("Another device is controlling this PC. You can pause input or disconnect anytime.")
 	if st.IsAgentCLI {
 		titlePrefix = act.Translate("Remote Agent CLI active")
 		sub = act.Translate("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell")
+	} else if st.IsShell {
+		titlePrefix = act.Translate("Remote Shell active")
+		sub = act.Translate("Interactive command-line shell · No screen/mouse/keyboard/files")
 	} else if st.Paused {
 		sub = act.Translate("Remote mouse & keyboard input paused")
 	}
@@ -29,14 +33,14 @@ func RenderActiveBanner(c *ui.Context, tok styles.Tokens, st uibridge.HostState,
 	ui.Row(c).WidthPercent(100).Justify(ui.Center).Padding(0, 20, 4, 20).Shrink(0).Children(func() {
 		ui.Box(c).WidthPercent(100).MaxWidth(1160).Children(func() {
 			bannerIcon := icons.ShieldAlert
-			if st.IsAgentCLI {
+			if nonDesktop {
 				bannerIcon = icons.Terminal
 			}
 			kit.Banner(c, tok, bannerIcon, title, sub, styles.ToneDanger, func() {
 				if st.TransportLabel != "" {
 					kit.StatusPill(c, tok, st.TransportLabel, styles.ToneNeutral, false)
 				}
-				if !st.IsAgentCLI {
+				if !nonDesktop {
 					pauseLbl := act.Translate("Pause input")
 					if st.Paused {
 						pauseLbl = act.Translate("Resume input")
@@ -70,6 +74,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 		statusText += fmt.Sprintf(" · %.0fms", st.RTTMs)
 	}
 
+	nonDesktop := st.IsAgentCLI || st.IsShell
 	root := ui.Column(c).Fill().Background(tok.ColorCanvasBG)
 	styles.ApplySurface(root, tok, styles.SurfaceHero, false, false).Children(func() {
 		ui.Row(c).WidthPercent(100).Height(74).Padding(10, 14).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -77,7 +82,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 				badge := ui.Column(c).Width(36).Height(36).Radius(styles.RadiusPill).Center().Shrink(0)
 				tp := styles.ResolveTone(tok, styles.ToneDanger)
 				ic := icons.Shield
-				if st.IsAgentCLI {
+				if nonDesktop {
 					ic = icons.Terminal
 				}
 				badge.Background(tp.BG).Border(1, tp.Border).Children(func() {
@@ -87,13 +92,15 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 					overlayTitle := act.Translate("Being controlled")
 					if st.IsAgentCLI {
 						overlayTitle = act.Translate("Remote Agent CLI active")
+					} else if st.IsShell {
+						overlayTitle = act.Translate("Remote Shell active")
 					}
 					ui.Text(c, overlayTitle).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).SingleLine()
 					ui.Text(c, statusText).FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
 				})
 			})
 
-			if !st.IsAgentCLI {
+			if !nonDesktop {
 				pauseLbl := act.Translate("Pause")
 				if st.Paused {
 					pauseLbl = act.Translate("Resume")
@@ -128,7 +135,7 @@ func RenderFloatingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.HostSta
 			}, act.Host.Disconnect)
 		})
 
-		if !st.IsAgentCLI && st.ShieldExpanded {
+		if !nonDesktop && st.ShieldExpanded {
 			kit.Divider(c, tok)
 			ui.Column(c).WidthPercent(100).Grow(1).Padding(12, 14).Gap(8).Children(func() {
 				if st.PrivacySupported {

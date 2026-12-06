@@ -19,20 +19,23 @@ func RenderApprovalModal(c *ui.Context, tok styles.Tokens, st uibridge.HostState
 		return
 	}
 	isAgent := st.ApprovalAgentCLI()
+	isShell := st.ApprovalShell()
 	modalLabel := act.Translate("Remote control request")
 	if isAgent {
 		modalLabel = act.Translate("Remote Agent CLI request")
+	} else if isShell {
+		modalLabel = act.Translate("Remote Shell request")
 	}
 	kit.ModalOverlay(c, tok, modalLabel, false, nil, func() {
 		box := ui.Row(c).Width(800).MaxWidthPercent(94).Height(520).MaxHeightPercent(90).Radius(styles.RadiusXL).Clip()
 		styles.ApplySurface(box, tok, styles.SurfaceModal, false, false).Children(func() {
-			renderApprovalBrandSidebar(c, tok, act, isAgent)
-			renderApprovalDecisionPanel(c, tok, st, act, isAgent, reduceMotion)
+			renderApprovalBrandSidebar(c, tok, act, isAgent, isShell)
+			renderApprovalDecisionPanel(c, tok, st, act, isAgent, isShell, reduceMotion)
 		})
 	})
 }
 
-func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.Actions, isAgent bool) {
+func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.Actions, isAgent, isShell bool) {
 	ui.Column(c).Width(248).HeightPercent(100).Shrink(0).Padding(24).Gap(14).Background(tok.ColorStageBG).Children(func() {
 		ui.Row(c).Gap(9).AlignItems(ui.Center).Children(func() {
 			mark := ui.Column(c).Width(32).Height(32).Radius(styles.RadiusSM).Center().Background(tok.ColorStageRaised)
@@ -45,6 +48,10 @@ func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.A
 			ui.Text(c, act.Translate("Remote Agent CLI request")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
 			ui.Text(c, act.Translate("Another device wants to run whitelisted AI CLIs in your allowed workspaces.")).
 				FontSize(styles.TextSM).TextColor(tok.ColorStageMuted).LineHeight(1.45)
+		} else if isShell {
+			ui.Text(c, act.Translate("Remote Shell request (video-free command line)")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
+			ui.Text(c, act.Translate("Another device wants to open an interactive command-line shell on this PC without screen sharing.")).
+				FontSize(styles.TextSM).TextColor(tok.ColorStageMuted).LineHeight(1.45)
 		} else {
 			ui.Text(c, act.Translate("Incoming connection")).FontSize(styles.TextLG).FontWeight(700).TextColor(tok.ColorStageText)
 			ui.Text(c, act.Translate("Review the controller identity and requested permissions before granting access.")).
@@ -55,7 +62,7 @@ func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.A
 			ring := ui.Column(c).Width(78).Height(78).Radius(styles.RadiusPill).Center().
 				Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder)
 			ic := icons.Shield
-			if isAgent {
+			if isAgent || isShell {
 				ic = icons.Terminal
 			}
 			ring.Children(func() {
@@ -70,12 +77,14 @@ func renderApprovalBrandSidebar(c *ui.Context, tok styles.Tokens, act uibridge.A
 	})
 }
 
-func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.HostState, act uibridge.Actions, isAgent, reduceMotion bool) {
+func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.HostState, act uibridge.Actions, isAgent, isShell, reduceMotion bool) {
 	ui.Column(c).Grow(1).MinWidth(0).HeightPercent(100).Padding(24).Gap(14).Children(func() {
 		ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 			heading := act.Translate("Allow this device to control your PC?")
 			if isAgent {
 				heading = act.Translate("Allow this device to run Agent CLIs?")
+			} else if isShell {
+				heading = act.Translate("Allow this device to open a Remote Shell?")
 			}
 			ui.Text(c, heading).
 				FontSize(styles.TextLG).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1)
@@ -87,7 +96,7 @@ func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.H
 		// Requester Identity Well
 		kit.GrooveRow(c, tok, 10, 14, 10, styles.RadiusMD, func() {
 			reqIcon := icons.Monitor
-			if isAgent {
+			if isAgent || isShell {
 				reqIcon = icons.Terminal
 			}
 			ui.Icon(c, icons.SVG(reqIcon)).Size(float32(icons.SizeMD), float32(icons.SizeMD)).TextColor(tok.ColorTextPrimary)
@@ -120,6 +129,13 @@ func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.H
 			kit.Banner(c, tok, icons.Shield,
 				act.Translate("Remote Agent CLI scope"),
 				act.Translate("Whitelisted AI CLIs in allowed workspaces · No screen/input/shell"),
+				styles.ToneAccent, nil,
+			)
+			ui.Box(c).Grow(1)
+		} else if isShell {
+			kit.Banner(c, tok, icons.Terminal,
+				act.Translate("Remote Shell scope"),
+				act.Translate("Interactive command-line shell · No screen/mouse/keyboard/files"),
 				styles.ToneAccent, nil,
 			)
 			ui.Box(c).Grow(1)
@@ -167,6 +183,13 @@ func renderApprovalDecisionPanel(c *ui.Context, tok styles.Tokens, st uibridge.H
 			ui.Box(c).Grow(1)
 			if isAgent {
 				kit.PrimaryButton(c, tok, act.Translate("Allow Agent CLI"), kit.ButtonOpts{
+					Icon:         icons.Check,
+					Height:       38,
+					Disabled:     st.ApprovalSubmitting,
+					ReduceMotion: reduceMotion,
+				}, act.Host.ApproveFull)
+			} else if isShell {
+				kit.PrimaryButton(c, tok, act.Translate("Allow Remote Shell"), kit.ButtonOpts{
 					Icon:         icons.Check,
 					Height:       38,
 					Disabled:     st.ApprovalSubmitting,

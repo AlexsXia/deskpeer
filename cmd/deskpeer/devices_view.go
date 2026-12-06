@@ -369,7 +369,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 				if !isRemoteControllableDevice(device) {
 					tText(c, "Mobile device").FontSize(9.5).FontWeight(600).TextColor(p.TextMuted)
 				} else if device.Online {
-					connectBtn := ui.ButtonBase(c).Label(tr("Connect Desktop")).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
+					connectBtn := ui.ButtonBase(c).Label(tr(a.legacyConnectCTALabel())).Height(24).Padding(0, 9).Radius(6).Background(p.FlatButtonBG).Border(1, p.Border)
 					if selected {
 						connectBtn.Background(p.Accent).Border(1, p.AccentBorder)
 					}
@@ -378,7 +378,7 @@ func fleetMatrixCard(c *ui.Context, a *app, p palette, device client.Device, sel
 						if selected {
 							fg = p.AccentText
 						}
-						ui.Text(c, tr("Connect")+" ↗").FontSize(10).FontWeight(700).TextColor(fg)
+						ui.Text(c, a.legacyConnectCardButtonText()).FontSize(10).FontWeight(700).TextColor(fg)
 					})
 					if connectBtn.Clicked() {
 						a.selected = device.ID

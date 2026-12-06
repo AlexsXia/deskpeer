@@ -304,6 +304,33 @@ func (cs *controllerSession) sharpTextDisabledForRelay() bool {
 	return capKbps > 0 && capKbps < 12000
 }
 
+// reconnectSessionViaTURN closes the active session and immediately reconnects
+// over TURN while preserving targetID, unattended PIN, guest mode, sessionKind,
+// and any active Remote Shell choice.
+func (a *app) reconnectSessionViaTURN() {
+	if a == nil || a.session == nil {
+		return
+	}
+	cs := a.session
+	a.transportMode = 1
+	targetID := cs.targetID
+	pin := cs.getUnattendedPIN()
+	guestMode := cs.guestMode
+	kind := cs.sessionKind()
+	shellID := cs.activeShellID()
+	a.closeSession()
+	a.pendingShellID = shellID
+	if guestMode {
+		if pin != "" && a.guestSessionPIN == "" {
+			a.guestSessionPIN = pin
+		}
+		a.startSessionWithKind(kind)
+	} else {
+		a.selected = targetID
+		a.startSessionWithAttempt(1, targetID, pin, "", pin != "", kind)
+	}
+}
+
 // setPreferredTURNNode persists the selected TURN relay node ("" = Auto) and,
 // when requested during an active session, reconnects immediately over TURN.
 func (a *app) setPreferredTURNNode(host string, reconnectSession bool) {
@@ -317,18 +344,7 @@ func (a *app) setPreferredTURNNode(host string, reconnectSession bool) {
 		if cs.forceRelay && !changed && norm != "" && cs.turnHost == norm {
 			return
 		}
-		a.transportMode = 1
-		targetID := cs.targetID
-		pin := cs.unattendedPIN
-		guestMode := cs.guestMode
-		kind := cs.sessionKind()
-		a.closeSession()
-		if guestMode {
-			a.startSessionWithKind(kind)
-		} else {
-			a.selected = targetID
-			a.startSessionWithAttempt(0, targetID, pin, "", pin != "", kind)
-		}
+		a.reconnectSessionViaTURN()
 		return
 	}
 	a.showToast(fmt.Sprintf("%s: %s", tr("TURN relay node"), a.turnNodeDisplayName(norm)), badgeNeutral)

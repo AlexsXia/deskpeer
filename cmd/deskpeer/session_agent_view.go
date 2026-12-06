@@ -18,19 +18,71 @@ func (cs *controllerSession) renderLegacyNonVideoStage(c *ui.Context, p palette)
 		cs.renderLegacyAgentStage(c, p)
 		return true
 	}
-	if cs.isHeadlessMode() {
+	if cs.isHeadlessMode() || cs.isShellMode() {
 		cs.renderLegacyTerminalStage(c, p)
 		return true
 	}
 	return false
 }
 
-func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device client.Device) {
-	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI")
-	label := "Connect Desktop"
-	if a.connectSessionKind == 1 {
-		label = "Connect Agent CLI"
+func (a *app) legacyConnectCTALabel() string {
+	switch a.connectSessionKind {
+	case 1:
+		return "Connect Agent CLI"
+	case 2:
+		return "Connect Remote Shell"
+	default:
+		return "Connect Desktop"
 	}
+}
+
+func (a *app) legacyConnectCardButtonText() string {
+	switch a.connectSessionKind {
+	case 1:
+		return tr("Agent CLI") + " ↗"
+	case 2:
+		return tr("Remote Shell") + " ↗"
+	default:
+		return tr("Connect") + " ↗"
+	}
+}
+
+func (a *app) renderLegacyWorkbenchChannelsRow(c *ui.Context, p palette) {
+	if a.connectSessionKind == 1 {
+		tText(c, "Agent CLI only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
+		return
+	}
+	if a.connectSessionKind == 2 {
+		tText(c, "Remote Shell only — interactive command-line terminal, no screen video.").FontSize(10.5).TextColor(p.TextMuted).Shrink(0)
+		return
+	}
+	tText(c, "Pre-connect Channels").FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).Shrink(0)
+	ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
+		prevInput := a.preConnectChannels.Input
+		prevClip := a.preConnectChannels.Clipboard
+		prevFiles := a.preConnectChannels.FileTransfer
+		prevAudio := a.preConnectChannels.Audio
+		tCheckbox(c, &a.preConnectChannels.Input, "Input")
+		tCheckbox(c, &a.preConnectChannels.Clipboard, "Clipboard")
+		tCheckbox(c, &a.preConnectChannels.FileTransfer, "Files")
+		tCheckbox(c, &a.preConnectChannels.Audio, "Audio")
+		if a.preConnectChannels.Input != prevInput || a.preConnectChannels.Audio != prevAudio ||
+			a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
+			a.localPrefs.DefaultChannels = a.preConnectChannels
+			_ = saveLocalPrefs(a.localPrefs)
+			if a.preConnectChannels.Clipboard != prevClip || a.preConnectChannels.FileTransfer != prevFiles {
+				a.persistSettingsChange(func(next *client.AccountPreferences) {
+					next.DefaultAllowClipboard = a.preConnectChannels.Clipboard
+					next.DefaultAllowFiles = a.preConnectChannels.FileTransfer
+				})
+			}
+		}
+	})
+}
+
+func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device client.Device) {
+	craftedSegmentedFull(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
+	label := a.legacyConnectCTALabel()
 	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
 		a.selected = device.ID
 		a.startSession()
@@ -38,11 +90,9 @@ func (a *app) renderLegacyDeviceConnectButtons(c *ui.Context, p palette, device 
 }
 
 func (a *app) renderLegacyWorkbenchConnectControls(c *ui.Context, p palette, device client.Device) {
-	craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI")
-	label := "Connect Desktop"
-	if a.connectSessionKind == 1 {
-		label = "Connect Agent CLI"
-	} else if a.unattendedConnect {
+	craftedSegmented(c, p, &a.connectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
+	label := a.legacyConnectCTALabel()
+	if a.connectSessionKind == 0 && a.unattendedConnect {
 		label = "Connect unattended"
 	}
 	primaryButton(c, p, label, playSVG, a.busy || a.session != nil || !device.Online, func() {
@@ -55,11 +105,15 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 	ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
 		ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
 			tText(c, "Session kind").FontSize(10.5).FontWeight(700).TextColor(p.Text)
-			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI")
+			craftedSegmentedFull(c, p, &a.quickConnectSessionKind, tr("Session kind"), "Remote Desktop", "Agent CLI", "Remote Shell")
 		})
 		if a.quickConnectSessionKind == 1 {
 			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
 				tText(c, "Agent CLI only — no screen sharing or free shell.").FontSize(10.5).TextColor(p.Text).Grow(1)
+			})
+		} else if a.quickConnectSessionKind == 2 {
+			ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.AccentSoft).Border(1, p.AccentSoftBorder).AlignItems(ui.Center).Gap(7).Children(func() {
+				tText(c, "Remote Shell only — interactive command-line terminal, no screen video.").FontSize(10.5).TextColor(p.Text).Grow(1)
 			})
 		} else {
 			ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
@@ -78,6 +132,8 @@ func (a *app) renderLegacyQuickConnectSessionControls(c *ui.Context, p palette, 
 	connectLabel := "Request connection"
 	if a.quickConnectSessionKind == 1 {
 		connectLabel = "Connect Agent CLI"
+	} else if a.quickConnectSessionKind == 2 {
+		connectLabel = "Connect Remote Shell"
 	} else if a.quickConnectMode == 1 {
 		connectLabel = "Connect without approval"
 	}
@@ -131,10 +187,8 @@ func (cs *controllerSession) renderLegacyAgentStage(c *ui.Context, p palette) {
 			if craftedSegmented(c, p, &modeIdx, tr("Agent view mode"), "Chat Stream", "Raw CLI Terminal") {
 				cs.switchAgentViewMode(modeIdx)
 			}
-			if st.ViewMode == 0 {
-				sessionToolButton(c, p, tr("History"), st.HistoryOpen, false, false, cs.toggleAgentHistory).Height(26)
-				sessionToolButton(c, p, tr("New Chat"), false, false, false, cs.startNewAgentChat).Height(26)
-			}
+			sessionToolButton(c, p, tr("History"), st.HistoryOpen, false, false, cs.toggleAgentHistory).Height(26)
+			sessionToolButton(c, p, tr("New Chat"), false, false, false, cs.startNewAgentChat).Height(26)
 		})
 
 		if st.CatalogLoaded && !legacyHasSelectableAgent(st.Agents) {
@@ -193,6 +247,8 @@ func (cs *controllerSession) renderLegacyAgentDirPicker(c *ui.Context, p palette
 		})
 		if st.ErrorText != "" {
 			ui.Text(c, st.ErrorText).FontSize(11).TextColor(p.Danger)
+		} else if st.StatusBanner != "" {
+			ui.Text(c, st.StatusBanner).FontSize(11).TextColor(p.TextMuted)
 		}
 		if len(st.AllowedRoots) == 0 {
 			emptyDesc := "Add at least one workspace directory in DeskPeer Settings on the remote host."
@@ -303,6 +359,8 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 		})
 		if st.ErrorText != "" {
 			ui.Text(c, st.ErrorText).FontSize(11).TextColor(p.Danger)
+		} else if st.StatusBanner != "" {
+			ui.Text(c, st.StatusBanner).FontSize(11).TextColor(p.TextMuted)
 		}
 		if len(st.RecentSessions) == 0 {
 			tText(c, "No recent Agent CLI conversations on this host yet.").FontSize(11).TextColor(p.TextMuted)
@@ -316,14 +374,15 @@ func (cs *controllerSession) renderLegacyAgentHistory(c *ui.Context, p palette, 
 					if title == "" {
 						title = h.ConversationID
 					}
-					ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Key("legacy-hist-"+h.AgentID+"-"+h.ConversationID).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, title).FontSize(11).TextColor(p.Text).Grow(1).SingleLine().TruncateMiddle()
 						if h.Source == "native" {
 							pillBadge(c, p, tr("Native"), badgeAccent)
 						}
 						pillBadge(c, p, h.AgentID, badgeNeutral)
-						sessionToolButton(c, p, tr("Resume"), h.ConversationID == st.ConversationID, false, false, func() {
-							cs.selectAgentHistory(h.ConversationID)
+						active := h.ConversationID == st.ConversationID && (h.AgentID == "" || st.SelectedAgentID == "" || h.AgentID == st.SelectedAgentID)
+						sessionToolButton(c, p, tr("Resume"), active, false, false, func() {
+							cs.selectAgentHistoryFor(h.AgentID, h.ConversationID)
 						}).Height(22)
 					})
 				}
@@ -431,6 +490,8 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 			ui.Text(c, senderName).FontSize(11.5).FontWeight(700).TextColor(p.Text)
 			if m.Streaming {
 				pillBadge(c, p, tr("Streaming…"), badgeAccent)
+			} else if m.ErrorText != "" {
+				pillBadge(c, p, tr("Failed"), badgeDanger)
 			}
 			ui.Box(c).Grow(1)
 			if strings.TrimSpace(m.Text) != "" {
@@ -471,12 +532,16 @@ func (cs *controllerSession) renderLegacyAssistantMessage(c *ui.Context, p palet
 				cs.renderLegacyAgentMessageBody(c, p, m.Text)
 			}
 		}
+		if strings.TrimSpace(m.StatusText) != "" {
+			ui.Text(c, m.StatusText).FontSize(11.5).TextColor(p.TextMuted)
+		} else if m.Streaming && strings.TrimSpace(m.Text) == "" && len(m.Tools) == 0 && strings.TrimSpace(m.Thinking) == "" {
+			ui.Text(c, tr("Waiting for agent output…")).FontSize(11.5).TextColor(p.TextMuted)
+		}
 		if m.ErrorText != "" {
 			ui.Text(c, m.ErrorText).FontSize(11.5).TextColor(p.Danger)
 		}
-		if !m.Streaming && (m.DurationMs > 0 || m.InputTokens > 0 || m.OutputTokens > 0) {
-			ui.Text(c, fmt.Sprintf("%.1fs · %d/%d tokens", float64(m.DurationMs)/1000.0, m.InputTokens, m.OutputTokens)).
-				FontSize(10.5).TextColor(p.TextMuted)
+		if meta := formatLegacyAgentTurnFooter(m); meta != "" {
+			ui.Text(c, meta).FontSize(10.5).TextColor(p.TextMuted)
 		}
 	})
 }
@@ -522,30 +587,52 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 		}
 	}
 	ptyInputDisabled := st.PtyExited || !st.PtyReady
-	ui.Row(c).WidthPercent(100).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
-		for _, item := range []struct{ label, key string }{
-			{"Esc", "esc"}, {"Tab", "tab"}, {"Ctrl+C", "ctrl+c"}, {"Ctrl+D", "ctrl+d"},
-			{"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
-		} {
-			k := item.key
-			sessionToolButton(c, p, item.label, false, false, ptyInputDisabled, func() { cs.sendAgentPtySpecialKey(k) }).Height(24)
-		}
-		ui.Box(c).Grow(1)
-		sessionToolButton(c, p, tr("Paste"), false, false, ptyInputDisabled, cs.pasteToAgentPty).Height(24)
-		sessionToolButton(c, p, tr("Clear"), false, false, false, cs.clearAgentPtyScreen).Height(24)
-		sessionToolButton(c, p, tr("Restart Agent"), false, false, false, cs.restartAgentPTY).Height(24)
-		if supportsStream {
-			sessionToolButton(c, p, tr("Back to Chat"), true, false, false, func() { cs.switchAgentViewMode(0) }).Height(24)
-		}
+	ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(26).Scrollbars(false).Children(func() {
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Height(26).Children(func() {
+				for _, item := range []struct{ label, key string }{
+					{"Esc", "esc"}, {"Tab", "tab"}, {"Shift+Tab", "shift+tab"},
+					{"Ctrl+C", "ctrl+c"}, {"Ctrl+D", "ctrl+d"}, {"⌫", "backspace"},
+					{"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
+				} {
+					k := item.key
+					sessionToolButton(c, p, item.label, false, false, ptyInputDisabled, func() { cs.sendAgentPtySpecialKey(k) }).Height(24)
+				}
+				sessionToolButton(c, p, tr("Paste"), false, false, ptyInputDisabled, cs.pasteToAgentPty).Height(24)
+				sessionToolButton(c, p, tr("Copy"), false, false, false, cs.copyAgentPtyOutput).Height(24)
+				sessionToolButton(c, p, tr("Clear"), false, false, false, cs.clearAgentPtyScreen).Height(24)
+			})
+		})
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Shrink(0).Children(func() {
+			sessionToolButton(c, p, tr("Restart Agent"), false, false, false, cs.restartAgentPTY).Height(24)
+			if supportsStream {
+				sessionToolButton(c, p, tr("Back to Chat"), true, false, false, func() { cs.switchAgentViewMode(0) }).Height(24)
+			}
+		})
 	})
 	if st.PtyError != "" {
 		ui.Text(c, st.PtyError).FontSize(11.5).TextColor(p.Danger)
 	}
 	uibridge.ApplyAutoScroll(st.PtyScroll, st.PtyScrollFollow, false)
+	caretRect := uibridge.ComputeTerminalCaretRect(st.PtyCurRow, st.PtyCurCol, st.PtyScroll, 10, 10, 12.5, 1.4)
 	ptyScroll := ui.Scroll(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(10).Radius(8).
 		Background(p.CardBG).Border(1, p.Border).Focusable().
-		TextCaret(ui.Rect{X: 0, Y: 0, W: 1, H: 16}).
-		HandleInput(cs.handleAgentPtyInput)
+		TextCaret(caretRect).
+		HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputPointerDown {
+				if st.PtyHandle != nil {
+					st.PtyHandle.Focus(c)
+				}
+				return true
+			}
+			return cs.handleAgentPtyInput(ev)
+		})
+	if st.PtyHandle != nil {
+		ptyScroll.Bind(st.PtyHandle)
+	}
+	if st.PtyFocusRequested {
+		ptyScroll.Focus(ui.FocusOptions{PreventScroll: true})
+	}
 	if st.PtyScroll != nil {
 		ptyScroll.TrackScroll(st.PtyScroll)
 	}
@@ -553,11 +640,11 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 		cs.updateAgentPtyViewport(cols, rows)
 	}
 	ptyScroll.Children(func() {
-		output := strings.Join(st.PtyLines, "\n")
+		output := uibridge.RenderTerminalLinesWithCursor(st.PtyLines, st.PtyCurRow, st.PtyCurCol, st.PtyReady && !st.PtyExited)
 		if output == "" {
 			output = tr("Waiting for Agent CLI terminal…")
 		}
-		ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text).Selectable()
+		ui.Text(c, output).Font("monospace").FontSize(12.5).LineHeight(1.4).TextColor(p.Text)
 	})
 	draft := st.PtyDraft
 	ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -565,7 +652,7 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 			inp := ui.TextInputBase(c, &draft).
 				Placeholder(tr("Send input to Agent CLI…")).
 				Grow(1).HeightPercent(100).FocusRing(false).FontSize(12.5).
-				TextColor(p.Text).PlaceholderColor(p.TextMuted).Disabled(ptyInputDisabled).AutoFocus()
+				TextColor(p.Text).PlaceholderColor(p.TextMuted).Disabled(ptyInputDisabled)
 			if inp.Changed() {
 				cs.setAgentPtyDraft(draft)
 			}
@@ -575,6 +662,23 @@ func (cs *controllerSession) renderLegacyAgentPTYBody(c *ui.Context, p palette, 
 		})
 		primaryButton(c, p, "Send", nil, ptyInputDisabled, cs.submitAgentPtyDraft).Height(34)
 	})
+}
+
+func formatLegacyAgentTurnFooter(m uibridge.AgentChatMessageState) string {
+	if m.Streaming {
+		return ""
+	}
+	var parts []string
+	if strings.TrimSpace(m.Model) != "" {
+		parts = append(parts, strings.TrimSpace(m.Model))
+	}
+	if m.DurationMs > 0 {
+		parts = append(parts, fmt.Sprintf("%.1fs", float64(m.DurationMs)/1000.0))
+	}
+	if m.InputTokens > 0 || m.OutputTokens > 0 {
+		parts = append(parts, fmt.Sprintf("%d/%d tokens", m.InputTokens, m.OutputTokens))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func (cs *controllerSession) renderLegacyAgentMessageBody(c *ui.Context, p palette, text string) {

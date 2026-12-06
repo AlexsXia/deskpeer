@@ -77,7 +77,7 @@ func (cs *controllerSession) openAgentPTY() {
 	rows := as.ptyDesiredRows
 	as.mu.Unlock()
 
-	if agentID == "" {
+	if agentID == "" || strings.TrimSpace(cwd) == "" {
 		return
 	}
 	if !cs.agentChannelReady(sendFn) {
@@ -236,7 +236,7 @@ func (cs *controllerSession) handleAgentPtyInput(ev ui.InputEvent) bool {
 	if !active {
 		return false
 	}
-	data, isPaste, handled := encodeAgentPtyInputEvent(ev)
+	data, isPaste, handled := as.ptyInput.encode(ev, as.ptyScreen.ApplicationCursorKeys())
 	if !handled {
 		return false
 	}
@@ -278,7 +278,9 @@ func (cs *controllerSession) sendAgentPtyBytes(raw []byte) {
 }
 
 func (cs *controllerSession) sendAgentPtySpecialKey(key string) {
-	if seq, ok := terminalSpecialKeySeq[key]; ok {
+	as := cs.ensureAgentState()
+	appCursor := as != nil && as.ptyScreen != nil && as.ptyScreen.ApplicationCursorKeys()
+	if seq, ok := lookupTerminalSpecialKeySeq(key, appCursor); ok {
 		cs.sendAgentPtyBytes([]byte(seq))
 	}
 }
@@ -323,14 +325,32 @@ func (cs *controllerSession) clearAgentPtyScreen() {
 	cs.updateSessionUI(func() {})
 }
 
+func (cs *controllerSession) copyAgentPtyOutput() {
+	as := cs.ensureAgentState()
+	if as == nil || as.ptyScreen == nil {
+		return
+	}
+	lines, _, _, _, _, _ := as.ptyScreen.Snapshot()
+	txt := strings.TrimRight(strings.Join(lines, "\n"), "\n ")
+	if txt == "" {
+		return
+	}
+	cs.copyAgentText(txt)
+}
+
 func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 	if cs == nil || cs.agent == nil || !cs.agent.active.Load() {
 		return uibridge.AgentSessionState{}
 	}
 	as := cs.agent
-	ptyLines, _, _, _, _, ptyTitle := as.ptyScreen.Snapshot()
+	ptyLines, curRow, curCol, _, _, ptyTitle := as.ptyScreen.Snapshot()
 	if len(ptyLines) > 400 {
-		ptyLines = ptyLines[len(ptyLines)-400:]
+		drop := len(ptyLines) - 400
+		ptyLines = ptyLines[drop:]
+		curRow -= drop
+		if curRow < 0 {
+			curRow = 0
+		}
 	}
 
 	as.mu.Lock()
@@ -425,48 +445,64 @@ func (cs *controllerSession) agentSnapshot() uibridge.AgentSessionState {
 			OutputTokens:     m.outputTokens,
 		})
 	}
-	chatFollow := as.chatScrollSeq != as.chatScrollAppliedSeq
-	as.chatScrollAppliedSeq = as.chatScrollSeq
-	chatForce := as.chatForceScrollBottom
-	as.chatForceScrollBottom = false
-	ptyFollow := as.ptyScrollSeq != as.ptyScrollAppliedSeq
-	as.ptyScrollAppliedSeq = as.ptyScrollSeq
+	chatFollow := false
+	chatForce := false
+	if as.viewMode == 0 {
+		chatFollow = as.chatScrollSeq != as.chatScrollAppliedSeq
+		as.chatScrollAppliedSeq = as.chatScrollSeq
+		chatForce = as.chatForceScrollBottom
+		as.chatForceScrollBottom = false
+	}
+	ptyFollow := false
+	ptyFocusReq := false
+	if as.viewMode == 1 && as.ptyReady {
+		ptyFollow = as.ptyScrollSeq != as.ptyScrollAppliedSeq
+		as.ptyScrollAppliedSeq = as.ptyScrollSeq
+		if as.ptyFocusPending && !as.dirPickerOpen && !as.historyOpen {
+			ptyFocusReq = true
+			as.ptyFocusPending = false
+		}
+	}
 	return uibridge.AgentSessionState{
-		Active:            true,
-		Ready:             as.ready.Load(),
-		CatalogLoaded:     as.catalogLoaded,
-		ViewMode:          as.viewMode,
-		Agents:            agents,
-		SelectedAgentID:   as.selectedAgentID,
-		SelectedMode:      as.selectedMode,
+		Active:               true,
+		Ready:                as.ready.Load(),
+		CatalogLoaded:        as.catalogLoaded,
+		ViewMode:             as.viewMode,
+		Agents:               agents,
+		SelectedAgentID:      as.selectedAgentID,
+		SelectedMode:         as.selectedMode,
 		AllowedRoots:         append([]string(nil), as.allowedRoots...),
 		DiscoveredWorkspaces: discovered,
 		CanManageRoots:       as.canManageRoots,
 		RemoteRootDraft:      as.remoteRootDraft,
 		CurrentCwd:           as.currentCwd,
-		BrowseDir:         as.browseDir,
-		DirEntries:        dirs,
-		DirPickerOpen:     as.dirPickerOpen,
-		HistoryOpen:       as.historyOpen,
-		ConversationID:    as.conversationID,
-		RecentSessions:    hist,
-		Messages:          msgs,
-		Draft:             as.draft,
-		Running:           as.activeRunID != "",
-		StatusBanner:      as.statusBanner,
-		ErrorText:         as.errText,
-		PtyReady:          as.ptyReady,
-		PtyTitle:          ptyTitle,
-		PtyLines:          ptyLines,
-		PtyDraft:          as.ptyDraft,
-		PtyExited:         as.ptyExited,
-		PtyExitCode:       as.ptyExitCode,
-		PtyError:          as.ptyError,
-		ChatScroll:        &as.chatScroll,
-		PtyScroll:         &as.ptyScroll,
-		ChatScrollFollow:  chatFollow,
-		PtyScrollFollow:   ptyFollow,
-		ChatForceToBottom: chatForce,
+		BrowseDir:            as.browseDir,
+		DirEntries:           dirs,
+		DirPickerOpen:        as.dirPickerOpen,
+		HistoryOpen:          as.historyOpen,
+		ConversationID:       as.conversationID,
+		RecentSessions:       hist,
+		Messages:             msgs,
+		Draft:                as.draft,
+		Running:              as.activeRunID != "",
+		StatusBanner:         as.statusBanner,
+		ErrorText:            as.errText,
+		PtyReady:             as.ptyReady,
+		PtyTitle:             ptyTitle,
+		PtyLines:             ptyLines,
+		PtyCurRow:            curRow,
+		PtyCurCol:            curCol,
+		PtyDraft:             as.ptyDraft,
+		PtyExited:            as.ptyExited,
+		PtyExitCode:          as.ptyExitCode,
+		PtyError:             as.ptyError,
+		PtyHandle:            &as.ptyHandle,
+		PtyFocusRequested:    ptyFocusReq,
+		ChatScroll:           &as.chatScroll,
+		PtyScroll:            &as.ptyScroll,
+		ChatScrollFollow:     chatFollow,
+		PtyScrollFollow:      ptyFollow,
+		ChatForceToBottom:    chatForce,
 	}
 }
 
@@ -482,23 +518,24 @@ func (a *app) buildN4AgentSessionActions(cs *controllerSession) uibridge.AgentSe
 		AuthorizeRoot:    func(p string) { cs.authorizeAgentRoot(p) },
 		ChangeRemoteRoot: func(v string) { cs.setAgentRemoteRootDraft(v) },
 		ToggleHistory:    func() { cs.toggleAgentHistory() },
-		SelectHistory:   func(id string) { cs.selectAgentHistory(id) },
-		NewChat:         func() { cs.startNewAgentChat() },
-		ChangeDraft:     func(v string) { cs.setAgentDraft(v) },
-		SendPrompt:      func() { cs.sendAgentPrompt() },
-		SubmitDraft:     func(v string) bool { return cs.submitAgentDraft(v) },
-		CancelRun:       func() { cs.cancelAgentRun() },
-		ToggleToolCard:  func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
-		ToggleThinking:  func(mid string) { cs.toggleAgentThinking(mid) },
-		CopyText:        func(txt string) { cs.copyAgentText(txt) },
-		ChangePtyDraft:  func(v string) { cs.setAgentPtyDraft(v) },
-		SubmitPtyDraft:  func() { cs.submitAgentPtyDraft() },
-		SendPtyKey:      func(k string) { cs.sendAgentPtySpecialKey(k) },
-		HandlePtyInput:  func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
-		ResizePty:       func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
-		PastePty:        func() { cs.pasteToAgentPty() },
-		ClearPty:        func() { cs.clearAgentPtyScreen() },
-		RestartPty:      func() { cs.restartAgentPTY() },
+		SelectHistory:    func(agentID, id string) { cs.selectAgentHistoryFor(agentID, id) },
+		NewChat:          func() { cs.startNewAgentChat() },
+		ChangeDraft:      func(v string) { cs.setAgentDraft(v) },
+		SendPrompt:       func() { cs.sendAgentPrompt() },
+		SubmitDraft:      func(v string) bool { return cs.submitAgentDraft(v) },
+		CancelRun:        func() { cs.cancelAgentRun() },
+		ToggleToolCard:   func(mid, tid string) { cs.toggleAgentToolCard(mid, tid) },
+		ToggleThinking:   func(mid string) { cs.toggleAgentThinking(mid) },
+		CopyText:         func(txt string) { cs.copyAgentText(txt) },
+		ChangePtyDraft:   func(v string) { cs.setAgentPtyDraft(v) },
+		SubmitPtyDraft:   func() { cs.submitAgentPtyDraft() },
+		SendPtyKey:       func(k string) { cs.sendAgentPtySpecialKey(k) },
+		HandlePtyInput:   func(ev ui.InputEvent) bool { return cs.handleAgentPtyInput(ev) },
+		ResizePty:        func(cols, rows int) { cs.updateAgentPtyViewport(cols, rows) },
+		PastePty:         func() { cs.pasteToAgentPty() },
+		CopyPtyOutput:    func() { cs.copyAgentPtyOutput() },
+		ClearPty:         func() { cs.clearAgentPtyScreen() },
+		RestartPty:       func() { cs.restartAgentPTY() },
 	}
 }
 
@@ -547,14 +584,22 @@ func (cs *controllerSession) browseAgentSubdirs(dir string) {
 	trimmed := strings.TrimSpace(dir)
 	reqID := protocol.NewID()
 	as.mu.Lock()
+	if as.browseDir != trimmed {
+		as.dirEntries = nil
+	}
 	as.browseDir = trimmed
 	as.dirReqID = reqID
+	as.errText = ""
 	as.mu.Unlock()
-	_ = cs.sendAgentMsg(protocol.AgentMessage{
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgListDirs,
 		RequestID: reqID,
 		Cwd:       trimmed,
-	})
+	}); err != nil {
+		as.mu.Lock()
+		as.errText = err.Error()
+		as.mu.Unlock()
+	}
 	cs.updateSessionUI(func() {})
 }
 
@@ -607,6 +652,7 @@ func (cs *controllerSession) authorizeAgentRoot(path string) {
 	if trimmed == "" {
 		return
 	}
+	reqID := protocol.NewID()
 	as.mu.Lock()
 	if !as.canManageRoots {
 		as.errText = tr("Remote host does not allow authorizing new workspace directories from this session.")
@@ -615,6 +661,7 @@ func (cs *controllerSession) authorizeAgentRoot(path string) {
 		return
 	}
 	as.pendingAuthorizeCwd = trimmed
+	as.pendingAuthorizeReqID = reqID
 	as.errText = ""
 	as.statusBanner = tr("Authorizing workspace directory on host…")
 	as.mu.Unlock()
@@ -622,11 +669,12 @@ func (cs *controllerSession) authorizeAgentRoot(path string) {
 
 	if err := cs.sendAgentMsg(protocol.AgentMessage{
 		Type:      protocol.AgentMsgAddRoot,
-		RequestID: protocol.NewID(),
+		RequestID: reqID,
 		Cwd:       trimmed,
 	}); err != nil {
 		as.mu.Lock()
 		as.pendingAuthorizeCwd = ""
+		as.pendingAuthorizeReqID = ""
 		as.statusBanner = ""
 		as.errText = err.Error()
 		as.mu.Unlock()
@@ -657,6 +705,15 @@ func matchAuthorizedRoot(pending string, prevRoots, nextRoots []string) string {
 	}
 	if uibridge.IsPathWithinAnyRoot(target, nextRoots) {
 		return target
+	}
+	if strings.HasPrefix(target, "~/") || strings.HasPrefix(target, `~\`) {
+		suffix := strings.ReplaceAll(target[1:], `\`, "/")
+		for _, r := range nextRoots {
+			norm := strings.ReplaceAll(trimTrailingPathSeps(r), `\`, "/")
+			if strings.HasSuffix(strings.ToLower(norm), strings.ToLower(suffix)) {
+				return r
+			}
+		}
 	}
 	prevSet := make(map[string]struct{}, len(prevRoots))
 	for _, r := range prevRoots {
@@ -693,72 +750,103 @@ func (cs *controllerSession) toggleAgentHistory() {
 }
 
 func (cs *controllerSession) selectAgentHistory(convID string) {
+	cs.selectAgentHistoryFor("", convID)
+}
+
+func (cs *controllerSession) selectAgentHistoryFor(agentID, convID string) {
 	as := cs.ensureAgentState()
 	if as == nil || strings.TrimSpace(convID) == "" {
 		return
 	}
+	targetAgent := strings.TrimSpace(agentID)
 	var cancelRunID string
 	var reopenPTY bool
 	var closePTY bool
 	as.mu.Lock()
 	for _, h := range as.recentSessions {
-		if h.ConversationID == convID {
-			var desc *protocol.AgentDescriptor
-			if h.AgentID != "" {
-				desc = findAgentDescriptor(as.agents, h.AgentID)
-				if desc == nil || !agentDescriptorSelectable(*desc) {
-					name := h.AgentID
-					if desc != nil && strings.TrimSpace(desc.Name) != "" {
-						name = desc.Name
-					}
-					if desc != nil && strings.TrimSpace(desc.StatusReason) != "" {
-						as.errText = trf("Cannot resume session: %s (%s).", name, strings.TrimSpace(desc.StatusReason))
-					} else {
-						as.errText = trf("Cannot resume session: %s is currently disabled or unavailable on the host.", name)
-					}
-					as.mu.Unlock()
-					cs.updateSessionUI(func() {})
-					return
+		if h.ConversationID != convID {
+			continue
+		}
+		if targetAgent != "" && !strings.EqualFold(h.AgentID, targetAgent) {
+			continue
+		}
+		var desc *protocol.AgentDescriptor
+		if h.AgentID != "" {
+			desc = findAgentDescriptor(as.agents, h.AgentID)
+			if desc == nil || !agentDescriptorSelectable(*desc) {
+				name := h.AgentID
+				if desc != nil && strings.TrimSpace(desc.Name) != "" {
+					name = desc.Name
 				}
-			}
-			cancelRunID = as.discardActiveRunLocked()
-			as.discardVisibleRunsLocked()
-			if h.AgentID != "" {
-				as.selectedAgentID = h.AgentID
-			}
-			if h.Cwd != "" {
-				as.currentCwd = h.Cwd
-				as.browseDir = h.Cwd
-				as.dirEntries = nil
-			}
-			if desc == nil {
-				desc = findAgentDescriptor(as.agents, as.selectedAgentID)
-			}
-			if desc != nil {
-				as.selectedMode = resolveAgentMode(*desc, "")
-				if !desc.SupportsStream && desc.SupportsPty {
-					as.viewMode = 1
-					reopenPTY = true
-				} else if !desc.SupportsPty && desc.SupportsStream && as.viewMode == 1 {
-					as.viewMode = 0
-					closePTY = true
-				} else if as.viewMode == 1 {
-					reopenPTY = true
+				if desc != nil && strings.TrimSpace(desc.StatusReason) != "" {
+					as.errText = trf("Cannot resume session: %s (%s).", name, strings.TrimSpace(desc.StatusReason))
+				} else {
+					as.errText = trf("Cannot resume session: %s is currently disabled or unavailable on the host.", name)
 				}
+				as.mu.Unlock()
+				cs.updateSessionUI(func() {})
+				return
+			}
+		}
+		if strings.TrimSpace(h.Cwd) != "" && len(as.allowedRoots) > 0 && !uibridge.IsPathWithinAnyRoot(h.Cwd, as.allowedRoots) {
+			if as.canManageRoots {
+				as.remoteRootDraft = h.Cwd
+				as.errText = trf("Workspace directory is not authorized yet: %s. Authorize it in the workspace picker to resume this conversation.", h.Cwd)
+			} else {
+				as.errText = trf("Cannot resume session: workspace directory %s is not in the host's allowed directories.", h.Cwd)
+			}
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+			return
+		}
+		if strings.TrimSpace(h.Cwd) != "" && len(as.allowedRoots) == 0 {
+			if as.canManageRoots {
+				as.remoteRootDraft = h.Cwd
+				as.errText = trf("Workspace directory is not authorized yet: %s. Authorize it in the workspace picker to resume this conversation.", h.Cwd)
+			} else {
+				as.errText = trf("Cannot resume session: workspace directory %s is not in the host's allowed directories.", h.Cwd)
+			}
+			as.mu.Unlock()
+			cs.updateSessionUI(func() {})
+			return
+		}
+		cancelRunID = as.discardActiveRunLocked()
+		as.discardVisibleRunsLocked()
+		if h.AgentID != "" {
+			as.selectedAgentID = h.AgentID
+		}
+		if h.Cwd != "" {
+			as.currentCwd = h.Cwd
+			as.browseDir = h.Cwd
+			as.dirEntries = nil
+		}
+		if desc == nil {
+			desc = findAgentDescriptor(as.agents, as.selectedAgentID)
+		}
+		if desc != nil {
+			as.selectedMode = resolveAgentMode(*desc, "")
+			if !desc.SupportsStream && desc.SupportsPty {
+				as.viewMode = 1
+				reopenPTY = true
+			} else if !desc.SupportsPty && desc.SupportsStream && as.viewMode == 1 {
+				as.viewMode = 0
+				closePTY = true
 			} else if as.viewMode == 1 {
 				reopenPTY = true
 			}
-			as.conversationID = h.ConversationID
-			title := strings.TrimSpace(h.Title)
-			if title == "" {
-				title = h.ConversationID
-			}
-			as.messages = nil
-			as.errText = ""
-			as.statusBanner = trf("Resuming session: %s", title)
-			as.historyOpen = false
-			break
+		} else if as.viewMode == 1 {
+			reopenPTY = true
 		}
+		as.conversationID = h.ConversationID
+		title := strings.TrimSpace(h.Title)
+		if title == "" {
+			title = h.ConversationID
+		}
+		as.messages = nil
+		as.errText = ""
+		as.statusBanner = trf("Resuming session: %s", title)
+		as.historyOpen = false
+		break
 	}
 	as.mu.Unlock()
 	if cancelRunID != "" {

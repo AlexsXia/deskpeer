@@ -252,3 +252,71 @@ func ApplyAutoScroll(scroll *ui.ScrollState, follow, force bool) {
 		scroll.Y = math.MaxFloat32
 	}
 }
+
+// ComputeTerminalCaretRect computes the IME candidate-window anchor rect in
+// scroll-local coordinates from the VT screen cursor row/col and scroll offset.
+func ComputeTerminalCaretRect(curRow, curCol int, scroll *ui.ScrollState, padX, padY, fontSize, lineHeight float32) ui.Rect {
+	if fontSize <= 0 {
+		fontSize = 12.5
+	}
+	if lineHeight <= 0 {
+		lineHeight = 1.4
+	}
+	if curRow < 0 {
+		curRow = 0
+	}
+	if curCol < 0 {
+		curCol = 0
+	}
+	charW := fontSize * 0.61
+	lineH := fontSize * lineHeight
+	scrollY := float32(0)
+	if scroll != nil && scroll.Y > 0 {
+		if scroll.MaxY > 0 && scroll.Y > scroll.MaxY {
+			scrollY = scroll.MaxY
+		} else {
+			scrollY = scroll.Y
+		}
+	}
+	y := padY + float32(curRow)*lineH - scrollY
+	if y < padY {
+		y = padY
+	}
+	x := padX + float32(curCol)*charW
+	return ui.Rect{X: x, Y: y, W: 2, H: lineH}
+}
+
+// RenderTerminalLinesWithCursor formats VT screen lines and overlays a subtle
+// block cursor marker at (curRow, curCol) when showCursor is true.
+func RenderTerminalLinesWithCursor(lines []string, curRow, curCol int, showCursor bool) string {
+	if len(lines) == 0 {
+		if showCursor {
+			return "█"
+		}
+		return ""
+	}
+	if !showCursor || curRow < 0 || curRow >= len(lines) || curCol < 0 {
+		return strings.Join(lines, "\n")
+	}
+	out := make([]string, len(lines))
+	copy(out, lines)
+	runes := []rune(out[curRow])
+	if curCol < len(runes) {
+		if runes[curCol] == ' ' {
+			runes[curCol] = '█'
+		} else {
+			withCursor := make([]rune, 0, len(runes)+1)
+			withCursor = append(withCursor, runes[:curCol]...)
+			withCursor = append(withCursor, '▎')
+			withCursor = append(withCursor, runes[curCol:]...)
+			runes = withCursor
+		}
+	} else {
+		for len(runes) < curCol {
+			runes = append(runes, ' ')
+		}
+		runes = append(runes, '█')
+	}
+	out[curRow] = string(runes)
+	return strings.Join(out, "\n")
+}

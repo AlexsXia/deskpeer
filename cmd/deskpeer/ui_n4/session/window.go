@@ -65,13 +65,13 @@ func RenderWindow(
 				if !st.Agent.Active && !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
 				}
-				if !st.Agent.Active && st.FileTransfer.Visible {
+				if !st.Agent.Active && !st.Terminal.IsShellSession && st.FileTransfer.Visible {
 					renderFileTransferCard(c, tok, st.FileTransfer, act, reduceMotion)
 				}
 			})
 
 			// Right 368px Diagnostics Drawer (D07)
-			if !st.Agent.Active && st.Diagnostics.Open {
+			if !st.Agent.Active && !st.Terminal.IsShellSession && st.Diagnostics.Open {
 				renderDiagnosticsDrawer(c, tok, st.Diagnostics, act, reduceMotion)
 			}
 		})
@@ -108,7 +108,16 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			})
 		})
 
-		if st.ViewOnly {
+		if st.Terminal.IsShellSession {
+			kit.StatusPill(c, tok, act.Translate("Remote Shell"), styles.ToneAccent, st.Terminal.Ready && !st.Terminal.Exited)
+			if st.Diagnostics.RTTMs > 0 {
+				pathLbl := st.Diagnostics.PathLabel
+				if pathLbl == "" {
+					pathLbl = "P2P"
+				}
+				kit.StatusPill(c, tok, fmt.Sprintf("%.0f ms · %s", st.Diagnostics.RTTMs, pathLbl), styles.ToneSuccess, true)
+			}
+		} else if st.ViewOnly {
 			kit.StatusPill(c, tok, act.Translate("View only"), styles.ToneWarning, true)
 		}
 
@@ -142,18 +151,20 @@ func renderSessionToolbar(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 			}, func() { act.TogglePopover("actions") })
 		}
 
-		kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
-			Icon:         icons.FileUpload,
-			Height:       30,
-			Disabled:     st.ViewOnly || st.FilesDisabled,
-			ReduceMotion: reduceMotion,
-		}, act.SendFile)
+		if !st.Terminal.IsShellSession {
+			kit.KeycapButton(c, tok, act.Translate("Send file"), kit.ButtonOpts{
+				Icon:         icons.FileUpload,
+				Height:       30,
+				Disabled:     st.ViewOnly || st.FilesDisabled,
+				ReduceMotion: reduceMotion,
+			}, act.SendFile)
 
-		kit.KeycapButton(c, tok, act.Translate("Diagnostics"), kit.ButtonOpts{
-			Icon:         icons.Activity,
-			Height:       30,
-			ReduceMotion: reduceMotion,
-		}, act.ToggleDiagnostics)
+			kit.KeycapButton(c, tok, act.Translate("Diagnostics"), kit.ButtonOpts{
+				Icon:         icons.Activity,
+				Height:       30,
+				ReduceMotion: reduceMotion,
+			}, act.ToggleDiagnostics)
+		}
 
 		kit.IconKeycap(c, tok, icons.Maximize, act.Translate("Fullscreen"), 30, false, false, reduceMotion, act.ToggleFullscreen)
 
