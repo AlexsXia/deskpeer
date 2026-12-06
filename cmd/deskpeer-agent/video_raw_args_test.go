@@ -32,14 +32,16 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 		"-i pipe:0",
 		"-fps_mode passthrough",
 		"-c:v libvpx-vp9",
-		"-crf 18",
+		"-qmin 8",
 		"-qmax 56",
-		"-max-intra-rate 180",
+		"-overshoot-pct 5",
+		"-max-intra-rate 160",
 		"-static-thresh 1",
 		"-b:v 12000000",
+		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 3000000",
-		"-g 180",
+		"-g 120",
 		"pipe:1",
 	} {
 		if !strings.Contains(joined, want) {
@@ -62,7 +64,7 @@ func TestVideoRawStdinArgsBuildPipeCommand(t *testing.T) {
 	}
 
 	raw444 := strings.Join(videoRawStdinArgsWithChroma("bgra", 2560, 1440, protocol.VideoCodecVP9, "libvpx-vp9", 1920, 1080, 60, false, false, 100, 50_000, true), " ")
-	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-crf 16", "-qmax 50"} {
+	for _, want := range []string{"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709,format=yuv444p", "-profile:v 1", "-pix_fmt yuv444p", "-qmin 6", "-qmax 50", "-minrate 37324800"} {
 		if !strings.Contains(raw444, want) {
 			t.Fatalf("raw 444 stdin args missing %q: %s", want, raw444)
 		}

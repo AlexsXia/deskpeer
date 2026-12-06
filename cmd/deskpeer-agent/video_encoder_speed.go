@@ -39,10 +39,19 @@ func encoderSpeedIndex(speed string) int {
 // level down when the guess was too optimistic for a thermal-throttled or
 // older CPU.
 func autoEncoderSpeed(width, height, fps, cpus int, arch string) string {
+	return autoEncoderSpeedForChroma(width, height, fps, cpus, arch, false)
+}
+
+func autoEncoderSpeedForChroma(width, height, fps, cpus int, arch string, chroma444 bool) string {
 	if fps <= 0 {
 		fps = 60
 	}
 	pixelRate := width * height * fps
+	if chroma444 {
+		// 4:4:4 doubles chroma plane samples (3 bytes/px vs 1.5 bytes/px) and
+		// pushes libvpx-vp9 cpu-used=7 near 100% CPU at 1080p60 even on M4.
+		pixelRate *= 2
+	}
 	const ref1080p60 = 1920 * 1080 * 60
 	strongCPU := cpus >= 12 || (arch == "arm64" && cpus >= 8)
 	switch {
@@ -64,14 +73,18 @@ func autoEncoderSpeed(width, height, fps, cpus int, arch string) string {
 // resolveEncoderSpeed returns the level to run: an explicit controller choice
 // wins; auto starts from autoEncoderSpeed and is stepped down by downgrades.
 func resolveEncoderSpeed(requested string, width, height, fps, downgrades int) string {
-	return resolveEncoderSpeedForHost(requested, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH)
+	return resolveEncoderSpeedForHostWithChroma(requested, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH, false)
 }
 
 func resolveEncoderSpeedForHost(requested string, width, height, fps, downgrades, cpus int, arch string) string {
+	return resolveEncoderSpeedForHostWithChroma(requested, width, height, fps, downgrades, cpus, arch, false)
+}
+
+func resolveEncoderSpeedForHostWithChroma(requested string, width, height, fps, downgrades, cpus int, arch string, chroma444 bool) string {
 	if speed := protocol.NormalizeEncoderSpeed(requested); speed != "" {
 		return speed
 	}
-	start := encoderSpeedIndex(autoEncoderSpeed(width, height, fps, cpus, arch))
+	start := encoderSpeedIndex(autoEncoderSpeedForChroma(width, height, fps, cpus, arch, chroma444))
 	return encoderSpeedOrder[min(len(encoderSpeedOrder)-1, start+max(downgrades, 0))]
 }
 
@@ -115,6 +128,10 @@ func applyEncoderSpeed(args []string, encoder, speed string) []string {
 }
 
 func (s *liveSession) activeEncoderSpeed(encoder string, settings protocol.VideoSettings, width, height, fps int) string {
+	return s.activeEncoderSpeedWithChroma(encoder, settings, width, height, fps, false)
+}
+
+func (s *liveSession) activeEncoderSpeedWithChroma(encoder string, settings protocol.VideoSettings, width, height, fps int, chroma444 bool) string {
 	if !encoderHasSpeedLevels(encoder) {
 		return ""
 	}
@@ -122,18 +139,26 @@ func (s *liveSession) activeEncoderSpeed(encoder string, settings protocol.Video
 	if s != nil {
 		downgrades = int(s.encoderSpeedDowngrades.Load())
 	}
-	return resolveEncoderSpeed(settings.EncoderSpeed, width, height, fps, downgrades)
+	return resolveEncoderSpeedForHostWithChroma(settings.EncoderSpeed, width, height, fps, downgrades, runtime.NumCPU(), runtime.GOARCH, chroma444)
 }
 
 // canAutoStepDownEncoderSpeed reports whether runtime FPS monitoring is valid
 // and has a faster level available to step down to. Sparse/wallclock encoders
-// (libvpx) intentionally deliver fewer frames on static screens and are not
-// monitored here.
+// (libvpx) intentionally deliver fewer frames on static screens unless fed by
+// a steady nominal-FPS native raw-pipe backend.
 func canAutoStepDownEncoderSpeed(requested, encoder, activeSpeed string) bool {
+	return canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, "")
+}
+
+func canAutoStepDownEncoderSpeedForBackend(requested, encoder, activeSpeed, captureBackend string) bool {
 	if protocol.NormalizeEncoderSpeed(requested) != "" {
 		return false
 	}
-	if !encoderHasSpeedLevels(encoder) || encoderRateControlUsesWallclock(encoder) {
+	if !encoderHasSpeedLevels(encoder) {
+		return false
+	}
+	steadyNativePipe := captureBackend == "dxgi" || captureBackend == "sck" || captureBackend == "cgdisplay"
+	if encoderRateControlUsesWallclock(encoder) && !steadyNativePipe {
 		return false
 	}
 	return activeSpeed != "" && activeSpeed != protocol.EncoderSpeedFast

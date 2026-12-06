@@ -35,12 +35,11 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"libvpx-vp9",
 		"-deadline realtime",
 		"-cpu-used 8",
-		"-qmin 4",
+		"-qmin 8",
 		"-qmax 56",
-		"-crf 18",
 		"-undershoot-pct 95",
-		"-overshoot-pct 15",
-		"-max-intra-rate 180",
+		"-overshoot-pct 5",
+		"-max-intra-rate 160",
 		"-static-thresh 1",
 		"-tile-columns 2",
 		"-row-mt 1",
@@ -48,10 +47,11 @@ func TestVP9CaptureArgsUseLibvpxAndSelectedScreen(t *testing.T) {
 		"-capture_cursor 1",
 		"-framerate 60",
 		"-b:v 12000000",
+		"-minrate 12000000",
 		"-maxrate 12000000",
 		"-bufsize 3000000",
 		"-threads",
-		"-g 180",
+		"-g 120",
 		"scale=1920:1080:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:out_color_matrix=bt709,format=yuv420p",
 		"-fps_mode vfr",
 		"-f ivf",
@@ -128,7 +128,7 @@ func TestAV1CaptureArgsUsePassthroughAndExplicitSVTAV1Rate(t *testing.T) {
 		"-fps_mode passthrough",
 		"-c:v libsvtav1",
 		"-preset 9",
-		"-svtav1-params rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:fps-num=30:fps-denom=1",
+		"-svtav1-params rtc=1:rc=2:pred-struct=1:fast-decode=1:tile-columns=1:tile-rows=1:lookahead=0:sharpness=2:buf-sz=500:buf-initial-sz=250:buf-optimal-sz=350:undershoot-pct=95:overshoot-pct=5:fps-num=30:fps-denom=1",
 		"-f ivf",
 		"pipe:1",
 	} {
@@ -299,5 +299,64 @@ func TestDarwinSCKKeepaliveInterval(t *testing.T) {
 	}
 	if got := sckKeepaliveInterval("libvpx", 30); got != time.Second/30 {
 		t.Fatalf("sckKeepaliveInterval(libvpx, 30) = %s, want %s", got, time.Second/30)
+	}
+}
+
+type fakeDarwinFrameStream struct {
+	frameSize int
+	delay     time.Duration
+	frames    int
+}
+
+func (f *fakeDarwinFrameStream) ReadFrame(dst []byte, timeoutMs int) (bool, error) {
+	wait := f.delay
+	if timeout := time.Duration(timeoutMs) * time.Millisecond; timeout > 0 && timeout < wait {
+		wait = timeout
+	}
+	if wait > 0 {
+		time.Sleep(wait)
+	}
+	f.frames++
+	if len(dst) > 0 {
+		dst[0] = byte(f.frames)
+	}
+	return true, nil
+}
+
+func (f *fakeDarwinFrameStream) FrameSize() int { return f.frameSize }
+
+type slowPipeWriter struct {
+	writeDelay time.Duration
+	writes     int
+}
+
+func (w *slowPipeWriter) Write(p []byte) (int, error) {
+	if w.writeDelay > 0 {
+		time.Sleep(w.writeDelay)
+	}
+	w.writes++
+	return len(p), nil
+}
+
+func (w *slowPipeWriter) Close() error { return nil }
+
+func TestPumpDarwinFramesDecouplesSlowPipeWrites(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 220*time.Millisecond)
+	defer cancel()
+
+	// Capture emits every ~8ms while the encoder pipe stalls 30ms per write.
+	// Triple-buffered asyncRawPipeWriter must absorb backpressure without
+	// blocking capture or racing on the shared frame buffers.
+	stream := &fakeDarwinFrameStream{frameSize: 64, delay: 8 * time.Millisecond}
+	sink := &slowPipeWriter{writeDelay: 30 * time.Millisecond}
+
+	if err := pumpDarwinFrames(ctx, stream, time.Second/30, sink, capture.ScreenLocked()); err != nil {
+		t.Fatalf("pumpDarwinFrames returned error: %v", err)
+	}
+	if stream.frames < 10 {
+		t.Fatalf("capture stalled behind slow pipe writer: read only %d frames in 220ms", stream.frames)
+	}
+	if sink.writes < 3 {
+		t.Fatalf("encoder pipe received too few frames: %d", sink.writes)
 	}
 }

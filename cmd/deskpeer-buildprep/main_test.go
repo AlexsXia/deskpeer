@@ -48,6 +48,7 @@ func TestWriteAgentInfoPlistUsesCurrentBundleMetadata(t *testing.T) {
 		"<string>top.syngnat.deskpeer.agent</string>",
 		"<key>CFBundleShortVersionString</key><string>9.8.7</string>",
 		"<key>CFBundleVersion</key><string>9.8.7</string>",
+		"<key>NSAppSleepDisabled</key><true/>",
 	} {
 		if !strings.Contains(plist, want) {
 			t.Fatalf("Info.plist is missing %q:\n%s", want, plist)

@@ -30,8 +30,11 @@ func startDarwinLockedCapture(
 	if err != nil {
 		return nil, "", fmt.Errorf("start locked-screen capture: %w", err)
 	}
+	// Lock-screen capture outputs YUV420P directly (converted once per fresh
+	// frame via Accelerate/vImage), avoiding 8.3 MB BGRA pipe writes and
+	// per-frame FFmpeg swscale CPU overhead; disable 4:4:4 on the lock screen.
 	args := applyEncoderSpeed(videoRawStdinArgsWithRelayCap(
-		"bgra",
+		"yuv420p",
 		stream.Width,
 		stream.Height,
 		codec,
@@ -44,7 +47,7 @@ func startDarwinLockedCapture(
 		scale,
 		maxBitrateKbps,
 		relayNodeMaxKbps,
-		chroma444,
+		false,
 	), encoder, speed)
 	keepaliveInterval := rawPipeKeepaliveInterval(encoder, fps)
 	pumpCtx, pumpCancel := context.WithCancel(ctx)
