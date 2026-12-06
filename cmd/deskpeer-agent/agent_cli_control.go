@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"syngnat.top/deskpeer/internal/agentcli"
@@ -17,63 +18,13 @@ import (
 
 const agentCancelledRunsCap = 64
 
-type agentDetectCall struct {
-	done   chan struct{}
-	result []agentcli.DetectedAgent
-}
-
-func agentDetectFlightKey(policy agentcli.Policy) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "v=%d|u=%d|e=%t|g=%t|r=%d|", policy.Version, policy.UpdatedAt, policy.Enabled, policy.AllowExternalGuest, len(policy.AllowedRoots))
-	for _, a := range policy.Agents {
-		fmt.Fprintf(&b, "%s:%t:%s:%s:%s;", a.ID, a.Enabled, a.BinaryPath, a.DefaultMode, a.DefaultModel)
-	}
-	return b.String()
-}
+var agentPolicyWatchInterval = 2 * time.Second
 
 func (a *agent) detectAgentCLIs(ctx context.Context, policy agentcli.Policy, forceRefresh bool) []agentcli.DetectedAgent {
-	if a == nil {
-		return agentcli.DetectCached(ctx, policy, forceRefresh)
+	if a != nil && a.agentDetectFn != nil {
+		return a.agentDetectFn(ctx, policy)
 	}
-	runDetect := func(c context.Context) []agentcli.DetectedAgent {
-		if a.agentDetectFn != nil {
-			return a.agentDetectFn(c, policy)
-		}
-		return agentcli.DetectCached(c, policy, forceRefresh)
-	}
-	if forceRefresh {
-		return runDetect(ctx)
-	}
-	key := agentDetectFlightKey(policy)
-	a.agentDetectMu.Lock()
-	if a.agentDetectFlight == nil {
-		a.agentDetectFlight = make(map[string]*agentDetectCall)
-	}
-	if call, ok := a.agentDetectFlight[key]; ok {
-		a.agentDetectMu.Unlock()
-		select {
-		case <-call.done:
-			return append([]agentcli.DetectedAgent(nil), call.result...)
-		case <-ctx.Done():
-			return nil
-		}
-	}
-	call := &agentDetectCall{done: make(chan struct{})}
-	a.agentDetectFlight[key] = call
-	a.agentDetectMu.Unlock()
-
-	scanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	res := runDetect(scanCtx)
-	cancel()
-	call.result = res
-	close(call.done)
-
-	a.agentDetectMu.Lock()
-	if a.agentDetectFlight[key] == call {
-		delete(a.agentDetectFlight, key)
-	}
-	a.agentDetectMu.Unlock()
-	return append([]agentcli.DetectedAgent(nil), res...)
+	return agentcli.DetectCached(ctx, policy, forceRefresh)
 }
 
 func (s *liveSession) canManageAgentRoots() bool {
@@ -127,8 +78,37 @@ func resolveAddRootHomeFor(
 	return home, nil
 }
 
+func stripAgentWindowsVerbatimPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 {
+		return raw
+	}
+	if !strings.HasPrefix(s, `\\?\`) && !strings.HasPrefix(s, `//?/`) {
+		return raw
+	}
+	rest := s[4:]
+	if len(rest) >= 4 && strings.EqualFold(rest[:3], "UNC") && (rest[3] == '\\' || rest[3] == '/') {
+		sep := `\\`
+		if strings.HasPrefix(s, `//?/`) {
+			sep = `//`
+		}
+		return sep + rest[4:]
+	}
+	isASCIIAlpha := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	}
+	if len(rest) >= 2 && isASCIIAlpha(rest[0]) && rest[1] == ':' && (len(rest) == 2 || rest[2] == '\\' || rest[2] == '/') {
+		return rest
+	}
+	return raw
+}
+
 func resolveAddRootDir(raw string, homeOverride string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
+	return resolveAddRootDirWithFS(raw, homeOverride, agentcli.WithActiveConsoleUserFS)
+}
+
+func resolveAddRootDirWithFS(raw string, homeOverride string, withFS func(func() error) error) (string, error) {
+	trimmed := stripAgentWindowsVerbatimPrefix(strings.TrimSpace(raw))
 	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
 		return "", errors.New("workspace directory path is required")
 	}
@@ -148,25 +128,38 @@ func resolveAddRootDir(raw string, homeOverride string) (string, error) {
 		} else {
 			trimmed = filepath.Join(home, trimmed[2:])
 		}
+		trimmed = stripAgentWindowsVerbatimPrefix(trimmed)
 	}
 	if !filepath.IsAbs(trimmed) {
 		return "", errors.New("workspace directory path must be absolute")
 	}
 	cleaned := filepath.Clean(trimmed)
-	realPath, err := filepath.EvalSymlinks(cleaned)
-	if err != nil {
-		return "", fmt.Errorf("resolve workspace directory: %w", err)
+	if withFS == nil {
+		withFS = func(fn func() error) error { return fn() }
 	}
-	realPath, err = filepath.Abs(filepath.Clean(realPath))
-	if err != nil {
-		return "", fmt.Errorf("resolve workspace directory: %w", err)
-	}
-	info, err := os.Stat(realPath)
-	if err != nil {
-		return "", fmt.Errorf("stat workspace directory: %w", err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%s is not a directory", realPath)
+	var realPath string
+	if err := withFS(func() error {
+		resolved, err := filepath.EvalSymlinks(cleaned)
+		if err != nil {
+			return fmt.Errorf("resolve workspace directory: %w", err)
+		}
+		resolved = stripAgentWindowsVerbatimPrefix(resolved)
+		absPath, err := filepath.Abs(filepath.Clean(resolved))
+		if err != nil {
+			return fmt.Errorf("resolve workspace directory: %w", err)
+		}
+		absPath = stripAgentWindowsVerbatimPrefix(filepath.Clean(absPath))
+		info, err := os.Stat(absPath)
+		if err != nil {
+			return fmt.Errorf("stat workspace directory: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", absPath)
+		}
+		realPath = absPath
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	return realPath, nil
 }
@@ -179,41 +172,66 @@ func (s *liveSession) handleAgentAddRoot(msg protocol.AgentMessage) {
 		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Only a trusted same-account owner may add allowed workspace roots.")
 		return
 	}
+	var addedRoot string
+	var errCode string
+	var errText string
+	var disabledPolicy bool
+
 	s.agent.agentPolicyMu.Lock()
-	policy, err := s.agent.loadAgentCLIPolicy()
-	if err != nil {
-		s.agent.agentPolicyMu.Unlock()
-		s.sendAgentError(msg.RequestID, "", "", "policy_error", err.Error())
-		return
-	}
-	if !policy.Enabled {
-		s.agent.agentPolicyMu.Unlock()
-		s.stopActiveAgentWorkload()
-		s.sendAgentError(msg.RequestID, "", "", "forbidden", "Remote Agent CLI mode is disabled on this device.")
-		return
-	}
-	realDir, err := resolveAddRootDir(msg.Cwd, s.agent.agentNativeHome)
-	if err != nil {
-		s.agent.agentPolicyMu.Unlock()
-		code := "invalid_workspace"
-		if errors.Is(err, agentcli.ErrNoActiveConsoleUser) {
-			code = agentCLIErrorCode(err)
+	fsErr := agentcli.WithActiveConsoleUserFS(func() error {
+		policy, err := s.agent.loadAgentCLIPolicy()
+		if err != nil {
+			errCode = "policy_error"
+			errText = err.Error()
+			return err
 		}
-		s.sendAgentError(msg.RequestID, "", "", code, err.Error())
-		return
-	}
-	addedRoot, err := policy.AddAllowedRoot(realDir)
-	if err != nil {
-		s.agent.agentPolicyMu.Unlock()
-		s.sendAgentError(msg.RequestID, "", "", "invalid_workspace", err.Error())
-		return
-	}
-	if err := agentcli.SavePolicy(s.agent.effectiveAgentPolicyPath(), policy); err != nil {
-		s.agent.agentPolicyMu.Unlock()
-		s.sendAgentError(msg.RequestID, "", "", "policy_error", err.Error())
-		return
-	}
+		if !policy.Enabled {
+			disabledPolicy = true
+			errCode = "forbidden"
+			errText = "Remote Agent CLI mode is disabled on this device."
+			return errAgentCLIDisabled
+		}
+		realDir, err := resolveAddRootDir(msg.Cwd, s.agent.agentNativeHome)
+		if err != nil {
+			errCode = "invalid_workspace"
+			if errors.Is(err, agentcli.ErrNoActiveConsoleUser) || errors.Is(err, winlock.ErrConsoleUserMismatch) {
+				errCode = agentCLIErrorCode(err)
+			}
+			errText = err.Error()
+			return err
+		}
+		root, err := policy.AddAllowedRoot(realDir)
+		if err != nil {
+			errCode = "invalid_workspace"
+			errText = err.Error()
+			return err
+		}
+		if err := agentcli.SavePolicy(s.agent.effectiveAgentPolicyPath(), policy); err != nil {
+			errCode = "policy_error"
+			errText = err.Error()
+			return err
+		}
+		addedRoot = root
+		return nil
+	})
 	s.agent.agentPolicyMu.Unlock()
+
+	if fsErr != nil {
+		if disabledPolicy {
+			s.stopActiveAgentWorkload()
+		}
+		if errCode == "" {
+			errCode = agentCLIErrorCode(fsErr)
+			if errCode == string(protocol.ErrorCodeAgentCLI) {
+				errCode = "policy_error"
+			}
+		}
+		if errText == "" {
+			errText = fsErr.Error()
+		}
+		s.sendAgentError(msg.RequestID, "", "", errCode, errText)
+		return
+	}
 
 	agentcli.InvalidateDetectCache()
 	s.addHostAudit("agent", fmt.Sprintf("已添加 Agent CLI 允许目录：%s", addedRoot))
@@ -265,6 +283,7 @@ func (s *liveSession) stopActiveAgentWorkload() {
 		return
 	}
 	s.agentMu.Lock()
+	s.agentPtyOps = nil
 	s.agentPtySeq++
 	s.agentPtyCutoffEpoch = s.agentPtySeq
 	s.agentPtyActiveEpoch = 0
@@ -405,77 +424,143 @@ func isBuiltInAgentID(id string) bool {
 	}
 }
 
-func (s *liveSession) checkAgentPolicyStillEnabledThrottled(requestID, agentID string) bool {
-	s.agentMu.Lock()
-	activeAgentID := s.agentPtyAgentID
-	activeCwd := s.agentPtyCwd
-	s.agentMu.Unlock()
-	if strings.TrimSpace(agentID) == "" {
-		agentID = activeAgentID
-	}
-	return s.checkAgentPolicyStillAllowedThrottled(requestID, agentID, activeCwd)
-}
-
-func (s *liveSession) checkAgentPolicyStillAllowedThrottled(requestID, agentID, cwd string) bool {
+func (s *liveSession) evaluateAgentPolicyStillAllowed(agentID, cwd string) (code, errMsg string, ok bool) {
 	if s == nil || s.agent == nil {
-		return false
-	}
-	if time.Now().UnixMilli()-s.agentPolicyChkAt.Load() < 1000 {
-		return true
-	}
-	s.agentPolicyChkMu.Lock()
-	defer s.agentPolicyChkMu.Unlock()
-	nowMs := time.Now().UnixMilli()
-	if nowMs-s.agentPolicyChkAt.Load() < 1000 {
-		return true
-	}
-	if !s.checkAgentPolicyStillAllowed(requestID, agentID, cwd) {
-		return false
-	}
-	s.agentPolicyChkAt.Store(nowMs)
-	return true
-}
-
-func (s *liveSession) checkAgentPolicyStillAllowed(requestID, agentID, cwd string) bool {
-	if s == nil || s.agent == nil {
-		return false
+		return "policy_error", "Agent session is unavailable.", false
 	}
 	policy, err := s.agent.loadAgentCLIPolicy()
 	if err != nil {
-		s.stopActiveAgentWorkload()
-		s.sendAgentError(requestID, "", agentID, "policy_error", err.Error())
-		return false
+		return "policy_error", err.Error(), false
 	}
 	if !policy.Enabled {
-		s.stopActiveAgentWorkload()
-		s.sendAgentError(requestID, "", agentID, "disabled", "Remote Agent CLI mode is disabled on this device.")
-		return false
+		return "disabled", "Remote Agent CLI mode is disabled on this device.", false
 	}
 	if s.isExternalGuest() && !policy.AllowExternalGuest {
-		s.stopActiveAgentWorkload()
-		s.sendAgentError(requestID, "", agentID, "disabled", "External guest access to Agent CLI is disabled on this device.")
-		return false
+		return "disabled", "External guest access to Agent CLI is disabled on this device.", false
 	}
 	trimmedAgent := strings.ToLower(strings.TrimSpace(agentID))
 	if trimmedAgent != "" {
-		if cfg, ok := policy.FindAgentConfig(trimmedAgent); ok {
+		if cfg, exists := policy.FindAgentConfig(trimmedAgent); exists {
 			if !cfg.Enabled {
-				s.stopActiveAgentWorkload()
-				s.sendAgentError(requestID, "", agentID, "agent_not_allowed", fmt.Sprintf("Agent %s is disabled on this device.", agentID))
-				return false
+				return "agent_not_allowed", fmt.Sprintf("Agent %s is disabled on this device.", agentID), false
 			}
 		} else if !isBuiltInAgentID(trimmedAgent) {
-			s.stopActiveAgentWorkload()
-			s.sendAgentError(requestID, "", agentID, "agent_not_allowed", fmt.Sprintf("Agent %s is no longer allowed on this device.", agentID))
-			return false
+			return "agent_not_allowed", fmt.Sprintf("Agent %s is no longer allowed on this device.", agentID), false
 		}
 	}
 	if strings.TrimSpace(cwd) != "" {
 		if _, err := agentcli.ValidateWorkspaceDir(cwd, policy.AllowedRoots); err != nil {
-			s.stopActiveAgentWorkload()
-			s.sendAgentError(requestID, "", agentID, agentCLIErrorCode(err), err.Error())
-			return false
+			return agentCLIErrorCode(err), err.Error(), false
 		}
 	}
-	return true
+	return "", "", true
+}
+
+func (s *liveSession) checkAgentRunPolicy(requestID, runID, agentID, cwd string, revoked *atomic.Bool, throttled bool) bool {
+	if s == nil || s.agent == nil {
+		return false
+	}
+	if revoked != nil && revoked.Load() {
+		return false
+	}
+	if throttled && time.Now().UnixMilli()-s.agentPolicyChkAt.Load() < 1000 {
+		return true
+	}
+	s.agentPolicyChkMu.Lock()
+	defer s.agentPolicyChkMu.Unlock()
+	if revoked != nil && revoked.Load() {
+		return false
+	}
+	nowMs := time.Now().UnixMilli()
+	if throttled && nowMs-s.agentPolicyChkAt.Load() < 1000 {
+		return true
+	}
+	code, errMsg, allowed := s.evaluateAgentPolicyStillAllowed(agentID, cwd)
+	if allowed {
+		s.agentPolicyChkAt.Store(nowMs)
+		return true
+	}
+	emitErr := true
+	if revoked != nil {
+		emitErr = revoked.CompareAndSwap(false, true)
+	}
+	if emitErr {
+		s.stopActiveAgentWorkload()
+		s.sendAgentError(requestID, runID, agentID, code, errMsg)
+	}
+	return false
+}
+
+func (s *liveSession) checkAgentPtyPolicy(requestID, agentID, cwd string, epoch uint64, throttled bool) bool {
+	if s == nil || s.agent == nil {
+		return false
+	}
+	s.agentMu.Lock()
+	alreadyRevoked := s.agentPtyRevoked
+	activeReqID := s.agentPtyReqID
+	activeEpoch := s.agentPtyActiveEpoch
+	s.agentMu.Unlock()
+	if alreadyRevoked && (epoch == 0 || activeEpoch == 0 || activeEpoch == epoch) {
+		return false
+	}
+	if throttled && time.Now().UnixMilli()-s.agentPolicyChkAt.Load() < 1000 {
+		return true
+	}
+	s.agentPolicyChkMu.Lock()
+	defer s.agentPolicyChkMu.Unlock()
+	s.agentMu.Lock()
+	alreadyRevoked = s.agentPtyRevoked
+	activeReqID = s.agentPtyReqID
+	activeEpoch = s.agentPtyActiveEpoch
+	s.agentMu.Unlock()
+	if alreadyRevoked && (epoch == 0 || activeEpoch == 0 || activeEpoch == epoch) {
+		return false
+	}
+	nowMs := time.Now().UnixMilli()
+	if throttled && nowMs-s.agentPolicyChkAt.Load() < 1000 {
+		return true
+	}
+	code, errMsg, allowed := s.evaluateAgentPolicyStillAllowed(agentID, cwd)
+	if allowed {
+		s.agentPolicyChkAt.Store(nowMs)
+		return true
+	}
+	s.agentMu.Lock()
+	if s.agentPtyRevoked {
+		s.agentMu.Unlock()
+		return false
+	}
+	s.agentPtyRevoked = true
+	if s.agentPtyReqID != "" {
+		activeReqID = s.agentPtyReqID
+	}
+	s.agentMu.Unlock()
+
+	targetReqID := strings.TrimSpace(activeReqID)
+	if targetReqID == "" {
+		targetReqID = strings.TrimSpace(requestID)
+	}
+	s.stopActiveAgentWorkload()
+	s.sendAgentError(targetReqID, "", agentID, code, errMsg)
+	return false
+}
+
+func (s *liveSession) checkAgentPolicyStillEnabledThrottled(requestID, agentID string) bool {
+	s.agentMu.Lock()
+	activeAgentID := s.agentPtyAgentID
+	activeCwd := s.agentPtyCwd
+	activeEpoch := s.agentPtyActiveEpoch
+	s.agentMu.Unlock()
+	if strings.TrimSpace(agentID) == "" {
+		agentID = activeAgentID
+	}
+	return s.checkAgentPtyPolicy(requestID, agentID, activeCwd, activeEpoch, true)
+}
+
+func (s *liveSession) checkAgentPolicyStillAllowedThrottled(requestID, runID, agentID, cwd string) bool {
+	return s.checkAgentRunPolicy(requestID, runID, agentID, cwd, nil, true)
+}
+
+func (s *liveSession) checkAgentPolicyStillAllowed(requestID, runID, agentID, cwd string) bool {
+	return s.checkAgentRunPolicy(requestID, runID, agentID, cwd, nil, false)
 }

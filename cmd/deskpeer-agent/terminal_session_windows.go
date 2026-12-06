@@ -12,10 +12,12 @@ import (
 // from NT AUTHORITY\SYSTEM to the active console user's primary token whenever
 // deskpeer-agent runs under DeskPeerService (failing closed if no interactive
 // console user is logged in).
-func startLocalTerminalSession(cols, rows int) (*terminal.Session, error) {
+func startLocalTerminalSession(cols, rows int, shellPath string, shellArgs []string) (*terminal.Session, error) {
 	opts := terminal.Options{
-		Cols: cols,
-		Rows: rows,
+		Shell:     shellPath,
+		ShellArgs: shellArgs,
+		Cols:      cols,
+		Rows:      rows,
 	}
 	if winlock.IsRunningAsSystem() {
 		token, err := agentcli.AcquireActiveConsoleUserToken()

@@ -44,9 +44,14 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 	p.fileMu.Lock()
 	_ = hostsession.ClearApprovalCommand(p.commandPath)
 	now := time.Now()
+	sessionKind := protocol.NormalizeSessionKind(request.SessionKind)
+	reqPerms := request.NormalizedPermissions()
+	if sessionKind == protocol.SessionKindShell {
+		reqPerms = protocol.ShellOnlyPermissions()
+	}
 	state := hostsession.ApprovalState{
 		SessionID:             strings.TrimSpace(request.SessionID),
-		SessionKind:           protocol.NormalizeSessionKind(request.SessionKind),
+		SessionKind:           sessionKind,
 		ControllerID:          strings.TrimSpace(request.ControllerID),
 		ControllerName:        strings.TrimSpace(request.ControllerName),
 		ControllerOS:          strings.TrimSpace(request.ControllerOS),
@@ -54,7 +59,7 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 		ControllerFingerprint: strings.TrimSpace(request.ControllerFingerprint),
 		TransportHint:         strings.TrimSpace(request.TransportHint),
 		TargetID:              strings.TrimSpace(request.TargetID),
-		Permissions:           request.NormalizedPermissions(),
+		Permissions:           reqPerms,
 		RequestedAt:           now.Unix(),
 		ExpiresAt:             0,
 	}
@@ -93,6 +98,16 @@ func (p *uiApprovalPrompter) Ask(ctx context.Context, request consent.Request) (
 					return consent.Decision{
 						Allowed:         true,
 						Permissions:     protocol.AgentOnlyPermissions(),
+						TrustController: false,
+					}, nil
+				}
+				if sessionKind == protocol.SessionKindShell {
+					if command.Permissions.Screen && !command.Permissions.Terminal {
+						return consent.Decision{Allowed: false}, nil
+					}
+					return consent.Decision{
+						Allowed:         true,
+						Permissions:     protocol.ShellOnlyPermissions(),
 						TrustController: false,
 					}, nil
 				}
