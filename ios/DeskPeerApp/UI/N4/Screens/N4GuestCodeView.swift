@@ -115,13 +115,26 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
-                    N4SegmentedRow(items: [L10n.t("远程桌面"), "Agent CLI"], selectedIndex: sessionKind == .desktop ? 0 : 1) { idx in
-                        sessionKind = (idx == 0) ? .desktop : .agent
+                    N4SegmentedRow(
+                        items: [L10n.t("远程桌面"), "Agent CLI", L10n.t("远程 Shell")],
+                        selectedIndex: sessionKind == .desktop ? 0 : (sessionKind == .agent ? 1 : 2)
+                    ) { idx in
+                        sessionKind = idx == 0 ? .desktop : (idx == 1 ? .agent : .shell)
                     }
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: N4TokensGen.spaceS2)
                         N4SegmentedRow(items: [L10n.t("完整控制"), L10n.t("仅观看"), L10n.t("文件传输")], selectedIndex: permissionMode) { permissionMode = $0 }
+                    } else if sessionKind == .agent {
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                        Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.textSecondary)
+                    } else {
+                        Spacer().frame(height: N4TokensGen.spaceS2)
+                        Text(L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
+                            .font(.system(size: N4TokensGen.textXs))
+                            .foregroundStyle(n4.textSecondary)
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
@@ -135,9 +148,23 @@ struct N4GuestCodeView: View {
                     }
 
                     Spacer().frame(height: N4TokensGen.spaceS3)
+                    let primaryTitle: String = {
+                        switch sessionKind {
+                        case .agent: return L10n.t("连接 Agent CLI")
+                        case .shell: return L10n.t("连接远程 Shell")
+                        case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
+                        }
+                    }()
+                    let resolvedPermissions: Permissions = {
+                        switch sessionKind {
+                        case .agent: return Permissions.agentOnly()
+                        case .shell: return Permissions.shellOnly()
+                        case .desktop: return permissionsForMode
+                        }
+                    }()
                     N4PrimaryButton(
-                        title: sessionKind == .agent ? L10n.t("连接 Agent CLI") : (connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")),
-                        icon: sessionKind == .agent ? "terminal" : "arrow.right",
+                        title: primaryTitle,
+                        icon: sessionKind == .desktop ? "arrow.right" : "terminal",
                         loading: vm.isBusy,
                         disabled: !canConnect
                     ) {
@@ -148,7 +175,7 @@ struct N4GuestCodeView: View {
                                 pin: connectMode == 1 ? unattendedPin : nil,
                                 requireUnattended: connectMode == 1,
                                 forceTurn: forceTurn,
-                                permissions: sessionKind == .agent ? Permissions.agentOnly() : permissionsForMode,
+                                permissions: resolvedPermissions,
                                 sessionKind: sessionKind
                             )
                         }

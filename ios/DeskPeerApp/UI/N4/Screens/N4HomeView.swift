@@ -222,14 +222,18 @@ private struct N4ConnectionPrepSheet: View {
 
                 N4SectionLabel(text: L10n.t("会话模式"))
                 N4SegmentedRow(
-                    items: [L10n.t("远程桌面"), "Agent CLI"],
-                    selectedIndex: sessionKind == .desktop ? 0 : 1
+                    items: [L10n.t("远程桌面"), "Agent CLI", L10n.t("远程 Shell")],
+                    selectedIndex: sessionKind == .desktop ? 0 : (sessionKind == .agent ? 1 : 2)
                 ) { idx in
-                    sessionKind = (idx == 0) ? .desktop : .agent
+                    sessionKind = idx == 0 ? .desktop : (idx == 1 ? .agent : .shell)
                 }
 
                 if sessionKind == .agent {
                     Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                        .font(.system(size: N4TokensGen.textXs))
+                        .foregroundStyle(n4.textSecondary)
+                } else if sessionKind == .shell {
+                    Text(L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
                         .font(.system(size: N4TokensGen.textXs))
                         .foregroundStyle(n4.textSecondary)
                 }
@@ -266,14 +270,18 @@ private struct N4ConnectionPrepSheet: View {
                 )
 
                 let connectTitle: String = {
-                    if sessionKind == .agent {
+                    switch sessionKind {
+                    case .agent:
                         return L10n.t("连接 Agent CLI")
+                    case .shell:
+                        return L10n.t("连接远程 Shell")
+                    case .desktop:
+                        return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
                     }
-                    return pin.isEmpty ? L10n.t("立即连接") : L10n.t("使用 PIN 直连")
                 }()
                 N4PrimaryButton(
                     title: connectTitle,
-                    icon: sessionKind == .agent ? "terminal" : "arrow.right",
+                    icon: sessionKind == .desktop ? "arrow.right" : "terminal",
                     disabled: !device.online
                 ) {
                     if !pin.isEmpty && pin.count != 6 {

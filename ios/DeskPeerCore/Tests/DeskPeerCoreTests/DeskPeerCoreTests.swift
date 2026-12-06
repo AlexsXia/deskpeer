@@ -3180,18 +3180,298 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(state.selectedCwd, "/new-repo")
         XCTAssertNil(state.addingRootPath)
 
-        // 8. TerminalScreen.clear() clears OSC title too
+        // 8. TerminalScreen.clear() preserves alt-screen & OSC title; reset() performs full teardown
         let screen = TerminalScreen(cols: 40, rows: 10)
         screen.write(Data("\u{1B}]2;claude-pty\u{07}hello".utf8))
         XCTAssertEqual(screen.snapshot().title, "claude-pty")
         screen.clear()
+        XCTAssertEqual(screen.snapshot().title, "claude-pty")
+        XCTAssertEqual(screen.snapshot().lines.joined().trimmingCharacters(in: .whitespaces), "")
+        screen.reset()
         XCTAssertEqual(screen.snapshot().title, "")
 
-        // 9. SignalErrorFormatter localizes Agent CLI host rejections
+        // 9. SignalErrorFormatter localizes Agent CLI & Remote Shell host rejections
         XCTAssertTrue(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"))
         XCTAssertTrue(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"))
         XCTAssertTrue(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"))
         XCTAssertTrue(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"))
+        XCTAssertTrue(SignalErrorFormatter.format("Remote Shell mode is not enabled on this device.").contains("Shell"))
+        XCTAssertTrue(SignalErrorFormatter.format("External guest access to Remote Shell is disabled on this device.").contains("Shell"))
+    }
+
+    func testRemoteShellWireContractAndHelpers() throws {
+        // 1. SessionKind + Permissions.shellOnly + SessionAcceptPayload.isShellSession
+        XCTAssertEqual(SessionKind.normalize("shell"), .shell)
+        XCTAssertEqual(SessionKind.normalize("SHELL"), .shell)
+        XCTAssertEqual(SessionKind.normalize("agent"), .agent)
+        XCTAssertEqual(SessionKind.normalize("unknown"), .desktop)
+
+        let shellPerms = Permissions.shellOnly()
+        XCTAssertFalse(shellPerms.screen)
+        XCTAssertFalse(shellPerms.mouse)
+        XCTAssertFalse(shellPerms.keyboard)
+        XCTAssertTrue(shellPerms.clipboard)
+        XCTAssertFalse(shellPerms.clipboardFiles)
+        XCTAssertFalse(shellPerms.files)
+        XCTAssertFalse(shellPerms.audioSystem)
+        XCTAssertFalse(shellPerms.audioMic)
+        XCTAssertTrue(shellPerms.terminal)
+        XCTAssertFalse(shellPerms.agentCLI)
+
+        let shellAccept = SessionAcceptPayload(accepted: true, sessionKind: Wire.sessionKindShell)
+        XCTAssertTrue(shellAccept.isShellSession)
+        XCTAssertFalse(shellAccept.isAgentSession)
+        let desktopAccept = SessionAcceptPayload(accepted: true, sessionKind: nil)
+        XCTAssertFalse(desktopAccept.isShellSession)
+
+        // 2. ShellProfile + extended TerminalMessage JSON wire round-trip & backward compatibility
+        let shellsMsg = TerminalMessage(
+            type: Wire.terminalMsgShells,
+            requestId: "req-1",
+            shellId: "pwsh",
+            defaultShell: "pwsh",
+            shells: [
+                ShellProfile(id: "pwsh", name: "PowerShell 7", path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", isDefault: true),
+                ShellProfile(id: "cmd", name: "Command Prompt", path: "C:\\Windows\\System32\\cmd.exe", isDefault: false)
+            ],
+            canManageShells: true,
+            errorCode: nil
+        )
+        let encoded = try JSONEncoder().encode(shellsMsg)
+        let jsonObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(jsonObj["type"] as? String, "shells")
+        XCTAssertEqual(jsonObj["request_id"] as? String, "req-1")
+        XCTAssertEqual(jsonObj["shell_id"] as? String, "pwsh")
+        XCTAssertEqual(jsonObj["default_shell"] as? String, "pwsh")
+        XCTAssertEqual(jsonObj["can_manage_shells"] as? Bool, true)
+        let decoded = try JSONDecoder().decode(TerminalMessage.self, from: encoded)
+        XCTAssertEqual(decoded.shells?.count, 2)
+        XCTAssertEqual(decoded.shells?.first?.isDefault, true)
+
+        let legacyJson = Data("{\"type\":\"ready\",\"shell\":\"/bin/zsh\",\"cols\":80,\"rows\":24}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(TerminalMessage.self, from: legacyJson)
+        XCTAssertEqual(decodedLegacy.type, TerminalMessage.typeReady)
+        XCTAssertEqual(decodedLegacy.shell, "/bin/zsh")
+        XCTAssertNil(decodedLegacy.requestId)
+        XCTAssertNil(decodedLegacy.shells)
+
+        // 3. Stale request_id filtering & display helpers
+        XCTAssertTrue(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "req-2", activeRequestId: "req-2"))
+        XCTAssertFalse(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "req-1", activeRequestId: "req-2"))
+        XCTAssertTrue(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "", activeRequestId: "req-2"))
+        XCTAssertTrue(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: nil, activeRequestId: "req-2"))
+
+        XCTAssertEqual(
+            TerminalFramePolicy.displayShellName(shells: shellsMsg.shells ?? [], shellId: "pwsh", defaultShell: "cmd", fallbackShell: "/bin/sh"),
+            "PowerShell 7"
+        )
+        XCTAssertEqual(
+            TerminalFramePolicy.effectiveDefaultShellId(shells: shellsMsg.shells ?? [], defaultShell: ""),
+            "pwsh"
+        )
+
+        // 4. Ctrl latching input encoder & localized terminal errors
+        XCTAssertEqual(TerminalInputHelper.encodeCtrlText("c"), Data([0x03]))
+        XCTAssertEqual(TerminalInputHelper.encodeCtrlText("Z"), Data([0x1A]))
+        XCTAssertEqual(TerminalInputHelper.encodeCtrlText("["), Data([0x1B]))
+        XCTAssertNil(TerminalInputHelper.encodeCtrlText("ab"))
+        XCTAssertNil(TerminalInputHelper.encodeCtrlText("中"))
+
+        XCTAssertTrue(TerminalErrorText.localized(code: "shell_not_available", fallback: nil).contains("Shell"))
+        XCTAssertTrue(TerminalErrorText.localized(code: "forbidden", fallback: nil).contains("权限"))
+        XCTAssertEqual(TerminalErrorText.localized(code: "unknown_code", fallback: "raw err"), "raw err")
+    }
+
+    func testAgentCliCRv2RegressionsAndVTWidthHandling() {
+        // 1.1: applyCatalog clears conversationId when agent or normalized cwd changes
+        let catA = AgentCatalog(
+            agents: [
+                AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true, supportsPty: true),
+                AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true, supportsPty: true)
+            ],
+            allowedRoots: ["/work/a", "/work/b"],
+            defaultAgentId: "claude",
+            defaultCwd: "/work/a",
+            recentSessions: [AgentHistoryItem(agentId: "claude", cwd: "/work/a", conversationId: "conv-1", title: "Old", updatedAt: 100)]
+        )
+        var state = AgentStreamReducer.reduce(state: AgentSessionState(), message: AgentMessage(type: AgentMessage.typeCatalog, catalog: catA))
+        state.conversationId = "conv-1"
+        state.selectedCwd = "/work/a"
+        // Same agent & same cwd -> conversationId preserved
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: catA))
+        XCTAssertEqual(state.conversationId, "conv-1")
+        // Root revoked -> cwd falls back to /work/b -> conversationId cleared; recentSessions=[] replaces old list (1.6)
+        let catB = AgentCatalog(
+            agents: catA.agents,
+            allowedRoots: ["/work/b"],
+            defaultAgentId: "claude",
+            defaultCwd: "/work/b",
+            recentSessions: []
+        )
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: catB))
+        XCTAssertEqual(state.selectedCwd, "/work/b")
+        XCTAssertEqual(state.conversationId, "")
+        XCTAssertTrue(state.recentSessions.isEmpty)
+
+        // 1.2 & 1.3: Symlink-resolved add_root match + dirsByPath invalidation
+        state.dirsByPath[AgentPathHelper.normalizedKey("/work/b")] = [AgentDirEntry(name: "sub", path: "/work/b/sub")]
+        state.addingRootPath = "/var/link-repo"
+        let catSym = AgentCatalog(
+            agents: catA.agents,
+            allowedRoots: ["/work/b", "/private/var/link-repo"],
+            defaultAgentId: "claude",
+            defaultCwd: "/work/b"
+        )
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: catSym))
+        XCTAssertEqual(state.selectedCwd, "/private/var/link-repo")
+        XCTAssertTrue(state.dirsByPath.isEmpty)
+
+        // 1.4: Out-of-order dirs and stale list_dirs error dropped
+        state = AgentStreamReducer.beginListDirs(state: state, cwd: "/private/var/link-repo", requestId: "dir-1")
+        state = AgentStreamReducer.beginListDirs(state: state, cwd: "/private/var/link-repo/sub", requestId: "dir-2")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeDirs,
+            requestId: "dir-1",
+            cwd: "/private/var/link-repo",
+            dirs: [AgentDirEntry(name: "stale", path: "/private/var/link-repo/stale")]
+        ))
+        XCTAssertTrue(state.dirsByPath.isEmpty)
+        XCTAssertTrue(state.isLoadingDirs)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeError,
+            requestId: "dir-1",
+            error: "stale dir error"
+        ))
+        XCTAssertNil(state.errorBanner)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeDirs,
+            requestId: "dir-2",
+            cwd: "/private/var/link-repo/sub",
+            dirs: [AgentDirEntry(name: "fresh", path: "/private/var/link-repo/sub/fresh")]
+        ))
+        XCTAssertFalse(state.isLoadingDirs)
+        XCTAssertEqual(state.currentDirEntries.first?.name, "fresh")
+
+        // 1.5: Windows & POSIX path normalization
+        XCTAssertTrue(AgentPathHelper.pathsEqual("C:\\Users\\Dev\\Repo\\", "c:/users/dev/repo"))
+        XCTAssertTrue(AgentPathHelper.pathsEqual("\\\\?\\C:\\Work\\App", "C:/work/app/"))
+        XCTAssertTrue(AgentPathHelper.pathsEqual("\\\\SERVER\\Share\\Dir\\", "//server/share/dir"))
+        XCTAssertFalse(AgentPathHelper.pathsEqual("/Users/Alice/Repo", "/Users/alice/Repo"))
+
+        // 2.2: Strict runId guard + no ghost bubble when activeRunId == nil + bounded discardedRunIds (cap 32)
+        state = AgentStreamReducer.startNewConversation(state: state)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent,
+            runId: "orphan-run",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost")
+        ))
+        XCTAssertTrue(state.messages.isEmpty)
+
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "run-active", prompt: "Hi")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent,
+            runId: "run-other",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "wrong run")
+        ))
+        XCTAssertEqual(state.messages.last?.text, "")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent,
+            runId: "run-active",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "c-done", exitCode: 0)
+        ))
+        XCTAssertTrue(state.discardedRunIds.contains("run-active"))
+        for i in 0..<40 {
+            state = AgentStreamReducer.appendUserPrompt(state: state, runId: "cap-\(i)", prompt: "p")
+            state = AgentStreamReducer.startNewConversation(state: state)
+        }
+        XCTAssertLessThanOrEqual(state.discardedRunIds.count, 32)
+
+        // 2.4: Localized error codes cover all 20 host error codes
+        let allCodes = [
+            "disabled", "forbidden", "frame_too_large", "conversation_not_allowed", "pty_input_backpressure",
+            "no_allowed_roots", "workspace_not_allowed", "agent_not_allowed", "stream_not_supported",
+            "pty_not_supported", "run_already_active", "pty_not_active", "no_active_console_user",
+            "too_many_requests", "invalid_workspace", "policy_error", "agent_not_enabled",
+            "invalid_message", "pty_resize_failed", "invalid_pty_input"
+        ]
+        for code in allCodes {
+            let text = AgentErrorText.localized(code: code, fallback: "RAW_FALLBACK")
+            XCTAssertNotEqual(text, "RAW_FALLBACK", "Expected localized string for \(code)")
+            XCTAssertFalse(text.isEmpty)
+        }
+
+        // 3.1: Alt-screen clear preserves scrollback & alt-screen; CSI L / CSI M resets cursorCol to 0
+        let vt = TerminalScreen(cols: 20, rows: 6)
+        vt.write(Data("line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8".utf8))
+        vt.write(Data("\u{1B}[?1049halt-content".utf8))
+        vt.clear()
+        XCTAssertTrue(vt.snapshot().inAltScreen)
+        vt.write(Data("\u{1B}[?1049l".utf8))
+        XCTAssertFalse(vt.snapshot().inAltScreen)
+        XCTAssertTrue(vt.snapshot().lines.contains("line1"))
+
+        vt.reset()
+        vt.write(Data("abcde\u{1B}[1L".utf8))
+        XCTAssertEqual(vt.snapshot().cursorCol, 0)
+        vt.write(Data("xyz\u{1B}[1M".utf8))
+        XCTAssertEqual(vt.snapshot().cursorCol, 0)
+
+        // 3.2: East Asian Wide CJK & combining marks
+        XCTAssertEqual(TerminalScreen.scalarDisplayWidth("中".unicodeScalars.first!), 2)
+        XCTAssertEqual(TerminalScreen.scalarDisplayWidth("A".unicodeScalars.first!), 1)
+        XCTAssertEqual(TerminalScreen.scalarDisplayWidth("\u{0301}".unicodeScalars.first!), 0)
+        let cjkVt = TerminalScreen(cols: 24, rows: 6)
+        cjkVt.write(Data("你好A".utf8))
+        let cjkSnap = cjkVt.snapshot()
+        XCTAssertEqual(cjkSnap.lines.first, "你好A")
+        XCTAssertEqual(cjkSnap.cursorCol, 5)
+        // Combining accent does not advance cursor beyond base char
+        let combVt = TerminalScreen(cols: 24, rows: 6)
+        combVt.write(Data("e\u{0301}x".utf8))
+        XCTAssertEqual(combVt.snapshot().cursorCol, 2)
+        // Resize clipping wide glyph at right edge (col 19 + continuation at col 20 -> resize to 20) replaces orphan half with space
+        let clipVt = TerminalScreen(cols: 24, rows: 6)
+        let prefix19 = String(repeating: "a", count: 19)
+        clipVt.write(Data((prefix19 + "你").utf8))
+        XCTAssertEqual(clipVt.snapshot().lines.first, prefix19 + "你")
+        clipVt.resize(cols: 20, rows: 6)
+        XCTAssertEqual(clipVt.snapshot().lines.first, prefix19)
+
+        // 4.3: Background foreground reconnect checks agent/shell data channel readiness
+        XCTAssertTrue(SessionBackgroundPolicy.isPeerConnectedForForeground(
+            peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false,
+            shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false
+        ))
+        XCTAssertFalse(SessionBackgroundPolicy.isPeerConnectedForForeground(
+            peerConnected: true, iceConnected: true, agentMode: true, agentChannelPresent: true, agentChannelOpen: false,
+            shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false
+        ))
+        XCTAssertTrue(SessionBackgroundPolicy.isPeerConnectedForForeground(
+            peerConnected: true, iceConnected: true, agentMode: true, agentChannelPresent: true, agentChannelOpen: true,
+            shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false
+        ))
+        XCTAssertFalse(SessionBackgroundPolicy.isPeerConnectedForForeground(
+            peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false,
+            shellOrHeadlessMode: true, terminalChannelPresent: true, terminalChannelOpen: false
+        ))
+        XCTAssertTrue(SessionBackgroundPolicy.isPeerConnectedForForeground(
+            peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false,
+            shellOrHeadlessMode: true, terminalChannelPresent: true, terminalChannelOpen: true
+        ))
+
+        // 4.4: GuestSession reuse validity
+        let now: Int64 = 1_700_000_000
+        let validGuest = GuestSession(
+            deviceId: "guest-1",
+            token: "tok",
+            target: Device(id: "dev-1", name: "Host", platform: "darwin"),
+            code: "123456789",
+            expiresAt: now + 300,
+            allowUnattended: true
+        )
+        XCTAssertTrue(validGuest.isValid(forCode: "123-456-789", nowSeconds: now))
+        XCTAssertFalse(validGuest.isValid(forCode: "999999999", nowSeconds: now))
+        XCTAssertFalse(validGuest.isValid(forCode: "123456789", nowSeconds: now + 295))
     }
 
 }

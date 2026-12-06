@@ -8,6 +8,7 @@ struct N4SessionView: View {
     let engine: WebRTCSessionEngine
     @ObservedObject var chromeStore: SessionChromeStore
     let agentStore: SessionAgentStore
+    let terminalStore: SessionTerminalStore
     let telemetry: SessionTelemetryStore
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
@@ -45,24 +46,16 @@ struct N4SessionView: View {
     @State private var dockTouchSeq = 0
 
     init(
-        engine: WebRTCSessionEngine,
-        chromeStore: SessionChromeStore,
-        agentStore: SessionAgentStore,
-        telemetry: SessionTelemetryStore,
-        initialPointerMode: String,
-        initialSensitivity: Double,
-        initialHaptics: Bool,
-        onSensitivityChange: @escaping (Double) -> Void,
-        onHapticsChange: @escaping (Bool) -> Void,
-        onCodecChange: @escaping (VideoCodec) -> Void = { _ in },
-        onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
-        onBitrateChange: @escaping (Int) -> Void = { _ in },
-        onRetryWithTurn: @escaping () -> Void,
-        onDisconnect: @escaping () -> Void
+        engine: WebRTCSessionEngine, chromeStore: SessionChromeStore, agentStore: SessionAgentStore, terminalStore: SessionTerminalStore, telemetry: SessionTelemetryStore,
+        initialPointerMode: String, initialSensitivity: Double, initialHaptics: Bool,
+        onSensitivityChange: @escaping (Double) -> Void, onHapticsChange: @escaping (Bool) -> Void,
+        onCodecChange: @escaping (VideoCodec) -> Void = { _ in }, onEncoderSpeedChange: @escaping (EncoderSpeed) -> Void = { _ in },
+        onBitrateChange: @escaping (Int) -> Void = { _ in }, onRetryWithTurn: @escaping () -> Void, onDisconnect: @escaping () -> Void
     ) {
         self.engine = engine
         self.chromeStore = chromeStore
         self.agentStore = agentStore
+        self.terminalStore = terminalStore
         self.telemetry = telemetry
         self.onSensitivityChange = onSensitivityChange
         self.onHapticsChange = onHapticsChange
@@ -81,6 +74,8 @@ struct N4SessionView: View {
         let chrome = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
         if chrome.agentMode {
             N4AgentSessionView(engine: engine, chromeStore: chromeStore, agentStore: agentStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
+        } else if chrome.shellMode || chrome.headlessMode {
+            N4TerminalSessionView(engine: engine, chromeStore: chromeStore, terminalStore: terminalStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
         } else {
             desktopSessionBody(chrome: chrome)
         }

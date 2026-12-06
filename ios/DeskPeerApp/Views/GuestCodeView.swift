@@ -46,15 +46,17 @@ struct GuestCodeView: View {
                         .buttonStyle(.plain)
                     }
                     Spacer()
-                    StatusPill(text: connectMode == 0 ? "远控码连接" : "固定设备码", color: p.accent)
+                    StatusPill(text: connectMode == 0 ? L10n.t("远控码连接") : L10n.t("无人值守 PIN"), color: p.accent)
                 }
                 .padding(.top, onBack == nil ? 12 : 4)
 
-                Text("连接其他电脑")
+                Text(L10n.t("远控码连接"))
                     .font(.system(size: 26, weight: .semibold))
                     .foregroundStyle(p.textPrimary)
                 Spacer().frame(height: 4)
-                Text("选“人工确认”适合临时协助（对方点同意后连入）；选“无人值守”用固定设备码 + 6 位 PIN 直接连。")
+                Text(connectMode == 0
+                     ? L10n.t("输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。")
+                     : L10n.t("输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。"))
                     .font(.subheadline)
                     .foregroundStyle(p.textSecondary)
 
@@ -63,11 +65,11 @@ struct GuestCodeView: View {
                 // Mode Switch + 3x3 Segmented 9-slot Optical Display + Native Numeric Inputs
                 PaperPanel(highlighted: true, padding: 16) {
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "人工确认", selected: connectMode == 0, filledAccent: true) {
+                        OptionPillChip(label: L10n.t("人工确认"), selected: connectMode == 0, filledAccent: true) {
                             connectMode = 0
                             vm.errorMessage = nil
                         }
-                        OptionPillChip(label: "无人值守", selected: connectMode == 1, filledAccent: true) {
+                        OptionPillChip(label: L10n.t("无人值守 PIN"), selected: connectMode == 1, filledAccent: true) {
                             connectMode = 1
                             vm.errorMessage = nil
                         }
@@ -77,8 +79,8 @@ struct GuestCodeView: View {
 
                     Text(
                         connectMode == 0
-                            ? "填对方的临时远控码或固定设备码，发起后需对方在电脑上点同意。"
-                            : "填对方电脑的固定设备码（不可填 10 分钟临时远控码）和 6 位 PIN，免确认直连。"
+                            ? L10n.t("输入对方的 9 位临时远控码或固定设备码，对方确认后即可接入。")
+                            : L10n.t("输入对方的 9 位固定设备码与 6 位无人值守 PIN 直接连接。")
                     )
                     .font(.caption)
                     .foregroundStyle(p.textMuted)
@@ -126,7 +128,7 @@ struct GuestCodeView: View {
 
                     Spacer().frame(height: 10)
 
-                    DeskPeerFieldBox(label: connectMode == 0 ? "对方 9 位远控码（可直接粘贴）" : "对方 9 位固定设备码（可直接粘贴）") {
+                    DeskPeerFieldBox(label: connectMode == 0 ? L10n.t("目标 9 位远控码") : L10n.t("目标 9 位固定设备码")) {
                         TextField("123 456 789", text: $digits)
                             .keyboardType(.numberPad)
                             .focused($focusedField, equals: .code)
@@ -147,7 +149,7 @@ struct GuestCodeView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(vm.isBusy)
-                            .accessibilityLabel("清空")
+                            .accessibilityLabel(L10n.t("清空"))
                         }
                     }
 
@@ -155,15 +157,12 @@ struct GuestCodeView: View {
                         Spacer().frame(height: 12)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("在对方电脑“设置 → 安全与托管”里设置，输入后免确认直接连入。")
-                                .font(.caption)
-                                .foregroundStyle(p.textMuted)
-                            DeskPeerFieldBox(label: "对方 6 位无人值守 PIN") {
+                            DeskPeerFieldBox(label: L10n.t("6 位无人值守 PIN")) {
                                 Group {
                                     if showPin {
-                                        TextField("输入 6 位数字 PIN", text: $unattendedPin)
+                                        TextField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
                                     } else {
-                                        SecureField("输入 6 位数字 PIN", text: $unattendedPin)
+                                        SecureField(L10n.t("6 位数字 PIN"), text: $unattendedPin)
                                     }
                                 }
                                 .keyboardType(.numberPad)
@@ -190,24 +189,32 @@ struct GuestCodeView: View {
                     Spacer().frame(height: 14)
 
                     HStack(spacing: 8) {
-                        OptionPillChip(label: "远程桌面", selected: sessionKind == .desktop, filledAccent: true) {
+                        OptionPillChip(label: L10n.t("远程桌面"), selected: sessionKind == .desktop, filledAccent: true) {
                             sessionKind = .desktop
                         }
                         OptionPillChip(label: "Agent CLI", selected: sessionKind == .agent, filledAccent: true) {
                             sessionKind = .agent
+                        }
+                        OptionPillChip(label: L10n.t("远程 Shell"), selected: sessionKind == .shell, filledAccent: true) {
+                            sessionKind = .shell
                         }
                     }
 
                     if sessionKind == .desktop {
                         Spacer().frame(height: 10)
                         HStack(spacing: 8) {
-                            OptionPillChip(label: "完整控制", selected: permMode == 0, filledAccent: false) { permMode = 0 }
-                            OptionPillChip(label: "仅观看", selected: permMode == 1, filledAccent: false) { permMode = 1 }
-                            OptionPillChip(label: "文件传输", selected: permMode == 2, filledAccent: false) { permMode = 2 }
+                            OptionPillChip(label: L10n.t("完整控制"), selected: permMode == 0, filledAccent: false) { permMode = 0 }
+                            OptionPillChip(label: L10n.t("仅观看"), selected: permMode == 1, filledAccent: false) { permMode = 1 }
+                            OptionPillChip(label: L10n.t("文件传输"), selected: permMode == 2, filledAccent: false) { permMode = 2 }
                         }
+                    } else if sessionKind == .agent {
+                        Spacer().frame(height: 6)
+                        Text(L10n.t("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。"))
+                            .font(.caption)
+                            .foregroundStyle(p.textMuted)
                     } else {
                         Spacer().frame(height: 6)
-                        Text("零画面纯加密通道，仅可调用白名单 Agent CLI 与允许目录。")
+                        Text(L10n.t("零画面远程命令行通道，支持切换主机 Shell 环境并收发剪贴板。"))
                             .font(.caption)
                             .foregroundStyle(p.textMuted)
                     }
@@ -216,10 +223,10 @@ struct GuestCodeView: View {
 
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("使用 TURN 中继")
+                            Text(L10n.t("强制使用 TURN 中继"))
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(p.textPrimary)
-                            Text("默认关闭，只走 P2P 直连；打开后新会话会手动走 TURN 中继。")
+                            Text(L10n.t("默认 P2P 直连，复杂网络下可开启手动中继。"))
                                 .font(.caption)
                                 .foregroundStyle(p.textMuted)
                         }
@@ -247,9 +254,23 @@ struct GuestCodeView: View {
 
                     Spacer().frame(height: 14)
 
+                    let primaryTitle: String = {
+                        switch sessionKind {
+                        case .agent: return L10n.t("连接 Agent CLI")
+                        case .shell: return L10n.t("连接远程 Shell")
+                        case .desktop: return connectMode == 0 ? L10n.t("发起连接请求") : L10n.t("PIN 免确认连接")
+                        }
+                    }()
+                    let resolvedPermissions: Permissions = {
+                        switch sessionKind {
+                        case .agent: return Permissions.agentOnly()
+                        case .shell: return Permissions.shellOnly()
+                        case .desktop: return selectedPermissions
+                        }
+                    }()
                     PrimaryActionButton(
-                        title: sessionKind == .agent ? "连接 Agent CLI" : (connectMode == 0 ? "发起连接（需对方同意）" : "免确认直接连接"),
-                        icon: sessionKind == .agent ? "terminal" : "arrow.right",
+                        title: primaryTitle,
+                        icon: sessionKind == .desktop ? "arrow.right" : "terminal",
                         loading: vm.isBusy,
                         disabled: vm.isBusy || digits.count != 9 || (connectMode == 1 && unattendedPin.count != 6)
                     ) {
@@ -260,7 +281,7 @@ struct GuestCodeView: View {
                                 pin: connectMode == 1 ? unattendedPin : "",
                                 requireUnattended: connectMode == 1,
                                 forceTurn: forceTurn,
-                                permissions: sessionKind == .agent ? Permissions.agentOnly() : selectedPermissions,
+                                permissions: resolvedPermissions,
                                 sessionKind: sessionKind
                             )
                         }
@@ -269,7 +290,7 @@ struct GuestCodeView: View {
 
                 if !vm.recentCodes.isEmpty {
                     Spacer().frame(height: 16)
-                    SectionLabel(text: "最近拨号记录")
+                    SectionLabel(text: L10n.t("最近拨号记录"))
                     Spacer().frame(height: 8)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -300,8 +321,8 @@ struct GuestCodeView: View {
                         .foregroundStyle(p.textMuted)
                     Text(
                         connectMode == 0
-                            ? "临时远控码每 10 分钟失效且不暴露固定设备码；此次连接不会获得对方账号权限。"
-                            : "6 位无人值守 PIN 使用目标电脑公钥端到端加密传输，服务端不可解密；此次连接不会获得对方账号权限。"
+                            ? L10n.t("临时远控码 10 分钟后自动失效，全程 DTLS-SRTP 端到端加密，不共享账号权限。")
+                            : L10n.t("6 位 PIN 使用对方设备公钥端到端加密，服务器无法读取明文。")
                     )
                     .font(.caption)
                     .foregroundStyle(p.textMuted)
@@ -321,12 +342,12 @@ struct GuestCodeView: View {
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 if focusedField == .code && connectMode == 1 {
-                    Button("下一项") {
+                    Button(L10n.t("无人值守 PIN")) {
                         focusedField = .pin
                     }
                 }
                 Spacer()
-                Button("完成") {
+                Button(L10n.t("关闭")) {
                     focusedField = nil
                 }
             }
