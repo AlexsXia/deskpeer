@@ -85,7 +85,7 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.AudioEnabled = cs.audioSystemOn.Load()
 	st.MicEnabled = cs.audioMicOn.Load()
 	st.MicSupported = access.AudioMic
-	st.ClipboardSync = access.Clipboard
+	st.ClipboardSync = access.Clipboard && cs.clipboardSyncEnabled.Load()
 	st.SwapCmdCtrlVisible = runtime.GOOS == "darwin" || strings.EqualFold(cs.targetPlatform, "darwin") || cs.swapCmdCtrl
 	st.SwapCmdCtrl = cs.swapCmdCtrl
 
@@ -317,6 +317,11 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 		ToggleMic: func(_ bool) {
 			if cs != nil {
 				cs.toggleAudio(audio.SourceMicrophone)
+			}
+		},
+		ToggleClipboardSync: func(on bool) {
+			if cs != nil {
+				cs.setClipboardSyncEnabled(on)
 			}
 		},
 		ToggleSwapCmdCtrl: func(on bool) {

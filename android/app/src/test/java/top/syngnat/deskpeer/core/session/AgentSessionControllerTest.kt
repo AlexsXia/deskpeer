@@ -1,0 +1,457 @@
+package top.syngnat.deskpeer.core.session
+
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import top.syngnat.deskpeer.core.model.AgentCatalog
+import top.syngnat.deskpeer.core.model.AgentDescriptor
+import top.syngnat.deskpeer.core.model.AgentDirEntry
+import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.model.AgentMessage
+import top.syngnat.deskpeer.core.model.AgentStreamEvent
+import top.syngnat.deskpeer.core.model.Wire
+
+class AgentSessionControllerTest {
+    private val claude = AgentDescriptor(
+        id = "claude",
+        name = "Claude Code",
+        available = true,
+        supportsStream = true,
+        supportsPty = true,
+        modes = listOf("acceptEdits", "plan"),
+        defaultMode = "acceptEdits",
+    )
+    private val codex = AgentDescriptor(
+        id = "codex",
+        name = "Codex CLI",
+        available = true,
+        supportsStream = true,
+        supportsPty = true,
+        modes = listOf("workspace-write", "read-only"),
+        defaultMode = "workspace-write",
+    )
+    private val disabledGemini = AgentDescriptor(
+        id = "gemini",
+        name = "Gemini CLI",
+        available = true,
+        disabled = true,
+        statusReason = "Disabled in host settings",
+        supportsStream = true,
+        supportsPty = true,
+    )
+
+    private fun encode(msg: AgentMessage): String =
+        Wire.json.encodeToString(AgentMessage.serializer(), msg)
+
+    @Test fun ptyResizeIsDeferredUntilReadyAndStaleReadyExitOutputAreDropped() {
+        val sent = mutableListOf<AgentMessage>()
+        val scheduled = mutableListOf<() -> Unit>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> scheduled += block },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val openMsg = sent.last()
+        assertEquals(Wire.AGENT_MSG_PTY_OPEN, openMsg.type)
+        assertTrue(controller.state.value.ptyOpening)
+        assertFalse(controller.state.value.ptyReady)
+
+        // Input before pty_ready must be rejected
+        assertFalse(controller.sendAgentPtyText("ls\r"))
+        assertFalse(sent.any { it.type == Wire.AGENT_MSG_PTY_INPUT })
+
+        // Resize while ptyOpening must NOT send pty_resize immediately
+        controller.resizeAgentPty(120, 40)
+        assertFalse(sent.any { it.type == Wire.AGENT_MSG_PTY_RESIZE })
+
+        // Stale pty_ready with wrong requestId is ignored
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = "stale-req", cols = 80, rows = 28)),
+        )
+        assertFalse(controller.state.value.ptyReady)
+        assertTrue(controller.state.value.ptyOpening)
+
+        // Stale pty_exit with wrong requestId is ignored
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_PTY_EXIT, requestId = "stale-req", exitCode = 9)),
+        )
+        assertFalse(controller.state.value.ptyExited)
+        assertTrue(controller.state.value.ptyOpening)
+
+        // Stale pty_output while waiting for fresh pty_ready is ignored
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    data = AgentMessage.encodePtyData("stale-frame".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        assertTrue(scheduled.isEmpty())
+
+        // Matching pty_ready flips ptyReady=true and emits ONE deferred resize (80x28 -> 120x40)
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = openMsg.requestId, cols = 80, rows = 28)),
+        )
+        assertTrue(controller.state.value.ptyReady)
+        assertFalse(controller.state.value.ptyOpening)
+        val resizeFrames = sent.filter { it.type == Wire.AGENT_MSG_PTY_RESIZE }
+        assertEquals(1, resizeFrames.size)
+        assertEquals(120, resizeFrames[0].cols)
+        assertEquals(40, resizeFrames[0].rows)
+
+        // Input works once ptyReady is true
+        assertTrue(controller.sendAgentPtyText("pwd\r"))
+        assertEquals(Wire.AGENT_MSG_PTY_INPUT, sent.last().type)
+
+        // Matching pty_exit marks exited and blocks subsequent PTY input
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_PTY_EXIT, requestId = openMsg.requestId, exitCode = 0)),
+        )
+        assertTrue(controller.state.value.ptyExited)
+        assertFalse(controller.state.value.ptyReady)
+        assertFalse(controller.sendAgentPtyText("after-exit\r"))
+    }
+
+    @Test fun selectAgentAfterPtyExitResetsTerminalStateBeforeOpeningNewPty() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val open1 = sent.last()
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = open1.requestId, cols = 80, rows = 28)))
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_PTY_OUTPUT,
+                    data = AgentMessage.encodePtyData("old claude output".toByteArray(Charsets.UTF_8)),
+                ),
+            ),
+        )
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_EXIT, requestId = open1.requestId, exitCode = 1)))
+        assertTrue(controller.state.value.ptyExited)
+        assertEquals(1, controller.state.value.ptyExitCode)
+        assertTrue(controller.state.value.ptyLines.any { it.contains("old claude output") })
+
+        // Switch to codex after PTY exited (ptyOpenActive was false!): must clear exited state & old output
+        controller.selectAgent("codex")
+        val st = controller.state.value
+        assertEquals("codex", st.selectedAgentId)
+        assertFalse(st.ptyExited)
+        assertNull(st.ptyExitCode)
+        assertTrue(st.ptyLines.isEmpty())
+        assertTrue(st.ptyOpening)
+        assertEquals(Wire.AGENT_MSG_PTY_OPEN, sent.last().type)
+        assertEquals("codex", sent.last().agentId)
+    }
+
+    @Test fun ptyOpenErrorAndChannelCloseClearOpeningAndReadyFlags() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(agents = listOf(claude), allowedRoots = listOf("/work"), defaultAgentId = "claude", defaultCwd = "/work"),
+                ),
+            ),
+        )
+        controller.switchAgentMode(AgentInteractionMode.PTY)
+        val open1 = sent.last()
+        assertTrue(controller.state.value.ptyOpening)
+
+        // Host fails pty_open with AGENT_MSG_ERROR
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_ERROR, requestId = open1.requestId, errorCode = "pty_not_supported", error = "no pty")),
+        )
+        assertFalse(controller.state.value.ptyOpening)
+        assertFalse(controller.state.value.ptyReady)
+
+        // Reopen succeeds, then channel closes -> must clear ptyReady/ptyOpening
+        controller.restartAgentPty()
+        val open2 = sent.last()
+        controller.handleRawMessage(encode(AgentMessage(type = Wire.AGENT_MSG_PTY_READY, requestId = open2.requestId, cols = 80, rows = 28)))
+        assertTrue(controller.state.value.ptyReady)
+
+        controller.onChannelClosed()
+        assertFalse(controller.state.value.ptyReady)
+        assertFalse(controller.state.value.ptyOpening)
+    }
+
+    @Test fun catalogErrorRetryRefreshAddRootAndListDirsRequestIdWork() {
+        val sent = mutableListOf<AgentMessage>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                sent += Wire.json.decodeFromString<AgentMessage>(String(bytes, Charsets.UTF_8))
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            resolveErrorCode = { code -> if (code == "disabled") "LOCALIZED_DISABLED" else null },
+        )
+
+        // Initial catalog fails -> stops spinner, exposes catalogError
+        controller.onChannelOpen()
+        val initialReq = sent.last()
+        assertTrue(controller.state.value.catalogLoading)
+        controller.handleRawMessage(
+            encode(AgentMessage(type = Wire.AGENT_MSG_ERROR, requestId = initialReq.requestId, errorCode = "disabled")),
+        )
+        assertFalse(controller.state.value.catalogLoaded)
+        assertFalse(controller.state.value.catalogLoading)
+        assertEquals("LOCALIZED_DISABLED", controller.state.value.catalogError)
+
+        // Retry via refreshCatalog sends refresh = true
+        assertTrue(controller.refreshCatalog())
+        val refreshReq = sent.last()
+        assertEquals(Wire.AGENT_MSG_CATALOG, refreshReq.type)
+        assertEquals(true, refreshReq.refresh)
+
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    requestId = refreshReq.requestId,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, disabledGemini),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        canManageRoots = true,
+                    ),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.catalogLoaded)
+        assertNull(controller.state.value.catalogError)
+
+        // list_dirs tracks requestId and drops out-of-order stale response
+        controller.listAgentDirs("/work/a")
+        val reqA = sent.last().requestId!!
+        controller.listAgentDirs("/work/b")
+        val reqB = sent.last().requestId!!
+
+        // Stale response for reqA arrives AFTER reqB was issued -> dropped!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_DIRS,
+                    requestId = reqA,
+                    cwd = "/work/a",
+                    dirs = listOf(AgentDirEntry("stale", "/work/a/stale")),
+                ),
+            ),
+        )
+        assertTrue(controller.state.value.dirsLoading)
+        assertTrue(controller.state.value.dirs.isEmpty())
+
+        // Fresh response for reqB arrives -> applied!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_DIRS,
+                    requestId = reqB,
+                    cwd = "/work/b",
+                    dirs = listOf(AgentDirEntry("fresh", "/work/b/fresh")),
+                ),
+            ),
+        )
+        assertFalse(controller.state.value.dirsLoading)
+        assertEquals(listOf("fresh"), controller.state.value.dirs.map { it.name })
+
+        // add_root sends AGENT_MSG_ADD_ROOT and auto-selects newly authorized root upon catalog update
+        assertTrue(controller.addAgentRoot("/extra/project"))
+        val addRootReq = sent.last()
+        assertEquals(Wire.AGENT_MSG_ADD_ROOT, addRootReq.type)
+        assertEquals("/extra/project", addRootReq.cwd)
+        assertEquals("/extra/project", controller.state.value.addingRootPath)
+
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    requestId = addRootReq.requestId,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude),
+                        allowedRoots = listOf("/work", "/extra/project"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                        canManageRoots = true,
+                    ),
+                ),
+            ),
+        )
+        assertNull(controller.state.value.addingRootPath)
+        assertEquals("/extra/project", controller.state.value.selectedCwd)
+    }
+
+    @Test fun sendFailureRollbackOversizeInboundAndSnapshotRestoreWork() {
+        var allowSend = true
+        val sent = mutableListOf<ByteArray>()
+        val controller = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { bytes ->
+                if (!allowSend) return@AgentSessionController false
+                sent += bytes
+                true
+            },
+            postDelayedMain = { _, block -> block() },
+            channelClosedErrorMessage = { "CH_CLOSED" },
+            workspaceRequiredErrorMessage = { "NEED_WS" },
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "claude",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+
+        // Synchronous send failure returns false and rolls back cleanly
+        allowSend = false
+        assertFalse(controller.sendAgentPrompt("hello"))
+        assertTrue(controller.state.value.messages.isEmpty())
+        assertNull(controller.state.value.activeRunId)
+        assertEquals("CH_CLOSED", controller.state.value.error)
+
+        // Async onSendFailed rolls back failed run without losing prior state
+        allowSend = true
+        assertTrue(controller.sendAgentPrompt("first"))
+        val firstPayload = sent.last()
+        controller.onSendFailed(firstPayload, channelClosed = false)
+        assertTrue(controller.state.value.messages.isEmpty())
+        assertNull(controller.state.value.activeRunId)
+
+        // Successful run + conversation context + snapshot restore across reconnect
+        assertTrue(controller.sendAgentPrompt("persist me"))
+        val runId = controller.state.value.activeRunId!!
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_SESSION_INIT, conversationId = "conv-keep"),
+                ),
+            ),
+        )
+        controller.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_EVENT,
+                    runId = runId,
+                    event = AgentStreamEvent(kind = Wire.AGENT_EVENT_TEXT_DELTA, text = "partial answer"),
+                ),
+            ),
+        )
+
+        // Oversized inbound frame (>58 KiB) must be dropped cleanly
+        val hugeText = "a".repeat(Wire.AGENT_MAX_MESSAGE_BYTES + 200)
+        controller.handleRawMessage("""{"type":"event","run_id":"$runId","event":{"kind":"text_delta","text":"$hugeText"}}""")
+        assertEquals("partial answer", controller.state.value.messages.last().text)
+
+        // Export snapshot & restore into fresh controller (simulating foreground reconnect)
+        val snap = controller.exportSnapshot()
+        val restored = AgentSessionController(
+            isClosed = { false },
+            isChannelOpen = { true },
+            sendRaw = { true },
+            postDelayedMain = { _, block -> block() },
+            initialSnapshot = snap,
+        )
+        assertEquals("claude", restored.state.value.selectedAgentId)
+        assertEquals("/work", restored.state.value.selectedCwd)
+        assertEquals("conv-keep", restored.state.value.conversationId)
+        assertEquals(2, restored.state.value.messages.size)
+        // Interrupted streaming message settled on restore
+        assertFalse(restored.state.value.messages.last().streaming)
+
+        // After reconnect catalog arrives, preserved conversation & agent remain intact
+        restored.handleRawMessage(
+            encode(
+                AgentMessage(
+                    type = Wire.AGENT_MSG_CATALOG,
+                    catalog = AgentCatalog(
+                        agents = listOf(claude, codex),
+                        allowedRoots = listOf("/work"),
+                        defaultAgentId = "codex",
+                        defaultCwd = "/work",
+                    ),
+                ),
+            ),
+        )
+        assertEquals("claude", restored.state.value.selectedAgentId)
+        assertEquals("conv-keep", restored.state.value.conversationId)
+        assertEquals(2, restored.state.value.messages.size)
+
+        // History item with disabled agent is rejected by controller
+        assertFalse(
+            restored.openAgentConversation(
+                AgentHistoryItem(agentId = "gemini", cwd = "/work", conversationId = "c-bad"),
+            ),
+        )
+        assertNotNull(agentErrorStringRes("workspace_not_allowed"))
+        assertNotNull(agentErrorStringRes("forbidden"))
+        assertNotNull(agentErrorStringRes("pty_not_active"))
+        assertNull(agentErrorStringRes("unknown_custom_code"))
+    }
+}

@@ -9,6 +9,7 @@ type HostPermissionToggle struct {
 
 type HostState struct {
 	Active              bool
+	IsAgentCLI          bool
 	ControllerName      string
 	ControllerOS        string
 	ControllerEmail     string
@@ -24,11 +25,17 @@ type HostState struct {
 	PrivacySupported    bool
 	LocalInputPriority  bool
 	ApprovalOpen        bool
+	ApprovalIsAgentCLI  bool
 	ApprovalSubmitting  bool
 	ApprovalError       string
 	ApprovalExpiresSec  int
 	ApprovalTrustDevice bool
 	ApprovalPerms       []HostPermissionToggle
+}
+
+// ApprovalAgentCLI reports whether the active approval modal is for a Remote Agent CLI session.
+func (h HostState) ApprovalAgentCLI() bool {
+	return h.ApprovalIsAgentCLI || (!h.Active && h.IsAgentCLI)
 }
 
 type HostActions struct {

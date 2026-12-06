@@ -179,7 +179,11 @@ func renderWaitingOverlay(c *ui.Context, tok styles.Tokens, st uibridge.SessionS
 		ui.Column(c).Width(420).MaxWidthPercent(90).Padding(22).Gap(12).Radius(styles.RadiusXL).
 			Background(tok.ColorStageSurface).Border(1, tok.ColorStageBorder).Children(func() {
 			ui.Row(c).WidthPercent(100).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icons.SVG(icons.Monitor)).Size(20, 20).TextColor(tok.ColorStageAccent)
+				waitIcon := icons.Monitor
+				if st.Agent.Active || st.Terminal.Active {
+					waitIcon = icons.Terminal
+				}
+				ui.Icon(c, icons.SVG(waitIcon)).Size(20, 20).TextColor(tok.ColorStageAccent)
 				ui.Text(c, st.DeviceName).FontSize(styles.TextMD).FontWeight(600).TextColor(tok.ColorStageText).Grow(1).SingleLine()
 				kit.StatusPill(c, tok, act.Translate("Handshake"), styles.ToneAccent, true)
 			})

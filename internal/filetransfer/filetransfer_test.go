@@ -37,6 +37,7 @@ func TestFileTransferRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	receiver.SetAllowClipboardFiles(true)
 	var frames [][]byte
 	var progress int64
 	done := make(chan struct{})
@@ -121,6 +122,7 @@ func TestClipboardBatchRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	receiver.SetAllowClipboardFiles(true)
 	var batch ClipboardBatch
 	var ready []string
 	for _, frame := range frames {
@@ -368,5 +370,116 @@ func TestChunkFrameFitsUnderDefaultSCTPLimitAndEmptyFileEmitsStart(t *testing.T)
 	}
 	if completed.Type != "complete" || completed.Total != 0 {
 		t.Fatalf("empty complete = %+v", completed)
+	}
+}
+
+func TestReceiverRejectsClipboardFilesByDefaultAndWritesNoFiles(t *testing.T) {
+	sourceDir := t.TempDir()
+	destDir := t.TempDir()
+	srcPath := filepath.Join(sourceDir, "PixPin_2026.png")
+	if err := os.WriteFile(srcPath, []byte("fake-screenshot-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var frames [][]byte
+	if err := SendClipboardBatch(make(chan struct{}), []string{srcPath}, func(data []byte) error {
+		frames = append(frames, append([]byte(nil), data...))
+		return nil
+	}, func() uint64 { return 0 }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(frames) == 0 {
+		t.Fatal("expected clipboard batch frames")
+	}
+
+	receiver, err := NewReceiver(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+
+	// Default NewReceiver must fail closed on ALL pipelined PurposeClipboard frames
+	// (manifest, chunk(s), and complete) without returning "unknown file id" or touching disk.
+	if len(frames) < 3 {
+		t.Fatalf("expected manifest + chunk + complete frames, got %d", len(frames))
+	}
+	for i, f := range frames {
+		ev, err := receiver.Handle(f)
+		if !errors.Is(err, ErrClipboardFilesDisabled) {
+			t.Fatalf("Handle(clipboard frame %d) = (%+v, %v), want ErrClipboardFilesDisabled", i, ev, err)
+		}
+	}
+	// After complete evicts the rejected ID, a cancel-terminated rejected clipboard transfer must also return ErrClipboardFilesDisabled.
+	cancelID := strings.Repeat("d", 32)
+	cancelManifest, _ := EncodeManifest(Manifest{
+		ID:         cancelID,
+		Name:       "cancelled.png",
+		Size:       10,
+		SHA256:     strings.Repeat("0", 64),
+		Purpose:    PurposeClipboard,
+		BatchID:    strings.Repeat("e", 32),
+		BatchIndex: 0,
+		BatchCount: 1,
+	})
+	cancelChunk, _ := EncodeChunk(cancelID, 0, []byte("0123456789"))
+	cancelFrame, _ := EncodeCancel(Cancel{ID: cancelID, Reason: "aborted"})
+	for i, f := range [][]byte{cancelManifest, cancelChunk, cancelFrame} {
+		if _, err := receiver.Handle(f); !errors.Is(err, ErrClipboardFilesDisabled) {
+			t.Fatalf("Handle(cancelled clipboard frame %d) err = %v, want ErrClipboardFilesDisabled", i, err)
+		}
+	}
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected zero files written when clipboard files disabled, found %d", len(entries))
+	}
+
+	// Verify rejectedClipboard tracking stays bounded at maxRejectedClipboardIDs.
+	for i := 0; i < maxRejectedClipboardIDs+20; i++ {
+		id := hex.EncodeToString([]byte{byte(i >> 8), byte(i), 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+		mf, _ := EncodeManifest(Manifest{
+			ID:         id,
+			Name:       "cap.png",
+			Size:       4,
+			SHA256:     strings.Repeat("0", 64),
+			Purpose:    PurposeClipboard,
+			BatchID:    strings.Repeat("f", 32),
+			BatchIndex: 0,
+			BatchCount: 1,
+		})
+		if _, err := receiver.Handle(mf); !errors.Is(err, ErrClipboardFilesDisabled) {
+			t.Fatalf("Handle(cap manifest %d) err = %v", i, err)
+		}
+	}
+	if len(receiver.rejectedClipboard) > maxRejectedClipboardIDs || len(receiver.rejectedOrder) > maxRejectedClipboardIDs {
+		t.Fatalf("rejectedClipboard tracking exceeded cap %d: map=%d order=%d", maxRejectedClipboardIDs, len(receiver.rejectedClipboard), len(receiver.rejectedOrder))
+	}
+
+	// Regular explicit file transfers (Purpose == "") must remain allowed even when clipboard files are disabled.
+	var regularFrames [][]byte
+	if _, err := SendFile(make(chan struct{}), srcPath, func(data []byte) error {
+		regularFrames = append(regularFrames, append([]byte(nil), data...))
+		return nil
+	}, func() uint64 { return 0 }, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range regularFrames {
+		if _, err := receiver.Handle(f); err != nil {
+			t.Fatalf("regular file transfer failed while clipboard files disabled: %v", err)
+		}
+	}
+
+	// Explicit opt-in enables PurposeClipboard, and toggling back off disables it again.
+	receiver.SetAllowClipboardFiles(true)
+	for _, f := range frames {
+		if _, err := receiver.Handle(f); err != nil {
+			t.Fatalf("clipboard transfer failed after SetAllowClipboardFiles(true): %v", err)
+		}
+	}
+	receiver.SetAllowClipboardFiles(false)
+	if _, err := receiver.Handle(frames[0]); !errors.Is(err, ErrClipboardFilesDisabled) {
+		t.Fatalf("expected ErrClipboardFilesDisabled after disabling again, got %v", err)
 	}
 }

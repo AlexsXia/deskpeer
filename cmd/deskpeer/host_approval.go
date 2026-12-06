@@ -48,7 +48,11 @@ func (a *app) applyHostApproval(state hostsession.ApprovalState, open bool) {
 	if newRequest {
 		a.hostApprovalSubmitting = false
 		a.hostApprovalError = ""
-		a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
+		if state.IsAgentCLI() {
+			a.hostApprovalPermissions = protocol.AgentOnlyPermissions()
+		} else {
+			a.hostApprovalPermissions = state.Permissions.OrAllWhenEmpty()
+		}
 		a.hostApprovalTrust = false
 		a.updates.open = false
 		a.showMainWindow()
@@ -65,6 +69,11 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 		return
 	}
 	submitting := a.hostApprovalSubmitting
+	isAgent := a.hostApproval.IsAgentCLI()
+	dialogLabel := tr("Remote control request")
+	if isAgent {
+		dialogLabel = tr("Remote Agent CLI request")
+	}
 	ui.Overlay(c, func() {
 		ui.Box(c).
 			Absolute().Left(0).Top(0).Right(0).Bottom(0).
@@ -74,7 +83,7 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 			Children(func() {
 				ui.Box(c).
 					Role(ui.RoleDialog).
-					Label(tr("Remote control request")).
+					Label(dialogLabel).
 					Width(810).
 					MaxWidthPercent(96).
 					Height(540).
@@ -85,15 +94,15 @@ func (a *app) hostApprovalModal(c *ui.Context, p palette) {
 					Shadow(0, 20, 52, 0, ui.RGBA(0, 0, 0, 0.45)).
 					Children(func() {
 						ui.Row(c).WidthPercent(100).HeightPercent(100).Children(func() {
-							approvalBrandPanel(c, p)
-							approvalContentPanel(c, a, p, submitting)
+							approvalBrandPanel(c, p, isAgent)
+							approvalContentPanel(c, a, p, submitting, isAgent)
 						})
 					})
 			})
 	})
 }
 
-func approvalBrandPanel(c *ui.Context, _ palette) {
+func approvalBrandPanel(c *ui.Context, _ palette, isAgent bool) {
 	obsidianTop := ui.Hex("#241B2B")
 	obsidianBot := ui.Hex("#141117")
 	rose := ui.Hex("#F0A66D")
@@ -130,8 +139,13 @@ func approvalBrandPanel(c *ui.Context, _ palette) {
 
 			ui.Column(c).Gap(7).Children(func() {
 				ui.Text(c, tr("ZERO-TRUST ENCLAVE")).FontSize(9).FontWeight(700).LetterSpacing(1.4).TextColor(rose)
-				tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
-				tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				if isAgent {
+					tText(c, "Remote Agent CLI request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+					tText(c, "Another device wants to run whitelisted AI CLIs in your allowed workspaces.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				} else {
+					tText(c, "Remote control request").FontSize(22).FontWeight(700).LineHeight(1.22).TextColor(textPrimary)
+					tText(c, "Another device wants to connect securely and control this PC.").FontSize(11).LineHeight(1.5).TextColor(textMuted)
+				}
 			})
 
 			ui.Column(c).WidthPercent(100).Grow(1).Center().Children(func() {
@@ -158,7 +172,7 @@ func approvalBrandPanel(c *ui.Context, _ palette) {
 		})
 }
 
-func approvalContentPanel(c *ui.Context, a *app, p palette, submitting bool) {
+func approvalContentPanel(c *ui.Context, a *app, p palette, submitting, isAgent bool) {
 	callerName := a.hostApproval.ControllerName
 	if callerName == "" {
 		callerName = tr("Device") + " " + approvalShortID(a.hostApproval.ControllerID)
@@ -217,27 +231,43 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting bool) {
 				})
 
 			ui.Box(c).Height(12).Shrink(0)
-			tText(c, "Allow this device to control this PC?").FontSize(18).FontWeight(700).TextColor(p.Text)
-			ui.Box(c).Height(6).Shrink(0)
+			if isAgent {
+				tText(c, "Allow this device to run Agent CLIs?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				ui.Box(c).Height(10).Shrink(0)
+				ui.Column(c).
+					WidthPercent(100).
+					Padding(12, 14).
+					Gap(6).
+					Background(p.AccentSoft).
+					Border(1, p.AccentSoftBorder).
+					Radius(12).
+					Children(func() {
+						tText(c, "Remote Agent CLI scope").FontSize(12).FontWeight(700).TextColor(p.Accent)
+						tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(11.5).LineHeight(1.45).TextColor(p.Text)
+					})
+			} else {
+				tText(c, "Allow this device to control this PC?").FontSize(18).FontWeight(700).TextColor(p.Text)
+				ui.Box(c).Height(6).Shrink(0)
 
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Mouse, "Mouse control", "Allow pointer movement, clicks, and scrolling.", submitting)
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Keyboard, "Keyboard input", "Allow typing and keyboard shortcuts.", submitting)
-			})
-			ui.Box(c).Height(6).Shrink(0)
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Clipboard, "Text & image clipboard", "Allow copying text and images in both directions.", submitting)
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Files, "File transfer", "Allow sending and receiving files from the session toolbar.", submitting)
-			})
-			ui.Box(c).Height(6).Shrink(0)
-			ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioSystem, "System audio", "Allow the controller to hear system audio.", submitting)
-				approvalPermissionToggle(c, p, &a.hostApprovalPermissions.ClipboardFiles, "File clipboard", "Allow copying files through the clipboard.", submitting)
-			})
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Mouse, "Mouse control", "Allow pointer movement, clicks, and scrolling.", submitting)
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Keyboard, "Keyboard input", "Allow typing and keyboard shortcuts.", submitting)
+				})
+				ui.Box(c).Height(6).Shrink(0)
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Clipboard, "Text & image clipboard", "Allow copying text and images in both directions.", submitting)
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.Files, "File transfer", "Allow sending and receiving files from the session toolbar.", submitting)
+				})
+				ui.Box(c).Height(6).Shrink(0)
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					approvalPermissionToggle(c, p, &a.hostApprovalPermissions.AudioSystem, "System audio", "Allow the controller to hear system audio.", submitting)
+					ui.Box(c).Grow(1).Shrink(1).MinWidth(0)
+				})
 
-			ui.Box(c).Height(8).Shrink(0)
-			if !strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
-				tCheckbox(c, &a.hostApprovalTrust, "Trust this controller")
+				ui.Box(c).Height(8).Shrink(0)
+				if !strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
+					tCheckbox(c, &a.hostApprovalTrust, "Trust this controller")
+				}
 			}
 
 			ui.Box(c).Grow(1)
@@ -247,18 +277,23 @@ func approvalContentPanel(c *ui.Context, a *app, p palette, submitting bool) {
 				ui.Box(c).Height(4).Shrink(0)
 			}
 
-			// 3 Explicit Actions: Decline, Allow View Only, Approve & Connect
 			ui.Row(c).WidthPercent(100).AlignItems(ui.Center).Gap(8).Children(func() {
 				dangerButton(c, p, "Decline Access", closeSVG, submitting, func() {
 					a.decideHostApproval(false)
 				}).Height(36)
 				ui.Box(c).Grow(1)
-				secondaryButton(c, p, "Allow View Only", eyeSVG, submitting, func() {
-					a.decideHostApprovalWith(true, protocol.Permissions{Screen: true}, false)
-				}).Height(36)
-				primaryButton(c, p, "Approve & Connect", arrowRightSVG, submitting, func() {
-					a.decideHostApproval(true)
-				}).Height(36)
+				if isAgent {
+					primaryButton(c, p, "Allow Agent CLI", arrowRightSVG, submitting, func() {
+						a.decideHostApproval(true)
+					}).Height(36)
+				} else {
+					secondaryButton(c, p, "Allow View Only", eyeSVG, submitting, func() {
+						a.decideHostApprovalWith(true, protocol.Permissions{Screen: true}, false)
+					}).Height(36)
+					primaryButton(c, p, "Approve & Connect", arrowRightSVG, submitting, func() {
+						a.decideHostApproval(true)
+					}).Height(36)
+				}
 			})
 		})
 }
@@ -305,6 +340,10 @@ func approvalPermissionToggle(c *ui.Context, p palette, value *bool, label, desc
 }
 
 func (a *app) decideHostApproval(allow bool) {
+	if a.hostApproval.IsAgentCLI() {
+		a.decideHostApprovalWith(allow, protocol.AgentOnlyPermissions(), false)
+		return
+	}
 	a.decideHostApprovalWith(allow, a.hostApprovalPermissions.Normalized(), a.hostApprovalTrust)
 }
 
@@ -316,14 +355,21 @@ func (a *app) decideHostApprovalWith(allow bool, perms protocol.Permissions, tru
 	if allow {
 		action = hostsession.ActionAllow
 	}
-	if strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
+	var resolvedPerms protocol.Permissions
+	if a.hostApproval.IsAgentCLI() {
+		resolvedPerms = protocol.AgentOnlyPermissions()
 		trust = false
+	} else {
+		resolvedPerms = perms.Normalized()
+		if strings.HasPrefix(a.hostApproval.ControllerID, "guest-") {
+			trust = false
+		}
 	}
 	if err := hostsession.RequestApprovalDecisionFull(
 		hostsession.ApprovalCommandPath(),
 		a.hostApproval.SessionID,
 		action,
-		perms.Normalized(),
+		resolvedPerms,
 		trust,
 	); err != nil {
 		a.hostApprovalError = "Could not send the approval decision."

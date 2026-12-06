@@ -23,6 +23,22 @@ func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
 			},
 		},
 		{
+			name: "catalog_request_refresh",
+			msg: AgentMessage{
+				Type:      AgentMsgCatalog,
+				RequestID: "req-1-refresh",
+				Refresh:   true,
+			},
+		},
+		{
+			name: "add_root",
+			msg: AgentMessage{
+				Type:      AgentMsgAddRoot,
+				RequestID: "req-add-root",
+				Cwd:       "/Users/alice/Workspace/new-proj",
+			},
+		},
+		{
 			name: "catalog_response",
 			msg: AgentMessage{
 				Type:      AgentMsgCatalog,
@@ -40,6 +56,16 @@ func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
 							Modes:          []string{"accept-edits", "plan", "auto"},
 							DefaultMode:    "accept-edits",
 						},
+						{
+							ID:             "codex",
+							Name:           "OpenAI Codex CLI",
+							Kind:           "codex",
+							Available:      true,
+							Disabled:       true,
+							StatusReason:   "Disabled in host settings",
+							SupportsStream: true,
+							SupportsPty:    true,
+						},
 					},
 					AllowedRoots:   []string{"/Users/alice/Workspace"},
 					DefaultAgentID: "agy",
@@ -51,8 +77,19 @@ func TestAgentMessageCatalogAndStreamRoundTrip(t *testing.T) {
 							ConversationID: "conv-123",
 							Title:          "Fix terminal scroll",
 							UpdatedAt:      1765000000,
+							Source:         "deskpeer",
 						},
 					},
+					DiscoveredWorkspaces: []AgentDiscoveredWorkspace{
+						{
+							Path:         "/Users/alice/Workspace/deskpeer",
+							AgentIDs:     []string{"claude", "codex"},
+							Allowed:      true,
+							SessionCount: 4,
+							LastUsedAt:   1765000000,
+						},
+					},
+					CanManageRoots: true,
 				},
 			},
 		},
@@ -203,6 +240,7 @@ func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
 		ConversationID: "conv1",
 		Mode:           "plan",
 		Model:          "m1",
+		Refresh:        true,
 		Catalog: &AgentCatalog{
 			Agents: []AgentDescriptor{
 				{
@@ -211,6 +249,8 @@ func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
 					Kind:           "builtin",
 					Version:        "1.0",
 					Available:      true,
+					Disabled:       true,
+					StatusReason:   "Disabled in host settings",
 					SupportsStream: true,
 					SupportsPty:    true,
 					Modes:          []string{"plan"},
@@ -221,8 +261,12 @@ func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
 			DefaultAgentID: "agy",
 			DefaultCwd:     "/work",
 			RecentSessions: []AgentHistoryItem{
-				{AgentID: "agy", Cwd: "/work", ConversationID: "conv1", Title: "T", UpdatedAt: 42},
+				{AgentID: "agy", Cwd: "/work", ConversationID: "conv1", Title: "T", UpdatedAt: 42, Source: "native"},
 			},
+			DiscoveredWorkspaces: []AgentDiscoveredWorkspace{
+				{Path: "/work", AgentIDs: []string{"claude"}, Allowed: true, SessionCount: 2, LastUsedAt: 42},
+			},
+			CanManageRoots: true,
 		},
 		Dirs: []AgentDirEntry{
 			{Name: "sub", Path: "/work/sub", HasChildren: true},
@@ -266,7 +310,7 @@ func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
 
 	for _, key := range []string{
 		"type", "request_id", "run_id", "agent_id", "cwd", "prompt",
-		"conversation_id", "mode", "model", "catalog", "dirs", "event",
+		"conversation_id", "mode", "model", "refresh", "catalog", "dirs", "event",
 		"sessions", "data", "cols", "rows", "exit_code", "error", "error_code",
 	} {
 		if _, ok := top[key]; !ok {
@@ -286,17 +330,44 @@ func TestAgentMessageJSONFieldNamesContract(t *testing.T) {
 	}
 
 	catMap := top["catalog"].(map[string]any)
-	for _, key := range []string{"agents", "allowed_roots", "default_agent_id", "default_cwd", "recent_sessions"} {
+	for _, key := range []string{
+		"agents", "allowed_roots", "default_agent_id", "default_cwd",
+		"recent_sessions", "discovered_workspaces", "can_manage_roots",
+	} {
 		if _, ok := catMap[key]; !ok {
 			t.Fatalf("missing catalog JSON key %q in %s", key, raw)
 		}
 	}
 
 	agentMap := catMap["agents"].([]any)[0].(map[string]any)
-	for _, key := range []string{"id", "name", "kind", "version", "available", "supports_stream", "supports_pty", "modes", "default_mode"} {
+	for _, key := range []string{
+		"id", "name", "kind", "version", "available", "disabled", "status_reason",
+		"supports_stream", "supports_pty", "modes", "default_mode",
+	} {
 		if _, ok := agentMap[key]; !ok {
 			t.Fatalf("missing descriptor JSON key %q in %s", key, raw)
 		}
+	}
+
+	wsMap := catMap["discovered_workspaces"].([]any)[0].(map[string]any)
+	for _, key := range []string{"path", "agent_ids", "allowed", "session_count", "last_used_at"} {
+		if _, ok := wsMap[key]; !ok {
+			t.Fatalf("missing discovered workspace JSON key %q in %s", key, raw)
+		}
+	}
+
+	histMap := catMap["recent_sessions"].([]any)[0].(map[string]any)
+	if _, ok := histMap["source"]; !ok {
+		t.Fatalf("missing history item JSON key \"source\" in %s", raw)
+	}
+
+	// Backward compatibility: older host payloads omitting "disabled" decode with Disabled=false.
+	var legacyDesc AgentDescriptor
+	if err := json.Unmarshal([]byte(`{"id":"claude","name":"Claude","available":true,"supports_stream":true,"supports_pty":true}`), &legacyDesc); err != nil {
+		t.Fatalf("legacy descriptor decode failed: %v", err)
+	}
+	if legacyDesc.Disabled || legacyDesc.StatusReason != "" || !legacyDesc.Available {
+		t.Fatalf("unexpected legacy descriptor defaults: %+v", legacyDesc)
 	}
 }
 
@@ -347,6 +418,7 @@ func TestValidateAgentMessageRejectsInvalidPayloads(t *testing.T) {
 		msg  AgentMessage
 	}{
 		{name: "unknown_type", msg: AgentMessage{Type: "shell"}},
+		{name: "add_root_missing_cwd", msg: AgentMessage{Type: AgentMsgAddRoot}},
 		{name: "run_missing_agent", msg: AgentMessage{Type: AgentMsgRun, Prompt: "hi"}},
 		{name: "run_missing_prompt", msg: AgentMessage{Type: AgentMsgRun, AgentID: "agy"}},
 		{name: "event_nil", msg: AgentMessage{Type: AgentMsgEvent}},

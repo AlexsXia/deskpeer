@@ -532,16 +532,28 @@ func extractPathOnlyOverlay(env []string) []string {
 }
 
 func probeVersionDirect(ctx context.Context, execBin string, execArgs []string) (string, bool) {
+	return probeVersionDirectWithDirs(ctx, execBin, execArgs, nil)
+}
+
+func probeVersionDirectWithDirs(ctx context.Context, execBin string, execArgs []string, searchDirs []string) (string, bool) {
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
+	extraDirs := candidateSearchDirs()
+	if len(searchDirs) > 0 {
+		combined := make([]string, 0, len(searchDirs)+len(extraDirs))
+		combined = append(combined, searchDirs...)
+		combined = append(combined, extraDirs...)
+		extraDirs = combined
+	}
+	cmd.Env = mergePathIntoEnv(os.Environ(), extraDirs)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: createNoWindowFlag,
 	}
-	var outBuf bytes.Buffer
+	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &limitedBuffer{buf: &outBuf, max: maxVersionProbeBytes}
-	cmd.Stderr = &limitedBuffer{buf: &bytes.Buffer{}, max: maxVersionProbeBytes}
+	cmd.Stderr = &limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}
 	if err := cmd.Run(); err != nil {
-		return "", false
+		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), err), false
 	}
 	return cleanVersionLine(outBuf.String()), true
 }
@@ -555,7 +567,7 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 	cwd := filepath.Dir(execBin)
 	proc, err := startStreamProcessAsConsoleUser(execBin, execArgs, cwd)
 	if err != nil {
-		return "", false
+		return sanitizeProbeFailure("", "", ctx.Err(), err), false
 	}
 	stopWatch := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -568,7 +580,7 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 		}
 	}()
 
-	var outBuf bytes.Buffer
+	var outBuf, errBuf bytes.Buffer
 	var wg sync.WaitGroup
 	if stdout := proc.Stdout(); stdout != nil {
 		wg.Add(1)
@@ -583,7 +595,7 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 		go func() {
 			defer wg.Done()
 			defer stderr.Close()
-			_, _ = io.Copy(&limitedBuffer{buf: &bytes.Buffer{}, max: maxVersionProbeBytes}, stderr)
+			_, _ = io.Copy(&limitedBuffer{buf: &errBuf, max: maxVersionProbeBytes}, stderr)
 		}()
 	}
 	wg.Wait()
@@ -591,7 +603,11 @@ func probeVersionAsConsoleUser(ctx context.Context, execBin string, execArgs []s
 	close(stopWatch)
 	<-watchDone
 	if ctx.Err() != nil || waitErr != nil || code != 0 {
-		return "", false
+		runErr := waitErr
+		if runErr == nil && code != 0 {
+			runErr = fmt.Errorf("exit status %d", code)
+		}
+		return sanitizeProbeFailure(errBuf.String(), outBuf.String(), ctx.Err(), runErr), false
 	}
 	return cleanVersionLine(outBuf.String()), true
 }

@@ -295,3 +295,47 @@ func TestPolicyCustomAgentMutators(t *testing.T) {
 		t.Fatal("RemoveCustomAgent must not delete built-in id")
 	}
 }
+
+func TestPolicyBuiltInAgentOverrideUpsertAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "policy.json")
+	absBin := filepath.Join(dir, "codex-bin")
+
+	p := DefaultPolicy()
+	if err := p.UpsertAgentOverride(AgentConfig{ID: "unknown-id", Enabled: true}); err == nil {
+		t.Fatal("expected unknown built-in agent id to fail")
+	}
+	if err := p.UpsertAgentOverride(AgentConfig{ID: KindCodex, BinaryPath: "relative/codex", Enabled: true}); err == nil {
+		t.Fatal("expected relative binary_path to fail")
+	}
+	if err := p.UpsertAgentOverride(AgentConfig{ID: KindCodex, DefaultMode: "bogus", Enabled: true}); err == nil {
+		t.Fatal("expected invalid codex default_mode to fail")
+	}
+	if err := p.UpsertAgentOverride(AgentConfig{ID: KindClaude, DefaultMode: "bogus", Enabled: true}); err == nil {
+		t.Fatal("expected invalid claude default_mode to fail")
+	}
+	if err := p.UpsertAgentOverride(AgentConfig{
+		ID:           KindCodex,
+		Enabled:      true,
+		BinaryPath:   absBin,
+		DefaultMode:  "full-auto",
+		DefaultModel: "gpt-5-codex",
+		ExtraArgs:    []string{"-c", "model_reasoning_effort=high"},
+	}); err != nil {
+		t.Fatalf("valid UpsertAgentOverride failed: %v", err)
+	}
+	if err := SavePolicy(path, p); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	loaded, err := LoadPolicy(path)
+	if err != nil {
+		t.Fatalf("LoadPolicy: %v", err)
+	}
+	cfg, ok := loaded.FindAgentConfig(KindCodex)
+	if !ok {
+		t.Fatal("expected codex override in loaded policy")
+	}
+	if !cfg.Enabled || cfg.BinaryPath != absBin || cfg.DefaultMode != "full-auto" || cfg.DefaultModel != "gpt-5-codex" || len(cfg.ExtraArgs) != 2 {
+		t.Fatalf("loaded codex override mismatch: %+v", cfg)
+	}
+}

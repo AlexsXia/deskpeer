@@ -307,12 +307,22 @@ struct N4SessionLifecycleOverlay: View {
                         .font(.system(size: N4TokensGen.textSm))
                         .foregroundStyle(chrome.warning?.isEmpty == false ? n4.warning : n4.stageMuted)
                         .multilineTextAlignment(.center)
+                    let cancelShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
+                    Button(action: onExit) {
+                        Text(L10n.t("取消连接"))
+                            .font(.system(size: N4TokensGen.textBase, weight: .semibold))
+                            .foregroundStyle(n4.stageText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(n4.stageRaised, in: cancelShape)
+                            .overlay(cancelShape.stroke(n4.stageBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 } else {
                     let isErr = chrome.phase == .error
                     Image(systemName: isErr ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 32))
                         .foregroundStyle(isErr ? n4.stageDanger : n4.stageAccent)
-                    Text(isErr ? L10n.t("连接中断或未建立") : L10n.t("远程会话已结束"))
+                    Text(terminalTitle(isError: isErr))
                         .font(.system(size: N4TokensGen.textLg, weight: .bold))
                         .foregroundStyle(n4.stageText)
                     Text(chrome.error ?? chrome.statusDetail)
@@ -355,11 +365,21 @@ struct N4SessionLifecycleOverlay: View {
         }
     }
 
+    private func terminalTitle(isError: Bool) -> String {
+        if chrome.agentMode {
+            return isError ? L10n.t("Agent CLI 连接中断或未建立") : L10n.t("Agent CLI 会话已结束")
+        }
+        return isError ? L10n.t("连接中断或未建立") : L10n.t("远程会话已结束")
+    }
+
     private var phaseTitle: String {
         switch chrome.phase {
-        case .waitingApproval: return L10n.t("等待对方电脑确认")
-        case .negotiating: return L10n.t("正在建立安全媒体通道")
-        default: return L10n.t("正在恢复安全会话…")
+        case .waitingApproval:
+            return chrome.agentMode ? L10n.t("等待对方允许 Agent CLI 接入") : L10n.t("等待对方电脑确认")
+        case .negotiating:
+            return chrome.agentMode ? L10n.t("正在建立 Agent CLI 安全通道") : L10n.t("正在建立安全媒体通道")
+        default:
+            return chrome.agentMode ? L10n.t("正在连接远程 Agent CLI…") : L10n.t("正在恢复安全会话…")
         }
     }
 }

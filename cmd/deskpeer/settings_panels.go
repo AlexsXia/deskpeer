@@ -126,18 +126,21 @@ func (a *app) settingsNetworkPanel(c *ui.Context, p palette) {
 				pillBadge(c, p, formatSignalRTTBadge(a.signalRTTMs, a.signalEdgePOP), badgeSuccess)
 			}
 		})
-		tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
-		ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
-			textInputField(c, p, &a.serverURLInput, textInputOptions{
-				Label:       "Signaling Server",
-				Placeholder: "Leave blank for default server",
-				Icon:        serverSVG,
-				Height:      33,
-				OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
-			}).Grow(1)
-			secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
-				a.applyServerURL(a.serverURLInput)
-			}).Height(33)
+		ui.Column(c).WidthPercent(100).Gap(4).Children(func() {
+			tText(c, "Signaling Server URL (Optional)").FontSize(11).FontWeight(650).TextColor(p.Text)
+			tText(c, "Leave blank to use the default server; enter a custom https:// URL to override.").FontSize(10).TextColor(p.TextMuted)
+			ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
+				textInputField(c, p, &a.serverURLInput, textInputOptions{
+					Label:       "Signaling Server URL (Optional)",
+					Placeholder: "Leave blank for default server",
+					Icon:        serverSVG,
+					Height:      33,
+					OnSubmit:    func() { a.applyServerURL(a.serverURLInput) },
+				}).Grow(1)
+				secondaryButton(c, p, "Test RTT", refreshSVG, false, func() {
+					a.applyServerURL(a.serverURLInput)
+				}).Height(33)
+			})
 		})
 		turnDefault := a.accountPrefs.DefaultTurn
 		compactToggleRow(c, p, "TURN Relay", "P2P direct by default; TURN is only enabled manually.", &turnDefault, func(v bool) {

@@ -50,6 +50,7 @@ type State struct {
 	Version               int                  `json:"version"`
 	Active                bool                 `json:"active"`
 	SessionID             string               `json:"session_id,omitempty"`
+	SessionKind           string               `json:"session_kind,omitempty"`
 	ControllerID          string               `json:"controller_id,omitempty"`
 	ControllerName        string               `json:"controller_name,omitempty"`
 	ControllerEmail       string               `json:"controller_email,omitempty"`
@@ -78,9 +79,14 @@ func (s State) Live(now time.Time) bool {
 	return delta >= -5*time.Second && delta <= staleAfter
 }
 
+func (s State) IsAgentCLI() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindAgent
+}
+
 type ApprovalState struct {
 	Version               int                  `json:"version"`
 	SessionID             string               `json:"session_id,omitempty"`
+	SessionKind           string               `json:"session_kind,omitempty"`
 	ControllerID          string               `json:"controller_id,omitempty"`
 	ControllerName        string               `json:"controller_name,omitempty"`
 	ControllerEmail       string               `json:"controller_email,omitempty"`
@@ -101,6 +107,10 @@ func (s ApprovalState) Live(now time.Time) bool {
 		return true
 	}
 	return now.UTC().Before(time.Unix(s.ExpiresAt, 0).UTC())
+}
+
+func (s ApprovalState) IsAgentCLI() bool {
+	return protocol.NormalizeSessionKind(s.SessionKind) == protocol.SessionKindAgent
 }
 
 func (s ApprovalState) Remaining(now time.Time) time.Duration {
@@ -525,11 +535,18 @@ func RequestApprovalDecisionFull(path, sessionID, action string, permissions pro
 	if action != ActionAllow && action != ActionReject {
 		return errors.New("host approval action must be allow or reject")
 	}
+	normalized := permissions
+	if normalized.AgentCLI && !normalized.Screen {
+		normalized = protocol.AgentOnlyPermissions()
+		trustController = false
+	} else {
+		normalized = normalized.Normalized()
+	}
 	command := ApprovalCommand{
 		Version:         Version,
 		SessionID:       sessionID,
 		Action:          action,
-		Permissions:     permissions.Normalized(),
+		Permissions:     normalized,
 		TrustController: trustController,
 		RequestedAt:     time.Now().UTC().Unix(),
 	}

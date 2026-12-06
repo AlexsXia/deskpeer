@@ -28,9 +28,12 @@ struct N4AgentPtyView: View {
     @Environment(\.n4Palette) private var n4
     @State private var inputText: String = ""
     @State private var copiedFeedback: Bool = false
+    @State private var lastMeasuredCols: Int = 0
+    @State private var lastMeasuredRows: Int = 0
     @FocusState private var inputFocused: Bool
 
     private var st: AgentSessionState { agentStore.state }
+    private var inputDisabled: Bool { st.ptyExited || !st.ptyReady || st.ptyError != nil }
     private var renderedOutput: String { st.ptyLines.joined(separator: "\n") }
     private var scrollToken: String { "\(st.ptyLines.count):\(st.ptyLines.last ?? "")" }
 
@@ -189,10 +192,11 @@ struct N4AgentPtyView: View {
                             .overlay(shape.stroke(key.isDanger ? n4.stageDanger.opacity(0.45) : n4.stageBorder, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
-                    .disabled(st.ptyExited)
+                    .disabled(inputDisabled)
+                    .opacity(inputDisabled ? 0.45 : 1.0)
                 }
 
-                softActionButton(label: L10n.t("粘贴"), disabled: st.ptyExited) {
+                softActionButton(label: L10n.t("粘贴"), disabled: inputDisabled) {
                     if let clip = UIPasteboard.general.string, !clip.isEmpty {
                         agentStore.sendPtyText(clip)
                     }
@@ -243,7 +247,8 @@ struct N4AgentPtyView: View {
                 .textInputAutocapitalization(.never)
                 .submitLabel(.send)
                 .focused($inputFocused)
-                .disabled(st.ptyExited)
+                .disabled(inputDisabled)
+                .opacity(inputDisabled ? 0.55 : 1.0)
                 .onSubmit {
                     submitLine()
                 }
@@ -263,8 +268,8 @@ struct N4AgentPtyView: View {
                     .background(n4.stageAccent, in: fieldShape)
             }
             .buttonStyle(.plain)
-            .disabled(st.ptyExited)
-            .opacity(st.ptyExited ? 0.45 : 1.0)
+            .disabled(inputDisabled)
+            .opacity(inputDisabled ? 0.45 : 1.0)
         }
         .padding(.horizontal, N4TokensGen.spaceS3)
         .padding(.vertical, N4TokensGen.spaceS2)
@@ -291,7 +296,7 @@ struct N4AgentPtyView: View {
     }
 
     private func submitLine() {
-        guard !st.ptyExited else { return }
+        guard !inputDisabled else { return }
         let payload = inputText
         inputText = ""
         agentStore.sendPtyText(payload + "\r")
@@ -312,6 +317,9 @@ struct N4AgentPtyView: View {
         guard size.width > 80, size.height > 80 else { return }
         let cols = max(TerminalPolicy.minCols, min(TerminalPolicy.maxCols, Int((size.width - 24) / 7.8)))
         let rows = max(TerminalPolicy.minRows, min(TerminalPolicy.maxRows, Int((size.height - 24) / 17.5)))
+        guard cols != lastMeasuredCols || rows != lastMeasuredRows else { return }
+        lastMeasuredCols = cols
+        lastMeasuredRows = rows
         agentStore.resizePty(cols: cols, rows: rows)
     }
 }

@@ -1528,13 +1528,18 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
     public var kind: String
     public var version: String
     public var available: Bool
+    public var disabled: Bool
+    public var statusReason: String
     public var supportsStream: Bool
     public var supportsPty: Bool
     public var modes: [String]
     public var defaultMode: String
 
+    public var isSelectable: Bool { available && !disabled }
+
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, version, available, modes
+        case id, name, kind, version, available, disabled, modes
+        case statusReason = "status_reason"
         case supportsStream = "supports_stream"
         case supportsPty = "supports_pty"
         case defaultMode = "default_mode"
@@ -1546,6 +1551,8 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         kind: String = "",
         version: String = "",
         available: Bool = false,
+        disabled: Bool = false,
+        statusReason: String = "",
         supportsStream: Bool = false,
         supportsPty: Bool = false,
         modes: [String] = [],
@@ -1556,6 +1563,8 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         self.kind = kind
         self.version = version
         self.available = available
+        self.disabled = disabled
+        self.statusReason = statusReason
         self.supportsStream = supportsStream
         self.supportsPty = supportsPty
         self.modes = modes
@@ -1569,10 +1578,52 @@ public struct AgentDescriptor: Codable, Identifiable, Equatable, Sendable {
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
         version = try c.decodeIfPresent(String.self, forKey: .version) ?? ""
         available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        disabled = try c.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        statusReason = try c.decodeIfPresent(String.self, forKey: .statusReason) ?? ""
         supportsStream = try c.decodeIfPresent(Bool.self, forKey: .supportsStream) ?? false
         supportsPty = try c.decodeIfPresent(Bool.self, forKey: .supportsPty) ?? false
         modes = try c.decodeIfPresent([String].self, forKey: .modes) ?? []
         defaultMode = try c.decodeIfPresent(String.self, forKey: .defaultMode) ?? ""
+    }
+}
+
+public struct AgentDiscoveredWorkspace: Codable, Identifiable, Equatable, Sendable {
+    public var path: String
+    public var agentIds: [String]
+    public var allowed: Bool
+    public var sessionCount: Int
+    public var lastUsedAt: Int64
+
+    public var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case path, allowed
+        case agentIds = "agent_ids"
+        case sessionCount = "session_count"
+        case lastUsedAt = "last_used_at"
+    }
+
+    public init(
+        path: String,
+        agentIds: [String] = [],
+        allowed: Bool = false,
+        sessionCount: Int = 0,
+        lastUsedAt: Int64 = 0
+    ) {
+        self.path = path
+        self.agentIds = agentIds
+        self.allowed = allowed
+        self.sessionCount = sessionCount
+        self.lastUsedAt = lastUsedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        agentIds = try c.decodeIfPresent([String].self, forKey: .agentIds) ?? []
+        allowed = try c.decodeIfPresent(Bool.self, forKey: .allowed) ?? false
+        sessionCount = try c.decodeIfPresent(Int.self, forKey: .sessionCount) ?? 0
+        lastUsedAt = try c.decodeIfPresent(Int64.self, forKey: .lastUsedAt) ?? 0
     }
 }
 
@@ -1608,11 +1659,12 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
     public var conversationId: String
     public var title: String
     public var updatedAt: Int64
+    public var source: String
 
     public var id: String { "\(agentId)|\(cwd)|\(conversationId)" }
 
     enum CodingKeys: String, CodingKey {
-        case cwd, title
+        case cwd, title, source
         case agentId = "agent_id"
         case conversationId = "conversation_id"
         case updatedAt = "updated_at"
@@ -1623,13 +1675,15 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         cwd: String,
         conversationId: String,
         title: String = "",
-        updatedAt: Int64 = 0
+        updatedAt: Int64 = 0,
+        source: String = ""
     ) {
         self.agentId = agentId
         self.cwd = cwd
         self.conversationId = conversationId
         self.title = title
         self.updatedAt = updatedAt
+        self.source = source
     }
 
     public init(from decoder: Decoder) throws {
@@ -1639,6 +1693,7 @@ public struct AgentHistoryItem: Codable, Identifiable, Equatable, Sendable {
         conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId) ?? ""
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         updatedAt = try c.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
     }
 }
 
@@ -1648,6 +1703,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
     public var defaultAgentId: String
     public var defaultCwd: String
     public var recentSessions: [AgentHistoryItem]
+    public var discoveredWorkspaces: [AgentDiscoveredWorkspace]
+    public var canManageRoots: Bool
 
     enum CodingKeys: String, CodingKey {
         case agents
@@ -1655,6 +1712,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         case defaultAgentId = "default_agent_id"
         case defaultCwd = "default_cwd"
         case recentSessions = "recent_sessions"
+        case discoveredWorkspaces = "discovered_workspaces"
+        case canManageRoots = "can_manage_roots"
     }
 
     public init(
@@ -1662,13 +1721,17 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         allowedRoots: [String] = [],
         defaultAgentId: String = "",
         defaultCwd: String = "",
-        recentSessions: [AgentHistoryItem] = []
+        recentSessions: [AgentHistoryItem] = [],
+        discoveredWorkspaces: [AgentDiscoveredWorkspace] = [],
+        canManageRoots: Bool = false
     ) {
         self.agents = agents
         self.allowedRoots = allowedRoots
         self.defaultAgentId = defaultAgentId
         self.defaultCwd = defaultCwd
         self.recentSessions = recentSessions
+        self.discoveredWorkspaces = discoveredWorkspaces
+        self.canManageRoots = canManageRoots
     }
 
     public init(from decoder: Decoder) throws {
@@ -1678,6 +1741,8 @@ public struct AgentCatalog: Codable, Equatable, Sendable {
         defaultAgentId = try c.decodeIfPresent(String.self, forKey: .defaultAgentId) ?? ""
         defaultCwd = try c.decodeIfPresent(String.self, forKey: .defaultCwd) ?? ""
         recentSessions = try c.decodeIfPresent([AgentHistoryItem].self, forKey: .recentSessions) ?? []
+        discoveredWorkspaces = try c.decodeIfPresent([AgentDiscoveredWorkspace].self, forKey: .discoveredWorkspaces) ?? []
+        canManageRoots = try c.decodeIfPresent(Bool.self, forKey: .canManageRoots) ?? false
     }
 }
 
@@ -1778,6 +1843,7 @@ public struct AgentStreamEvent: Codable, Equatable, Sendable {
 
 public struct AgentMessage: Codable, Equatable, Sendable {
     public static let typeCatalog = "catalog"
+    public static let typeAddRoot = "add_root"
     public static let typeListDirs = "list_dirs"
     public static let typeDirs = "dirs"
     public static let typeRun = "run"
@@ -1803,6 +1869,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var conversationId: String?
     public var mode: String?
     public var model: String?
+    public var refresh: Bool?
     public var catalog: AgentCatalog?
     public var dirs: [AgentDirEntry]?
     public var event: AgentStreamEvent?
@@ -1815,7 +1882,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
     public var errorCode: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, cwd, prompt, mode, model, catalog, dirs, event, sessions, data, cols, rows, error
+        case type, cwd, prompt, mode, model, refresh, catalog, dirs, event, sessions, data, cols, rows, error
         case requestId = "request_id"
         case runId = "run_id"
         case agentId = "agent_id"
@@ -1834,6 +1901,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         conversationId: String? = nil,
         mode: String? = nil,
         model: String? = nil,
+        refresh: Bool? = nil,
         catalog: AgentCatalog? = nil,
         dirs: [AgentDirEntry]? = nil,
         event: AgentStreamEvent? = nil,
@@ -1854,6 +1922,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         self.conversationId = conversationId
         self.mode = mode
         self.model = model
+        self.refresh = refresh
         self.catalog = catalog
         self.dirs = dirs
         self.event = event
@@ -1877,6 +1946,7 @@ public struct AgentMessage: Codable, Equatable, Sendable {
         conversationId = try c.decodeIfPresent(String.self, forKey: .conversationId)
         mode = try c.decodeIfPresent(String.self, forKey: .mode)
         model = try c.decodeIfPresent(String.self, forKey: .model)
+        refresh = try c.decodeIfPresent(Bool.self, forKey: .refresh)
         catalog = try c.decodeIfPresent(AgentCatalog.self, forKey: .catalog)
         dirs = try c.decodeIfPresent([AgentDirEntry].self, forKey: .dirs)
         event = try c.decodeIfPresent(AgentStreamEvent.self, forKey: .event)

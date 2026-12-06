@@ -269,13 +269,29 @@ sealed class PrepareCustomIceSubmitResult {
     data object ServerRequired : PrepareCustomIceSubmitResult()
 }
 
+fun shouldShowCustomIceFields(mode: String): Boolean =
+    normalizeCustomIceMode(mode) != CustomIceConstants.MODE_OFF
+
+fun shouldShowCustomIceActions(
+    mode: String,
+    savedMode: String,
+    draftNodes: List<CustomTurnNodeDraft>,
+    stunText: String,
+): Boolean = !(
+    normalizeCustomIceMode(mode) == CustomIceConstants.MODE_OFF &&
+        normalizeCustomIceMode(savedMode) == CustomIceConstants.MODE_OFF &&
+        draftNodes.isEmpty() &&
+        stunText.isBlank()
+    )
+
 fun prepareCustomIceSubmit(
     mode: String,
     stunText: String,
     nodes: List<CustomTurnNodeDraft>,
     editor: CustomTurnNodeEditorState,
 ): PrepareCustomIceSubmitResult {
-    val nodesToSave = if (editor.address.isNotBlank()) {
+    val normalizedMode = normalizeCustomIceMode(mode)
+    val nodesToSave = if (normalizedMode != CustomIceConstants.MODE_OFF && editor.address.isNotBlank()) {
         when (val committed = commitCustomTurnNodeEditor(nodes, editor)) {
             is CommitNodeResult.Success -> committed.nodes
             CommitNodeResult.BandwidthInvalid -> return PrepareCustomIceSubmitResult.BandwidthInvalid
@@ -284,7 +300,7 @@ fun prepareCustomIceSubmit(
     } else {
         nodes
     }
-    val req = buildCustomIceRequest(mode, stunText, nodesToSave)
+    val req = buildCustomIceRequest(normalizedMode, stunText, nodesToSave)
     if (req.mode != CustomIceConstants.MODE_OFF && req.turnNodes.isEmpty() && req.stunUrls.isEmpty()) {
         return PrepareCustomIceSubmitResult.ServerRequired
     }

@@ -29,6 +29,7 @@ type customICEState struct {
 	loading       bool
 	saving        bool
 	mode          int // 0=off, 1=custom_only, 2=merge
+	savedMode     int // last loaded/saved server mode (0=off, 1=custom_only, 2=merge)
 	stunInput     string
 	nodes         []customICEDraftNode
 	draftHost     string
@@ -75,6 +76,7 @@ func customICEModeFromIndex(idx int) string {
 func (s *customICEState) applyResponse(resp client.CustomICEResponse) {
 	s.loaded = true
 	s.mode = customICEModeToIndex(resp.Mode)
+	s.savedMode = s.mode
 	s.stunInput = strings.Join(resp.STUNURLs, ", ")
 	s.nodes = make([]customICEDraftNode, 0, len(resp.TurnNodes))
 	for _, n := range resp.TurnNodes {
@@ -286,8 +288,10 @@ func (s *customICEState) removeNode(host string) {
 }
 
 func (s *customICEState) buildRequest() (client.CustomICERequest, error) {
-	if err := s.commitDraftNode(); err != nil {
-		return client.CustomICERequest{}, err
+	if s.mode > 0 {
+		if err := s.commitDraftNode(); err != nil {
+			return client.CustomICERequest{}, err
+		}
 	}
 	req := client.CustomICERequest{
 		Mode:      customICEModeFromIndex(s.mode),

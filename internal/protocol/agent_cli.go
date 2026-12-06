@@ -26,6 +26,7 @@ const (
 	AgentMsgCatalog     = "catalog"
 	AgentMsgListDirs    = "list_dirs"
 	AgentMsgDirs        = "dirs"
+	AgentMsgAddRoot     = "add_root"
 	AgentMsgRun         = "run"
 	AgentMsgCancel      = "cancel"
 	AgentMsgEvent       = "event"
@@ -57,6 +58,7 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgCatalog:     {},
 	AgentMsgListDirs:    {},
 	AgentMsgDirs:        {},
+	AgentMsgAddRoot:     {},
 	AgentMsgRun:         {},
 	AgentMsgCancel:      {},
 	AgentMsgEvent:       {},
@@ -104,20 +106,34 @@ type AgentDescriptor struct {
 	Kind           string   `json:"kind,omitempty"`
 	Version        string   `json:"version,omitempty"`
 	Available      bool     `json:"available"`
+	Disabled       bool     `json:"disabled,omitempty"`
+	StatusReason   string   `json:"status_reason,omitempty"`
 	SupportsStream bool     `json:"supports_stream"`
 	SupportsPty    bool     `json:"supports_pty"`
 	Modes          []string `json:"modes,omitempty"`
 	DefaultMode    string   `json:"default_mode,omitempty"`
 }
 
+// AgentDiscoveredWorkspace describes an existing local workspace directory
+// discovered from host-native Agent CLI metadata (Claude Code, Codex, etc.).
+type AgentDiscoveredWorkspace struct {
+	Path         string   `json:"path"`
+	AgentIDs     []string `json:"agent_ids,omitempty"`
+	Allowed      bool     `json:"allowed,omitempty"`
+	SessionCount int      `json:"session_count,omitempty"`
+	LastUsedAt   int64    `json:"last_used_at,omitempty"`
+}
+
 // AgentCatalog summarizes the host's enabled Agent CLIs, allowed workspace roots,
-// defaults, and recent local sessions.
+// defaults, recent local sessions, and discovered native workspaces.
 type AgentCatalog struct {
-	Agents         []AgentDescriptor  `json:"agents,omitempty"`
-	AllowedRoots   []string           `json:"allowed_roots,omitempty"`
-	DefaultAgentID string             `json:"default_agent_id,omitempty"`
-	DefaultCwd     string             `json:"default_cwd,omitempty"`
-	RecentSessions []AgentHistoryItem `json:"recent_sessions,omitempty"`
+	Agents               []AgentDescriptor          `json:"agents,omitempty"`
+	AllowedRoots         []string                   `json:"allowed_roots,omitempty"`
+	DefaultAgentID       string                     `json:"default_agent_id,omitempty"`
+	DefaultCwd           string                     `json:"default_cwd,omitempty"`
+	RecentSessions       []AgentHistoryItem         `json:"recent_sessions,omitempty"`
+	DiscoveredWorkspaces []AgentDiscoveredWorkspace `json:"discovered_workspaces,omitempty"`
+	CanManageRoots       bool                       `json:"can_manage_roots,omitempty"`
 }
 
 // AgentDirEntry represents one immediate subdirectory inside an allowed root.
@@ -135,6 +151,7 @@ type AgentHistoryItem struct {
 	ConversationID string `json:"conversation_id"`
 	Title          string `json:"title,omitempty"`
 	UpdatedAt      int64  `json:"updated_at,omitempty"`
+	Source         string `json:"source,omitempty"`
 }
 
 // AgentStreamEvent normalizes streaming NDJSON and plain-text output from
@@ -169,6 +186,7 @@ type AgentMessage struct {
 	ConversationID string             `json:"conversation_id,omitempty"`
 	Mode           string             `json:"mode,omitempty"`
 	Model          string             `json:"model,omitempty"`
+	Refresh        bool               `json:"refresh,omitempty"`
 	Catalog        *AgentCatalog      `json:"catalog,omitempty"`
 	Dirs           []AgentDirEntry    `json:"dirs,omitempty"`
 	Event          *AgentStreamEvent  `json:"event,omitempty"`
@@ -231,6 +249,10 @@ func ValidateAgentMessage(msg AgentMessage) error {
 	}
 
 	switch msg.Type {
+	case AgentMsgAddRoot:
+		if msg.Cwd == "" {
+			return errors.New("agent add_root requires cwd")
+		}
 	case AgentMsgRun:
 		if msg.AgentID == "" {
 			return errors.New("agent run requires agent_id")

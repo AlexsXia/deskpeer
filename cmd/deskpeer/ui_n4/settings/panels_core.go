@@ -147,17 +147,20 @@ func renderNetworkPanel(c *ui.Context, tok styles.Tokens, st uibridge.AppState, 
 			},
 		)
 
-		ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
-			kit.TextField(c, tok, s.ServerURLInput, kit.TextFieldOpts{
-				Label:       act.Translate("Signaling server URL"),
-				Placeholder: "https://signal.syngnat.top",
-				Icon:        icons.Server,
-				Height:      38,
-				OnChange:    act.Settings.SetServerURLInput,
-				OnSubmit:    act.Settings.ApplyServerURL,
-			}).Grow(1)
-			kit.KeycapButton(c, tok, act.Translate("Apply"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.ApplyServerURL)
-			kit.KeycapButton(c, tok, act.Translate("Default"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.ResetDefaultServerURL)
+		ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
+			ui.Text(c, act.Translate("Signaling Server URL (Optional)")).FontSize(styles.TextXS).FontWeight(600).TextColor(tok.ColorTextPrimary)
+			ui.Row(c).WidthPercent(100).Gap(8).AlignItems(ui.Center).Children(func() {
+				kit.TextField(c, tok, s.ServerURLInput, kit.TextFieldOpts{
+					Label:       act.Translate("Signaling Server URL (Optional)"),
+					Placeholder: "https://signal.syngnat.top",
+					Icon:        icons.Server,
+					Height:      38,
+					OnChange:    act.Settings.SetServerURLInput,
+					OnSubmit:    act.Settings.ApplyServerURL,
+				}).Grow(1)
+				kit.KeycapButton(c, tok, act.Translate("Apply"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.ApplyServerURL)
+				kit.KeycapButton(c, tok, act.Translate("Default"), kit.ButtonOpts{Height: 38, ReduceMotion: reduceMotion}, act.Settings.ResetDefaultServerURL)
+			})
 		})
 
 		kit.ToggleRow(c, tok,

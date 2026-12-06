@@ -72,6 +72,7 @@ const (
 	User
 	AllWindows
 	ShowDesktop
+	Terminal
 	maxIconSentinel
 )
 
@@ -133,6 +134,7 @@ var registry = map[Name]*ui.SVG{
 	User:          wrapStrokeSVG(`<circle cx="12" cy="8.5" r="3.8"/><path d="M4.8 20.2c1.2-3.3 4-5.2 7.2-5.2s6 1.9 7.2 5.2"/>`),
 	AllWindows:    wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="12.5" x2="21" y2="12.5"/><line x1="13" y1="4" x2="13" y2="12.5"/><line x1="9" y1="12.5" x2="9" y2="20"/><line x1="15" y1="12.5" x2="15" y2="20"/>`),
 	ShowDesktop:   wrapStrokeSVG(`<rect x="3" y="3.5" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7"/><path d="M12 16v4.5"/><circle cx="7.5" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="7.5" r="0.85" fill="currentColor" stroke="none"/><circle cx="7.5" cy="11.2" r="0.85" fill="currentColor" stroke="none"/><circle cx="11" cy="11.2" r="0.85" fill="currentColor" stroke="none"/>`),
+	Terminal:      wrapStrokeSVG(`<rect x="3" y="4" width="18" height="16" rx="2.2"/><polyline points="7.5 9.5 10.5 12.2 7.5 15"/><line x1="12.5" y1="15" x2="16.5" y2="15"/>`),
 }
 
 func SVG(name Name) *ui.SVG {

@@ -35,9 +35,11 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		}
 	case protocol.AgentEventThinkingDelta:
 		msg.thinking += ev.Text
+		as.chatScrollSeq++
 		throttle = true
 	case protocol.AgentEventTextDelta:
-		msg.text += ev.Text
+		appendAssistantTextLocked(msg, ev.Text)
+		as.chatScrollSeq++
 		throttle = true
 	case protocol.AgentEventToolStart:
 		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
@@ -45,6 +47,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 			tc.summary = strings.TrimSpace(ev.ToolSummary)
 		}
 		tc.status = "running"
+		as.chatScrollSeq++
 	case protocol.AgentEventToolUpdate:
 		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
 		if strings.TrimSpace(ev.ToolSummary) != "" {
@@ -53,6 +56,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		if ev.ToolOutput != "" {
 			tc.output = appendBoundedText(tc.output, ev.ToolOutput, maxAgentToolOutputBytes)
 		}
+		as.chatScrollSeq++
 		throttle = true
 	case protocol.AgentEventToolEnd:
 		tc := findOrAddToolLocked(msg, ev.ToolID, ev.ToolName)
@@ -67,6 +71,7 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		} else {
 			tc.status = "success"
 		}
+		as.chatScrollSeq++
 	case protocol.AgentEventStatus:
 		txt := strings.TrimSpace(ev.Status)
 		if txt == "" {
@@ -116,10 +121,14 @@ func (cs *controllerSession) handleAgentStreamEvent(runID string, ev *protocol.A
 		msg.errorText = errText
 		msg.streaming = false
 		settleRunningToolsLocked(msg, "error")
+		if trimmedRunID != "" {
+			as.discardRunLocked(trimmedRunID)
+		}
 		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
 			as.activeRunID = ""
 		}
 		as.statusBanner = ""
+		as.chatScrollSeq++
 	}
 	as.mu.Unlock()
 
@@ -212,19 +221,49 @@ func (as *sessionAgentState) ensureAssistantMessageLocked(runID string) *agentCh
 		return m
 	}
 	as.msgSeq++
+	agentID, agentName := as.currentAgentIdentityLocked()
 	m := &agentChatMessage{
 		id:        fmt.Sprintf("a-%d", as.msgSeq),
 		runID:     runID,
 		role:      "assistant",
+		agentID:   agentID,
+		agentName: agentName,
 		streaming: true,
 	}
 	as.messages = append(as.messages, m)
 	return m
 }
 
+func (as *sessionAgentState) currentAgentIdentityLocked() (id, name string) {
+	id = strings.TrimSpace(as.selectedAgentID)
+	if desc := findAgentDescriptor(as.agents, id); desc != nil && strings.TrimSpace(desc.Name) != "" {
+		return desc.ID, strings.TrimSpace(desc.Name)
+	}
+	return id, id
+}
+
+func appendAssistantTextLocked(msg *agentChatMessage, delta string) {
+	if msg == nil || delta == "" {
+		return
+	}
+	if msg.needTextBreak && msg.text != "" && !strings.HasSuffix(msg.text, "\n") && !strings.HasPrefix(delta, "\n") {
+		msg.text += "\n\n"
+	}
+	msg.needTextBreak = false
+	msg.text += delta
+	if n := len(msg.blocks); n > 0 && msg.blocks[n-1].kind == "text" {
+		msg.blocks[n-1].text += delta
+		return
+	}
+	msg.blocks = append(msg.blocks, agentMessageBlock{kind: "text", text: delta})
+}
+
 func findOrAddToolLocked(msg *agentChatMessage, toolID, toolName string) *agentChatTool {
 	id := strings.TrimSpace(toolID)
 	name := strings.TrimSpace(toolName)
+	if msg.text != "" {
+		msg.needTextBreak = true
+	}
 	if id != "" {
 		for _, tc := range msg.tools {
 			if tc.id == id {
@@ -248,7 +287,20 @@ func findOrAddToolLocked(msg *agentChatMessage, toolID, toolName string) *agentC
 	}
 	tc := &agentChatTool{id: id, name: name, status: "running"}
 	msg.tools = append(msg.tools, tc)
+	msg.blocks = append(msg.blocks, agentMessageBlock{kind: "tool", toolID: tc.id})
 	return tc
+}
+
+func agentDescriptorSelectable(desc protocol.AgentDescriptor) bool {
+	return desc.Available && !desc.Disabled
+}
+
+func findSelectableAgentDescriptor(list []protocol.AgentDescriptor, id string) *protocol.AgentDescriptor {
+	desc := findAgentDescriptor(list, id)
+	if desc != nil && agentDescriptorSelectable(*desc) {
+		return desc
+	}
+	return nil
 }
 
 func findAgentDescriptor(list []protocol.AgentDescriptor, id string) *protocol.AgentDescriptor {
@@ -302,7 +354,7 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	var closePTY bool
 	as.mu.Lock()
 	desc := findAgentDescriptor(as.agents, agentID)
-	if desc == nil {
+	if desc == nil || !agentDescriptorSelectable(*desc) {
 		as.mu.Unlock()
 		return
 	}
@@ -337,8 +389,8 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	if closePTY {
 		cs.closeAgentPTY()
 	} else if switchToPTY || reopenPTY {
-		cs.closeAgentPTY()
-		cs.openAgentPTY()
+		cs.restartAgentPTY()
+		return
 	}
 	cs.updateSessionUI(func() {})
 }
@@ -364,19 +416,29 @@ func (cs *controllerSession) setAgentDraft(val string) {
 	as.mu.Unlock()
 }
 
+func (cs *controllerSession) submitAgentDraft(text string) bool {
+	cs.setAgentDraft(text)
+	return cs.sendAgentPromptResult()
+}
+
 func (cs *controllerSession) sendAgentPrompt() {
+	_ = cs.sendAgentPromptResult()
+}
+
+func (cs *controllerSession) sendAgentPromptResult() bool {
 	as := cs.ensureAgentState()
 	if as == nil {
-		return
+		return false
 	}
 	as.mu.Lock()
 	prompt := strings.TrimSpace(as.draft)
-	if prompt == "" || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" {
+	desc := findAgentDescriptor(as.agents, as.selectedAgentID)
+	if prompt == "" || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" || (desc != nil && !agentDescriptorSelectable(*desc)) {
 		as.mu.Unlock()
-		return
+		return false
 	}
 	runID := protocol.NewID()
-	agentID := as.selectedAgentID
+	agentID, agentName := as.currentAgentIdentityLocked()
 	cwd := as.currentCwd
 	convID := as.conversationID
 	mode := as.selectedMode
@@ -398,13 +460,13 @@ func (cs *controllerSession) sendAgentPrompt() {
 		as.errText = err.Error()
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
-		return
+		return false
 	}
 
 	as.mu.Lock()
 	if as.activeRunID != "" {
 		as.mu.Unlock()
-		return
+		return false
 	}
 	as.draft = ""
 	as.errText = ""
@@ -421,8 +483,12 @@ func (cs *controllerSession) sendAgentPrompt() {
 		id:        fmt.Sprintf("a-%d", as.msgSeq),
 		runID:     runID,
 		role:      "assistant",
+		agentID:   agentID,
+		agentName: agentName,
 		streaming: true,
 	})
+	as.chatScrollSeq++
+	as.chatForceScrollBottom = true
 	as.mu.Unlock()
 
 	var sendErr error
@@ -444,8 +510,11 @@ func (cs *controllerSession) sendAgentPrompt() {
 			settleRunningToolsLocked(m, "error")
 		}
 		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return false
 	}
 	cs.updateSessionUI(func() {})
+	return true
 }
 
 func (cs *controllerSession) cancelAgentRun() {

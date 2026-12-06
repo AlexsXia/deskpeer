@@ -247,7 +247,7 @@ var winHookXTBaseCodes = [...]ui.KeyCode{
 }
 
 func (cs *controllerSession) canCaptureWinKey() bool {
-	if cs == nil || cs.closed.Load() || !cs.sessionWinFocused.Load() {
+	if cs == nil || cs.closed.Load() || cs.isAgentMode() || !cs.sessionWinFocused.Load() {
 		return false
 	}
 	if cs.displayPopoverOpen || cs.audioPopoverOpen || cs.actionsPopoverOpen {
@@ -264,6 +264,7 @@ func (cs *controllerSession) onSessionWindowFocus() {
 		return
 	}
 	cs.sessionWinFocused.Store(true)
+	cs.wakeClipboardSync()
 }
 
 func (cs *controllerSession) onSessionWindowBlur() {

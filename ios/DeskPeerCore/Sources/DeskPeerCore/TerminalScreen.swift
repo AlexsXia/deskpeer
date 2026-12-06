@@ -178,6 +178,7 @@ public final class TerminalScreen: @unchecked Sendable {
         defer { lock.unlock() }
         scrollback.removeAll(keepingCapacity: false)
         utf8Pending.removeAll(keepingCapacity: false)
+        title = ""
         state = .normal
         csiBuf.removeAll(keepingCapacity: false)
         oscBuf.removeAll(keepingCapacity: false)

@@ -1,11 +1,19 @@
 package protocol
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestPermissionsDefaultsAndNormalization(t *testing.T) {
+	all := AllPermissions()
+	if !all.Screen || !all.Mouse || !all.Keyboard || !all.Clipboard || all.ClipboardFiles || !all.Files || !all.AudioSystem || !all.AudioMic || !all.Terminal {
+		t.Fatalf("unexpected AllPermissions defaults (ClipboardFiles must be false by default): %#v", all)
+	}
+
 	attended := DefaultAttendedPermissions()
-	if !attended.Screen || !attended.Mouse || !attended.Keyboard || !attended.Clipboard || !attended.ClipboardFiles || !attended.Files || !attended.AudioSystem || attended.AudioMic {
-		t.Fatalf("unexpected attended defaults: %#v", attended)
+	if !attended.Screen || !attended.Mouse || !attended.Keyboard || !attended.Clipboard || attended.ClipboardFiles || !attended.Files || !attended.AudioSystem || attended.AudioMic || !attended.Terminal {
+		t.Fatalf("unexpected attended defaults (ClipboardFiles must be false by default): %#v", attended)
 	}
 
 	viewOnly := Permissions{Mouse: false, Keyboard: false}.Normalized()
@@ -15,5 +23,19 @@ func TestPermissionsDefaultsAndNormalization(t *testing.T) {
 
 	if got := (Permissions{}).OrAllWhenEmpty(); got != AllPermissions() {
 		t.Fatalf("empty permissions = %#v, want all", got)
+	}
+
+	// Explicit opt-in ClipboardFiles must still round-trip on the wire (L-012 compatibility).
+	explicit := Permissions{Screen: true, Clipboard: true, ClipboardFiles: true, Files: true}
+	raw, err := json.Marshal(explicit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Permissions
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.ClipboardFiles {
+		t.Fatalf("explicit ClipboardFiles=true did not survive JSON round-trip: %s", raw)
 	}
 }

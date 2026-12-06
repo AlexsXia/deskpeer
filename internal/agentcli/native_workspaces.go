@@ -1,0 +1,594 @@
+package agentcli
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/winlock"
+)
+
+const (
+	maxDiscoveredWorkspaces   = 48
+	maxNativeJSONFileBytes    = 4 * 1024 * 1024
+	maxNativeJSONLFileBytes   = 8 * 1024 * 1024
+	maxNativeSessionFileBytes = 256 * 1024
+	maxNativeSessionScanFiles = 80
+	maxClaudeProjectDirsScan  = 48
+)
+
+type workspaceAccum struct {
+	path       string
+	agents     map[string]struct{}
+	sessions   map[string]struct{}
+	lastUsedAt int64
+}
+
+type nativeDiscoveryResult struct {
+	workspaces map[string]*workspaceAccum
+	sessions   []protocol.AgentHistoryItem
+}
+
+func newNativeDiscoveryResult() *nativeDiscoveryResult {
+	return &nativeDiscoveryResult{
+		workspaces: make(map[string]*workspaceAccum),
+	}
+}
+
+func (r *nativeDiscoveryResult) addWorkspace(rawPath, agentID, sessionID string, ts int64) {
+	canon, ok := canonicalExistingDir(rawPath)
+	if !ok {
+		return
+	}
+	key := pathDedupKey(canon)
+	acc, exists := r.workspaces[key]
+	if !exists {
+		acc = &workspaceAccum{
+			path:     canon,
+			agents:   make(map[string]struct{}),
+			sessions: make(map[string]struct{}),
+		}
+		r.workspaces[key] = acc
+	}
+	if agentID != "" {
+		acc.agents[agentID] = struct{}{}
+	}
+	if sessionID != "" {
+		acc.sessions[agentID+":"+sessionID] = struct{}{}
+	}
+	tsSec := normalizeUnixSeconds(ts)
+	if tsSec > acc.lastUsedAt {
+		acc.lastUsedAt = tsSec
+	}
+}
+
+// DiscoverNativeWorkspaces scans host-local metadata from installed native
+// Agent CLIs (Claude Code, OpenAI Codex, Antigravity/Gemini) and returns
+// canonicalized existing workspace directories sorted by Allowed desc,
+// LastUsedAt desc, SessionCount desc (capped at 48).
+func DiscoverNativeWorkspaces(policy Policy) []protocol.AgentDiscoveredWorkspace {
+	return DiscoverNativeWorkspacesForHome(effectiveUserHomeDir(), policy)
+}
+
+// DiscoverNativeWorkspacesForHome is the deterministic home-directory variant
+// of DiscoverNativeWorkspaces used for testing and explicit home resolution.
+func DiscoverNativeWorkspacesForHome(home string, policy Policy) []protocol.AgentDiscoveredWorkspace {
+	home = strings.TrimSpace(home)
+	if home == "" {
+		return nil
+	}
+	res := scanNativeHome(home, true, false)
+	if len(res.workspaces) == 0 {
+		return nil
+	}
+
+	out := make([]protocol.AgentDiscoveredWorkspace, 0, len(res.workspaces))
+	for _, acc := range res.workspaces {
+		allowed := false
+		if len(policy.AllowedRoots) > 0 {
+			if _, err := ValidateWorkspaceDir(acc.path, policy.AllowedRoots); err == nil {
+				allowed = true
+			}
+		}
+		agentIDs := make([]string, 0, len(acc.agents))
+		for id := range acc.agents {
+			agentIDs = append(agentIDs, id)
+		}
+		sort.Strings(agentIDs)
+		out = append(out, protocol.AgentDiscoveredWorkspace{
+			Path:         acc.path,
+			AgentIDs:     agentIDs,
+			Allowed:      allowed,
+			SessionCount: len(acc.sessions),
+			LastUsedAt:   acc.lastUsedAt,
+		})
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Allowed != out[j].Allowed {
+			return out[i].Allowed
+		}
+		if out[i].LastUsedAt != out[j].LastUsedAt {
+			return out[i].LastUsedAt > out[j].LastUsedAt
+		}
+		if out[i].SessionCount != out[j].SessionCount {
+			return out[i].SessionCount > out[j].SessionCount
+		}
+		return out[i].Path < out[j].Path
+	})
+
+	if len(out) > maxDiscoveredWorkspaces {
+		out = out[:maxDiscoveredWorkspaces]
+	}
+	return out
+}
+
+// DiscoverNativeSessions scans host-local Claude Code and OpenAI Codex
+// conversations under home, strictly filtering every session to
+// policy.AllowedRoots. Sessions outside AllowedRoots are never returned.
+func DiscoverNativeSessions(home string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	home = strings.TrimSpace(home)
+	if home == "" || len(policy.AllowedRoots) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = MaxHistoryItems
+	}
+	filterAgent := strings.ToLower(strings.TrimSpace(agentID))
+	res := scanNativeHome(home, false, true)
+	if len(res.sessions) == 0 {
+		return nil
+	}
+
+	dedup := make(map[string]protocol.AgentHistoryItem, len(res.sessions))
+	for _, item := range res.sessions {
+		item.AgentID = strings.ToLower(strings.TrimSpace(item.AgentID))
+		item.ConversationID = strings.TrimSpace(item.ConversationID)
+		if item.AgentID == "" || item.ConversationID == "" {
+			continue
+		}
+		if filterAgent != "" && item.AgentID != filterAgent {
+			continue
+		}
+		realCwd, err := ValidateWorkspaceDir(item.Cwd, policy.AllowedRoots)
+		if err != nil {
+			continue
+		}
+		item.Cwd = realCwd
+		item.Title = sanitizeHistoryTitle(item.Title)
+		item.Source = HistorySourceNative
+		k := item.AgentID + "\x00" + item.ConversationID
+		if prev, ok := dedup[k]; ok {
+			if item.UpdatedAt > prev.UpdatedAt {
+				if item.Title == "" {
+					item.Title = prev.Title
+				}
+				dedup[k] = item
+			} else if prev.Title == "" && item.Title != "" {
+				prev.Title = item.Title
+				dedup[k] = prev
+			}
+		} else {
+			dedup[k] = item
+		}
+	}
+
+	out := make([]protocol.AgentHistoryItem, 0, len(dedup))
+	for _, item := range dedup {
+		out = append(out, item)
+	}
+	sortHistoryItems(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func scanNativeHome(home string, wantWorkspaces, wantSessions bool) *nativeDiscoveryResult {
+	res := newNativeDiscoveryResult()
+	scanClaudeMetadata(home, res, wantWorkspaces, wantSessions)
+	scanCodexMetadata(home, res, wantWorkspaces, wantSessions)
+	if wantWorkspaces {
+		scanAntigravityGeminiWorkspaces(home, res)
+	}
+	return res
+}
+
+type claudeNativeSession struct {
+	cwd       string
+	title     string
+	updatedAt int64
+}
+
+func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, wantSessions bool) {
+	if wantWorkspaces {
+		for _, claudeJSON := range []string{
+			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, ".claude", ".claude.json"),
+		} {
+			scanClaudeProjectsJSON(claudeJSON, res)
+		}
+	}
+
+	sessions := make(map[string]*claudeNativeSession)
+
+	historyPath := filepath.Join(home, ".claude", "history.jsonl")
+	if data, err := readBoundedTail(historyPath, maxNativeJSONLFileBytes); err == nil {
+		scanner := bufio.NewScanner(bytes.NewReader(data))
+		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		for scanner.Scan() {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 || line[0] != '{' {
+				continue
+			}
+			var row struct {
+				Project   string          `json:"project"`
+				SessionID string          `json:"sessionId"`
+				Display   string          `json:"display"`
+				Timestamp json.RawMessage `json:"timestamp"`
+			}
+			if err := json.Unmarshal(line, &row); err != nil {
+				continue
+			}
+			proj := strings.TrimSpace(row.Project)
+			sid := strings.TrimSpace(row.SessionID)
+			ts := parseFlexibleTimestamp(row.Timestamp)
+			if wantWorkspaces && proj != "" {
+				res.addWorkspace(proj, KindClaude, sid, ts)
+			}
+			if wantSessions && sid != "" && proj != "" {
+				cur, ok := sessions[sid]
+				if !ok {
+					cur = &claudeNativeSession{}
+					sessions[sid] = cur
+				}
+				if ts >= cur.updatedAt {
+					cur.updatedAt = ts
+					cur.cwd = proj
+				}
+				if cur.title == "" {
+					cur.title = sanitizeHistoryTitle(row.Display)
+				}
+			}
+		}
+	}
+
+	// Bounded fallback scan of ~/.claude/projects/<encoded>/*.jsonl headers for
+	// workspaces/sessions not yet captured in history.jsonl.
+	scanClaudeProjectSessionHeaders(filepath.Join(home, ".claude", "projects"), res, sessions, wantWorkspaces, wantSessions)
+
+	if wantSessions {
+		for sid, s := range sessions {
+			if s.cwd == "" {
+				continue
+			}
+			res.sessions = append(res.sessions, protocol.AgentHistoryItem{
+				AgentID:        KindClaude,
+				Cwd:            s.cwd,
+				ConversationID: sid,
+				Title:          s.title,
+				UpdatedAt:      s.updatedAt,
+				Source:         HistorySourceNative,
+			})
+		}
+	}
+}
+
+func scanClaudeProjectsJSON(path string, res *nativeDiscoveryResult) {
+	data, err := readBoundedHead(path, maxNativeJSONFileBytes)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	var doc struct {
+		Projects map[string]json.RawMessage `json:"projects"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return
+	}
+	for projPath := range doc.Projects {
+		res.addWorkspace(projPath, KindClaude, "", 0)
+	}
+}
+
+func scanClaudeProjectSessionHeaders(
+	projectsDir string,
+	res *nativeDiscoveryResult,
+	known map[string]*claudeNativeSession,
+	wantWorkspaces, wantSessions bool,
+) {
+	dirEntries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return
+	}
+	type fileCandidate struct {
+		path  string
+		mtime int64
+	}
+	var files []fileCandidate
+	dirCount := 0
+	for _, de := range dirEntries {
+		if !de.IsDir() {
+			continue
+		}
+		dirCount++
+		if dirCount > maxClaudeProjectDirsScan {
+			break
+		}
+		sub := filepath.Join(projectsDir, de.Name())
+		entries, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			files = append(files, fileCandidate{
+				path:  filepath.Join(sub, e.Name()),
+				mtime: info.ModTime().Unix(),
+			})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mtime > files[j].mtime })
+	if len(files) > maxNativeSessionScanFiles {
+		files = files[:maxNativeSessionScanFiles]
+	}
+
+	for _, f := range files {
+		var cwd, sid, title string
+		var ts int64
+		scanBoundedHeadLines(f.path, maxNativeSessionFileBytes, 12, func(line []byte) bool {
+			if len(line) == 0 || line[0] != '{' {
+				return true
+			}
+			var hdr struct {
+				Cwd       string          `json:"cwd"`
+				SessionID string          `json:"sessionId"`
+				Summary   string          `json:"summary"`
+				Slug      string          `json:"slug"`
+				Timestamp json.RawMessage `json:"timestamp"`
+			}
+			if err := json.Unmarshal(line, &hdr); err != nil {
+				return true
+			}
+			if cwd == "" && strings.TrimSpace(hdr.Cwd) != "" {
+				cwd = strings.TrimSpace(hdr.Cwd)
+			}
+			if sid == "" && strings.TrimSpace(hdr.SessionID) != "" {
+				sid = strings.TrimSpace(hdr.SessionID)
+			}
+			if title == "" {
+				if t := sanitizeHistoryTitle(hdr.Summary); t != "" {
+					title = t
+				} else if t := sanitizeHistoryTitle(hdr.Slug); t != "" {
+					title = t
+				}
+			}
+			if parsed := parseFlexibleTimestamp(hdr.Timestamp); parsed > ts {
+				ts = parsed
+			}
+			return cwd == "" || sid == ""
+		})
+		if ts == 0 {
+			ts = f.mtime
+		}
+		if sid == "" {
+			sid = strings.TrimSuffix(filepath.Base(f.path), ".jsonl")
+		}
+		if cwd == "" {
+			continue
+		}
+		if wantWorkspaces {
+			res.addWorkspace(cwd, KindClaude, sid, ts)
+		}
+		if wantSessions && sid != "" {
+			if prev, exists := known[sid]; !exists {
+				known[sid] = &claudeNativeSession{cwd: cwd, title: title, updatedAt: ts}
+			} else {
+				if prev.cwd == "" {
+					prev.cwd = cwd
+				}
+				if prev.title == "" && title != "" {
+					prev.title = title
+				}
+				if ts > prev.updatedAt {
+					prev.updatedAt = ts
+				}
+			}
+		}
+	}
+}
+
+func scanAntigravityGeminiWorkspaces(home string, res *nativeDiscoveryResult) {
+	// Gemini CLI projects.json ({"projects": {"<abs_path>": "..."}})
+	if data, err := readBoundedHead(filepath.Join(home, ".gemini", "projects.json"), maxNativeJSONFileBytes); err == nil && len(data) > 0 {
+		var doc struct {
+			Projects map[string]json.RawMessage `json:"projects"`
+		}
+		if err := json.Unmarshal(data, &doc); err == nil {
+			for p := range doc.Projects {
+				res.addWorkspace(p, KindGemini, "", 0)
+			}
+		}
+	}
+
+	// Antigravity safe workspace configs if present (fail-quiet, zero secrets).
+	for _, cfgPath := range []string{
+		filepath.Join(home, ".gemini", "antigravity", "workspaces.json"),
+		filepath.Join(home, ".gemini", "antigravity", "projects.json"),
+		filepath.Join(home, ".antigravity", "workspaces.json"),
+	} {
+		data, err := readBoundedHead(cfgPath, maxNativeJSONFileBytes)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		var doc struct {
+			Workspaces []string                   `json:"workspaces"`
+			Roots      []string                   `json:"roots"`
+			RootPaths  []string                   `json:"rootPaths"`
+			Projects   map[string]json.RawMessage `json:"projects"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			continue
+		}
+		for _, p := range doc.Workspaces {
+			res.addWorkspace(p, KindAgy, "", 0)
+		}
+		for _, p := range doc.Roots {
+			res.addWorkspace(p, KindAgy, "", 0)
+		}
+		for _, p := range doc.RootPaths {
+			res.addWorkspace(p, KindAgy, "", 0)
+		}
+		for p := range doc.Projects {
+			res.addWorkspace(p, KindAgy, "", 0)
+		}
+	}
+}
+
+func effectiveUserHomeDir() string {
+	home, _ := os.UserHomeDir()
+	if runtime.GOOS == "windows" && (winlock.IsRunningAsSystem() || winlock.IsSystemProfileDir(home)) {
+		if activeHome, err := winlock.ActiveConsoleUserHomeDir(); err == nil && strings.TrimSpace(activeHome) != "" {
+			return strings.TrimSpace(activeHome)
+		}
+		return ""
+	}
+	return strings.TrimSpace(home)
+}
+
+func canonicalExistingDir(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) || !filepath.IsAbs(trimmed) {
+		return "", false
+	}
+	cleaned := filepath.Clean(trimmed)
+	info, err := os.Stat(cleaned)
+	if err != nil || !info.IsDir() {
+		return "", false
+	}
+	if realPath, err := filepath.EvalSymlinks(cleaned); err == nil {
+		cleaned = filepath.Clean(realPath)
+	}
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = filepath.Clean(abs)
+	}
+	return cleaned, true
+}
+
+func readBoundedHead(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func scanBoundedHeadLines(path string, maxBytes int64, maxLines int, fn func(line []byte) bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(io.LimitReader(f, maxBytes), 32*1024)
+	for i := 0; i < maxLines; i++ {
+		line, err := br.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			if !fn(trimmed) {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func readBoundedTail(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	if size <= maxBytes {
+		return io.ReadAll(io.LimitReader(f, maxBytes))
+	}
+	if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return nil, err
+	}
+	// Drop leading partial line when seeking into the middle of a JSONL file.
+	if nl := bytes.IndexByte(data, '\n'); nl >= 0 && nl+1 < len(data) {
+		return data[nl+1:], nil
+	}
+	return data, nil
+}
+
+func parseFlexibleTimestamp(raw json.RawMessage) int64 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return 0
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return 0
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.Unix()
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return normalizeUnixSeconds(n)
+		}
+		return 0
+	}
+	var f float64
+	if err := json.Unmarshal(trimmed, &f); err == nil && f > 0 {
+		return normalizeUnixSeconds(int64(f))
+	}
+	return 0
+}
+
+func normalizeUnixSeconds(ts int64) int64 {
+	if ts <= 0 {
+		return 0
+	}
+	// Convert millisecond or microsecond/nanosecond timestamps down to Unix seconds.
+	for ts >= 1_000_000_000_000 {
+		ts /= 1000
+	}
+	return ts
+}

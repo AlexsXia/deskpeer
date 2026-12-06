@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +49,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "codex",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		Modes:          []string{"workspace-write", "read-only", "full-auto"},
+		DefaultMode:    "workspace-write",
 	},
 	{
 		ID:             KindClaude,
@@ -58,6 +58,8 @@ var builtInSpecs = []builtInSpec{
 		BinaryName:     "claude",
 		SupportsStream: true,
 		SupportsPTY:    true,
+		Modes:          []string{"acceptEdits", "plan", "dontAsk", "default"},
+		DefaultMode:    "acceptEdits",
 	},
 	{
 		ID:             KindGemini,
@@ -71,34 +73,47 @@ var builtInSpecs = []builtInSpec{
 // DetectedAgent describes a built-in or custom Agent CLI resolved against the
 // local host environment and Policy.
 type DetectedAgent struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind"`
-	BinaryPath     string   `json:"binary_path,omitempty"`
-	Version        string   `json:"version,omitempty"`
-	Available      bool     `json:"available"`
-	Enabled        bool     `json:"enabled"`
-	SupportsStream bool     `json:"supports_stream"`
-	SupportsPTY    bool     `json:"supports_pty"`
-	Modes          []string `json:"modes,omitempty"`
-	DefaultMode    string   `json:"default_mode,omitempty"`
-	DefaultModel   string   `json:"default_model,omitempty"`
-	Custom         bool     `json:"custom,omitempty"`
-	CustomMode     string   `json:"custom_mode,omitempty"`
-	PromptArgs     []string `json:"prompt_args,omitempty"`
-	PTYArgs        []string `json:"pty_args,omitempty"`
-	ExtraArgs      []string `json:"extra_args,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Kind             string   `json:"kind"`
+	BinaryPath       string   `json:"binary_path,omitempty"`
+	Version          string   `json:"version,omitempty"`
+	Available        bool     `json:"available"`
+	Enabled          bool     `json:"enabled"`
+	StatusReason     string   `json:"status_reason,omitempty"`
+	DisabledByPolicy bool     `json:"-"`
+	SupportsStream   bool     `json:"supports_stream"`
+	SupportsPTY      bool     `json:"supports_pty"`
+	Modes            []string `json:"modes,omitempty"`
+	DefaultMode      string   `json:"default_mode,omitempty"`
+	DefaultModel     string   `json:"default_model,omitempty"`
+	Custom           bool     `json:"custom,omitempty"`
+	CustomMode       string   `json:"custom_mode,omitempty"`
+	PromptArgs       []string `json:"prompt_args,omitempty"`
+	PTYArgs          []string `json:"pty_args,omitempty"`
+	ExtraArgs        []string `json:"extra_args,omitempty"`
 }
 
 // ToDescriptor converts a DetectedAgent into the wire protocol descriptor sent
 // in AgentCatalog.
 func (d DetectedAgent) ToDescriptor() protocol.AgentDescriptor {
+	disabled := !d.Enabled && (d.Available || d.DisabledByPolicy)
+	reason := strings.TrimSpace(d.StatusReason)
+	if reason == "" {
+		if disabled {
+			reason = "Disabled in host settings"
+		} else if !d.Available {
+			reason = "Not found in PATH"
+		}
+	}
 	return protocol.AgentDescriptor{
 		ID:             d.ID,
 		Name:           d.Name,
 		Kind:           d.Kind,
 		Version:        d.Version,
 		Available:      d.Available,
+		Disabled:       disabled,
+		StatusReason:   reason,
 		SupportsStream: d.SupportsStream,
 		SupportsPty:    d.SupportsPTY,
 		Modes:          append([]string(nil), d.Modes...),
@@ -112,16 +127,34 @@ type discoveryCacheEntry struct {
 	agents    []DetectedAgent
 }
 
+type detectFlight struct {
+	key  string
+	gen  uint64
+	done chan struct{}
+	res  []DetectedAgent
+}
+
 var (
-	discoveryCacheMu sync.Mutex
-	discoveryCache   discoveryCacheEntry
+	discoveryCacheMu   sync.Mutex
+	discoveryCache     discoveryCacheEntry
+	discoveryCacheGen  uint64
+	discoveryInFlight  map[string]*detectFlight
+	detectWithPolicyFn = DetectWithPolicy
 )
 
 // ClearDetectionCache invalidates the cached agent detection result.
 func ClearDetectionCache() {
 	discoveryCacheMu.Lock()
+	discoveryCacheGen++
 	discoveryCache = discoveryCacheEntry{}
+	discoveryInFlight = nil
 	discoveryCacheMu.Unlock()
+}
+
+// InvalidateDetectCache invalidates the cached agent detection result so the
+// next DetectCached call performs a fresh scan.
+func InvalidateDetectCache() {
+	ClearDetectionCache()
 }
 
 // Detect discovers built-in Agent CLIs using DefaultPolicy.
@@ -130,27 +163,81 @@ func Detect(ctx context.Context) []DetectedAgent {
 }
 
 // DetectCached returns a cached detection result when fresh and matching
-// policy, or runs a fresh scan when forceRefresh is true or the cache expired.
+// policy, coalesces concurrent in-flight scans for the same policy via
+// singleflight, or runs a fresh scan when forceRefresh is true or expired.
 func DetectCached(ctx context.Context, policy Policy, forceRefresh bool) []DetectedAgent {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	key := detectionCacheKey(policy)
-	if !forceRefresh {
-		discoveryCacheMu.Lock()
-		if discoveryCache.key == key && time.Since(discoveryCache.fetchedAt) < discoveryCacheTTL && discoveryCache.agents != nil {
-			out := cloneDetectedAgents(discoveryCache.agents)
-			discoveryCacheMu.Unlock()
-			return out
-		}
-		discoveryCacheMu.Unlock()
-	}
-	agents := DetectWithPolicy(ctx, policy)
+
 	discoveryCacheMu.Lock()
-	discoveryCache = discoveryCacheEntry{
-		key:       key,
-		fetchedAt: time.Now(),
-		agents:    cloneDetectedAgents(agents),
+	if forceRefresh {
+		discoveryCacheGen++
+		discoveryCache = discoveryCacheEntry{}
+		if discoveryInFlight != nil {
+			delete(discoveryInFlight, key)
+		}
+	} else if discoveryCache.key == key && time.Since(discoveryCache.fetchedAt) < discoveryCacheTTL && discoveryCache.agents != nil {
+		out := cloneDetectedAgents(discoveryCache.agents)
+		discoveryCacheMu.Unlock()
+		return out
 	}
+
+	if existing := discoveryInFlight[key]; existing != nil {
+		discoveryCacheMu.Unlock()
+		select {
+		case <-existing.done:
+			return cloneDetectedAgents(existing.res)
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	if ctx.Err() != nil {
+		discoveryCacheMu.Unlock()
+		return nil
+	}
+
+	flight := &detectFlight{
+		key:  key,
+		gen:  discoveryCacheGen,
+		done: make(chan struct{}),
+	}
+	if discoveryInFlight == nil {
+		discoveryInFlight = make(map[string]*detectFlight)
+	}
+	discoveryInFlight[key] = flight
+	scanFn := detectWithPolicyFn
 	discoveryCacheMu.Unlock()
-	return agents
+
+	// Run the shared scan with a detached bounded context so cancelling one
+	// caller does not abort sibling waiters coalesced onto the same flight.
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	go func() {
+		defer cancel()
+		agents := scanFn(scanCtx, policy)
+		discoveryCacheMu.Lock()
+		if discoveryInFlight != nil && discoveryInFlight[key] == flight {
+			delete(discoveryInFlight, key)
+		}
+		flight.res = cloneDetectedAgents(agents)
+		if discoveryCacheGen == flight.gen {
+			discoveryCache = discoveryCacheEntry{
+				key:       key,
+				fetchedAt: time.Now(),
+				agents:    cloneDetectedAgents(agents),
+			}
+		}
+		close(flight.done)
+		discoveryCacheMu.Unlock()
+	}()
+
+	select {
+	case <-flight.done:
+		return cloneDetectedAgents(flight.res)
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 // DetectWithPolicy discovers all built-in Agent CLIs and custom entries from
@@ -251,38 +338,60 @@ func detectBuiltIn(ctx context.Context, spec builtInSpec, cfg *AgentConfig, sear
 		candidates = findBinaryCandidates(spec.BinaryName, searchDirs, goos)
 	}
 
-	var fallbackPath string
+	var firstFailedPath string
+	var firstFailureReason string
 	for _, cand := range candidates {
 		if !isExecutableFile(cand, goos) {
 			continue
 		}
 		if goos == "windows" && isWindowsBatchExt(cand) {
 			if _, _, err := ResolveWindowsNpmShim(cand, searchDirs); err != nil {
+				if firstFailedPath == "" {
+					firstFailedPath = cand
+				}
+				if firstFailureReason == "" {
+					firstFailureReason = err.Error()
+				}
 				continue
 			}
 		}
-		if fallbackPath == "" {
-			fallbackPath = cand
-		}
-		ver, ok := prober(ctx, cand)
+		verOrReason, ok := prober(ctx, cand)
 		if ok {
 			agent.BinaryPath = cand
-			agent.Version = ver
+			agent.Version = verOrReason
 			agent.Available = true
+			agent.StatusReason = ""
 			break
 		}
+		if firstFailedPath == "" {
+			firstFailedPath = cand
+		}
+		if firstFailureReason == "" && strings.TrimSpace(verOrReason) != "" {
+			firstFailureReason = verOrReason
+		}
 	}
-	if !agent.Available && fallbackPath != "" {
-		agent.BinaryPath = fallbackPath
-		agent.Available = true
+	if !agent.Available {
+		if firstFailedPath != "" {
+			agent.BinaryPath = firstFailedPath
+			agent.StatusReason = formatProbeStatusReason(firstFailureReason)
+		} else if explicitPath != "" {
+			agent.BinaryPath = explicitPath
+			agent.StatusReason = "Configured binary not found or not executable"
+		} else {
+			agent.StatusReason = "Not found in PATH"
+		}
 	}
 
 	if cfg != nil {
 		agent.Enabled = cfg.Enabled
+		agent.DisabledByPolicy = !cfg.Enabled
 	} else {
 		// Built-in agents default to enabled when present on the host until
 		// explicitly toggled off in policy.Agents.
 		agent.Enabled = agent.Available
+	}
+	if agent.DisabledByPolicy && agent.Available {
+		agent.StatusReason = "Disabled in host settings"
 	}
 	return agent
 }
@@ -297,24 +406,26 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		name = cfg.ID
 	}
 	agent := DetectedAgent{
-		ID:             cfg.ID,
-		Name:           name,
-		Kind:           KindCustom,
-		BinaryPath:     cfg.BinaryPath,
-		Enabled:        cfg.Enabled,
-		SupportsStream: mode == CustomModePromptFlag,
-		SupportsPTY:    true,
-		DefaultMode:    cfg.DefaultMode,
-		DefaultModel:   cfg.DefaultModel,
-		Custom:         true,
-		CustomMode:     mode,
-		PromptArgs:     append([]string(nil), cfg.PromptArgs...),
-		PTYArgs:        append([]string(nil), cfg.PTYArgs...),
-		ExtraArgs:      append([]string(nil), cfg.ExtraArgs...),
+		ID:               cfg.ID,
+		Name:             name,
+		Kind:             KindCustom,
+		BinaryPath:       cfg.BinaryPath,
+		Enabled:          cfg.Enabled,
+		DisabledByPolicy: !cfg.Enabled,
+		SupportsStream:   mode == CustomModePromptFlag,
+		SupportsPTY:      true,
+		DefaultMode:      cfg.DefaultMode,
+		DefaultModel:     cfg.DefaultModel,
+		Custom:           true,
+		CustomMode:       mode,
+		PromptArgs:       append([]string(nil), cfg.PromptArgs...),
+		PTYArgs:          append([]string(nil), cfg.PTYArgs...),
+		ExtraArgs:        append([]string(nil), cfg.ExtraArgs...),
 	}
 	if cfg.BinaryPath != "" && filepath.IsAbs(cfg.BinaryPath) && isExecutableFile(cfg.BinaryPath, goos) {
 		if goos == "windows" && isWindowsBatchExt(cfg.BinaryPath) {
 			if _, _, err := ResolveWindowsNpmShim(cfg.BinaryPath, searchDirs); err != nil {
+				agent.StatusReason = formatProbeStatusReason(err.Error())
 				return agent
 			}
 		}
@@ -322,6 +433,11 @@ func detectCustom(ctx context.Context, cfg AgentConfig, searchDirs []string, goo
 		if ver, ok := prober(ctx, cfg.BinaryPath); ok {
 			agent.Version = ver
 		}
+		if agent.DisabledByPolicy {
+			agent.StatusReason = "Disabled in host settings"
+		}
+	} else {
+		agent.StatusReason = "Configured binary not found or not executable"
 	}
 	return agent
 }
@@ -358,14 +474,30 @@ func ResolveEnabledAgent(detected []DetectedAgent, agentID string) (DetectedAgen
 	return DetectedAgent{}, fmt.Errorf("%w: unknown agent %q", ErrAgentNotAllowed, agentID)
 }
 
-// BuildCatalog builds the wire AgentCatalog payload containing only enabled
-// agents, valid allowed roots, defaults, and filtered recent local sessions.
+// BuildCatalog builds the wire AgentCatalog payload containing all detected
+// agents (enabled+available first, then disabled-installed, then unavailable
+// with StatusReason populated), valid allowed roots, defaults (pointing ONLY to
+// an enabled+available agent), and filtered recent local sessions.
 func BuildCatalog(policy Policy, detected []DetectedAgent, history []protocol.AgentHistoryItem) protocol.AgentCatalog {
-	enabled := EnabledAvailableAgents(detected)
-	descriptors := make([]protocol.AgentDescriptor, 0, len(enabled))
-	for _, a := range enabled {
-		descriptors = append(descriptors, a.ToDescriptor())
+	var selectable []protocol.AgentDescriptor
+	var disabledInstalled []protocol.AgentDescriptor
+	var unavailable []protocol.AgentDescriptor
+	for _, a := range detected {
+		desc := a.ToDescriptor()
+		switch {
+		case a.Enabled && a.Available && strings.TrimSpace(a.BinaryPath) != "":
+			selectable = append(selectable, desc)
+		case a.Available && !a.Enabled:
+			disabledInstalled = append(disabledInstalled, desc)
+		default:
+			unavailable = append(unavailable, desc)
+		}
 	}
+	descriptors := make([]protocol.AgentDescriptor, 0, len(detected))
+	descriptors = append(descriptors, selectable...)
+	descriptors = append(descriptors, disabledInstalled...)
+	descriptors = append(descriptors, unavailable...)
+
 	validRoots := make([]string, 0, len(policy.AllowedRoots))
 	seenRoot := make(map[string]struct{}, len(policy.AllowedRoots))
 	for _, root := range policy.AllowedRoots {
@@ -381,8 +513,8 @@ func BuildCatalog(policy Policy, detected []DetectedAgent, history []protocol.Ag
 		validRoots = append(validRoots, realRoot)
 	}
 	defaultAgent := ""
-	if len(descriptors) > 0 {
-		defaultAgent = descriptors[0].ID
+	if len(selectable) > 0 {
+		defaultAgent = selectable[0].ID
 	}
 	defaultCwd := ""
 	if len(validRoots) > 0 {
@@ -397,145 +529,43 @@ func BuildCatalog(policy Policy, detected []DetectedAgent, history []protocol.Ag
 	}
 }
 
-func candidateSearchDirs() []string {
-	home, _ := os.UserHomeDir()
-	localAppData := os.Getenv("LOCALAPPDATA")
-	appData := os.Getenv("APPDATA")
-	if runtime.GOOS == "windows" && (winlock.IsRunningAsSystem() || winlock.IsSystemProfileDir(home)) {
-		if activeHome, err := winlock.ActiveConsoleUserHomeDir(); err == nil && strings.TrimSpace(activeHome) != "" {
-			home = strings.TrimSpace(activeHome)
-			localAppData = filepath.Join(home, "AppData", "Local")
-			appData = filepath.Join(home, "AppData", "Roaming")
-		}
-	}
-	return candidateSearchDirsFor(runtime.GOOS, os.Getenv("PATH"), home, localAppData, appData)
-}
-
-func candidateSearchDirsFor(goos, pathEnv, homeDir, localAppData, appData string) []string {
-	var raw []string
-	if strings.TrimSpace(pathEnv) != "" {
-		raw = append(raw, filepath.SplitList(pathEnv)...)
-	}
-	raw = append(raw, extraSearchDirsFor(goos, homeDir, localAppData, appData)...)
-	seen := make(map[string]struct{}, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, d := range raw {
-		trimmed := strings.TrimSpace(d)
-		if trimmed == "" {
-			continue
-		}
-		cleaned := filepath.Clean(trimmed)
-		key := cleaned
-		if goos == "windows" {
-			key = strings.ToLower(cleaned)
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, cleaned)
-	}
-	return out
-}
-
-func extraSearchDirsFor(goos, homeDir, localAppData, appData string) []string {
-	home := strings.TrimSpace(homeDir)
-	if goos == "windows" {
-		var dirs []string
-		if la := strings.TrimSpace(localAppData); la != "" {
-			programs := filepath.Join(la, "Programs")
-			dirs = append(dirs, programs)
-			if entries, err := os.ReadDir(programs); err == nil {
-				for _, entry := range entries {
-					if !entry.IsDir() {
-						continue
-					}
-					sub := filepath.Join(programs, entry.Name())
-					dirs = append(dirs, sub, filepath.Join(sub, "bin"))
-				}
-			}
-		}
-		if ad := strings.TrimSpace(appData); ad != "" {
-			dirs = append(dirs, filepath.Join(ad, "npm"))
-		}
-		if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
-			dirs = append(dirs, filepath.Join(pf, "nodejs"))
-		}
-		if home != "" {
-			dirs = append(dirs,
-				filepath.Join(home, ".local", "bin"),
-				filepath.Join(home, ".antigravity", "bin"),
-				filepath.Join(home, ".cargo", "bin"),
-				filepath.Join(home, ".bun", "bin"),
-				filepath.Join(home, ".volta", "bin"),
-			)
-		}
-		return dirs
-	}
-
-	dirs := []string{
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-	}
-	if home != "" {
-		dirs = append(dirs,
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".antigravity", "bin"),
-			filepath.Join(home, ".npm-global", "bin"),
-			filepath.Join(home, ".volta", "bin"),
-			filepath.Join(home, ".bun", "bin"),
-			filepath.Join(home, ".cargo", "bin"),
-		)
-		dirs = append(dirs, latestNVMNodeBinDirs(home)...)
-	}
-	return dirs
-}
-
-func latestNVMNodeBinDirs(home string) []string {
-	nvmRoot := filepath.Join(home, ".nvm", "versions", "node")
-	entries, err := os.ReadDir(nvmRoot)
-	if err != nil {
+// FilterDiscoveredWorkspaces filters discovered workspaces for catalog export.
+// When includeUnallowed is false (external guests or untrusted sessions),
+// unallowed host directories are strictly stripped so host paths never leak.
+func FilterDiscoveredWorkspaces(workspaces []protocol.AgentDiscoveredWorkspace, includeUnallowed bool) []protocol.AgentDiscoveredWorkspace {
+	if len(workspaces) == 0 {
 		return nil
 	}
-	type verDir struct {
-		name string
-		ver  [3]int
-	}
-	var list []verDir
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	out := make([]protocol.AgentDiscoveredWorkspace, 0, len(workspaces))
+	for _, ws := range workspaces {
+		if !includeUnallowed && !ws.Allowed {
 			continue
 		}
-		list = append(list, verDir{name: entry.Name(), ver: parseSemverTriple(entry.Name())})
+		cp := ws
+		cp.AgentIDs = append([]string(nil), ws.AgentIDs...)
+		out = append(out, cp)
 	}
-	sort.Slice(list, func(i, j int) bool {
-		for k := 0; k < 3; k++ {
-			if list[i].ver[k] != list[j].ver[k] {
-				return list[i].ver[k] > list[j].ver[k]
-			}
-		}
-		return list[i].name > list[j].name
-	})
-	out := make([]string, 0, len(list))
-	for _, item := range list {
-		out = append(out, filepath.Join(nvmRoot, item.name, "bin"))
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
-func parseSemverTriple(name string) [3]int {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(name), "v")
-	if idx := strings.IndexAny(trimmed, "-+"); idx >= 0 {
-		trimmed = trimmed[:idx]
-	}
-	parts := strings.Split(trimmed, ".")
-	var out [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
-		if n, err := strconv.Atoi(parts[i]); err == nil && n >= 0 {
-			out[i] = n
-		}
-	}
-	return out
+// BuildCatalogWithWorkspaces builds an AgentCatalog and populates
+// DiscoveredWorkspaces (strictly hiding unallowed paths when includeUnallowed
+// is false) and CanManageRoots.
+func BuildCatalogWithWorkspaces(
+	policy Policy,
+	detected []DetectedAgent,
+	history []protocol.AgentHistoryItem,
+	discovered []protocol.AgentDiscoveredWorkspace,
+	includeUnallowed bool,
+	canManageRoots bool,
+) protocol.AgentCatalog {
+	cat := BuildCatalog(policy, detected, history)
+	cat.DiscoveredWorkspaces = FilterDiscoveredWorkspaces(discovered, includeUnallowed)
+	cat.CanManageRoots = canManageRoots && includeUnallowed
+	return cat
 }
 
 func findBinaryCandidates(name string, searchDirs []string, goos string) []string {
@@ -584,7 +614,9 @@ func probeBinaryVersionInDirs(ctx context.Context, binPath string, searchDirs []
 		binPath,
 		searchDirs,
 		winlock.IsRunningAsSystem(),
-		probeVersionDirect,
+		func(c context.Context, execBin string, execArgs []string) (string, bool) {
+			return probeVersionDirectWithDirs(c, execBin, execArgs, searchDirs)
+		},
 		probeVersionAsConsoleUser,
 	)
 }
@@ -604,7 +636,7 @@ func probeBinaryVersionWithPolicy(
 ) (string, bool) {
 	execBin, execArgs, err := resolveLaunchTarget(goos, binPath, []string{"--version"}, searchDirs)
 	if err != nil {
-		return "", false
+		return sanitizeProbeFailure("", "", nil, err), false
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, versionProbeTimeout)
 	defer cancel()

@@ -76,7 +76,7 @@ class ScreenVisualTest {
                     onRefresh = {},
                     onOpenGuest = {},
                     onOpenSettings = {},
-                    onConnect = { _, _ -> },
+                    onConnect = { _, _, _ -> },
                 )
             }
         }
@@ -119,7 +119,7 @@ class ScreenVisualTest {
                     onRefresh = {},
                     onOpenGuest = {},
                     onOpenSettings = {},
-                    onConnect = { _, _ -> },
+                    onConnect = { _, _, _ -> },
                 )
             }
         }
@@ -146,7 +146,7 @@ class ScreenVisualTest {
                     onRefresh = {},
                     onOpenGuest = {},
                     onOpenSettings = {},
-                    onConnect = { target, pin -> connected = target; connectedPin = pin },
+                    onConnect = { target, pin, _ -> connected = target; connectedPin = pin },
                 )
             }
         }
@@ -165,7 +165,7 @@ class ScreenVisualTest {
                 GuestCodeScreen(
                     uiState = AppUiState(booting = false, serverUrl = "https://signal.syngnat.top:8443"),
                     onBack = {},
-                    onConnect = { _, _, _, _ -> },
+                    onConnect = { _, _, _, _, _ -> },
                 )
             }
         }

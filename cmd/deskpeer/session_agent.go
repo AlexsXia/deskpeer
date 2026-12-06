@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/cmd/deskpeer/uibridge"
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/protocol"
 	"syngnat.top/deskpeer/internal/terminal"
@@ -20,6 +21,8 @@ import (
 const (
 	maxAgentToolOutputBytes = 64 * 1024
 	maxDiscardedAgentRuns   = 64
+	agentCatalogFallbackDur = 600 * time.Millisecond
+	agentPtyResizeDebounce  = 140 * time.Millisecond
 )
 
 type agentChatTool struct {
@@ -31,14 +34,24 @@ type agentChatTool struct {
 	expanded bool
 }
 
+type agentMessageBlock struct {
+	kind   string // "text" or "tool"
+	text   string
+	toolID string
+}
+
 type agentChatMessage struct {
 	id               string
 	runID            string
 	role             string // "user", "assistant"
+	agentID          string
+	agentName        string
 	text             string
 	thinking         string
 	thinkingExpanded bool
 	tools            []*agentChatTool
+	blocks           []agentMessageBlock
+	needTextBreak    bool
 	streaming        bool
 	model            string
 	statusText       string
@@ -55,34 +68,56 @@ type sessionAgentState struct {
 	ptyOpenSent    atomic.Bool
 	refreshPending atomic.Bool
 
-	mu              sync.Mutex
-	viewMode        int // 0=chat stream, 1=raw CLI PTY
-	agents          []protocol.AgentDescriptor
-	selectedAgentID string
-	selectedMode    string
-	allowedRoots    []string
-	currentCwd      string
-	browseDir       string
-	dirEntries      []protocol.AgentDirEntry
-	dirPickerOpen   bool
-	historyOpen     bool
-	conversationID  string
-	recentSessions  []protocol.AgentHistoryItem
-	messages        []*agentChatMessage
-	activeRunID     string
-	discardedRuns   map[string]struct{}
-	discardedOrder  []string
-	draft           string
-	statusBanner    string
-	errText         string
-	msgSeq          int
+	mu                   sync.Mutex
+	catalogLoaded        bool
+	catalogFallbackTimer *time.Timer
+	viewMode             int // 0=chat stream, 1=raw CLI PTY
+	agents               []protocol.AgentDescriptor
+	selectedAgentID      string
+	selectedMode         string
+	allowedRoots         []string
+	discoveredWorkspaces []protocol.AgentDiscoveredWorkspace
+	canManageRoots       bool
+	remoteRootDraft      string
+	pendingAuthorizeCwd  string
+	currentCwd           string
+	browseDir            string
+	dirReqID             string
+	dirEntries           []protocol.AgentDirEntry
+	dirPickerOpen        bool
+	historyOpen          bool
+	conversationID       string
+	recentSessions       []protocol.AgentHistoryItem
+	messages             []*agentChatMessage
+	activeRunID          string
+	discardedRuns        map[string]struct{}
+	discardedOrder       []string
+	draft                string
+	statusBanner         string
+	errText              string
+	msgSeq               int
 
-	ptyScreen   *terminal.Screen
-	ptyReady    bool
-	ptyExited   bool
-	ptyExitCode int
-	ptyError    string
-	ptyDraft    string
+	ptyScreen          *terminal.Screen
+	ptyReady           bool
+	ptyExited          bool
+	ptyExitCode        int
+	ptyError           string
+	ptyDraft           string
+	ptyActiveRequestID string
+	ptyDesiredCols     int
+	ptyDesiredRows     int
+	ptySentCols        int
+	ptySentRows        int
+	ptyResizeTimer     *time.Timer
+	ptyResizeDelay     time.Duration
+
+	chatScroll            ui.ScrollState
+	ptyScroll             ui.ScrollState
+	chatScrollSeq         uint64
+	chatScrollAppliedSeq  uint64
+	chatForceScrollBottom bool
+	ptyScrollSeq          uint64
+	ptyScrollAppliedSeq   uint64
 
 	sendFn func(protocol.AgentMessage) error
 }
@@ -151,7 +186,8 @@ func (cs *controllerSession) enableAgentMode() {
 	cs.permissionsMu.Unlock()
 	cs.audioSystemOn.Store(false)
 	cs.audioMicOn.Store(false)
-	cs.requestAgentCatalog()
+	cs.clipboardSyncEnabled.Store(false)
+	cs.scheduleAgentCatalogFallback()
 }
 
 func (a *app) selectedSessionKind() string {
@@ -240,12 +276,71 @@ func (cs *controllerSession) bindAgentChannel() {
 	dc := cs.channels.Agent
 	dc.OnOpen(func() {
 		if cs.isAgentMode() {
-			cs.requestAgentCatalog()
+			// Host pushes the initial catalog on DataChannel open; wait briefly
+			// before issuing a fallback request to avoid duplicate scans.
+			cs.scheduleAgentCatalogFallback()
 		}
+	})
+	dc.OnClose(func() {
+		cs.handleAgentChannelClosed()
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleAgentMessage(msg.Data)
 	})
+}
+
+func (cs *controllerSession) handleAgentChannelClosed() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.ptyOpenSent.Store(false)
+	as.catalogReqSent.Store(false)
+	as.mu.Lock()
+	if as.catalogFallbackTimer != nil {
+		as.catalogFallbackTimer.Stop()
+		as.catalogFallbackTimer = nil
+	}
+	if as.ptyResizeTimer != nil {
+		as.ptyResizeTimer.Stop()
+		as.ptyResizeTimer = nil
+	}
+	as.ptyReady = false
+	as.ptyActiveRequestID = ""
+	if as.activeRunID != "" {
+		runID := as.activeRunID
+		as.discardRunLocked(runID)
+		if m := as.findMessageByRunLocked(runID); m != nil {
+			m.streaming = false
+			if m.errorText == "" {
+				m.errorText = tr("Agent channel is not open. Wait for the connection to recover or reconnect.")
+			}
+			settleRunningToolsLocked(m, "error")
+		}
+		as.activeRunID = ""
+		as.statusBanner = ""
+	}
+	as.mu.Unlock()
+	if !cs.closed.Load() {
+		cs.updateSessionUI(func() {})
+	}
+}
+
+func (cs *controllerSession) cleanupAgentTimers() {
+	if cs == nil || cs.agent == nil {
+		return
+	}
+	as := cs.agent
+	as.mu.Lock()
+	if as.catalogFallbackTimer != nil {
+		as.catalogFallbackTimer.Stop()
+		as.catalogFallbackTimer = nil
+	}
+	if as.ptyResizeTimer != nil {
+		as.ptyResizeTimer.Stop()
+		as.ptyResizeTimer = nil
+	}
+	as.mu.Unlock()
 }
 
 func (cs *controllerSession) handleAgentModeControl(message protocol.ControlMessage) {
@@ -295,6 +390,37 @@ func (cs *controllerSession) sendAgentMsg(msg protocol.AgentMessage) error {
 	return cs.channels.Agent.SendText(string(wire))
 }
 
+func (cs *controllerSession) scheduleAgentCatalogFallback() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	sendFn := as.sendFn
+	loaded := as.catalogLoaded
+	if loaded || !cs.agentChannelReady(sendFn) {
+		as.mu.Unlock()
+		return
+	}
+	if as.catalogFallbackTimer != nil {
+		as.mu.Unlock()
+		return
+	}
+	as.catalogFallbackTimer = time.AfterFunc(agentCatalogFallbackDur, func() {
+		if cs.closed.Load() {
+			return
+		}
+		as.mu.Lock()
+		as.catalogFallbackTimer = nil
+		alreadyLoaded := as.catalogLoaded
+		as.mu.Unlock()
+		if !alreadyLoaded {
+			cs.requestAgentCatalog()
+		}
+	})
+	as.mu.Unlock()
+}
+
 func (cs *controllerSession) requestAgentCatalog() {
 	as := cs.ensureAgentState()
 	if as == nil {
@@ -314,6 +440,29 @@ func (cs *controllerSession) requestAgentCatalog() {
 		RequestID: protocol.NewID(),
 	}); err != nil {
 		as.catalogReqSent.Store(false)
+	}
+}
+
+func (cs *controllerSession) refreshAgentCatalog() {
+	as := cs.ensureAgentState()
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	as.statusBanner = tr("Refreshing remote Agent CLI catalog…")
+	as.errText = ""
+	as.mu.Unlock()
+	cs.updateSessionUI(func() {})
+	if err := cs.sendAgentMsg(protocol.AgentMessage{
+		Type:      protocol.AgentMsgCatalog,
+		RequestID: protocol.NewID(),
+		Refresh:   true,
+	}); err != nil {
+		as.mu.Lock()
+		as.statusBanner = ""
+		as.errText = err.Error()
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
 	}
 }
 
@@ -350,6 +499,10 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		cs.handleAgentCatalog(msg.Catalog)
 	case protocol.AgentMsgDirs:
 		as.mu.Lock()
+		if msg.RequestID != "" && as.dirReqID != "" && msg.RequestID != as.dirReqID {
+			as.mu.Unlock()
+			return
+		}
 		if strings.TrimSpace(msg.Cwd) != "" {
 			as.browseDir = msg.Cwd
 		}
@@ -365,17 +518,43 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 	case protocol.AgentMsgEvent:
 		cs.handleAgentStreamEvent(msg.RunID, msg.Event)
 	case protocol.AgentMsgPtyReady:
+		var needResize bool
+		var targetCols, targetRows int
 		as.mu.Lock()
+		if msg.RequestID != "" && as.ptyActiveRequestID != "" && msg.RequestID != as.ptyActiveRequestID {
+			as.mu.Unlock()
+			return
+		}
 		as.ptyReady = true
 		as.ptyExited = false
 		as.ptyError = ""
+		if msg.Cols > 0 && msg.Rows > 0 {
+			as.ptySentCols, as.ptySentRows = protocol.ClampTerminalSize(msg.Cols, msg.Rows)
+		}
+		if as.ptyDesiredCols > 0 && as.ptyDesiredRows > 0 &&
+			(as.ptyDesiredCols != as.ptySentCols || as.ptyDesiredRows != as.ptySentRows) {
+			needResize = true
+			targetCols, targetRows = as.ptyDesiredCols, as.ptyDesiredRows
+		}
 		if strings.TrimSpace(msg.ConversationID) != "" {
 			as.conversationID = strings.TrimSpace(msg.ConversationID)
 		}
 		as.mu.Unlock()
 		as.ready.Store(true)
+		if needResize {
+			cs.scheduleAgentPtyResize(targetCols, targetRows)
+		}
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgPtyOutput:
+		if !as.ptyOpenSent.Load() {
+			return
+		}
+		as.mu.Lock()
+		stale := msg.RequestID != "" && as.ptyActiveRequestID != "" && msg.RequestID != as.ptyActiveRequestID
+		as.mu.Unlock()
+		if stale {
+			return
+		}
 		data, err := protocol.DecodeAgentPtyData(msg.Data)
 		if err != nil || len(data) == 0 {
 			return
@@ -383,13 +562,24 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 		as.ptyScreen.Write(data)
 		as.mu.Lock()
 		as.ptyReady = true
+		as.ptyScrollSeq++
 		as.mu.Unlock()
 		as.ready.Store(true)
 		cs.scheduleAgentUIRefresh()
 	case protocol.AgentMsgPtyExit:
 		as.mu.Lock()
+		if msg.RequestID != "" && as.ptyActiveRequestID != "" && msg.RequestID != as.ptyActiveRequestID {
+			as.mu.Unlock()
+			return
+		}
+		as.ptyReady = false
 		as.ptyExited = true
 		as.ptyExitCode = msg.ExitCode
+		if as.ptyResizeTimer != nil {
+			as.ptyResizeTimer.Stop()
+			as.ptyResizeTimer = nil
+		}
+		as.ptyScrollSeq++
 		as.mu.Unlock()
 		as.ptyOpenSent.Store(false)
 		as.ptyScreen.Write([]byte(fmt.Sprintf("\r\n[%s: %d]\r\n", tr("Agent exited"), msg.ExitCode)))
@@ -405,22 +595,33 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 		return
 	}
 	var openPTY bool
+	var reopenPTY bool
 	var closePTY bool
 	var statusTitle string
 
 	as.mu.Lock()
+	if as.catalogFallbackTimer != nil {
+		as.catalogFallbackTimer.Stop()
+		as.catalogFallbackTimer = nil
+	}
+	prevRoots := append([]string(nil), as.allowedRoots...)
+	as.catalogLoaded = true
+	as.catalogReqSent.Store(true)
 	as.agents = append([]protocol.AgentDescriptor(nil), cat.Agents...)
 	as.allowedRoots = append([]string(nil), cat.AllowedRoots...)
+	as.discoveredWorkspaces = append([]protocol.AgentDiscoveredWorkspace(nil), cat.DiscoveredWorkspaces...)
+	as.canManageRoots = cat.CanManageRoots
 	as.recentSessions = append([]protocol.AgentHistoryItem(nil), cat.RecentSessions...)
 	as.errText = ""
+	as.statusBanner = ""
 
-	selected := findAgentDescriptor(as.agents, as.selectedAgentID)
+	selected := findSelectableAgentDescriptor(as.agents, as.selectedAgentID)
 	if selected == nil {
-		selected = findAgentDescriptor(as.agents, cat.DefaultAgentID)
+		selected = findSelectableAgentDescriptor(as.agents, cat.DefaultAgentID)
 	}
 	if selected == nil {
 		for i := range as.agents {
-			if as.agents[i].Available {
+			if agentDescriptorSelectable(as.agents[i]) {
 				selected = &as.agents[i]
 				break
 			}
@@ -433,19 +634,48 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 		as.selectedAgentID = selected.ID
 		as.selectedMode = resolveAgentMode(*selected, as.selectedMode)
 		statusTitle = selected.Name
-		if !selected.SupportsStream && selected.SupportsPty {
+		if !selected.SupportsStream && selected.SupportsPty && agentDescriptorSelectable(*selected) {
 			as.viewMode = 1
 			openPTY = true
 		} else if as.viewMode == 1 && !selected.SupportsPty && selected.SupportsStream {
 			as.viewMode = 0
 			closePTY = true
 		}
+	} else {
+		as.selectedAgentID = ""
+		as.selectedMode = ""
 	}
-	if strings.TrimSpace(as.currentCwd) == "" {
-		if strings.TrimSpace(cat.DefaultCwd) != "" {
-			as.currentCwd = strings.TrimSpace(cat.DefaultCwd)
-		} else if len(as.allowedRoots) > 0 {
-			as.currentCwd = as.allowedRoots[0]
+	if len(as.allowedRoots) == 0 {
+		as.currentCwd = ""
+		as.browseDir = ""
+		as.dirEntries = nil
+	} else {
+		if matched := matchAuthorizedRoot(as.pendingAuthorizeCwd, prevRoots, as.allowedRoots); matched != "" {
+			as.pendingAuthorizeCwd = ""
+			as.remoteRootDraft = ""
+			cwdChanged := as.currentCwd != matched
+			as.currentCwd = matched
+			as.browseDir = matched
+			as.dirEntries = nil
+			as.dirPickerOpen = false
+			if cwdChanged {
+				as.conversationID = ""
+				if as.viewMode == 1 {
+					reopenPTY = true
+				}
+			}
+		}
+		if strings.TrimSpace(as.currentCwd) == "" || !uibridge.IsPathWithinAnyRoot(as.currentCwd, as.allowedRoots) {
+			defCwd := strings.TrimSpace(cat.DefaultCwd)
+			if defCwd != "" && uibridge.IsPathWithinAnyRoot(defCwd, as.allowedRoots) {
+				as.currentCwd = defCwd
+			} else {
+				as.currentCwd = as.allowedRoots[0]
+			}
+		}
+		if strings.TrimSpace(as.browseDir) != "" && !uibridge.IsPathWithinAnyRoot(as.browseDir, as.allowedRoots) {
+			as.browseDir = as.currentCwd
+			as.dirEntries = nil
 		}
 	}
 	as.mu.Unlock()
@@ -453,6 +683,8 @@ func (cs *controllerSession) handleAgentCatalog(cat *protocol.AgentCatalog) {
 	as.ready.Store(true)
 	if closePTY {
 		cs.closeAgentPTY()
+	} else if reopenPTY {
+		cs.restartAgentPTY()
 	} else if openPTY {
 		cs.openAgentPTY()
 	}
@@ -482,9 +714,25 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	}
 	as.errText = errText
 	as.statusBanner = ""
-	if as.viewMode == 1 {
-		as.ptyError = errText
-		as.ptyOpenSent.Store(false)
+	if targetRunID == "" {
+		as.pendingAuthorizeCwd = ""
+	}
+	if as.viewMode == 1 && targetRunID == "" {
+		reqID := strings.TrimSpace(msg.RequestID)
+		errCode := strings.ToLower(strings.TrimSpace(msg.ErrorCode))
+		isPtyErr := (reqID != "" && reqID == as.ptyActiveRequestID) ||
+			(!as.ptyReady && as.ptyOpenSent.Load() && reqID == "") ||
+			strings.Contains(errCode, "pty")
+		if isPtyErr {
+			as.ptyError = errText
+			as.ptyReady = false
+			as.ptyActiveRequestID = ""
+			as.ptyOpenSent.Store(false)
+			if as.ptyResizeTimer != nil {
+				as.ptyResizeTimer.Stop()
+				as.ptyResizeTimer = nil
+			}
+		}
 	}
 	if targetRunID != "" {
 		if m := as.findMessageByRunLocked(targetRunID); m != nil {

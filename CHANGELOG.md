@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.0.60
+
+### 中文
+
+- 全面修复全端「远程 Agent CLI」可用性、安全边界与并发稳定性（Go `internal/agentcli` / `internal/hostsession` / `deskpeer-agent`、Desktop Classic/N4、Android N4/Legacy、iOS N4/Legacy）：
+  - **CLI 探测、原生工作区与同账号授权**：扩展 GUI / 系统服务最小 `PATH`（Homebrew、nvm 语义化排序、fnm/volta/asdf/mise、npm/pnpm/bun、`~/.local/bin`、Windows AppData/ProgramFiles 等）并跳过损坏二进制回退健康候选；支持内置 CLI 路径/默认模型/附加参数覆盖与 `refresh` 实时重扫；只读发现 Claude / Codex / Antigravity 原生工作区与历史会话（严格按白名单过滤，访客端不暴露未授权路径与历史）；受信任同账号控制端支持 `add_root` 一键授权工作目录（Windows `LocalSystem` 下严格解析活动控制台用户家目录并 fail-closed），桌面端与移动端补齐空工作区引导态。
+  - **宿主审批隔离与权限防护**：`hostsession` 持久化并透传 `SessionKind`，Agent CLI 审批路径对「仅查看（`ViewOnly`）」决策 fail-closed 拦截；桌面端宿主审批弹窗与悬浮盾按 `SessionKind` 严格隔离，隐藏屏幕共享、只读、信任免审批、暂停输入、文件发送、隐私黑屏与本地输入优先等桌面专属控件，并在 Agent 端将桌面控制命令设为严格 no-op；支持会话中单 Agent / 单目录 / 访客实时吊销与发前取消竞态消除。
+  - **PTY 并发保序、适配器与跨端体验**：Go / Desktop / Android / iOS 统一对 `pty_close`/`pty_open`/`pty_resize` 串行化并按 `request_id` 世代匹配，消除乱序与陈旧帧污染，且非 PTY 错误不再误拆健康运行中的 PTY；修复 Claude `--permission-mode`、Codex `--skip-git-repo-check` 与增量 `codexDelta` 工具输出去重、VT100 中文双宽字符渲染；桌面端在 Agent CLI 模式下隔离桌面快捷键、Windows 键盘钩子与剪贴板轮询，支持 PTY 键盘直接输入与输入框回车提交；Android / iOS 补齐经典主题（`12t`）Agent CLI 入口、Windows `C:\` 路径识别、iOS 浅色模式 Sheet 对比度与 `L10n` 中英文对齐。
+- 修复 Windows 截图工具（PixPin / Snipaste / 微信）剪贴板触发文件误传并加固剪贴板同步安全：
+  - Windows `internal/clipboard` 严格按 `PNG` → `CF_DIBV5` → `CF_DIB`（纯 Go `decodeDIBToPNG` 解码，含维度/像素上限校验与 32-bit BGRX 不透明修正）优先于 `CF_HDROP` 读取，只要剪贴板宣告任意图像格式即永不穿透回退文件；
+  - 默认关闭协议 `ClipboardFiles`（保持 JSON 兼容），后台剪贴板轮询严禁自动上传文件；`filetransfer.Receiver` 默认 fail-closed 拒绝 `PurposeClipboard` 清单并通过有界 FIFO 记录拒绝 ID 以静默吸收旧端流水线续帧（不写盘、不报 `unknown file id`、不弹普通文件进度）；
+  - 桌面控制端剪贴板外发严格受会话窗口焦点门控（切回窗口立即唤醒同步）并接通 N4 工具栏「剪贴板同步」双向暂停开关。
+- 优化全端自定义 STUN/TURN 表单体验（Desktop Classic/N4、Android N4、iOS N4）：
+  - 三态模式（服务端默认 / 仅自建 / 合并模式）提供动态语义说明，补齐表单字段显式 `(必填)` / `(可选)` 标签与信令服务器卡片标题及标签；
+  - 干净默认态自动隐藏冗余节点表单与操作按钮，切回默认模式时忽略隐藏的未完成草稿以避免阻塞保存。
+
+### English
+
+- Comprehensively harden **Remote Agent CLI** usability, security isolation, and concurrency across Go (`internal/agentcli`, `internal/hostsession`, `deskpeer-agent`), Desktop (Classic + N4), Android (N4 + Legacy), and iOS (N4 + Legacy):
+  - **Discovery, native workspaces & owner authorization**: Enrich GUI/service `PATH` probing (Homebrew, semver-sorted nvm, fnm/volta/asdf/mise, npm/pnpm/bun, `~/.local/bin`, Windows AppData/ProgramFiles) and fall through broken binaries to working candidates; add built-in CLI path/model/arg overrides and live `refresh` rescans; safely discover native Claude/Codex/Antigravity workspaces and history (strictly filtered to `AllowedRoots` with zero guest leakage); allow trusted same-account controllers to authorize workspaces via one-click `add_root` (fail-closed console-user home resolution under Windows `LocalSystem`) with empty-workspace onboarding across Desktop and mobile.
+  - **Host approval & session-kind isolation**: Persist and propagate `SessionKind` in `hostsession`, reject `ViewOnly` approval decisions fail-closed for Agent CLI sessions, and isolate Desktop host approval modals and floating shield docks so screen, view-only, trust, pause-input, file-send, privacy-curtain, and local-priority controls never leak into Agent CLI sessions (enforced as no-ops in `deskpeer-agent`); add pre-spawn cancel tracking and live mid-session per-agent/per-root/guest revocation.
+  - **Serialized PTY lifecycle, adapters & client polish**: Serialize `pty_close`/`pty_open`/`pty_resize` with monotonic `request_id` generation matching across Go, Desktop, Android, and iOS so stale frames never pollute active terminals and non-PTY errors never tear down healthy PTYs; fix Claude `--permission-mode`, Codex `--skip-git-repo-check` and incremental `codexDelta` tool-output dedup, and VT100 CJK double-width rendering; isolate Desktop shortcuts, Windows key hooks, and clipboard sync in Agent CLI mode while enabling direct PTY typing and keyboard submit; add Legacy (`12t`) Agent CLI entry points on Android/iOS, Windows `C:\` path detection, iOS Light Mode sheet contrast fixes, and bilingual localization parity.
+- Fix Windows screenshot tools (PixPin / Snipaste / WeChat) triggering unintended file uploads via clipboard and harden clipboard sync safety:
+  - Read Windows clipboard strictly in `PNG` → `CF_DIBV5` → `CF_DIB` (pure-Go `decodeDIBToPNG` with dimension/pixel bounds and 32-bit BGRX alpha fix) order ahead of `CF_HDROP`, never falling through to file paths when any image format is advertised;
+  - Default `ClipboardFiles` to `false` (preserving wire compatibility) and stop background clipboard loops from auto-uploading files; make `filetransfer.Receiver` fail-closed for `PurposeClipboard` manifests with a bounded FIFO of rejected IDs so pipelined chunks/completes from older peers are absorbed silently without disk writes, `unknown file id` errors, or misleading file-transfer banners;
+  - Gate Desktop controller outbound clipboard polling on session window focus (waking immediately on focus) and wire up the N4 toolbar Clipboard Sync toggle to pause both directions cleanly.
+- Polish the cross-platform Custom STUN/TURN relay form UX across Desktop (Classic + N4), Android (N4), and iOS (N4):
+  - Add dynamic explanatory hints for all three modes (Server Default / Custom Only / Merge), explicit `(Required)` / `(Optional)` field labels, and complete Signaling Server card headers/labels;
+  - Hide redundant node editors and action buttons in the clean default state, and ignore hidden incomplete drafts when switching back to Server Default.
+
 ## 0.0.59
 
 ### 中文

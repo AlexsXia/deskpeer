@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +17,10 @@ import (
 )
 
 const (
-	MaxHistoryItems      = 50
-	maxHistoryTitleRunes = 120
+	MaxHistoryItems       = 50
+	maxHistoryTitleRunes  = 120
+	HistorySourceDeskPeer = "deskpeer"
+	HistorySourceNative   = "native"
 )
 
 type historyFile struct {
@@ -122,6 +125,9 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 	item.ConversationID = strings.TrimSpace(item.ConversationID)
 	item.Cwd = strings.TrimSpace(item.Cwd)
 	item.Title = sanitizeHistoryTitle(item.Title)
+	if strings.TrimSpace(item.Source) == "" {
+		item.Source = HistorySourceDeskPeer
+	}
 	if item.AgentID == "" || item.ConversationID == "" {
 		return LoadHistory(path)
 	}
@@ -195,4 +201,153 @@ func sanitizeHistoryTitle(raw string) string {
 	}
 	runes := []rune(joined)
 	return string(runes[:maxHistoryTitleRunes-1]) + "…"
+}
+
+// HistoryStore manages host-local DeskPeer Agent CLI session history and
+// merges it with native CLI sessions discovered under policy.AllowedRoots.
+type HistoryStore struct {
+	path string
+	home string
+}
+
+// NewHistoryStore constructs a HistoryStore backed by path (defaults to
+// EffectiveHistoryPath when path is empty).
+func NewHistoryStore(path string) *HistoryStore {
+	return &HistoryStore{path: strings.TrimSpace(path)}
+}
+
+// NewHistoryStoreForHome constructs a HistoryStore pinned to an explicit home
+// directory for deterministic native session discovery in tests.
+func NewHistoryStoreForHome(path, home string) *HistoryStore {
+	return &HistoryStore{
+		path: strings.TrimSpace(path),
+		home: strings.TrimSpace(home),
+	}
+}
+
+func (s *HistoryStore) resolvedPath() string {
+	if s != nil && s.path != "" {
+		return s.path
+	}
+	return EffectiveHistoryPath()
+}
+
+// Load reads DeskPeer-recorded history items from the backing file.
+func (s *HistoryStore) Load() ([]protocol.AgentHistoryItem, error) {
+	return LoadHistory(s.resolvedPath())
+}
+
+// Record upserts one conversation into the backing history file.
+func (s *HistoryStore) Record(item protocol.AgentHistoryItem) ([]protocol.AgentHistoryItem, error) {
+	return RecordHistory(s.resolvedPath(), item)
+}
+
+// ListWithNative merges DeskPeer's agent-cli-sessions.json with native Claude
+// Code and Codex sessions strictly filtered to policy.AllowedRoots,
+// deduplicated by (agent_id, conversation_id), sorted by UpdatedAt desc, and
+// tagged with Source ("deskpeer" or "native").
+func (s *HistoryStore) ListWithNative(policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	home := ""
+	if s != nil {
+		home = s.home
+	}
+	if home == "" {
+		home = effectiveUserHomeDir()
+	}
+	return ListHistoryWithNativeForHome(s.resolvedPath(), home, policy, agentID, limit)
+}
+
+// ListHistoryWithNative merges DeskPeer history at historyPath with native
+// host CLI sessions for the current/active console user, strictly filtered to
+// policy.AllowedRoots.
+func ListHistoryWithNative(historyPath string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	return ListHistoryWithNativeForHome(historyPath, effectiveUserHomeDir(), policy, agentID, limit)
+}
+
+// ListHistoryWithNativeForHome is the deterministic home-directory variant of
+// ListHistoryWithNative.
+func ListHistoryWithNativeForHome(historyPath, home string, policy Policy, agentID string, limit int) []protocol.AgentHistoryItem {
+	if len(policy.AllowedRoots) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = MaxHistoryItems
+	}
+	filterAgent := strings.ToLower(strings.TrimSpace(agentID))
+
+	merged := make(map[string]protocol.AgentHistoryItem)
+	if strings.TrimSpace(historyPath) != "" {
+		if deskItems, err := LoadHistory(historyPath); err == nil {
+			for _, item := range deskItems {
+				item.AgentID = strings.ToLower(strings.TrimSpace(item.AgentID))
+				item.ConversationID = strings.TrimSpace(item.ConversationID)
+				if item.AgentID == "" || item.ConversationID == "" {
+					continue
+				}
+				if filterAgent != "" && item.AgentID != filterAgent {
+					continue
+				}
+				realCwd, err := ValidateWorkspaceDir(item.Cwd, policy.AllowedRoots)
+				if err != nil {
+					continue
+				}
+				item.Cwd = realCwd
+				item.Title = sanitizeHistoryTitle(item.Title)
+				item.Source = HistorySourceDeskPeer
+				k := item.AgentID + "\x00" + item.ConversationID
+				if prev, exists := merged[k]; !exists || item.UpdatedAt > prev.UpdatedAt {
+					if exists && item.Title == "" {
+						item.Title = prev.Title
+					}
+					merged[k] = item
+				}
+			}
+		}
+	}
+
+	nativeItems := DiscoverNativeSessions(home, policy, filterAgent, max(limit*2, MaxHistoryItems))
+	for _, item := range nativeItems {
+		k := item.AgentID + "\x00" + item.ConversationID
+		if prev, exists := merged[k]; exists {
+			// Keep DeskPeer attribution while adopting newer timestamp or missing title.
+			if item.UpdatedAt > prev.UpdatedAt {
+				prev.UpdatedAt = item.UpdatedAt
+			}
+			if prev.Title == "" && item.Title != "" {
+				prev.Title = item.Title
+			}
+			merged[k] = prev
+			continue
+		}
+		item.Source = HistorySourceNative
+		merged[k] = item
+	}
+
+	if len(merged) == 0 {
+		return nil
+	}
+	out := make([]protocol.AgentHistoryItem, 0, len(merged))
+	for _, item := range merged {
+		out = append(out, item)
+	}
+	sortHistoryItems(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func sortHistoryItems(items []protocol.AgentHistoryItem) {
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].UpdatedAt != items[j].UpdatedAt {
+			return items[i].UpdatedAt > items[j].UpdatedAt
+		}
+		if items[i].Source != items[j].Source {
+			return items[i].Source == HistorySourceDeskPeer
+		}
+		if items[i].AgentID != items[j].AgentID {
+			return items[i].AgentID < items[j].AgentID
+		}
+		return items[i].ConversationID < items[j].ConversationID
+	})
 }

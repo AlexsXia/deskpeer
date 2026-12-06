@@ -63,6 +63,7 @@ object Wire {
     const val AGENT_MAX_EVENT_TEXT_BYTES = 40 * 1024
 
     const val AGENT_MSG_CATALOG = "catalog"
+    const val AGENT_MSG_ADD_ROOT = "add_root"
     const val AGENT_MSG_LIST_DIRS = "list_dirs"
     const val AGENT_MSG_DIRS = "dirs"
     const val AGENT_MSG_RUN = "run"
@@ -478,10 +479,24 @@ data class AgentDescriptor(
     val kind: String = "",
     val version: String = "",
     val available: Boolean = false,
+    @SerialName("disabled") val disabled: Boolean = false,
+    @SerialName("status_reason") val statusReason: String = "",
     @SerialName("supports_stream") val supportsStream: Boolean = false,
     @SerialName("supports_pty") val supportsPty: Boolean = false,
     val modes: List<String> = emptyList(),
     @SerialName("default_mode") val defaultMode: String = "",
+) {
+    val isSelectable: Boolean
+        get() = available && !disabled
+}
+
+@Serializable
+data class AgentDiscoveredWorkspace(
+    val path: String = "",
+    @SerialName("agent_ids") val agentIds: List<String> = emptyList(),
+    val allowed: Boolean = false,
+    @SerialName("session_count") val sessionCount: Int = 0,
+    @SerialName("last_used_at") val lastUsedAt: Long = 0L,
 )
 
 @Serializable
@@ -491,6 +506,7 @@ data class AgentHistoryItem(
     @SerialName("conversation_id") val conversationId: String = "",
     val title: String = "",
     @SerialName("updated_at") val updatedAt: Long = 0L,
+    @SerialName("source") val source: String = "",
 )
 
 @Serializable
@@ -500,6 +516,8 @@ data class AgentCatalog(
     @SerialName("default_agent_id") val defaultAgentId: String = "",
     @SerialName("default_cwd") val defaultCwd: String = "",
     @SerialName("recent_sessions") val recentSessions: List<AgentHistoryItem> = emptyList(),
+    @SerialName("discovered_workspaces") val discoveredWorkspaces: List<AgentDiscoveredWorkspace> = emptyList(),
+    @SerialName("can_manage_roots") val canManageRoots: Boolean = false,
 )
 
 @Serializable
@@ -549,6 +567,7 @@ data class AgentMessage(
     @SerialName("exit_code") val exitCode: Int? = null,
     val error: String? = null,
     @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("refresh") val refresh: Boolean? = null,
 ) {
     companion object {
         fun encodePtyData(raw: ByteArray): String =

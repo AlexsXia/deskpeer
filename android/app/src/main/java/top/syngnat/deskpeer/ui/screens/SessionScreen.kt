@@ -215,22 +215,24 @@ fun SessionScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    DisposableEffect(activity) {
+    DisposableEffect(activity, state.agentMode) {
         if (activity == null) return@DisposableEffect onDispose { }
         val originalOrientation = activity.requestedOrientation
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        val controller = if (state.agentMode) null else WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
             activity.requestedOrientation = originalOrientation
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller?.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    LaunchedEffect(activity, sessionOrientation) {
-        activity?.requestedOrientation = sessionOrientation.toAndroidRequestedOrientation()
+    LaunchedEffect(activity, sessionOrientation, state.agentMode) {
+        if (!state.agentMode) {
+            activity?.requestedOrientation = sessionOrientation.toAndroidRequestedOrientation()
+        }
     }
 
     LaunchedEffect(pointerMode, showMouseButtons, showInlineKeyboard, state.permissions.mouse, state.phase) {
@@ -1211,7 +1213,9 @@ private fun SessionConnectionStage(state: SessionChromeState) {
             Text(
                 text = when (state.phase) {
                     SessionPhase.WAITING_APPROVAL -> stringResource(R.string.session_waiting_body)
-                    SessionPhase.NEGOTIATING -> stringResource(R.string.session_negotiating_body)
+                    SessionPhase.NEGOTIATING -> stringResource(
+                        if (state.agentMode) R.string.agent_session_negotiating_body else R.string.session_negotiating_body,
+                    )
                     else -> state.statusDetail
                 },
                 color = StageMuted,

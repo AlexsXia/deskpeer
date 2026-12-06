@@ -304,8 +304,22 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		expSec = max(0, int(a.hostApproval.ExpiresAt-time.Now().Unix()))
 	}
 	perms := a.hostApprovalPermissions
+	approvalAgent := a.hostApproval.IsAgentCLI()
+	activeAgent := a.hostSession.IsAgentCLI()
+	var approvalPerms []uibridge.HostPermissionToggle
+	if !approvalAgent {
+		approvalPerms = []uibridge.HostPermissionToggle{
+			{Key: "screen", Label: tr("View screen"), Enabled: true, Locked: true},
+			{Key: "input", Label: tr("Mouse & keyboard"), Enabled: perms.Mouse || perms.Keyboard},
+			{Key: "clipboard", Label: tr("Clipboard sync"), Enabled: perms.Clipboard},
+			{Key: "files", Label: tr("File transfer"), Enabled: perms.Files},
+			{Key: "audio", Label: tr("System audio"), Enabled: perms.AudioSystem},
+			{Key: "mic", Label: tr("Microphone"), Enabled: perms.AudioMic},
+		}
+	}
 	return uibridge.HostState{
 		Active:              a.hostSessionActive,
+		IsAgentCLI:          activeAgent,
 		ControllerName:      caller,
 		ControllerOS:        a.hostApproval.ControllerOS,
 		ControllerEmail:     a.hostApproval.ControllerEmail,
@@ -316,23 +330,17 @@ func (a *app) buildN4HostState() uibridge.HostState {
 		Paused:              a.hostSession.Paused,
 		Disconnecting:       a.hostSessionDisconnecting,
 		DisconnectLabel:     a.hostSessionDisconnectLabel(),
-		ShieldExpanded:      a.hostShieldExpanded,
+		ShieldExpanded:      !activeAgent && a.hostShieldExpanded,
 		PrivacyCurtain:      a.hostSession.PrivacyCurtain,
 		PrivacySupported:    privacyCurtainSupported(),
 		LocalInputPriority:  a.hostSession.LocalInputPriority,
 		ApprovalOpen:        a.hostApprovalOpen,
+		ApprovalIsAgentCLI:  approvalAgent,
 		ApprovalSubmitting:  a.hostApprovalSubmitting,
 		ApprovalError:       a.hostApprovalError,
 		ApprovalExpiresSec:  expSec,
-		ApprovalTrustDevice: a.hostApprovalTrust,
-		ApprovalPerms: []uibridge.HostPermissionToggle{
-			{Key: "screen", Label: tr("View screen"), Enabled: true, Locked: true},
-			{Key: "input", Label: tr("Mouse & keyboard"), Enabled: perms.Mouse || perms.Keyboard},
-			{Key: "clipboard", Label: tr("Clipboard sync"), Enabled: perms.Clipboard},
-			{Key: "files", Label: tr("File transfer"), Enabled: perms.Files},
-			{Key: "audio", Label: tr("System audio"), Enabled: perms.AudioSystem},
-			{Key: "mic", Label: tr("Microphone"), Enabled: perms.AudioMic},
-		},
+		ApprovalTrustDevice: !approvalAgent && a.hostApprovalTrust,
+		ApprovalPerms:       approvalPerms,
 	}
 }
 
@@ -347,6 +355,9 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 		ToggleLocalPriority: a.toggleHostLocalPriority,
 		Disconnect:          a.disconnectHostSession,
 		ToggleApprovalPerm: func(key string, on bool) {
+			if a.hostApproval.IsAgentCLI() {
+				return
+			}
 			switch key {
 			case "input":
 				a.hostApprovalPermissions.Mouse = on
@@ -361,9 +372,18 @@ func (a *app) buildN4HostActions() uibridge.HostActions {
 				a.hostApprovalPermissions.AudioMic = on
 			}
 		},
-		SetApprovalTrust: func(v bool) { a.hostApprovalTrust = v },
-		ApproveFull:      func() { a.decideHostApproval(true) },
+		SetApprovalTrust: func(v bool) {
+			if a.hostApproval.IsAgentCLI() {
+				a.hostApprovalTrust = false
+				return
+			}
+			a.hostApprovalTrust = v
+		},
+		ApproveFull: func() { a.decideHostApproval(true) },
 		ApproveViewOnly: func() {
+			if a.hostApproval.IsAgentCLI() {
+				return
+			}
 			viewOnly := protocol.Permissions{Screen: true}
 			a.decideHostApprovalWith(true, viewOnly, false)
 		},

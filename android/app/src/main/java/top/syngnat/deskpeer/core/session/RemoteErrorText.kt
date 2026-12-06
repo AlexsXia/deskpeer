@@ -63,6 +63,23 @@ internal fun remoteErrorStringRes(
     }
 }
 
+internal fun agentErrorStringRes(code: String?): Int? = when (code?.trim()?.lowercase()) {
+    "disabled" -> R.string.agent_error_code_disabled
+    "forbidden" -> R.string.agent_error_code_forbidden
+    "frame_too_large" -> R.string.agent_error_prompt_too_large
+    "conversation_not_allowed" -> R.string.agent_error_code_conversation_not_allowed
+    "pty_input_backpressure" -> R.string.agent_error_code_pty_backpressure
+    "no_allowed_roots" -> R.string.agent_error_code_no_allowed_roots
+    "workspace_not_allowed" -> R.string.agent_error_code_workspace_not_allowed
+    "agent_not_allowed" -> R.string.agent_error_code_agent_not_allowed
+    "stream_not_supported" -> R.string.agent_error_code_stream_not_supported
+    "pty_not_supported" -> R.string.agent_error_code_pty_not_supported
+    "run_already_active" -> R.string.agent_error_code_run_already_active
+    "pty_not_active" -> R.string.agent_error_code_pty_not_active
+    "no_active_console_user" -> R.string.agent_error_code_no_active_console_user
+    else -> null
+}
+
 /** True when a shortcut is the Windows Secure Attention Sequence (Ctrl+Alt+Del). */
 internal fun isSecureAttentionShortcut(modifiers: List<String>, key: String): Boolean {
     val mods = modifiers.map { it.trim().lowercase() }.toSet()

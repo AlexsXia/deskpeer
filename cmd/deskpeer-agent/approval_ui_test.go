@@ -58,3 +58,102 @@ func TestUIApprovalPrompterWaitsForDecision(t *testing.T) {
 		t.Fatal("approval state was not cleared")
 	}
 }
+
+func TestUIApprovalPrompterAgentCLISessionKindAndPermissions(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-approval.json")
+	commandPath := filepath.Join(dir, "host-approval-command.json")
+	prompter := &uiApprovalPrompter{statePath: statePath, commandPath: commandPath}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan consent.Decision, 1)
+	errs := make(chan error, 1)
+	go func() {
+		decision, err := prompter.Ask(ctx, consent.Request{
+			SessionID:    "session-agent-1",
+			SessionKind:  protocol.SessionKindAgent,
+			ControllerID: "guest-1",
+			TargetID:     "target-1",
+			Permissions:  protocol.AgentOnlyPermissions(),
+		})
+		result <- decision
+		errs <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		state, err := hostsession.LoadApproval(statePath)
+		if err == nil && state.SessionID == "session-agent-1" {
+			if state.SessionKind != protocol.SessionKindAgent || !state.IsAgentCLI() {
+				t.Fatalf("state.SessionKind = %q, IsAgentCLI = %v, want agent/true", state.SessionKind, state.IsAgentCLI())
+			}
+			if state.Permissions != protocol.AgentOnlyPermissions() {
+				t.Fatalf("state.Permissions = %#v, want AgentOnlyPermissions", state.Permissions)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent approval state was not written")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := hostsession.RequestApprovalDecisionFull(commandPath, "session-agent-1", hostsession.ActionAllow, protocol.AgentOnlyPermissions(), true); err != nil {
+		t.Fatal(err)
+	}
+	decision := <-result
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	if !decision.Allowed {
+		t.Fatalf("expected agent approval to succeed, got %#v", decision)
+	}
+	if decision.Permissions != protocol.AgentOnlyPermissions() {
+		t.Fatalf("decision.Permissions = %#v, want strict AgentOnlyPermissions (Screen=false)", decision.Permissions)
+	}
+	if decision.TrustController {
+		t.Fatal("Agent CLI UI approval must force TrustController=false")
+	}
+}
+
+func TestUIApprovalPrompterRejectsViewOnlyForAgentCLI(t *testing.T) {
+	dir := t.TempDir()
+	statePath := filepath.Join(dir, "host-approval.json")
+	commandPath := filepath.Join(dir, "host-approval-command.json")
+	prompter := &uiApprovalPrompter{statePath: statePath, commandPath: commandPath}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result := make(chan consent.Decision, 1)
+	errs := make(chan error, 1)
+	go func() {
+		decision, err := prompter.Ask(ctx, consent.Request{
+			SessionID:    "session-agent-viewonly",
+			SessionKind:  protocol.SessionKindAgent,
+			ControllerID: "guest-1",
+			TargetID:     "target-1",
+			Permissions:  protocol.AgentOnlyPermissions(),
+		})
+		result <- decision
+		errs <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		state, err := hostsession.LoadApproval(statePath)
+		if err == nil && state.SessionID == "session-agent-viewonly" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("agent approval state was not written")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Simulate an older/malicious UI sending desktop View-Only permissions (Screen=true, AgentCLI=false).
+	if err := hostsession.RequestApprovalDecisionFull(commandPath, "session-agent-viewonly", hostsession.ActionAllow, protocol.Permissions{Screen: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	decision := <-result
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	if decision.Allowed {
+		t.Fatalf("expected view-only approval to be rejected for Agent CLI, got %#v", decision)
+	}
+}

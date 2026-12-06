@@ -42,6 +42,7 @@ import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
 import top.syngnat.deskpeer.core.session.AgentInteractionMode
+import top.syngnat.deskpeer.core.session.AgentSessionSnapshot
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
 import top.syngnat.deskpeer.core.session.DecoderMode
@@ -509,12 +510,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine?.listAgentDirs(cwd)
     }
 
+    fun refreshAgentCatalog(): Boolean {
+        return sessionEngine?.refreshAgentCatalog() ?: false
+    }
+
+    fun addAgentRoot(path: String): Boolean {
+        return sessionEngine?.addAgentRoot(path) ?: false
+    }
+
+    fun clearAgentError() {
+        sessionEngine?.clearAgentError()
+    }
+
     fun refreshAgentHistory() {
         sessionEngine?.refreshAgentHistory()
     }
 
-    fun sendAgentPrompt(prompt: String) {
-        sessionEngine?.sendAgentPrompt(prompt)
+    fun sendAgentPrompt(prompt: String): Boolean {
+        return sessionEngine?.sendAgentPrompt(prompt) ?: false
     }
 
     fun cancelAgentRun() {
@@ -525,20 +538,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionEngine?.switchAgentMode(mode)
     }
 
-    fun openAgentConversation(item: AgentHistoryItem) {
-        sessionEngine?.openAgentConversation(item)
+    fun openAgentConversation(item: AgentHistoryItem): Boolean {
+        return sessionEngine?.openAgentConversation(item) ?: false
     }
 
     fun newAgentConversation() {
         sessionEngine?.newAgentConversation()
     }
 
-    fun sendAgentPtyText(text: String) {
-        sessionEngine?.sendAgentPtyText(text)
+    fun sendAgentPtyText(text: String): Boolean {
+        return sessionEngine?.sendAgentPtyText(text) ?: false
     }
 
-    fun sendAgentPtyBytes(bytes: ByteArray) {
-        sessionEngine?.sendAgentPtyBytes(bytes)
+    fun sendAgentPtyBytes(bytes: ByteArray): Boolean {
+        return sessionEngine?.sendAgentPtyBytes(bytes) ?: false
     }
 
     fun resizeAgentPty(cols: Int, rows: Int) {
@@ -1295,6 +1308,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retrySessionWithTurn() {
         val target = lastSessionTarget ?: return
+        val savedAgentSnapshot = sessionEngine?.exportAgentSnapshot()
         launchEngine(
             target = target,
             pin = lastSessionPin,
@@ -1302,6 +1316,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             forceTurnOverride = true,
             requestedPermissions = lastSessionPermissions,
             sessionKind = lastSessionKind,
+            initialAgentSnapshot = savedAgentSnapshot,
         )
     }
 
@@ -1329,6 +1344,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionKind: String = SessionKind.DESKTOP,
         resetRetry: Boolean = true,
         initialStatusDetail: String? = null,
+        initialAgentSnapshot: AgentSessionSnapshot? = null,
     ) {
         accountSyncJob?.cancel()
         accountSyncJob = null
@@ -1391,6 +1407,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             initialTurnMaxKbps = initialTurnMaxKbps,
             cachedTurnProbes = turnSnapshot.turnProbes.values.toList(),
             turnProbesFresh = turnProbesFresh,
+            initialAgentSnapshot = initialAgentSnapshot,
             onTurnNodesDiscovered = ::onSessionTurnNodesUpdated,
         )
         engine.setAppBackgrounded(!appInForeground)
@@ -1402,6 +1419,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     hasPin = !lastSessionPin.isNullOrBlank(),
                 )
                 if (canReconnect) {
+                    val savedAgentSnapshot = engine.exportAgentSnapshot()
                     launchEngine(
                         target = reconnectTarget!!,
                         pin = lastSessionPin,
@@ -1411,6 +1429,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         sessionKind = lastSessionKind,
                         resetRetry = true,
                         initialStatusDetail = app.getString(R.string.session_status_reconnecting_background),
+                        initialAgentSnapshot = savedAgentSnapshot,
                     )
                 } else {
                     engine.failAfterBackgroundDrop()
@@ -1453,6 +1472,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             sessionKind = lastSessionKind,
                             resetRetry = false,
                             initialStatusDetail = retryMsg,
+                            initialAgentSnapshot = engine.exportAgentSnapshot(),
                         )
                     }
                     return@collect

@@ -100,6 +100,45 @@ func validateAgyMode(mode string) (string, error) {
 	}
 }
 
+func validateClaudeMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch trimmed {
+	case "acceptEdits", "plan", "dontAsk", "default":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported claude mode %q", trimmed)
+	}
+}
+
+func validateCodexMode(mode string) (string, error) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch trimmed {
+	case "workspace-write", "read-only", "full-auto":
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported codex mode %q", trimmed)
+	}
+}
+
+func codexModeArgs(mode string) []string {
+	switch mode {
+	case "read-only":
+		return []string{"--sandbox", "read-only"}
+	case "workspace-write":
+		return []string{"--sandbox", "workspace-write"}
+	case "full-auto":
+		return []string{"--full-auto"}
+	default:
+		return nil
+	}
+}
+
 func validateExtraArgs(extra []string) ([]string, error) {
 	if len(extra) == 0 {
 		return nil, nil
@@ -202,16 +241,43 @@ func (agyAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string, 
 	if err != nil {
 		return "", nil, err
 	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateAgyMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
 	var args []string
 	if convID != "" {
 		args = append(args, "--conversation", convID)
 	}
+	if mode != "" {
+		args = append(args, "--mode", mode)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
 	return bin, args, nil
 }
 
 // codexAdapter:
-//   - Stream: codex exec --json -C <cwd> [resume <id>] <prompt>
-//   - PTY:    codex -C <cwd> (or codex resume <id>)
+//   - Stream: codex exec --json --skip-git-repo-check -C <cwd> [--sandbox <mode> | --full-auto] [-m <model>] [extra...] [resume <id>] -- <prompt>
+//   - PTY:    codex -C <cwd> [--sandbox <mode> | --full-auto] [-m <model>] [extra...] [resume <id>]
 type codexAdapter struct{}
 
 func (codexAdapter) Kind() string         { return KindCodex }
@@ -235,6 +301,14 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	if cwd == "" || strings.ContainsRune(cwd, 0) {
 		return "", nil, errors.New("codex requires a valid cwd")
 	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateCodexMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
 	modelStr := req.Model
 	if strings.TrimSpace(modelStr) == "" {
 		modelStr = agent.DefaultModel
@@ -247,7 +321,8 @@ func (codexAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (str
 	if err != nil {
 		return "", nil, err
 	}
-	args := []string{"exec", "--json", "-C", cwd}
+	args := []string{"exec", "--json", "--skip-git-repo-check", "-C", cwd}
+	args = append(args, codexModeArgs(mode)...)
 	if model != "" {
 		args = append(args, "-m", model)
 	}
@@ -268,19 +343,45 @@ func (codexAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (string
 	if err != nil {
 		return "", nil, err
 	}
-	if convID != "" {
-		return bin, []string{"resume", convID}, nil
-	}
 	cwd := strings.TrimSpace(req.Cwd)
 	if cwd == "" || strings.ContainsRune(cwd, 0) {
 		return "", nil, errors.New("codex requires a valid cwd")
 	}
-	return bin, []string{"-C", cwd}, nil
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateCodexMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"-C", cwd}
+	args = append(args, codexModeArgs(mode)...)
+	if model != "" {
+		args = append(args, "-m", model)
+	}
+	args = append(args, extra...)
+	if convID != "" {
+		args = append(args, "resume", convID)
+	}
+	return bin, args, nil
 }
 
 // claudeAdapter:
-//   - Stream: claude -p --output-format stream-json --verbose --include-partial-messages [--resume <id>] <prompt>
-//   - PTY:    claude [--resume <id>]
+//   - Stream: claude -p --output-format stream-json --verbose --include-partial-messages [--resume <id>] [--permission-mode <mode>] [--model <model>] [extra...] -- <prompt>
+//   - PTY:    claude [--resume <id>] [--permission-mode <mode>] [--model <model>] [extra...]
 type claudeAdapter struct{}
 
 func (claudeAdapter) Kind() string         { return KindClaude }
@@ -300,6 +401,14 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	if err != nil {
 		return "", nil, err
 	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateClaudeMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
 	modelStr := req.Model
 	if strings.TrimSpace(modelStr) == "" {
 		modelStr = agent.DefaultModel
@@ -315,6 +424,9 @@ func (claudeAdapter) BuildStreamCmd(agent DetectedAgent, req CommandRequest) (st
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"}
 	if convID != "" {
 		args = append(args, "--resume", convID)
+	}
+	if mode != "" && mode != "default" {
+		args = append(args, "--permission-mode", mode)
 	}
 	if model != "" {
 		args = append(args, "--model", model)
@@ -333,16 +445,43 @@ func (claudeAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if err != nil {
 		return "", nil, err
 	}
+	modeStr := req.Mode
+	if strings.TrimSpace(modeStr) == "" {
+		modeStr = agent.DefaultMode
+	}
+	mode, err := validateClaudeMode(modeStr)
+	if err != nil {
+		return "", nil, err
+	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
 	var args []string
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
+	if mode != "" && mode != "default" {
+		args = append(args, "--permission-mode", mode)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
 	return bin, args, nil
 }
 
 // geminiAdapter:
-//   - Stream: gemini --prompt=<prompt> --output-format stream-json [--resume <id>]
-//   - PTY:    gemini [--resume <id>]
+//   - Stream: gemini --prompt=<prompt> --output-format stream-json [--resume <id>] [--model <model>] [extra...]
+//   - PTY:    gemini [--resume <id>] [--model <model>] [extra...]
 type geminiAdapter struct{}
 
 func (geminiAdapter) Kind() string         { return KindGemini }
@@ -394,10 +533,26 @@ func (geminiAdapter) BuildPTYCmd(agent DetectedAgent, req CommandRequest) (strin
 	if err != nil {
 		return "", nil, err
 	}
+	modelStr := req.Model
+	if strings.TrimSpace(modelStr) == "" {
+		modelStr = agent.DefaultModel
+	}
+	model, err := validateSafeToken("model", modelStr, 128)
+	if err != nil {
+		return "", nil, err
+	}
+	extra, err := validateExtraArgs(agent.ExtraArgs)
+	if err != nil {
+		return "", nil, err
+	}
 	var args []string
 	if convID != "" {
 		args = append(args, "--resume", convID)
 	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, extra...)
 	return bin, args, nil
 }
 

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,12 +173,17 @@ type controllerSession struct {
 	scrollRemX       float64
 	scrollRemY       float64
 
-	clipboardOnce       sync.Once
-	clipboardMu         sync.Mutex
-	clipboardHash       [32]byte
-	clipboardFileMu     sync.Mutex
-	clipboardFileCancel context.CancelFunc
-	clipboardFileSeq    uint64
+	clipboardOnce        sync.Once
+	clipboardMu          sync.Mutex
+	clipboardHash        [32]byte
+	clipboardSyncEnabled atomic.Bool
+	clipboardWakeCh      chan struct{}
+	clipboardBackend     clipboard.Backend
+	clipboardSendFn      func([]byte) error
+	controlSendFn        func(protocol.ControlMessage) error
+	clipboardFileMu      sync.Mutex
+	clipboardFileCancel  context.CancelFunc
+	clipboardFileSeq     uint64
 	filesReady          bool
 	fileMu              sync.Mutex
 	fileClosed          bool
@@ -478,11 +482,12 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
 			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind),
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), clipboardWakeCh: make(chan struct{}, 1), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
 			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
 		cs.audioMicOn.Store(false)
+		cs.clipboardSyncEnabled.Store(requestedPerms.Clipboard && !cs.isAgentMode())
 		cs.permissions = requestedPerms
 		cs.bindChannels()
 		peer.OnTrack(cs.attachVideoTrack)
@@ -627,7 +632,9 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			a.status = "Session connecting"
 			cs.initDesktopBitmap()
 			cs.sessionWinFocused.Store(true)
-			cs.startWinKeyHook()
+			if !cs.isAgentMode() {
+				cs.startWinKeyHook()
+			}
 			if existing := a.sessionWin.Load(); existing != nil {
 				existing.SetTitle("DeskPeer — " + device.Name)
 				existing.Update(func() {})
@@ -674,7 +681,9 @@ func (cs *controllerSession) bindChannels() {
 		cs.handleControl(msg.Data)
 	})
 	cs.channels.Control.OnOpen(func() {
-		cs.sendAudioState()
+		if !cs.isAgentMode() {
+			cs.sendAudioState()
+		}
 	})
 	cs.channels.AudioSystem.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleAudio(audio.SourceSystem, msg.Data)
@@ -709,7 +718,9 @@ func (cs *controllerSession) bindChannels() {
 		})
 	}
 	cs.channels.Clipboard.OnOpen(func() {
-		cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
+		if !cs.isAgentMode() {
+			cs.clipboardOnce.Do(func() { go cs.clipboardLoop() })
+		}
 	})
 	cs.channels.Clipboard.OnMessage(func(msg webrtc.DataChannelMessage) {
 		cs.handleClipboard(msg.Data)
@@ -871,72 +882,6 @@ func (cs *controllerSession) filesAvailable() bool {
 	return cs.filesReady && cs.channels.Files != nil && !cs.closed.Load()
 }
 
-func (cs *controllerSession) startClipboardFiles(paths []string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cs.clipboardFileMu.Lock()
-	previous := cs.clipboardFileCancel
-	seq := cs.clipboardFileSeq + 1
-	cs.clipboardFileSeq = seq
-	cs.clipboardFileCancel = cancel
-	cs.clipboardFileMu.Unlock()
-	if previous != nil {
-		previous()
-	}
-	go func() {
-		select {
-		case <-cs.done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	go func() {
-		defer func() {
-			cs.clipboardFileMu.Lock()
-			if cs.clipboardFileSeq == seq {
-				cs.clipboardFileCancel = nil
-			}
-			cs.clipboardFileMu.Unlock()
-			cancel()
-		}()
-		cs.sendClipboardFiles(ctx, paths)
-	}()
-}
-
-func (cs *controllerSession) cancelClipboardFiles() {
-	cs.clipboardFileMu.Lock()
-	cancel := cs.clipboardFileCancel
-	cs.clipboardFileCancel = nil
-	cs.clipboardFileSeq++
-	cs.clipboardFileMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (cs *controllerSession) sendClipboardFiles(ctx context.Context, paths []string) {
-	cs.sendFilesMu.Lock()
-	defer cs.sendFilesMu.Unlock()
-	if ctx.Err() != nil || !cs.permissionSnapshot().ClipboardFiles || !cs.permissionSnapshot().Files || !cs.filesAvailable() {
-		return
-	}
-	err := filetransfer.SendClipboardBatch(ctx.Done(), paths, cs.channels.Files.Send, cs.channels.Files.BufferedAmount, func(event filetransfer.Event) {
-		cs.updateSessionUI(func() {
-			cs.status = fmt.Sprintf(tr("Sending clipboard file %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
-		})
-	})
-	if err != nil {
-		if ctx.Err() == nil {
-			cs.updateSessionUI(func() {
-				cs.status = tr("Clipboard file transfer failed: ") + err.Error()
-			})
-		}
-		return
-	}
-	cs.updateSessionUI(func() {
-		cs.status = fmt.Sprintf(tr("Clipboard files sent: %d"), len(paths))
-	})
-}
-
 func (cs *controllerSession) handleFile(data []byte) {
 	if !cs.permissionSnapshot().Files {
 		return
@@ -947,8 +892,12 @@ func (cs *controllerSession) handleFile(data []byte) {
 	}
 	event, err := receiver.Handle(data)
 	if err != nil {
+		if errors.Is(err, filetransfer.ErrClipboardFilesDisabled) {
+			log.Printf("session %s ignoring clipboard file transfer (disabled)", cs.id)
+			return
+		}
 		log.Printf("session %s file receive failed: %v", cs.id, err)
-		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
+		_ = cs.sendControlMsg(protocol.ControlMessage{Type: protocol.ControlError, Code: protocol.ErrorCodeFileTransfer, Message: "File receive failed: " + err.Error()})
 		cs.updateFileTransfer("receive", "", tr("File transfer"), err.Error(), 0, 0, false, badgeDanger, 0)
 		cs.updateSessionUI(func() {
 			cs.status = tr("File receive failed: ") + err.Error()
@@ -967,9 +916,6 @@ func (cs *controllerSession) handleFile(data []byte) {
 			cs.status = fmt.Sprintf(tr("Receiving %s: %d/%d"), event.Manifest.Name, event.Sent, event.Total)
 		})
 	case "complete":
-		_ = session.SendControl(cs.channels.Control, protocol.ControlMessage{
-			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
-		})
 		if event.Manifest.Purpose == filetransfer.PurposeClipboard {
 			if !cs.permissionSnapshot().ClipboardFiles {
 				return
@@ -979,6 +925,9 @@ func (cs *controllerSession) handleFile(data []byte) {
 			}
 			return
 		}
+		_ = cs.sendControlMsg(protocol.ControlMessage{
+			Type: protocol.ControlFileProgress, FileID: event.Manifest.ID, FileName: event.Manifest.Name, FilePath: event.Path, FileDone: true, Sent: event.Sent, Total: event.Total,
+		})
 		log.Printf("session %s file received (%s -> %s)", cs.id, event.Manifest.Name, event.Path)
 		cs.markFileTransferCompleted("receive", event.Manifest.ID, event.Manifest.Name, event.Path, event.Total)
 		cs.updateSessionUI(func() {
@@ -1005,35 +954,6 @@ func (cs *controllerSession) fileReceiver() *filetransfer.Receiver {
 	return cs.fileRx
 }
 
-func (cs *controllerSession) setClipboardFiles(paths []string) {
-	data, err := clipboard.EncodeFiles(paths)
-	if err != nil {
-		cs.updateSessionUI(func() {
-			cs.status = tr("Clipboard update failed")
-		})
-		return
-	}
-	sum, err := clipboard.FilesHash(paths)
-	if err != nil {
-		cs.updateSessionUI(func() {
-			cs.status = tr("Clipboard update failed")
-		})
-		return
-	}
-	cs.clipboardMu.Lock()
-	cs.clipboardHash = sum
-	cs.clipboardMu.Unlock()
-	if err := clipboard.New().Write(clipboard.KindFiles, data); err != nil {
-		cs.updateSessionUI(func() {
-			cs.status = tr("Clipboard update failed")
-		})
-		return
-	}
-	cs.updateSessionUI(func() {
-		cs.status = fmt.Sprintf(tr("Clipboard files ready to paste: %d"), len(paths))
-	})
-}
-
 func sessionDownloadDir() string {
 	if dir := strings.TrimSpace(os.Getenv("DESKPEER_DOWNLOAD_DIR")); dir != "" {
 		return dir
@@ -1052,113 +972,7 @@ func (cs *controllerSession) closeDone() {
 		}
 	})
 }
-func (cs *controllerSession) clipboardLoop() {
-	backend := clipboard.New()
-	counter, hasCounter := backend.(clipboard.ChangeCounter)
-	var lastChange uint64
-	var hasLastChange bool
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-cs.done:
-			return
-		case <-ticker.C:
-		}
-		closed := cs.closed.Load()
-		if closed || (!cs.permissionSnapshot().Clipboard && !cs.permissionSnapshot().ClipboardFiles) || cs.channels.Clipboard == nil || cs.channels.Clipboard.BufferedAmount() > 2<<20 {
-			if closed {
-				return
-			}
-			continue
-		}
-		var seq uint64
-		var validSeq bool
-		if hasCounter {
-			seq, validSeq = counter.ChangeCount()
-			if validSeq && hasLastChange && seq == lastChange {
-				continue
-			}
-		}
-		kind, data, err := backend.Read()
-		if validSeq {
-			lastChange, hasLastChange = seq, true
-		}
-		if err != nil || len(data) == 0 || len(data) > clipboard.MaxBytes {
-			continue
-		}
-		var sum [32]byte
-		var paths []string
-		if kind == clipboard.KindFiles {
-			paths, err = clipboard.DecodeFiles(data)
-			if err != nil {
-				continue
-			}
-			sum, err = clipboard.FilesHash(paths)
-			if err != nil {
-				continue
-			}
-		} else {
-			sum = clipboardHash(kind, data)
-		}
-		cs.clipboardMu.Lock()
-		same := sum == cs.clipboardHash
-		cs.clipboardMu.Unlock()
-		if same {
-			continue
-		}
-		if kind == clipboard.KindFiles {
-			if !cs.permissionSnapshot().ClipboardFiles || !cs.permissionSnapshot().Files || !cs.filesAvailable() {
-				continue
-			}
-			cs.clipboardMu.Lock()
-			cs.clipboardHash = sum
-			cs.clipboardMu.Unlock()
-			cs.startClipboardFiles(paths)
-			continue
-		}
-		if !cs.permissionSnapshot().Clipboard {
-			continue
-		}
-		if err := cs.channels.Clipboard.Send(session.EncodeFrame(byte(kind), data)); err != nil {
-			continue
-		}
-		cs.clipboardMu.Lock()
-		cs.clipboardHash = sum
-		cs.clipboardMu.Unlock()
-	}
-}
 
-func (cs *controllerSession) handleClipboard(data []byte) {
-	if !cs.permissionSnapshot().Clipboard {
-		return
-	}
-	rawKind, payload, err := session.DecodeFrame(data)
-	if err != nil {
-		return
-	}
-	kind := clipboard.Kind(rawKind)
-	if err := clipboard.ValidateWire(kind, payload); err != nil {
-		return
-	}
-	cs.clipboardMu.Lock()
-	cs.clipboardHash = clipboardHash(kind, payload)
-	cs.clipboardMu.Unlock()
-	if err := clipboard.New().Write(kind, payload); err != nil {
-		cs.updateSessionUI(func() {
-			cs.status = tr("Clipboard update failed")
-		})
-	}
-}
-
-func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
-	hash := sha256.New()
-	hash.Write([]byte{byte(kind)})
-	hash.Write(data)
-	var out [32]byte
-	copy(out[:], hash.Sum(nil))
-	return out
-}
 func (cs *controllerSession) handleControl(data []byte) {
 	message, err := session.DecodeControl(data)
 	if err != nil {
@@ -1475,7 +1289,7 @@ func (a *app) sessionView(c *ui.Context) {
 					}
 					renderSessionStageOverlay(c, p, stageStatus, a.closeSession)
 				})
-				if cs != nil {
+				if cs != nil && !cs.isAgentMode() {
 					cs.diagnosticsDrawer(c, p)
 				}
 			})
@@ -2051,7 +1865,7 @@ func (cs *controllerSession) tryHandleShortcutKeyEvent(ev ui.InputEvent) bool {
 }
 
 func (a *app) registerSessionWindowShortcuts(c *ui.Context, cs *controllerSession) {
-	if a == nil || c == nil {
+	if a == nil || c == nil || (cs != nil && cs.isAgentMode()) {
 		return
 	}
 	prefs := a.shortcutPrefs()
@@ -2286,6 +2100,10 @@ func (cs *controllerSession) setPermissions(permissions protocol.Permissions) {
 		if cs.micPlayer != nil {
 			cs.micPlayer.SetMuted(true)
 		}
+	}
+	if !permissions.Clipboard {
+		cs.clipboardSyncEnabled.Store(false)
+		cs.cancelClipboardFiles()
 	}
 }
 
@@ -2864,6 +2682,7 @@ func (cs *controllerSession) close() {
 	cs.cancelPendingScroll()
 	cs.stopRequestTimeout()
 	cs.stopNegotiationTimeout()
+	cs.cleanupAgentTimers()
 	cs.stopWinKeyHook()
 	cs.releaseAll()
 	cs.closeDone()

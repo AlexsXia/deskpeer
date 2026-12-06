@@ -176,6 +176,10 @@ func (a *app) collapseHostSessionOverlay() {
 }
 
 func (a *app) toggleHostShieldExpanded() {
+	if a.hostSession.IsAgentCLI() {
+		a.hostShieldExpanded = false
+		return
+	}
 	a.hostShieldExpanded = !a.hostShieldExpanded
 	a.applyHostOverlayBounds()
 }
@@ -366,9 +370,12 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 	}
 
 	hc := c.Preferences().HighContrast
+	isAgent := a.hostSession.IsAgentCLI()
 	dot, _, iconColor, borderColor, badgeBG := a.hostOverlayStatusVisual(p, hc)
 	titleKey := "Remote session active"
-	if a.hostSession.Paused {
+	if isAgent {
+		titleKey = "Remote Agent CLI active"
+	} else if a.hostSession.Paused {
 		titleKey = "Remote mouse & keyboard input paused"
 	}
 
@@ -405,6 +412,14 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 
 		// Action toolbar rows
 		ui.Column(c).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
+			if isAgent {
+				tText(c, "Whitelisted AI CLIs in allowed workspaces · No screen/input/shell").FontSize(10.5).LineHeight(1.35).TextColor(p.TextMuted)
+				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
+					sessionToolButton(c, p, a.hostSessionDisconnectLabel(), false, true, a.hostSessionDisconnecting, a.disconnectHostSession).
+						Grow(1).Basis(0).MinWidth(0).Justify(ui.Center).Height(32)
+				})
+				return
+			}
 			pauseLabel := "Pause Remote Input"
 			if a.hostSession.Paused {
 				pauseLabel = "Resume Remote Input"
@@ -430,7 +445,7 @@ func (a *app) hostSessionExpandedView(c *ui.Context, p palette, radius float32) 
 		})
 
 		// On-demand Shield Panel (Privacy Curtain, Local Input Priority, Permissions, Audit Feed)
-		if a.hostShieldExpanded {
+		if !isAgent && a.hostShieldExpanded {
 			ui.Box(c).Height(1).WidthPercent(100).Background(p.Border)
 			ui.Column(c).Grow(1).WidthPercent(100).Padding(10, 12).Gap(8).Children(func() {
 				if privacycurtain.Supported() {

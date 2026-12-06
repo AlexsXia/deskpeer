@@ -35,8 +35,14 @@ struct N4AgentMessageRow: View {
         let segments = AgentMarkdownSplitter.split(message.text)
 
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
-            if message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
+            if !message.agentName.isEmpty || message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
                 HStack(spacing: 6) {
+                    if !message.agentName.isEmpty {
+                        Text(message.agentName)
+                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                            .foregroundStyle(n4.stageText)
+                            .lineLimit(1)
+                    }
                     if message.isStreaming {
                         ProgressView().tint(n4.stageAccent).controlSize(.mini)
                     }
@@ -293,97 +299,5 @@ private struct N4AgentCodeBlockCard: View {
         }
         .clipShape(shape)
         .overlay(shape.stroke(n4.stageBorder, lineWidth: 1))
-    }
-}
-
-struct N4AgentChatComposer: View {
-    @Environment(\.n4Palette) private var n4
-    @Binding var promptText: String
-    let modes: [String]
-    let selectedMode: String
-    let hasAgent: Bool
-    let isRunning: Bool
-    let onSelectMode: (String) -> Void
-    let onSend: () -> Void
-    let onCancel: () -> Void
-
-    @FocusState private var composerFocused: Bool
-
-    var body: some View {
-        let fieldShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusMd, style: .continuous)
-        let canSend = !promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && hasAgent && !isRunning
-
-        VStack(spacing: N4TokensGen.spaceS2) {
-            if !modes.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(modes, id: \.self) { m in
-                            let selected = (m == selectedMode)
-                            Button {
-                                onSelectMode(m)
-                            } label: {
-                                Text(m)
-                                    .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(selected ? n4.stageBg : n4.stageMuted)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? n4.stageAccent : n4.stageRaised, in: Capsule())
-                                    .overlay(Capsule().stroke(selected ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-
-            HStack(alignment: .bottom, spacing: N4TokensGen.spaceS2) {
-                TextField(L10n.t("输入任务或问题，发送给远程 Agent…"), text: $promptText, axis: .vertical)
-                    .font(.system(size: N4TokensGen.textBase))
-                    .foregroundStyle(n4.stageText)
-                    .lineLimit(1...5)
-                    .focused($composerFocused)
-                    .padding(.horizontal, N4TokensGen.spaceS3)
-                    .padding(.vertical, 10)
-                    .background(n4.stageBg, in: fieldShape)
-                    .overlay(fieldShape.stroke(composerFocused ? n4.stageAccent : n4.stageBorder, lineWidth: 1))
-
-                if isRunning {
-                    Button(action: onCancel) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "stop.fill").font(.system(size: 12, weight: .bold))
-                            Text(L10n.t("停止")).font(.system(size: N4TokensGen.textSm, weight: .bold))
-                        }
-                        .foregroundStyle(n4.stageText)
-                        .padding(.horizontal, N4TokensGen.spaceS3)
-                        .frame(minHeight: 42)
-                        .background(n4.stageDanger, in: fieldShape)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button {
-                        composerFocused = false
-                        onSend()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
-                            Text(L10n.t("发送")).font(.system(size: N4TokensGen.textSm, weight: .bold))
-                        }
-                        .foregroundStyle(n4.stageBg)
-                        .padding(.horizontal, N4TokensGen.spaceS3)
-                        .frame(minHeight: 42)
-                        .background(n4.stageAccent, in: fieldShape)
-                        .opacity(canSend ? 1.0 : 0.45)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                }
-            }
-        }
-        .padding(.horizontal, N4TokensGen.spaceS3)
-        .padding(.vertical, N4TokensGen.spaceS2)
-        .background(n4.stageSurface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(n4.stageBorder).frame(height: 1)
-        }
     }
 }
