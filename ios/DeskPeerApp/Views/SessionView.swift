@@ -37,7 +37,7 @@ struct SessionView: View {
             p.stageBlack.ignoresSafeArea()
 
             if state.phase == .connected {
-                if state.headlessMode {
+                if state.shellMode || state.headlessMode {
                     TerminalSessionView(
                         engine: engine,
                         state: state,
@@ -53,17 +53,17 @@ struct SessionView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .statusBarHidden(state.phase == .connected && !state.headlessMode && !controlsVisible)
+        .statusBarHidden(state.phase == .connected && !state.shellMode && !state.headlessMode && !controlsVisible)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
-            if state.headlessMode {
+            if state.shellMode || state.headlessMode {
                 AppOrientationController.shared.resetToDefault()
             } else {
                 AppOrientationController.shared.apply(sessionOrientation: sessionOrientation)
             }
         }
-        .onChange(of: state.headlessMode) { isHeadless in
-            if isHeadless {
+        .onChange(of: state.shellMode || state.headlessMode) { isTerminal in
+            if isTerminal {
                 AppOrientationController.shared.resetToDefault()
             }
         }
@@ -486,7 +486,7 @@ struct SessionView: View {
                         .frame(width: 10, height: 10)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(state.targetName.isEmpty ? "远程桌面会话" : state.targetName)
+                        Text(state.targetName.isEmpty ? (state.shellMode ? L10n.t("远程 Shell") : L10n.t("远程桌面")) : state.targetName)
                             .font(.headline.weight(.semibold))
                             .foregroundColor(p.stageText)
                             .lineLimit(1)
@@ -747,12 +747,18 @@ struct SessionView: View {
 
     private func phaseSubtitle(state: SessionUiState) -> String {
         switch state.phase {
-        case .connecting: return "正在协商 ICE / WebRTC 媒体通道..."
-        case .waitingApproval: return "正在进行零信任设备鉴权..."
-        case .negotiating: return "正在建立端到端安全媒体流..."
-        case .connected: return "实时远控已就绪"
-        case .ended: return "远程会话已结束"
-        case .error: return "未能完成远程连接"
+        case .connecting:
+            return state.shellMode ? L10n.t("正在连接远程 Shell…") : L10n.t("正在恢复安全会话…")
+        case .waitingApproval:
+            return state.shellMode ? L10n.t("等待对方允许远程 Shell 接入") : L10n.t("等待对方电脑确认")
+        case .negotiating:
+            return state.shellMode ? L10n.t("正在建立远程 Shell 安全通道") : L10n.t("正在建立安全媒体通道")
+        case .connected:
+            return state.shellMode ? L10n.t("远程命令行已就绪") : L10n.t("WebRTC P2P 已直连")
+        case .ended:
+            return state.shellMode ? L10n.t("远程 Shell 会话已结束") : L10n.t("远程会话已结束")
+        case .error:
+            return state.shellMode ? L10n.t("远程 Shell 连接中断或未建立") : L10n.t("连接中断或未建立")
         }
     }
 }

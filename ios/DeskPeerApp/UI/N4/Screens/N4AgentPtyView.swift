@@ -2,24 +2,6 @@ import DeskPeerCore
 import SwiftUI
 import UIKit
 
-private struct N4AgentSoftKey: Identifiable {
-    let id: String
-    let label: String
-    let sequence: String
-    let isDanger: Bool
-
-    static let defaults: [N4AgentSoftKey] = [
-        N4AgentSoftKey(id: "esc", label: "Esc", sequence: "\u{1B}", isDanger: false),
-        N4AgentSoftKey(id: "tab", label: "Tab", sequence: "\t", isDanger: false),
-        N4AgentSoftKey(id: "ctrl-c", label: "Ctrl+C", sequence: "\u{03}", isDanger: true),
-        N4AgentSoftKey(id: "ctrl-d", label: "Ctrl+D", sequence: "\u{04}", isDanger: false),
-        N4AgentSoftKey(id: "up", label: "↑", sequence: "\u{1B}[A", isDanger: false),
-        N4AgentSoftKey(id: "down", label: "↓", sequence: "\u{1B}[B", isDanger: false),
-        N4AgentSoftKey(id: "left", label: "←", sequence: "\u{1B}[D", isDanger: false),
-        N4AgentSoftKey(id: "right", label: "→", sequence: "\u{1B}[C", isDanger: false),
-    ]
-}
-
 struct N4AgentPtyView: View {
     @ObservedObject var agentStore: SessionAgentStore
     let activeAgentName: String
@@ -28,6 +10,8 @@ struct N4AgentPtyView: View {
     @Environment(\.n4Palette) private var n4
     @State private var inputText: String = ""
     @State private var copiedFeedback: Bool = false
+    @State private var autoFollowBottom: Bool = true
+    @State private var ctrlLatched: Bool = false
     @State private var lastMeasuredCols: Int = 0
     @State private var lastMeasuredRows: Int = 0
     @FocusState private var inputFocused: Bool
@@ -134,41 +118,60 @@ struct N4AgentPtyView: View {
 
     private var terminalCanvas: some View {
         ScrollViewReader { proxy in
-            ScrollView([.vertical, .horizontal], showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if renderedOutput.isEmpty {
-                        Text(st.ptyReady ? L10n.t("Agent 终端已连接，输入指令开始交互。") : L10n.t("正在等待远程 Agent 终端输出…"))
-                            .font(.system(size: N4TokensGen.textSm, design: .monospaced))
-                            .foregroundStyle(n4.stageMuted)
-                            .padding(.vertical, N4TokensGen.spaceS1)
-                    } else {
-                        Text(renderedOutput)
-                            .font(.system(size: N4TokensGen.textSm, design: .monospaced))
-                            .foregroundStyle(n4.stageText)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: true, vertical: true)
-                    }
-                    Color.clear
-                        .frame(height: 1)
-                        .id("n4-agent-pty-bottom")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, N4TokensGen.spaceS3)
-                .padding(.vertical, N4TokensGen.spaceS3)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { applyCanvasSize(geo.size) }
-                        .onChange(of: geo.size) { newSize in
-                            applyCanvasSize(newSize)
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if renderedOutput.isEmpty {
+                            Text(st.ptyReady ? L10n.t("Agent 终端已连接，输入指令开始交互。") : L10n.t("正在等待远程 Agent 终端输出…"))
+                                .font(.system(size: N4TokensGen.textSm, design: .monospaced))
+                                .foregroundStyle(n4.stageMuted)
+                                .padding(.vertical, N4TokensGen.spaceS1)
+                        } else {
+                            Text(renderedOutput)
+                                .font(.system(size: N4TokensGen.textSm, design: .monospaced))
+                                .foregroundStyle(n4.stageText)
+                                .lineSpacing(3)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: true, vertical: true)
                         }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("n4-agent-pty-bottom")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, N4TokensGen.spaceS3)
+                    .padding(.vertical, N4TokensGen.spaceS3)
                 }
-            )
-            .onChange(of: scrollToken) { _ in
-                proxy.scrollTo("n4-agent-pty-bottom", anchor: .bottom)
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8).onChanged { val in
+                        if val.translation.height > 12 {
+                            autoFollowBottom = false
+                        }
+                    }
+                )
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { applyCanvasSize(geo.size) }
+                            .onChange(of: geo.size) { newSize in
+                                applyCanvasSize(newSize)
+                            }
+                    }
+                )
+                .onChange(of: scrollToken) { _ in
+                    guard autoFollowBottom else { return }
+                    proxy.scrollTo("n4-agent-pty-bottom", anchor: .bottom)
+                }
+
+                if !autoFollowBottom && !renderedOutput.isEmpty {
+                    N4TerminalJumpToBottomButton {
+                        autoFollowBottom = true
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo("n4-agent-pty-bottom", anchor: .bottom)
+                        }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -176,44 +179,30 @@ struct N4AgentPtyView: View {
     }
 
     private var softKeyStrip: some View {
-        let shape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(N4AgentSoftKey.defaults) { key in
-                    Button {
-                        agentStore.sendPtyText(key.sequence)
-                    } label: {
-                        Text(key.label)
-                            .font(.system(size: N4TokensGen.textXs, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(key.isDanger ? n4.stageDanger : n4.stageText)
-                            .padding(.horizontal, 11)
-                            .frame(minWidth: 44, minHeight: 36)
-                            .background(n4.stageRaised, in: shape)
-                            .overlay(shape.stroke(key.isDanger ? n4.stageDanger.opacity(0.45) : n4.stageBorder, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(inputDisabled)
-                    .opacity(inputDisabled ? 0.45 : 1.0)
-                }
-
-                softActionButton(label: L10n.t("粘贴"), disabled: inputDisabled) {
-                    if let clip = UIPasteboard.general.string, !clip.isEmpty {
-                        agentStore.sendPtyText(clip)
-                    }
-                }
-                softActionButton(label: L10n.t("清空"), disabled: false) {
-                    agentStore.clearPty()
-                }
-                softActionButton(label: L10n.t("重启"), disabled: false) {
-                    agentStore.restartPty()
+        N4TerminalSoftKeyStrip(
+            ctrlLatched: $ctrlLatched,
+            inputDisabled: inputDisabled,
+            onSendSequence: { seq in
+                autoFollowBottom = true
+                agentStore.sendPtyText(seq)
+            }
+        ) {
+            softActionButton(label: L10n.t("粘贴"), disabled: inputDisabled) {
+                if let clip = UIPasteboard.general.string, !clip.isEmpty {
+                    autoFollowBottom = true
+                    ctrlLatched = false
+                    agentStore.sendPtyText(clip)
                 }
             }
-            .padding(.horizontal, N4TokensGen.spaceS3)
-            .padding(.vertical, N4TokensGen.spaceS2)
-        }
-        .background(n4.stageSurface)
-        .overlay(alignment: .top) {
-            Rectangle().fill(n4.stageBorder).frame(height: 1)
+            softActionButton(label: L10n.t("清空"), disabled: false) {
+                autoFollowBottom = true
+                agentStore.clearPty()
+            }
+            softActionButton(label: L10n.t("重启"), disabled: false) {
+                autoFollowBottom = true
+                ctrlLatched = false
+                agentStore.restartPty()
+            }
         }
     }
 
@@ -240,7 +229,7 @@ struct N4AgentPtyView: View {
                 .font(.system(size: N4TokensGen.textBase, weight: .bold, design: .monospaced))
                 .foregroundStyle(n4.stageAccent)
 
-            TextField(L10n.t("输入终端内容后回车发送…"), text: $inputText)
+            TextField(ctrlLatched ? L10n.t("Ctrl 已锁，输入单字母发送控制键…") : L10n.t("输入终端内容后回车发送…"), text: $inputText)
                 .font(.system(size: N4TokensGen.textBase, design: .monospaced))
                 .foregroundStyle(n4.stageText)
                 .autocorrectionDisabled(true)
@@ -249,6 +238,15 @@ struct N4AgentPtyView: View {
                 .focused($inputFocused)
                 .disabled(inputDisabled)
                 .opacity(inputDisabled ? 0.55 : 1.0)
+                .onChange(of: inputText) { newValue in
+                    guard ctrlLatched, !inputDisabled else { return }
+                    if newValue.count == 1, let ctrlBytes = TerminalInputHelper.encodeCtrlText(newValue) {
+                        ctrlLatched = false
+                        inputText = ""
+                        autoFollowBottom = true
+                        agentStore.sendPtyBytes(ctrlBytes)
+                    }
+                }
                 .onSubmit {
                     submitLine()
                 }
@@ -299,6 +297,13 @@ struct N4AgentPtyView: View {
         guard !inputDisabled else { return }
         let payload = inputText
         inputText = ""
+        autoFollowBottom = true
+        if ctrlLatched, let ctrlBytes = TerminalInputHelper.encodeCtrlText(payload) {
+            ctrlLatched = false
+            agentStore.sendPtyBytes(ctrlBytes)
+            return
+        }
+        ctrlLatched = false
         agentStore.sendPtyText(payload + "\r")
     }
 
@@ -314,12 +319,16 @@ struct N4AgentPtyView: View {
     }
 
     private func applyCanvasSize(_ size: CGSize) {
-        guard size.width > 80, size.height > 80 else { return }
-        let cols = max(TerminalPolicy.minCols, min(TerminalPolicy.maxCols, Int((size.width - 24) / 7.8)))
-        let rows = max(TerminalPolicy.minRows, min(TerminalPolicy.maxRows, Int((size.height - 24) / 17.5)))
-        guard cols != lastMeasuredCols || rows != lastMeasuredRows else { return }
-        lastMeasuredCols = cols
-        lastMeasuredRows = rows
-        agentStore.resizePty(cols: cols, rows: rows)
+        guard let grid = TerminalViewportMetrics.measureGrid(
+            size: size,
+            fontSize: N4TokensGen.textSm,
+            lineSpacing: 3,
+            horizontalPadding: N4TokensGen.spaceS3 * 2,
+            verticalPadding: N4TokensGen.spaceS3 * 2
+        ) else { return }
+        guard grid.cols != lastMeasuredCols || grid.rows != lastMeasuredRows else { return }
+        lastMeasuredCols = grid.cols
+        lastMeasuredRows = grid.rows
+        agentStore.resizePty(cols: grid.cols, rows: grid.rows)
     }
 }

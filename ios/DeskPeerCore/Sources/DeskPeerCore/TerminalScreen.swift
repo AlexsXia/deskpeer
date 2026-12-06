@@ -38,6 +38,10 @@ public struct TerminalSnapshot: Equatable, Sendable {
 public final class TerminalScreen: @unchecked Sendable {
     public static let defaultMaxScrollback = 2000
 
+    /// Occupies the trailing grid cell of a double-width glyph (CJK ideographs,
+    /// fullwidth punctuation, wide emoji). Skipped when rendering a row to text.
+    private static let wideContinuation = UnicodeScalar(0)!
+
     private enum VTState {
         case normal
         case esc
@@ -173,7 +177,25 @@ public final class TerminalScreen: @unchecked Sendable {
         mainSavedCol = clampPos(mainSavedCol, limit: cols)
     }
 
+    /// Clears the visible screen grid (and scrollback only when not in alternate screen),
+    /// preserving alternate-screen state, main screen buffer, OSC title, and parser state.
     public func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        grid = Array(repeating: makeBlankRow(cols), count: rows)
+        curRow = 0
+        curCol = 0
+        savedRow = 0
+        savedCol = 0
+        scrollTop = 0
+        scrollBottom = max(0, rows - 1)
+        if !inAltScreen {
+            scrollback.removeAll(keepingCapacity: false)
+        }
+    }
+
+    /// Full terminal reset used when reopening or switching PTY/shell sessions.
+    public func reset() {
         lock.lock()
         defer { lock.unlock() }
         scrollback.removeAll(keepingCapacity: false)
@@ -261,6 +283,9 @@ public final class TerminalScreen: @unchecked Sendable {
             for c in 0..<copyCols {
                 nextGrid[r][c] = src[r][c]
             }
+            if newCols > 0 && src[r].count > newCols && src[r][newCols] == Self.wideContinuation {
+                nextGrid[r][newCols - 1] = UnicodeScalar(0x20)
+            }
         }
         return nextGrid
     }
@@ -318,6 +343,9 @@ public final class TerminalScreen: @unchecked Sendable {
         case 0x0A, 0x0B, 0x0C: // \n, \v, \f
             lineFeedLocked()
         case 0x08: // \b
+            if curCol >= cols {
+                curCol = cols - 1
+            }
             if curCol > 0 {
                 curCol -= 1
             }
@@ -331,10 +359,31 @@ public final class TerminalScreen: @unchecked Sendable {
             if scalar.value < 0x20 || scalar.value == 0x7F {
                 return
             }
+            let width = Self.scalarDisplayWidth(scalar)
+            if width == 0 {
+                return
+            }
+            if width == 2 && cols >= 2 {
+                if curCol >= cols - 1 {
+                    if curCol == cols - 1 {
+                        clearWideBoundary(&grid[curRow], col: curCol)
+                        grid[curRow][curCol] = UnicodeScalar(0x20)
+                    }
+                    curCol = 0
+                    lineFeedLocked()
+                }
+                clearWideBoundary(&grid[curRow], col: curCol)
+                clearWideBoundary(&grid[curRow], col: curCol + 1)
+                grid[curRow][curCol] = scalar
+                grid[curRow][curCol + 1] = Self.wideContinuation
+                curCol += 2
+                return
+            }
             if curCol >= cols {
                 curCol = 0
                 lineFeedLocked()
             }
+            clearWideBoundary(&grid[curRow], col: curCol)
             grid[curRow][curCol] = scalar
             curCol += 1
         }
@@ -399,6 +448,10 @@ public final class TerminalScreen: @unchecked Sendable {
         if rawParams.hasPrefix(">") || rawParams.hasPrefix("=") || rawParams.hasPrefix("<") {
             return
         }
+        // Ignore CSI sequences carrying intermediate bytes (e.g. DECSCUSR "2 q").
+        if rawParams.unicodeScalars.contains(where: { $0.value >= 0x20 && $0.value <= 0x2F }) {
+            return
+        }
         let params = parseCSIParams(rawParams)
         func arg(_ idx: Int, _ def: Int) -> Int {
             if idx < params.count && params[idx] > 0 {
@@ -426,6 +479,8 @@ public final class TerminalScreen: @unchecked Sendable {
             curCol = clampPos(arg(0, 1) - 1, limit: cols)
         case "d":
             curRow = clampPos(arg(0, 1) - 1, limit: rows)
+        case "e":
+            curRow = clampPos(curRow + arg(0, 1), limit: rows)
         case "H", "f":
             curRow = clampPos(arg(0, 1) - 1, limit: rows)
             curCol = clampPos(arg(1, 1) - 1, limit: cols)
@@ -438,10 +493,12 @@ public final class TerminalScreen: @unchecked Sendable {
         case "L":
             if curRow >= scrollTop && curRow <= scrollBottom {
                 scrollDownRegionLocked(top: curRow, bottom: scrollBottom, count: arg(0, 1))
+                curCol = 0
             }
         case "M":
             if curRow >= scrollTop && curRow <= scrollBottom {
                 scrollUpRegionLocked(top: curRow, bottom: scrollBottom, count: arg(0, 1), recordScrollback: false)
+                curCol = 0
             }
         case "@":
             insertCharsLocked(arg(0, 1))
@@ -566,23 +623,36 @@ public final class TerminalScreen: @unchecked Sendable {
     }
 
     private func insertCharsLocked(_ count: Int) {
-        guard curCol < cols else { return }
-        let n = max(1, min(count, cols - curCol))
-        if curCol + n < cols {
-            for c in stride(from: cols - 1, through: curCol + n, by: -1) {
+        guard count > 0, cols > 0 else { return }
+        let col = clampPos(curCol, limit: cols)
+        let n = min(count, cols - col)
+        guard n > 0 else { return }
+        clearWideBoundary(&grid[curRow], col: col)
+        if cols - n < cols {
+            clearWideBoundary(&grid[curRow], col: cols - n)
+        }
+        if col + n < cols {
+            for c in stride(from: cols - 1, through: col + n, by: -1) {
                 grid[curRow][c] = grid[curRow][c - n]
             }
         }
-        for c in curCol..<(curCol + n) {
+        for c in col..<(col + n) {
             grid[curRow][c] = UnicodeScalar(0x20)
+        }
+        if Self.scalarDisplayWidth(grid[curRow][cols - 1]) == 2 {
+            grid[curRow][cols - 1] = UnicodeScalar(0x20)
         }
     }
 
     private func deleteCharsLocked(_ count: Int) {
-        guard curCol < cols else { return }
-        let n = max(1, min(count, cols - curCol))
-        if curCol + n < cols {
-            for c in curCol..<(cols - n) {
+        guard count > 0, cols > 0 else { return }
+        let col = clampPos(curCol, limit: cols)
+        let n = min(count, cols - col)
+        guard n > 0 else { return }
+        clearWideBoundary(&grid[curRow], col: col)
+        if col + n < cols {
+            clearWideBoundary(&grid[curRow], col: col + n)
+            for c in col..<(cols - n) {
                 grid[curRow][c] = grid[curRow][c + n]
             }
         }
@@ -592,9 +662,15 @@ public final class TerminalScreen: @unchecked Sendable {
     }
 
     private func eraseCharsLocked(_ count: Int) {
-        guard curCol < cols else { return }
-        let n = max(1, min(count, cols - curCol))
-        for c in curCol..<(curCol + n) {
+        guard count > 0, cols > 0 else { return }
+        let col = clampPos(curCol, limit: cols)
+        let n = min(count, cols - col)
+        guard n > 0 else { return }
+        clearWideBoundary(&grid[curRow], col: col)
+        if col + n - 1 < cols {
+            clearWideBoundary(&grid[curRow], col: col + n - 1)
+        }
+        for c in col..<(col + n) {
             grid[curRow][c] = UnicodeScalar(0x20)
         }
     }
@@ -631,6 +707,7 @@ public final class TerminalScreen: @unchecked Sendable {
         switch mode {
         case 0:
             if curCol < cols {
+                clearWideBoundary(&grid[curRow], col: curCol)
                 for c in curCol..<cols {
                     grid[curRow][c] = UnicodeScalar(0x20)
                 }
@@ -638,6 +715,7 @@ public final class TerminalScreen: @unchecked Sendable {
         case 1:
             let limit = min(curCol, cols - 1)
             if limit >= 0 {
+                clearWideBoundary(&grid[curRow], col: limit)
                 for c in 0...limit {
                     grid[curRow][c] = UnicodeScalar(0x20)
                 }
@@ -739,6 +817,84 @@ public final class TerminalScreen: @unchecked Sendable {
         return value
     }
 
+    private func clearWideBoundary(_ row: inout [UnicodeScalar], col: Int) {
+        guard col >= 0 && col < row.count else { return }
+        if row[col] == Self.wideContinuation {
+            row[col] = UnicodeScalar(0x20)
+            if col > 0 {
+                row[col - 1] = UnicodeScalar(0x20)
+            }
+            return
+        }
+        if col + 1 < row.count && row[col + 1] == Self.wideContinuation {
+            row[col] = UnicodeScalar(0x20)
+            row[col + 1] = UnicodeScalar(0x20)
+        }
+    }
+
+    /// Returns the monospace terminal cell width (0, 1, or 2) matching Go `internal/terminal/vt.go`.
+    public static func scalarDisplayWidth(_ scalar: UnicodeScalar) -> Int {
+        let v = scalar.value
+        if v < 0x20 || v == 0x7F {
+            return 0
+        }
+        if v < 0x0300 {
+            return 1
+        }
+        let cat = scalar.properties.generalCategory
+        if cat == .nonspacingMark || cat == .enclosingMark {
+            return 0
+        }
+        if v == 0x200B || v == 0x200C || v == 0x200D || v == 0xFEFF || (v >= 0xFE00 && v <= 0xFE0F) {
+            return 0
+        }
+        if (v >= 0x1100 && v <= 0x115F) ||
+            v == 0x2329 || v == 0x232A ||
+            (v >= 0x2E80 && v <= 0x303E) ||
+            (v >= 0x3040 && v <= 0x33FF) ||
+            (v >= 0x3400 && v <= 0x4DBF) ||
+            (v >= 0x4E00 && v <= 0x9FFF) ||
+            (v >= 0xA000 && v <= 0xA4CF) ||
+            (v >= 0xA960 && v <= 0xA97C) ||
+            (v >= 0xAC00 && v <= 0xD7A3) ||
+            (v >= 0xF900 && v <= 0xFAFF) ||
+            (v >= 0xFE10 && v <= 0xFE19) ||
+            (v >= 0xFE30 && v <= 0xFE6F) ||
+            (v >= 0xFF01 && v <= 0xFF60) ||
+            (v >= 0xFFE0 && v <= 0xFFE6) ||
+            (v >= 0x1B000 && v <= 0x1B12F) ||
+            (v >= 0x1B150 && v <= 0x1B167) ||
+            (v >= 0x20000 && v <= 0x2FFFD) ||
+            (v >= 0x30000 && v <= 0x3FFFD) {
+            return 2
+        }
+        if (v >= 0x231A && v <= 0x231B) ||
+            (v >= 0x23E9 && v <= 0x23EC) ||
+            v == 0x23F0 || v == 0x23F3 ||
+            (v >= 0x25FD && v <= 0x25FE) ||
+            (v >= 0x2614 && v <= 0x2615) ||
+            (v >= 0x2648 && v <= 0x2653) ||
+            v == 0x267F || v == 0x2693 || v == 0x26A1 ||
+            (v >= 0x26AA && v <= 0x26AB) ||
+            (v >= 0x26BD && v <= 0x26BE) ||
+            (v >= 0x26C4 && v <= 0x26C5) ||
+            v == 0x26CE || v == 0x26D4 || v == 0x26EA ||
+            (v >= 0x26F2 && v <= 0x26F3) ||
+            v == 0x26F5 || v == 0x26FA || v == 0x26FD ||
+            v == 0x2705 || (v >= 0x270A && v <= 0x270B) ||
+            v == 0x2728 || v == 0x274C || v == 0x274E ||
+            (v >= 0x2753 && v <= 0x2755) || v == 0x2757 ||
+            (v >= 0x2795 && v <= 0x2797) || v == 0x27B0 || v == 0x27BF ||
+            (v >= 0x2B1B && v <= 0x2B1C) || v == 0x2B50 || v == 0x2B55 ||
+            (v >= 0x1F300 && v <= 0x1F64F) ||
+            (v >= 0x1F680 && v <= 0x1F6FF) ||
+            (v >= 0x1F900 && v <= 0x1F9FF) ||
+            (v >= 0x1FA70 && v <= 0x1FAFF) {
+            return 2
+        }
+        return 1
+    }
+
     private func trimRow(_ row: [UnicodeScalar]) -> String {
         var end = row.count
         while end > 0 && row[end - 1].value == 0x20 {
@@ -750,6 +906,9 @@ public final class TerminalScreen: @unchecked Sendable {
         var view = String.UnicodeScalarView()
         view.reserveCapacity(end)
         for i in 0..<end {
+            if row[i] == Self.wideContinuation {
+                continue
+            }
             view.append(row[i])
         }
         return String(view)

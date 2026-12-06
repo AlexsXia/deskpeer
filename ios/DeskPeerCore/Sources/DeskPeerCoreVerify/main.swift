@@ -3169,17 +3169,138 @@ struct DeskPeerCoreVerify {
         ))
         expect(adv.selectedCwd == "/new-repo" && adv.addingRootPath == nil, "Catalog after add_root auto-selects newly authorized root")
 
-        // 9. TerminalScreen.clear clears title
+        // 9. TerminalScreen.clear preserves OSC title & alt-screen; reset performs full teardown
         let titleScreen = TerminalScreen(cols: 40, rows: 10)
         titleScreen.write(Data("\u{1B}]2;agent-title\u{07}hi".utf8))
         expect(titleScreen.snapshot().title == "agent-title", "TerminalScreen captures OSC title")
         titleScreen.clear()
-        expect(titleScreen.snapshot().title.isEmpty, "TerminalScreen.clear resets OSC title")
+        expect(titleScreen.snapshot().title == "agent-title", "TerminalScreen.clear preserves OSC title")
+        expect(titleScreen.snapshot().lines.joined().trimmingCharacters(in: .whitespaces).isEmpty, "TerminalScreen.clear wipes grid")
+        titleScreen.reset()
+        expect(titleScreen.snapshot().title.isEmpty, "TerminalScreen.reset clears OSC title")
 
-        // 10. SignalErrorFormatter localizes Agent CLI host rejections
+        // 10. SignalErrorFormatter localizes Agent CLI & Remote Shell host rejections
         expect(SignalErrorFormatter.format("Remote Agent CLI mode is not enabled on this device.").contains("Agent CLI"), "SignalErrorFormatter localizes disabled Agent CLI")
         expect(SignalErrorFormatter.format("External guest access to Agent CLI is disabled on this device.").contains("外部访客"), "SignalErrorFormatter localizes guest Agent CLI denial")
         expect(SignalErrorFormatter.format("No enabled and available Agent CLIs on this device.").contains("白名单"), "SignalErrorFormatter localizes no enabled Agent CLI")
         expect(SignalErrorFormatter.format("Agent CLI policy could not be loaded on this device.").contains("策略配置"), "SignalErrorFormatter localizes Agent CLI policy load error")
+        expect(SignalErrorFormatter.format("Remote Shell mode is not enabled on this device.").contains("Shell"), "SignalErrorFormatter localizes disabled Remote Shell")
+        expect(SignalErrorFormatter.format("External guest access to Remote Shell is disabled on this device.").contains("Shell"), "SignalErrorFormatter localizes guest Remote Shell denial")
+
+        // 11. Remote Shell wire contract & helpers
+        expect(SessionKind.normalize("shell") == .shell && SessionKind.normalize("SHELL") == .shell, "SessionKind normalizes shell")
+        let shellPerms = Permissions.shellOnly()
+        expect(!shellPerms.screen && !shellPerms.mouse && !shellPerms.keyboard && shellPerms.clipboard && !shellPerms.clipboardFiles && !shellPerms.files && !shellPerms.audioSystem && !shellPerms.audioMic && shellPerms.terminal && !shellPerms.agentCLI, "Permissions.shellOnly matches exact contract")
+        expect(SessionAcceptPayload(accepted: true, sessionKind: Wire.sessionKindShell).isShellSession, "SessionAcceptPayload.isShellSession recognizes shell")
+
+        let shellsMsg = TerminalMessage(
+            type: Wire.terminalMsgShells,
+            requestId: "req-1",
+            shellId: "pwsh",
+            defaultShell: "pwsh",
+            shells: [ShellProfile(id: "pwsh", name: "PowerShell 7", path: "C:\\pwsh.exe", isDefault: true)],
+            canManageShells: true
+        )
+        let encShells = try! JSONEncoder().encode(shellsMsg)
+        let decShells = try! JSONDecoder().decode(TerminalMessage.self, from: encShells)
+        expect(decShells.type == "shells" && decShells.requestId == "req-1" && decShells.shellId == "pwsh" && decShells.defaultShell == "pwsh" && decShells.canManageShells == true && decShells.shells?.first?.isDefault == true, "TerminalMessage shells wire round-trip matches contract")
+        expect(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "req-2", activeRequestId: "req-2"), "Matching requestId accepted")
+        expect(!TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "req-1", activeRequestId: "req-2"), "Stale requestId dropped")
+        expect(TerminalFramePolicy.shouldAcceptFrame(messageRequestId: "", activeRequestId: "req-2"), "Legacy empty requestId accepted")
+        expect(TerminalInputHelper.encodeCtrlText("c") == Data([0x03]) && TerminalInputHelper.encodeCtrlText("[") == Data([0x1B]) && TerminalInputHelper.encodeCtrlText("中") == nil, "TerminalInputHelper encodes Ctrl bytes safely")
+        expect(TerminalErrorText.localized(code: "shell_not_available", fallback: nil).contains("Shell"), "TerminalErrorText localizes shell_not_available")
+
+        // 12. Agent CLI CR v2 regressions (1.1, 1.2/1.3, 1.4, 1.5, 1.6, 2.2, 2.4)
+        let crCatA = AgentCatalog(
+            agents: [AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true, supportsPty: true)],
+            allowedRoots: ["/work/a", "/work/b"],
+            defaultAgentId: "claude",
+            defaultCwd: "/work/a",
+            recentSessions: [AgentHistoryItem(agentId: "claude", cwd: "/work/a", conversationId: "conv-1", title: "Old", updatedAt: 100)]
+        )
+        var cr = AgentStreamReducer.reduce(state: AgentSessionState(), message: AgentMessage(type: AgentMessage.typeCatalog, catalog: crCatA))
+        cr.conversationId = "conv-1"
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: crCatA))
+        expect(cr.conversationId == "conv-1", "1.1: unchanged agent/cwd preserves conversationId")
+        let crCatB = AgentCatalog(agents: crCatA.agents, allowedRoots: ["/work/b"], defaultAgentId: "claude", defaultCwd: "/work/b", recentSessions: [])
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: crCatB))
+        expect(cr.selectedCwd == "/work/b" && cr.conversationId.isEmpty && cr.recentSessions.isEmpty, "1.1 & 1.6: changed cwd clears conversationId and empty recentSessions replaces old list")
+
+        cr.dirsByPath[AgentPathHelper.normalizedKey("/work/b")] = [AgentDirEntry(name: "sub", path: "/work/b/sub")]
+        cr.addingRootPath = "/var/link-repo"
+        let crCatSym = AgentCatalog(agents: crCatA.agents, allowedRoots: ["/work/b", "/private/var/link-repo"], defaultAgentId: "claude", defaultCwd: "/work/b")
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: crCatSym))
+        expect(cr.selectedCwd == "/private/var/link-repo" && cr.dirsByPath.isEmpty, "1.2 & 1.3: symlink add_root matches newly added root and invalidates dirsByPath")
+
+        cr = AgentStreamReducer.beginListDirs(state: cr, cwd: "/private/var/link-repo", requestId: "d-1")
+        cr = AgentStreamReducer.beginListDirs(state: cr, cwd: "/private/var/link-repo/sub", requestId: "d-2")
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeDirs, requestId: "d-1", cwd: "/private/var/link-repo", dirs: [AgentDirEntry(name: "stale", path: "/private/var/link-repo/stale")]))
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeError, requestId: "d-1", error: "stale err"))
+        expect(cr.dirsByPath.isEmpty && cr.isLoadingDirs && cr.errorBanner == nil, "1.4: out-of-order dirs and stale list_dirs errors are dropped")
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeDirs, requestId: "d-2", cwd: "/private/var/link-repo/sub", dirs: [AgentDirEntry(name: "fresh", path: "/private/var/link-repo/sub/fresh")]))
+        expect(!cr.isLoadingDirs && cr.currentDirEntries.first?.name == "fresh", "1.4: matching dirs request updates cache")
+
+        expect(AgentPathHelper.pathsEqual("C:\\Users\\Dev\\Repo\\", "c:/users/dev/repo"), "1.5: Windows path normalization is case/slash-insensitive")
+        expect(AgentPathHelper.pathsEqual("\\\\?\\C:\\Work\\App", "C:/work/app/"), "1.5: Windows extended prefix normalized")
+        expect(!AgentPathHelper.pathsEqual("/Users/Alice/Repo", "/Users/alice/Repo"), "1.5: POSIX path comparison remains case-sensitive")
+
+        cr = AgentStreamReducer.startNewConversation(state: cr)
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeEvent, runId: "orphan", event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost")))
+        expect(cr.messages.isEmpty, "2.2: refuses to spawn bubble when activeRunId == nil")
+        cr = AgentStreamReducer.appendUserPrompt(state: cr, runId: "active-1", prompt: "hi")
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeEvent, runId: "wrong-1", event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "wrong")))
+        expect(cr.messages.last?.text == "", "2.2: rejects event with mismatched runId")
+        cr = AgentStreamReducer.reduce(state: cr, message: AgentMessage(type: AgentMessage.typeEvent, runId: "active-1", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)))
+        expect(cr.discardedRunIds.contains("active-1"), "2.2: records runId on turn_done")
+        for i in 0..<40 {
+            cr = AgentStreamReducer.appendUserPrompt(state: cr, runId: "cap-\(i)", prompt: "p")
+            cr = AgentStreamReducer.startNewConversation(state: cr)
+        }
+        expect(cr.discardedRunIds.count <= 32, "2.2: discardedRunIds bounded to 32")
+
+        let allAgentCodes = [
+            "disabled", "forbidden", "frame_too_large", "conversation_not_allowed", "pty_input_backpressure",
+            "no_allowed_roots", "workspace_not_allowed", "agent_not_allowed", "stream_not_supported",
+            "pty_not_supported", "run_already_active", "pty_not_active", "no_active_console_user",
+            "too_many_requests", "invalid_workspace", "policy_error", "agent_not_enabled",
+            "invalid_message", "pty_resize_failed", "invalid_pty_input"
+        ]
+        for code in allAgentCodes {
+            expect(AgentErrorText.localized(code: code, fallback: "RAW") != "RAW", "2.4: localized error mapped for \(code)")
+        }
+
+        // 13. VT alt-screen clear, CSI L/M col reset, CJK width & combining marks (3.1, 3.2)
+        let vt3 = TerminalScreen(cols: 20, rows: 6)
+        vt3.write(Data("line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6\r\nline7\r\nline8".utf8))
+        vt3.write(Data("\u{1B}[?1049halt".utf8))
+        vt3.clear()
+        expect(vt3.snapshot().inAltScreen, "3.1: clear() preserves alt-screen mode")
+        vt3.write(Data("\u{1B}[?1049l".utf8))
+        expect(vt3.snapshot().lines.contains("line1"), "3.1: alt-screen clear preserves main scrollback")
+        vt3.reset()
+        vt3.write(Data("abcde\u{1B}[1L".utf8))
+        expect(vt3.snapshot().cursorCol == 0, "3.1: CSI L resets cursorCol to 0")
+        vt3.write(Data("xyz\u{1B}[1M".utf8))
+        expect(vt3.snapshot().cursorCol == 0, "3.1: CSI M resets cursorCol to 0")
+
+        let cjk = TerminalScreen(cols: 24, rows: 6)
+        cjk.write(Data("你好A".utf8))
+        expect(cjk.snapshot().lines.first == "你好A" && cjk.snapshot().cursorCol == 5, "3.2: CJK characters occupy 2 cells each")
+        let clipVt = TerminalScreen(cols: 24, rows: 6)
+        let prefix19 = String(repeating: "a", count: 19)
+        clipVt.write(Data((prefix19 + "你").utf8))
+        clipVt.resize(cols: 20, rows: 6)
+        expect(clipVt.snapshot().lines.first == prefix19, "3.2: resize clears split wide glyph at right edge")
+        let comb = TerminalScreen(cols: 24, rows: 6)
+        comb.write(Data("e\u{0301}x".utf8))
+        expect(comb.snapshot().cursorCol == 2, "3.2: combining mark has width 0")
+
+        // 14. Background policy channel readiness (4.3) & GuestSession reuse (4.4)
+        expect(!SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: true, agentChannelPresent: true, agentChannelOpen: false, shellOrHeadlessMode: false, terminalChannelPresent: false, terminalChannelOpen: false), "4.3: agent mode requires open agent channel")
+        expect(!SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: true, terminalChannelPresent: true, terminalChannelOpen: false), "4.3: shell mode requires open terminal channel")
+        expect(SessionBackgroundPolicy.isPeerConnectedForForeground(peerConnected: true, iceConnected: true, agentMode: false, agentChannelPresent: false, agentChannelOpen: false, shellOrHeadlessMode: true, terminalChannelPresent: true, terminalChannelOpen: true), "4.3: shell mode healthy when ICE & terminal channel open")
+        let gNow: Int64 = 1_700_000_000
+        let gs = GuestSession(deviceId: "guest-1", token: "t", target: Device(id: "d1", name: "Host", platform: "darwin"), code: "123456789", expiresAt: gNow + 300, allowUnattended: true)
+        expect(gs.isValid(forCode: "123-456-789", nowSeconds: gNow) && !gs.isValid(forCode: "123456789", nowSeconds: gNow + 295), "4.4: GuestSession validates code and expiry before reuse")
     }
 }

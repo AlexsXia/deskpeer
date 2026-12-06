@@ -83,7 +83,7 @@ private struct RootContentView: View {
                             onDisconnect: { vm.disconnectSession() }
                         )
                         .id(ObjectIdentifier(engine))
-                    } else if vm.isHeadlessSession {
+                    } else if vm.isTerminalSession {
                         N4TerminalSessionView(
                             engine: engine,
                             chromeStore: vm.sessionChromeStore,
@@ -98,6 +98,7 @@ private struct RootContentView: View {
                             engine: engine,
                             chromeStore: vm.sessionChromeStore,
                             agentStore: vm.sessionAgentStore,
+                            terminalStore: vm.sessionTerminalStore,
                             telemetry: vm.sessionTelemetry,
                             initialPointerMode: vm.defaultPointerMode,
                             initialSensitivity: vm.trackpadSensitivity,

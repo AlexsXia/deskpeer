@@ -20,11 +20,37 @@ public struct GuestSession: Equatable, Sendable {
     public let deviceId: String
     public let token: String
     public let target: Device
+    public let code: String
+    public let expiresAt: Int64
+    public let allowUnattended: Bool
 
-    public init(deviceId: String, token: String, target: Device) {
+    public init(
+        deviceId: String,
+        token: String,
+        target: Device,
+        code: String = "",
+        expiresAt: Int64 = 0,
+        allowUnattended: Bool = false
+    ) {
         self.deviceId = deviceId
         self.token = token
         self.target = target
+        self.code = code
+        self.expiresAt = expiresAt
+        self.allowUnattended = allowUnattended
+    }
+
+    public func isValid(forCode rawCode: String, nowSeconds: Int64 = Wire.nowSeconds()) -> Bool {
+        guard !token.isEmpty, !deviceId.isEmpty else { return false }
+        let storedCode = RemoteCodeFormatter.normalize(code)
+        let incomingCode = RemoteCodeFormatter.normalize(rawCode)
+        if !storedCode.isEmpty && !incomingCode.isEmpty && storedCode != incomingCode {
+            return false
+        }
+        if expiresAt > 0 && nowSeconds >= expiresAt - 15 {
+            return false
+        }
+        return true
     }
 }
 
@@ -73,6 +99,22 @@ public actor ApiClient {
     public func currentControllerId() -> String? { secureStore.loadSession()?.controllerDeviceId }
     public func hasGuestSession() -> Bool { guestSession != nil }
     public func guestTarget() -> Device? { guestSession?.target }
+
+    public func reusableGuestTarget(
+        forCode code: String,
+        requireUnattended: Bool = false,
+        nowSeconds: Int64 = Wire.nowSeconds()
+    ) -> Device? {
+        let normalized = RemoteCodeFormatter.normalize(code)
+        guard let session = guestSession,
+              session.isValid(forCode: normalized, nowSeconds: nowSeconds) else {
+            return nil
+        }
+        if requireUnattended && !session.allowUnattended {
+            return nil
+        }
+        return session.target
+    }
 
     public func configure(baseUrl: String) throws {
         let normalized = try Self.resolveBaseURL(baseUrl, defaultServerURL: Self.defaultServerURL)
@@ -223,7 +265,14 @@ public actor ApiClient {
             body: ["code": normalized],
             authenticated: false
         )
-        guestSession = GuestSession(deviceId: resp.deviceId, token: resp.token, target: resp.target)
+        guestSession = GuestSession(
+            deviceId: resp.deviceId,
+            token: resp.token,
+            target: resp.target,
+            code: normalized,
+            expiresAt: resp.expiresAt,
+            allowUnattended: resp.allowUnattended
+        )
         return resp
     }
 
