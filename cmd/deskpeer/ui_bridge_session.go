@@ -65,9 +65,10 @@ func (a *app) buildN4SessionState(c *ui.Context, cs *controllerSession, stage se
 	st.ForceRelay = cs.forceRelay
 	access := cs.permissionSnapshot()
 	st.Terminal = cs.terminalSnapshot()
-	st.ViewOnly = !st.Terminal.Active && !access.Mouse && !access.Keyboard
-	st.FilesDisabled = !access.Files
-	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active
+	st.Agent = cs.agentSnapshot()
+	st.ViewOnly = !st.Terminal.Active && !st.Agent.Active && !access.Mouse && !access.Keyboard
+	st.FilesDisabled = !access.Files || st.Agent.Active
+	st.KeyboardAllowed = access.Keyboard || st.Terminal.Active || st.Agent.Active
 	if !stage.Visible {
 		if _, warn := cs.activeRemoteWarning(); warn != "" {
 			st.UIPIWarningText = warn
@@ -386,9 +387,16 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 			}
 			a.transportMode = 1
 			targetID := cs.targetID
+			pin := cs.unattendedPIN
+			guestMode := cs.guestMode
+			kind := cs.sessionKind()
 			a.closeSession()
-			a.selected = targetID
-			a.startSession()
+			if guestMode {
+				a.startSessionWithKind(kind)
+			} else {
+				a.selected = targetID
+				a.startSessionWithAttempt(0, targetID, pin, "", pin != "", kind)
+			}
 		},
 		Disconnect: a.closeSession,
 		Terminal: uibridge.TerminalActions{
@@ -423,6 +431,7 @@ func (a *app) buildN4SessionActions(cs *controllerSession) uibridge.SessionActio
 				}
 			},
 		},
+		Agent: a.buildN4AgentSessionActions(cs),
 	}
 }
 

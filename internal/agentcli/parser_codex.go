@@ -1,0 +1,212 @@
+package agentcli
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"syngnat.top/deskpeer/internal/protocol"
+)
+
+func (p *StreamParser) parseCodex(obj map[string]any) []protocol.AgentStreamEvent {
+	evType := strings.ToLower(getString(obj, "type"))
+	switch evType {
+	case "thread.started":
+		threadID := getString(obj, "thread_id", "session_id", "conversation_id")
+		p.captureConversationID(threadID)
+		return []protocol.AgentStreamEvent{{
+			Kind:           protocol.AgentEventSessionInit,
+			ConversationID: p.conversationID,
+			Model:          getString(obj, "model"),
+		}}
+
+	case "turn.started":
+		return []protocol.AgentStreamEvent{{
+			Kind:   protocol.AgentEventStatus,
+			Status: "running",
+		}}
+
+	case "item.started":
+		item := getMap(obj, "item")
+		if item == nil {
+			return nil
+		}
+		return p.parseCodexItem(item, "started")
+
+	case "item.updated", "item.delta":
+		item := getMap(obj, "item")
+		if item != nil {
+			return p.parseCodexItem(item, "updated")
+		}
+		if delta := getString(obj, "delta", "text"); delta != "" {
+			return []protocol.AgentStreamEvent{{
+				Kind: protocol.AgentEventTextDelta,
+				Text: delta,
+			}}
+		}
+		return nil
+
+	case "item.completed":
+		item := getMap(obj, "item")
+		if item == nil {
+			return nil
+		}
+		return p.parseCodexItem(item, "completed")
+
+	case "turn.completed":
+		p.sawTurnDone = true
+		usage := getMap(obj, "usage")
+		return []protocol.AgentStreamEvent{{
+			Kind:           protocol.AgentEventTurnDone,
+			ConversationID: p.conversationID,
+			DurationMs:     getInt64(obj, "duration_ms"),
+			InputTokens:    getInt(usage, "input_tokens"),
+			OutputTokens:   getInt(usage, "output_tokens"),
+		}}
+
+	case "turn.failed", "error":
+		msg := extractErrorMessage(obj)
+		events := []protocol.AgentStreamEvent{{
+			Kind:  protocol.AgentEventError,
+			Error: msg,
+		}}
+		if evType == "turn.failed" {
+			p.sawTurnDone = true
+			events = append(events, protocol.AgentStreamEvent{
+				Kind:           protocol.AgentEventTurnDone,
+				ConversationID: p.conversationID,
+				Error:          msg,
+			})
+		}
+		return events
+	}
+	return nil
+}
+
+func (p *StreamParser) parseCodexItem(item map[string]any, phase string) []protocol.AgentStreamEvent {
+	itemType := strings.ToLower(getString(item, "type"))
+	id := getString(item, "id")
+	switch itemType {
+	case "agent_message", "assistant_message", "message":
+		text := getString(item, "text", "content")
+		if text == "" {
+			text = extractContentText(item["content"])
+		}
+		delta := p.codexDelta(id, text)
+		if delta == "" {
+			return nil
+		}
+		return []protocol.AgentStreamEvent{{
+			Kind: protocol.AgentEventTextDelta,
+			Text: delta,
+		}}
+
+	case "reasoning", "thinking":
+		text := getString(item, "text", "summary")
+		if text == "" {
+			text = extractContentText(item["summary"])
+		}
+		if text == "" {
+			text = extractContentText(item["content"])
+		}
+		delta := p.codexDelta(id, text)
+		if delta == "" {
+			return nil
+		}
+		return []protocol.AgentStreamEvent{{
+			Kind: protocol.AgentEventThinkingDelta,
+			Text: delta,
+		}}
+
+	case "command_execution", "mcp_tool_call", "file_change", "web_search", "function_call", "custom_tool_call", "tool_call":
+		toolName := getString(item, "tool", "name")
+		if toolName == "" {
+			toolName = itemType
+		}
+		summary := getString(item, "command", "query", "summary")
+		if summary == "" {
+			summary = summarizeAny(item["arguments"])
+		}
+		if summary == "" {
+			summary = summarizeAny(item["changes"])
+		}
+		output := getString(item, "aggregated_output", "output", "result")
+		switch phase {
+		case "started":
+			if id != "" {
+				p.seenToolStart[id] = true
+			}
+			return []protocol.AgentStreamEvent{{
+				Kind:        protocol.AgentEventToolStart,
+				ToolID:      id,
+				ToolName:    toolName,
+				ToolSummary: summary,
+			}}
+		case "updated":
+			if output == "" && summary == "" {
+				return nil
+			}
+			return []protocol.AgentStreamEvent{{
+				Kind:        protocol.AgentEventToolUpdate,
+				ToolID:      id,
+				ToolName:    toolName,
+				ToolSummary: summary,
+				ToolOutput:  output,
+			}}
+		case "completed":
+			status := strings.ToLower(getString(item, "status"))
+			success := status != "failed" && status != "error"
+			if code, ok := getOptionalInt(item, "exit_code"); ok {
+				success = success && code == 0
+			}
+			var out []protocol.AgentStreamEvent
+			if id == "" || !p.seenToolStart[id] {
+				if id != "" {
+					p.seenToolStart[id] = true
+				}
+				out = append(out, protocol.AgentStreamEvent{
+					Kind:        protocol.AgentEventToolStart,
+					ToolID:      id,
+					ToolName:    toolName,
+					ToolSummary: summary,
+				})
+			}
+			out = append(out, protocol.AgentStreamEvent{
+				Kind:        protocol.AgentEventToolEnd,
+				ToolID:      id,
+				ToolName:    toolName,
+				ToolSummary: summary,
+				ToolOutput:  output,
+				ToolSuccess: boolPtr(success),
+			})
+			return out
+		}
+
+	case "error":
+		return []protocol.AgentStreamEvent{{
+			Kind:  protocol.AgentEventError,
+			Error: extractErrorMessage(item),
+		}}
+	}
+	return nil
+}
+
+func (p *StreamParser) codexDelta(id, full string) string {
+	if full == "" {
+		return ""
+	}
+	if id == "" {
+		return full
+	}
+	prev := p.codexStreamedLen[id]
+	if len(full) <= prev {
+		return ""
+	}
+	for prev < len(full) && !utf8.RuneStart(full[prev]) {
+		prev++
+	}
+	p.codexStreamedLen[id] = len(full)
+	if prev >= len(full) {
+		return ""
+	}
+	return full[prev:]
+}

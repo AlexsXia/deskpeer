@@ -58,6 +58,19 @@ func RenderMainWindow(c *ui.Context, st uibridge.AppState, rawActions uibridge.A
 	})
 }
 
+// RenderMainWindowAgentCLIPreview renders the full N4 main window chrome (top bar +
+// settings sidebar) with the Remote Agent CLI host settings card focused at the top.
+func RenderMainWindowAgentCLIPreview(c *ui.Context, st uibridge.AppState, rawActions uibridge.Actions) {
+	act := rawActions.Safe()
+	tok := styles.Resolve(st.Dark, st.HighContrast)
+	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
+
+	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
+		renderUnifiedTopBar(c, tok, st, act, reduceMotion)
+		settings.RenderAgentCLIPreview(c, tok, st, act, reduceMotion)
+	})
+}
+
 // RenderHostOverlay draws the standalone D09 floating host shield pill window.
 func RenderHostOverlay(c *ui.Context, st uibridge.HostState, dark, highContrast, reduceMotion bool, rawActions uibridge.Actions) {
 	act := rawActions.Safe()

@@ -50,6 +50,9 @@ func (a *app) selectNav(nav int) {
 	}
 	if nav == navSettings {
 		a.refreshAutostartStatusAsync()
+		if a.settingsCategory == settingsCatSecurity {
+			a.detectAgentCLIsAsync(false)
+		}
 	}
 	if nav == navLocalHost || nav == navSettings {
 		a.loadMacPermissionReport()

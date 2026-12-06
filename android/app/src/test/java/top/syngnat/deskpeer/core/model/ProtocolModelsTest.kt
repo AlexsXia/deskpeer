@@ -244,4 +244,78 @@ class ProtocolModelsTest {
             encoded.contains("auto_lock_on_disconnect"),
         )
     }
+
+    @Test fun agentCliModelsRoundTripAndHandleGoOmitEmptyFields() {
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize(null))
+        assertEquals(SessionKind.DESKTOP, SessionKind.normalize("desktop"))
+        assertEquals(SessionKind.AGENT, SessionKind.normalize("AGENT"))
+
+        val agentPerms = Permissions.agentOnly()
+        assertFalse(agentPerms.screen)
+        assertFalse(agentPerms.mouse)
+        assertFalse(agentPerms.keyboard)
+        assertFalse(agentPerms.terminal)
+        assertTrue(agentPerms.agentCli)
+
+        val omittedPerms = Wire.json.decodeFromString<Permissions>("""{"screen":true,"mouse":true,"keyboard":true}""")
+        assertFalse(omittedPerms.agentCli)
+
+        val agentAccept = Wire.json.decodeFromString<SessionAcceptPayload>(
+            """{"accepted":true,"headless":true,"session_kind":"agent"}""",
+        )
+        assertTrue(agentAccept.accepted)
+        assertTrue(agentAccept.headless)
+        assertEquals(SessionKind.AGENT, agentAccept.sessionKind)
+
+        val agentReqJson = Wire.json.encodeToString(
+            SessionRequestPayload.serializer(),
+            SessionRequestPayload(
+                mode = Wire.MODE_TRUSTED,
+                sessionKind = SessionKind.AGENT,
+                capabilities = listOf(Wire.CAPABILITY_AGENT_CLI),
+                requestedPermissions = Permissions.agentOnly(),
+            ),
+        )
+        assertTrue(agentReqJson.contains("\"session_kind\":\"agent\""))
+        assertTrue(agentReqJson.contains("\"agent_cli\":true"))
+
+        // Decode minimal Go omitempty catalog & stream event payloads
+        val catalogWire = """{"type":"catalog","catalog":{"agents":[{"id":"agy","name":"Antigravity","available":true,"supports_stream":true,"supports_pty":true,"modes":["accept-edits","plan"],"default_mode":"accept-edits"}],"allowed_roots":["/work"],"default_agent_id":"agy","default_cwd":"/work","recent_sessions":[{"agent_id":"agy","cwd":"/work","conversation_id":"c-1","updated_at":1796520000}]}}"""
+        val decodedCatalog = Wire.json.decodeFromString<AgentMessage>(catalogWire)
+        assertEquals(Wire.AGENT_MSG_CATALOG, decodedCatalog.type)
+        val cat = decodedCatalog.catalog!!
+        assertEquals(1, cat.agents.size)
+        assertEquals("", cat.agents[0].version)
+        assertEquals(listOf("accept-edits", "plan"), cat.agents[0].modes)
+        assertEquals("accept-edits", cat.agents[0].defaultMode)
+        assertEquals(1, cat.recentSessions.size)
+        assertEquals("", cat.recentSessions[0].title)
+
+        val eventOmittedToolSuccess = Wire.json.decodeFromString<AgentMessage>(
+            """{"type":"event","run_id":"r1","event":{"kind":"tool_start","tool_id":"t1","tool_name":"bash"}}""",
+        )
+        assertEquals(null, eventOmittedToolSuccess.event?.toolSuccess)
+        assertEquals(0L, eventOmittedToolSuccess.event?.durationMs)
+
+        val eventFailedTool = Wire.json.decodeFromString<AgentMessage>(
+            """{"type":"event","run_id":"r1","event":{"kind":"tool_end","tool_id":"t1","tool_success":false,"exit_code":2,"error":"boom"}}""",
+        )
+        assertEquals(false, eventFailedTool.event?.toolSuccess)
+        assertEquals(2, eventFailedTool.event?.exitCode)
+
+        // Verify PTY base64 round-trip and 42 KiB chunk limit
+        val raw = "hello agent\r\n".toByteArray(Charsets.UTF_8)
+        val encodedPty = AgentMessage.encodePtyData(raw)
+        assertEquals("hello agent\r\n", String(AgentMessage.decodePtyData(encodedPty), Charsets.UTF_8))
+
+        val oversized = ByteArray(Wire.AGENT_MAX_PTY_CHUNK + 1) { 0x41 }
+        val oversizedEncoded = AgentMessage.encodePtyData(oversized)
+        var threw = false
+        try {
+            AgentMessage.decodePtyData(oversizedEncoded)
+        } catch (_: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue("expected decodePtyData to reject >42 KiB chunk", threw)
+    }
 }

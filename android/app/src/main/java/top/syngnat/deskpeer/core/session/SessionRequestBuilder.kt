@@ -6,6 +6,8 @@ import top.syngnat.deskpeer.core.model.Device
 import top.syngnat.deskpeer.core.model.GuestJoinResponse
 import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.PublicKeyBundle
+import top.syngnat.deskpeer.core.model.SessionAcceptPayload
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.model.SessionRequestPayload
 import top.syngnat.deskpeer.core.model.Wire
 import top.syngnat.deskpeer.core.net.ApiClient
@@ -49,6 +51,11 @@ internal object GuestJoinValidator {
     }
 }
 
+internal fun isAgentAcceptCompatible(
+    requestedAgent: Boolean,
+    accept: SessionAcceptPayload,
+): Boolean = !requestedAgent || SessionKind.normalize(accept.sessionKind) == SessionKind.AGENT
+
 internal fun buildSessionRequestPayload(
     guest: Boolean,
     pin: String?,
@@ -63,6 +70,7 @@ internal fun buildSessionRequestPayload(
     natType: String? = null,
     natPortStep: Int? = null,
     requestedPermissions: Permissions? = null,
+    sessionKind: String? = null,
     encryptPin: (normalizedPin: String, targetKey: String, context: String) -> String = { normalizedPin, targetKey, context ->
         runCatching { Wire.json.decodeFromString<PublicKeyBundle>(targetKey) }
             .getOrElse { throw IllegalArgumentException("Target device encryption key is invalid") }
@@ -75,18 +83,29 @@ internal fun buildSessionRequestPayload(
     invalidPinMessage: () -> String = { "Unattended PIN must be exactly 6 digits." },
     missingKeyMessage: () -> String = { "This device has no encryption key. Sign in again on the target PC." },
 ): SessionRequestPayload {
+    val isAgent = SessionKind.normalize(sessionKind) == SessionKind.AGENT
+    val wireSessionKind = if (isAgent) SessionKind.AGENT else null
+    val effectiveCapabilities = if (isAgent) {
+        (capabilities + Wire.CAPABILITY_AGENT_CLI).distinct()
+    } else {
+        capabilities
+    }
+    val effectiveVideoCodecs = if (isAgent) null else videoCodecs
+    val effectiveVideoCodec = if (isAgent) null else videoCodec
+    val effectivePermissions = if (isAgent) Permissions.agentOnly() else requestedPermissions
     val normalizedPin = pin?.filter(Char::isDigit)?.take(6)?.takeIf { pin.isNotBlank() }
     if (normalizedPin.isNullOrBlank()) {
         return SessionRequestPayload(
             mode = if (guest) Wire.MODE_ATTENDED else Wire.MODE_TRUSTED,
-            capabilities = capabilities,
-            videoCodecs = videoCodecs,
-            videoCodec = videoCodec,
+            sessionKind = wireSessionKind,
+            capabilities = effectiveCapabilities,
+            videoCodecs = effectiveVideoCodecs,
+            videoCodec = effectiveVideoCodec,
             transport = transport,
             turnHost = turnHost?.takeIf { it.isNotBlank() },
             natType = natType,
             natPortStep = natPortStep,
-            requestedPermissions = requestedPermissions,
+            requestedPermissions = effectivePermissions,
         )
     }
     if (normalizedPin.length != 6) {
@@ -98,14 +117,15 @@ internal fun buildSessionRequestPayload(
     val encrypted = encryptPin(normalizedPin, targetKey, context)
     return SessionRequestPayload(
         mode = Wire.MODE_UNATTENDED,
+        sessionKind = wireSessionKind,
         unattended = encrypted,
-        capabilities = capabilities,
-        videoCodecs = videoCodecs,
-        videoCodec = videoCodec,
+        capabilities = effectiveCapabilities,
+        videoCodecs = effectiveVideoCodecs,
+        videoCodec = effectiveVideoCodec,
         transport = transport,
         turnHost = turnHost?.takeIf { it.isNotBlank() },
         natType = natType,
         natPortStep = natPortStep,
-        requestedPermissions = requestedPermissions,
+        requestedPermissions = effectivePermissions,
     )
 }

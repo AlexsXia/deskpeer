@@ -28,6 +28,7 @@ type Actions struct {
 	// Devices (D01 / D02 / D11)
 	SelectDevice         func(deviceID string)
 	ConnectDevice        func(deviceID string)
+	SetSessionKind       func(int)
 	RefreshDevices       func()
 	SetDeviceQuery       func(string)
 	SetStatusFilter      func(int)
@@ -55,6 +56,7 @@ type Actions struct {
 	RotateTempCode       func()
 	SetSharePermission   func(key string, on bool)
 	SetDialMode          func(int)
+	SetDialSessionKind   func(int)
 	SetDialPermission    func(int)
 	SetDialCode          func(string)
 	SetDialPIN           func(string)
@@ -156,6 +158,9 @@ func (a *Actions) fillDeviceDefaults() {
 	if a.ConnectDevice == nil {
 		a.ConnectDevice = func(string) {}
 	}
+	if a.SetSessionKind == nil {
+		a.SetSessionKind = func(int) {}
+	}
 	if a.RefreshDevices == nil {
 		a.RefreshDevices = func() {}
 	}
@@ -233,6 +238,9 @@ func (a *Actions) fillRemoteDefaults() {
 	}
 	if a.SetDialMode == nil {
 		a.SetDialMode = func(int) {}
+	}
+	if a.SetDialSessionKind == nil {
+		a.SetDialSessionKind = func(int) {}
 	}
 	if a.SetDialPermission == nil {
 		a.SetDialPermission = func(int) {}

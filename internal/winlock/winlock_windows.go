@@ -42,6 +42,7 @@ var (
 	wtsapi32                     = syscall.NewLazyDLL("wtsapi32.dll")
 	userenv                      = syscall.NewLazyDLL("userenv.dll")
 	procOpenInputDesktop         = user32.NewProc("OpenInputDesktop")
+	procGetThreadDesktop         = user32.NewProc("GetThreadDesktop")
 	procSetThreadDesktop         = user32.NewProc("SetThreadDesktop")
 	procCloseDesktop             = user32.NewProc("CloseDesktop")
 	procGetUserObjInfoW          = user32.NewProc("GetUserObjectInformationW")
@@ -291,16 +292,7 @@ func HasCredential(path string) bool {
 	return err == nil && !info.IsDir() && info.Size() > 0
 }
 
-func ActiveInputDesktopName() (string, error) {
-	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(desktopReadObjects))
-	if hDesk == 0 {
-		if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
-			return "", ErrSecureDesktopDenied
-		}
-		return "", fmt.Errorf("OpenInputDesktop: %w", callErr)
-	}
-	defer procCloseDesktop.Call(hDesk)
-
+func desktopHandleName(hDesk uintptr) (string, error) {
 	var buf [128]uint16
 	var needed uint32
 	ok, _, err := procGetUserObjInfoW.Call(
@@ -314,6 +306,19 @@ func ActiveInputDesktopName() (string, error) {
 		return "", fmt.Errorf("GetUserObjectInformationW: %w", err)
 	}
 	return windows.UTF16ToString(buf[:]), nil
+}
+
+func ActiveInputDesktopName() (string, error) {
+	hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(desktopReadObjects))
+	if hDesk == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
+			return "", ErrSecureDesktopDenied
+		}
+		return "", fmt.Errorf("OpenInputDesktop: %w", callErr)
+	}
+	defer procCloseDesktop.Call(hDesk)
+
+	return desktopHandleName(hDesk)
 }
 
 // IsConsoleSessionLocked queries WTSSessionInfoEx for sessionID so both
@@ -393,6 +398,121 @@ func UnlockLockScreen(secret string) error {
 	return UnlockLockScreenWithLog(secret, nil)
 }
 
+type winUnlockOps struct {
+	origDesk uintptr
+	hDesk    uintptr
+	deskName string
+	attached bool
+}
+
+// Close detaches the locked OS thread back to its original desktop before
+// closing o.hDesk so CloseDesktop does not fail with ERROR_BUSY (170).
+// If CloseDesktop still returns 0 (e.g. SetThreadDesktop(origDesk) failed),
+// it returns the unclosed handle so the caller can close it after the locked
+// OS thread terminates.
+func (o *winUnlockOps) Close() uintptr {
+	if o.hDesk == 0 {
+		return 0
+	}
+	if o.origDesk != 0 && o.origDesk != o.hDesk {
+		_, _, _ = procSetThreadDesktop.Call(o.origDesk)
+	}
+	h := o.hDesk
+	o.hDesk = 0
+	if ok, _, _ := procCloseDesktop.Call(h); ok == 0 {
+		return h
+	}
+	return 0
+}
+
+func (o *winUnlockOps) AttachActiveDesktop(force bool) (string, bool, error) {
+	if o.origDesk == 0 {
+		orig, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
+		o.origDesk = orig
+	}
+	var newDesk uintptr
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
+		if hDesk != 0 {
+			newDesk = hDesk
+			break
+		}
+		if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
+			return "", false, ErrSecureDesktopDenied
+		}
+		lastErr = callErr
+		time.Sleep(60 * time.Millisecond)
+	}
+	if newDesk == 0 {
+		return "", false, fmt.Errorf("OpenInputDesktop: %w", lastErr)
+	}
+
+	name, _ := desktopHandleName(newDesk)
+	if !force && o.hDesk != 0 && name != "" && strings.EqualFold(name, o.deskName) {
+		_, _, _ = procCloseDesktop.Call(newDesk)
+		return o.deskName, false, nil
+	}
+
+	if ok, _, err := procSetThreadDesktop.Call(newDesk); ok == 0 {
+		_, _, _ = procCloseDesktop.Call(newDesk)
+		if errno, ok := err.(syscall.Errno); ok && errno == errorAccessDenied {
+			return "", false, ErrSecureDesktopDenied
+		}
+		return "", false, fmt.Errorf("SetThreadDesktop(%s): %w", name, err)
+	}
+	if o.hDesk != 0 {
+		_, _, _ = procCloseDesktop.Call(o.hDesk)
+	}
+	prev := o.deskName
+	o.hDesk = newDesk
+	o.deskName = name
+	o.attached = true
+	switched := prev != "" && !strings.EqualFold(prev, name)
+	return name, switched, nil
+}
+
+func (o *winUnlockOps) IsSessionLocked() bool {
+	return IsSessionLocked()
+}
+
+func (o *winUnlockOps) ActiveDesktopName() string {
+	name, _ := ActiveInputDesktopName()
+	return name
+}
+
+func (o *winUnlockOps) WakeDisplay() {
+	wakeDisplayForUnlock()
+}
+
+func (o *winUnlockOps) SendSAS() (bool, error) {
+	return SendSASViaService()
+}
+
+func (o *winUnlockOps) SendVK(vk uint16) error {
+	return sendVK(vk)
+}
+
+func (o *winUnlockOps) ClearInputBox() error {
+	return sendClearInputBox()
+}
+
+func (o *winUnlockOps) IsCapsLockActive() bool {
+	return isCapsLockActive()
+}
+
+func (o *winUnlockOps) SendCredentialRune(r rune, capsLockOn bool) error {
+	return sendCredentialRune(r, capsLockOn)
+}
+
+func (o *winUnlockOps) Sleep(d time.Duration) {
+	time.Sleep(d)
+}
+
+func (o *winUnlockOps) Now() time.Time {
+	return time.Now()
+}
+
 func UnlockLockScreenWithLog(secret string, logf func(msg string, args ...any)) error {
 	if err := ValidateCredential(secret); err != nil {
 		return err
@@ -408,137 +528,38 @@ func UnlockLockScreenWithLog(secret string, logf func(msg string, args ...any)) 
 	// Run Winlogon desktop attachment on a dedicated goroutine so that once
 	// SetThreadDesktop modifies the OS thread's desktop, we keep the thread
 	// locked on exit and Go terminates it instead of returning a Winlogon-bound
-	// thread to the shared goroutine pool.
+	// thread to the shared goroutine pool. Before exiting, ops.Close switches
+	// back to the original desktop so CloseDesktop does not leak with ERROR_BUSY.
 	resCh := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
-		desktopAttached := false
+		ops := &winUnlockOps{}
 		defer func() {
-			if !desktopAttached {
+			if unclosed := ops.Close(); unclosed != 0 {
+				go closeDeferredDesktop(unclosed)
+			}
+			if !ops.attached {
 				runtime.UnlockOSThread()
 			}
 		}()
 
-		hDesk, _, callErr := procOpenInputDesktop.Call(0, 0, uintptr(windows.MAXIMUM_ALLOWED))
-		if hDesk == 0 {
-			if errno, ok := callErr.(syscall.Errno); ok && errno == errorAccessDenied {
-				resCh <- ErrSecureDesktopDenied
-				return
-			}
-			resCh <- fmt.Errorf("OpenInputDesktop: %w", callErr)
-			return
-		}
-		defer procCloseDesktop.Call(hDesk)
-
-		if ok, _, err := procSetThreadDesktop.Call(hDesk); ok == 0 {
-			if errno, ok := err.(syscall.Errno); ok && errno == errorAccessDenied {
-				resCh <- ErrSecureDesktopDenied
-				return
-			}
-			resCh <- fmt.Errorf("SetThreadDesktop: %w", err)
-			return
-		}
-		desktopAttached = true
-
-		name, _ := ActiveInputDesktopName()
-		if !strings.EqualFold(name, "Winlogon") && !IsSessionLocked() {
-			logStep("unlock aborted: session not locked", "desktop", name)
-			resCh <- ErrNotLocked
-			return
-		}
-		logStep("attached to lock desktop", "desktop", name, "cad_required", cadRequired)
-		resCh <- attemptUnlockOnWinlogon(secret, cadRequired, logStep)
+		resCh <- runUnlockFlow(secret, cadRequired, ops, defaultUnlockTimings(), logStep)
 	}()
 	return <-resCh
+}
+
+func closeDeferredDesktop(hDesk uintptr) {
+	for attempt := 0; attempt < 10; attempt++ {
+		if ok, _, _ := procCloseDesktop.Call(hDesk); ok != 0 {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func isCapsLockActive() bool {
 	state, _, _ := procGetKeyState.Call(uintptr(win.VK_CAPITAL))
 	return (state & 1) != 0
-}
-
-func attemptUnlockOnWinlogon(secret string, cadRequired bool, logStep func(msg string, args ...any)) error {
-	runes := []rune(secret)
-	defer clear(runes)
-
-	// Up to 2 attempts:
-	// - Attempt 0: wakes display, sends Session-0 SAS if DisableCAD==0 (else VK_SPACE),
-	//   waits for LockApp->LogonUI credential box focus, clears stale text, and enters
-	//   the credential using canonical VK+scancodes.
-	// - Attempt 1: dismisses any error/OK prompt (Enter/Esc), triggers Session-0 SAS as
-	//   a fallback wake even when DisableCAD!=0, waits longer, and retries once.
-	for attempt := 0; attempt < 2; attempt++ {
-		if !IsSessionLocked() {
-			return nil
-		}
-		wakeDisplayForUnlock()
-
-		if attempt > 0 {
-			_ = sendVK(win.VK_RETURN)
-			time.Sleep(150 * time.Millisecond)
-			_ = sendVK(win.VK_ESCAPE)
-			time.Sleep(450 * time.Millisecond)
-		}
-
-		if shouldSendSASOnUnlockAttempt(cadRequired, attempt) {
-			handled, sasErr := SendSASViaService()
-			logStep("unlock requested SAS via service", "attempt", attempt, "handled", handled, "err", sasErr)
-			if !handled || sasErr != nil {
-				_ = sendVK(win.VK_SPACE)
-			}
-			time.Sleep(1500 * time.Millisecond)
-		} else {
-			if err := sendVK(win.VK_SPACE); err != nil {
-				return err
-			}
-			time.Sleep(1300 * time.Millisecond)
-		}
-
-		if !IsSessionLocked() {
-			return nil
-		}
-		// Clear any stray space or stale text in case the password/PIN box was
-		// already focused before VK_SPACE was sent.
-		_ = sendClearInputBox()
-		time.Sleep(120 * time.Millisecond)
-
-		capsOn := isCapsLockActive()
-		logStep("typing unlock credential", "attempt", attempt, "caps_lock", capsOn)
-		for _, r := range runes {
-			if err := sendCredentialRune(r, capsOn); err != nil {
-				return err
-			}
-			time.Sleep(35 * time.Millisecond)
-		}
-
-		// Windows Hello numeric PINs auto-submit on the last digit. Wait briefly
-		// and check whether the session already unlocked before pressing Enter so
-		// we avoid firing a stray Return key into the newly unlocked desktop.
-		time.Sleep(600 * time.Millisecond)
-		if !IsSessionLocked() {
-			logStep("unlock succeeded via auto-submit", "attempt", attempt)
-			return nil
-		}
-		if err := sendVK(win.VK_RETURN); err != nil {
-			return err
-		}
-
-		waitWindow := 3500 * time.Millisecond
-		if attempt == 0 {
-			waitWindow = 2800 * time.Millisecond
-		}
-		deadline := time.Now().Add(waitWindow)
-		for time.Now().Before(deadline) {
-			time.Sleep(250 * time.Millisecond)
-			if !IsSessionLocked() {
-				logStep("unlock succeeded after Enter", "attempt", attempt)
-				return nil
-			}
-		}
-		deskAfter, _ := ActiveInputDesktopName()
-		logStep("session still locked after attempt", "attempt", attempt, "desktop", deskAfter)
-	}
-	return errors.New("Windows session remained locked after entering credential")
 }
 
 func wakeDisplayForUnlock() {
@@ -552,7 +573,14 @@ func wakeDisplayForUnlock() {
 	time.Sleep(30 * time.Millisecond)
 	move.Mi.Dx = -4
 	_, _, _ = procSendInput.Call(1, uintptr(unsafe.Pointer(&move)), unsafe.Sizeof(move))
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(250 * time.Millisecond)
+}
+
+func wrapSendInputError(op string, err error) error {
+	if errno, ok := err.(syscall.Errno); ok && (errno == errorAccessDenied || errno == 0) {
+		return fmt.Errorf("SendInput %s: %w (%w)", op, err, errInputDesktopStale)
+	}
+	return fmt.Errorf("SendInput %s: %w", op, err)
 }
 
 func scanCodeForVK(vk uint16) uint16 {
@@ -570,9 +598,9 @@ func sendVKEvent(vk uint16, up bool) error {
 	}
 	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&ev)), unsafe.Sizeof(ev)); sent == 0 {
 		if up {
-			return fmt.Errorf("SendInput keyup: %w", err)
+			return wrapSendInputError("keyup", err)
 		}
-		return fmt.Errorf("SendInput keydown: %w", err)
+		return wrapSendInputError("keydown", err)
 	}
 	return nil
 }
@@ -592,9 +620,15 @@ func sendClearInputBox() error {
 		return err
 	}
 	time.Sleep(20 * time.Millisecond)
-	_ = sendVK('A')
+	aErr := sendVK('A')
 	time.Sleep(20 * time.Millisecond)
-	_ = sendVKEvent(win.VK_CONTROL, true)
+	upErr := sendVKEvent(win.VK_CONTROL, true)
+	if aErr != nil {
+		return aErr
+	}
+	if upErr != nil {
+		return upErr
+	}
 	time.Sleep(40 * time.Millisecond)
 	return sendVK(win.VK_BACK)
 }
@@ -658,14 +692,14 @@ func sendUnicodeUnit(code uint16) error {
 	down.Ki.WScan = code
 	down.Ki.DwFlags = win.KEYEVENTF_UNICODE
 	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&down)), unsafe.Sizeof(down)); sent == 0 {
-		return fmt.Errorf("SendInput unicode down: %w", err)
+		return wrapSendInputError("unicode down", err)
 	}
 	var up win.KEYBD_INPUT
 	up.Type = win.INPUT_KEYBOARD
 	up.Ki.WScan = code
 	up.Ki.DwFlags = win.KEYEVENTF_UNICODE | win.KEYEVENTF_KEYUP
 	if sent, _, err := procSendInput.Call(1, uintptr(unsafe.Pointer(&up)), unsafe.Sizeof(up)); sent == 0 {
-		return fmt.Errorf("SendInput unicode up: %w", err)
+		return wrapSendInputError("unicode up", err)
 	}
 	return nil
 }

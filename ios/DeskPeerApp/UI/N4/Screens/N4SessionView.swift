@@ -7,10 +7,8 @@ import UIKit
 struct N4SessionView: View {
     let engine: WebRTCSessionEngine
     @ObservedObject var chromeStore: SessionChromeStore
+    let agentStore: SessionAgentStore
     let telemetry: SessionTelemetryStore
-    let initialPointerMode: String
-    let initialSensitivity: Double
-    let initialHaptics: Bool
     let onSensitivityChange: (Double) -> Void
     let onHapticsChange: (Bool) -> Void
     let onCodecChange: (VideoCodec) -> Void
@@ -49,6 +47,7 @@ struct N4SessionView: View {
     init(
         engine: WebRTCSessionEngine,
         chromeStore: SessionChromeStore,
+        agentStore: SessionAgentStore,
         telemetry: SessionTelemetryStore,
         initialPointerMode: String,
         initialSensitivity: Double,
@@ -63,10 +62,8 @@ struct N4SessionView: View {
     ) {
         self.engine = engine
         self.chromeStore = chromeStore
+        self.agentStore = agentStore
         self.telemetry = telemetry
-        self.initialPointerMode = initialPointerMode
-        self.initialSensitivity = initialSensitivity
-        self.initialHaptics = initialHaptics
         self.onSensitivityChange = onSensitivityChange
         self.onHapticsChange = onHapticsChange
         self.onCodecChange = onCodecChange
@@ -79,12 +76,20 @@ struct N4SessionView: View {
         self._hapticEnabled = State(initialValue: initialHaptics)
     }
 
+    @ViewBuilder
     var body: some View {
         let chrome = chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
+        if chrome.agentMode {
+            N4AgentSessionView(engine: engine, chromeStore: chromeStore, agentStore: agentStore, telemetry: telemetry, onRetryWithTurn: onRetryWithTurn, onDisconnect: onDisconnect)
+        } else {
+            desktopSessionBody(chrome: chrome)
+        }
+    }
+
+    private func desktopSessionBody(chrome: SessionChromeSnapshot) -> some View {
         let isLandscape = (sessionOrientation == .landscape)
         let showDeck = chrome.phase == .connected && !isLandscape && portraitSplitDeck && chrome.permissions.mouse && !keyboardOpen
-
-        ZStack {
+        return ZStack {
             n4.stageBg.ignoresSafeArea()
 
             VStack(spacing: 0) {

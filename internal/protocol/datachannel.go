@@ -9,6 +9,7 @@ const (
 	DataChannelAudioSystem = "audio-system"
 	DataChannelAudioMic    = "audio-mic"
 	DataChannelTerminal    = "terminal"
+	DataChannelAgent       = "agent"
 )
 
 type ControlType string
@@ -30,6 +31,7 @@ const (
 	ControlFileProgress   ControlType = "file.progress"
 	ControlSystemAction   ControlType = "system.action"
 	ControlTerminalMode   ControlType = "terminal.mode"
+	ControlAgentMode      ControlType = "agent.mode"
 	ControlError          ControlType = "error"
 )
 
@@ -74,8 +76,9 @@ const (
 	// non-DXGI gdigrab capture fallback, or DWM/driver black-frame masking).
 	ErrorCodePrivacyCurtainUnsupported ErrorCode = "privacy_curtain_unsupported"
 	ErrorCodeAudioCapture              ErrorCode = "audio_capture_failed"
-	ErrorCodeFileTransfer            ErrorCode = "file_transfer_failed"
-	ErrorCodeTerminal                ErrorCode = "terminal_failed"
+	ErrorCodeFileTransfer              ErrorCode = "file_transfer_failed"
+	ErrorCodeTerminal                  ErrorCode = "terminal_failed"
+	ErrorCodeAgentCLI                  ErrorCode = "agent_cli_failed"
 )
 
 type MonitorInfo struct {

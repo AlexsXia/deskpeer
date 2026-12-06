@@ -16,8 +16,13 @@ import (
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
+type UserToken uintptr
+
 func Start(opts Options) (*Session, error) {
-	shell, dir, cols, rows, env := normalizeOptions(opts)
+	target, args, dir, cols, rows, env, err := resolveExecTarget(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	masterFD, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -49,7 +54,7 @@ func Start(opts Options) (*Session, error) {
 	ws := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
 	_ = unix.IoctlSetWinsize(masterFD, unix.TIOCSWINSZ, ws)
 
-	cmd := exec.Command(shell)
+	cmd := exec.Command(target, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = slave
@@ -64,13 +69,14 @@ func Start(opts Options) (*Session, error) {
 	if err := cmd.Start(); err != nil {
 		_ = slave.Close()
 		_ = master.Close()
-		return nil, fmt.Errorf("start shell %s: %w", shell, err)
+		return nil, fmt.Errorf("start %s: %w", target, err)
 	}
 	_ = slave.Close()
 
 	sess := &Session{
-		shell:  shell,
-		master: master,
+		shell:  target,
+		reader: master,
+		writer: master,
 		cmd:    cmd,
 	}
 	sess.startReaper()
@@ -91,21 +97,21 @@ func (s *Session) Resize(cols, rows int) error {
 	cols, rows = protocol.ClampTerminalSize(cols, rows)
 	ws := &unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
 	s.mu.Lock()
-	if s.closed || s.master == nil {
+	if s.closed || s.reader == nil {
 		s.mu.Unlock()
 		return os.ErrClosed
 	}
-	master := s.master
+	master := s.reader
 	s.mu.Unlock()
 
 	rawConn, err := master.SyscallConn()
 	if err != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.closed || s.master == nil {
+		if s.closed || s.reader == nil {
 			return os.ErrClosed
 		}
-		return unix.IoctlSetWinsize(int(s.master.Fd()), unix.TIOCSWINSZ, ws)
+		return unix.IoctlSetWinsize(int(s.reader.Fd()), unix.TIOCSWINSZ, ws)
 	}
 	var ioctlErr error
 	if cerr := rawConn.Control(func(fd uintptr) {
@@ -126,6 +132,7 @@ func terminateProcessGroup(pid int, waitDone <-chan struct{}) {
 	default:
 	}
 	_ = syscall.Kill(-pid, syscall.SIGHUP)
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	timer := time.NewTimer(400 * time.Millisecond)
 	defer timer.Stop()
 	select {

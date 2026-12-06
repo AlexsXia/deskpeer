@@ -547,10 +547,7 @@ func (a *app) fleetInspectorPanel(c *ui.Context, p palette, device client.Device
 						tText(c, "Phone / tablet remote control is not supported yet").FontSize(11).TextColor(p.TextMuted)
 					})
 				} else {
-					primaryButton(c, p, "Connect Desktop", playSVG, a.busy || a.session != nil || !device.Online, func() {
-						a.selected = device.ID
-						a.startSession()
-					}).WidthPercent(100).Height(36)
+					a.renderLegacyDeviceConnectButtons(c, p, device)
 				}
 				ui.Row(c).WidthPercent(100).Gap(8).Children(func() {
 					secondaryButton(c, p, "Copy Device ID", copySVG, false, func() {

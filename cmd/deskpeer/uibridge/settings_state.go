@@ -90,6 +90,7 @@ type SettingsState struct {
 	UnlockCredError         string
 	SettingsStatus          string
 	SettingsError           string
+	AgentCLI                AgentCLISettingsState
 
 	// macOS permissions
 	MacPermsBusy   bool
@@ -140,6 +141,7 @@ type SettingsActions struct {
 	CopyFingerprint           func()
 	RefreshMacPermissions     func()
 	OpenMacPermissionSettings func(key string)
+	AgentCLI                  AgentCLISettingsActions
 }
 
 func (a SettingsActions) safe() SettingsActions {
@@ -265,5 +267,6 @@ func (a SettingsActions) safe() SettingsActions {
 		out.OpenMacPermissionSettings = func(string) {}
 	}
 	out.CustomICE = out.CustomICE.safe()
+	out.AgentCLI = out.AgentCLI.safe()
 	return out
 }

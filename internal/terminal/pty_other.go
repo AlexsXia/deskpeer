@@ -1,6 +1,8 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package terminal
+
+type UserToken uintptr
 
 func Start(Options) (*Session, error) {
 	return nil, ErrUnsupported

@@ -84,8 +84,8 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 	return uibridge.SettingsState{
 		Category:         normalizeSettingsCategory(a.settingsCategory),
 		ShowMacPermsPage: a.showMacPermissions,
-		IsDarwin:         runtime.GOOS == "darwin",
-		IsWindows:        runtime.GOOS == "windows",
+		IsDarwin:         currentSettingsOS() == "darwin",
+		IsWindows:        currentSettingsOS() == "windows",
 		Fingerprint:      a.localFingerprintShort(),
 
 		CodecIdx:          a.settingsCodecIdx,
@@ -140,6 +140,7 @@ func (a *app) buildN4SettingsState() uibridge.SettingsState {
 		UnlockCredError:         a.unlockCredErr,
 		SettingsStatus:          a.settingsStatus,
 		SettingsError:           a.settingsErr,
+		AgentCLI:                a.buildBridgeAgentCLISettingsState(),
 
 		MacPermsBusy:   a.macPermissionsBusy,
 		MacPermsError:  a.macPermissionsErr,
@@ -157,6 +158,8 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			if a.settingsCategory == 3 {
 				a.refreshTURNNodesAsync(false)
 				a.loadCustomICEAsync(false)
+			} else if a.settingsCategory == 4 {
+				a.detectAgentCLIsAsync(false)
 			}
 		},
 		SetShowMacPermsPage: func(show bool) {
@@ -284,6 +287,7 @@ func (a *app) buildN4SettingsActions() uibridge.SettingsActions {
 			a.checkMacPermissions(true)
 			_ = key
 		},
+		AgentCLI: a.buildBridgeAgentCLISettingsActions(),
 	}
 }
 

@@ -23,7 +23,7 @@ type sessionStageStatus struct {
 }
 
 func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) sessionStageStatus {
-	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady()) {
+	if cs != nil && (cs.firstFrameReady.Load() || cs.isHeadlessReady() || cs.isAgentReady()) {
 		return sessionStageStatus{Visible: false}
 	}
 
@@ -119,11 +119,19 @@ func buildSessionStageStatus(cs *controllerSession, appStatus, appErr string) se
 			out.ActionLabel = "Close window"
 		} else if cs.mediaConnected.Load() {
 			out.Title = tr(rawStatus)
-			out.Detail = tr("Encrypted channel is ready. Waiting for the remote host to send the screen.")
+			if cs.isAgentMode() {
+				out.Detail = tr("Encrypted channel is ready. Loading remote Agent CLI workspace…")
+			} else {
+				out.Detail = tr("Encrypted channel is ready. Waiting for the remote host to send the screen.")
+			}
 			out.StatusTone = badgeSuccess
 		} else {
 			out.Title = tr(rawStatus)
-			out.Detail = tr("Waiting for the remote screen to render…")
+			if cs.isAgentMode() {
+				out.Detail = tr("Establishing encrypted Agent CLI session…")
+			} else {
+				out.Detail = tr("Waiting for the remote screen to render…")
+			}
 		}
 	}
 

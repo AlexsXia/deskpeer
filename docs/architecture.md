@@ -157,7 +157,7 @@ Windows 服务与用户 Agent 通过命名管道通信，不把用户令牌写�
 
 1. 控制端向服务端请求连接目标设备。
 2. 服务端检查账号、设备归属、并发额度和设备在线状态。
-3. 同账号的已登录 `controller`/`target` 使用 `trusted` 会话由 Agent 直接接受；访客/远控码仍选择人工同意，无人值守 PIN 单独验证。
+3. 同账号的已登录 `controller`/`target` 使用 `trusted` 会话由 Agent 直接接受；访客/远控码仍选择人工同意，无人值守 PIN 单独验证。桌面端（Classic 与 N4）通过本机 Agent 身份文件、公钥指纹及活体 `managed-guest-code.json` 的 `TargetID` 自动隐藏本机，同时桌面建连/远控码拨号与被控端 `deskpeer-agent`（校验同机 `identity.json` 控制器 ID，仅 `DESKPEER_ALLOW_SELF_CONTROL=1` 放行环回测试）双向拒绝本机控本机。
 4. 双方通过 WebSocket 交换 WebRTC SDP 和 ICE candidate；SDP 不再等待完整 ICE gathering，候选采用 trickle 方式增量发送，早到的候选在远端描述就绪前缓存。
 5. 默认只尝试 host/srflx 直连（双栈环境优先全局单播 IPv6 host/srflx 并主动穿通有状态 IPv6 SPI 防火墙，NAT 探测失效/跨区回退优先使用独立国内 STUN 节点）；TURN 不会被自动启用，仅用户显式选择后才使用短期 TURN 凭证。
 6. DTLS 建立后，媒体和 DataChannel 端到端加密传输。
@@ -285,7 +285,8 @@ Windows 安装包携带固定版本、SHA-256 校验的 FFmpeg 8.1 LGPL-2.1-or-l
 | `audio-system` | DataChannel PCM16 | 被控端系统声音，当前实现 |
 | `audio-mic` | DataChannel PCM16 | 被控端麦克风，默认静音，当前实现 |
 | `terminal` | DataChannel reliable | 无桌面（Headless CLI）Linux 被控端交互式 PTY 终端（JSON + Base64 字节流 + 窗口缩放），与 `files` 协同工作，跳过视频采集 |
-| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、会话权限结果、状态和错误 |
+| `agent` | DataChannel reliable | 远程 Agent CLI 模式（`session_kind="agent"`）专用通道：白名单 Agent 目录、受限工作区浏览、流式对话事件（`run`/`cancel`/`event`）、本地会话续聊及受限 Agent PTY（单帧上限 `58 KiB < 64 KiB`） |
+| `control` | DataChannel reliable | 显示器列表、视频策略、音频开关、无头终端模式（`terminal.mode`）、Agent 模式通知（`agent.mode`）、会话权限结果、状态和错误 |
 
 后续目标通道：
 
@@ -392,6 +393,18 @@ type Frame struct {
 - 系统声音和麦克风是两条独立 Opus 轨道，控制端分别静音/调节。
 - 麦克风默认关闭，开启时使用 `webrtc-audio-processing` 做 AEC/NS/AGC。
 - 系统声音在 Windows 用 WASAPI loopback，macOS 用 ScreenCaptureKit，Linux 用 PipeWire monitor。
+
+### 8.6 远程 Agent CLI 模式
+
+无视频流、严格白名单隔离的远程 AI Agent CLI 会话（`session_kind = "agent"`），覆盖 macOS / Linux / Windows 被控端以及 Desktop（Classic 12T + N4）、Android（N4）与 iOS（N4）控制端：
+
+- **信令与权限锁定**：控制端在 `session.request` 携带 `session_kind: "agent"`，`deskpeer-server` 在 `prepareAndValidateSessionRequest` 中以原始 JSON map 仅覆写服务端鉴权后的 `controller_*` 字段、原样保留 `session_kind` 及未来扩展字段（**遵循 `L-012`**：发版时须先部署包含该改动的 `deskpeer-server`，否则旧版服务端重序列化会剥离 `session_kind`）；开启了本地策略的被控端在 `client.hello` 通告 `agent_cli` 能力，并以 `Headless: true`、`session_kind: "agent"` 及最小权限集 `Permissions.AgentCLI`（`AgentOnlyPermissions()`）接受。进入 `agentOnly` 会话后，双方跳过全部 RTP 视频轨与首帧 watchdog，被控端跳过隐私黑屏与 Windows 锁屏自动解锁，并在通道层硬拒绝 `input`、`pointer`、`clipboard`、`files`、`audio-*` 与自由登录 Shell `terminal`。
+- **线缆协议（`DataChannelAgent = "agent"`）**：定义于 `internal/protocol/agent_cli.go`（与 Android `ProtocolModels.kt`、iOS `ProtocolModels.swift` 对齐，单帧严格 `≤ 58 KiB < 64 KiB`、PTY 原始块 `≤ 42 KiB` Base64），覆盖 `catalog`、`list_dirs`/`dirs`、`run`/`cancel`/`event`（9 类统一 `AgentStreamEvent`）、`history_list`/`history` 以及受限 `pty_open`/`pty_ready`/`pty_input`/`pty_output`/`pty_resize`/`pty_close`/`pty_exit`。
+- **被控端引擎与安全边界（`internal/agentcli` + `cmd/deskpeer-agent/agent_cli_session.go`）**：
+  - 本地策略 `agent-cli-policy.json` 默认 fail-closed（`Enabled: false`、`AllowExternalGuest: false`、`AllowedRoots` 为空绝不静默暴露 `$HOME`/`/`）；`ValidateWorkspaceDir` 对根与目标均做 `filepath.Clean` + `filepath.EvalSymlinks` 校验，阻断 `..` 与软链接逃逸。
+  - 内置 `agy`、`codex`、`claude`、`gemini` 与 `custom` 适配器全部采用直接 `argv` 启动（严禁 `sh -c`/`cmd /c`；位置 prompt 参数前加 `--` 防止选项注入；Windows npm `.cmd`/`.bat` 垫片通过 `ResolveWindowsNpmShim` 校验并解包为 PE `node.exe` + 合法 `.js/.mjs/.cjs` 入口），统一将 NDJSON 与纯文本归约为流式事件；支持宿主机 `deskpeer-agent agents` 管理子命令与本机 `agent-cli-sessions.json` 最近会话索引。
+  - 进程隔离与降权：Unix 使用独立进程组（`Setpgid` + `-pgid` 级联清理）；Windows 绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，且以 `NT AUTHORITY\SYSTEM`（`DeskPeerService`）运行时严禁以 `SYSTEM` 探测或运行任何 Agent CLI，必须经 `WTSQueryUserToken` + `CreateEnvironmentBlock` + `CreateProcessAsUser` 降权至当前活动控制台用户（无登录控制台会话时直接拒绝）。
+- **双模式控制端与终端升级（`internal/terminal`）**：控制端建连入口提供「远程桌面 | Agent CLI」切换；默认展示原生对话流 UI（流式正文、代码块复制、可折叠思考与工具卡片、工作目录选择、历史续聊、停止按钮），并可一键携带 `conversation_id` 切换至受限原版 Agent PTY（`terminal.Options.DisableShellFallback: true` 仅直启白名单 Agent 二进制，绝不回退登录 Shell；新增 Windows ConPTY 实现并将三端 VT 终端升级支持备选屏 `?1049h/l` / `?47h/l` / `?1047h/l`、DECSTBM `CSI r`、`CSI L/M/@/P/X/d` 与 `ESC M`）。
 
 ## 9. 安全模型
 

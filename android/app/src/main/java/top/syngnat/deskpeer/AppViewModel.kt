@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.decodeFromJsonElement
 import top.syngnat.deskpeer.core.i18n.AppLanguage
 import top.syngnat.deskpeer.core.model.AccountPreferences
+import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.CustomIceRequest
 import top.syngnat.deskpeer.core.model.CustomIceResponse
@@ -29,6 +30,7 @@ import top.syngnat.deskpeer.core.model.DevicePatch
 import top.syngnat.deskpeer.core.model.IceCredentials
 import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.PresencePayload
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.model.TurnNodeInfo
 import top.syngnat.deskpeer.core.model.User
 import top.syngnat.deskpeer.core.model.Wire
@@ -39,6 +41,7 @@ import top.syngnat.deskpeer.core.net.ApiException
 import top.syngnat.deskpeer.core.net.NatProbe
 import top.syngnat.deskpeer.core.net.SignalEvent
 import top.syngnat.deskpeer.core.net.SignalSocket
+import top.syngnat.deskpeer.core.session.AgentInteractionMode
 import top.syngnat.deskpeer.core.session.GuestJoinInputValidation
 import top.syngnat.deskpeer.core.session.GuestJoinValidator
 import top.syngnat.deskpeer.core.session.DecoderMode
@@ -190,6 +193,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSessionGuest: Boolean = false
     private var lastSessionPermissions: Permissions? = null
     private var lastSessionForceTurn: Boolean? = null
+    private var lastSessionKind: String = SessionKind.DESKTOP
     @Volatile
     private var appInForeground: Boolean = true
     private var p2pAutoRetryCount: Int = 0
@@ -384,7 +388,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectDevice(device: Device, pin: String?, onStarted: () -> Unit) {
+    fun connectDevice(
+        device: Device,
+        pin: String?,
+        sessionKind: String = SessionKind.DESKTOP,
+        onStarted: () -> Unit,
+    ) {
         if (!device.isRemoteControllable) {
             updateUi { it.copy(notice = app.getString(R.string.mobile_remote_control_unsupported)) }
             return
@@ -393,7 +402,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             updateUi { it.copy(busy = true, error = null) }
             try {
                 ensureControllerDevice()
-                launchEngine(device, pin, guest = false)
+                launchEngine(device, pin, guest = false, sessionKind = sessionKind)
                 onStarted()
             } catch (error: Throwable) {
                 updateUi { it.copy(error = humanError(error)) }
@@ -403,14 +412,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun connectGuest(permissionMode: Int = 0, onStarted: () -> Unit) {
+    fun connectGuest(
+        permissionMode: Int = 0,
+        sessionKind: String = SessionKind.DESKTOP,
+        onStarted: () -> Unit,
+    ) {
         val target = api.guestTarget()
         if (target == null) {
             updateUi { it.copy(error = app.getString(R.string.error_guest_session_missing)) }
             return
         }
-        val perms = guestPermissionsForMode(permissionMode)
-        launchEngine(target, pin = pendingGuestPin, guest = true, requestedPermissions = perms)
+        val normalizedKind = SessionKind.normalize(sessionKind)
+        val perms = if (normalizedKind == SessionKind.AGENT) {
+            Permissions.agentOnly()
+        } else {
+            guestPermissionsForMode(permissionMode)
+        }
+        launchEngine(
+            target = target,
+            pin = pendingGuestPin,
+            guest = true,
+            requestedPermissions = perms,
+            sessionKind = normalizedKind,
+        )
         onStarted()
     }
 
@@ -467,6 +491,66 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun restartTerminal() {
         sessionEngine?.restartTerminal()
+    }
+
+    fun selectAgent(agentId: String) {
+        sessionEngine?.selectAgent(agentId)
+    }
+
+    fun selectAgentMode(mode: String) {
+        sessionEngine?.selectAgentMode(mode)
+    }
+
+    fun selectAgentWorkspace(cwd: String) {
+        sessionEngine?.selectAgentWorkspace(cwd)
+    }
+
+    fun listAgentDirs(cwd: String) {
+        sessionEngine?.listAgentDirs(cwd)
+    }
+
+    fun refreshAgentHistory() {
+        sessionEngine?.refreshAgentHistory()
+    }
+
+    fun sendAgentPrompt(prompt: String) {
+        sessionEngine?.sendAgentPrompt(prompt)
+    }
+
+    fun cancelAgentRun() {
+        sessionEngine?.cancelAgentRun()
+    }
+
+    fun switchAgentMode(mode: AgentInteractionMode) {
+        sessionEngine?.switchAgentMode(mode)
+    }
+
+    fun openAgentConversation(item: AgentHistoryItem) {
+        sessionEngine?.openAgentConversation(item)
+    }
+
+    fun newAgentConversation() {
+        sessionEngine?.newAgentConversation()
+    }
+
+    fun sendAgentPtyText(text: String) {
+        sessionEngine?.sendAgentPtyText(text)
+    }
+
+    fun sendAgentPtyBytes(bytes: ByteArray) {
+        sessionEngine?.sendAgentPtyBytes(bytes)
+    }
+
+    fun resizeAgentPty(cols: Int, rows: Int) {
+        sessionEngine?.resizeAgentPty(cols, rows)
+    }
+
+    fun clearAgentPty() {
+        sessionEngine?.clearAgentPty()
+    }
+
+    fun restartAgentPty() {
+        sessionEngine?.restartAgentPty()
     }
 
     fun refreshTurnNodes(force: Boolean = false) {
@@ -658,6 +742,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     guest = lastSessionGuest,
                     forceTurnOverride = true,
                     requestedPermissions = lastSessionPermissions,
+                    sessionKind = lastSessionKind,
                 )
             }
         }
@@ -677,6 +762,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionPin = null
         lastSessionGuest = false
         lastSessionForceTurn = null
+        lastSessionKind = SessionKind.DESKTOP
         p2pAutoRetryCount = 0
         sessionJob?.cancel()
         sessionJob = null
@@ -726,6 +812,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             lastSessionPin = null
             lastSessionGuest = false
             lastSessionPermissions = null
+            lastSessionKind = SessionKind.DESKTOP
             p2pAutoRetryCount = 0
             registeredControllerId = null
             publishSessionState(null)
@@ -790,6 +877,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastSessionGuest = false
         lastSessionForceTurn = null
         lastSessionPermissions = null
+        lastSessionKind = SessionKind.DESKTOP
         publishSessionState(null)
         sessionJob?.cancel()
         sessionJob = null
@@ -1213,6 +1301,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             guest = lastSessionGuest,
             forceTurnOverride = true,
             requestedPermissions = lastSessionPermissions,
+            sessionKind = lastSessionKind,
         )
     }
 
@@ -1237,6 +1326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         guest: Boolean,
         forceTurnOverride: Boolean? = null,
         requestedPermissions: Permissions? = null,
+        sessionKind: String = SessionKind.DESKTOP,
         resetRetry: Boolean = true,
         initialStatusDetail: String? = null,
     ) {
@@ -1248,11 +1338,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (resetRetry) {
             p2pAutoRetryCount = 0
         }
+        val normalizedKind = SessionKind.normalize(sessionKind)
         lastSessionTarget = target
         lastSessionPin = pin
         lastSessionGuest = guest
         lastSessionPermissions = requestedPermissions
         lastSessionForceTurn = forceTurnOverride
+        lastSessionKind = normalizedKind
         SessionForegroundService.start(app, target.name)
         val preferredCodec = VideoCodec.fromWire(_uiState.value.accountPreferences.defaultCodec) ?: VideoCodec.AUTO
         val maxBitrateKbps = _uiState.value.accountPreferences.bitrateCapMbps.let { if (it > 0) it * 1000 else 0 }
@@ -1289,6 +1381,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             forceTurn = effectiveForceTurn,
             decoderMode = turnSnapshot.decoderMode,
             requestedPermissions = requestedPermissions,
+            sessionKind = normalizedKind,
             preferredCodec = preferredCodec,
             maxBitrateKbps = maxBitrateKbps,
             initialEncoderSpeed = initialEncoderSpeed,
@@ -1315,6 +1408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         guest = lastSessionGuest,
                         forceTurnOverride = lastSessionForceTurn,
                         requestedPermissions = lastSessionPermissions,
+                        sessionKind = lastSessionKind,
                         resetRetry = true,
                         initialStatusDetail = app.getString(R.string.session_status_reconnecting_background),
                     )
@@ -1356,6 +1450,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             guest = false,
                             forceTurnOverride = false,
                             requestedPermissions = lastSessionPermissions,
+                            sessionKind = lastSessionKind,
                             resetRetry = false,
                             initialStatusDetail = retryMsg,
                         )

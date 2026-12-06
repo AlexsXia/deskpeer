@@ -19,6 +19,7 @@ func (a *app) watchGuestShare() {
 	var lastPolicy guestcode.SharePolicy
 	var lastActive bool
 	var lastTick int64
+	lastIdentityFP := localAgentIdentityFingerprint()
 	for !a.quitting.Load() {
 		codePath := managedAgentGuestCodePath()
 		state, err := guestcode.Load(codePath)
@@ -32,17 +33,38 @@ func (a *app) watchGuestShare() {
 		now := time.Now()
 		active := state.Code != "" && !state.Expired(now)
 		secTick := now.Unix()
-		changed := !reflect.DeepEqual(state, last) || !reflect.DeepEqual(policy, lastPolicy) || active != lastActive || !a.guestPolicyLoaded
+		identityFP := localAgentIdentityFingerprint()
+		identityChanged := identityFP != lastIdentityFP
+		targetChanged := strings.TrimSpace(state.TargetID) != strings.TrimSpace(last.TargetID)
+		changed := !reflect.DeepEqual(state, last) || !reflect.DeepEqual(policy, lastPolicy) || active != lastActive || !a.guestPolicyLoaded || identityChanged
 		tickChanged := a.isUIVisible() && active && secTick != lastTick && (a.activeNav == navLocalHost || a.activeNav == navQuickConnect || a.activeNav == navWorkspace)
 		if changed || tickChanged {
+			var refreshedLocal *localAgentState
+			if identityChanged || targetChanged {
+				loaded := loadLocalAgentState("")
+				refreshedLocal = &loaded
+			}
 			last = state
 			lastPolicy = policy
 			lastActive = active
 			lastTick = secTick
+			lastIdentityFP = identityFP
 			a.update(func() {
 				a.guestShare = state
 				a.guestPolicy = policy
 				a.guestPolicyLoaded = true
+				if refreshedLocal != nil && a.user.ID != "" {
+					next := *refreshedLocal
+					next.Email = strings.TrimSpace(a.user.Email)
+					merged := mergeLocalAgentState(a.localAgent, next)
+					if !a.localAgent.sameIdentityData(merged) || targetChanged {
+						a.localAgent = merged
+						a.ensureNonLocalSelection()
+						if liveID := liveLocalGuestTargetID(a.user.ID, state); liveID != "" && !deviceIDIn(a.devices, liveID) {
+							a.requestDeviceRefresh()
+						}
+					}
+				}
 				if !active {
 					a.guestCodeCopied = ""
 					a.guestCodeCopySeq++

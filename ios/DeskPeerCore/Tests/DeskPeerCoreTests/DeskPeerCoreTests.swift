@@ -2475,4 +2475,399 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertEqual(SignalErrorFormatter.format(nil), "Signaling server returned an error")
     }
 
+    func testAgentProtocolModelsRoundTripAndOmitemptyDefaults() throws {
+        XCTAssertEqual(SessionKind.normalize("agent"), .agent)
+        XCTAssertEqual(SessionKind.normalize(" AGENT "), .agent)
+        XCTAssertEqual(SessionKind.normalize("desktop"), .desktop)
+        XCTAssertEqual(SessionKind.normalize(nil), .desktop)
+        XCTAssertEqual(DataChannelLabels.agent, "agent")
+        XCTAssertEqual(ControlMessageType.agentMode, "agent.mode")
+
+        let agentPerms = Permissions.agentOnly()
+        XCTAssertTrue(agentPerms.agentCLI)
+        XCTAssertFalse(agentPerms.screen)
+        XCTAssertFalse(agentPerms.mouse)
+        XCTAssertFalse(agentPerms.keyboard)
+        XCTAssertFalse(agentPerms.terminal)
+
+        // SessionRequestPayload & SessionAcceptPayload round-trip with session_kind
+        let req = SessionRequestPayload(
+            mode: Wire.modeTrusted,
+            sessionKind: Wire.sessionKindAgent,
+            capabilities: [Wire.capabilityAgentCLI],
+            requestedPermissions: agentPerms
+        )
+        let reqData = try Wire.encoder.encode(req)
+        let reqDecoded = try Wire.decoder.decode(SessionRequestPayload.self, from: reqData)
+        XCTAssertEqual(reqDecoded.sessionKind, "agent")
+        XCTAssertEqual(reqDecoded.requestedPermissions, agentPerms)
+
+        let acceptJson = Data(#"{"accepted":true,"headless":true,"session_kind":"agent"}"#.utf8)
+        let accept = try Wire.decoder.decode(SessionAcceptPayload.self, from: acceptJson)
+        XCTAssertTrue(accept.accepted)
+        XCTAssertTrue(accept.headless)
+        XCTAssertTrue(accept.isAgentSession)
+
+        // Minimal Go omitempty JSON payloads must decode safely
+        let minimalCatalogJson = Data("""
+        {
+          "type": "catalog",
+          "catalog": {
+            "agents": [
+              {"id": "agy", "name": "Antigravity CLI", "available": true, "supports_stream": true, "supports_pty": true, "modes": ["accept-edits", "plan"], "default_mode": "accept-edits"}
+            ],
+            "allowed_roots": ["/Users/dev/WorkSpace"],
+            "default_agent_id": "agy",
+            "default_cwd": "/Users/dev/WorkSpace",
+            "recent_sessions": [
+              {"agent_id": "agy", "cwd": "/Users/dev/WorkSpace", "conversation_id": "conv-1", "title": "Fix build", "updated_at": 1765000000}
+            ]
+          }
+        }
+        """.utf8)
+        let catalogMsg = try Wire.decoder.decode(AgentMessage.self, from: minimalCatalogJson)
+        XCTAssertEqual(catalogMsg.type, AgentMessage.typeCatalog)
+        XCTAssertEqual(catalogMsg.catalog?.agents.count, 1)
+        XCTAssertEqual(catalogMsg.catalog?.agents.first?.modes, ["accept-edits", "plan"])
+        XCTAssertEqual(catalogMsg.catalog?.recentSessions.first?.conversationId, "conv-1")
+
+        // AgentMessage + AgentStreamEvent round-trip preserving nullable tool_success
+        let evNil = try Wire.decoder.decode(AgentStreamEvent.self, from: Data(#"{"kind":"tool_start","tool_id":"t1","tool_name":"bash"}"#.utf8))
+        XCTAssertNil(evNil.toolSuccess)
+        XCTAssertEqual(evNil.toolName, "bash")
+
+        let evMsg = AgentMessage(
+            type: AgentMessage.typeEvent,
+            runId: "run-42",
+            event: AgentStreamEvent(
+                kind: AgentStreamEvent.kindToolEnd,
+                toolId: "t1",
+                toolName: "bash",
+                toolSummary: "go test",
+                toolOutput: "ok",
+                toolSuccess: false,
+                durationMs: 1250,
+                inputTokens: 120,
+                outputTokens: 45,
+                exitCode: 1
+            )
+        )
+        let evWire = try Wire.encoder.encode(evMsg)
+        let evDecoded = try Wire.decoder.decode(AgentMessage.self, from: evWire)
+        XCTAssertEqual(evDecoded, evMsg)
+        XCTAssertEqual(evDecoded.event?.toolSuccess, false)
+
+        // AgentPolicy base64 PTY helpers & chunk cap
+        let rawPty = Data("hello agent pty\r\n".utf8)
+        let encoded = AgentPolicy.encodePtyData(rawPty)
+        XCTAssertEqual(try AgentPolicy.decodePtyData(encoded), rawPty)
+        let oversized = Data(repeating: 0x41, count: AgentPolicy.maxPtyChunk + 1).base64EncodedString()
+        XCTAssertThrowsError(try AgentPolicy.decodePtyData(oversized))
+    }
+
+    func testAgentStreamReducerAndMarkdownSplitter() {
+        var state = AgentSessionState()
+        let catalogMsg = AgentMessage(
+            type: AgentMessage.typeCatalog,
+            catalog: AgentCatalog(
+                agents: [
+                    AgentDescriptor(id: "agy", name: "Antigravity CLI", kind: "agy", version: "1.2.0", available: true, supportsStream: true, supportsPty: true, modes: ["accept-edits", "plan", "auto"], defaultMode: "accept-edits"),
+                    AgentDescriptor(id: "tui", name: "Custom TUI", kind: "custom", available: true, supportsStream: false, supportsPty: true),
+                ],
+                allowedRoots: ["/workspace"],
+                defaultAgentId: "agy",
+                defaultCwd: "/workspace/app",
+                recentSessions: [
+                    AgentHistoryItem(agentId: "agy", cwd: "/workspace/app", conversationId: "old-conv", title: "Previous task", updatedAt: 100),
+                ]
+            )
+        )
+        state = AgentStreamReducer.reduce(state: state, message: catalogMsg)
+        XCTAssertTrue(state.catalogLoaded)
+        XCTAssertEqual(state.selectedAgentId, "agy")
+        XCTAssertEqual(state.selectedCwd, "/workspace/app")
+        XCTAssertEqual(state.selectedMode, "accept-edits")
+        XCTAssertEqual(state.interactionMode, .chat)
+
+        // Dirs response
+        state = AgentStreamReducer.reduce(
+            state: state,
+            message: AgentMessage(
+                type: AgentMessage.typeDirs,
+                cwd: "/workspace",
+                dirs: [AgentDirEntry(name: "app", path: "/workspace/app", hasChildren: true)]
+            )
+        )
+        XCTAssertEqual(state.dirsByPath["/workspace"]?.first?.path, "/workspace/app")
+
+        // Streaming turn lifecycle
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r1", prompt: "Fix bug")
+        XCTAssertEqual(state.messages.count, 2)
+        XCTAssertEqual(state.activeRunId, "r1")
+
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "conv-99", model: "gemini-2.5")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: "Checking code...")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "read_file", toolSummary: "main.go")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolUpdate, toolId: "t1", toolOutput: "line 1\n")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "t1", toolOutput: "line 2", toolSuccess: true)
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Done:\n```swift\nlet x = 1\n```")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, durationMs: 840, inputTokens: 200, outputTokens: 50, exitCode: 0)
+        ))
+
+        XCTAssertNil(state.activeRunId)
+        XCTAssertEqual(state.conversationId, "conv-99")
+        let assistant = state.messages.last!
+        XCTAssertFalse(assistant.isStreaming)
+        XCTAssertEqual(assistant.model, "gemini-2.5")
+        XCTAssertEqual(assistant.thinking, "Checking code...")
+        XCTAssertEqual(assistant.tools.count, 1)
+        XCTAssertEqual(assistant.tools[0].status, .succeeded)
+        XCTAssertTrue(assistant.tools[0].output.contains("line 1"))
+        XCTAssertTrue(assistant.tools[0].output.contains("line 2"))
+        XCTAssertEqual(assistant.durationMs, 840)
+        XCTAssertEqual(assistant.inputTokens, 200)
+        XCTAssertEqual(assistant.outputTokens, 50)
+
+        // Markdown splitter extracts prose + fenced code block
+        let segments = AgentMarkdownSplitter.split(assistant.text)
+        XCTAssertEqual(segments, [.text("Done:"), .code(language: "swift", content: "let x = 1")])
+
+        // Switching to PTY-only agent auto-switches mode to .pty and resets conversationId
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "tui")
+        XCTAssertEqual(state.interactionMode, .pty)
+        XCTAssertEqual(state.conversationId, "")
+
+        // PTY ready & exit
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typePtyReady, conversationId: "pty-conv"))
+        XCTAssertTrue(state.ptyReady)
+        XCTAssertFalse(state.ptyExited)
+        XCTAssertEqual(state.conversationId, "pty-conv")
+
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typePtyExit, exitCode: 130))
+        XCTAssertFalse(state.ptyReady)
+        XCTAssertTrue(state.ptyExited)
+        XCTAssertEqual(state.ptyExitCode, 130)
+
+        // Opening history restores agent, cwd, conversationId
+        state = AgentStreamReducer.openHistory(state: state, item: state.recentSessions[0])
+        XCTAssertEqual(state.selectedAgentId, "agy")
+        XCTAssertEqual(state.conversationId, "old-conv")
+        XCTAssertTrue(state.messages.isEmpty)
+    }
+
+    func testAgentReducerStaleRunsModeSymmetryAndPtyGenerationGuard() {
+        var state = AgentStreamReducer.reduce(
+            state: AgentSessionState(),
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [
+                        AgentDescriptor(id: "agy", name: "Antigravity CLI", kind: "agy", available: true, supportsStream: true, supportsPty: true, modes: ["accept-edits"], defaultMode: "accept-edits"),
+                        AgentDescriptor(id: "tui", name: "PTY Only", kind: "tui", available: true, supportsStream: false, supportsPty: true),
+                        AgentDescriptor(id: "chatonly", name: "Chat Only", kind: "chat", available: true, supportsStream: true, supportsPty: false),
+                    ],
+                    allowedRoots: ["/workspace", "/other"],
+                    defaultAgentId: "agy",
+                    defaultCwd: "/workspace/app"
+                )
+            )
+        )
+
+        // 1. Discarded run ignores late session_init, text_delta, tool_start, turn_done, and error
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-cancel", prompt: "Slow task")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-cancel",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-run", toolName: "bash")
+        ))
+        state = AgentStreamReducer.discardActiveRun(state: state, error: "Channel failed")
+        XCTAssertNil(state.activeRunId)
+        XCTAssertTrue(state.discardedRunIds.contains("r-cancel"))
+        XCTAssertEqual(state.errorBanner, "Channel failed")
+        XCTAssertEqual(state.messages.last?.isStreaming, false)
+        XCTAssertEqual(state.messages.last?.error, "Channel failed")
+        XCTAssertEqual(state.messages.last?.tools.first?.status, .failed)
+
+        let snapshotBeforeStale = state
+        for staleMsg in [
+            AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "stale-conv")),
+            AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost")),
+            AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "ghost-t", toolName: "bash")),
+            AgentMessage(type: AgentMessage.typeEvent, runId: "r-cancel", event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "stale-conv-2")),
+            AgentMessage(type: AgentMessage.typeError, runId: "r-cancel", error: "stale err"),
+        ] {
+            state = AgentStreamReducer.reduce(state: state, message: staleMsg)
+        }
+        XCTAssertEqual(state, snapshotBeforeStale)
+
+        // 2. Switching workspace, opening history, starting new conversation, and switching agent discard active runs
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-ws", prompt: "In ws1")
+        state = AgentStreamReducer.selectWorkspace(state: state, cwd: "/other")
+        XCTAssertNil(state.activeRunId)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-ws",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "late ws1")
+        ))
+        XCTAssertEqual(state.messages.last?.text, "")
+
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-hist", prompt: "Before history")
+        state = AgentStreamReducer.openHistory(
+            state: state,
+            item: AgentHistoryItem(agentId: "tui", cwd: "/workspace/app", conversationId: "hist-tui", title: "TUI Session")
+        )
+        XCTAssertEqual(state.interactionMode, .pty)
+        XCTAssertEqual(state.conversationId, "hist-tui")
+        XCTAssertTrue(state.messages.isEmpty)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-hist",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "wrong-conv")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-hist",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost after history")
+        ))
+        XCTAssertTrue(state.messages.isEmpty)
+        XCTAssertEqual(state.conversationId, "hist-tui")
+
+        // 3. Mode symmetry: opening stream-only history or selecting stream-only agent from .pty returns to .chat
+        state = AgentStreamReducer.openHistory(
+            state: state,
+            item: AgentHistoryItem(agentId: "chatonly", cwd: "/workspace/app", conversationId: "hist-chat", title: "Chat Session")
+        )
+        XCTAssertEqual(state.interactionMode, .chat)
+        XCTAssertEqual(state.selectedAgentId, "chatonly")
+
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "tui")
+        XCTAssertEqual(state.interactionMode, .pty)
+        state = AgentStreamReducer.selectAgent(state: state, agentId: "chatonly")
+        XCTAssertEqual(state.interactionMode, .chat)
+
+        // New conversation discards active run cleanly
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-new", prompt: "Before reset")
+        state = AgentStreamReducer.startNewConversation(state: state)
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "r-new",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "ghost after reset")
+        ))
+        XCTAssertTrue(state.messages.isEmpty)
+        XCTAssertEqual(state.conversationId, "")
+
+        // 4. PTY generation guard & markReady behavior
+        state.ptyGeneration = 3
+        state.ptyReady = false
+        state.ptyExited = false
+        state.ptyLines = []
+        state.ptyTitle = ""
+
+        // Stale generation snapshot is dropped completely
+        let staleSnap = AgentStreamReducer.applyPtySnapshot(
+            state: state, generation: 2, lines: ["stale-out"], title: "old-title", markReady: true
+        )
+        XCTAssertEqual(staleSnap, state)
+
+        // Resize snapshot (markReady: false) updates lines without falsely marking ptyReady
+        state = AgentStreamReducer.applyPtySnapshot(
+            state: state, generation: 3, lines: ["resized-empty"], title: "", markReady: false
+        )
+        XCTAssertEqual(state.ptyLines, ["resized-empty"])
+        XCTAssertFalse(state.ptyReady)
+
+        // Real PTY output snapshot (markReady: true) marks ptyReady
+        state = AgentStreamReducer.applyPtySnapshot(
+            state: state, generation: 3, lines: ["prompt$"], title: "zsh", markReady: true
+        )
+        XCTAssertEqual(state.ptyLines, ["prompt$"])
+        XCTAssertEqual(state.ptyTitle, "zsh")
+        XCTAssertTrue(state.ptyReady)
+
+        // After pty_exit, snapshot with markReady: true never flips ptyReady back on
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typePtyExit, exitCode: 0))
+        state = AgentStreamReducer.applyPtySnapshot(
+            state: state, generation: 3, lines: ["prompt$", "exit"], title: "", markReady: true
+        )
+        XCTAssertFalse(state.ptyReady)
+        XCTAssertTrue(state.ptyExited)
+        XCTAssertEqual(state.ptyLines, ["prompt$", "exit"])
+
+        // 5. AgentSendError localized messages
+        XCTAssertFalse(AgentSendError.channelNotOpen.localizedMessage.isEmpty)
+        XCTAssertTrue(AgentSendError.payloadTooLarge(maxBytes: AgentPolicy.maxMessageBytes).localizedMessage.contains("58"))
+        XCTAssertFalse(AgentSendError.encodeFailed.localizedMessage.isEmpty)
+    }
+
+    func testTerminalScreenAltScreenAndScrollRegions() {
+        let screen = TerminalScreen(cols: 40, rows: 5)
+        screen.write(Data("main-0\r\nmain-1\r\nmain-2\r\nmain-3\r\nmain-4\r\nmain-5".utf8))
+        let beforeAlt = screen.snapshot()
+        XCTAssertFalse(beforeAlt.inAltScreen)
+        XCTAssertEqual(beforeAlt.lines, ["main-0", "main-1", "main-2", "main-3", "main-4", "main-5"])
+
+        // Enter alt screen (?1049h): scrollback hidden, alt output stays isolated
+        screen.write(Data("\u{1B}[?1049h\u{1B}[1;1HALT-HEADER\r\nALT-BODY".utf8))
+        let inAlt = screen.snapshot()
+        XCTAssertTrue(inAlt.inAltScreen)
+        XCTAssertEqual(inAlt.lines, ["ALT-HEADER", "ALT-BODY"])
+
+        // Leave alt screen (?1049l): main screen + scrollback restored intact
+        screen.write(Data("\u{1B}[?1049l".utf8))
+        let afterAlt = screen.snapshot()
+        XCTAssertFalse(afterAlt.inAltScreen)
+        XCTAssertEqual(afterAlt.lines, ["main-0", "main-1", "main-2", "main-3", "main-4", "main-5"])
+
+        // DECSTBM scroll region (rows 2..4, 1-based) keeps row 1 header and row 5 footer pinned
+        let regionScreen = TerminalScreen(cols: 30, rows: 5)
+        regionScreen.write(Data("HDR\r\nR1\r\nR2\r\nR3\r\nFTR".utf8))
+        regionScreen.write(Data("\u{1B}[2;4r\u{1B}[4;1H\nR4".utf8))
+        let regSnap = regionScreen.snapshot()
+        XCTAssertEqual(regSnap.lines, ["HDR", "R2", "R3", "R4", "FTR"])
+
+        // CSI L (insert line) and CSI M (delete line) inside scroll region
+        regionScreen.write(Data("\u{1B}[2;1H\u{1B}[1LINS".utf8))
+        XCTAssertEqual(regionScreen.snapshot().lines, ["HDR", "INS", "R2", "R3", "FTR"])
+        regionScreen.write(Data("\u{1B}[2;1H\u{1B}[1M".utf8))
+        XCTAssertEqual(regionScreen.snapshot().lines, ["HDR", "R2", "R3", "", "FTR"])
+
+        // Reverse index (ESC M) at top of scroll region scrolls region down
+        regionScreen.write(Data("\u{1B}[2;1H\u{1B}MTOP".utf8))
+        XCTAssertEqual(regionScreen.snapshot().lines, ["HDR", "TOP", "R2", "R3", "FTR"])
+
+        // CSI @ (insert chars), CSI P (delete chars), CSI X (erase chars), CSI d (VPA)
+        let editScreen = TerminalScreen(cols: 20, rows: 5)
+        editScreen.write(Data("abcdef\u{1B}[1;3H\u{1B}[2@XY".utf8))
+        XCTAssertEqual(editScreen.snapshot().lines, ["abXYcdef"])
+        editScreen.write(Data("\u{1B}[1;3H\u{1B}[2P".utf8))
+        XCTAssertEqual(editScreen.snapshot().lines, ["abcdef"])
+        editScreen.write(Data("\u{1B}[1;2H\u{1B}[2X".utf8))
+        XCTAssertEqual(editScreen.snapshot().lines, ["a  def"])
+        editScreen.write(Data("\u{1B}[3d\u{1B}[1Gline3\u{1B}Pignored-dcs\u{1B}\\OK".utf8))
+        XCTAssertEqual(editScreen.snapshot().lines[2], "line3OK")
+
+        // Cross-platform AgentPathHelper (POSIX + Windows)
+        XCTAssertEqual(AgentPathHelper.lastComponent(of: "/Users/dev/WorkSpace/app/"), "app")
+        XCTAssertEqual(AgentPathHelper.lastComponent(of: "C:\\Users\\dev\\WorkSpace\\app\\"), "app")
+        XCTAssertEqual(AgentPathHelper.parentPath(of: "/Users/dev/WorkSpace/app", withinRoots: ["/Users/dev/WorkSpace"]), "/Users/dev/WorkSpace")
+        XCTAssertNil(AgentPathHelper.parentPath(of: "/Users/dev/WorkSpace", withinRoots: ["/Users/dev/WorkSpace"]))
+        XCTAssertEqual(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace\\app", withinRoots: ["C:\\Users\\dev\\WorkSpace"]), "C:\\Users\\dev\\WorkSpace")
+        XCTAssertNil(AgentPathHelper.parentPath(of: "C:\\Users\\dev\\WorkSpace", withinRoots: ["C:\\Users\\dev\\WorkSpace"]))
+    }
+
 }

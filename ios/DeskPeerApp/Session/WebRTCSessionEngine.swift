@@ -48,6 +48,9 @@ public struct SessionUiState: Equatable, Sendable {
     public var inputReady: Bool = false
     public var supportedSystemActions: Set<String> = []
     public var headlessMode: Bool = false
+    public var sessionKind: SessionKind = .desktop
+    public var agentMode: Bool = false
+    public var agentState: AgentSessionState = AgentSessionState()
     public var terminalLines: [String] = []
     public var terminalShell: String = ""
     public var terminalTitle: String = ""
@@ -66,7 +69,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private static let pointerMoveMinInterval: TimeInterval = 0.008
     private static let pointerBackpressureBytes: UInt64 = 16 * 1024
 
-    public private(set) var state: SessionUiState {
+    public internal(set) var state: SessionUiState {
         didSet {
             withStateLock { latestPhase = state.phase }
             stateContinuation?.yield(state)
@@ -89,6 +92,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var activeTurnMaxKbps: Int = 0
     private let initialStatusDetail: String?
     private let requestedPermissions: Permissions
+    private let sessionKind: SessionKind
     private var requestedFps: Int = 60
     private let preferredTurnNode: String
     private let cachedTurnProbes: [TurnNodeProbeResult]
@@ -104,13 +108,23 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var inputChannel: RTCDataChannel?
     private var pointerChannel: RTCDataChannel?
     private var terminalChannel: RTCDataChannel?
+    var agentChannel: RTCDataChannel?
 
     private let terminalScreen = TerminalScreen(cols: 80, rows: 28)
-    private var headlessMode: Bool = false
+    let agentTerminalScreen = TerminalScreen(cols: 80, rows: 28)
+    var headlessMode: Bool = false
+    var agentModeFlag: Bool = false
     private var terminalOpenSent: Bool = false
     private var terminalCols: Int = 80
     private var terminalRows: Int = 28
     private var terminalPublishScheduled: Bool = false
+    var agentPtyOpenSent: Bool = false
+    var agentPtyCols: Int = 80
+    var agentPtyRows: Int = 28
+    var agentPtyGeneration: UInt64 = 0
+    var agentPtyPendingReady: Bool = false
+    var agentPtyPublishScheduled: Bool = false
+    var agentCatalogRequested: Bool = false
 
     private var localVideoCodecs: [VideoCodec] = []
     private var videoTransceivers: [(transceiver: RTCRtpTransceiver, codec: VideoCodec)] = []
@@ -131,7 +145,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var pendingCodecSwitchAt: TimeInterval = 0
     private var fallbackRequestedGeneration: UInt64?
     private var watchdogRetryCount: Int = 0
-    private var videoWatchdog: DispatchWorkItem?
+    var videoWatchdog: DispatchWorkItem?
 
     private var requestTimeoutWorkItem: DispatchWorkItem?
     private var negotiationTimeoutWorkItem: DispatchWorkItem?
@@ -170,7 +184,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     private var lastCursorX: Double = 0.5
     private var lastCursorY: Double = 0.5
     private var fatalHandled = false
-    private var closed = false
+    var closed = false
 
     public init(
         api: ApiClient,
@@ -186,6 +200,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         maxBitrateKbps: Int = 0,
         initialEncoderSpeed: EncoderSpeed = .auto,
         requestedPermissions: Permissions? = nil,
+        sessionKind: SessionKind = .desktop,
         forceNatRefresh: Bool = false,
         initialStatusDetail: String? = nil,
         preferredTurnNode: String = "",
@@ -193,7 +208,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         turnProbesFresh: Bool = false
     ) {
         _ = Self.factoryInitialized
-        let defaultPerms = requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, terminal: true)
+        let isAgent = (sessionKind == .agent)
+        let defaultPerms = isAgent
+            ? Permissions.agentOnly()
+            : (requestedPermissions ?? Permissions(screen: true, mouse: true, keyboard: true, clipboard: true, terminal: true))
         self.api = api
         self.identity = identity
         self.target = target
@@ -213,6 +231,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         self.turnProbesFresh = turnProbesFresh
         self.autoCodecRequested = (preferredCodec == .auto)
         self.requestedPermissions = defaultPerms
+        self.sessionKind = sessionKind
+        self.headlessMode = isAgent
+        self.agentModeFlag = isAgent
         self.state = SessionUiState(
             targetName: target.name,
             targetPlatform: target.platform,
@@ -222,7 +243,10 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             videoCodec: preferredCodec,
             bitrateCapMbps: initialBitrateMbps,
             encoderSpeed: initialEncoderSpeed,
-            pathLabel: forceTurn ? "TURN" : "P2P"
+            pathLabel: forceTurn ? "TURN" : "P2P",
+            headlessMode: isAgent,
+            sessionKind: sessionKind,
+            agentMode: isAgent
         )
         super.init()
     }
@@ -434,8 +458,14 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             inputChannel = nil
             pointerChannel = nil
             terminalChannel = nil
+            agentChannel = nil
             terminalOpenSent = false
             terminalPublishScheduled = false
+            agentPtyOpenSent = false
+            agentPtyGeneration &+= 1
+            agentPtyPendingReady = false
+            agentPtyPublishScheduled = false
+            agentCatalogRequested = false
             videoTransceivers.removeAll()
             pendingLocalIceCandidates.removeAll()
             pendingIceCandidates.removeAll()
@@ -1066,13 +1096,13 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    private func withStateLock<T>(_ body: () -> T) -> T {
+    func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
         defer { stateLock.unlock() }
         return body()
     }
 
-    private func isClosed() -> Bool {
+    func isClosed() -> Bool {
         withStateLock { closed }
     }
 
@@ -1220,7 +1250,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
             let natHintType = (natResult.type.isEmpty || natResult.type == NatProbeResult.typeUnknown) ? nil : natResult.type
             let natHintStep = natResult.portStep != 0 ? natResult.portStep : nil
 
-            let reqCodecs = localVideoCodecs.map { $0.wireValue }
+            let isAgentRequest = (sessionKind == .agent)
+            let reqCodecs: [String]? = isAgentRequest ? nil : localVideoCodecs.map { $0.wireValue }
+            let reqCapabilities = isAgentRequest ? [Wire.capabilityAgentCLI] : InputMappings.keyboardCapabilities
             let reqEnv = try Envelope.make(
                 type: Wire.typeSessionRequest,
                 sessionId: sessionId,
@@ -1228,10 +1260,11 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 targetDeviceId: target.id,
                 payloadObject: SessionRequestPayload(
                     mode: mode,
+                    sessionKind: isAgentRequest ? Wire.sessionKindAgent : nil,
                     unattended: encryptedPin,
-                    capabilities: InputMappings.keyboardCapabilities,
+                    capabilities: reqCapabilities,
                     videoCodecs: reqCodecs,
-                    videoCodec: preferredCodec == .auto ? nil : preferredCodec.wireValue,
+                    videoCodec: (isAgentRequest || preferredCodec == .auto) ? nil : preferredCodec.wireValue,
                     transport: forceTurn ? "turn" : "p2p",
                     turnHost: (forceTurn && !chosenTurnHost.isEmpty) ? chosenTurnHost : nil,
                     natType: natHintType,
@@ -1307,17 +1340,25 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
     }
 
     private func setupPeerConnectionFactoryAndConnection(ice: IceCredentials) {
-        let encoderFactory = RTCDefaultVideoEncoderFactory()
-        let decoderFactory = DeskPeerVideoDecoderFactory(mode: decoderMode)
-        let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
-        let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
-        if ordered.isEmpty && decoderMode == .hardware {
-            fail(L10n.t("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。"), canRetryWithTurn: false)
-            return
+        let factory: RTCPeerConnectionFactory
+        if sessionKind == .agent {
+            self.localVideoCodecs = []
+            factory = RTCPeerConnectionFactory(
+                encoderFactory: RTCDefaultVideoEncoderFactory(),
+                decoderFactory: RTCDefaultVideoDecoderFactory()
+            )
+        } else {
+            let encoderFactory = RTCDefaultVideoEncoderFactory()
+            let decoderFactory = DeskPeerVideoDecoderFactory(mode: decoderMode)
+            let supported = Set(decoderFactory.supportedCodecs().compactMap { VideoCodec.fromRtpName($0.name) })
+            let ordered = [VideoCodec.av1, .vp9, .vp8].filter { supported.contains($0) }
+            if ordered.isEmpty && decoderMode == .hardware {
+                fail(L10n.t("当前设备没有枚举到 AV1/VP9 硬件解码器，请切换自动或软件解码。"), canRetryWithTurn: false)
+                return
+            }
+            self.localVideoCodecs = ordered.isEmpty ? [.vp9, .vp8] : ordered
+            factory = RTCPeerConnectionFactory(encoderFactory: encoderFactory, decoderFactory: decoderFactory)
         }
-        self.localVideoCodecs = ordered.isEmpty ? [.vp9, .vp8] : ordered
-
-        let factory = RTCPeerConnectionFactory(encoderFactory: encoderFactory, decoderFactory: decoderFactory)
         self.peerFactory = factory
 
         let iceSpecs = TurnNodeSelector.buildIceServerSpecs(creds: ice, forceTurn: forceTurn)
@@ -1355,6 +1396,19 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         let ctrl = pc.dataChannel(forLabel: Wire.channelControl, configuration: dcControlCfg)
         ctrl?.delegate = self
 
+        if sessionKind == .agent {
+            let dcAgentCfg = RTCDataChannelConfiguration()
+            dcAgentCfg.isOrdered = true
+            let ag = pc.dataChannel(forLabel: DataChannelLabels.agent, configuration: dcAgentCfg)
+            ag?.delegate = self
+            withStateLock {
+                self.peerConnection = pc
+                self.controlChannel = ctrl
+                self.agentChannel = ag
+            }
+            return
+        }
+
         let dcInputCfg = RTCDataChannelConfiguration()
         dcInputCfg.isOrdered = true
         let inp = pc.dataChannel(forLabel: Wire.channelInput, configuration: dcInputCfg)
@@ -1389,7 +1443,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 fail(payload?.reason ?? L10n.t("对端拒绝了连接"), canRetryWithTurn: false)
                 return
             }
-            let isHeadless = payload?.headless ?? false
+            if sessionKind == .agent && payload?.isAgentSession != true {
+                fail(L10n.t("目标设备的 DeskPeer 版本过旧，暂不支持远程 Agent CLI，请升级被控端后重试。"), canRetryWithTurn: false)
+                return
+            }
+            let isAgent = (sessionKind == .agent) || (payload?.isAgentSession == true)
+            let isHeadless = (payload?.headless ?? false) || isAgent
             let alreadyStarted = withStateLock { () -> Bool in
                 requestTimeoutWorkItem?.cancel()
                 requestTimeoutWorkItem = nil
@@ -1401,6 +1460,9 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if isHeadless {
                     headlessMode = true
                 }
+                if isAgent {
+                    agentModeFlag = true
+                }
                 peerNatType = payload?.natType?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 peerNatPortStep = payload?.natPortStep ?? 0
                 return false
@@ -1411,7 +1473,17 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 if isHeadless {
                     $0.headlessMode = true
                 }
-                $0.statusDetail = isHeadless ? L10n.t("对端已同意，正在建立命令行通道…") : L10n.t("对端已同意，正在生成媒体协商…")
+                if isAgent {
+                    $0.agentMode = true
+                    $0.sessionKind = .agent
+                }
+                if isAgent {
+                    $0.statusDetail = L10n.t("对端已同意，正在建立 Agent CLI 安全通道…")
+                } else if isHeadless {
+                    $0.statusDetail = L10n.t("对端已同意，正在建立命令行通道…")
+                } else {
+                    $0.statusDetail = L10n.t("对端已同意，正在生成媒体协商…")
+                }
             }
             startNegotiationTimeout(seconds: 20)
             let agentCodecs = (payload?.videoCodecs ?? []).compactMap { VideoCodec.fromWire($0) }
@@ -1565,7 +1637,12 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
                 var next = self.state
                 next.phase = .negotiating
                 next.headlessMode = true
-                next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 命令行安全通道…") : L10n.t("正在建立 WebRTC P2P 命令行通道…")
+                if self.agentModeFlag {
+                    next.agentMode = true
+                    next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN Agent CLI 安全通道…") : L10n.t("正在建立 WebRTC P2P Agent CLI 通道…")
+                } else {
+                    next.statusDetail = self.forceTurn ? L10n.t("正在建立 TURN 命令行安全通道…") : L10n.t("正在建立 WebRTC P2P 命令行通道…")
+                }
                 next.negotiatedVideoCodecs = []
                 next.videoCodec = .auto
                 self.state = next
@@ -2164,7 +2241,7 @@ public final class WebRTCSessionEngine: NSObject, @unchecked Sendable {
         close()
     }
 
-    private func updateState(_ transform: @escaping @Sendable (inout SessionUiState) -> Void) {
+    func updateState(_ transform: @escaping @Sendable (inout SessionUiState) -> Void) {
         DispatchQueue.main.async {
             guard !self.withStateLock({ self.fatalHandled || self.closed }) else { return }
             var next = self.state
@@ -2415,6 +2492,16 @@ extension WebRTCSessionEngine: RTCPeerConnectionDelegate {
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
         dataChannel.delegate = self
+        if dataChannel.label == DataChannelLabels.agent {
+            withStateLock {
+                if !closed && agentChannel == nil {
+                    agentChannel = dataChannel
+                }
+            }
+            if dataChannel.readyState == .open {
+                onAgentChannelOpen()
+            }
+        }
     }
 
     public func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
@@ -2638,10 +2725,24 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
                     }
                 }
             }
+        } else if dataChannel.label == DataChannelLabels.agent {
+            if isOpen {
+                onAgentChannelOpen()
+            } else if dataChannel.readyState == .closed || dataChannel.readyState == .closing {
+                updateState {
+                    if !$0.agentState.ptyExited {
+                        $0.agentState.ptyReady = false
+                    }
+                }
+            }
         }
     }
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        if dataChannel.label == DataChannelLabels.agent {
+            handleAgentBuffer(buffer.data)
+            return
+        }
         if dataChannel.label == DataChannelLabels.terminal {
             handleTerminalBuffer(buffer.data)
             return
@@ -2683,6 +2784,10 @@ extension WebRTCSessionEngine: RTCDataChannelDelegate {
             case Wire.controlTerminalMode:
                 if msg.enabled == true {
                     self.enableHeadlessModeOnMain(shellHint: msg.message)
+                }
+            case Wire.controlAgentMode:
+                if msg.enabled == true {
+                    self.enableAgentModeOnMain()
                 }
             case "video.status":
                 self.handleVideoStatusOnMain(msg)

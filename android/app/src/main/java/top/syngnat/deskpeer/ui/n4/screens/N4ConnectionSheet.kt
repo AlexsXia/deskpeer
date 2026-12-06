@@ -1,15 +1,27 @@
 package top.syngnat.deskpeer.ui.n4.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -19,13 +31,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Device
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.session.RemoteCodeFormatter
 import top.syngnat.deskpeer.ui.n4.kit.N4PrimaryButton
 import top.syngnat.deskpeer.ui.n4.kit.N4SegmentedRow
@@ -43,11 +59,13 @@ fun N4ConnectionPrepSheet(
     onSetForceTurn: (Boolean) -> Unit,
     onSetDefaultPointerMode: (String) -> Unit,
     onDismiss: () -> Unit,
-    onConnect: (String?) -> Unit,
+    onConnect: (pin: String?, sessionKind: String) -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     var pin by rememberSaveable(device.id) { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
+    var sessionKind by rememberSaveable(device.id) { mutableStateOf(SessionKind.DESKTOP) }
+    val isAgentCli = sessionKind == SessionKind.AGENT
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -74,6 +92,54 @@ fun N4ConnectionPrepSheet(
                     fontFamily = FontFamily.Monospace,
                 )
             }
+
+            Text(
+                text = stringResource(R.string.session_kind_label),
+                color = n4.textSecondary,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = FontWeight.SemiBold,
+            )
+            N4SegmentedRow(
+                items = listOf(
+                    stringResource(R.string.session_kind_desktop),
+                    stringResource(R.string.session_kind_agent),
+                ),
+                selectedIndex = if (isAgentCli) 1 else 0,
+                onSelect = { idx ->
+                    sessionKind = if (idx == 1) SessionKind.AGENT else SessionKind.DESKTOP
+                },
+            )
+
+            AnimatedVisibility(
+                visible = isAgentCli,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                val hintShape = RoundedCornerShape(N4TokensGen.RadiusMd)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(hintShape)
+                        .background(n4.grooveStart, hintShape)
+                        .border(1.dp, n4.divider, hintShape)
+                        .padding(horizontal = N4TokensGen.SpaceS3, vertical = N4TokensGen.SpaceS2),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        tint = n4.focusRing,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.session_kind_agent_hint),
+                        color = n4.textSecondary,
+                        fontSize = N4TokensGen.TextXs,
+                    )
+                }
+            }
+
             N4TextField(
                 value = pin,
                 onValueChange = { next ->
@@ -89,20 +155,28 @@ fun N4ConnectionPrepSheet(
                 Text(stringResource(R.string.error_pin_length), color = n4.danger, fontSize = N4TokensGen.TextXs)
             }
 
-            Text(
-                text = stringResource(R.string.settings_default_pointer_mode),
-                color = n4.textSecondary,
-                fontSize = N4TokensGen.TextXs,
-                fontWeight = FontWeight.SemiBold,
-            )
-            N4SegmentedRow(
-                items = listOf(
-                    stringResource(R.string.control_mode_virtual_mouse),
-                    stringResource(R.string.control_mode_direct),
-                ),
-                selectedIndex = if (defaultPointerMode == "virtual_mouse") 0 else 1,
-                onSelect = { idx -> onSetDefaultPointerMode(if (idx == 0) "virtual_mouse" else "direct_touch") },
-            )
+            AnimatedVisibility(
+                visible = !isAgentCli,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(N4TokensGen.SpaceS2)) {
+                    Text(
+                        text = stringResource(R.string.settings_default_pointer_mode),
+                        color = n4.textSecondary,
+                        fontSize = N4TokensGen.TextXs,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    N4SegmentedRow(
+                        items = listOf(
+                            stringResource(R.string.control_mode_virtual_mouse),
+                            stringResource(R.string.control_mode_direct),
+                        ),
+                        selectedIndex = if (defaultPointerMode == "virtual_mouse") 0 else 1,
+                        onSelect = { idx -> onSetDefaultPointerMode(if (idx == 0) "virtual_mouse" else "direct_touch") },
+                    )
+                }
+            }
 
             N4ToggleRow(
                 title = stringResource(R.string.settings_use_turn),
@@ -111,15 +185,21 @@ fun N4ConnectionPrepSheet(
                 onCheckedChange = onSetForceTurn,
             )
 
+            val buttonRes = when {
+                isAgentCli && pin.isNotEmpty() -> R.string.connect_agent_cli_unattended
+                isAgentCli -> R.string.connect_agent_cli
+                pin.isNotEmpty() -> R.string.connect_unattended
+                else -> R.string.connect_direct
+            }
             N4PrimaryButton(
-                text = stringResource(if (pin.isNotEmpty()) R.string.connect_unattended else R.string.connect_direct),
+                text = stringResource(buttonRes),
                 enabled = device.online,
-                icon = Icons.AutoMirrored.Outlined.ArrowForward,
+                icon = if (isAgentCli) Icons.Outlined.Terminal else Icons.AutoMirrored.Outlined.ArrowForward,
                 onClick = {
                     if (pin.isNotEmpty() && pin.length != 6) {
                         pinError = true
                     } else {
-                        onConnect(pin.ifEmpty { null })
+                        onConnect(pin.ifEmpty { null }, sessionKind)
                     }
                 },
             )

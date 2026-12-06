@@ -4,25 +4,41 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 
 	"syngnat.top/deskpeer/internal/protocol"
 )
 
-var ErrUnsupported = errors.New("interactive PTY terminal is unsupported on this operating system")
+var (
+	ErrUnsupported          = errors.New("interactive PTY terminal is unsupported on this operating system")
+	ErrSystemTerminalDenied = errors.New("refusing to start interactive PTY as NT AUTHORITY\\SYSTEM without a user token")
+)
 
 type Options struct {
 	Shell string
-	Dir   string
-	Cols  int
-	Rows  int
-	Env   []string
+	// Command executes a specific binary directly with Args instead of
+	// launching an interactive login shell via ResolveShell.
+	Command string
+	Args    []string
+	// DisableShellFallback forbids falling back to ResolveShell even when
+	// Command is empty (required for strictly whitelisted Agent CLI PTYs).
+	DisableShellFallback bool
+	Dir                  string
+	Cols                 int
+	Rows                 int
+	Env                  []string
+	// Token is an optional Windows primary user token (windows.Token on
+	// Windows) used to launch the ConPTY process via CreateProcessAsUserW
+	// instead of inheriting NT AUTHORITY\SYSTEM. Ignored on non-Windows.
+	Token UserToken
 }
 
 type Session struct {
 	shell     string
-	master    *os.File
+	reader    *os.File
+	writer    *os.File
 	cmd       *exec.Cmd
 	mu        sync.Mutex
 	closed    bool
@@ -30,6 +46,7 @@ type Session struct {
 	exitCode  int
 	waitErr   error
 	closeHook func()
+	resizeFn  func(cols, rows int) error
 }
 
 func (s *Session) startReaper() {
@@ -61,17 +78,17 @@ func (s *Session) Shell() string {
 }
 
 func (s *Session) Read(p []byte) (int, error) {
-	if s == nil || s.master == nil {
+	if s == nil || s.reader == nil {
 		return 0, os.ErrClosed
 	}
-	return s.master.Read(p)
+	return s.reader.Read(p)
 }
 
 func (s *Session) Write(p []byte) (int, error) {
-	if s == nil || s.master == nil {
+	if s == nil || s.writer == nil {
 		return 0, os.ErrClosed
 	}
-	return s.master.Write(p)
+	return s.writer.Write(p)
 }
 
 func (s *Session) Wait() (int, error) {
@@ -93,12 +110,19 @@ func (s *Session) Close() error {
 	}
 	s.closed = true
 	hook := s.closeHook
-	var closeErr error
-	if s.master != nil {
-		closeErr = s.master.Close()
-	}
+	reader := s.reader
+	writer := s.writer
 	s.mu.Unlock()
 
+	var closeErr error
+	if reader != nil {
+		closeErr = reader.Close()
+	}
+	if writer != nil && writer != reader {
+		if err := writer.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
 	if hook != nil {
 		hook()
 	}
@@ -106,8 +130,30 @@ func (s *Session) Close() error {
 }
 
 // ResolveShell picks the user's preferred interactive shell, falling back to
-// /bin/bash and /bin/sh.
+// /bin/bash and /bin/sh on Unix or powershell.exe/cmd.exe on Windows.
 func ResolveShell(explicit string) string {
+	if runtime.GOOS == "windows" {
+		candidates := []string{
+			strings.TrimSpace(explicit),
+			strings.TrimSpace(os.Getenv("DESKPEER_SHELL")),
+			strings.TrimSpace(os.Getenv("COMSPEC")),
+			"powershell.exe",
+			"cmd.exe",
+		}
+		for _, cand := range candidates {
+			if cand == "" {
+				continue
+			}
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				return cand
+			}
+			if found, err := exec.LookPath(cand); err == nil && found != "" {
+				return found
+			}
+		}
+		return "cmd.exe"
+	}
+
 	candidates := []string{
 		strings.TrimSpace(explicit),
 		strings.TrimSpace(os.Getenv("DESKPEER_SHELL")),
@@ -155,21 +201,36 @@ func buildTerminalEnv(extra []string) []string {
 	if !hasColorTerm {
 		merged = append(merged, "COLORTERM=truecolor")
 	}
-	if !hasLang {
+	if !hasLang && runtime.GOOS != "windows" {
 		merged = append(merged, "LANG=C.UTF-8")
 	}
 	merged = append(merged, extra...)
 	return merged
 }
 
-func normalizeOptions(opts Options) (string, string, int, int, []string) {
-	cols, rows := protocol.ClampTerminalSize(opts.Cols, opts.Rows)
-	shell := ResolveShell(opts.Shell)
-	dir := strings.TrimSpace(opts.Dir)
-	if dir == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+// resolveExecTarget determines the exact binary and argv to run.
+// When opts.Command != "" or opts.DisableShellFallback is true, it NEVER
+// falls back to ResolveShell.
+func resolveExecTarget(opts Options) (command string, args []string, dir string, cols, rows int, env []string, err error) {
+	cols, rows = protocol.ClampTerminalSize(opts.Cols, opts.Rows)
+	command = strings.TrimSpace(opts.Command)
+	if command != "" || opts.DisableShellFallback {
+		if command == "" {
+			return "", nil, "", 0, 0, nil, errors.New("terminal command is required when shell fallback is disabled")
+		}
+		if len(opts.Args) > 0 {
+			args = append([]string(nil), opts.Args...)
+		}
+	} else {
+		command = ResolveShell(opts.Shell)
+	}
+
+	dir = strings.TrimSpace(opts.Dir)
+	if dir == "" && opts.Token == 0 {
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
 			dir = home
 		}
 	}
-	return shell, dir, cols, rows, buildTerminalEnv(opts.Env)
+	env = buildTerminalEnv(opts.Env)
+	return command, args, dir, cols, rows, env, nil
 }

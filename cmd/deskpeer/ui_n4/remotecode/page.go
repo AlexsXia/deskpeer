@@ -245,20 +245,37 @@ func renderDialRightWing(c *ui.Context, tok styles.Tokens, st uibridge.AppState,
 			kit.Banner(c, tok, icons.Alert, act.Translate("Connection failed"), dial.ErrorText, styles.ToneDanger, nil)
 		}
 
-		// Requested Session Permission Mode
-		kit.GrooveRow(c, tok, 8, 12, 10, styles.RadiusMD, func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				ui.Text(c, act.Translate("Requested access")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary)
-				ui.Text(c, act.Translate("Host can adjust permissions before accepting.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
+		// Session Kind Groove: Remote Desktop vs Agent CLI (decoupled from Devices tab)
+		kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+			{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
+			{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+		}, dial.SessionKind, true, false, reduceMotion, act.SetDialSessionKind)
+
+		// Requested Session Permission Mode (Desktop only)
+		if dial.SessionKind == 1 {
+			kit.GrooveRow(c, tok, 8, 12, 8, styles.RadiusMD, func() {
+				ui.Icon(c, icons.SVG(icons.Cpu)).Size(float32(icons.SizeXS), float32(icons.SizeXS)).TextColor(tok.ColorFocusRingSolid)
+				ui.Text(c, act.Translate("Agent CLI only — no screen sharing or free shell.")).
+					FontSize(styles.TextXS).TextColor(tok.ColorTextSecondary).SingleLine().TruncateMiddle()
 			})
-			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
-				{Label: act.Translate("Full")},
-				{Label: act.Translate("View")},
-				{Label: act.Translate("Files")},
-			}, dial.PermissionPreset, false, false, reduceMotion, act.SetDialPermission)
-		})
+		} else {
+			kit.GrooveRow(c, tok, 8, 12, 10, styles.RadiusMD, func() {
+				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+					ui.Text(c, act.Translate("Requested access")).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary)
+					ui.Text(c, act.Translate("Host can adjust permissions before accepting.")).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine()
+				})
+				kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+					{Label: act.Translate("Full")},
+					{Label: act.Translate("View")},
+					{Label: act.Translate("Files")},
+				}, dial.PermissionPreset, false, false, reduceMotion, act.SetDialPermission)
+			})
+		}
 
 		cta := act.Translate("Connect remote desktop")
+		if dial.SessionKind == 1 {
+			cta = act.Translate("Connect Agent CLI")
+		}
 		if dial.Busy {
 			cta = act.Translate("Connecting…")
 		}

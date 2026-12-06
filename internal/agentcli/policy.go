@@ -1,0 +1,771 @@
+package agentcli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"time"
+
+	"syngnat.top/deskpeer/internal/protocol"
+	"syngnat.top/deskpeer/internal/winlock"
+)
+
+const (
+	PolicyVersion  = 1
+	MaxListSubdirs = 200
+)
+
+const (
+	KindAgy    = "agy"
+	KindCodex  = "codex"
+	KindClaude = "claude"
+	KindGemini = "gemini"
+	KindCustom = "custom"
+)
+
+const (
+	CustomModePTYOnly    = "pty_only"
+	CustomModePromptFlag = "prompt_flag"
+)
+
+var (
+	ErrNoAllowedRoots      = errors.New("no allowed workspace directories are configured")
+	ErrWorkspaceNotAllowed = errors.New("workspace directory is outside allowed roots")
+	ErrWorkspaceInvalid    = errors.New("workspace directory is invalid")
+	ErrAgentNotAllowed     = errors.New("agent is not enabled or available")
+	ErrStreamNotSupported  = errors.New("agent does not support stream mode")
+	ErrPTYNotSupported     = errors.New("agent does not support PTY mode")
+)
+
+// AgentConfig overrides a built-in agent's enablement/binary/defaults or
+// defines a user-configured custom CLI entry.
+type AgentConfig struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name,omitempty"`
+	Kind         string   `json:"kind"`
+	Enabled      bool     `json:"enabled"`
+	BinaryPath   string   `json:"binary_path,omitempty"`
+	CustomMode   string   `json:"custom_mode,omitempty"`
+	PromptArgs   []string `json:"prompt_args,omitempty"`
+	PTYArgs      []string `json:"pty_args,omitempty"`
+	DefaultMode  string   `json:"default_mode,omitempty"`
+	DefaultModel string   `json:"default_model,omitempty"`
+	ExtraArgs    []string `json:"extra_args,omitempty"`
+}
+
+// Policy stores host-local Agent CLI access controls. It is never uploaded to
+// the signaling server.
+type Policy struct {
+	Version            int           `json:"version"`
+	Enabled            bool          `json:"enabled"`
+	AllowExternalGuest bool          `json:"allow_external_guest"`
+	AllowedRoots       []string      `json:"allowed_roots"`
+	Agents             []AgentConfig `json:"agents"`
+	UpdatedAt          int64         `json:"updated_at,omitempty"`
+}
+
+// DefaultPolicy returns the fail-closed default policy: disabled, no external
+// guest access, and empty allowed roots (explicit opt-in only).
+func DefaultPolicy() Policy {
+	return Policy{
+		Version:            PolicyVersion,
+		Enabled:            false,
+		AllowExternalGuest: false,
+		AllowedRoots:       nil,
+		Agents:             nil,
+	}
+}
+
+// PolicyPath returns the local path to agent-cli-policy.json.
+func PolicyPath() string {
+	if path := strings.TrimSpace(os.Getenv("DESKPEER_AGENT_CLI_POLICY_PATH")); path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			return abs
+		}
+		return path
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		dir = "."
+	}
+	return filepath.Join(dir, "DeskPeer", "agent-cli-policy.json")
+}
+
+// EffectivePolicyPath resolves the host policy path, redirecting Windows
+// LocalSystem service processes away from systemprofile to the active console
+// user's Roaming AppData directory when no explicit env override is set.
+func EffectivePolicyPath() string {
+	configured := PolicyPath()
+	if strings.TrimSpace(os.Getenv("DESKPEER_AGENT_CLI_POLICY_PATH")) != "" {
+		return configured
+	}
+	if !winlock.IsRunningAsSystem() {
+		return configured
+	}
+	home, _ := winlock.ActiveConsoleUserHomeDir()
+	return ResolvePolicyPathForAgent(configured, home, true)
+}
+
+// ResolvePolicyPathForAgent ensures a Windows LocalSystem service agent reads
+// the active console user's agent-cli-policy.json when configuredPath is empty
+// or points into LocalSystem's systemprofile directory.
+func ResolvePolicyPathForAgent(configuredPath, activeConsoleHome string, isSystem bool) string {
+	return resolveUserConfigFileForAgent(configuredPath, activeConsoleHome, isSystem, "agent-cli-policy.json")
+}
+
+func resolveUserConfigFileForAgent(configuredPath, activeConsoleHome string, isSystem bool, fileName string) string {
+	trimmed := strings.TrimSpace(configuredPath)
+	home := strings.TrimSpace(activeConsoleHome)
+	if !isSystem || home == "" {
+		return trimmed
+	}
+	inSystemProfile := trimmed == "" || winlock.IsSystemProfileDir(trimmed)
+	if !inSystemProfile {
+		return trimmed
+	}
+	sep := string(filepath.Separator)
+	if strings.Contains(home, "\\") {
+		sep = "\\"
+	}
+	home = strings.TrimRight(home, "\\/")
+	return home + sep + "AppData" + sep + "Roaming" + sep + "DeskPeer" + sep + fileName
+}
+
+// LoadPolicy loads agent-cli-policy.json from path, returning DefaultPolicy
+// when the file does not yet exist.
+func LoadPolicy(path string) (Policy, error) {
+	if strings.TrimSpace(path) == "" {
+		return Policy{}, errors.New("agent cli policy path is required")
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return DefaultPolicy(), nil
+	}
+	if err != nil {
+		return Policy{}, fmt.Errorf("read agent cli policy: %w", err)
+	}
+	var policy Policy
+	if err := json.Unmarshal(data, &policy); err != nil {
+		return Policy{}, fmt.Errorf("decode agent cli policy: %w", err)
+	}
+	return normalizePolicy(policy), nil
+}
+
+// SavePolicy atomically persists policy to path with 0600 permissions.
+func SavePolicy(path string, policy Policy) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("agent cli policy path is required")
+	}
+	normalized := normalizePolicy(policy)
+	normalized.Version = PolicyVersion
+	normalized.UpdatedAt = time.Now().UTC().Unix()
+	return writeJSONAtomic(path, ".agent-cli-policy-*.tmp", normalized)
+}
+
+func normalizePolicy(p Policy) Policy {
+	if p.Version <= 0 {
+		p.Version = PolicyVersion
+	}
+	if len(p.AllowedRoots) > 0 {
+		seen := make(map[string]struct{}, len(p.AllowedRoots))
+		roots := make([]string, 0, len(p.AllowedRoots))
+		for _, r := range p.AllowedRoots {
+			trimmed := strings.TrimSpace(r)
+			if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+				continue
+			}
+			cleaned := filepath.Clean(trimmed)
+			key := pathDedupKey(cleaned)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			roots = append(roots, cleaned)
+		}
+		p.AllowedRoots = roots
+	} else {
+		p.AllowedRoots = nil
+	}
+	if len(p.Agents) > 0 {
+		seen := make(map[string]int, len(p.Agents))
+		agents := make([]AgentConfig, 0, len(p.Agents))
+		for _, a := range p.Agents {
+			a.ID = strings.ToLower(strings.TrimSpace(a.ID))
+			if a.ID == "" {
+				continue
+			}
+			a.Name = strings.TrimSpace(a.Name)
+			a.Kind = strings.ToLower(strings.TrimSpace(a.Kind))
+			if a.Kind == "" {
+				if isBuiltInKind(a.ID) {
+					a.Kind = a.ID
+				} else {
+					a.Kind = KindCustom
+				}
+			}
+			a.BinaryPath = strings.TrimSpace(a.BinaryPath)
+			a.CustomMode = strings.ToLower(strings.TrimSpace(a.CustomMode))
+			if a.Kind == KindCustom && a.CustomMode == "" {
+				a.CustomMode = CustomModePTYOnly
+			}
+			a.DefaultMode = strings.TrimSpace(a.DefaultMode)
+			a.DefaultModel = strings.TrimSpace(a.DefaultModel)
+			if idx, ok := seen[a.ID]; ok {
+				agents[idx] = a
+			} else {
+				seen[a.ID] = len(agents)
+				agents = append(agents, a)
+			}
+		}
+		p.Agents = agents
+	} else {
+		p.Agents = nil
+	}
+	return p
+}
+
+func isBuiltInKind(kind string) bool {
+	switch kind {
+	case KindAgy, KindCodex, KindClaude, KindGemini:
+		return true
+	default:
+		return false
+	}
+}
+
+func pathDedupKey(p string) string {
+	cleaned := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+// FindAgentConfig returns the configured override/custom entry for id, if any.
+func (p Policy) FindAgentConfig(id string) (AgentConfig, bool) {
+	needle := strings.ToLower(strings.TrimSpace(id))
+	for _, cfg := range p.Agents {
+		if strings.ToLower(strings.TrimSpace(cfg.ID)) == needle {
+			return cfg, true
+		}
+	}
+	return AgentConfig{}, false
+}
+
+// SetAgentEnabled updates or creates the enablement override for agent id.
+func (p *Policy) SetAgentEnabled(id string, enabled bool) error {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" {
+		return errors.New("agent id is required")
+	}
+	for i := range p.Agents {
+		if strings.ToLower(strings.TrimSpace(p.Agents[i].ID)) == id {
+			p.Agents[i].Enabled = enabled
+			return nil
+		}
+	}
+	if !isBuiltInKind(id) {
+		return fmt.Errorf("unknown agent %q", id)
+	}
+	p.Agents = append(p.Agents, AgentConfig{
+		ID:      id,
+		Kind:    id,
+		Enabled: enabled,
+	})
+	return nil
+}
+
+// UpsertCustomAgent validates and adds or updates a custom CLI entry.
+func (p *Policy) UpsertCustomAgent(cfg AgentConfig) error {
+	cfg.ID = strings.ToLower(strings.TrimSpace(cfg.ID))
+	cfg.Name = strings.TrimSpace(cfg.Name)
+	cfg.BinaryPath = strings.TrimSpace(cfg.BinaryPath)
+	cfg.CustomMode = strings.ToLower(strings.TrimSpace(cfg.CustomMode))
+	if cfg.CustomMode == "" {
+		cfg.CustomMode = CustomModePTYOnly
+	}
+	if cfg.ID == "" {
+		cfg.ID = slugifyAgentID(cfg.Name)
+	}
+	if !isValidAgentID(cfg.ID) {
+		return fmt.Errorf("invalid custom agent id %q: use lowercase letters, digits, '-' or '_'", cfg.ID)
+	}
+	if isBuiltInKind(cfg.ID) {
+		return fmt.Errorf("agent id %q is reserved for a built-in adapter", cfg.ID)
+	}
+	if cfg.Name == "" {
+		cfg.Name = cfg.ID
+	}
+	if cfg.BinaryPath == "" || strings.ContainsRune(cfg.BinaryPath, 0) {
+		return errors.New("custom agent binary_path is required")
+	}
+	if !filepath.IsAbs(cfg.BinaryPath) {
+		return errors.New("custom agent binary_path must be an absolute path")
+	}
+	switch cfg.CustomMode {
+	case CustomModePTYOnly:
+	case CustomModePromptFlag:
+		hasPlaceholder := false
+		for _, arg := range cfg.PromptArgs {
+			if strings.ContainsRune(arg, 0) {
+				return errors.New("prompt_args contains invalid NUL byte")
+			}
+			if arg == "{{prompt}}" || isOptionBoundPromptArg(arg) {
+				hasPlaceholder = true
+			}
+		}
+		if !hasPlaceholder {
+			return errors.New(`prompt_flag mode requires an exact "{{prompt}}" or "--flag={{prompt}}" element in prompt_args`)
+		}
+	default:
+		return fmt.Errorf("unsupported custom_mode %q (want %q or %q)", cfg.CustomMode, CustomModePTYOnly, CustomModePromptFlag)
+	}
+	for _, arg := range cfg.PTYArgs {
+		if strings.ContainsRune(arg, 0) {
+			return errors.New("pty_args contains invalid NUL byte")
+		}
+	}
+	cfg.Kind = KindCustom
+	for i := range p.Agents {
+		if strings.ToLower(strings.TrimSpace(p.Agents[i].ID)) == cfg.ID {
+			p.Agents[i] = cfg
+			return nil
+		}
+	}
+	p.Agents = append(p.Agents, cfg)
+	return nil
+}
+
+// RemoveCustomAgent removes a custom agent entry by ID. Built-in entries cannot
+// be deleted (use SetAgentEnabled(id, false) instead).
+func (p *Policy) RemoveCustomAgent(id string) bool {
+	needle := strings.ToLower(strings.TrimSpace(id))
+	if needle == "" || isBuiltInKind(needle) {
+		return false
+	}
+	out := p.Agents[:0]
+	removed := false
+	for _, a := range p.Agents {
+		if strings.ToLower(strings.TrimSpace(a.ID)) == needle && a.Kind == KindCustom {
+			removed = true
+			continue
+		}
+		out = append(out, a)
+	}
+	p.Agents = out
+	return removed
+}
+
+// AddAllowedRoot validates that dir exists and is a directory, resolves it to
+// an absolute path, and appends it to AllowedRoots if not already present.
+func (p *Policy) AddAllowedRoot(dir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("directory path is required")
+	}
+	if strings.HasPrefix(trimmed, "~") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if trimmed == "~" {
+				trimmed = home
+			} else if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+				trimmed = filepath.Join(home, trimmed[2:])
+			}
+		}
+	}
+	abs, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return "", fmt.Errorf("resolve directory: %w", err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("stat directory: %w", err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", abs)
+	}
+	realPath, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		realPath = filepath.Clean(realPath)
+	} else {
+		realPath = abs
+	}
+	key := pathDedupKey(realPath)
+	for _, existing := range p.AllowedRoots {
+		exReal := existing
+		if r, rErr := filepath.EvalSymlinks(filepath.Clean(existing)); rErr == nil {
+			exReal = filepath.Clean(r)
+		}
+		if pathDedupKey(existing) == pathDedupKey(abs) || pathDedupKey(exReal) == key {
+			return existing, nil
+		}
+	}
+	p.AllowedRoots = append(p.AllowedRoots, abs)
+	return abs, nil
+}
+
+// RemoveAllowedRoot removes a root matching dir (either directly or after
+// resolving symlinks) from AllowedRoots.
+func (p *Policy) RemoveAllowedRoot(dir string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return false
+	}
+	abs, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		abs = filepath.Clean(trimmed)
+	}
+	targetKey := pathDedupKey(abs)
+	targetRealKey := targetKey
+	if r, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+		targetRealKey = pathDedupKey(r)
+	}
+	out := make([]string, 0, len(p.AllowedRoots))
+	removed := false
+	for _, root := range p.AllowedRoots {
+		rootKey := pathDedupKey(root)
+		rootRealKey := rootKey
+		if r, rErr := filepath.EvalSymlinks(filepath.Clean(root)); rErr == nil {
+			rootRealKey = pathDedupKey(r)
+		}
+		if rootKey == targetKey || rootRealKey == targetRealKey {
+			removed = true
+			continue
+		}
+		out = append(out, root)
+	}
+	if len(out) == 0 {
+		p.AllowedRoots = nil
+	} else {
+		p.AllowedRoots = out
+	}
+	return removed
+}
+
+// ValidateWorkspaceDir verifies that cwd is an existing directory contained
+// within at least one directory in allowedRoots after calling filepath.Clean
+// and filepath.EvalSymlinks on BOTH root and target. It blocks "..", prefix
+// spoofing (/work vs /work2), and symlink escapes out of allowedRoots.
+func ValidateWorkspaceDir(cwd string, allowedRoots []string) (string, error) {
+	if len(allowedRoots) == 0 {
+		return "", ErrNoAllowedRoots
+	}
+	trimmed := strings.TrimSpace(cwd)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+		return "", fmt.Errorf("%w: empty or invalid path", ErrWorkspaceInvalid)
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("%w: workspace path must be absolute", ErrWorkspaceNotAllowed)
+	}
+	cleanTarget := filepath.Clean(trimmed)
+	realTarget, err := filepath.EvalSymlinks(cleanTarget)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+	}
+	realTarget, err = filepath.Abs(filepath.Clean(realTarget))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+	}
+	info, err := os.Stat(realTarget)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrWorkspaceNotAllowed, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: target is not a directory", ErrWorkspaceInvalid)
+	}
+
+	for _, root := range allowedRoots {
+		rootTrimmed := strings.TrimSpace(root)
+		if rootTrimmed == "" || strings.ContainsRune(rootTrimmed, 0) || !filepath.IsAbs(rootTrimmed) {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(filepath.Clean(rootTrimmed))
+		if err != nil {
+			continue
+		}
+		realRoot, err = filepath.Abs(filepath.Clean(realRoot))
+		if err != nil {
+			continue
+		}
+		rootInfo, err := os.Stat(realRoot)
+		if err != nil || !rootInfo.IsDir() {
+			continue
+		}
+		if isPathWithinRoot(realRoot, realTarget) {
+			return realTarget, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", ErrWorkspaceNotAllowed, trimmed)
+}
+
+func isPathWithinRoot(realRoot, realTarget string) bool {
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(filepath.VolumeName(realRoot), filepath.VolumeName(realTarget)) {
+			return false
+		}
+	}
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil {
+		return false
+	}
+	return isSafeRelSubpath(rel)
+}
+
+func isSafeRelSubpath(rel string) bool {
+	cleaned := filepath.Clean(rel)
+	if cleaned == "." {
+		return true
+	}
+	if cleaned == ".." || filepath.IsAbs(cleaned) {
+		return false
+	}
+	sep := string(filepath.Separator)
+	if strings.HasPrefix(cleaned, ".."+sep) || strings.HasPrefix(cleaned, "../") {
+		return false
+	}
+	return true
+}
+
+var skippedSubdirs = map[string]struct{}{
+	".git":         {},
+	"node_modules": {},
+	".DS_Store":    {},
+	".hg":          {},
+	".svn":         {},
+}
+
+var allowedHiddenSubdirs = map[string]struct{}{
+	".github": {},
+}
+
+func shouldSkipSubdir(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return true
+	}
+	if _, skip := skippedSubdirs[name]; skip {
+		return true
+	}
+	if strings.HasPrefix(name, ".") {
+		if _, allow := allowedHiddenSubdirs[name]; !allow {
+			return true
+		}
+	}
+	return false
+}
+
+// ListSubdirs lists up to MaxListSubdirs (200) immediate subdirectories of dir
+// contained within allowedRoots. When dir is empty, it returns the valid
+// top-level allowedRoots themselves. Symlinks escaping allowedRoots are skipped.
+func ListSubdirs(dir string, allowedRoots []string) ([]protocol.AgentDirEntry, error) {
+	if len(allowedRoots) == 0 {
+		return nil, ErrNoAllowedRoots
+	}
+	if strings.TrimSpace(dir) == "" {
+		return listAllowedRootEntries(allowedRoots), nil
+	}
+	realDir, err := ValidateWorkspaceDir(dir, allowedRoots)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(realDir)
+	if err != nil {
+		return nil, fmt.Errorf("read directory: %w", err)
+	}
+	out := make([]protocol.AgentDirEntry, 0, min(len(entries), MaxListSubdirs))
+	for _, entry := range entries {
+		name := entry.Name()
+		if shouldSkipSubdir(name) {
+			continue
+		}
+		childPath := filepath.Join(realDir, name)
+		isSymlink := entry.Type()&os.ModeSymlink != 0
+		if isSymlink {
+			// Symlinks must resolve inside allowedRoots and point to a directory.
+			if _, vErr := ValidateWorkspaceDir(childPath, allowedRoots); vErr != nil {
+				continue
+			}
+		} else if !entry.IsDir() {
+			continue
+		}
+		out = append(out, protocol.AgentDirEntry{
+			Name: name,
+			Path: childPath,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].Name < out[j].Name
+	})
+	if len(out) > MaxListSubdirs {
+		out = out[:MaxListSubdirs]
+	}
+	// Populate HasChildren only AFTER capping to MaxListSubdirs (200) to avoid
+	// O(N) ReadDir amplification on directories with thousands of children.
+	for i := range out {
+		out[i].HasChildren = hasVisibleSubdir(out[i].Path, allowedRoots)
+	}
+	return out, nil
+}
+
+func listAllowedRootEntries(allowedRoots []string) []protocol.AgentDirEntry {
+	seen := make(map[string]struct{}, len(allowedRoots))
+	out := make([]protocol.AgentDirEntry, 0, len(allowedRoots))
+	for _, root := range allowedRoots {
+		realRoot, err := ValidateWorkspaceDir(root, allowedRoots)
+		if err != nil {
+			continue
+		}
+		key := pathDedupKey(realRoot)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		name := filepath.Base(realRoot)
+		if name == "" || name == "." || name == string(filepath.Separator) {
+			name = realRoot
+		}
+		out = append(out, protocol.AgentDirEntry{
+			Name:        name,
+			Path:        realRoot,
+			HasChildren: hasVisibleSubdir(realRoot, allowedRoots),
+		})
+		if len(out) >= MaxListSubdirs {
+			break
+		}
+	}
+	return out
+}
+
+func hasVisibleSubdir(dir string, allowedRoots []string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if shouldSkipSubdir(name) {
+			continue
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			if _, err := ValidateWorkspaceDir(filepath.Join(dir, name), allowedRoots); err == nil {
+				return true
+			}
+			continue
+		}
+		if entry.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func isOptionBoundPromptArg(arg string) bool {
+	if !strings.HasPrefix(arg, "--") || !strings.HasSuffix(arg, "={{prompt}}") {
+		return false
+	}
+	flagName := strings.TrimSuffix(arg, "={{prompt}}")
+	return len(flagName) > 2 && !strings.Contains(flagName, "=")
+}
+
+func isValidAgentID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i, r := range id {
+		isAlphaNum := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && r != '-' && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func slugifyAgentID(name string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevDash = false
+		} else if (r == '-' || r == '_' || r == ' ') && b.Len() > 0 && !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+		if b.Len() >= 48 {
+			break
+		}
+	}
+	return strings.Trim(b.String(), "-_")
+}
+
+func writeJSONAtomic(path, tempPattern string, value any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create directory %s: %w", dir, err)
+	}
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal json: %w", err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dir, tempPattern)
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("chmod temp file: %w", err)
+		}
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := renameWithRetry(tmpName, path); err != nil {
+		return fmt.Errorf("rename temp file: %w", err)
+	}
+	cleanup = false
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(path, 0o600)
+	}
+	return nil
+}
+
+func renameWithRetry(src, dst string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < 4 {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+	return err
+}

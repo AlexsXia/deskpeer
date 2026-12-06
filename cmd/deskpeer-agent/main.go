@@ -20,6 +20,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/audio"
 	"syngnat.top/deskpeer/internal/capture"
 	"syngnat.top/deskpeer/internal/client"
@@ -59,9 +60,12 @@ type agent struct {
 	forceRelay      bool
 	gate            *unattended.Gate
 	statePath       string
-	hostStatePath   string
-	hostCommandPath string
-	hostPolicyPath  string
+	hostStatePath    string
+	hostCommandPath  string
+	hostPolicyPath   string
+	agentPolicyPath  string
+	agentHistoryPath string
+	agentDetectFn    func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
 	curtainMu       sync.Mutex
 	curtain         privacycurtain.Controller
 	lockScreen      func() error
@@ -230,8 +234,18 @@ type liveSession struct {
 	autoUnlockOnce   sync.Once
 	trusted          bool
 	headless         bool
+	agentOnly        bool
 	terminalMu       sync.Mutex
 	termSess         *terminal.Session
+	agentMu          sync.Mutex
+	agentClosed      bool
+	agentRunner      *agentcli.Runner
+	agentPtyOpMu     sync.Mutex
+	agentPtyWriter   *agentPtyWriter
+	agentReqSem      chan struct{}
+	agentGuestConvs  map[string]bool
+	agentPolicyChkAt atomic.Int64
+	agentSendMu      sync.Mutex
 	done             chan struct{}
 	hostStartedAt    atomic.Int64
 
@@ -348,6 +362,13 @@ func main() {
 	}
 	if len(args) > 0 && args[0] == "unattended" {
 		if err := runUnattendedCommand(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "agents" {
+		if err := runAgentsCommand(args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 			os.Exit(1)
 		}
@@ -574,6 +595,7 @@ func run() error {
 		if isHeadlessAgentMode() {
 			helloCaps = []string{"terminal", "files", "clipboard"}
 		}
+		helloCaps = a.agentHelloCapabilities(helloCaps)
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", deviceID, "", protocol.ClientHelloPayload{
 			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
 		})
@@ -851,6 +873,16 @@ func (a *agent) handleRequest(env protocol.Envelope) error {
 	var payload protocol.SessionRequestPayload
 	if err := env.DecodePayload(&payload); err != nil {
 		a.sendReject(env, "invalid session request")
+		return err
+	}
+	if a.isSelfControlRequest(env.DeviceID) {
+		if a.log != nil {
+			a.log.Warn("rejecting self-control session request", "session_id", env.SessionID, "controller_device_id", env.DeviceID)
+		}
+		a.sendReject(env, errSelfControlRejected)
+		return errors.New(errSelfControlRejected)
+	}
+	if err := a.validateAgentSessionRequest(env, payload); err != nil {
 		return err
 	}
 	a.warmUpNATProbeAsync()
@@ -1171,6 +1203,10 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 			}
 		}
 	}
+	sessionKind, permissions, hasPending := a.peekPendingForOffer(env.SessionID, env.DeviceID)
+	if !hasPending {
+		return failOffer(nil, errors.New("session approval metadata is missing"))
+	}
 	transport := a.takeSessionTransport(env.SessionID)
 	turnHost := a.takeSessionTURNHost(env.SessionID)
 	turnRequested, forceRelay, p2pOnly := agentSessionICEPolicy(transport, a.forceRelay)
@@ -1218,11 +1254,15 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	}
 	cName, cOS, cEmail, cFP := a.peekPendingMeta(env.SessionID, env.DeviceID)
 	monitorIdx := a.peekPendingMonitor(env.SessionID, env.DeviceID)
-	permissions := a.peekPendingPermissions(env.SessionID, env.DeviceID)
+	agentOnly := sessionKind == protocol.SessionKindAgent
 	trusted := a.takeSessionAutoUnlockTrusted(env.SessionID, env.DeviceID)
 	lsCtx, lsCancel := context.WithCancel(context.Background())
 	headless := isHeadlessAgentMode()
-	if headless {
+	if agentOnly {
+		headless = true
+		trusted = false
+		permissions = protocol.AgentOnlyPermissions()
+	} else if headless {
 		permissions = intersectHeadlessPermissions(permissions)
 	}
 	ls := &liveSession{
@@ -1235,6 +1275,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		controllerFingerprint: cFP,
 		trusted:               trusted,
 		headless:              headless,
+		agentOnly:             agentOnly,
 		peer:                  peer,
 		permissions:           permissions,
 		ctx:                   lsCtx,
@@ -1243,7 +1284,11 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 		videoChanged:          make(chan struct{}, 1),
 		audioCancels:          make(map[audio.Source]audioCaptureHandle),
 	}
-	ls.addHostAudit("session", "已建立端到端加密远程控制会话")
+	if agentOnly {
+		ls.addHostAudit("session", "已建立端到端加密远程 Agent CLI 会话（无画面/无自由 Shell）")
+	} else {
+		ls.addHostAudit("session", "已建立端到端加密远程控制会话")
+	}
 	ls.clipboardEnabled.Store(permissions.Clipboard)
 	ls.audioSystemEnabled.Store(permissions.AudioSystem)
 	ls.audioMicEnabled.Store(permissions.AudioMic)
@@ -1297,7 +1342,7 @@ func (a *agent) handleOfferLocked(env protocol.Envelope) error {
 	if err := peer.SetRemoteOffer(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: payload.SDP}); err != nil {
 		return failOffer(ls, err)
 	}
-	if !ls.headless && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
+	if !ls.headless && !ls.agentOnly && (runtime.GOOS == "windows" || runtime.GOOS == "darwin" || runtime.GOOS == "linux") && strings.Contains(payload.SDP, "m=video") {
 		support := detectVideoCodecSupportWithLogger(a.log)
 		ffmpeg := support.ffmpegPath
 		if ffmpeg == "" {
@@ -1443,6 +1488,10 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 		s.channelsMu.Unlock()
 		dc.OnOpen(func() {
 			s.sendPermissions()
+			if s.agentOnly {
+				s.sendAgentMode()
+				return
+			}
 			if s.headless {
 				s.sendTerminalMode()
 				return
@@ -1467,6 +1516,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			go s.close()
 		})
 	case protocol.DataChannelInput:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.Input = dc
 		s.channelsMu.Unlock()
@@ -1487,6 +1539,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelPointer:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.Pointer = dc
 		s.channelsMu.Unlock()
@@ -1505,6 +1560,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.ensureInputQueue().push(event)
 		})
 	case protocol.DataChannelClipboard:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.Clipboard = dc
 		s.channelsMu.Unlock()
@@ -1518,6 +1576,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleClipboard(msg.Data)
 		})
 	case protocol.DataChannelFiles:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.Files = dc
 		s.channelsMu.Unlock()
@@ -1526,6 +1587,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			s.handleFile(msg.Data)
 		})
 	case protocol.DataChannelAudioSystem:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.AudioSystem = dc
 		s.channelsMu.Unlock()
@@ -1535,6 +1599,9 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 		})
 	case protocol.DataChannelAudioMic:
+		if s.agentOnly {
+			return
+		}
 		s.channelsMu.Lock()
 		s.channels.AudioMic = dc
 		s.channelsMu.Unlock()
@@ -1544,7 +1611,13 @@ func (s *liveSession) attachDataChannel(dc *webrtc.DataChannel) {
 			}
 		})
 	case protocol.DataChannelTerminal:
+		if s.agentOnly {
+			s.attachRejectedAgentOnlyTerminalChannel(dc)
+			return
+		}
 		s.attachTerminalChannel(dc)
+	case protocol.DataChannelAgent:
+		s.attachAgentChannel(dc)
 	}
 }
 
@@ -1641,7 +1714,7 @@ func (s *liveSession) localPreemptActive() bool {
 }
 
 func (s *liveSession) inputAllowed(eventType string) bool {
-	if s.paused.Load() || s.localPreemptActive() {
+	if s.agentOnly || s.paused.Load() || s.localPreemptActive() {
 		return false
 	}
 	perms := s.currentPermissions()
@@ -1661,10 +1734,14 @@ func (s *liveSession) sendPermissions() {
 		return
 	}
 	permissions := s.currentPermissions()
+	var sysActions []string
+	if !s.agentOnly {
+		sysActions = protocol.SupportedSystemActions()
+	}
 	_ = session.SendControl(control, protocol.ControlMessage{
 		Type:          protocol.ControlPermissions,
 		Permissions:   &permissions,
-		SystemActions: protocol.SupportedSystemActions(),
+		SystemActions: sysActions,
 	})
 }
 
@@ -1713,6 +1790,12 @@ func (s *liveSession) sendVideoPolicy() {
 func (s *liveSession) handleControl(data []byte) {
 	message, err := session.DecodeControl(data)
 	if err != nil {
+		return
+	}
+	if s.agentOnly {
+		if message.Type == protocol.ControlError && s.agent != nil && s.agent.log != nil {
+			s.agent.log.Warn("controller reported error", "message", message.Message)
+		}
 		return
 	}
 	switch message.Type {
@@ -1782,6 +1865,9 @@ func (s *liveSession) handleControl(data []byte) {
 }
 
 func (s *liveSession) startAudio(source audio.Source) {
+	if s.agentOnly {
+		return
+	}
 	perms := s.currentPermissions()
 	if (source == audio.SourceSystem && (!perms.AudioSystem || !s.audioSystemEnabled.Load())) || (source == audio.SourceMicrophone && (!perms.AudioMic || !s.audioMicEnabled.Load())) {
 		return
@@ -1867,6 +1953,9 @@ func (s *liveSession) sendFileError(isManifest bool, msg string) {
 }
 
 func (s *liveSession) handleFile(data []byte) {
+	if s.agentOnly {
+		return
+	}
 	isManifest := len(data) > 0 && data[0] == 1
 	if !s.currentPermissions().Files {
 		if s.agent != nil && s.agent.log != nil {
@@ -2177,7 +2266,7 @@ func (s *liveSession) clipboardLoop() {
 }
 
 func (s *liveSession) handleClipboard(data []byte) {
-	if !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
+	if s.agentOnly || !s.currentPermissions().Clipboard || !s.clipboardEnabled.Load() {
 		return
 	}
 	rawKind, payload, err := session.DecodeFrame(data)
@@ -2205,7 +2294,7 @@ func clipboardHash(kind clipboard.Kind, data []byte) [32]byte {
 	return out
 }
 func (s *liveSession) startVideo() {
-	if s.headless {
+	if s.headless || s.agentOnly {
 		return
 	}
 	if len(s.videoTracks) == 0 || !s.videoRTP.Load() {
@@ -2454,6 +2543,7 @@ func (s *liveSession) close() {
 	}
 	s.doneOnce.Do(func() { close(s.done) })
 	s.cancelOnce.Do(func() {
+		s.stopAgentCLI()
 		s.stopTerminal()
 		s.stopAudio(audio.SourceSystem)
 		s.stopAudio(audio.SourceMicrophone)

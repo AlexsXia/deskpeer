@@ -44,7 +44,7 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 		specLbl := formatPlatformSpec(dev)
 		kit.DevicePreviewStage(c, tok, kit.DevicePreviewOpts{
 			Bitmap:      dev.Preview,
-			Height:      204,
+			Height:      164,
 			Online:      dev.Online,
 			StatusLabel: statusLbl,
 			SpecLabel:   specLbl,
@@ -103,6 +103,13 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 			})
 		})
 
+		if !dev.IsLocal && dev.Controllable {
+			kit.SegmentedGroove(c, tok, []kit.SegmentItem{
+				{Label: act.Translate("Remote Desktop"), Icon: icons.Monitor},
+				{Label: act.Translate("Agent CLI"), Icon: icons.Cpu},
+			}, st.Connect.SessionKind, true, false, reduceMotion, act.SetSessionKind)
+		}
+
 		// Optional inline Unattended PIN row
 		if st.Connect.UnattendedMode && !dev.IsLocal {
 			pinWrap := ui.Box(c).WidthPercent(100)
@@ -143,6 +150,9 @@ func renderCenterHeroCard(c *ui.Context, tok styles.Tokens, st uibridge.AppState
 
 			canConnect := dev.Online && dev.Controllable && !dev.IsLocal && !st.Busy
 			ctaLabel := act.Translate("Connect now")
+			if st.Connect.SessionKind == 1 {
+				ctaLabel = act.Translate("Connect Agent CLI")
+			}
 			if dev.IsLocal {
 				ctaLabel = act.Translate("Local device")
 			} else if !dev.Online {

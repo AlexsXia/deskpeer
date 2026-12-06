@@ -497,7 +497,12 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 			})
 			if cs != nil {
 				access := cs.permissionSnapshot()
-				if !access.Mouse && !access.Keyboard {
+				if cs.isAgentMode() {
+					pillBadge(c, p, tr("Agent CLI"), badgeAccent)
+					if tel, _, _ := cs.telemetrySnapshot(); tel.RTTMs > 0 {
+						pillBadge(c, p, fmt.Sprintf("%.0f ms", tel.RTTMs), badgeSuccess)
+					}
+				} else if !access.Mouse && !access.Keyboard {
 					pillBadge(c, p, "View only", badgeNeutral)
 				} else if !stageStatus.Visible {
 					if meta := compactSessionMeta(cs); meta != "" {
@@ -508,7 +513,7 @@ func (a *app) renderSessionTopBar(c *ui.Context, p palette, cs *controllerSessio
 				}
 			}
 			ui.Box(c).Grow(1).HeightPercent(100).DragWindow()
-			if cs != nil {
+			if cs != nil && !cs.isAgentMode() {
 				access := cs.permissionSnapshot()
 				cs.mu.Lock()
 				filesReady := cs.filesReady

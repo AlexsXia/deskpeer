@@ -13,7 +13,7 @@ import (
 )
 
 func (s *liveSession) terminalAllowed() bool {
-	if s == nil || envFlag("DESKPEER_DISABLE_TERMINAL") {
+	if s == nil || s.agentOnly || envFlag("DESKPEER_DISABLE_TERMINAL") {
 		return false
 	}
 	if !s.currentPermissions().Terminal {
@@ -81,10 +81,7 @@ func (s *liveSession) ensureTerminalStarted(cols, rows int) (*terminal.Session, 
 		s.terminalMu.Unlock()
 		return nil, false, io.ErrClosedPipe
 	}
-	sess, err := terminal.Start(terminal.Options{
-		Cols: cols,
-		Rows: rows,
-	})
+	sess, err := startLocalTerminalSession(cols, rows)
 	if err != nil {
 		s.terminalMu.Unlock()
 		return nil, false, err

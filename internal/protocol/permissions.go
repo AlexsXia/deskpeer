@@ -12,6 +12,7 @@ type Permissions struct {
 	AudioSystem    bool `json:"audio_system"`
 	AudioMic       bool `json:"audio_mic"`
 	Terminal       bool `json:"terminal,omitempty"`
+	AgentCLI       bool `json:"agent_cli,omitempty"`
 }
 
 func AllPermissions() Permissions {
@@ -48,6 +49,15 @@ func HeadlessPermissions() Permissions {
 		Clipboard: true,
 		Files:     true,
 		Terminal:  true,
+	}
+}
+
+// AgentOnlyPermissions returns the strictly scoped capability set for an
+// agent-only session: zero screen, zero mouse/keyboard, zero audio, zero
+// clipboard/files, and zero unrestricted login shell.
+func AgentOnlyPermissions() Permissions {
+	return Permissions{
+		AgentCLI: true,
 	}
 }
 

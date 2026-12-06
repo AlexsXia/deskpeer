@@ -140,6 +140,7 @@ import top.syngnat.deskpeer.ui.components.SecondaryActionButton
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
 import top.syngnat.deskpeer.ui.components.VirtualMouseButtonPad
 import top.syngnat.deskpeer.ui.components.VirtualMouseCursor
+import top.syngnat.deskpeer.ui.n4.screens.N4AgentSessionScreen
 import top.syngnat.deskpeer.ui.theme.StageBlack
 import top.syngnat.deskpeer.ui.theme.StageAccent
 import top.syngnat.deskpeer.ui.theme.StageBorder
@@ -161,6 +162,10 @@ fun SessionScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
+    if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+        N4AgentSessionScreen(viewModel = viewModel, engine = engine, onExit = onExit)
+        return
+    }
     if (state.headlessMode && engine != null && state.phase == SessionPhase.CONNECTED) {
         TerminalSessionView(viewModel = viewModel, engine = engine, onExit = onExit)
         return

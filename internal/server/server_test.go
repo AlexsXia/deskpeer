@@ -1368,3 +1368,107 @@ func TestExternalUnattendedWSRateLimiting(t *testing.T) {
 		t.Fatalf("expected target rate-limit error, got %#v", errEnv)
 	}
 }
+
+func TestPrepareAndValidateSessionRequestPreservesUnknownFieldsAndStripsSpoofedCaseVariants(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	ctrlDev, err := env.store.CreateDevice(ctx, env.user.ID, "Trusted-Mac", "darwin", "ed25519-real-pubkey", store.DeviceRoleController)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetDev, err := env.store.CreateDevice(ctx, env.user.ID, "Workstation", "windows", "ed25519-target-pubkey", store.DeviceRoleTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	controller := &client{deviceID: ctrlDev.ID, user: env.user}
+	target := &client{deviceID: targetDev.ID, user: env.user}
+
+	// Include session_kind, a future unknown extension object, and mixed-case spoofed controller metadata.
+	reqEnv := protocol.Envelope{
+		V:              protocol.Version,
+		ID:             protocol.NewID(),
+		Type:           protocol.TypeSessionRequest,
+		TS:             time.Now().Unix(),
+		SessionID:      protocol.NewID(),
+		DeviceID:       ctrlDev.ID,
+		TargetDeviceID: targetDev.ID,
+		Payload: json.RawMessage(`{
+			"mode":"trusted",
+			"session_kind":"agent",
+			"future_flag":{"v":2,"mode":"experimental"},
+			"Controller_Email":"spoof@attacker.example",
+			"CONTROLLER_PUBLIC_KEY":"spoof-key"
+		}`),
+	}
+	if err := env.server.prepareAndValidateSessionRequest(ctx, controller, target, &reqEnv); err != nil {
+		t.Fatalf("prepareAndValidateSessionRequest(account) failed: %v", err)
+	}
+
+	var gotMap map[string]json.RawMessage
+	if err := json.Unmarshal(reqEnv.Payload, &gotMap); err != nil {
+		t.Fatalf("unmarshal patched payload: %v", err)
+	}
+	if string(gotMap["session_kind"]) != `"agent"` {
+		t.Fatalf("session_kind = %s, want \"agent\"", gotMap["session_kind"])
+	}
+	if string(gotMap["future_flag"]) != `{"v":2,"mode":"experimental"}` {
+		t.Fatalf("unknown field future_flag was stripped or mutated: %s", gotMap["future_flag"])
+	}
+	for k := range gotMap {
+		if k != "controller_email" && strings.EqualFold(k, "controller_email") {
+			t.Fatalf("mixed-case spoofed key %q survived", k)
+		}
+		if k != "controller_public_key" && strings.EqualFold(k, "controller_public_key") {
+			t.Fatalf("mixed-case spoofed key %q survived", k)
+		}
+	}
+	var decoded protocol.SessionRequestPayload
+	if err := reqEnv.DecodePayload(&decoded); err != nil {
+		t.Fatalf("DecodePayload: %v", err)
+	}
+	if decoded.SessionKind != protocol.SessionKindAgent ||
+		decoded.ControllerEmail != env.user.Email ||
+		decoded.ControllerName != ctrlDev.Name ||
+		decoded.ControllerOS != ctrlDev.Platform ||
+		decoded.ControllerPublicKey != ctrlDev.PublicKey {
+		t.Fatalf("unexpected decoded payload: %+v", decoded)
+	}
+
+	// Guest path: must strip mixed-case controller_email/controller_public_key while preserving unknown fields.
+	guestClient := &client{deviceID: "guest-1", guest: &guestMember{}}
+	guestEnv := protocol.Envelope{
+		V:              protocol.Version,
+		ID:             protocol.NewID(),
+		Type:           protocol.TypeSessionRequest,
+		TS:             time.Now().Unix(),
+		SessionID:      protocol.NewID(),
+		DeviceID:       "guest-1",
+		TargetDeviceID: targetDev.ID,
+		Payload: json.RawMessage(`{
+			"mode":"attended",
+			"session_kind":"agent",
+			"future_guest_ext":true,
+			"Controller_Email":"spoof@attacker.example",
+			"Controller_Public_Key":"spoof-guest-key"
+		}`),
+	}
+	if err := env.server.prepareAndValidateSessionRequest(ctx, guestClient, target, &guestEnv); err != nil {
+		t.Fatalf("prepareAndValidateSessionRequest(guest) failed: %v", err)
+	}
+	var guestDecoded protocol.SessionRequestPayload
+	if err := guestEnv.DecodePayload(&guestDecoded); err != nil {
+		t.Fatalf("DecodePayload(guest): %v", err)
+	}
+	if guestDecoded.ControllerEmail != "" || guestDecoded.ControllerPublicKey != "" {
+		t.Fatalf("guest spoofed fields leaked: %+v", guestDecoded)
+	}
+	var guestMap map[string]json.RawMessage
+	if err := json.Unmarshal(guestEnv.Payload, &guestMap); err != nil {
+		t.Fatalf("unmarshal guest payload: %v", err)
+	}
+	if string(guestMap["session_kind"]) != `"agent"` || string(guestMap["future_guest_ext"]) != `true` {
+		t.Fatalf("guest payload dropped fields: %s", guestEnv.Payload)
+	}
+}

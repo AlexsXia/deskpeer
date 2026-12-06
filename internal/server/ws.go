@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -278,23 +279,59 @@ func (s *Server) prepareAndValidateSessionRequest(ctx context.Context, controlle
 		}
 	}
 
-	// Overwrite controller identity fields from server-authenticated state so spoofed
-	// SessionRequestPayload metadata cannot impersonate another device or account.
-	if controller.guest != nil {
-		payload.ControllerEmail = ""
-		payload.ControllerPublicKey = ""
-	} else if controller.user.ID != "" {
-		payload.ControllerEmail = controller.user.Email
-		payload.ControllerPublicKey = ""
-		if s.store != nil && controller.deviceID != "" {
-			if ctrlDev, err := s.store.GetDevice(ctx, controller.deviceID); err == nil {
-				payload.ControllerName = ctrlDev.Name
-				payload.ControllerOS = ctrlDev.Platform
-				payload.ControllerPublicKey = ctrlDev.PublicKey
+	// Preserve all existing and future/unknown JSON fields (such as session_kind)
+	// by patching only server-authenticated controller_* keys into the raw JSON
+	// object rather than re-marshaling through a typed struct.
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(env.Payload, &rawFields); err != nil || rawFields == nil {
+		return errors.New("session request payload must be a JSON object")
+	}
+	deleteRawFieldFold := func(key string) {
+		for k := range rawFields {
+			if strings.EqualFold(k, key) {
+				delete(rawFields, k)
 			}
 		}
 	}
-	raw, err := json.Marshal(payload)
+	setRawStringField := func(key, value string) error {
+		deleteRawFieldFold(key)
+		if value == "" {
+			return nil
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		rawFields[key] = encoded
+		return nil
+	}
+
+	// Overwrite controller identity fields from server-authenticated state so spoofed
+	// SessionRequestPayload metadata (including mixed-case variants) cannot impersonate
+	// another device or account.
+	if controller.guest != nil {
+		deleteRawFieldFold("controller_email")
+		deleteRawFieldFold("controller_public_key")
+	} else if controller.user.ID != "" {
+		if err := setRawStringField("controller_email", controller.user.Email); err != nil {
+			return err
+		}
+		deleteRawFieldFold("controller_public_key")
+		if s.store != nil && controller.deviceID != "" {
+			if ctrlDev, err := s.store.GetDevice(ctx, controller.deviceID); err == nil {
+				if err := setRawStringField("controller_name", ctrlDev.Name); err != nil {
+					return err
+				}
+				if err := setRawStringField("controller_os", ctrlDev.Platform); err != nil {
+					return err
+				}
+				if err := setRawStringField("controller_public_key", ctrlDev.PublicKey); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	raw, err := json.Marshal(rawFields)
 	if err != nil {
 		return err
 	}

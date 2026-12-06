@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"syngnat.top/deskpeer/internal/agentcfg"
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/guestcode"
 	"syngnat.top/deskpeer/internal/identity"
@@ -115,6 +116,7 @@ type agentStatusReport struct {
 	SessionSaved      bool   `json:"session_saved"`
 	UnattendedEnabled bool   `json:"unattended_enabled"`
 	AllowExternal     bool   `json:"allow_external"`
+	AgentCLIEnabled   bool   `json:"agent_cli_enabled"`
 }
 
 func collectAgentStatus() agentStatusReport {
@@ -144,6 +146,9 @@ func collectAgentStatus() agentStatusReport {
 	if st, err := unattended.Load(unattendedPath()); err == nil {
 		rep.UnattendedEnabled = st.Enabled
 		rep.AllowExternal = st.ExternalAllowed()
+	}
+	if p, err := agentcli.LoadPolicy(agentcli.EffectivePolicyPath()); err == nil {
+		rep.AgentCLIEnabled = p.Enabled
 	}
 	return rep
 }
@@ -177,6 +182,7 @@ func runStatusCommand(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Device Code:  %s\n", codeText)
 	fmt.Fprintf(out, "Session:      %s\n", boolLabel(rep.SessionSaved, "signed in (saved)", "not signed in"))
 	fmt.Fprintf(out, "Unattended:   %s (allow_external=%t)\n", boolLabel(rep.UnattendedEnabled, "enabled", "disabled"), rep.AllowExternal)
+	fmt.Fprintf(out, "Agent CLI:    %s\n", boolLabel(rep.AgentCLIEnabled, "enabled", "disabled"))
 	fmt.Fprintf(out, "Display Mode: %s\n", modeDesc)
 	return nil
 }

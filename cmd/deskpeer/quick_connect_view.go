@@ -404,28 +404,7 @@ func (a *app) quickConnectView(c *ui.Context, p palette) {
 								})
 							}
 
-							// Permission Preset & Handshake Security Summary (stacked full-width blocks)
-							ui.Column(c).WidthPercent(100).Gap(8).Children(func() {
-								ui.Column(c).WidthPercent(100).Gap(5).Children(func() {
-									tText(c, "Access level").FontSize(10.5).FontWeight(700).TextColor(p.Text)
-									craftedSegmentedFull(c, p, &a.quickPermissionMode, tr("Access level"), "Full Control", "View only", "Files Only")
-								})
-								ui.Row(c).WidthPercent(100).Padding(8, 10).Radius(8).Background(p.SurfaceSubtle).Border(1, p.Border).AlignItems(ui.Center).Gap(8).Children(func() {
-									tText(c, "Handshake summary").FontSize(10.5).FontWeight(700).TextColor(p.TextMuted).Shrink(0)
-									ui.Text(c, "X25519 · Ed25519").FontSize(10.5).FontWeight(650).TextColor(p.Success).Shrink(0)
-									ui.Box(c).Grow(1)
-									ui.Text(c, "FP: "+fp).FontSize(9.5).TextColor(p.TextMuted).SingleLine().TruncateMiddle()
-								})
-							})
-
-							connectLabel := "Request connection"
-							if a.quickConnectMode == 1 {
-								connectLabel = "Connect without approval"
-							}
-							if a.busy {
-								connectLabel = "Connecting…"
-							}
-							primaryButton(c, p, connectLabel, arrowRightSVG, a.busy || a.session != nil, a.connectGuestCode).WidthPercent(100).Height(40)
+							a.renderLegacyQuickConnectSessionControls(c, p, fp)
 						})
 
 						// Recent Dial History (Stitch D03 compact list with Fill button)

@@ -25,28 +25,53 @@ func RenderWindow(
 	reduceMotion := st.ReduceMotion || c.Preferences().ReduceMotion
 
 	ui.Column(c).Fill().Background(tok.ColorCanvasBG).Children(func() {
-		renderSessionToolbar(c, tok, st, act, reduceMotion)
+		if st.Agent.Active {
+			renderAgentTopBar(c, tok, st, act, reduceMotion)
+		} else {
+			renderSessionToolbar(c, tok, st, act, reduceMotion)
+		}
 		renderAlertBanners(c, tok, st, act, reduceMotion)
 
 		ui.Row(c).WidthPercent(100).Grow(1).MinHeight(0).Padding(0, 12, 12, 12).Gap(12).Children(func() {
-			// Live Video or Headless CLI Terminal Stage Container
-			stage := ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(tok.ColorStageBG).Clip()
-			styles.ApplySurface(stage, tok, styles.SurfaceStage, false, false).Children(func() {
-				if st.Terminal.Active {
+			// Live Video, Headless CLI Terminal, or Remote Agent CLI Stage Container
+			stageBG := tok.ColorStageBG
+			if st.Agent.Active && st.Agent.ViewMode == 0 {
+				stageBG = tok.ColorCanvasBG
+			}
+			stage := ui.Box(c).Grow(1).MinWidth(0).HeightPercent(100).Radius(styles.RadiusLG).Background(stageBG).Clip()
+			stageKind := styles.SurfaceStage
+			if st.Agent.Active && st.Agent.ViewMode == 0 {
+				stageKind = styles.SurfaceGroove
+			}
+			styles.ApplySurface(stage, tok, stageKind, false, false).Children(func() {
+				if st.Agent.Active {
+					modeKey := fmt.Sprintf("agent-view-%d", st.Agent.ViewMode)
+					body := ui.Box(c).Fill()
+					motion.ApplyContentSwap(body, modeKey, reduceMotion).Children(func() {
+						if st.Agent.ViewMode == 1 {
+							renderAgentPTYStage(c, tok, st, act, reduceMotion)
+						} else {
+							renderAgentChatStage(c, tok, st, act, reduceMotion)
+						}
+					})
+					if !st.Agent.Ready {
+						renderWaitingOverlay(c, tok, st, act, reduceMotion)
+					}
+				} else if st.Terminal.Active {
 					renderTerminalStage(c, tok, st, act, reduceMotion)
 				} else if renderVideoStage != nil {
 					renderVideoStage()
 				}
-				if !st.HasVideoFrame && !st.Terminal.Ready {
+				if !st.Agent.Active && !st.HasVideoFrame && !st.Terminal.Ready {
 					renderWaitingOverlay(c, tok, st, act, reduceMotion)
 				}
-				if st.FileTransfer.Visible {
+				if !st.Agent.Active && st.FileTransfer.Visible {
 					renderFileTransferCard(c, tok, st.FileTransfer, act, reduceMotion)
 				}
 			})
 
 			// Right 368px Diagnostics Drawer (D07)
-			if st.Diagnostics.Open {
+			if !st.Agent.Active && st.Diagnostics.Open {
 				renderDiagnosticsDrawer(c, tok, st.Diagnostics, act, reduceMotion)
 			}
 		})
@@ -54,6 +79,7 @@ func RenderWindow(
 
 	kit.OverlayHost(c, func() {
 		renderOpenPopover(c, tok, st, act, reduceMotion)
+		renderAgentOverlays(c, tok, st, act, reduceMotion)
 		if st.ToastText != "" {
 			kit.ToastOverlay(c, tok, st.ToastText, mapToastTone(st.ToastTone))
 		}

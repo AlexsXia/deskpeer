@@ -33,6 +33,12 @@ func (a *app) connectGuestCode() {
 		}
 		return
 	}
+	if a.isLocalRemoteCode(code) {
+		msg := tr(errSelfControlMsg)
+		a.err = msg
+		a.showToast(msg, badgeAccent)
+		return
+	}
 	pin := ""
 	if a.quickConnectMode == 1 {
 		pin = unattended.NormalizePIN(a.guestUnattendedPIN)
@@ -46,6 +52,7 @@ func (a *app) connectGuestCode() {
 		}
 	}
 	guestAPI := a.guestAPI()
+	dialSessionKind := a.selectedQuickConnectSessionKind()
 	a.guestConnectSeq++
 	seq := a.guestConnectSeq
 	a.busy = true
@@ -83,7 +90,18 @@ func (a *app) connectGuestCode() {
 				}
 				return
 			}
-			a.finishGuestJoinWithCodeAndPIN(code, pin, result, a.startSession)
+			if a.isLocalDevice(result.Target) {
+				guestAPI.SetTokens("", "")
+				a.busy = false
+				a.clearGuestState()
+				msg := tr(errSelfControlMsg)
+				a.err = msg
+				a.showToast(msg, badgeAccent)
+				return
+			}
+			a.finishGuestJoinWithCodeAndPIN(code, pin, result, func() {
+				a.startSessionWithKind(dialSessionKind)
+			})
 		})
 	}()
 }

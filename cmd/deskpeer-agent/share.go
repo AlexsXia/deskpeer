@@ -186,8 +186,9 @@ func runShareOnly(baseURL string) error {
 		}
 		a.setSignalConn(ws)
 		devID := a.localDeviceID()
+		helloCaps := a.agentHelloCapabilitiesForShare([]string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"})
 		hello, err := protocol.NewEnvelope(protocol.TypeClientHello, "", devID, "", protocol.ClientHelloPayload{
-			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: []string{"screen", "input", "clipboard", "files", "audio-system", "audio-mic"},
+			Platform: runtime.GOOS, DeviceName: deviceName(), Capabilities: helloCaps,
 		})
 		if err == nil {
 			err = ws.Send(wsCtx, hello)

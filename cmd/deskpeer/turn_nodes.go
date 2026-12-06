@@ -321,12 +321,13 @@ func (a *app) setPreferredTURNNode(host string, reconnectSession bool) {
 		targetID := cs.targetID
 		pin := cs.unattendedPIN
 		guestMode := cs.guestMode
+		kind := cs.sessionKind()
 		a.closeSession()
 		if guestMode {
-			a.startSession()
+			a.startSessionWithKind(kind)
 		} else {
 			a.selected = targetID
-			a.startSessionWithAttempt(0, targetID, pin, "", pin != "")
+			a.startSessionWithAttempt(0, targetID, pin, "", pin != "", kind)
 		}
 		return
 	}

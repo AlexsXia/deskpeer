@@ -303,7 +303,10 @@ fun N4SessionLifecycleOverlay(
                 }
                 Text(title, color = n4.stageText, fontSize = N4TokensGen.TextLg, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Text(
-                    text = state.warning?.takeIf { it.isNotBlank() } ?: state.statusDetail.ifBlank { stringResource(R.string.session_negotiating_body) },
+                    text = state.warning?.takeIf { it.isNotBlank() }
+                        ?: state.statusDetail.ifBlank {
+                            stringResource(if (state.agentMode) R.string.agent_session_negotiating_body else R.string.session_negotiating_body)
+                        },
                     color = if (!state.warning.isNullOrBlank()) n4.warning else n4.stageMuted,
                     fontSize = N4TokensGen.TextSm,
                     textAlign = TextAlign.Center,

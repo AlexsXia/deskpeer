@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"log"
 	"log/slog"
 	"math"
@@ -154,6 +153,7 @@ type controllerSession struct {
 	sessionWinFocused  atomic.Bool
 	winKeyHook         *winKeyHook
 	term               *sessionTerminalState
+	agent              *sessionAgentState
 	requestTimer     *time.Timer
 	negotiationTimer *time.Timer
 	inputMu                sync.Mutex
@@ -270,11 +270,13 @@ func (a *app) cancelPendingStart() bool {
 	return cancelled
 }
 
-func (a *app) startSession() {
-	a.startSessionWithAttempt(0, "", "", "", false)
+func (a *app) startSession() { a.startSessionWithKind(a.selectedSessionKind()) }
+
+func (a *app) startSessionWithKind(sessionKind string) {
+	a.startSessionWithAttempt(0, "", "", "", false, sessionKind)
 }
 
-func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride, initialStatusOverride string, unattendedOverride bool) {
+func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride, initialStatusOverride string, unattendedOverride bool, sessionKindOverride string) {
 	if a.session != nil || a.busy || (a.user.ID == "" && !a.guestMode) {
 		return
 	}
@@ -287,8 +289,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		a.err = tr("Select a device first.")
 		return
 	}
-	if !isRemoteControllableDevice(device) {
-		a.showToast(tr("Phone / tablet remote control is not supported yet"), badgeNeutral)
+	if !a.canConnectTarget(device) {
 		return
 	}
 	useUnattended, pin, normalizeWorkbench := resolveSessionUnattended(
@@ -334,6 +335,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 	requestedChannels := a.preConnectChannels
 	quickPermMode := a.quickPermissionMode
 	requestedMonitor := a.selectedMonitorIdx
+	sessionKind := protocol.NormalizeSessionKind(sessionKindOverride)
 	preferredCodec := protocol.NormalizeVideoCodec(protocol.VideoCodec(strings.ToLower(strings.TrimSpace(a.accountPrefs.DefaultCodec))))
 	requestedPerms := protocol.AllPermissions()
 	if !requestedChannels.Input {
@@ -471,11 +473,12 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 		if requestedMonitor > 0 {
 			initialMonitor = requestedMonitor
 		}
+		sysPlayer, micPlayer := newSessionAudioPlayers(sessionKind)
 		cs := &controllerSession{
 			app: a, id: sessionID, localID: localID, targetID: device.ID, targetName: device.Name, targetPlatform: device.Platform, targetPublicKey: device.PublicKey, guestMode: guestMode, forceRelay: forceRelay, p2pOnly: p2pOnly, turnHost: chosenTURNHost, p2pRetryAttempt: attempt, unattendedPIN: pin, userID: userID, startedAt: started,
-			peer: peer, channels: *channels, ws: ws, status: "Negotiating…",
+			peer: peer, channels: *channels, ws: ws, status: "Negotiating…", agent: newSessionAgentStateForKind(sessionKind),
 			localNATType: localNAT.Type, localNATStep: localNAT.PortStep, localNATMultiIP: localNAT.IsMultiIP(),
-			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: audio.NewPlayer(), micPlayer: audio.NewPlayer(),
+			selectedMonitor: initialMonitor, videoFPSIndex: -1, videoCodecIndex: 0, videoCodecChoices: []protocol.VideoCodec{protocol.VideoCodecAuto}, preferredVideoCodec: initialCodec, activeVideoCodec: protocol.VideoCodecAuto, videoTracks: make(map[protocol.VideoCodec]*webrtc.TrackRemote), videoReceivers: make(map[protocol.VideoCodec]*webrtc.RTPReceiver), videoFrames: make(chan *decodedVideoFrame, 1), videoFree: make(chan []byte, 4), textKeys: make(map[uint32]bool), heldKeys: make(map[heldKey]bool), suppressedShortcutKeys: make(map[uint32]bool), heldButtons: make(map[string]bool), lastPointerX: 0.5, lastPointerY: 0.5, sharpText444: a.localPrefs.SharpText444, encoderSpeed: protocol.NormalizeEncoderSpeed(a.localPrefs.EncoderSpeed), swapCmdCtrl: resolveSwapCmdCtrl(a.shortcutPrefs().CrossOSKeyMap, runtime.GOOS, device.Platform), done: make(chan struct{}), systemPlayer: sysPlayer, micPlayer: micPlayer,
 			previewOwner: previewOwner, decoderMode: normalizeDesktopDecoderMode(a.localPrefs.DecoderMode), hardwareDecodeBlocked: make(map[protocol.VideoCodec]bool),
 		}
 		cs.audioSystemOn.Store(requestedPerms.AudioSystem)
@@ -510,17 +513,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 						time.Sleep(200 * time.Millisecond)
 					}
 				}()
-				cs.updateSessionUI(func() {
-					if cs.app.session == cs {
-						if cs.isHeadlessMode() {
-							if !cs.isHeadlessReady() {
-								cs.status = "Connected; starting remote shell…"
-							}
-						} else if !strings.Contains(cs.status, "fps") {
-							cs.status = "Connected; waiting for screen…"
-						}
-					}
-				})
+				cs.updateSessionUI(cs.applyConnectedStatus)
 			case webrtc.PeerConnectionStateFailed:
 				if cs.trySilentP2PRetry("peer state failed") {
 					return
@@ -564,6 +557,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			monCopy := initialMonitor
 			requestPayload.MonitorIndex = &monCopy
 		}
+		cs.applySessionKindToRequest(sessionKind, &requestPayload)
 		if name := localHostName(); name != "" {
 			requestPayload.ControllerName = name
 		}
@@ -631,7 +625,7 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 			a.sessionAuthErr = ""
 			a.busy = false
 			a.status = "Session connecting"
-			cs.bitmap = ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 1280, 720)))
+			cs.initDesktopBitmap()
 			cs.sessionWinFocused.Store(true)
 			cs.startWinKeyHook()
 			if existing := a.sessionWin.Load(); existing != nil {
@@ -667,7 +661,9 @@ func (a *app) startSessionWithAttempt(attempt int, targetIDOverride, pinOverride
 				a.sessionWin.Store(win)
 			}
 		})
-		go cs.videoDisplayLoop()
+		if !cs.isAgentMode() {
+			go cs.videoDisplayLoop()
+		}
 		go cs.receiveLoop()
 		go cs.telemetryLoop()
 	}()
@@ -769,7 +765,7 @@ func (cs *controllerSession) toggleAudio(source audio.Source) {
 }
 
 func (cs *controllerSession) sendAudioState() {
-	if cs == nil || cs.channels.Control == nil {
+	if cs == nil || cs.channels.Control == nil || cs.isAgentMode() {
 		return
 	}
 	system := cs.audioSystemOn.Load()
@@ -1170,7 +1166,7 @@ func (cs *controllerSession) handleControl(data []byte) {
 	}
 	switch message.Type {
 	case protocol.ControlPermissions:
-		if message.Permissions != nil {
+		if message.Permissions != nil && !cs.isAgentMode() {
 			cs.setPermissions(*message.Permissions)
 		}
 		cs.setRemoteSystemActions(message.SystemActions)
@@ -1295,6 +1291,8 @@ func (cs *controllerSession) handleControl(data []byte) {
 		})
 	case protocol.ControlTerminalMode:
 		cs.handleTerminalModeControl(message)
+	case protocol.ControlAgentMode:
+		cs.handleAgentModeControl(message)
 	case protocol.ControlFileProgress:
 		if message.FileDone || (message.Total > 0 && message.Sent >= message.Total) {
 			cs.markFileTransferCompleted("send", message.FileID, message.FileName, message.FilePath, message.Total)
@@ -1456,8 +1454,7 @@ func (a *app) sessionView(c *ui.Context) {
 			}
 			ui.Row(c).WidthPercent(100).Grow(1).Shrink(1).Basis(0).MinHeight(0).Children(func() {
 				ui.Box(c).Grow(1).HeightPercent(100).MinWidth(0).Children(func() {
-					if cs != nil && cs.isHeadlessMode() {
-						cs.renderLegacyTerminalStage(c, p)
+					if cs != nil && cs.renderLegacyNonVideoStage(c, p) {
 					} else if cs != nil && cs.bitmap != nil {
 						imageView := ui.Image(c, cs.bitmap).
 							Fill().
@@ -2298,6 +2295,9 @@ func (cs *controllerSession) normalized(c *ui.Context, localX, localY float32) (
 }
 
 func (cs *controllerSession) normalizedBounds(c *ui.Context, localX, localY float32) (float64, float64, bool, bool) {
+	if cs.bitmap == nil {
+		return 0, 0, false, false
+	}
 	bounds := cs.screen.Bounds(c)
 	w, h := cs.bitmap.Size()
 	if bounds.W <= 0 || bounds.H <= 0 || w <= 0 || h <= 0 {
@@ -2569,6 +2569,7 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 	retryTargetID := cs.targetID
 	retryPIN := cs.getUnattendedPIN()
 	retryUnattended := retryPIN != ""
+	retryKind := cs.sessionKind()
 	log.Printf("session %s P2P failed (%s); auto-retrying P2P once", cs.id, reason)
 	if natprobe.Default().Cached().Type == natprobe.TypeUnknown {
 		natprobe.Default().Invalidate()
@@ -2584,7 +2585,7 @@ func (cs *controllerSession) trySilentP2PRetry(reason string) bool {
 		cs.app.err = ""
 		retryStatus := tr("P2P direct connection blocked; retrying once automatically…")
 		cs.app.status = retryStatus
-		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended)
+		cs.app.startSessionWithAttempt(1, retryTargetID, retryPIN, retryStatus, retryUnattended, retryKind)
 	})
 	return true
 }
@@ -2718,9 +2719,9 @@ func (cs *controllerSession) receiveLoop() {
 				cs.mu.Unlock()
 				cs.peer.SetPeerNAT(payload.NATType, payload.NATPortStep)
 			}
-			log.Printf("session %s accepted after %s (headless=%v)", cs.id, time.Since(cs.startedAt), payload.Headless)
-			if payload.Headless {
-				cs.enableHeadlessMode("")
+			log.Printf("session %s accepted after %s (headless=%v kind=%s)", cs.id, time.Since(cs.startedAt), payload.Headless, payload.SessionKind)
+			if !cs.applySessionAcceptPayload(payload) {
+				return
 			}
 			cs.stopRequestTimeout()
 			cs.startNegotiationTimeout(sessionNegotiationTimeout)

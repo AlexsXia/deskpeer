@@ -46,6 +46,7 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import top.syngnat.deskpeer.ui.components.TextureViewRenderer
+import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.ClientHelloPayload
 import top.syngnat.deskpeer.core.model.ControlMessage
 import top.syngnat.deskpeer.core.model.Device
@@ -58,6 +59,7 @@ import top.syngnat.deskpeer.core.model.MonitorInfo
 import top.syngnat.deskpeer.core.model.Permissions
 import top.syngnat.deskpeer.core.model.SessionAcceptPayload
 import top.syngnat.deskpeer.core.model.SessionEndPayload
+import top.syngnat.deskpeer.core.model.SessionKind
 import top.syngnat.deskpeer.core.model.SessionRequestPayload
 import top.syngnat.deskpeer.core.model.SignalPayload
 import top.syngnat.deskpeer.core.model.TerminalMessage
@@ -130,6 +132,7 @@ data class SessionUiState(
     val inputReady: Boolean = false,
     val supportedSystemActions: Set<String> = emptySet(),
     val headlessMode: Boolean = false,
+    val agentMode: Boolean = false,
     val terminalLines: List<String> = emptyList(),
     val terminalShell: String = "",
     val terminalTitle: String = "",
@@ -156,6 +159,7 @@ data class SessionChromeState(
     val videoFrameSeen: Boolean,
     val quality: SessionQuality,
     val headlessMode: Boolean = false,
+    val agentMode: Boolean = false,
 )
 
 fun SessionUiState.toChromeState() = SessionChromeState(
@@ -175,6 +179,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     videoFrameSeen = videoFrameSeen,
     quality = quality,
     headlessMode = headlessMode,
+    agentMode = agentMode,
 )
 
 class SessionEngine(
@@ -188,6 +193,7 @@ class SessionEngine(
     private val forceTurn: Boolean = false,
     private val decoderMode: DecoderMode = DecoderMode.AUTO,
     private val requestedPermissions: Permissions? = null,
+    private val sessionKind: String = SessionKind.DESKTOP,
     private val preferredCodec: VideoCodec = VideoCodec.AUTO,
     private val maxBitrateKbps: Int = 0,
     private val initialEncoderSpeed: EncoderSpeed = EncoderSpeed.AUTO,
@@ -209,12 +215,17 @@ class SessionEngine(
     private val fatalHandled = AtomicBoolean(false)
     private val factoryDisposed = AtomicBoolean(false)
     private val sessionId = Wire.newId()
+    private val isAgentRequested = SessionKind.normalize(sessionKind) == SessionKind.AGENT
     private val stateFlow = MutableStateFlow(
         SessionUiState(
             targetName = target.name,
             targetPlatform = target.platform,
             statusDetail = initialStatusDetail.orEmpty(),
-            permissions = requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true, terminal = true),
+            permissions = if (isAgentRequested) {
+                Permissions.agentOnly()
+            } else {
+                requestedPermissions ?: Permissions(screen = true, mouse = true, keyboard = true, terminal = true)
+            },
             quality = SessionQuality(
                 codec = preferredCodec,
                 maxBitrateMbps = if (maxBitrateKbps > 0) normalizeSessionBitrateCapMbps(maxBitrateKbps / 1000) else 0,
@@ -222,6 +233,7 @@ class SessionEngine(
             ),
             activeTurnMaxKbps = if (forceTurn) initialTurnMaxKbps else 0,
             relayBitrateCapMbps = 0,
+            agentMode = isAgentRequested,
         ),
     )
     val state: StateFlow<SessionUiState> = stateFlow
@@ -327,7 +339,24 @@ class SessionEngine(
     @Volatile
     private var terminalChannel: DataChannel? = null
     @Volatile
+    private var agentChannel: DataChannel? = null
+    @Volatile
+    private var agentChannelOpen = false
+    @Volatile
     private var headlessMode = false
+    @Volatile
+    private var agentMode = isAgentRequested
+    private val agentController = AgentSessionController(
+        isClosed = { closed.get() },
+        isChannelOpen = { !closed.get() && agentChannelOpen && agentChannel != null },
+        sendRaw = ::sendAgentRaw,
+        postDelayedMain = { delayMs, block -> mainHandler.postDelayed(block, delayMs) },
+        genericErrorMessage = { appContext.getString(R.string.agent_error_generic) },
+        channelClosedErrorMessage = { appContext.getString(R.string.agent_error_channel_closed) },
+        promptTooLargeErrorMessage = { appContext.getString(R.string.agent_error_prompt_too_large) },
+    )
+    val agentState: StateFlow<AgentSessionState>
+        get() = agentController.state
     private var terminalOpenSent = false
     private var terminalCols = 80
     private var terminalRows = 28
@@ -470,15 +499,17 @@ class SessionEngine(
             if (closed.get()) return
 
             runWebRtc {
-                createPeer(creds, mode = decoderMode)
-                probeVideoCapabilities()
-                if (localVideoCodecs.isEmpty() && decoderMode == DecoderMode.AUTO) {
-                    Log.w(
-                        "DeskPeerSession",
-                        "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
-                    )
-                    recreatePeerOnWebRtcThread(creds, mode = DecoderMode.SOFTWARE)
+                createPeer(creds, mode = if (isAgentRequested) DecoderMode.SOFTWARE else decoderMode)
+                if (!isAgentRequested) {
                     probeVideoCapabilities()
+                    if (localVideoCodecs.isEmpty() && decoderMode == DecoderMode.AUTO) {
+                        Log.w(
+                            "DeskPeerSession",
+                            "DefaultVideoDecoderFactory reported no AV1/VP9/VP8 capabilities (err=$localVideoProbeError); retrying with SoftwareVideoDecoderFactory",
+                        )
+                        recreatePeerOnWebRtcThread(creds, mode = DecoderMode.SOFTWARE)
+                        probeVideoCapabilities()
+                    }
                 }
             }
             if (closed.get()) return
@@ -875,6 +906,22 @@ class SessionEngine(
         )
     }
 
+    fun selectAgent(agentId: String) = agentController.selectAgent(agentId)
+    fun selectAgentMode(mode: String) = agentController.selectAgentMode(mode)
+    fun selectAgentWorkspace(cwd: String) = agentController.selectAgentWorkspace(cwd)
+    fun listAgentDirs(cwd: String) = agentController.listAgentDirs(cwd)
+    fun refreshAgentHistory() = agentController.refreshHistory()
+    fun sendAgentPrompt(prompt: String) = agentController.sendAgentPrompt(prompt)
+    fun cancelAgentRun() = agentController.cancelAgentRun()
+    fun switchAgentMode(mode: AgentInteractionMode) = agentController.switchAgentMode(mode)
+    fun openAgentConversation(item: AgentHistoryItem) = agentController.openAgentConversation(item)
+    fun newAgentConversation() = agentController.newAgentConversation()
+    fun sendAgentPtyText(text: String) = agentController.sendAgentPtyText(text)
+    fun sendAgentPtyBytes(bytes: ByteArray) = agentController.sendAgentPtyBytes(bytes)
+    fun resizeAgentPty(cols: Int, rows: Int) = agentController.resizeAgentPty(cols, rows)
+    fun clearAgentPty() = agentController.clearAgentPty()
+    fun restartAgentPty() = agentController.restartAgentPty()
+
     fun close(userInitiated: Boolean = true) {
         if (!closed.compareAndSet(false, true)) return
         val current = stateFlow.value
@@ -938,7 +985,13 @@ class SessionEngine(
     private fun disposeWebRtcResources() {
         try {
             webrtcExecutor.execute {
-                if (headlessMode) {
+                if (agentMode) {
+                    val ac = agentChannel
+                    val closeBytes = agentController.buildClosePtyFrameIfOpen()
+                    if (ac != null && closeBytes != null && ac.state() == DataChannel.State.OPEN) {
+                        runCatching { ac.send(DataChannel.Buffer(ByteBuffer.wrap(closeBytes), false)) }
+                    }
+                } else if (headlessMode) {
                     val tc = terminalChannel
                     if (tc != null && tc.state() == DataChannel.State.OPEN) {
                         runCatching {
@@ -960,6 +1013,8 @@ class SessionEngine(
                 inputChannel = null
                 pointerChannel = null
                 terminalChannel = null
+                agentChannel = null
+                agentChannelOpen = false
                 synchronized(lock) { terminalOpenSent = false }
                 pointerReady = false
                 inputBufferedAmount = 0L
@@ -1231,6 +1286,8 @@ class SessionEngine(
         inputChannel = null
         pointerChannel = null
         terminalChannel = null
+        agentChannel = null
+        agentChannelOpen = false
         synchronized(lock) { terminalOpenSent = false }
         pointerReady = false
         inputBufferedAmount = 0L
@@ -1245,11 +1302,10 @@ class SessionEngine(
 
     private fun createPeer(creds: IceCredentials, mode: DecoderMode = decoderMode) {
         WebRtcRuntime.initialize(appContext)
-        val egl = eglBase ?: EglBase.create().also { eglBase = it }
         val decoderFactory = when (mode) {
             DecoderMode.SOFTWARE -> SoftwareVideoDecoderFactory()
-            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory(egl.eglBaseContext)
-            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory(egl.eglBaseContext)
+            DecoderMode.HARDWARE -> LowLatencyHardwareOnlyVideoDecoderFactory((eglBase ?: EglBase.create().also { eglBase = it }).eglBaseContext)
+            DecoderMode.AUTO -> LowLatencyDefaultVideoDecoderFactory((eglBase ?: EglBase.create().also { eglBase = it }).eglBaseContext)
         }
         val connectionFactory = PeerConnectionFactory.builder()
             .setOptions(PeerConnectionFactory.Options())
@@ -1295,6 +1351,10 @@ class SessionEngine(
 
     private fun createChannels(connection: PeerConnection) {
         createChannel(connection, Wire.CHANNEL_CONTROL, ordered = true)
+        if (isAgentRequested) {
+            createChannel(connection, Wire.CHANNEL_AGENT, ordered = true)
+            return
+        }
         createChannel(connection, Wire.CHANNEL_INPUT, ordered = true)
         createChannel(connection, Wire.CHANNEL_POINTER, ordered = false, maxRetransmits = 0)
         createChannel(connection, Wire.CHANNEL_CLIPBOARD, ordered = true)
@@ -1321,6 +1381,7 @@ class SessionEngine(
             Wire.CHANNEL_INPUT -> inputChannel = channel
             Wire.CHANNEL_POINTER -> pointerChannel = channel
             Wire.CHANNEL_TERMINAL -> terminalChannel = channel
+            Wire.CHANNEL_AGENT -> agentChannel = channel
         }
         channel.registerObserver(channelObserver(label, channel))
     }
@@ -1346,12 +1407,12 @@ class SessionEngine(
                 when (label) {
                     Wire.CHANNEL_CONTROL -> {
                         stateFlow.update { it.copy(controlReady = open) }
-                        if (open && !headlessMode) {
+                        if (open && !headlessMode && !agentMode) {
                             synchronized(lock) {
                                 initialSettingsJob?.cancel()
                                 initialSettingsJob = scope.launch {
                                     delay(1_000)
-                                    if (!closed.get() && !headlessMode && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
+                                    if (!closed.get() && !headlessMode && !agentMode && stateFlow.value.controlReady && stateFlow.value.monitors.isEmpty()) {
                                         sendVideoSettings()
                                     }
                                 }
@@ -1362,8 +1423,14 @@ class SessionEngine(
                     Wire.CHANNEL_INPUT -> stateFlow.update { it.copy(inputReady = open) }
                     Wire.CHANNEL_POINTER -> pointerReady = open
                     Wire.CHANNEL_TERMINAL -> {
-                        if (open && headlessMode) {
+                        if (open && headlessMode && !agentMode) {
                             maybeOpenTerminalChannel()
+                        }
+                    }
+                    Wire.CHANNEL_AGENT -> {
+                        agentChannelOpen = open
+                        if (open) {
+                            agentController.onChannelOpen()
                         }
                     }
                 }
@@ -1373,7 +1440,8 @@ class SessionEngine(
                 if (closed.get()) return
                 when (label) {
                     Wire.CHANNEL_CONTROL -> handleControl(String(copyBytes(buffer.data), Charsets.UTF_8))
-                    Wire.CHANNEL_TERMINAL -> handleTerminalMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
+                    Wire.CHANNEL_TERMINAL -> if (!agentMode) handleTerminalMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
+                    Wire.CHANNEL_AGENT -> agentController.handleRawMessage(String(copyBytes(buffer.data), Charsets.UTF_8))
                 }
             }
         }
@@ -1436,7 +1504,15 @@ class SessionEngine(
                 failMessage(appContext.getString(R.string.session_error_start_generic))
                 return@postWebRtc
             }
-            if (payload.headless) {
+            if (!isAgentAcceptCompatible(isAgentRequested, payload)) {
+                Log.w("DeskPeerSession", "agent CLI requested but remote accept omitted session_kind=agent")
+                failMessage(appContext.getString(R.string.agent_error_host_upgrade_required))
+                return@postWebRtc
+            }
+            if (isAgentRequested || SessionKind.normalize(payload.sessionKind) == SessionKind.AGENT) {
+                enableAgentMode()
+                Log.i("DeskPeerSession", "agent CLI target accepted; skipping video recv transceivers")
+            } else if (payload.headless) {
                 enableHeadlessMode()
                 Log.i("DeskPeerSession", "headless CLI target accepted; skipping video recv transceivers")
             } else {
@@ -1679,6 +1755,7 @@ class SessionEngine(
             natType = hintType,
             natPortStep = hintStep,
             requestedPermissions = requestedPermissions,
+            sessionKind = sessionKind,
             encryptPin = { normalizedPin, targetKey, context ->
                 identityManager.encryptUnattendedPin(normalizedPin, targetKey, context)
             },
@@ -1722,8 +1799,13 @@ class SessionEngine(
                 }
             }
             "video.status" -> mainHandler.post { handleVideoStatus(message) }
-            Wire.CONTROL_TERMINAL_MODE -> {
+            Wire.CONTROL_AGENT_MODE -> {
                 if (message.enabled == true) {
+                    enableAgentMode()
+                }
+            }
+            Wire.CONTROL_TERMINAL_MODE -> {
+                if (message.enabled == true && !agentMode) {
                     enableHeadlessMode(shellHint = message.message)
                 }
             }
@@ -1757,6 +1839,44 @@ class SessionEngine(
             val channel = controlChannel ?: return@postWebRtc
             if (channel.state() == DataChannel.State.OPEN) {
                 channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+            }
+        }
+        return true
+    }
+
+    private fun enableAgentMode() {
+        agentMode = true
+        headlessMode = false
+        synchronized(lock) {
+            initialSettingsJob?.cancel()
+            initialSettingsJob = null
+        }
+        mainHandler.post {
+            videoWatchdog?.let { mainHandler.removeCallbacks(it) }
+            videoWatchdog = null
+        }
+        stateFlow.update {
+            it.copy(
+                agentMode = true,
+                headlessMode = false,
+            )
+        }
+        val ch = agentChannel
+        if (agentChannelOpen && ch != null) {
+            agentController.onChannelOpen()
+        }
+    }
+
+    private fun sendAgentRaw(payload: ByteArray): Boolean {
+        if (closed.get() || !agentChannelOpen || agentChannel == null || payload.size > Wire.AGENT_MAX_MESSAGE_BYTES) {
+            return false
+        }
+        postWebRtc {
+            val channel = agentChannel ?: return@postWebRtc
+            if (channel.state() == DataChannel.State.OPEN) {
+                channel.send(DataChannel.Buffer(ByteBuffer.wrap(payload), false))
+            } else {
+                agentChannelOpen = false
             }
         }
         return true
@@ -1880,7 +2000,7 @@ class SessionEngine(
     }
 
     private fun sendVideoSettings(codecOverride: VideoCodec? = null) {
-        if (headlessMode) return
+        if (headlessMode || agentMode) return
         val state = stateFlow.value
         val monitor = state.monitors.firstOrNull { it.id == state.selectedMonitor }
         val selectedHeight = when (state.quality.resolution) {
@@ -2040,7 +2160,7 @@ class SessionEngine(
                                 }
                             }
                             val parsed = WebRtcStatsParser.parse(flattened, preferredTrackId = currentTrackId)
-                            val videoStatsCurrent = activeVideoGeneration.get() == statsGen
+                            val videoStatsCurrent = !agentMode && !headlessMode && activeVideoGeneration.get() == statsGen
                             if (videoStatsCurrent) {
                                 val decoderLabel = VideoStatsPolicy.shortDecoderLabel(parsed.decoderImplementation)
                                 if (decoderLabel != null && decoderLabel != lastLoggedDecoder) {
@@ -2374,7 +2494,7 @@ class SessionEngine(
     fun onHostResume() {
         hostPaused = false
         mainHandler.post {
-            if (closed.get() || headlessMode) return@post
+            if (closed.get() || headlessMode || agentMode) return@post
             val current = stateFlow.value
             if (current.phase == SessionPhase.CONNECTED && current.controlReady) {
                 if (renderer?.isAvailable == true) {
@@ -2416,6 +2536,7 @@ class SessionEngine(
         when (action) {
             ForegroundResumeAction.NONE -> Unit
             ForegroundResumeAction.RESUME_IN_PLACE -> {
+                if (agentMode || headlessMode) return
                 postWebRtc {
                     runCatching { activeVideoTrack?.setEnabled(true) }
                 }
@@ -2455,6 +2576,7 @@ class SessionEngine(
         val current = stateFlow.value
         return !closed.get() &&
             !headlessMode &&
+            !agentMode &&
             !hostPaused &&
             current.phase == SessionPhase.CONNECTED &&
             renderer != null &&

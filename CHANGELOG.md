@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.0.59
+
+### 中文
+
+- 新增全端「远程 Agent CLI 模式」（`session_kind="agent"`，覆盖 Server、macOS / Linux / Windows Agent 与 Desktop Classic/N4、Android N4、iOS N4）：
+  - 无视频流、零屏幕/键鼠/剪贴板/文件/自由 Shell 权限（`AgentOnlyPermissions`），端到端加密（WebRTC DTLS `agent` DataChannel，单帧 `< 64 KiB`）；支持宿主机设置页与 `deskpeer-agent agents` CLI 配置启停、外部访客开关、允许工作目录白名单（`EvalSymlinks` 严格防穿越与软链接逃逸）及内置/自定义 Agent CLI（`agy`、`codex`、`claude`、`gemini`、`custom`，全链路零 `sh -c`/`cmd /c`、位置 prompt 前置 `--` 防选项注入）；
+  - Windows `LocalSystem` 服务态下探测与启动 Agent CLI 强制通过 `WTSQueryUserToken` + `CreateProcessAsUser` 降权至当前活动控制台用户并绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object，自动安全解包 npm `.cmd` 垫片至 PE `node.exe`；新增 Windows ConPTY 实现并将三端 VT 终端升级支持备选屏（`?1049h/l`、`?47h/l`、`?1047h/l`）、DECSTBM 滚动区（`CSI r`）与全屏 TUI 控制序列；
+  - 控制端设备列表与远控码入口均支持「远程桌面 | Agent CLI」切换，提供原生流式对话 UI（增量正文、代码块一键复制、可折叠思考与工具调用卡片、工作区目录浏览、历史会话续聊与停止按钮）以及一键携带 `conversation_id` 切换至受限原版 Agent PTY 终端；服务端 `prepareAndValidateSessionRequest` 升级为原始 JSON map 补丁以原样保留 `session_kind` 与未来扩展字段。
+- 补齐全端 N4 国际化与语言切换：完成桌面端 N4 中文翻译、Android `values`/`values-zh` 对齐以及 iOS `DeskPeerCore` + `DeskPeerApp` 中英文 `L10n` 本地化，并在三端支持 `system` / `zh-Hans` / `en` 应用内语言切换。
+- 修复本机设备自见与自控问题：综合活体 `managed-guest-code.json`、身份文件与公钥指纹识别本机，在桌面端 Classic/N4 设备列表自动隐藏本机，并在建连入口、远控码拨号与被控端 `deskpeer-agent` 实施三层硬拦截，防止自己控制自己。
+- 修复 Windows 锁屏自动解锁 `Default → Winlogon` 桌面切换失败与句柄泄漏：解锁状态机在唤醒、`Space`/`SendSAS` 及键入前动态重新附着活动输入桌面，遇 `ERROR_ACCESS_DENIED` 先校验锁屏态避免误向已解锁桌面输入凭据，退出前切回原桌面关闭 `HDESK` 消除 `ERROR_BUSY` 句柄泄漏。
+- 优化桌面端安全设置状态展示：无人值守 PIN 与 Windows 自动解锁凭据新增明确的「已配置 / 已启用」状态徽章与操作提示。
+
+### English
+
+- Add cross-platform **Remote Agent CLI Mode** (`session_kind="agent"`) across Server, macOS / Linux / Windows Agents, Desktop (Classic + N4), Android (N4), and iOS (N4):
+  - Video-free, strictly sandboxed sessions (`AgentOnlyPermissions`: no screen capture, mouse/keyboard injection, clipboard, file transfer, or unrestricted login shell) over end-to-end encrypted WebRTC DTLS (`DataChannelAgent = "agent"`, `< 64 KiB` safe framing). Host Settings and `deskpeer-agent agents` CLI manage master enable, external guest access, explicit workspace allowlists (`Clean` + `EvalSymlinks` traversal/symlink containment), and built-in/custom Agent CLIs (`agy`, `codex`, `claude`, `gemini`, `custom`) with zero `sh -c`/`cmd /c` shell execution and `--` end-of-options prompt isolation;
+  - Under Windows `LocalSystem` (`DeskPeerService`), both `--version` discovery and CLI/PTY execution drop strictly to the active console user via `WTSQueryUserToken` + `CreateProcessAsUser` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Objects and safe zero-shell npm `.cmd` shim resolution to PE `node.exe`. Added Windows ConPTY (impersonating the user token for `CreatePipe`/`CreatePseudoConsole`) and upgraded VT100/xterm emulation across Go, Android, and iOS with alternate screen buffers (`?1049h/l`, `?47h/l`, `?1047h/l`), DECSTBM scroll regions (`CSI r`), and full-screen TUI editing sequences;
+  - All three controllers add a `Remote Desktop | Agent CLI` mode picker on both Devices and Remote Code entry points, with a native streaming Chat UI (incremental output, copyable code blocks, collapsible thinking & tool cards, workspace browser, conversation resume, and cancel) plus one-click switching (forwarding `conversation_id`) into a restricted Agent PTY. Updated `deskpeer-server` `prepareAndValidateSessionRequest` to patch raw JSON maps so `session_kind` and future protocol fields are preserved verbatim.
+- Complete N4 internationalization and in-app language switching (`system` / `zh-Hans` / `en`) across Desktop, Android, and iOS (`DeskPeerCore` + `DeskPeerApp` `L10n`), guarded by `internal/repoguard` parity checks.
+- Fix local self-device visibility and self-control loops: identify the local host using live `managed-guest-code.json`, identity files, and public-key fingerprints; hide the local device in Classic and N4 lists; and block self-control across Desktop connect, Remote Code dialing, and `deskpeer-agent` request validation.
+- Fix Windows lock-screen auto-unlock across `Default → Winlogon` desktop transitions and eliminate `HDESK` handle leaks: re-attach the active input desktop at each unlock stage, check `!IsSessionLocked()` before retrying on `ERROR_ACCESS_DENIED` so credentials never leak into an unlocked desktop, and restore the original thread desktop before calling `CloseDesktop`.
+- Surface explicit active/configured status badges for Unattended PIN and Windows auto-unlock credentials in Desktop Security Settings.
+
 ## 0.0.58
 
 ### 中文

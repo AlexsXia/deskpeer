@@ -215,8 +215,8 @@ private fun AppNavigation(
                         onSetDefaultPointerMode = viewModel::setDefaultPointerMode,
                         onApproveQrLogin = viewModel::approveQrLogin,
                         onShowNotice = viewModel::showNotice,
-                        onConnect = { device, pin ->
-                            viewModel.connectDevice(device, pin) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
+                        onConnect = { device, pin, sessionKind ->
+                            viewModel.connectDevice(device, pin, sessionKind) { navController.navigate(ROUTE_SESSION) { launchSingleTop = true } }
                         },
                         applyBottomInsets = false,
                     )
@@ -245,9 +245,9 @@ private fun AppNavigation(
                         uiState = uiState,
                         onSetForceTurn = viewModel::setForceTurn,
                         onClearError = viewModel::consumeError,
-                        onConnect = { code, permissionMode, pin, unattendedMode ->
+                        onConnect = { code, permissionMode, pin, unattendedMode, sessionKind ->
                             viewModel.joinGuest(code, pin, requireUnattended = unattendedMode) {
-                                viewModel.connectGuest(permissionMode) {
+                                viewModel.connectGuest(permissionMode, sessionKind) {
                                     navController.navigate(ROUTE_SESSION) { launchSingleTop = true }
                                 }
                             }

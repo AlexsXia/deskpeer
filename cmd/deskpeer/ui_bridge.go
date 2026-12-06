@@ -117,10 +117,10 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		})
 	}
 
-	allVisible := a.visibleDevices()
+	allRemote, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
 	onlineCnt := 0
-	for _, d := range allVisible {
-		if d.Online && !a.isLocalDevice(d) {
+	for _, d := range allRemote {
+		if d.Online {
 			onlineCnt++
 		}
 	}
@@ -162,12 +162,13 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 			ForceTURN:      a.transportMode == 1,
 		},
 		Devices:           summaries,
-		TotalDeviceCount:  len(allVisible),
+		TotalDeviceCount:  len(allRemote),
 		OnlineDeviceCount: onlineCnt,
 		SelectedDeviceID:  a.selected,
 		DeviceQuery:       a.deviceQuery,
 		StatusFilter:      a.fleetStatusFilter,
 		Connect: uibridge.DeviceConnectState{
+			SessionKind:      a.connectSessionKind,
 			UnattendedMode:   a.unattendedConnect,
 			UnattendedPIN:    a.unattendedPassword,
 			ShowPIN:          a.showUnattendedPassword,
@@ -185,6 +186,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 		LocalShare: a.buildN4LocalShareState(),
 		RemoteDial: uibridge.RemoteDialState{
 			Mode:             a.quickConnectMode,
+			SessionKind:      a.quickConnectSessionKind,
 			PermissionPreset: a.quickPermissionMode,
 			CodeInput:        a.guestCodeInput,
 			PINInput:         a.guestUnattendedPIN,
@@ -207,7 +209,7 @@ func (a *app) buildN4BridgeState(c *ui.Context) uibridge.AppState {
 }
 
 func (a *app) filteredN4Devices() []client.Device {
-	vis := a.visibleDevices()
+	vis, _ := splitRemoteAndLocal(a.visibleDevices(), a.isLocalDevice)
 	out := make([]client.Device, 0, len(vis))
 	for _, d := range vis {
 		switch a.fleetStatusFilter {
@@ -397,6 +399,12 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.selected = id
 			a.startSession()
 		},
+		SetSessionKind: func(kind int) {
+			if kind != 1 {
+				kind = 0
+			}
+			a.connectSessionKind = kind
+		},
 		RefreshDevices:  a.refreshDevices,
 		SetDeviceQuery:  func(q string) { a.deviceQuery = q },
 		SetStatusFilter: func(f int) { a.fleetStatusFilter = f },
@@ -476,8 +484,14 @@ func (a *app) buildN4BridgeActions() uibridge.Actions {
 			a.showToast(tr("Rotating temporary share code…"), badgeAccent)
 		},
 		SetSharePermission: a.setN4SharePermission,
-		SetDialMode:        func(m int) { a.quickConnectMode = m },
-		SetDialPermission:  func(p int) { a.quickPermissionMode = p },
+		SetDialMode: func(m int) { a.quickConnectMode = m },
+		SetDialSessionKind: func(kind int) {
+			if kind != 1 {
+				kind = 0
+			}
+			a.quickConnectSessionKind = kind
+		},
+		SetDialPermission: func(p int) { a.quickPermissionMode = p },
 		SetDialCode: func(v string) {
 			a.guestCodeInput = formatGuestCodeInput(v)
 		},

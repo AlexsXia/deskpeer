@@ -24,6 +24,12 @@ type Decision struct {
 func (d Decision) Normalized() Decision {
 	if !d.Allowed {
 		d.Permissions = protocol.Permissions{}
+		d.TrustController = false
+		return d
+	}
+	if d.Permissions.AgentCLI && !d.Permissions.Screen {
+		d.Permissions = protocol.AgentOnlyPermissions()
+		d.TrustController = false
 		return d
 	}
 	d.Permissions = d.Permissions.OrAllWhenEmpty()
@@ -32,6 +38,7 @@ func (d Decision) Normalized() Decision {
 
 type Request struct {
 	SessionID             string
+	SessionKind           string
 	ControllerID          string
 	ControllerName        string
 	ControllerOS          string
@@ -42,7 +49,14 @@ type Request struct {
 	Permissions           protocol.Permissions
 }
 
+func (r Request) IsAgentCLI() bool {
+	return protocol.NormalizeSessionKind(r.SessionKind) == protocol.SessionKindAgent
+}
+
 func (r Request) NormalizedPermissions() protocol.Permissions {
+	if r.IsAgentCLI() {
+		return protocol.AgentOnlyPermissions()
+	}
 	return r.Permissions.OrAllWhenEmpty()
 }
 
@@ -104,6 +118,42 @@ var englishDialogText = dialogText{
 	Unknown:          "unknown",
 }
 
+var chineseAgentDialogText = dialogText{
+	Caption:          "DeskPeer 安全确认",
+	Heading:          "远程 Agent CLI 请求",
+	Subheading:       "来自另一台 DeskPeer 设备",
+	Question:         "允许这台设备通过远程 Agent CLI 连接本机吗？",
+	Body:             "仅限 Agent CLI 模式（无屏幕画面、无键鼠控制、无自由终端）。只在你本人发起连接时允许。",
+	DeviceLabel:      "控制方设备",
+	SessionLabel:     "会话标识",
+	PermissionTitle:  "允许范围",
+	PermissionScreen: "仅运行本机白名单 Agent CLI（无屏幕画面）",
+	PermissionInput:  "仅限允许的工作目录（无键鼠、无剪贴板/文件）",
+	PermissionOther:  "不包含自由登录 Shell",
+	Countdown:        "%d 秒后自动拒绝",
+	Reject:           "拒绝",
+	Allow:            "允许本次 Agent 会话",
+	Unknown:          "未知",
+}
+
+var englishAgentDialogText = dialogText{
+	Caption:          "DeskPeer security check",
+	Heading:          "Remote Agent CLI request",
+	Subheading:       "From another DeskPeer device",
+	Question:         "Allow this device to start a remote Agent CLI session?",
+	Body:             "Agent CLI only (no screen, no mouse/keyboard, no free shell). Allow only if you initiated this connection.",
+	DeviceLabel:      "Controller",
+	SessionLabel:     "Session",
+	PermissionTitle:  "Allowed scope",
+	PermissionScreen: "Whitelisted Agent CLIs only (no screen access)",
+	PermissionInput:  "Allowed workspace directories only (no input, clipboard, or files)",
+	PermissionOther:  "No free login shell",
+	Countdown:        "Automatically declines in %d seconds",
+	Reject:           "Decline",
+	Allow:            "Allow Agent session",
+	Unknown:          "unknown",
+}
+
 func New() Prompter {
 	if envFlag("DESKPEER_AUTO_APPROVE_ATTENDED") {
 		return autoPrompter{}
@@ -117,20 +167,33 @@ func (autoPrompter) Ask(ctx context.Context, request Request) (Decision, error) 
 	if err := ctx.Err(); err != nil {
 		return Decision{}, err
 	}
-	return Decision{Allowed: true, Permissions: request.NormalizedPermissions()}, nil
+	return Decision{Allowed: true, Permissions: request.NormalizedPermissions()}.Normalized(), nil
 }
 
 func dialogTexts() dialogText {
+	return dialogTextsFor(Request{})
+}
+
+func dialogTextsFor(request Request) dialogText {
+	isEnglish := false
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("DESKPEER_CONSENT_LANGUAGE"))) {
 	case "en", "en-us", "en-gb", "english":
-		return englishDialogText
-	default:
-		return chineseDialogText
+		isEnglish = true
 	}
+	if request.IsAgentCLI() {
+		if isEnglish {
+			return englishAgentDialogText
+		}
+		return chineseAgentDialogText
+	}
+	if isEnglish {
+		return englishDialogText
+	}
+	return chineseDialogText
 }
 
 func promptText(request Request) string {
-	text := dialogTexts()
+	text := dialogTextsFor(request)
 	return fmt.Sprintf("%s\n\n%s: %s\n%s: %s\n\n%s\n\n%s\n• %s\n• %s\n• %s", text.Question, text.DeviceLabel, shortID(request.ControllerID, text.Unknown), text.SessionLabel, shortID(request.SessionID, text.Unknown), text.Body, text.PermissionTitle, text.PermissionScreen, text.PermissionInput, text.PermissionOther)
 }
 
